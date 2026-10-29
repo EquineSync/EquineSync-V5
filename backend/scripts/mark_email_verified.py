@@ -37,6 +37,19 @@ _SHELL_DB_NAME = os.environ.get("DB_NAME")
 load_dotenv(ROOT / ".env")
 
 
+def _default_database(client):
+    """The database the connection string names, or None when it names none.
+
+    PyMongo raises ConfigurationError (not None) when the URI has no database
+    and no default is given, which crashed this script against staging.
+    """
+    from pymongo.errors import ConfigurationError
+    try:
+        return client.get_default_database()
+    except ConfigurationError:
+        return None
+
+
 def _parse_args():
     p = argparse.ArgumentParser(description="Mark one account's email verified (operator action, audited).")
     p.add_argument("--email", required=True, help="Target user's email (case-insensitive).")
@@ -59,7 +72,7 @@ async def _main():
         sys.exit(2)
     mongo_url = os.environ["MONGO_URL"]
     client = AsyncIOMotorClient(mongo_url)
-    url_db = client.get_default_database(default=None)
+    url_db = _default_database(client)
     db_name = (
         _SHELL_DB_NAME or (url_db.name if url_db is not None else None) or os.environ.get("DB_NAME") or "equinesync"
     )

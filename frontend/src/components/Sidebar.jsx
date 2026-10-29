@@ -5,16 +5,20 @@ import {
   Stethoscope, Receipt, AlertTriangle, MessageSquare, BarChart3,
   Settings, Sparkles, ListChecks, Map, ClipboardList,
   FileText, CalendarDays, UsersRound, PenLine, ShieldCheck,
-  Building2, Heart, LifeBuoy,
+  Building2, Heart, LifeBuoy, Wrench,
 } from "lucide-react";
 import { Logo } from "./Logo";
 import HorseshoeIcon from "./icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
+import { useArrivalsAvailable } from "../lib/arrivalsCapability";
+import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
+import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 import ProfileMenu from "./ProfileMenu";
 
 const ICONS = {
+  wrench: Wrench,
   alert: AlertTriangle,
   billing: Receipt,
   calendar: CalendarDays,
@@ -41,16 +45,55 @@ const ICONS = {
 };
 
 const REVIEW_ROLES = ["admin", "barn_manager", "trainer"];
+// FF-12: barn roles that work arrivals and departures. Shown only where the
+// server says the feature is switched on.
+const ARRIVAL_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student"];
+export const ARRIVALS_ITEM = { to: "/horse-stays", label: "Arrivals & Departures", icon: "horse" };
+
+export function withArrivals(sections, available) {
+  if (!available || !sections.length) return sections;
+  const at = Math.max(0, sections.findIndex((section) => section.label === "Operations"));
+  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, ARRIVALS_ITEM] } : section));
+}
+
+// FF-17: training events, shown only where the server says they are switched on.
+const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent", "rider"];
+export const TRAINING_EVENTS_ITEM = { to: "/training-events", label: "Training events", icon: "training" };
+const TRAINING_EVENT_SECTIONS = ["Trainer", "Program", "Operations", "My Horse", "Guardian", "Rider"];
+
+export function withTrainingEvents(sections, available) {
+  if (!available || !sections.length) return sections;
+  const found = TRAINING_EVENT_SECTIONS.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
+  const at = found === undefined ? 0 : found;
+  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, TRAINING_EVENTS_ITEM] } : section));
+}
+
+// FF-20: facility maintenance, shown only where the server says it is switched on.
+const MAINTENANCE_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student", "horse_owner", "parent"];
+export const MAINTENANCE_ITEM = { to: "/maintenance", label: "Maintenance", icon: "wrench" };
+const MAINTENANCE_SECTIONS = ["Operations", "Facility", "My Horse", "Guardian"];
+
+export function withMaintenance(sections, available) {
+  if (!available || !sections.length) return sections;
+  if (sections.some((section) => section.items.some((item) => item.to === MAINTENANCE_ITEM.to))) return sections;
+  const found = MAINTENANCE_SECTIONS.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
+  const at = found === undefined ? 0 : found;
+  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, MAINTENANCE_ITEM] } : section));
+}
 
 export default function Sidebar({ onNavigate }) {
   const { user } = useAuth();
   const canReview = REVIEW_ROLES.includes(user?.role);
   const [pendingCount, setPendingCount] = useState(0);
+  const arrivals = useArrivalsAvailable(ARRIVAL_ROLES.includes(user?.role));
   const navSections = getRoleNavigation(user);
+  const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
+  const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
+  const shownSections = withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled));
   const { pathname } = useLocation();
   // Prefer the most specific destination; aliases of one destination share
   // its first canonical entry rather than claiming several current pages.
-  const activeItem = navSections.flatMap(section => section.items).reduce((current, entry) => {
+  const activeItem = shownSections.flatMap(section => section.items).reduce((current, entry) => {
     if (!matchPath({ path: entry.to, end: Boolean(entry.end) }, pathname)) return current;
     return !current || entry.to.length > current.to.length ? entry : current;
   }, null);
@@ -84,7 +127,7 @@ export default function Sidebar({ onNavigate }) {
 
       {/* Nav sections */}
       <nav className="flex-1 overflow-y-auto scrollbar-luxe py-4 px-3">
-        {navSections.map((sec, si) => (
+        {shownSections.map((sec, si) => (
           <div key={sec.label} className={si > 0 ? "mt-5" : ""}>
             <div className="px-3 pb-2 text-[9.5px] tracking-[0.28em] uppercase text-equine-lavender/70 font-semibold">{sec.label}</div>
             {sec.items.map((item) => {

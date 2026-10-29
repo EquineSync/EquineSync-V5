@@ -392,6 +392,101 @@ def test_nonblocking_stop_and_optional_horse_controls(h, mode):
     run(check())
 
 
+@pytest.mark.parametrize('subject', ['horse', 'rider'])
+@pytest.mark.parametrize('value', ['true', 'false', '', 1, 0, 1.0, [True], [],
+                                 {'reason': 'PRIVATE FLAG SENTINEL'}])
+def test_malformed_safety_flag_holds_status_and_completion_without_effects(h, subject, value):
+    async def check():
+        package(h)
+        row = next(row for row in h.db['horses' if subject == 'horse' else 'riders'].rows if row['id'] == subject)
+        row['safety_stop_active'] = value
+        before = len(h.db.writes)
+        condition = await coverage.status(h.db, h.user, lesson(h))
+        assert condition['code'] == 'lesson_safety_status_unavailable'
+        assert condition['effect'] == 'not_recorded'
+        assert len(h.db.writes) == before
+        with pytest.raises(HTTPException) as caught:
+            await direct(h)
+        assert caught.value.status_code == 409
+        assert caught.value.detail == condition
+        assert 'PRIVATE FLAG SENTINEL' not in str(caught.value.detail)
+        no_effects(h)
+    run(check())
+
+
+@pytest.mark.parametrize('subject', ['horse', 'rider'])
+@pytest.mark.parametrize('value', [MISSING, None, False], ids=['absent', 'null', 'false'])
+def test_optional_safety_flag_defaults_preserve_completion(h, subject, value):
+    async def check():
+        package(h)
+        row = next(row for row in h.db['horses' if subject == 'horse' else 'riders'].rows if row['id'] == subject)
+        if value is not MISSING:
+            row['safety_stop_active'] = value
+        assert await coverage.status(h.db, h.user, lesson(h)) is None
+        assert (await direct(h))['completed'] is True
+        assert h.db.trainer_package_purchases.rows[0]['lesson_credits_remaining'] == 3
+        assert len(h.db.trainer_package_purchases.rows[0]['lesson_credit_events']) == 1
+        assert len(h.db.lesson_training_events.rows) == 1
+    run(check())
+
+
+@pytest.mark.parametrize('subject', ['horse', 'rider'])
+def test_malformed_safety_flag_registered_preflight_has_no_claim(h, subject):
+    async def check():
+        package(h)
+        row = next(row for row in h.db['horses' if subject == 'horse' else 'riders'].rows if row['id'] == subject)
+        row['safety_stop_active'] = 1
+        async with client_for(h) as client:
+            body = await command_body(client)
+            response = await client.post('/editor-commands/lesson_completion/complete', json=body)
+            assert response.status_code == 409, response.text
+            assert response.json()['detail']['code'] == 'editor_command_rejected'
+            assert h.db[editor_commands.COLLECTION].rows == []
+        no_effects(h)
+    run(check())
+
+
+@pytest.mark.parametrize('subject', ['horse', 'rider'])
+def test_malformed_safety_flag_execution_receipt_correction_and_existing_undo(h, subject):
+    async def check():
+        package(h)
+        collection = 'horses' if subject == 'horse' else 'riders'
+        async with client_for(h) as client:
+            body = await command_body(client)
+            def corrupt_flag():
+                next(row for row in h.db[collection].rows if row['id'] == subject)['safety_stop_active'] = 'PRIVATE FLAG SENTINEL'
+            h.db.before_transaction = corrupt_flag
+            response = await client.post('/editor-commands/lesson_completion/complete', json=body)
+            assert response.status_code == 200 and response.json()['state'] == 'rejected', response.text
+            assert 'PRIVATE FLAG SENTINEL' not in response.text
+            receipt = h.db[editor_commands.COLLECTION].rows[0]
+            assert receipt['no_effect_proof'] == {'actor_id': 'trainer', 'barn_id': 'barn', 'request_id': body['request_id'],
+                                                 'lesson_id': 'L2', 'action': 'complete', 'effect': 'not_recorded'}
+            no_effects(h)
+            # Explicit source correction does not resurrect the rejected request.
+            next(row for row in h.db[collection].rows if row['id'] == subject)['safety_stop_active'] = False
+            assert (await client.post('/editor-commands/lesson_completion/complete', json=body)).json() == response.json()
+            no_effects(h)
+            corrected = await command_body(client, 'corrected-complete')
+            completed = await client.post('/editor-commands/lesson_completion/complete', json=corrected)
+            assert completed.status_code == 200 and completed.json()['state'] == 'completed', completed.text
+            saved = deepcopy(h.db.trainer_package_purchases.rows[0])
+            assert saved['lesson_credits_remaining'] == 3 and len(saved['lesson_credit_events']) == 1
+            assert (await client.post('/editor-commands/lesson_completion/complete', json=corrected)).json() == completed.json()
+            assert h.db.trainer_package_purchases.rows[0] == saved
+            # Existing empty-payload Undo contract only; supplied-reason Undo remains separate.
+            undo = await command_body(client, 'corrected-undo', 'reopen')
+            reopened = await client.post('/editor-commands/lesson_completion/reopen', json=undo)
+            assert reopened.status_code == 200 and reopened.json()['state'] == 'completed', reopened.text
+            assert (await client.post('/editor-commands/lesson_completion/reopen', json=undo)).json() == reopened.json()
+            restored = h.db.trainer_package_purchases.rows[0]
+            assert restored['lesson_credits_remaining'] == 4 and len(restored['lesson_credit_events']) == 1
+            assert restored['lesson_credit_events'][0]['id'] == saved['lesson_credit_events'][0]['id']
+            assert restored['lesson_credit_events'][0]['restored'] is True
+            assert [row['event_type'] for row in h.db.lesson_training_events.rows] == ['lesson.completed', 'lesson.reopened']
+    run(check())
+
+
 @pytest.mark.parametrize('change', ['role', 'session', 'facility', 'cover', 'missing-rider', 'duplicate-rider'])
 def test_current_authority_and_canonical_subject_controls_remain(h, change):
     async def check():

@@ -158,6 +158,9 @@ async def capabilities(db, user):
     active = await db[COLLECTION].find(barn_filter(user, {'payer_user_id': user['id'], 'status': 'active'}), {'_id': 0}).to_list(length=None)
     adult = await billing_age.eligible(db, user)
     provider_bill = await db.provider_invoices.find_one(barn_filter(user, {'owner_id': user['id'], 'status': {'$in': ['open', 'paid', 'refunded', 'void']}}), {'_id': 0, 'id': 1}) if adult else None
+    from core import provider_payer_designation as ppd
+    if adult and not provider_bill and ppd.enabled():
+        provider_bill = bool(await ppd.visible_provider_invoices(db, user))
     purchase = await db.trainer_package_purchases.find_one(barn_filter(user, {'purchased_by_user_id': user['id']}), {'_id': 0, 'id': 1}) if adult else None
     from core.financial_disclosure import historical_invoices
     try:

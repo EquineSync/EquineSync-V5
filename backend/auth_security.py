@@ -67,7 +67,10 @@ async def consume_refresh_token(db, raw: str) -> dict:
     """
     th = _hash_token(raw)
     rec = await db.refresh_tokens.find_one({"token_hash": th}, {"_id": 0})
-    if not rec or rec.get("revoked"):
+    # ``revoked`` is the canonical revocation field. A row carrying only
+    # ``revoked_at`` is revoked too: the admin suspension marked rows that way
+    # before it wrote ``revoked``, and those rows must stay refused.
+    if not rec or rec.get("revoked") or rec.get("revoked_at"):
         raise HTTPException(401, "Invalid refresh token")
     try:
         expires_at = datetime.fromisoformat(rec["expires_at"])

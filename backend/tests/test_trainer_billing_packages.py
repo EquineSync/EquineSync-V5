@@ -207,7 +207,8 @@ class _FakeStripeClient:
 
     def _refund_create(self, params, options=None):
         self.calls.append({"kind": "refund", "params": params})
-        return _FakeStripeObj({"id": "re_test_1", "status": "succeeded", "amount": params.get("amount")})
+        return _FakeStripeObj({"id": "re_test_1", "status": "succeeded", "amount": params.get("amount"),
+                               "currency": "usd", "payment_intent": params.get("payment_intent")})
 
     def _intent_retrieve(self, intent_id, params=None):
         self.calls.append({"kind": "payment_intent_retrieve", "id": intent_id, "params": params})
@@ -215,7 +216,8 @@ class _FakeStripeClient:
 
     def _reversal_create(self, transfer_id, params=None, options=None):
         self.calls.append({"kind": "transfer_reversal", "transfer": transfer_id, "params": params})
-        return _FakeStripeObj({"id": "trr_test_1", "amount": (params or {}).get("amount")})
+        return _FakeStripeObj({"id": "trr_test_1", "amount": (params or {}).get("amount"),
+                               "currency": "usd", "transfer": transfer_id})
 
 
 def _client(user: Dict[str, Any], db: _FakeDB | None = None):
@@ -1358,6 +1360,17 @@ def test_refund_plan_retains_the_fee_on_a_partial_refund_of_an_unused_package():
     assert plan["full_unused_package"] is False and plan["credits_consumed"] == 0
     assert plan["refund_cents"] == 6000 and plan["fee_retained_cents"] == 1050
     assert "not refunded in full" in tbp.refund_disclosure(plan, "Ten lessons")
+
+
+def test_partial_refund_capped_by_what_remains_paid_caps_the_reversal_too():
+    # Earlier refunds from another path already returned most of the payment:
+    # the trainer is never reversed more than the payer gets back.
+    plan = tbp.refund_plan(_paid_purchase(lesson_credits_remaining=7, refunded_amount_cents=10000), 7)
+    assert plan["refund_cents"] == 6050                  # 16050 paid - 10000 already refunded
+    assert plan["proceeds_refunded_cents"] == 6050       # not the uncapped 10500
+    assert plan["fee_retained_cents"] == 1050
+    uncapped = tbp.refund_plan(_paid_purchase(lesson_credits_remaining=7), 7)
+    assert uncapped["proceeds_refunded_cents"] == uncapped["refund_cents"] == 10500
 
 
 def test_refund_plan_on_a_bank_transfer_purchase_refunds_what_was_paid():

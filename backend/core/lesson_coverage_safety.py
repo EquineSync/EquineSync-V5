@@ -163,10 +163,15 @@ async def _current_safety(db, user, subjects, session=None):
     if not subjects or any(not row or not row.get('id') for row in subjects):
         return _safety_hold(unavailable=True)
     for row in subjects:
+        safety_stop_active = row.get('safety_stop_active')
+        # Missing/null remains optional; malformed data cannot establish an
+        # inactive flag. Do not coerce or disclose the stored value.
+        if safety_stop_active is not None and type(safety_stop_active) is not bool:
+            return _safety_hold(unavailable=True)
         suitability = row.get('suitability_status')
         if suitability is not None and not isinstance(suitability, str):
             return _safety_hold(unavailable=True)
-        if row.get('safety_stop_active') is True or (suitability or '').strip().lower() in {'blocked', 'not_suitable', 'safety_stop'}:
+        if safety_stop_active is True or (suitability or '').strip().lower() in {'blocked', 'not_suitable', 'safety_stop'}:
             return _safety_hold()
     stops = getattr(db, 'safety_stops', None)
     if stops is None:
@@ -277,7 +282,19 @@ async def bind_authority(db,user,lesson,session):
         grants=await db.delegations.find({'to_user_id':user['id'],'barn_id':resolve_barn_id(user),'status':'active',
             'starts_at':{'$lte':now},'ends_at':{'$gt':now},'capabilities':'training:write'},session=session).to_list(51)
         if not grants or len(grants)>50: raise HTTPException(403,'Current lesson delegation needs review')
+        # A delegation pauses while its delegator is suspended and ends when
+        # the delegator is deleted or disabled. The delegator's row is positive
+        # authority, so it is fenced like the actor's: a suspension committing
+        # after this snapshot conflicts instead of completing under it.
+        from core.account_memberships import PRINCIPAL_STATUS_PROJECTION,principal_is_current
+        delegator_ids=sorted({grant.get('from_user_id') for grant in grants if isinstance(grant.get('from_user_id'),str)})
+        delegators=await db.users.find({'id':{'$in':delegator_ids}},{**PRINCIPAL_STATUS_PROJECTION,'_id':1},
+            session=session).to_list(len(delegator_ids)+1)
+        current={row['id']:row for row in delegators if principal_is_current(row)}
+        grants=[grant for grant in grants if isinstance(grant.get('from_user_id'),str) and grant['from_user_id'] in current]
+        if not grants: raise HTTPException(403,'Current lesson operating authority is unavailable')
         rows.extend(('delegations',grant) for grant in grants)
+        rows.extend(('users',current[uid]) for uid in sorted({grant['from_user_id'] for grant in grants}))
     async def one(collection,query):
         found=await db[collection].find(query,session=session).to_list(2)
         if len(found)!=1: raise HTTPException(409,'Current lesson source needs review')

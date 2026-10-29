@@ -8,6 +8,7 @@ import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import { ROLE_GROUPS } from "../lib/permissions";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { csvCell } from "../lib/csv";
 
 const CATEGORIES = ["all", "feed", "bedding", "labor", "vet", "farrier", "maintenance", "show", "other"];
 const ADD_FIELDS = [
@@ -24,7 +25,6 @@ const expenseMoney = (cents, currency) => {
   try { return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100); }
   catch { return "Unavailable"; }
 };
-const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
 export default function Expenses() {
   const { user } = useAuth() || {};

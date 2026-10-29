@@ -15,8 +15,11 @@ it; the receiving barn accepts. On acceptance:
   behind;
 * the old barn keeps every record it wrote until its management deletes them;
 * the owner's account follows the horse, unless they have another horse
-  staying at the old barn, in which case the account stays and the owner is
-  told what that means.
+  staying at the old barn or work there, in which case the account stays and
+  the owner is told what that means;
+* an owner left with no horse at the old barn, who does not work there, stops
+  being a member of it (founder decision, 28 Oct 2026): their owner
+  memberships there end, they are told, and the barn can invite them again.
 
 **To a new trainer in the same barn.** Started by barn management, the owner,
 the current trainer handing over, or the new trainer asking. The other side
@@ -24,6 +27,7 @@ agrees. Nothing is copied: the old trainer keeps their own session notes.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -32,9 +36,13 @@ from fastapi import HTTPException
 from core import transition_editor_commands as te
 
 from core import barn_joining, barn_scope
-from core.account_memberships import backfill_account_memberships_from_users, upsert_invite_membership
+from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATUS_ENDED, SOURCE_USERS_MIRROR,
+                                      backfill_account_memberships_from_users, upsert_invite_membership)
 from core.leasee_grants import is_owner_of
 
+logger = logging.getLogger(__name__)
+# Home roles whose account follows its last horse to the new barn.
+ACCOUNT_FOLLOWS_ROLES = frozenset({"horse_owner", ""})
 COLLECTION = "horse_move_requests"
 KIND_FACILITY = "facility"
 KIND_TRAINER = "trainer"
@@ -101,6 +109,20 @@ async def _owner_account(db, horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+async def require_schedule_releasable(db, horse_id: str, barn_id: Optional[str]) -> None:
+    """Care W1: a meal template carrying a versioned care instruction is
+    changed only by Care's revision writer, never released by a move. Until
+    that writer exists, a move away from a barn holding one is refused
+    before anything is written."""
+    from core.care_instruction_versions import MARKER
+    if barn_id and await db.task_templates.find_one(
+            {"barn_id": barn_id, "active": True, "linked_horse_ids": horse_id, MARKER: {"$exists": True}},
+            {"_id": 0, "id": 1}):
+        raise HTTPException(409, {"code": "care_assignment_held",
+                                  "message": "A versioned care instruction still schedules this horse's meals at "
+                                             "this barn. It has to be changed before the horse can move."})
+
+
 async def _no_open_move(db, horse_id: str) -> None:
     if await db[COLLECTION].find_one({"horse_id": horse_id, "status": {"$in": list(OPEN_STATUSES)}}, {"_id": 0, "id": 1}):
         raise HTTPException(409, "This horse already has a move waiting for an answer")
@@ -120,7 +142,8 @@ def _base(user, horse, kind: str, status: str, note: Optional[str]) -> Dict[str,
 
 # ---- starting a move -------------------------------------------------------
 
-async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: str, note: Optional[str]) -> Dict[str, Any]:
+async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: str, note: Optional[str],
+                              transfer_id: Optional[str] = None) -> Dict[str, Any]:
     horse = await _horse(db, horse_id)
     owner = is_owner_of(user, horse)
     if not owner and not _is_source_lead(user, horse):
@@ -130,6 +153,7 @@ async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: s
     barn = await db.barns.find_one({"id": destination_barn_id}, {"_id": 0})
     if not barn_joining._is_real_barn(barn):
         raise HTTPException(404, "Barn not found")
+    await require_schedule_releasable(db, horse_id, horse.get("barn_id"))
     await _no_open_move(db, horse_id)
     owner_account = await _owner_account(db, horse)
     # The owner agrees to every move of their horse. One with no account yet
@@ -138,6 +162,9 @@ async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: s
     row = {**_base(user, horse, KIND_FACILITY, status, note),
            "destination_barn_id": destination_barn_id, "destination_barn_name": barn.get("name"),
            "owner_approved": bool(owner) or not owner_account}
+    if transfer_id:
+        # The physical stage of an ownership transfer (horse_transfer_continuity).
+        row["transfer_id"] = transfer_id
     await te.reserve_creation(db, 'horse_open_move_claims', horse_id, row['id'], COLLECTION, {'completed','declined','cancelled'})
     if te.CURRENT.get():await te.update_one(db, 'horses', {'id':horse_id}, {'$set': {'last_move_request_id':row['id']}})
     await db[COLLECTION].insert_one(te.proven_row(dict(row), {"id":row["id"],"status":row["status"]}))
@@ -230,6 +257,9 @@ async def _save(db, row: Dict[str, Any], user, action: str, fields: Dict[str, An
     await te.update_one(db, COLLECTION, {"id": row["id"]}, te.proven_update({"$set": {**fields, "updated_at": now, "history": history}, "$unset": {"editor_effect_request_id": ""}}, {"id":row["id"],"status":fields.get("status",row.get("status"))}))
     saved=await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
     await te.record_proof(db,user,{"id":row["id"],"status":saved["status"]})
+    if saved.get("kind") == KIND_FACILITY and saved["status"] in ("completed", "declined", "cancelled"):
+        from core import horse_transfer_continuity
+        await horse_transfer_continuity.on_move_finished(db, saved)
     return saved
 
 
@@ -291,6 +321,9 @@ async def approve(db, user, move_id: str) -> Dict[str, Any]:
         raise HTTPException(403, "This move is not waiting on you")
     if row['status']=='awaiting_owner' and not is_owner_of(user, await _horse(db,row['horse_id'])):
         raise HTTPException(403, 'Only a current owner can approve this horse move.')
+    if row.get("kind") == KIND_FACILITY and row["status"] == "awaiting_destination":
+        # Before the editor claim, so a held move is not left awaiting a verified outcome.
+        await require_schedule_releasable(db, row["horse_id"], row.get("source_barn_id"))
     await te.claim_move(db, row)
     status = row["status"]
     if status == "awaiting_owner":
@@ -319,8 +352,12 @@ async def _release_schedule(db, horse_id: str, barn_id: str, now: str) -> Dict[s
     removed; a template shared with other horses drops this horse from its
     linked horses, as do its future tasks. Anything started or completed
     stays as the barn's record. The new barn puts the horse on its own meals."""
+    from core.care_instruction_versions import MARKER
+    # A template carrying a versioned care instruction is Care's to change,
+    # never released here (the move was held if one existed when checked).
     templates = await db.task_templates.find(
-        {"barn_id": barn_id, "active": True, "linked_horse_ids": horse_id}, {"_id": 0, "id": 1, "linked_horse_ids": 1},
+        {"barn_id": barn_id, "active": True, "linked_horse_ids": horse_id, MARKER: {"$exists": False}},
+        {"_id": 0, "id": 1, "linked_horse_ids": 1},
     ).to_list(500)
     retired = unlinked = removed = 0
     for tpl in templates:
@@ -338,7 +375,12 @@ async def _release_schedule(db, horse_id: str, barn_id: str, now: str) -> Dict[s
             res = await te.delete_many(db, "tasks", future)
             removed += int(getattr(res, "deleted_count", 0) or 0)
             retired += 1
-    return {"templates_retired": retired, "templates_unlinked": unlinked, "future_tasks_removed": removed}
+    held = await db.task_templates.count_documents(
+        {"barn_id": barn_id, "active": True, "linked_horse_ids": horse_id, MARKER: {"$exists": True}})
+    summary = {"templates_retired": retired, "templates_unlinked": unlinked, "future_tasks_removed": removed}
+    if held:  # left for Care's writer; said, not hidden
+        summary["templates_held_for_care"] = held
+    return summary
 
 
 async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
@@ -346,6 +388,8 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     source, destination = row["source_barn_id"], row["destination_barn_id"]
     if horse.get("barn_id") != source:
         raise HTTPException(409, "The horse has left that barn; start again")
+    # Checked again at acceptance: an instruction may have been bound since the move started.
+    await require_schedule_releasable(db, horse["id"], source)
     now = _now()
 
     if te.CURRENT.get():await te.update_one(db, 'horses', {'id':horse['id']}, {'$set': {'move_in_progress_id':row['id']}})
@@ -383,36 +427,140 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     await db.horse_equipment.update_many({"horse_id": horse["id"], "barn_id": source, "status": {"$ne": "retired"}},
                                          {"$set": {"barn_id": destination, "updated_at": now}})
 
-    # 3. The owner's account follows, unless another of their horses stays.
+    # 3. Each owner's account follows, unless another of their horses stays,
+    #    they work at the old barn, or their home role there is not an owner's
+    #    (a rider or parent stays); one with no horse there who does not work
+    #    there loses their owner membership. The first owner with an account
+    #    is the one reported.
     owner = await _owner_account(db, horse)
-    owner_outcome = "no_account"
-    if owner:
-        if owner.get("barn_id") == destination:
-            owner_outcome = "already_at_destination"
-        elif owner.get("barn_id") != source:
-            owner_outcome = "account_elsewhere"
-        else:
-            staying = await db.horses.count_documents({
-                "barn_id": source, "id": {"$ne": horse["id"]},
-                "$or": [{"owner_id": owner["id"]}, {"primary_owner_id": owner["id"]}, {"secondary_owner_ids": owner["id"]}]})
-            if staying:
-                # FD-2026-10-05-50: the account stays home and gains a
-                # membership at the new barn, so the owner can switch to it.
-                await upsert_invite_membership(
-                    db, owner, invite={"role": "horse_owner", "id": row["id"], "invited_by_id": user.get("id")},
-                    barn_id=destination, is_primary=False)
-                owner_outcome = "stays_other_horses"
-            else:
-                update = {"barn_id": destination, "workspace": barn_joining.WORKSPACE_BARN, "previous_workspace_id": source,
-                          "joined_barn_at": now, "joined_via_move_id": row["id"]}
-                await te.update_one(db, "users", {"id": owner["id"]}, {"$set": update})
-                await backfill_account_memberships_from_users(db, users=[{**owner, **update}])
-                owner_outcome = "moved_with_horse"
+    outcomes: Dict[str, str] = {}
+    ended: List[str] = []
+    for uid in _owner_user_ids(horse):
+        person = owner if owner and owner["id"] == uid else await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0})
+        if person and uid not in outcomes:
+            outcomes[uid], gone = await _settle_owner(db, person, horse, row, user, now)
+            ended += gone
+    owner_outcome = outcomes.get(owner["id"], "no_account") if owner else "no_account"
     return view(user, await _save(db, row, user, "accepted", {
         "status": "completed", "completed_at": now, "accepted_by_user_id": user.get("id"), "accepted_by_name": _name(user),
         "carried_counts": carried, "owner_account_outcome": owner_outcome,
         "owner_other_horses_at_source": owner_outcome == "stays_other_horses",
+        "owner_source_memberships_ended": ended, "owner_account_outcomes": outcomes,
         "schedule_release": schedule_release}))
+
+
+async def _settle_owner(db, owner: Dict[str, Any], horse: Dict[str, Any], row: Dict[str, Any], user, now: str):
+    """Where one owner's account ends up after their horse moved, and which of
+    their memberships at the old barn ended. Returns (outcome, ended ids)."""
+    source, destination = row["source_barn_id"], row["destination_barn_id"]
+    staying = await db.horses.count_documents({"barn_id": source, "id": {"$ne": horse["id"]}, **_owned_by_clause(owner["id"])})
+    staff = await _is_staff_at(db, owner, source)
+    # Only an owner account moves with the horse; a rider or parent whose home
+    # is the old barn keeps it (their reason to be there is not the horse).
+    other_role = barn_scope.role_of(owner) not in ACCOUNT_FOLLOWS_ROLES
+    if owner.get("barn_id") == destination:
+        outcome = "already_at_destination"
+    elif owner.get("barn_id") != source:
+        outcome = "account_elsewhere"
+    elif staying or staff or other_role:
+        # FD-2026-10-05-50: the account stays home and gains a
+        # membership at the new barn, so the owner can switch to it.
+        await upsert_invite_membership(
+            db, owner, invite={"role": "horse_owner", "id": row["id"], "invited_by_id": user.get("id")},
+            barn_id=destination, is_primary=False)
+        outcome = "stays_other_horses" if staying else "stays_staff" if staff else "stays_other_role"
+    else:
+        update = {"barn_id": destination, "workspace": barn_joining.WORKSPACE_BARN, "previous_workspace_id": source,
+                  "joined_barn_at": now, "joined_via_move_id": row["id"]}
+        await te.update_one(db, "users", {"id": owner["id"]}, {"$set": update})
+        await backfill_account_memberships_from_users(db, users=[{**owner, **update}])
+        outcome = "moved_with_horse"
+    if staying or staff:
+        return outcome, []
+    return outcome, await _end_owner_memberships(db, owner, source, row, now,
+                                                 still_member=outcome == "stays_other_role")
+
+
+def _owned_by_clause(user_id: str) -> Dict[str, Any]:
+    """Every field a horse names an owner in (as _owner_user_ids reads them)."""
+    return {"$or": [{field: user_id} for field in
+                    ("owner_id", "primary_owner_id", "owner_user_id", "secondary_owner_ids", "owner_user_ids")]}
+
+
+def _in_barn(barn_id: str) -> Dict[str, Any]:
+    """A membership row of this barn. account_id only counts when the row has
+    no barn_id: a row whose barn_id was corrected (F-30-10) belongs to that barn."""
+    return {"$or": [{"barn_id": barn_id}, {"barn_id": None, "account_id": barn_id}]}
+
+
+async def _is_staff_at(db, person: Dict[str, Any], barn_id: str) -> bool:
+    """Whether the person works at this barn: their home barn with a staff role,
+    or an active staff membership there. Owning a horse is not working there."""
+    if person.get("barn_id") == barn_id and barn_scope.role_of(person) in barn_scope.BARN_STAFF_ROLES:
+        return True
+    return bool(await db.account_memberships.find_one(
+        {"user_id": person["id"], "membership_status": MEMBERSHIP_STATUS_ACTIVE, "role": {"$in": sorted(barn_scope.BARN_STAFF_ROLES)},
+         **_in_barn(barn_id)}, {"_id": 0, "id": 1}))
+
+
+async def _end_owner_memberships(db, owner: Dict[str, Any], source: str, row: Dict[str, Any], now: str,
+                                 *, still_member: bool = False) -> List[str]:
+    """Founder decision, 28 Oct 2026: an owner whose last horse has left a barn,
+    and who does not work there, is no longer a member of it. Their owner
+    memberships there end (kept, not deleted); a later invite reactivates the
+    same row. Other kinds of membership (rider, parent) are not owner
+    memberships and stay. The owner is told once. Safe to repeat."""
+    rows = await db.account_memberships.find(
+        {"user_id": owner["id"], "membership_status": MEMBERSHIP_STATUS_ACTIVE, "role": "horse_owner",
+         "source": {"$ne": SOURCE_USERS_MIRROR}, **_in_barn(source)},
+        {"_id": 0, "id": 1}).to_list(50)
+    ids = [r["id"] for r in rows if r.get("id")]
+    if ids:
+        await db.account_memberships.update_many(
+            {"id": {"$in": ids}, "membership_status": MEMBERSHIP_STATUS_ACTIVE},
+            {"$set": {"membership_status": MEMBERSHIP_STATUS_ENDED, "ended_at": now,
+                      "ended_reason": "last_horse_moved_away", "ended_by_move_id": row["id"], "updated_at": now}})
+    # An account that has just left its home barn is told even without a row
+    # to end; one that keeps its home there (stays_other_role) only of what ended.
+    left_home = owner.get("barn_id") == source and not still_member
+    # The wording: still a member in another role, by their home there or by
+    # another active membership such as rider or parent by invite.
+    still_member = still_member or bool(await db.account_memberships.find_one(
+        {"user_id": owner["id"], "membership_status": MEMBERSHIP_STATUS_ACTIVE, "role": {"$ne": "horse_owner"},
+         "source": {"$ne": SOURCE_USERS_MIRROR}, **_in_barn(source)}, {"_id": 0, "id": 1}))
+    if ids or left_home:
+        try:
+            await _notify_left_barn(db, owner["id"], row, source, now, still_member=still_member)
+        except Exception:  # the notice is not worth failing a completed move over
+            logger.exception("Horse move %s: could not notify owner %s that their membership ended", row["id"], owner["id"])
+    return ids
+
+
+async def _notify_left_barn(db, user_id: str, row: Dict[str, Any], source: str, now: str,
+                            *, still_member: bool = False) -> None:
+    if await db.notifications.find_one({"user_id": user_id, "event_id": row["id"], "event_type": "barn_membership_ended"},
+                                       {"_id": 1}):
+        return
+    from core.tenancy import find_barn_doc
+    try:
+        barn = await find_barn_doc(db, source, {"_id": 0, "name": 1})
+    except Exception:
+        barn = None
+    name = (barn or {}).get("name") or "the barn"
+    if still_member:
+        title = f"You are no longer an owner at {name}"
+        summary = (f"Your last horse at {name} has moved, so your owner membership there has ended. "
+                   f"You are still a member of {name} in your other role there.")
+    else:
+        title = f"You are no longer a member of {name}"
+        summary = (f"Your last horse at {name} has moved, so your membership there has ended. "
+                   f"{name} can invite you again if you need to rejoin.")
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": "barn_membership_ended",
+        "category": "horse_move", "title": title, "summary": summary,
+        "task_id": None, "subject_horse_ids": [row.get("horse_id")] if row.get("horse_id") else [],
+        "occurred_at": now, "read_at": None, "created_at": now,
+    })
 
 
 async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:

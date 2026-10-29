@@ -22,6 +22,14 @@ beforeEach(() => {
 });
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
+// An event another tab writes later than anything this module has written:
+// the module's own order counter only ever grows by small steps.
+let otherTabOrder = 4e15;
+const otherTabEvent = (id, change) => {
+  otherTabOrder += 1e6;
+  store[`${wq.__queueStorageKeyForTests()}other-tab-${otherTabOrder}`] = JSON.stringify({ type: "event", id, eventId: `other-tab-${otherTabOrder}`,
+    order: otherTabOrder, change: { ...wq.load().find((x) => x.id === id), ...change } });
+};
 const httpError = (status, detail) => Object.assign(new Error(`HTTP ${status}`), { response: { status, data: { detail } } });
 
 test("a queued write is never silently lost: unsent state shown, retried, surfaced on a permanent failure", async () => {
@@ -335,4 +343,140 @@ test('a mixed Today bulk confirmation isolates turnout receipts while retaining 
   expect(queue.filter(row => row.meta.turnout).map(row => row.meta.task_id)).toEqual(['turnout-out', 'turnout-in']);
   expect(queue.filter(row => row.meta.turnout).every(row => row.state === 'held')).toBe(true);
   expect(bulk.state).toBe('queued');
+});
+
+// FF-39-R005/R007/R008: current authority decides; retry is per eligible item.
+test("a refusal by current authority is never retried automatically or by a bulk retry", async () => {
+  api.post.mockRejectedValueOnce(httpError(403, "You are not a member of that barn"));
+  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "water" }, meta: { horse_id: "h1" } });
+  await flush();
+  const item = wq.load().find((x) => x.id === id);
+  expect(item).toMatchObject({ state: "failed", errorStatus: 403, authorityDenied: true, outcomeUnknown: false });
+  expect(wq.isRetryEligible(item)).toBe(false);
+  wq.retryFailed(); await flush();
+  expect(wq.retryItem(id)).toBe(false); await flush();
+  await wq.processQueue();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(wq.stateLabel(item.state)).toBe("Needs attention");
+});
+
+test("a refusal after a lost reply records that the earlier attempt may have been saved", async () => {
+  api.post.mockRejectedValueOnce(new Error("network")).mockRejectedValueOnce(httpError(403, "Barn staff only"));
+  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "Cut" } });
+  await flush();
+  wq.__setNextAttemptForTests(id, 0); await wq.processQueue();
+  expect(wq.load().find((x) => x.id === id)).toMatchObject({ state: "failed", authorityDenied: true, outcomeUnknown: true });
+});
+
+test("rejected input is not retried in bulk; an ended session is retried only for that item", async () => {
+  api.post.mockRejectedValueOnce(httpError(422, "Title is required")).mockRejectedValueOnce(httpError(401, "Not authenticated"));
+  const rejected = wq.enqueue("incident", { path: "/incidents", body: { title: "" } }); await flush();
+  const signedOut = wq.enqueue("incident", { path: "/incidents", body: { title: "Cut" } }); await flush();
+  expect(wq.isRetryEligible(wq.load().find((x) => x.id === rejected))).toBe(false);
+  expect(wq.isRetryEligible(wq.load().find((x) => x.id === signedOut))).toBe(true);
+  api.post.mockResolvedValueOnce({ status: 200, data: { id: "inc_1" } });
+  wq.retryFailed(); await flush(); await wq.processQueue();
+  expect(api.post).toHaveBeenCalledTimes(3);
+  expect(api.post.mock.calls[2][1].client_write_id).toBe(signedOut);       // original identity
+  expect(wq.load().find((x) => x.id === signedOut).state).toBe("synced");
+  expect(wq.load().find((x) => x.id === rejected).state).toBe("failed");
+});
+
+test("retry now sends a waiting item immediately with its original identity", async () => {
+  api.post.mockRejectedValueOnce(new Error("network"));
+  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "feed" } }); await flush();
+  expect(wq.load().find((x) => x.id === id).nextAttemptAt).toBeGreaterThan(Date.now());
+  api.post.mockResolvedValueOnce({ status: 200, data: { id: "hdcl_2" } });
+  expect(wq.retryItem(id)).toBe(true); await flush(); await wq.processQueue();
+  expect(api.post.mock.calls[1][1].client_write_id).toBe(id);
+  expect(wq.load().find((x) => x.id === id).state).toBe("synced");
+});
+
+test("a bulk completion with refused tasks stays itemized instead of reading saved", async () => {
+  const tasks = require("./taskSync");
+  api.post.mockResolvedValueOnce({ status: 200, data: { results: [
+    { task_id: "feed", ok: true, deduped: false }, { task_id: "water", ok: false, error: "Task not found" },
+  ], succeeded: 1, total: 2 } });
+  const id = tasks.enqueueBulkComplete(["feed", "water", "hay"]); await flush();
+  const item = wq.load().find((x) => x.id === id);
+  expect(item).toMatchObject({ state: "failed", partial: true, failedTaskIds: ["water", "hay"] });
+  expect(item.error).toMatch(/^2 of 3 tasks were not saved: Task not found/);
+  expect(wq.isRetryEligible(item)).toBe(false);
+  expect(tasks.getPendingForTask("feed")).toEqual([]);
+  expect(tasks.getPendingForTask("water")).toHaveLength(1);
+  await wq.processQueue(); expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a refused retry on the turnout receipt lane is not retryable again", async () => {
+  api.post.mockRejectedValueOnce(new Error("offline"));
+  const id = wq.enqueue("task_complete", { path: "/tasks/turnout/complete", body: { client_completion_id: "refused-lane", turnout_source_version: "a".repeat(64) }, meta: { task_id: "turnout" } }); await flush();
+  api.get.mockRejectedValue(httpError(404, "missing")); await wq.reconcileTurnout(id);
+  expect(wq.isRetryEligible(wq.load().find((x) => x.id === id))).toBe(true);
+  api.post.mockRejectedValueOnce(httpError(403, "Barn staff only"));
+  expect(wq.retryItem(id)).toBe(true); await flush();
+  const refused = wq.load().find((x) => x.id === id);
+  expect(refused).toMatchObject({ state: "failed", authorityDenied: true });
+  expect(wq.isRetryEligible(refused)).toBe(false);
+  wq.retryFailed(); await flush(); await wq.processQueue();
+  expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+test("a refusal another tab recorded stops this tab's stale pass from resending", async () => {
+  api.post.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+  const slow = wq.enqueue("incident", { path: "/incidents", body: { title: "first" } }); await flush();
+  const other = wq.enqueue("incident", { path: "/incidents", body: { title: "second" } }); await flush();
+  expect(api.post).toHaveBeenCalledTimes(2);
+  wq.__setNextAttemptForTests(slow, 0); wq.__setNextAttemptForTests(other, 0);
+  let release; api.post.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+  const pass = wq.processQueue(); await flush();                 // snapshot holds both as queued
+  expect(api.post).toHaveBeenCalledTimes(3);
+  // Meanwhile another tab sends `other` and records the server's refusal.
+  otherTabEvent(other, { state: "failed", errorStatus: 403, authorityDenied: true });
+  release({ status: 200, data: { id: "inc_slow" } }); await pass;
+  expect(api.post).toHaveBeenCalledTimes(3);
+  expect(wq.load().find((x) => x.id === other).state).toBe("failed");
+  expect(wq.load().find((x) => x.id === slow).state).toBe("synced");
+});
+
+test("Today's task shape names only the refused tasks of a partly refused bulk", async () => {
+  const tasks = require("./taskSync");
+  api.post.mockResolvedValueOnce({ status: 200, data: { results: [{ task_id: "feed", ok: true }, { task_id: "water", ok: false, error: "Task not found" }] } });
+  const seen = []; const unsub = tasks.subscribeSyncState((q) => seen.push(q));
+  tasks.enqueueBulkComplete(["feed", "water"]); await flush(); unsub();
+  const last = seen[seen.length - 1].find((x) => x.kind === "bulk");
+  expect(last.state).toBe("failed"); expect(last.task_ids).toEqual(["water"]);
+});
+
+test("checking the saved outcome of a refused turnout item never reopens a retry", async () => {
+  api.post.mockRejectedValueOnce(httpError(403, "Barn staff only"));
+  const id = wq.enqueue("task_complete", { path: "/tasks/turnout/complete", body: { client_completion_id: "refused-turnout", turnout_source_version: "a".repeat(64) }, meta: { task_id: "turnout" } }); await flush();
+  expect(wq.load().find((x) => x.id === id)).toMatchObject({ state: "failed", authorityDenied: true });
+  api.get.mockRejectedValue(httpError(404, "missing"));
+  expect(await wq.reconcileTurnout(id)).toBe(false);
+  expect(api.get).not.toHaveBeenCalled();
+  expect(wq.isRetryEligible(wq.load().find((x) => x.id === id))).toBe(false);
+});
+
+test("a send in flight when another tab records a refusal cannot put the item back on the ladder", async () => {
+  let fail; api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  const id = wq.enqueue("incident", { path: "/incidents", body: { title: "in flight" } }); await flush();
+  otherTabEvent(id, { state: "failed", errorStatus: 403, authorityDenied: true });
+  fail(new Error("network")); await flush(); await flush();
+  expect(wq.load().find((x) => x.id === id)).toMatchObject({ state: "failed", authorityDenied: true });
+  wq.__setNextAttemptForTests(id, 0); await wq.processQueue();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a stale pass continues from the item's latest record, keeping another tab's backoff", async () => {
+  api.post.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+  const slow = wq.enqueue("incident", { path: "/incidents", body: { title: "first" } }); await flush();
+  const other = wq.enqueue("incident", { path: "/incidents", body: { title: "second" } }); await flush();
+  wq.__setNextAttemptForTests(slow, 0); wq.__setNextAttemptForTests(other, 0);
+  let release; api.post.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+  const pass = wq.processQueue(); await flush();               // snapshot holds `other` as due now
+  // Another tab sends `other`, loses the reply and backs it off.
+  otherTabEvent(other, { state: "queued", attempts: 2, nextAttemptAt: Date.now() + 60_000, unconfirmedAttempt: true, error: "network" });
+  release({ status: 200, data: { id: "inc_slow" } }); await pass;
+  expect(api.post).toHaveBeenCalledTimes(3);                   // `other` was not sent early
+  expect(wq.load().find((x) => x.id === other)).toMatchObject({ state: "queued", attempts: 2 });
 });

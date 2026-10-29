@@ -42,6 +42,7 @@ from core.config import (
     login_lockout_minutes,
     login_attempt_window_minutes,
 )
+from core.client_ip import client_ip
 from core.rate_limit import auth_rate_limiter
 from mailer import send as send_email
 from core.auth_tokens import (
@@ -260,7 +261,7 @@ async def user_safe_with_context(db, user: dict) -> dict:
 
 async def client_meta(request: Optional[Request]):
     ua = request.headers.get("user-agent") if request else None
-    ip = request.client.host if request and request.client else None
+    ip = client_ip(request)
     return ua, ip
 
 

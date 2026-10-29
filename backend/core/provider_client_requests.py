@@ -87,8 +87,14 @@ def is_expired(row: Dict[str, Any], now: Optional[datetime] = None) -> bool:
     return bool(exp) and iso(now or now_utc()) > exp
 
 
+# Decision-guard internals (core/provider_client_decision_policy.py): the
+# approval proof, the row fence and the effect ledger are never API fields.
+INTERNAL_FIELDS = frozenset({"_id", "pcl01_approval_proof", "pcl01_decision_revision",
+                             "pcl_terminal_decision", "decision_effects"})
+
+
 def view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
-    out = {k: v for k, v in row.items() if k != "_id"}
+    out = {k: v for k, v in row.items() if k not in INTERNAL_FIELDS}
     if out.get("status") == STATUS_PENDING and is_expired(row, now):
         out["status"] = STATUS_EXPIRED
     return out

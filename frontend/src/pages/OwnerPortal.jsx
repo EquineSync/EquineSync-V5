@@ -300,7 +300,8 @@ function OwnerPortalWorkspace() {
                     type="time"
                     value={form.requested_time}
                     onChange={(e) => setForm({ ...form, requested_time: e.target.value })}
-                    disabled={["half_day", "full_day"].includes(form.rental_duration)}
+                    required={form.type === "arena_use"}
+                    aria-label="Start time"
                     className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 disabled:opacity-50"
                     data-testid="arena-request-time"
                   />
@@ -352,6 +353,12 @@ function OwnerPortalWorkspace() {
                     {s.arena_name || "Arena"} · {s.requested_date || "Date TBD"} {s.requested_time || ""} · {DURATION_LABEL[s.rental_duration] || "Duration TBD"}
                   </div>
                 )}
+                {requestType === "arena_use" && s.status === "pending" && (
+                  // FF-19-R003: a request is not a booking until the barn approves it.
+                  <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`arena-request-under-review-${s.id}`}>
+                    Under review: the arena is not booked until the barn approves this request.
+                  </div>
+                )}
                 {s.status === "declined" && s.decline_reason && (
                   <div className="text-[12.5px] text-equine-inkSoft mt-1 italic">
                     Note from the barn: {s.decline_reason}
@@ -361,7 +368,9 @@ function OwnerPortalWorkspace() {
               <StatusPill tone={
                 s.status === "approved" ? "success" :
                 s.status === "declined" ? "neutral" : "warning"
-              }>{s.status}</StatusPill>
+              }>{requestType === "arena_use"
+                  ? (s.status === "pending" ? "under review" : s.status === "approved" && s.arena_projection?.state === "complete" ? "booked" : s.status)
+                  : s.status}</StatusPill>
               {s.status === "pending" && canDecide && (
                 <div className="flex items-center gap-2">
                   <button

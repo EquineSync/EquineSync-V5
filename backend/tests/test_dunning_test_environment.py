@@ -28,13 +28,17 @@ _REAL_IMPORT = builtins.__import__
 _ALLOWED_IMPORTS = frozenset({
     "__future__", "asyncio", "collections", "contextlib", "contextvars",
     "datetime", "fastapi", "logging", "re", "typing", "uuid",
+    # Pure job declarations read for the startup witness line (FF-44-R002).
+    "core.background_jobs",
 })
 _OTHER_LOOPS = (
     "DISABLE_TASK_MATERIALIZER", "DISABLE_NOTIFICATIONS", "DISABLE_OWNER_DIGEST",
     "DISABLE_OWNER_WEEKLY_RECAP", "DISABLE_AUTO_NUDGES", "DISABLE_CARE_REMINDERS",
     "DISABLE_PROVIDER_INVOICE_AUTOMATION", "DISABLE_BARN_RECURRING_AUTOMATION",
     "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER", "DISABLE_COMMUNITY_HELP_ESCALATION",
-    "DISABLE_RETENTION_JOB",
+    "DISABLE_RETENTION_JOB", "DISABLE_BREAK_GLASS", "DISABLE_ADULTHOOD_TRANSITION",
+    "DISABLE_PROVIDER_SUCCESSION_HANDOVER", "DISABLE_PROVIDER_SERVICE_PLAN_SWEEP",
+    "DISABLE_PROVIDER_DORMANCY",
 )
 
 
@@ -138,6 +142,7 @@ class _Probe:
     def __init__(self, flag, tick_raises):
         self.unexpected, self.errors, self.tasks, self.tick_calls = [], [], [], []
         self.index_results, self.skipped, self.dependency_calls = [], [], []
+        self.job_failures = []
         self.timer, self.db, self.original_store = _Timer(), _Database(), _Database()
         self.client_closed = False
         self.env = {name: "true" for name in _OTHER_LOOPS}
@@ -191,6 +196,7 @@ class _Probe:
             mark_started=lambda: self.dependency_calls.append("runtime.started"),
             mark_index_block=lambda name, ok: self.index_results.append((name, ok)),
             mark_index_block_skipped=self.skipped.append,
+            mark_job_failure=lambda name: self.job_failures.append(name),
             snapshot=lambda: {"indexes_ensured": True, "index_blocks_failed": [],
                               "index_blocks_skipped": self.skipped},
         )
@@ -205,7 +211,11 @@ class _Probe:
         core = SimpleNamespace(audit=self.audit, runtime_state=runtime,
                                fcm_push=SimpleNamespace(fcm_configured=lambda: False),
                                horse_ledger_grants=SimpleNamespace(
-                                   ensure_horse_ledger_grant_indexes=ensure("horse_ledger_grants")))
+                                   ensure_horse_ledger_grant_indexes=ensure("horse_ledger_grants")),
+                               identity_duplicates=SimpleNamespace(
+                                   ensure_indexes=ensure("identity_duplicates")),
+                               agreement_texts=SimpleNamespace(
+                                   ensure_indexes=ensure("agreement_texts")))
         imports = {
             "asyncio": SimpleNamespace(sleep=self.timer.sleep, create_task=self.create_task),
             "os": SimpleNamespace(environ=self.env), "logging": logging, "core": core,

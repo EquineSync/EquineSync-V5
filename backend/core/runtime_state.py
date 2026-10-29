@@ -50,6 +50,20 @@ INDEX_BLOCKS = (
     "retention",            # FD-2026-09-09-20 legal-hold / retention-run indexes (only when the job is enabled)
 )
 
+# FF-44-R006: background jobs whose loop iterations report failures here.
+# Names match core/background_jobs.py where that registry exists. A failure
+# is counted and timestamped; it never changes readiness status (a job that
+# fails one pass keeps running and may recover), but it is visible on
+# /api/health/ready and to whoever is answering an incident.
+JOB_NAMES = (
+    "task_materializer", "notifications", "owner_digest", "owner_weekly_recap", "auto_nudges",
+    "care_reminders", "provider_invoice_automation", "barn_recurring_automation",
+    "trainer_invoice_automation", "subscription_email_dispatcher", "dunning_tick",
+    "community_help_escalation", "retention_job", "break_glass", "adulthood_transition", "inbox_recurrence",
+    "tack_loan_overdue", "provider_succession_handover", "provider_service_plan_sweep",
+    "provider_dormancy", "liveness_db_watchdog",
+)
+
 # Sentinel for a block that was deliberately not run because its feature is
 # disabled by configuration. Distinct from True/False/None on purpose so the
 # readiness snapshot can list it separately.
@@ -60,12 +74,23 @@ _started_monotonic: Optional[float] = None
 # Per-block outcome: None = not run yet, True = ensured, False = failed,
 # SKIPPED = disabled by configuration (nothing to ensure).
 _index_blocks: Dict[str, object] = {name: None for name in INDEX_BLOCKS}
+_job_failures: Dict[str, Dict[str, object]] = {}
 
 
 def mark_started() -> None:
     global _started_at_iso, _started_monotonic
     _started_at_iso = datetime.now(timezone.utc).isoformat()
     _started_monotonic = time.monotonic()
+
+
+def mark_job_failure(name: str) -> None:
+    """Count one failed iteration of a background job. Never raises for a
+    known job, so the loop's own error handling is not disturbed."""
+    if name not in JOB_NAMES:
+        raise KeyError(f"unknown background job: {name!r}")
+    row = _job_failures.setdefault(name, {"count": 0, "last_failed_at": None})
+    row["count"] = int(row["count"]) + 1
+    row["last_failed_at"] = datetime.now(timezone.utc).isoformat()
 
 
 def mark_index_block(name: str, ok: bool) -> None:
@@ -123,6 +148,7 @@ def reset_for_tests() -> None:
     _started_monotonic = None
     for name in INDEX_BLOCKS:
         _index_blocks[name] = None
+    _job_failures.clear()
 
 
 def snapshot() -> dict:
@@ -137,4 +163,5 @@ def snapshot() -> dict:
         "index_blocks_failed": failed_index_blocks(),
         "index_blocks_skipped": skipped_index_blocks(),
         "index_blocks_pending": [name for name in INDEX_BLOCKS if _index_blocks[name] is None],
+        "job_failures": {name: dict(row) for name, row in sorted(_job_failures.items())},
     }

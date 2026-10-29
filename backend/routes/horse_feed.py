@@ -24,6 +24,24 @@ class MealSwitchIn(BaseModel):
     on: bool
 
 
+def w1_assignment_input(raw):
+    """Explicit new-input seam; the legacy on-only body is never promoted."""
+    from core.care_instruction_versions import HayAssignmentIn
+    return HayAssignmentIn.model_validate(raw)
+
+
+def build_w1_router(*, db, get_current_user):
+    """Deliberately unmounted pending the exact Care transport/authority binding.
+
+    W0 has Care's A1 POST gate, independent R1 and fresh local projection. P0
+    has original selectors/acknowledged claims but different recovery rules.
+    Neither difference is silently activated by this domain-source increment.
+    """
+    from core.care_instruction_versions import require_w1_readiness, CareAssignmentHeld
+    require_w1_readiness(db)
+    raise CareAssignmentHeld("care_transport_and_commit_owner_unbound")
+
+
 def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     router = APIRouter(tags=["horse-feed"])
     engine = TaskEngine(db, analytics_track)

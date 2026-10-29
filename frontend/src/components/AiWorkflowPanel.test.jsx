@@ -204,3 +204,24 @@ test("failure classification never turns A4 provider uncertainty into retry guid
   expect(screen.queryByText("The provider declined to prepare this suggestion.")).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
+test("a unit shows its provenance as an inference and what it needs clarified (FF-38-R003)", async () => {
+  const tracked = { ...unit("A"), provenance: { basis: "ai_inferred", source_type: "photo_inventory", draft_generated_at: "2026-10-25T10:00:00Z", model_reported_date: "2026-07-02", source_reference: "left shelf" },
+    clarifications: [{ field: "unit", reason: "A counted quantity needs its unit." }] };
+  current = workflow({ units: [tracked] });
+  await open();
+  expect(screen.getByTestId("ai-workflow-unit-provenance-A")).toHaveTextContent("not a recorded fact");
+  expect(screen.getByTestId("ai-workflow-unit-provenance-A")).toHaveTextContent("Draft generated 2026-10-25");
+  expect(screen.getByTestId("ai-workflow-unit-provenance-A")).toHaveTextContent("Date the draft reported: 2026-07-02 (unverified)");
+  expect(screen.getByTestId("ai-workflow-unit-provenance-A")).toHaveTextContent("left shelf");
+  expect(screen.getByTestId("ai-workflow-unit-clarifications-A")).toHaveTextContent("A counted quantity needs its unit.");
+});
+test("a unit whose source was removed shows no values and cannot be reviewed or selected (FF-38-R014)", async () => {
+  const gone = { ...unit("A"), fields: null, source_removed: true, capabilities: { can_review: false, can_confirm: false, can_cancel: true } };
+  current = workflow({ units: [gone, unit("B")] });
+  await open();
+  expect(screen.getByTestId("ai-workflow-unit-source-removed-A")).toHaveTextContent("values are hidden");
+  expect(screen.getByRole("heading", { name: "Removed source" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Select A for official save")).toBeDisabled();
+  expect(screen.queryByText("Save private review for A")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Select B for official save")).not.toBeDisabled();
+});

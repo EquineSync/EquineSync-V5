@@ -20,7 +20,8 @@ export const subscribeSyncState = (fn) => wq.subscribe((q) => fn(q.filter(isTask
 const _legacyShape = (x) => ({
   ...x,
   task_id: x.meta?.task_id,
-  task_ids: x.meta?.task_ids,
+  // A partly refused bulk answers only for the tasks the server refused.
+  task_ids: x.failedTaskIds || x.meta?.task_ids,
   kind: x.kind === "task_bulk_complete" ? "bulk" : "single",
   action: x.kind === "task_skip" ? "skip" : "complete",
 });
@@ -67,7 +68,8 @@ export const enqueueBulkComplete = (task_ids, { shared_note, turnout_task_ids = 
 };
 
 export const getPendingForTask = (task_id) =>
-  wq.getPending((x) => isTaskItem(x) && (x.meta?.task_id === task_id || x.meta?.task_ids?.includes(task_id))).map(_legacyShape);
+  wq.getPending((x) => isTaskItem(x) && (x.meta?.task_id === task_id || x.meta?.task_ids?.includes(task_id))).map(_legacyShape)
+    .filter((x) => x.task_id === task_id || x.task_ids?.includes(task_id));
 
 export const getQueueSummary = () => {
   const q = wq.load().filter(isTaskItem);

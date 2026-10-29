@@ -17,7 +17,7 @@ from typing import Any, Dict, List
 
 from core.minor_safety import (
     MINOR_STATUS_ADULT, MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13, MINOR_STATUS_UNKNOWN,
-    load_verified_guardian_linked_students, minor_status_from_birthdate,
+    load_verified_guardian_linked_students, minor_status_for_student, minor_status_from_birthdate,
 )
 from core.tenancy import barn_filter
 
@@ -39,6 +39,60 @@ def rider_is_adult(rider: Dict[str, Any]) -> bool:
         return False
 
 
+_ENDED_PROFILE = frozenset({"deleted", "archived", "inactive"})
+
+
+async def adult_on_every_record(db, rider: Dict[str, Any]) -> bool:
+    """Whether a rider may be reached through a paying account link.
+
+    Adult only when every recorded fact agrees, and at least one says so:
+    the row's ``minor_status`` (if recorded; "unknown" is unrecorded) is
+    adult; its date of birth, if recorded, gives adult, and then decides over
+    any typed ``age``; with no date of birth, a typed age is 18 or over; and
+    its linked student profile (if any) is a single, current, adult profile in
+    the rider's barn. Anything missing, contradictory, duplicated, ended or
+    unscoped fails closed: a minor is reached only through a verified guardian
+    link, never an account link (27 Oct 2026).
+
+    ``db`` may be the database or a transaction ``Store``.
+    """
+    status = str(rider.get("minor_status") or "").strip().lower()
+    if status == MINOR_STATUS_UNKNOWN:
+        status = ""                       # "unknown" is unrecorded, as every other module reads it
+    if status and status != MINOR_STATUS_ADULT:
+        return False
+    birthdate = rider.get("birthdate")
+    if birthdate:
+        # A date of birth wins over a typed age (minor_status_for_rider_fields):
+        # it stays right as the rider gets older, so an aged-out adult's old
+        # typed age does not hide them. An unreadable one fails closed.
+        if minor_status_from_birthdate(birthdate) != MINOR_STATUS_ADULT:
+            return False
+    else:
+        age = rider.get("age")
+        if age is not None:
+            try:
+                if int(age) < 18:
+                    return False
+            except (TypeError, ValueError):
+                return False
+        if not (status == MINOR_STATUS_ADULT or age is not None):
+            return False
+    profile_id = rider.get("student_profile_id")
+    if not profile_id:
+        return True
+    if not rider.get("barn_id"):
+        return False
+    profiles = await db["student_profiles"].find(
+        {"id": profile_id, "barn_id": rider["barn_id"]}, {"_id": 0}).to_list(2)
+    if len(profiles) != 1:
+        return False
+    profile = profiles[0]
+    if profile.get("deleted_at") or str(profile.get("status") or "").lower() in _ENDED_PROFILE:
+        return False
+    return minor_status_for_student(profile) == MINOR_STATUS_ADULT
+
+
 async def riders_visible_to(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The riders a non-staff account may act for, newest first."""
     uid = str(user.get("id") or "")
@@ -55,7 +109,7 @@ async def riders_visible_to(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     for rider in rows:
         if rider.get("student_profile_id") and str(rider["student_profile_id"]) in student_ids:
             out.append(rider)
-        elif uid and rider.get("account_user_id") == uid and rider_is_adult(rider):
+        elif uid and rider.get("account_user_id") == uid and await adult_on_every_record(db, rider):
             out.append(rider)
     return out
 

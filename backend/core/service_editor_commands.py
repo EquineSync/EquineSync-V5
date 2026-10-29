@@ -124,6 +124,10 @@ def arena_reservation_data(row):
 
 async def check_arena_availability(db,barn_id,data):
     from routes.backlog import _classify_arena_conflicts
+    from core import arena_admission,arena_resources
+    if arena_resources.enabled():
+        # FF-19: the same arena record, local-time holds and rows as the approval itself.
+        return await arena_admission.classify(db,barn_id,data,None,source_request_id=data['source_request_id'])
     rows=await db.arena_schedule_blocks.find({'barn_id':barn_id,'archived_at':{'$exists':False},'data.date':data['date'],'data.source_request_id':{'$ne':data['source_request_id']}},{'_id':0}).to_list(10001)
     if len(rows)>10000:raise HTTPException(409,'Arena inventory requires review')
     conflict=_classify_arena_conflicts(data,rows)

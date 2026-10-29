@@ -206,7 +206,9 @@ async def sync_dunning_state(
                 "dunning_restored_at": now_iso,
             }},
         )
-        if barn_id:
+        from core.billing_workspace import subscription_holds_barn
+        if barn_id and await subscription_holds_barn(db, barn_id, (sub.get("id"), subscription_id)):
+            # Only the barn's own subscription lifts its restriction.
             await db.barns.update_one(
                 {"id": barn_id},
                 {"$set": {"dunning_restricted": False, "dunning_stage": STAGE_NONE}},
@@ -254,7 +256,10 @@ async def sync_dunning_state(
 
     await db.subscriptions.update_one({"stripe_subscription_id": subscription_id}, {"$set": set_doc})
 
-    if barn_id:
+    from core.billing_workspace import subscription_holds_barn
+    if barn_id and await subscription_holds_barn(db, barn_id, (sub.get("id"), subscription_id)):
+        # Only the subscription the barn points at mirrors its stage there:
+        # a personal plan attached to a facility never restricts the facility.
         # Mirrors the stage onto the barn doc itself (not just the
         # subscription) so /auth/me can attach it to every request without
         # a second collection join -- same reasoning as core/tenancy.py's

@@ -1,9 +1,11 @@
 import AiExtractionFailure, { extractionFailureMessage } from "../components/AiExtractionFailure";
 import InventorySourceObservation from "../components/InventorySourceObservation";
-import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
+import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource, inventoryReviewEntries,
+  savedInventoryRow, partName, MERGED_PREFIX, SPLIT_PREFIX } from "../lib/aiInventoryReview";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, Edit3, FileSearch, FileUp, PackageCheck, RefreshCw, ShieldCheck, Sparkles, XCircle } from "lucide-react";
 import { toast } from "sonner";
+import { Link } from "react-router-dom";
 import { activeBarn, api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import OfficialRecordsSection from "../components/OfficialRecordsSection";
@@ -16,6 +18,9 @@ import AiWorkflowPanel from "../components/AiWorkflowPanel";
 import CareHandoffPanel from "../components/CareHandoffPanel";
 import { FinancialObservationHandoff } from "../components/FinancialImportObservations";
 import AiProviderPersistence, { AiPersistenceDisclosure } from "../components/AiProviderPersistence";
+import InboxGmailEntry from "../components/InboxGmailEntry";
+import DictationButton from "../components/DictationButton";
+import { CAPTURE_ORIGIN } from "../native/dictation";
 
 // G1 A15 (V5F-137): where a draft came from, without the filename or the text.
 const provenanceLine = (source) => {
@@ -81,6 +86,13 @@ const REVIEW_CHECKLIST = [
   "Do not use AI health drafts as diagnosis, treatment, medication, emergency triage, or provider-message instructions.",
   "Use official save only for Founder-approved inventory and work-ticket lanes.",
 ];
+
+const LANE_STATE_LABELS = { available: "Available", not_configured: "Not configured", not_activated: "Off here", budget_exhausted: "Today's limit used" };
+const LANE_EFFECT_LABELS = {
+  private_draft_only: "a private draft only", create_reviewed_inventory_records: "new inventory records after your review",
+  create_open_work_tickets: "open work tickets after your review (not proof the work was done)",
+  unsent_invoice_drafts_only: "unsent invoice drafts only", private_review_only: "a private proposal only",
+};
 
 const OFFICIAL_SAVE_LANES = {
   inventory_supply: {
@@ -406,7 +418,6 @@ const candidateFieldValue = (candidate, field, fallback = "Needs review") => {
 // Notes and recovery controls belong to the exact suggestions being reviewed.
 // A new output version must not inherit the previous version's private input.
 const reviewKeyFor = (job) => `${job.id}:${job.output_version}`;
-const candidateKeyFor = (job, index) => `${job.id}:${job.output_version}:${index}`;
 
 const saveCandidateKeyFor = (job, lane, index) => `${job.id}:${job.output_version}:${lane}:${index}`;
 
@@ -486,6 +497,10 @@ function AiWorkspace({ recoveryUser }) {
   const [error, setError] = useState(null);
   const [sourceType, setSourceType] = useState("invoice");
   const [sourceText, setSourceText] = useState("");
+  // FF-48-R002: set when on-device dictation filled the box; sent as provenance only.
+  const [captureOrigin, setCaptureOrigin] = useState(null);
+  useEffect(() => { if (!sourceText) setCaptureOrigin(null); }, [sourceText]);
+  const [dictating, setDictating] = useState(false);
   const [prompt, setPrompt] = useState(defaultPromptFor("invoice"));
   const [file, setFile] = useState(null);
   const [attachment, setAttachment] = useState(null);
@@ -507,6 +522,9 @@ function AiWorkspace({ recoveryUser }) {
   const savingRequests = useRef(new Set());
   const [saveErrors, setSaveErrors] = useState({});
   const [usagePolicy, setUsagePolicy] = useState(null);
+  // FF-38-R001: null means the lane registry is off; the page then keeps its
+  // static presentation. An array is the server's list of eligible lanes.
+  const [laneRegistry, setLaneRegistry] = useState(null);
 
   const sourceSnapshot = useMemo(() => ({ sourceType, sourceText, prompt, attachment, pendingCreate }), [sourceType, sourceText, prompt, attachment, pendingCreate]);
   const intakeRecovery = useProtectedDraft({
@@ -532,9 +550,10 @@ function AiWorkspace({ recoveryUser }) {
     setLoading(true);
     setError(null);
     try {
-      const [jobsResponse, usageResponse] = await Promise.all([
+      const [jobsResponse, usageResponse, lanesResponse] = await Promise.all([
         api.get("/ai/draft-jobs?limit=25"),
         api.get("/ai/draft-jobs/usage-policy").catch(() => null),
+        api.get("/ai/lanes").catch(() => null),
       ]);
       if (!current()) return;
       const nextJobs = [...(jobsResponse.data.jobs || [])];
@@ -569,6 +588,7 @@ function AiWorkspace({ recoveryUser }) {
       setJobs(nextJobs);
       setHistoricalDrafts(history);
       setUsagePolicy(usageResponse?.data?.usage || null);
+      setLaneRegistry(Array.isArray(lanesResponse?.data?.lanes) ? lanesResponse.data.lanes : null);
     } catch (err) {
       if (current()) setError(err?.response?.data?.detail || "Could not load AI draft queue.");
     } finally {
@@ -590,7 +610,21 @@ function AiWorkspace({ recoveryUser }) {
     setPrompt(defaultPromptFor(nextType));
   };
 
+  // FF-38-R013: an enforced, fully used job allowance is a known refusal.
+  // Token and volume limits depend on the request, so the server decides those.
+  // A policy read before the daily (UTC) reset is stale; let the server decide.
+  const jobBudgetSpent = Boolean(usagePolicy?.enforcement_enabled && usagePolicy?.daily_job_limit && usagePolicy?.remaining_jobs === 0
+    && usagePolicy?.date === new Date().toISOString().slice(0, 10));
+  const laneById = laneRegistry ? Object.fromEntries(laneRegistry.map((lane) => [lane.id, lane])) : null;
+  const draftLane = laneById?.draft_extraction || null;
+  const draftLaneBlocked = Boolean(laneById && (!draftLane || draftLane.state !== "available"));
+  const offeredSourceTypes = laneById ? SOURCE_TYPES.filter(([key]) => draftLane?.source_types?.includes(key)) : SOURCE_TYPES;
+  const saveLaneOffered = (lane) => !laneById || Boolean(laneById[lane]);
   const createDraft = async () => {
+    if (dictating) {
+      setCreateCheckMessage("Stop or cancel dictation first, then check the words in the box.");
+      return;
+    }
     if (creatingRequest.current) return false;
     if (pendingCreate) return checkExtraction();
     if (attachment && !file && attachment.status !== "confirmed") { toast.error("Reattach the file before creating this extraction; its bytes were not saved with the private draft."); return false; }
@@ -656,6 +690,7 @@ function AiWorkspace({ recoveryUser }) {
         requested_output: "draft_extraction",
         prompt,
         ...(sourceId ? { source_id: sourceId } : { source_text: sourceText }),
+        ...(captureOrigin && !sourceId && sourceType === "voice_transcript" ? { capture_origin: captureOrigin } : {}),
       });
       if (!current()) return false;
       if (!["draft_ready", "draft_needs_manual_review"].includes(created.data?.job?.status)) {
@@ -677,7 +712,9 @@ function AiWorkspace({ recoveryUser }) {
       const detail = err?.response?.data?.detail;
       const heldImageAdmission = jobAttempted && [400, 429].includes(err?.response?.status)
         && detail?.code === "image_admission_requires_reconciliation";
-      if (!jobAttempted || ([400, 401, 403, 404, 422, 429].includes(err?.response?.status) && !heldImageAdmission)) setPendingCreate(null);
+      // A server that says it called no provider is a definite refusal at any status.
+      const definiteRefusal = detail?.provider_called === false && !heldImageAdmission;
+      if (!jobAttempted || definiteRefusal || ([400, 401, 403, 404, 422, 429].includes(err?.response?.status) && !heldImageAdmission)) setPendingCreate(null);
       if (heldImageAdmission) setCreateCheckMessage(detail.message);
       toast.error(acknowledged ? "The extraction was created. Refresh the review list; do not create it again." : (typeof detail === "string" ? detail : detail?.message) || err?.message || "Could not create draft extraction.");
       return acknowledged;
@@ -764,11 +801,11 @@ function AiWorkspace({ recoveryUser }) {
 
   const buildOfficialSaveItems = (job, lane) => {
     if (lane === "inventory_supply") {
-      return inventoryCandidatesFor(job).map((candidate, index) => {
-        const disposition = candidateDisposition[candidateKeyFor(job, index)];
-        const edits = candidateEdits[candidateKeyFor(job, index)] || {};
-        const display = inventoryReviewFields(job.source_type, candidate, edits, retainedProposalOnly(job));
-        if (disposition === "rejected" || disposition === "duplicate") return null;
+      return inventoryRowsFor(job).map((row) => {
+        const disposition = candidateDisposition[row.key];
+        const edits = candidateEdits[row.key] || {};
+        const display = inventoryReviewFields(job.source_type, row.candidate, edits, retainedProposalOnly(job));
+        if (!savedInventoryRow(row, disposition)) return null;
         return {
           name: candidateFieldValue(display, "item_name", ""),
           category: candidateFieldValue(display, "category", "uncategorized"),
@@ -807,14 +844,30 @@ function AiWorkspace({ recoveryUser }) {
       return;
     }
     if (!pendingSaves.current[job.id] && lane === "inventory_supply" && isObservedInventorySource(job.source_type)
-      && inventoryCandidatesFor(job).some((candidate, index) => {
-        const key = candidateKeyFor(job, index);
-        if (["rejected", "duplicate"].includes(candidateDisposition[key])) return false;
-        const fields = inventoryReviewFields(job.source_type, candidate, candidateEdits[key]);
+      && inventoryRowsFor(job).some((row) => {
+        const key = row.key;
+        if (!savedInventoryRow(row, candidateDisposition[key])) return false;
+        const fields = inventoryReviewFields(job.source_type, row.candidate, candidateEdits[key]);
         return hasCurrentQuantity(fields.quantity) && !quantityAcknowledged[key];
       })) {
       toast.error("Verify each entered current quantity before confirming. Leave unknown stock blank.");
       return;
+    }
+    if (!pendingSaves.current[job.id] && lane === "inventory_supply") {
+      // Split parts saved under one name would be skipped as duplicates of each other.
+      const seen = new Set();
+      const clash = inventoryRowsFor(job).filter((row) => row.splitPart && savedInventoryRow(row, candidateDisposition[row.key]))
+        .some((row) => {
+          const fields = inventoryReviewFields(job.source_type, row.candidate, candidateEdits[row.key]);
+          const name = `${row.sourceIndex}|${String(fields.item_name || "").trim().toLowerCase()}|${fields.category || ""}|${fields.storage_location || ""}`;
+          if (seen.has(name)) return true;
+          seen.add(name);
+          return false;
+        });
+      if (clash) {
+        toast.error("Give each split part its own name before saving, or they will be saved as one item.");
+        return;
+      }
     }
     const payload = pendingSaves.current[job.id] || {
       lane,
@@ -895,10 +948,14 @@ function AiWorkspace({ recoveryUser }) {
     }
   };
 
-  const updateCandidateEdit = (job, index, field, value) => {
+  // Review rows: one per candidate, or per part of a split one (FF-05-R006).
+  const inventoryRowsFor = (job) => inventoryReviewEntries(inventoryCandidatesFor(job),
+    (suffix) => candidateDisposition[`${job.id}:${job.output_version}:${suffix}`])
+    .map((row) => ({ ...row, key: `${job.id}:${job.output_version}:${row.suffix}` }));
+
+  const updateCandidateEdit = (job, key, field, value) => {
     if (pendingSaves.current[job.id]) return;
     if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
-    const key = candidateKeyFor(job, index);
     setCandidateDisposition((current) => {
       if (current[key] !== "locally_reviewed") return current;
       const next = { ...current };
@@ -914,14 +971,58 @@ function AiWorkspace({ recoveryUser }) {
     }));
   };
 
-  const markCandidateDisposition = (job, index, disposition) => {
+  const markCandidateDisposition = (job, key, disposition) => {
     if (pendingSaves.current[job.id]) return;
     if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
-    const key = candidateKeyFor(job, index);
     setCandidateDisposition((current) => ({
       ...current,
       [key]: disposition,
     }));
+  };
+
+  // Split a candidate into two parts that start from what was already edited
+  // on it, each with its own name and an unknown count. A candidate that
+  // others were merged into must have those merges undone first.
+  const splitCandidate = (job, row) => {
+    if (pendingSaves.current[job.id]) return;
+    if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
+    const parent = candidateEdits[row.key] || {};
+    const name = parent.item_name || row.candidate.item_name || row.candidate.name;
+    setCandidateEdits((current) => ({
+      ...current,
+      [`${row.key}.1`]: { ...parent, item_name: partName(name, 1), quantity: "" },
+      [`${row.key}.2`]: { ...parent, item_name: partName(name, 2), quantity: "" },
+    }));
+    setCandidateDisposition((current) => ({ ...current, [row.key]: `${SPLIT_PREFIX}2` }));
+  };
+
+  // Undo a split: the parts' own edits and decisions go with them.
+  const undoSplit = (job, row) => {
+    if (pendingSaves.current[job.id]) return;
+    if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
+    const prefix = `${job.id}:${job.output_version}:`;
+    const parentKey = `${prefix}${row.sourceIndex}`;
+    const partPrefix = `${parentKey}.`;
+    const keep = (entries) => Object.fromEntries(Object.entries(entries).filter(([key]) => !key.startsWith(partPrefix)));
+    setCandidateEdits((current) => keep(current));
+    setQuantityAcknowledged((current) => keep(current));
+    setCandidateDisposition((current) => {
+      const next = keep(current);
+      delete next[parentKey];
+      // Anything merged into a part that no longer exists is unmerged.
+      return Object.fromEntries(Object.entries(next).filter(([, value]) =>
+        !(typeof value === "string" && value.startsWith(`${MERGED_PREFIX}${row.sourceIndex}.`))));
+    });
+  };
+
+  const clearDisposition = (job, key) => {
+    if (pendingSaves.current[job.id]) return;
+    if (officialSaveConfirm?.jobId === job.id) cancelOfficialSaveConfirm();
+    setCandidateDisposition((current) => {
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
   };
 
   const retainedProposalOnly = (job) => job.review_status !== "pending_review" || Boolean(job.save_reconciliation);
@@ -939,6 +1040,7 @@ function AiWorkspace({ recoveryUser }) {
           </button>
         }
       />
+      <InboxGmailEntry />
 
       <AiWorkflowPanel enabled={Boolean(recoveryUser?.id)} onRecordsChanged={() => { setWorkflowRecordRevision((value) => value + 1); loadJobs(); }} />
 
@@ -997,7 +1099,23 @@ function AiWorkspace({ recoveryUser }) {
           <div className="flex items-start gap-3">
             <FileSearch className="w-5 h-5 text-equine-icyLight mt-0.5 flex-shrink-0" />
             <div className="min-w-0">
-              <div className="label-eyebrow-muted mb-3">Pilot Review Lanes</div>
+              <div className="label-eyebrow-muted mb-3">{laneRegistry ? "Your AI Lanes" : "Pilot Review Lanes"}</div>
+              {laneRegistry ? (
+                <ul className="space-y-2" data-testid="ai-lane-registry">
+                  {laneRegistry.map((lane) => (
+                    <li key={lane.id} data-testid={`ai-lane-${lane.id}`} className="text-[13px] text-equine-inkMuted">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-equine-ink font-semibold">{lane.label}</span>
+                        <StatusPill tone={lane.state === "available" ? "success" : "warning"} data-testid={`ai-lane-state-${lane.id}`}>
+                          {LANE_STATE_LABELS[lane.state] || "Unavailable"}
+                        </StatusPill>
+                      </div>
+                      <div>{lane.task} Effect: {LANE_EFFECT_LABELS[lane.effect] || lane.effect}. Reviewer: {lane.reviewer}.</div>
+                      {lane.reason && <div data-testid={`ai-lane-reason-${lane.id}`}>{lane.reason}{lane.manual_path ? <> <Link to={lane.manual_path}>Manual path</Link></> : null}</div>}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
               <div className="flex flex-wrap gap-2">
                 {REVIEW_LANES.map((lane) => (
                   <StatusPill
@@ -1009,6 +1127,7 @@ function AiWorkspace({ recoveryUser }) {
                   </StatusPill>
                 ))}
               </div>
+              )}
             </div>
           </div>
         </Card>
@@ -1068,7 +1187,7 @@ function AiWorkspace({ recoveryUser }) {
               onChange={(event) => onSourceTypeChange(event.target.value)}
               value={sourceType}
             >
-              {SOURCE_TYPES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              {offeredSourceTypes.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </div>
 
@@ -1105,17 +1224,29 @@ function AiWorkspace({ recoveryUser }) {
                   placeholder="Paste a voice-note transcript, ride summary, lesson schedule, or short invoice text."
                   value={sourceText}
                 />
+                {sourceType === "voice_transcript" && (
+                  <DictationButton
+                    disabled={creating || Boolean(pendingCreate)}
+                    onActiveChange={setDictating}
+                    onText={(text) => { setSourceText((now) => (now.trim() ? `${now.trim()} ${text}` : text)); setCaptureOrigin(CAPTURE_ORIGIN); }}
+                  />
+                )}
               </div>
             </div>
             <button
               className="btn-primary inline-flex items-center gap-2 disabled:opacity-50"
               data-testid="ai-draft-create"
-              disabled={creating}
+              disabled={creating || (!pendingCreate && (jobBudgetSpent || draftLaneBlocked))}
               onClick={createDraft}
               type="button"
             >
               <FileUp className="w-4 h-4" /> {creating ? (pendingCreate ? "Checking extraction..." : "Creating draft...") : pendingCreate ? "Check extraction" : "Create draft extraction"}
             </button>
+            {!pendingCreate && jobBudgetSpent && (
+              <p className="text-[12px] text-equine-inkMuted mt-2" data-testid="ai-draft-budget-spent">
+                Today's AI draft limit is used. Nothing more is sent to the AI provider today; enter verified details manually in the usual record screen.
+              </p>
+            )}
           </div>
         </div>
       </Card>
@@ -1405,7 +1536,7 @@ function AiWorkspace({ recoveryUser }) {
                         Only Lane 1 inventory/supply and Lane 2 work-ticket records can be saved here. Health, billing, legal, notifications, and calendar changes remain blocked from this action.
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        {inventoryCandidatesFor(job).length > 0 && (
+                        {inventoryCandidatesFor(job).length > 0 && saveLaneOffered("inventory_supply") && (
                           <button
                             className="btn-secondary inline-flex items-center gap-1.5 disabled:opacity-50"
                             data-testid={`ai-draft-official-save-open-inventory-${job.id}`}
@@ -1416,7 +1547,7 @@ function AiWorkspace({ recoveryUser }) {
                             <PackageCheck className="w-3.5 h-3.5" /> {OFFICIAL_SAVE_LANES.inventory_supply.label}
                           </button>
                         )}
-                        {workCandidatesFor(job).length > 0 && (
+                        {workCandidatesFor(job).length > 0 && saveLaneOffered("work_task_repair") && (
                           <button
                             className="btn-secondary inline-flex items-center gap-1.5 disabled:opacity-50"
                             data-testid={`ai-draft-official-save-open-work-${job.id}`}
@@ -1499,11 +1630,26 @@ function AiWorkspace({ recoveryUser }) {
                     </StatusPill>
                   </div>
                   <div className="space-y-3">
-                    {inventoryCandidatesFor(job).map((candidate, index) => {
-                      const editKey = candidateKeyFor(job, index);
+                    {inventoryRowsFor(job).map((row, index, rows) => {
+                      const { candidate } = row;
+                      const editKey = row.key;
                       const edits = candidateEdits[editKey] || {};
                       const disposition = candidateDisposition[editKey] || "needs_review";
                       const display = inventoryReviewFields(job.source_type, candidate, edits, retainedProposalOnly(job));
+                      if (row.mergedInto) {
+                        const target = rows.find((other) => other.suffix === row.mergedInto);
+                        return (
+                          <div key={editKey} className="rounded-lg border border-equine-cloud bg-white/60 p-3 text-[12.5px] text-equine-inkMuted"
+                            data-testid={`ai-draft-inventory-candidate-${job.id}-${index}`}>
+                            <span data-testid={`ai-draft-inventory-merged-${job.id}-${index}`}>
+                              {candidateFieldValue(display, "item_name", "Unnamed candidate")} is merged into {candidateFieldValue(target?.candidate || {}, "item_name", "another candidate")} as the same item.
+                            </span>{" "}
+                            <button type="button" className="underline" disabled={reviewLocked(job)}
+                              data-testid={`ai-draft-inventory-unmerge-${job.id}-${index}`}
+                              onClick={() => clearDisposition(job, editKey)}>Undo merge</button>
+                          </div>
+                        );
+                      }
                       return (
                         <div
                           key={editKey}
@@ -1548,7 +1694,7 @@ function AiWorkspace({ recoveryUser }) {
                                   disabled={reviewLocked(job)}
                                   onChange={(event) => {
                                     if (field === "quantity") setQuantityAcknowledged((old) => ({ ...old, [editKey]: false }));
-                                    updateCandidateEdit(job, index, field, event.target.value);
+                                    updateCandidateEdit(job, editKey, field, event.target.value);
                                   }}
                                   value={candidateFieldValue(display, field, "")}
                                 />
@@ -1575,7 +1721,7 @@ function AiWorkspace({ recoveryUser }) {
                               className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
                               data-testid={`ai-draft-inventory-mark-reviewed-${job.id}-${index}`}
                               disabled={reviewLocked(job)}
-                              onClick={() => markCandidateDisposition(job, index, "locally_reviewed")}
+                              onClick={() => markCandidateDisposition(job, editKey, "locally_reviewed")}
                               type="button"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" /> Mark reviewed
@@ -1584,7 +1730,7 @@ function AiWorkspace({ recoveryUser }) {
                               className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
                               data-testid={`ai-draft-inventory-mark-duplicate-${job.id}-${index}`}
                               disabled={reviewLocked(job)}
-                              onClick={() => markCandidateDisposition(job, index, "duplicate")}
+                              onClick={() => markCandidateDisposition(job, editKey, "duplicate")}
                               type="button"
                             >
                               <Edit3 className="w-3.5 h-3.5" /> Mark duplicate
@@ -1593,11 +1739,53 @@ function AiWorkspace({ recoveryUser }) {
                               className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
                               data-testid={`ai-draft-inventory-mark-rejected-${job.id}-${index}`}
                               disabled={reviewLocked(job)}
-                              onClick={() => markCandidateDisposition(job, index, "rejected")}
+                              onClick={() => markCandidateDisposition(job, editKey, "rejected")}
                               type="button"
                             >
                               <XCircle className="w-3.5 h-3.5" /> Reject candidate
                             </button>
+                            {job.source_type === "photo_inventory" && !row.splitPart && !row.mergedFrom.length && (
+                              <button
+                                className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
+                                data-testid={`ai-draft-inventory-split-${job.id}-${index}`}
+                                disabled={reviewLocked(job)}
+                                onClick={() => splitCandidate(job, row)}
+                                type="button"
+                              >
+                                Split into two items
+                              </button>
+                            )}
+                            {row.splitPart && row.splitPart.part === 1 && (
+                              <button
+                                className="btn-secondary inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px]"
+                                data-testid={`ai-draft-inventory-unsplit-${job.id}-${index}`}
+                                disabled={reviewLocked(job)}
+                                onClick={() => undoSplit(job, row)}
+                                type="button"
+                              >
+                                Undo split
+                              </button>
+                            )}
+                            {job.source_type === "photo_inventory" && !row.mergedFrom.length
+                              && rows.some((other) => other.suffix !== row.suffix && !other.mergedInto
+                                && !["rejected", "duplicate"].includes(candidateDisposition[other.key])) && (
+                              <select
+                                className="rounded-lg border border-equine-cloud bg-white px-2 py-1.5 text-[12.5px] text-equine-ink"
+                                aria-label={`Merge ${candidateFieldValue(display, "item_name", "this candidate")} into another candidate`}
+                                data-testid={`ai-draft-inventory-merge-${job.id}-${index}`}
+                                disabled={reviewLocked(job)}
+                                value=""
+                                onChange={(event) => event.target.value && markCandidateDisposition(job, editKey, `${MERGED_PREFIX}${event.target.value}`)}
+                              >
+                                <option value="">Same item as…</option>
+                                {rows.map((other, position) => ({ other, position })).filter(({ other }) => other.suffix !== row.suffix
+                                  && !other.mergedInto && !["rejected", "duplicate"].includes(candidateDisposition[other.key])).map(({ other, position }) => (
+                                  <option key={other.suffix} value={other.suffix}>
+                                    {`${position + 1}. ${candidateFieldValue(inventoryReviewFields(job.source_type, other.candidate, candidateEdits[other.key] || {}, retainedProposalOnly(job)), "item_name", "Unnamed candidate")}`}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </div>
                         </div>
                       );
@@ -1645,6 +1833,11 @@ function AiWorkspace({ recoveryUser }) {
                   </div>
                 </div>
               </div>}
+              {job.capture_origin === "ios_on_device_dictation" && (
+                <p className="mt-4 mb-1 text-[12.5px] text-equine-inkMuted" data-testid={`ai-voice-capture-origin-${job.id}`}>
+                  Dictated on an iPhone and turned into text on the phone, then reviewed before this draft was made.
+                </p>
+              )}
               {isVoiceSource(job.source_type) && (
                 <p className="mt-4 mb-2 text-[12.5px] text-equine-inkMuted" data-testid={`ai-voice-original-draft-warning-${job.id}`}>
                   Original AI draft. Capture claims below are unverified; this transcript does not establish that hands-free or screen-locked recording occurred.

@@ -10,7 +10,8 @@ const empty = () => ({ form: { job_id: '', lesson_id: '', candidate_index: '', p
 const selection = form => ({ ...form, candidate_index: Number(form.candidate_index), duration_min: Number(form.duration_min), arena_name: form.arena_name.trim(), reason: form.reason.trim() });
 const equal = (a, b) => JSON.stringify(Object.entries(a || {}).sort()) === JSON.stringify(Object.entries(b || {}).sort());
 const newId = () => globalThis.crypto?.randomUUID?.() || `schedule-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-const BLOCKERS = { current_review_required: 'The source changed; a fresh review is required.', scheduling_agreement_required: 'Scheduling approval is still required.', guardian_agreement_required: 'Current guardian readiness or agreement requires review.', arena_agreement_required: 'The proposed arena time conflicts and requires arena agreement.' };
+const BLOCKERS = { current_review_required: 'The source changed; a fresh review is required.', scheduling_agreement_required: 'Scheduling approval is still required.', guardian_agreement_required: 'Current guardian readiness or agreement requires review.', arena_agreement_required: 'The proposed arena time conflicts and requires arena agreement.', participant_conflict_review_required: 'The trainer, horse or rider already has a recorded lesson or session at this time.', participant_availability_unknown: 'A participant or a recorded schedule could not be checked, so availability is unknown, not clear.' };
+const PARTICIPANT = { no_recorded_conflict: 'no recorded conflict', recorded_conflict: 'recorded conflict', unknown: 'unknown', not_applicable: 'not applicable' };
 
 export default function ScheduleChangeProposalPanel({ lessons = [] }) {
   const { user } = useAuth() || {};
@@ -98,6 +99,7 @@ function Workspace({ barn, lessons }) {
       <button type="button" disabled={disabled || Object.values(raw.form).some(v => !String(v).trim())} onClick={checkContext}>Check current source and agreements</button>
       {view && <div><h3>Current agreement requirements</h3><p>Original lesson: {view.lesson.start_time}. Proposed: {view.selection.proposed_date} {view.selection.proposed_time}, {view.selection.duration_min} minutes in {view.selection.arena_name}.</p>
         {view.blockers.map(code => <p key={code}>{BLOCKERS[code] || 'Current scheduling review is required.'}</p>)}
+        {view.participants && <p>Recorded schedules — {['trainer', 'horse', 'rider'].map(s => `${s}: ${PARTICIPANT[view.participants.subjects?.[s]?.state] || 'unknown'}`).join('; ')}. Personal availability is not recorded in EquineSync.</p>}
         <p>Communication is separately unapproved. Review guardian involvement, recipients and content in the ordinary communication workflow. No mail or SMS is sent here.</p>
         <label><input type="checkbox" checked={confirmed} disabled={disabled} onChange={e => setConfirmed(e.target.checked)} />I reviewed this exact source and proposed change. Submit it for scheduling agreement only.</label>
         <button type="button" disabled={disabled || !confirmed} onClick={confirm}>Confirm reviewed proposal for agreement</button>

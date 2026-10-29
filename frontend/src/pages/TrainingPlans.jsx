@@ -47,6 +47,32 @@ export default function TrainingPlans() {
 
   useEffect(() => { load(); }, [load]);
 
+  // Founder, 26 Oct 2026: the plan's trainer (or barn management) decides whether
+  // owners see the notes. Private unless exactly true.
+  const mayShareNotes = (record) => {
+    if (["admin", "barn_manager"].includes(user?.role)) return true;
+    const ids = [(record.data || {}).trainer_user_id, (record.data || {}).trainer_id].filter(Boolean);
+    return user?.role === "trainer" && ids.length > 0 && ids.every((id) => id === user?.id);
+  };
+
+  const setNotesShared = async (record, visible) => {
+    setSavingId(record.id);
+    try {
+      const requestId = `pn-${record.id}-${Date.now().toString(36)}`;
+      const r = await api.put(`/training-plans/${record.id}/note-visibility`, {
+        request_id: requestId, visible, expected_visible: record.notes_owner_visible === true,
+      });
+      setRecords((rows) => rows.map((row) => (row.id === record.id ? { ...row, notes_owner_visible: r.data.notes_owner_visible } : row)));
+      toast.success(visible ? "Notes are now shared with the horse's owners" : "Notes are now private");
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error((detail && detail.message) || (typeof detail === "string" ? detail : "Could not change who sees the notes."));
+      load();
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const addFields = useMemo(() => [
     {
       key: "horse_id", label: "Horse", required: true, kind: "select",
@@ -152,6 +178,18 @@ export default function TrainingPlans() {
                         {data.trainer_name || "Trainer TBD"} · Target {fmtDate(data.target_date)}
                       </div>
                       {data.plan_notes && <div className="text-[12.5px] text-equine-inkMuted mt-2 leading-relaxed">{data.plan_notes}</div>}
+                      {data.plan_notes && (
+                        <div className="mt-2 flex items-center gap-2 text-[12px] text-equine-inkMuted" data-testid={`training-plan-notes-visibility-${record.id}`}>
+                          <span>{record.notes_owner_visible === true ? "Notes shared with owners" : "Notes private"}</span>
+                          {mayShareNotes(record) && (
+                            <button type="button" disabled={savingId === record.id}
+                              onClick={() => setNotesShared(record, record.notes_owner_visible !== true)}
+                              className="text-equine-navy hover:text-equine-lilac">
+                              {record.notes_owner_visible === true ? "Keep private" : "Share with owners"}
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {canWriteTrainingPlan && (
                         <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                           {status !== "achieved" && (

@@ -1,0 +1,239 @@
+"""Separate event cost estimates and an optional adult budget (FF-17-R006).
+
+Behind ``TRAINING_FEATURES=events``.
+
+Staff record the event's estimate inputs: line items for coaching, hauling,
+stalls, preparation or other costs, each an amount in cents with a basis:
+
+* ``per_rider``    each entered rider's party is estimated the amount;
+* ``per_horse``    each entered horse is estimated the amount; a horse entered
+                   by several riders has the amount split among them;
+* ``shared``       the amount is split equally among the entered parties.
+
+Every party's estimate lists each line, its basis, the inputs and the
+arithmetic ("300.00 shared by 3 parties = 100.00"), so the method is never
+hidden. An estimate is versioned and always labelled an estimate: it is not
+an invoice, a charge or a promise of a price. Prices, allocation and payment
+stay with Finance.
+
+Money is shown only to adults: the adult rider's own account, or a minor
+rider's guardian. A minor's own login never sees an amount.
+
+An adult may set a private maximum budget for their rider's party. Only that
+adult sees it, unless they choose to share it with the trainer.
+"""
+from __future__ import annotations
+
+import uuid
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+COSTS = "training_event_costs"
+KINDS = ("coaching", "hauling", "stalls", "preparation", "other")
+BASES = ("per_rider", "per_horse", "shared")
+MAX_ITEMS, MAX_CENTS = 30, 10_000_000
+LABEL = "Estimate only: not an invoice, a charge or a promised price."
+
+
+def _te():
+    from core import training_events as te
+    return te
+
+
+def _clean_items(value: Any) -> List[Dict[str, Any]]:
+    if not isinstance(value, list) or len(value) > MAX_ITEMS:
+        raise HTTPException(422, f"Give at most {MAX_ITEMS} estimate lines.")
+    out = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) - {"kind", "label", "amount_cents", "basis"}:
+            raise HTTPException(422, "Each estimate line has kind, label, amount_cents and basis only.")
+        if item.get("kind") not in KINDS or item.get("basis") not in BASES:
+            raise HTTPException(422, f"kind is one of {', '.join(KINDS)}; basis is one of {', '.join(BASES)}.")
+        amount = item.get("amount_cents")
+        if type(amount) is not int or not 0 <= amount <= MAX_CENTS:
+            raise HTTPException(422, "amount_cents must be a whole number of cents.")
+        label = item.get("label")
+        if label is not None and (not isinstance(label, str) or len(label.strip()) > 120):
+            raise HTTPException(422, "label is at most 120 characters.")
+        out.append({"id": f"cst_{uuid.uuid4().hex[:10]}", "kind": item["kind"], "label": (label or "").strip() or item["kind"].title(),
+                    "amount_cents": amount, "basis": item["basis"]})
+    return out
+
+
+def _money(cents: int) -> str:
+    return f"{cents // 100}.{cents % 100:02d}"
+
+
+def party_estimates(items: List[Dict[str, Any]], entries: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Pure: one estimate per rider party from entered entries.
+
+    Shared amounts are split equally in whole cents; any remainder cents go
+    to the first parties in rider-id order, and the method says so.
+    """
+    from core.training_events import ENTERED
+    entered = [e for e in entries if e.get("state") == ENTERED]
+    riders = sorted({e["rider_id"] for e in entered})
+    horses_by_rider: Dict[str, set] = {}
+    riders_by_horse: Dict[str, set] = {}
+    for entry in entered:
+        if entry.get("horse_id"):
+            horses_by_rider.setdefault(entry["rider_id"], set()).add(entry["horse_id"])
+            riders_by_horse.setdefault(entry["horse_id"], set()).add(entry["rider_id"])
+    out = {rider: {"lines": [], "total_cents": 0} for rider in riders}
+    for item in items:
+        if item["basis"] == "shared":
+            if not riders:
+                continue
+            share, remainder = divmod(item["amount_cents"], len(riders))
+            for index, rider in enumerate(riders):
+                cents = share + (1 if index < remainder else 0)
+                method = f"{_money(item['amount_cents'])} shared equally by {len(riders)} parties"
+                if remainder:
+                    method += f"; {remainder} remaining cent(s) to the first parties"
+                out[rider]["lines"].append({"kind": item["kind"], "label": item["label"], "basis": "shared", "cents": cents,
+                                            "inputs": {"amount_cents": item["amount_cents"], "parties": len(riders)}, "method": method})
+                out[rider]["total_cents"] += cents
+        elif item["basis"] == "per_rider":
+            for rider in riders:
+                out[rider]["lines"].append({"kind": item["kind"], "label": item["label"], "basis": "per_rider", "cents": item["amount_cents"],
+                                            "inputs": {"amount_cents": item["amount_cents"]}, "method": f"{_money(item['amount_cents'])} per rider"})
+                out[rider]["total_cents"] += item["amount_cents"]
+        else:
+            for horse in sorted(riders_by_horse):
+                sharing = sorted(riders_by_horse[horse])
+                share, remainder = divmod(item["amount_cents"], len(sharing))
+                for index, rider in enumerate(sharing):
+                    cents = share + (1 if index < remainder else 0)
+                    method = f"{_money(item['amount_cents'])} per horse"
+                    if len(sharing) > 1:
+                        method += f", this horse shared equally by {len(sharing)} riders"
+                        if remainder:
+                            method += f"; {remainder} remaining cent(s) to the first riders"
+                    out[rider]["lines"].append({"kind": item["kind"], "label": item["label"], "basis": "per_horse", "cents": cents,
+                                                "inputs": {"amount_cents": item["amount_cents"], "horse_id": horse, "riders_sharing": len(sharing)},
+                                                "method": method})
+                    out[rider]["total_cents"] += cents
+    return out
+
+
+async def _record(db, event) -> Dict[str, Any]:
+    found = await db[COSTS].find_one({"event_id": event["id"], "barn_id": event["barn_id"]}, {"_id": 0})
+    return found or {"event_id": event["id"], "barn_id": event["barn_id"], "version": 0, "items": [], "budgets": {}}
+
+
+async def _entries(db, event):
+    te = _te()
+    return await db[te.ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0}).to_list(5000)
+
+
+async def adult_payer_riders(db, user, event_id: str) -> List[str]:
+    """Riders whose money this account may see: its own adult rider record(s),
+    or a minor it is the current event-signup guardian of. Never a minor's own login."""
+    te = _te()
+    from core import training_event_guardians as guardians
+    out = []
+    for rider_id in sorted(await te._own_rider_ids(db, user)):
+        rider = await te._rider(db, user, rider_id)
+        student = await guardians.student_for_rider(db, user, rider)
+        how = await guardians.relation(db, user, rider, student, event_id)
+        adult = guardians.band(student) == guardians.MINOR_STATUS_ADULT
+        if (adult and how in (guardians.SELF, guardians.ACCOUNT)) or (not adult and how == guardians.GUARDIAN):
+            out.append(rider_id)
+    return out
+
+
+async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
+    te = _te()
+    te._require_participant_read(user)
+    event = await te._event(db, user, te._id(event_id, "event_id"))
+    staff = te.is_staff(user)
+    if event["status"] == te.DRAFT and not staff:
+        raise HTTPException(404, "Event not found")
+    record = await _record(db, event)
+    entries = await _entries(db, event)
+    estimates = party_estimates(record["items"], entries)
+    # The figures depend on the inputs and on who is entered, so the estimate's
+    # own version covers both; ``version`` is the stored record's write version.
+    basis = te._digest([record["version"], record["items"],
+                        sorted((e["rider_id"], e.get("horse_id") or "", e["state"]) for e in entries if e["state"] == te.ENTERED)])
+    base = {"event_id": event["id"], "version": record["version"], "estimate_version": basis, "label": LABEL}
+    if staff:
+        return {**base, "items": record["items"], "parties": estimates,
+                "shared_budgets": {rid: b["max_cents"] for rid, b in (record.get("budgets") or {}).items() if b.get("share_with_trainer")}}
+    mine = await adult_payer_riders(db, user, event["id"])
+    budgets = record.get("budgets") or {}
+    return {**base, "parties": {rid: estimates[rid] for rid in mine if rid in estimates},
+            "my_budgets": {rid: {k: budgets[rid].get(k) for k in ("max_cents", "share_with_trainer", "at")} for rid in mine if rid in budgets}}
+
+
+async def set_items(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    te = _te()
+    from core.permissions import require_permission
+    require_permission(user, "training:write")
+    items = _clean_items(body.get("items"))
+
+    async def change(event, record):
+        if event["status"] == te.CANCELLED:
+            raise te._changed("event_cancelled", "This event is cancelled.")
+        return {"items": items}
+    return await _step(db, user, event_id, body, "items", change)
+
+
+async def set_budget(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The adult's private maximum for their rider's party, optionally shared."""
+    te = _te()
+    te._require_participant_read(user)
+    rider_id = te._id(body.get("rider_id"), "rider_id")
+    if "max_cents" not in body:
+        raise HTTPException(422, "Give max_cents, or null to remove the budget.")
+    max_cents = body.get("max_cents")
+    share = body.get("share_with_trainer", False)
+    if max_cents is not None and (type(max_cents) is not int or not 0 <= max_cents <= MAX_CENTS):
+        raise HTTPException(422, "max_cents must be a whole number of cents, or empty to remove it.")
+    if type(share) is not bool:
+        raise HTTPException(422, "share_with_trainer must be true or false.")
+
+    async def change(event, record):
+        if rider_id not in await adult_payer_riders(db, user, event["id"]):
+            raise HTTPException(404, "Rider not found")
+        budgets = dict(record.get("budgets") or {})
+        if max_cents is None:
+            budgets.pop(rider_id, None)
+        else:
+            budgets[rider_id] = {"max_cents": max_cents, "share_with_trainer": share, "set_by_user_id": user.get("id"), "at": te._now()}
+        return {"budgets": budgets}
+    return await _step(db, user, event_id, body, f"budget:{rider_id}", change)
+
+
+async def _step(db, user, event_id, body, op, change):
+    te = _te()
+    request_id = te.request_id_of(body.get("request_id"))
+    version = te._version(body)
+    event = await te._event(db, user, te._id(event_id, "event_id"))
+    if event["status"] == te.DRAFT and not te.is_staff(user):
+        raise HTTPException(404, "Event not found")
+    record = await _record(db, event)
+    body_hash = te._digest([op, body])
+    if te._logged(record, request_id, body_hash):
+        return await estimate_view(db, user, event["id"])
+    if version != record["version"]:
+        raise te._changed("estimate_changed", "The event's estimate changed. Review it again.")
+    changes = await change(event, record)
+    first = record["version"] == 0
+    update = {"$set": {**changes, "updated_at": te._now(), "updated_by_user_id": user.get("id")}, "$inc": {"version": 1},
+              "$push": te._push_log(te._log_entry(request_id, op, user, body_hash))}
+    if first:
+        update["$setOnInsert"] = {k: v for k, v in (("items", []), ("budgets", {})) if k not in changes}
+    from pymongo.errors import DuplicateKeyError
+    await db[COSTS].create_index([("event_id", 1)], unique=True, name="training_event_costs_one_per_event")
+    try:
+        result = await db[COSTS].update_one(
+            {"event_id": event["id"], "barn_id": event["barn_id"],
+             **({"version": {"$exists": False}} if first else {"version": record["version"]})},
+            update, upsert=first)
+    except DuplicateKeyError:
+        raise te._changed("estimate_changed", "The event's estimate changed. Review it again.") from None
+    if not (result.modified_count == 1 or result.upserted_id):
+        raise te._changed("estimate_changed", "The event's estimate changed. Review it again.")
+    return await estimate_view(db, user, event["id"])

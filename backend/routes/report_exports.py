@@ -91,6 +91,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     async def _records(collection, barn_id, filters, sort_field, user, until):
         query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
+        if collection == "document_requests":
+            query["guardian_envelope_of"] = {"$exists": False}  # FF-30-R006: a guardian's copy is reported through its request
         if collection == automation_access.COLLECTION:
             query = automation_access.query(user, query)
         async def project(rows):

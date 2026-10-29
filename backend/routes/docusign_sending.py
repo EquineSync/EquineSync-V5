@@ -1,0 +1,186 @@
+"""Send a document request for signature through DocuSign (FF-30-R006).
+
+Dormant behind ``COMMS_FEATURES=docusign_send``: every route here is 404
+while it is off. What may be sent, to whom and in which mode (sandbox or
+live) is decided in core/docusign_envelopes.py; this module checks who is
+asking and re-runs the guardian guard before anything leaves the platform.
+
+Senders (founder row D2): barn management in this slice. Trainers and
+providers sending their own agreements come in a later slice. A minor's
+agreement goes to every verified guardian (core/guardian_envelopes.py).
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+
+from core import audit
+from core import docusign_envelopes as envelopes
+from core.document_workflows import (
+    DOCUMENT_REQUESTS_COLLECTION,
+    PROVIDER_DOCUSIGN,
+    WORKFLOW_PROVIDER_SIGNATURE,
+    audit_safe_document_metadata,
+    project_document_record,
+)
+from core.tenancy import resolve_barn_id
+
+DOCUMENT_MANAGER_ROLES = {"admin", "barn_manager"}
+
+
+class DocuSignSendIn(BaseModel):
+    # Where the document type needs the barn's countersignature; the sender when omitted.
+    facility_countersigner_user_id: Optional[str] = None
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter()
+
+    def _manager(user: Dict[str, Any]) -> None:
+        if not envelopes.enabled():
+            raise HTTPException(status_code=404, detail="Not found")
+        if (user or {}).get("role") not in DOCUMENT_MANAGER_ROLES:
+            raise HTTPException(status_code=403, detail="Admin/Manager only")
+
+    @router.get("/document-signatures/docusign-send/mode")
+    async def docusign_send_mode(user=Depends(get_current_user)):
+        _manager(user)
+        return {"mode": envelopes.mode(), "document_types": sorted(envelopes.SEND_TYPES)}
+
+    @router.post("/document-signatures/requests/{request_id}/docusign-send")
+    async def docusign_send(request_id: str, body: DocuSignSendIn, request: Request, user=Depends(get_current_user)):
+        from core import agreement_texts as texts
+        from routes.document_signatures import _load_request_or_404, _load_student_profile, _load_template_or_404
+        _manager(user)
+        send_mode = envelopes.mode()
+        if send_mode not in (envelopes.MODE_SANDBOX, envelopes.MODE_LIVE):
+            raise HTTPException(status_code=409, detail={"code": f"docusign_send_{send_mode}",
+                                                         "message": "Sending for signature is not set up here."})
+        doc = await _load_request_or_404(db, user, request_id)
+        if doc.get("guardian_envelope_of"):
+            raise HTTPException(status_code=422, detail={"code": "guardian_copy",
+                                                         "message": "Send the agreement itself, not a guardian's copy."})
+        if doc.get("provider_envelope_id"):
+            raise HTTPException(status_code=409, detail={"code": "already_sent",
+                                                         "message": "This agreement has already been sent for signature."})
+        if doc.get("workflow_kind") != WORKFLOW_PROVIDER_SIGNATURE or doc.get("provider") != PROVIDER_DOCUSIGN \
+                or doc.get("document_type") not in envelopes.SEND_TYPES:
+            raise HTTPException(status_code=422, detail={
+                "code": "not_a_docusign_agreement",
+                "message": "This document is an in-app acknowledgement, not a DocuSign agreement."})
+        barn_id = resolve_barn_id(user)
+        template = await _load_template_or_404(db, user, doc["template_id"])
+        try:
+            text_row = await texts.latest(db, barn_id=barn_id, template_id=template["id"])
+        except texts.AgreementTextError:
+            raise HTTPException(status_code=409, detail={"code": "agreement_text_integrity_failed",
+                                                         "message": "The stored agreement text fails its check and cannot be sent."})
+        if not text_row:
+            raise HTTPException(status_code=422, detail={"code": "agreement_text_required",
+                                                         "message": "Store this agreement's text before sending it for signature."})
+        student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
+        title = str(doc.get("display_name") or template.get("display_name") or "Agreement")
+        if envelopes.is_minor(doc, student):
+            return await _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode)
+        try:
+            signers = await envelopes.resolve_signers(
+                db, doc=doc, barn_id=barn_id, sender=user, student=student,
+                facility_countersigner_user_id=body.facility_countersigner_user_id)
+            written = await envelopes.send(
+                db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, title=title,
+                text_row=text_row, signers=signers, send_mode=send_mode, extra_update={})
+        except envelopes.SendRefused as refused:
+            raise HTTPException(status_code=refused.status, detail={"code": refused.code, "message": refused.message})
+        doc = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc["id"], "barn_id": doc["barn_id"]}, {"_id": 0})
+        await audit.record(action="document_request.docusign_sent", user=user, request=request,
+                           resource_type="document_request", resource_id=doc["id"],
+                           metadata={**audit_safe_document_metadata(doc), "docusign_mode": send_mode,
+                                     "signer_roles": [s["role"] for s in signers],
+                                     "adopted_earlier_envelope": bool(written.get(f"{envelopes.SEND_FIELD}.adopted_earlier_envelope"))},
+                           _db=db)
+        projected = project_document_record(doc, include_provider_refs=False)
+        sent = (doc.get(envelopes.SEND_FIELD) or {})
+        projected["docusign_send"] = {"state": sent.get("state"), "mode": (sent.get("sent") or {}).get("mode"),
+                                      "sent_at": sent.get("sent_at"),
+                                      "signer_roles": [s["role"] for s in ((sent.get("sent") or {}).get("signers") or [])]}
+        return projected
+
+    async def _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode):
+        """Founder, 28 Oct: one envelope to every verified guardian; the first
+        signature completes the request (core/guardian_envelopes.py). Each
+        guardian named on the request is checked by the guardian guard on its
+        own; only those it accepts are sent one. A minor never signs."""
+        from core import guardian_envelopes as fanout
+        from core.minor_safety import (
+            DECISION_ALLOW,
+            audit_safe_guardian_minor_metadata,
+            guardian_minor_public_error_detail,
+            guardian_minor_workflow_gate,
+            load_guardian_minor_authority_rows,
+        )
+        from routes.document_signatures import _document_guard_workflow
+        if not student:
+            raise HTTPException(status_code=422, detail={
+                "code": "student_profile_required",
+                "message": "An agreement about a minor names the student profile, so each guardian can be checked."})
+        workflow = doc.get("guardian_guard_workflow") or _document_guard_workflow(doc.get("document_type"))
+        links, consents = await load_guardian_minor_authority_rows(
+            db, barn_id=barn_id, student_profile_ids=[student.get("id")], workflow=workflow)
+        # Every verified guardian (founder, 28 Oct): the student's current
+        # guardian links, and anyone the request names; each is checked alone.
+        linked = [str(link.get("guardian_user_id")) for link in links
+                  if link.get("status") == "active" and link.get("guardian_user_id")]
+        named = [str(u) for u in doc.get("required_signer_user_ids") or []]
+        minor_ids = {str(doc.get("subject_user_id") or ""), str(student.get("user_id") or "")}
+        candidates = [g for g in dict.fromkeys(linked + named) if g and g not in minor_ids]
+        verified, last_gate = [], None
+        for gid in dict.fromkeys(candidates):
+            gate = guardian_minor_workflow_gate(
+                workflow=workflow, students=[student], guardian_links=links, workflow_consents=consents, barn_id=barn_id,
+                participant_user_ids=[gid],
+                scope_reference=doc.get("guardian_guard_scope_reference") or f"document_request:{doc['id']}",
+                policy_version=doc.get("guardian_guard_policy_version") or f"{doc.get('document_type')}-v1",
+                expected_state_token=doc.get("guardian_guard_state_token"),
+                require_guardian_participant=True, action="document_request.docusign_send")
+            last_gate = gate
+            # The guard must name this person as a qualifying guardian: an
+            # "allow" with nobody qualifying (a student now an adult) is not one.
+            if gate["decision"] == DECISION_ALLOW and gid in [str(q) for q in gate.get("qualifying_guardian_user_ids") or []]:
+                verified.append(gid)
+        if not verified:
+            gate = last_gate or {"decision": "block"}
+            await audit.record(action="document_request.guardian_minor_blocked", user=user, request=request,
+                               resource_type="document_request", resource_id=doc["id"], outcome="denied",
+                               status_code=403, metadata=audit_safe_guardian_minor_metadata(gate), _db=db)
+            raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
+        countersigner = envelopes.countersigner_plan(doc, user, body.facility_countersigner_user_id)
+        try:
+            outcome = await fanout.fan_out(
+                db, collection=DOCUMENT_REQUESTS_COLLECTION, parent=doc, guardians=verified, countersigner=countersigner,
+                title=title, text_row=text_row, send_mode=send_mode,
+                extra_update={"guardian_guard_state_token": last_gate.get("state_token") or doc.get("guardian_guard_state_token"),
+                              # the completion check (guardian_envelopes._still_verified) uses this same workflow
+                              "guardian_guard_workflow": workflow})
+        except envelopes.SendRefused as refused:
+            raise HTTPException(status_code=refused.status, detail={"code": refused.code, "message": refused.message})
+        if not outcome["sent"]:
+            code = next(iter(outcome["refused"].values()), "not_sent")
+            raise HTTPException(status_code=502 if code.startswith("docusign") else 409, detail={
+                "code": code, "message": "No guardian's copy could be sent. Nothing was sent twice; try again."})
+        doc = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc["id"], "barn_id": doc["barn_id"]}, {"_id": 0})
+        await audit.record(action="document_request.docusign_sent_to_guardians", user=user, request=request,
+                           resource_type="document_request", resource_id=doc["id"],
+                           metadata={**audit_safe_document_metadata(doc), "docusign_mode": send_mode,
+                                     "guardian_copies_sent": len(outcome["sent"]),
+                                     "guardian_copies_not_sent": len(outcome["refused"]),
+                                     "guardians_not_verified": len(set(candidates) - set(verified))},
+                           _db=db)
+        projected = project_document_record(doc, include_provider_refs=False)
+        projected["docusign_send"] = {"state": "sent_to_guardians", "mode": send_mode,
+                                      "guardian_copies_sent": len(outcome["sent"]),
+                                      "guardian_copies_not_sent": len(outcome["refused"])}
+        return projected
+
+    return router

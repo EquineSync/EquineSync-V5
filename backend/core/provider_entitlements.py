@@ -120,6 +120,11 @@ async def _premium_from_subscriptions(db, user: Dict[str, Any]) -> Optional[Dict
         ).to_list(50)
     except Exception:
         return None
+    from core.comped_plans import held_rows
+    try:
+        rows = await held_rows(db, rows)  # a comp counts only while its workspace holds it
+    except Exception:
+        return None
     if not rows:
         return None
     rows.sort(key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""), reverse=True)

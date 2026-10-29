@@ -475,9 +475,12 @@ def register(router, ctx) -> None:
         # missing or the call errors we still return success on suspend.
         if not result.get("_noop"):
             try:
+                # ``revoked`` is the field every refresh-token reader honours;
+                # the time and the reason are kept beside it for the record.
                 await db.refresh_tokens.update_many(
-                    {"user_id": user_id, "revoked_at": None},
-                    {"$set": {"revoked_at": datetime.now(timezone.utc).isoformat(),
+                    {"user_id": user_id, "revoked": {"$ne": True}},
+                    {"$set": {"revoked": True,
+                              "revoked_at": datetime.now(timezone.utc).isoformat(),
                               "revoked_reason": "admin.user.suspend"}},
                 )
             except Exception:
