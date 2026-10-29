@@ -223,6 +223,10 @@ class SkipBody(BaseModel):
 class ReassignBody(BaseModel):
     assignee_user_id: Optional[str] = None
     assignee_role: Optional[str] = None
+    # Read only with CARE_REASSIGNMENT_ENABLED (core/care_task_reassignment.py).
+    reason: Optional[str] = None
+    client_reassign_id: Optional[str] = None
+    expected_assignee_user_id: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -293,6 +297,8 @@ class TaskEngine:
         await self.db.vet_records.create_index([("linked_task_id", 1)])
         await self.db.farrier_history.create_index([("horse_id", 1), ("date", -1)])
         await self.db.farrier_history.create_index([("linked_task_id", 1)])
+        from core import care_task_reassignment
+        await care_task_reassignment.ensure_indexes(self.db)  # FF-21-R003 planned carries
         # FF-09-R010: one closing completion per task. Built last, and only
         # where the lane is on, so a switched-off environment boots unchanged.
         from core import care_task_outcomes
@@ -383,7 +389,9 @@ class TaskEngine:
         planned = await care_recurrence.plan(self, self.db, template, tenant_id=tenant_id, barn_id=barn_id,
                                              tz=tz, rows=rows, horizon=horizon)
         new_docs = [self._build_task_doc(template, occ, tenant_id, barn_id) for occ, _ in planned]
+        from core import care_task_reassignment
         if not new_docs:
+            await care_task_reassignment.resolve_pending_carries(self.db, self, template, tz)
             return 0
         if care_recurrence.enabled():
             for doc, (_, slot) in zip(new_docs, planned):
@@ -396,6 +404,7 @@ class TaskEngine:
                 task=doc,
                 actor_user_id=None,
             )
+        await care_task_reassignment.resolve_pending_carries(self.db, self, template, tz)
         return len(new_docs)
 
     async def materialize_all(self, tenant_id: str = DEFAULT_TENANT_ID,
@@ -1025,7 +1034,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # Delete future scheduled (not yet started) tasks; preserve any that
         # are in_progress/completed/skipped/cancelled or have a completion.
         future_cutoff = iso(now_utc())
-        await db.tasks.delete_many({
+        replaced = {
             "tenant_id": DEFAULT_TENANT_ID,
             "barn_id": barn_id,
             "template_id": tpl_id,
@@ -1033,9 +1042,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "scheduled_at": {"$gt": future_cutoff},
             # ...and an occurrence moved on its own keeps its date (switch on or off).
             **care_recurrence.replaceable_filter(),
-        })
+        }
+        # FF-21-R003: a reassigned occurrence is re-made with the edit and keeps its person.
+        from core import care_task_reassignment
         refreshed = await db.task_templates.find_one(scope, {"_id": 0})
-        new_count = await engine.materialize_template(refreshed)
+        new_count = await care_task_reassignment.replace_occurrences(
+            db, engine, old_template=existing, template=refreshed, replaced=replaced,
+            tz=await barn_zone(db, barn_id), user=user)
         return {"template": refreshed, "rematerialized": new_count}
 
     @router.delete("/task-templates/{tpl_id}")
@@ -1281,6 +1294,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         updates: Dict[str, Any] = {"updated_at": iso(now_utc())}
         unset: Dict[str, Any] = {}
         data = body.model_dump(exclude_unset=True)
+        from core import care_task_reassignment
+        if care_task_reassignment.enabled():  # FF-21-R003: a move needs its reason, through /reassign
+            await care_task_reassignment.refuse_patch_reassignment(existing, data)
         if "scheduled_at" in data and data["scheduled_at"]:
             sched = parse_iso(data["scheduled_at"])
             window_start = sched - timedelta(minutes=int(existing.get("window_minutes_before", 30) or 30))
@@ -1395,6 +1411,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                        _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
         scope = {"id": task_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": resolve_barn_id(user)}
+        from core import care_task_reassignment
+        if care_task_reassignment.enabled():
+            return await care_task_reassignment.reassign(db, engine, user=user, barn_id=scope["barn_id"], scope=scope,
+                                                         body=body, terminal_statuses=TERMINAL_TASK_STATUSES)
         existing = await db.tasks.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Task not found")
