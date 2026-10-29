@@ -242,10 +242,11 @@ async def submit(db, user) -> Dict[str, Any]:
     return await db[VERSIONS].find_one({"id": draft["id"]}, {"_id": 0})
 
 
-async def withdraw(db, user) -> Dict[str, Any]:
+async def withdraw(db, user, *, reason: Optional[str] = None) -> Dict[str, Any]:
     """Revocable in every state: the listing leaves search at once, any draft or
     waiting version is cancelled (kept, marked withdrawn), and nothing puts it
-    back until the provider submits again. Every version is kept."""
+    back until the provider submits again. Every version is kept. ``reason`` is
+    set only by the platform (``provider_dormant``, core/provider_dormancy.py)."""
     _require_provider(user)
     listing = await _listing_for(db, user)
     if not listing:
@@ -254,7 +255,7 @@ async def withdraw(db, user) -> Dict[str, Any]:
         raise HTTPException(409, "The listing is already withdrawn.")
     from core.provider_client_decisions import _transaction
     ts = _now()
-    updates: Dict[str, Any] = {"withdrawn": True, "withdrawn_at": ts}
+    updates: Dict[str, Any] = {"withdrawn": True, "withdrawn_at": ts, "withdrawn_reason": reason}
     if listing.get("state") == "listed":
         updates["state"] = "withdrawn"
     entries = [dict(r) for r in listing.get("restrictions") or [] if isinstance(r, dict)]

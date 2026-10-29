@@ -109,6 +109,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Ends each service plan whose horse was sold and tells the provider (FF-46-R006, founder 28 Oct); "
             "no-op unless PROVIDER_FEATURES names service_plans.", "Provider owner", (DATA_WRITE, OUTBOUND_MESSAGE),
             "hourly after a 35 min warm-up"),
+    JobSpec("provider_dormancy", "_provider_dormancy_loop", "DISABLE_PROVIDER_DORMANCY", True,
+            "Marks providers quiet for 365 days dormant: withdraws their listing, closes openings they made and "
+            "tells owners, revoking nothing (FF-46-R009 A); no-op unless PROVIDER_FEATURES names dormancy.",
+            "Provider owner", (DATA_WRITE, OUTBOUND_MESSAGE), "daily after a 40 min warm-up"),
     JobSpec("tack_loan_overdue", "_tack_loan_overdue_loop", "ENABLE_TACK_LOAN_OVERDUE_NOTICES", False,
             "Overdue tack loan notices, once per loan (in-app; email per notification settings); "
             "no-op unless FACILITY_FEATURES names tack_loans.", "Facilities owner", (OUTBOUND_MESSAGE, DATA_WRITE),
