@@ -185,6 +185,15 @@ def test_a_minors_own_login_is_refused_and_their_guardian_keeps_the_list(client,
     assert ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))["rider_id"] == "r_adult"  # an adult's own login is fine
 
 
+def test_a_stale_minor_age_on_the_rider_record_refuses_the_riders_own_login_until_corrected(client, db):
+    # Coming of age updates the profile and label but can leave a typed age behind; every fact must agree.
+    db.riders.update_one({"id": "r_adult"}, {"$set": {"age": 15}})
+    refused = client.get("/api/my-practice/r_adult", headers=h("rider_pa"))
+    assert refused.status_code == 403 and "the age on their rider record" in refused.text
+    db.riders.update_one({"id": "r_adult"}, {"$set": {"birthdate": "1990-01-01"}})  # a date of birth outranks a typed age
+    assert ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))["rider_id"] == "r_adult"
+
+
 def test_a_guardian_without_lesson_participation_consent_sees_nothing(client, db):
     db.guardian_links.update_one({"id": "gl"}, {"$set": {"authority_scopes": ["EVENT_SIGNUP"]}})
     assert client.get("/api/my-practice/r_minor", headers=h("guardian_pa")).status_code == 404

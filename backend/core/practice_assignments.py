@@ -79,8 +79,14 @@ async def _require_author(db, user, rider: Dict[str, Any]) -> None:
 
 
 async def _is_minor(db, user, rider: Dict[str, Any]) -> bool:
-    from core import training_event_guardians as guardians
-    return rider["id"] not in await guardians.adult_rider_ids(db, user, [rider["id"]])
+    """Treated as a minor unless every recorded fact says adult (Identity's rule, rider_access, 27 Oct 2026).
+
+    The rider record counts as well as the student profile: a typed age under 18 left on the
+    record keeps a rider who has since come of age a minor here until the barn corrects it or
+    records a date of birth, which outranks a typed age. This fails closed.
+    """
+    from core import rider_access
+    return not await rider_access.adult_on_every_record(db, rider)
 
 
 async def _family_rider(db, user, rider_id: Any) -> Dict[str, Any]:
@@ -95,8 +101,9 @@ async def _family_rider(db, user, rider_id: Any) -> Dict[str, Any]:
     if not rider:
         raise HTTPException(404, "Rider not found")
     if await minor_without_guardian(db, user, rider):
-        raise HTTPException(403, "A guardian keeps the practice list and reports for a rider who is a minor, or whose age is not "
-                                 "recorded on their student profile. Ask the barn to check the rider's student profile.")
+        raise HTTPException(403, "A guardian keeps the practice list and reports for a rider who is a minor, or whose rider record "
+                                 "and student profile do not both record them as an adult. Ask the barn to check the rider's "
+                                 "student profile and the age on their rider record.")
     return rider
 
 
@@ -107,8 +114,9 @@ async def minor_without_guardian(db, user, rider: Dict[str, Any]) -> bool:
     Otherwise it is the minor's own login (their own profile), or an account link, which
     only ever belongs to an adult payer (core/rider_account_authority.set_account) and
     never reaches a minor, even when the rider record's own label wrongly says adult. The
-    student profile and birthdate decide the age (_is_minor), not the record's label; an
-    age not recorded on the profile counts as a minor's, so this fails closed.
+    rider is an adult only when every recorded fact says so (_is_minor): the record's label,
+    date of birth or typed age, and any linked student profile (rider_access). A fact the rule
+    needs that is missing, or one that contradicts another, counts as a minor's, so this fails closed.
     """
     from core.tenancy import barn_filter
     if not await _is_minor(db, user, rider):

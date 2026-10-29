@@ -205,7 +205,7 @@ async def profile(db, user, rider_id: str) -> Dict[str, Any]:
     if staff and user.get("role") in GUARDIAN_READERS:
         view["rider"].update({"birthdate": rider.get("birthdate"), "minor_status_recorded": rider.get("minor_status")})
         view["guardians"] = await _guardians(db, rider, student) if age_band != "adult" else []
-    if not (relation == "self" and age_band != "adult"):  # a minor's own login gets no practice detail
+    if not (relation == "self" and await practice._is_minor(db, user, rider)):  # a minor's own login gets no practice detail
         active = await db[practice.ITEMS].count_documents({"barn_id": rider["barn_id"], "rider_id": rider["id"], "status": "active"})
         view["practice"] = {"active_items": active}
     return view
