@@ -295,12 +295,23 @@ def test_an_assignment_through_someone_elses_catalogue_entry_is_left_alone(clien
     db = seed(isolated_app_database)
     db.service_providers.insert_many([
         {"id": "sp-vet", "barn_id": BARN, "provider_user_id": VET, "name": "Vet", "status": "active"},
-        {"id": "sp-clinic", "barn_id": BARN, "provider_user_id": BUSY, "name": "Clinic", "status": "active"}])
+        # Legacy entries linked only by user_id or by the vet's own email are the vet's too.
+        {"id": "sp-legacy", "barn_id": BARN, "user_id": VET, "name": "Vet (old)", "status": "active"},
+        {"id": "sp-mail", "barn_id": BARN, "email": "DO-VET@example.invalid", "name": "Vet (mail)",
+         "status": "active"},
+        {"id": "sp-clinic", "barn_id": BARN, "provider_user_id": BUSY, "name": "Clinic", "status": "active"},
+        # Linked to the vet and also to a colleague: shared, so section D's.
+        {"id": "sp-shared", "barn_id": BARN, "provider_user_id": VET, "linked_user_id": BUSY, "name": "Shared",
+         "status": "active"},
+        {"id": "sp-shared-mail", "barn_id": BARN, "provider_user_id": VET, "email": "do-busy@example.invalid",
+         "name": "Shared mail", "status": "active"}])
     db.horse_provider_assignments.update_one({"id": "do-a2"}, {"$set": {"provider_id": "sp-vet"}})
-    db.horse_provider_assignments.insert_one({"id": "do-a6", "horse_id": "do-h2", "barn_id": BARN,
-                                              "provider_user_id": VET, "provider_id": "sp-clinic",
-                                              "status": "active"})
+    for aid, entry in (("do-a6", "sp-clinic"), ("do-a7", "sp-legacy"), ("do-a8", "sp-mail"),
+                       ("do-a9", "sp-shared"), ("do-a10", "sp-shared-mail")):
+        db.horse_provider_assignments.insert_one({"id": aid, "horse_id": "do-h2", "barn_id": BARN,
+                                                  "provider_user_id": VET, "provider_id": entry, "status": "active"})
     run(client)
     out = client.post(f"{MINE}/{VET}/revoke", headers=h(OWNER)).json()
-    assert out["assignment_ids"] == ["do-a2"]                       # its own catalogue entry
-    assert db.horse_provider_assignments.find_one({"id": "do-a6"})["status"] == "active"
+    assert sorted(out["assignment_ids"]) == ["do-a2", "do-a7", "do-a8"]     # the vet's own entries only
+    for aid in ("do-a6", "do-a9", "do-a10"):
+        assert db.horse_provider_assignments.find_one({"id": aid})["status"] == "active"

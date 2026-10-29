@@ -140,11 +140,13 @@ async def _own_grants(db, provider: Dict[str, Any], now: datetime,
          "status": hlg.STATUS_ACTIVE, **only}, {"_id": 0}).to_list(2000)
     rows = await db.horse_provider_assignments.find(
         {"provider_user_id": provider["id"], "status": "active", **only}, {"_id": 0}).to_list(2000)
-    # A row also naming a catalogue entry (provider_id) is theirs only when that entry is linked to them alone;
-    # one that is someone else's, or a practice's, is section D's (G8) and is left as it is.
-    catalogue = {r.get("provider_id") for r in rows if r.get("provider_id")}
-    own_entries = set(await db.service_providers.distinct("id", {
-        "id": {"$in": sorted(catalogue)}, "provider_user_id": provider["id"]})) if catalogue else set()
+    # A row also naming a catalogue entry (provider_id) is theirs only when that entry is linked to them alone
+    # (every link provider_access.provider_service_provider_ids reads); one that someone else, or a practice,
+    # also reaches is section D's (G8) and is left as it is.
+    catalogue = sorted({r.get("provider_id") for r in rows if r.get("provider_id")})
+    entries = await db.service_providers.find({"id": {"$in": catalogue}}, {"_id": 0}).to_list(2000) \
+        if catalogue else []
+    own_entries = {e["id"] for e in entries if _linked_only_to(e, provider)}
     rows = [r for r in rows if not r.get("provider_id") or r["provider_id"] in own_entries]
     out: Dict[str, List[Dict[str, Any]]] = {}
     for g in ledger:
@@ -154,6 +156,15 @@ async def _own_grants(db, provider: Dict[str, Any], now: datetime,
         if r.get("horse_id"):
             out.setdefault(r["horse_id"], []).append({"kind": "assignment", "row": r})
     return out
+
+
+def _linked_only_to(entry: Dict[str, Any], provider: Dict[str, Any]) -> bool:
+    ids = [entry.get(f) for f in ("provider_user_id", "user_id", "linked_user_id") if entry.get(f)]
+    email = (entry.get("email") or "").strip().lower()
+    mine = (provider.get("email") or "").strip().lower()
+    if any(i != provider["id"] for i in ids) or (email and email != mine):
+        return False
+    return bool(ids) or bool(email)
 
 
 async def _adult_owners(db, horse: Dict[str, Any]) -> List[str]:
