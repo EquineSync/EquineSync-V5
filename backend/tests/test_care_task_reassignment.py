@@ -361,21 +361,53 @@ def test_a_move_read_before_another_landed_cannot_replace_that_ones_stamp(on, mo
     assert next(r for r in db[ctr.COLLECTION].rows if r["_id"] == s2)["state"] == "committed"
 
 
-def test_a_template_edit_keeps_a_reassigned_occurrence(on, monkeypatch):
+def _daily(db, c, **over):
     from datetime import timedelta
     from task_engine import iso, now_utc
-    db = _seeded_db()
-    c = _client(db, MANAGER)
     start = (now_utc() + timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
-    body = {"category": "custom", "title": "Evening hay check", "linked_horse_ids": ["horse-1"],
-            "rrule": "FREQ=DAILY", "dtstart": iso(start), "default_assignee_user_id": "groom-1"}
+    body = {"category": "custom", "title": "Evening meds", "linked_horse_ids": ["horse-1"],
+            "rrule": "FREQ=DAILY", "dtstart": iso(start), "default_assignee_user_id": "groom-1", **over}
     tpl = c.post("/api/task-templates", json=body).json()["template"]
     series = sorted((t for t in db.tasks.rows if t.get("template_id") == tpl["id"]), key=lambda t: t["scheduled_at"])
-    tomorrow = series[1]
+    return tpl, body, series[1], start
+
+
+def _day_tasks(db, tpl_id, when):
+    day = when[:10]
+    return [t for t in db.tasks.rows if t.get("template_id") == tpl_id and t["scheduled_at"][:10] == day]
+
+
+@pytest.mark.parametrize("recurrence", ["", "1"])
+def test_a_template_edit_re_makes_a_reassigned_occurrence_and_keeps_its_person(on, monkeypatch, recurrence):
+    from datetime import timedelta
+    from task_engine import iso
+    monkeypatch.setenv("CARE_RECURRENCE_ENABLED", recurrence)
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
     assert _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick").status_code == 200
-    assert c.patch(f"/api/task-templates/{tpl['id']}", json={**body, "title": "Evening hay and water"}).status_code == 200
-    kept = [t for t in db.tasks.rows if t["id"] == tomorrow["id"]]
-    assert kept and kept[0]["assignee_user_id"] == "trainer-1"
-    same_time = [t for t in db.tasks.rows
-                 if t.get("template_id") == tpl["id"] and t["scheduled_at"] == tomorrow["scheduled_at"]]
-    assert len(same_time) == 1  # the kept task fills its own slot
+    edit = {**body, "title": "Evening meds HALF DOSE", "dtstart": iso(start + timedelta(hours=1))}
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json=edit).status_code == 200
+    day = _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])
+    assert len(day) == 1, day  # one task that day, never a second dose
+    new = day[0]
+    assert new["title"] == "Evening meds HALF DOSE" and new["scheduled_at"] > tomorrow["scheduled_at"]
+    assert new["assignee_user_id"] == "trainer-1"  # the reassigned person carries over
+    record = db[ctr.COLLECTION].rows[0]
+    assert record["task_id"] == new["id"] and record["carried_from_task_id"] == tomorrow["id"]
+    assert new["last_reassignment"]["id"] == record["id"]
+    others = [t for t in db.tasks.rows if t.get("template_id") == tpl["id"] and t["id"] != new["id"]
+              and t["scheduled_at"] > tomorrow["scheduled_at"]]
+    assert others and all(t["assignee_user_id"] == "groom-1" for t in others)
+
+
+def test_a_template_edit_that_changes_the_days_shape_ends_the_reassignment_on_record(on, monkeypatch):
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl, body, tomorrow, start = _daily(db, c)
+    _move(db, tid=tomorrow["id"], assignee_user_id="trainer-1", reason="Groom off sick")
+    edit = {**body, "rrule": "FREQ=HOURLY;INTERVAL=12"}  # twice a day now
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json=edit).status_code == 200
+    assert all(t["assignee_user_id"] == "groom-1" for t in _day_tasks(db, tpl["id"], tomorrow["scheduled_at"]))
+    record = db[ctr.COLLECTION].rows[0]
+    assert record["superseded_by"] == "template_edit" and record["state"] == "committed"

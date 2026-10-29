@@ -210,3 +210,57 @@ async def refuse_patch_reassignment(task: Dict[str, Any], data: Dict[str, Any]) 
         if data.get(f) is not None and (data[f] or None) != (task.get(f) or None):
             raise _refuse(409, "care_reassign_use_route",
                           "Move a task with its reassign action, which asks for a reason.")
+
+
+# --- template edits (FF-21-R003 with FF-21-R002) --------------------------------------------------
+
+async def assignments_to_carry(db, *, template: Dict[str, Any], replaced_query: Dict[str, Any], tz):
+    """Before a template edit replaces its future occurrences: each reassigned one by its place in
+    the series (barn-local date and place that day) and that day's occurrence count, under the
+    template as it was. A reassignment changes who does a task, not what it is, so the re-made
+    occurrence takes the edit's time and content and keeps the person."""
+    from core import care_recurrence
+    from task_engine import parse_iso
+    rows = await db.tasks.find({**replaced_query, "last_reassignment": {"$exists": True}}, {"_id": 0}).to_list(2000)
+    if not rows:
+        return {}
+    slots = care_recurrence.slots_for(template, [parse_iso(r["scheduled_at"]) for r in rows], tz)
+    return {slot: {"count": count, "row": r} for r, (slot, count) in zip(rows, slots)}
+
+
+async def carry_assignments(db, engine, *, template: Dict[str, Any], carried: Dict[str, Any], tz,
+                            scope: Dict[str, Any], cutoff: str, user: Dict[str, Any]) -> None:
+    """After the re-materialization: give each re-made occurrence in the same place, on a day with
+    the same number of occurrences, its reassigned person; otherwise say on the record that the
+    template edit superseded it."""
+    if not carried:
+        return
+    from core import care_recurrence
+    from task_engine import parse_iso
+    fresh = await db.tasks.find({**scope, "status": "scheduled", "scheduled_at": {"$gt": cutoff},
+                                 "last_reassignment": {"$exists": False}}, {"_id": 0}).to_list(2000)
+    slots = care_recurrence.slots_for(template, [parse_iso(r["scheduled_at"]) for r in fresh], tz)
+    by_slot = {slot: (count, r) for r, (slot, count) in zip(fresh, slots)}
+    stamp = datetime.now(timezone.utc).isoformat()
+    for slot, old in sorted(carried.items()):
+        prior, landed = old["row"], old["row"]["last_reassignment"]
+        match = by_slot.get(slot)
+        rid = landed.get("id")
+        if match and match[0] == old["count"]:
+            new = match[1]
+            await db.tasks.update_one({**scope, "id": new["id"], "last_reassignment": {"$exists": False}},
+                                      {"$set": {**_assignment(prior), "last_reassignment": landed, "updated_at": stamp}})
+            await db[COLLECTION].update_one({"_id": rid}, {"$set": {"task_id": new["id"], "carried_at": stamp,
+                                                                     "carried_from_task_id": prior["id"]}})
+            moved = await db.tasks.find_one({**scope, "id": new["id"]}, {"_id": 0})
+            try:
+                await engine.emit_event(
+                    tenant_id=scope.get("tenant_id"), event_type="task.reassignment_carried", task=moved,
+                    actor_user_id=user.get("id"), event_id=f"evc_{rid}_{new['id']}",
+                    extra={"reassignment_id": rid, "from_task_id": prior["id"], "reason": landed.get("reason")})
+            except DuplicateKeyError:
+                pass
+        else:
+            await db[COLLECTION].update_one({"_id": rid}, {"$set": {
+                "superseded_at": stamp, "superseded_by": "template_edit",
+                "superseded_note": "The template edit changed this day's occurrences; the reassignment ended."}})

@@ -117,17 +117,9 @@ def existing_query(tenant_id: str, barn_id: str, template_id: str, cutoff: str) 
             "$or": [{"scheduled_at": {"$gte": cutoff}}, {KEY_FIELD: {"$gte": cutoff}}]}
 
 
-REASSIGNED_FIELD = "last_reassignment"  # core/care_task_reassignment.py's stamp on a moved-to-someone-else task
-
-
 def replaceable_filter() -> Dict[str, Any]:
-    """Future occurrences a template edit may replace: never one moved on its own,
-    in time or to another person (FF-21-R003)."""
-    return {EXCEPTION_FIELD: {"$ne": True}, REASSIGNED_FIELD: {"$exists": False}}
-
-
-def replaceable(row: Dict[str, Any]) -> bool:
-    return not row.get(EXCEPTION_FIELD) and not row.get(REASSIGNED_FIELD)
+    """Future occurrences a template edit may replace: never one moved on its own."""
+    return {EXCEPTION_FIELD: {"$ne": True}}
 
 
 async def plan(engine, db, template: Dict[str, Any], *, tenant_id: str, barn_id: str, tz,
@@ -169,7 +161,7 @@ async def preview(engine, db, *, barn_id: str, body, existing: Optional[Dict[str
         rows = await db.tasks.find(existing_query(tenant_id, barn_id, existing["id"],
                                                   iso(now - timedelta(days=1))), {"_id": 0}).to_list(2000)
         for row in rows:
-            if (row.get("status") == "scheduled" and replaceable(row)
+            if (row.get("status") == "scheduled" and not row.get(EXCEPTION_FIELD)
                     and row.get("scheduled_at", "") > iso(now)):
                 replaced.append(row)
             else:
