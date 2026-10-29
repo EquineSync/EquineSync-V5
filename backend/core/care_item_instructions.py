@@ -27,8 +27,9 @@ dose. Facilities never writes Care's collections; the medication
 confirmation is Care's, through its own route.
 
 The owner's side is the horse's owner (directly or through a linked owner
-record), its guardian, or a verified guardian of a minor who owns it; riders,
-lessees and minors are not. Barn management or the care lead includes a
+record), its guardian, or a verified guardian of a minor who owns it; riders and
+lessees are not, and a minor does not act for themself (they may read their
+own horse's instructions). Barn management or the care lead includes a
 trainer, so a trainer who owns a horse may confirm its medication (founder,
 29 Oct 2026).
 
@@ -107,18 +108,34 @@ async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     # A minor owner's guardians are those the message path resolves (an active
     # guardian link, a current account, not withheld); never an account or
     # paying link (founder B7-5, as core/provider_dormancy.py).
-    owner_ids = sorted({i for i in [horse.get(f) for f in owners.OWNER_FIELDS]
-                        + [i for f in owners.OWNER_LIST_FIELDS for i in (horse.get(f) or [])]
-                        if isinstance(i, str) and i and i != uid})
-    if owner_ids:
-        from core.minor_communication import resolve_minor_recipients
-        for minor in await resolve_minor_recipients(db, barn_id=barn_id, user_ids=owner_ids):
-            if uid in (minor.get("guardian_user_ids") or []):
-                return True
+    for minor in await _minor_owners(db, horse, barn_id):
+        if uid in (minor.get("guardian_user_ids") or []):
+            return True
     from routes.backlog import _owner_link_ids_for_user  # the owner portal's own resolution
     linked = set(await _owner_link_ids_for_user(db, user, barn_id))
     named = {horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])}
     return bool(linked & {n for n in named if n})
+
+
+async def _minor_owners(db, horse: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
+    """The horse's minor owners, each with their verified guardians. An owner
+    named by an owner record (``owners`` in this barn) is that record's own
+    person; an account link on the record is not the owner (founder B7-5)."""
+    from core import leasee_grants as owners
+    from core.account_memberships import without_terminated_principals
+    from core.minor_communication import resolve_minor_recipients
+    named = {i for i in [horse.get(f) for f in owners.OWNER_FIELDS]
+             + [i for f in owners.OWNER_LIST_FIELDS for i in (horse.get(f) or [])] if isinstance(i, str) and i}
+    if not named:
+        return []
+    people = set(named)
+    for rec in await db.owners.find({"barn_id": barn_id, "id": {"$in": sorted(named)}},
+                                    {"_id": 0, "user_id": 1, "owner_user_id": 1, "linked_user_id": 1,
+                                     "user_ids": 1}).to_list(50):
+        people.update(v for v in (rec.get("user_id"), rec.get("owner_user_id"), rec.get("linked_user_id"),
+                                  *(rec.get("user_ids") or [])) if isinstance(v, str) and v)
+    current = await without_terminated_principals(db, sorted(people))  # an ended minor account has no say
+    return await resolve_minor_recipients(db, barn_id=barn_id, user_ids=current) if current else []
 
 
 async def _require_owner_side(db, user, horse, barn_id) -> None:

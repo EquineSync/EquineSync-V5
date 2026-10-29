@@ -348,3 +348,37 @@ def test_a_trainer_who_owns_the_horse_may_confirm_its_medication(on, monkeypatch
     run(cii.mark_purchased(db, barn_id=BARN, actor=TRAINER, facilities_recommendation_id=REC))
     d = run(cii.confirm_delivery(db, barn_id=BARN, actor=TRAINER, facilities_recommendation_id=REC))["instruction"]
     assert d["state"] == cii.ACTIVE and d["delivered_at"]  # founder, 29 Oct 2026: "Yes, trainer counts"
+
+
+def test_a_minor_owning_through_an_owner_record_has_their_guardian_act(on, monkeypatch):
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-r", "barn_id": BARN, "owner_id": "own-rec-1"}])
+    db.seed("owners", [{"id": "own-rec-1", "barn_id": BARN, "user_id": "minor-1", "account_user_id": "payer-1"},
+                       {"id": "own-rec-2", "barn_id": BARN, "account_user_id": "minor-2"}])
+    db.seed("users", [_user("minor-1", "rider"), _user("payer-1", "parent")])
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", _minor_owner("minor-1"))
+    _recommend(db, horse_id="horse-r")
+    assert run(cii.mark_purchased(db, barn_id=BARN, actor=PARENT,
+                                  facilities_recommendation_id=REC))["instruction"]["state"] == cii.PENDING
+
+
+def test_an_owner_records_account_link_is_not_the_owner(on, monkeypatch):
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-a", "barn_id": BARN, "owner_id": "own-rec-2"}])
+    db.seed("owners", [{"id": "own-rec-2", "barn_id": BARN, "account_user_id": "minor-2"}])
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", _minor_owner("minor-2"))
+    _recommend(db, horse_id="horse-a")
+    with pytest.raises(HTTPException) as err:
+        run(cii.mark_purchased(db, barn_id=BARN, actor=PARENT, facilities_recommendation_id=REC))
+    assert err.value.status_code == 403
+
+
+def test_an_ended_minor_account_has_no_guardian_say(on, monkeypatch):
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-e", "barn_id": BARN, "owner_id": "minor-3"}])
+    db.seed("users", [_user("minor-3", "rider", disabled=True)])
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", _minor_owner("minor-3"))
+    _recommend(db, horse_id="horse-e")
+    with pytest.raises(HTTPException) as err:
+        run(cii.mark_purchased(db, barn_id=BARN, actor=PARENT, facilities_recommendation_id=REC))
+    assert err.value.status_code == 403
