@@ -94,7 +94,9 @@ async def reassign(db, engine, *, user: Dict[str, Any], barn_id: str, scope: Dic
 
     The move is written ahead: a pending record holds its id, and the task's
     compare-and-set stamps the whole move (id, before, after, reason, who) on
-    the task. The committed record and the event are written from what landed,
+    the task. A move replaces a stamp only after recording the move that stamp
+    describes, and its compare-and-set requires that same stamp, so a landed
+    move is always committed before anything replaces it. The committed record and the event are written from what landed,
     never from the caller's own copy, so a concurrent resend or a lost pending
     record cannot lose or misdescribe a move. A resend after a failure finds,
     from the task, whether its move landed."""
@@ -123,14 +125,14 @@ async def reassign(db, engine, *, user: Dict[str, Any], barn_id: str, scope: Dic
         try:
             await engine.emit_event(
                 tenant_id=scope.get("tenant_id"), event_type="task.reassigned", task=updated,
-                actor_user_id=landed["reassigned_by"]["user_id"], event_id="ev_" + key,
+                actor_user_id=landed["reassigned_by"]["user_id"], event_id="ev_" + landed["id"],
                 extra={"previous_assignee_user_id": landed["before"]["assignee_user_id"],
                        "previous_assignee_role": landed["before"]["assignee_role"], "reason": landed["reason"],
-                       "reassignment_id": key})
+                       "reassignment_id": landed["id"]})
         except DuplicateKeyError:
             pass  # a resend already recorded it
         row = {**landed, "state": "committed"}
-        await db[COLLECTION].update_one({"_id": key}, {"$set": {k: v for k, v in row.items() if k != "_id"}},
+        await db[COLLECTION].update_one({"_id": landed["id"]}, {"$set": {k: v for k, v in row.items() if k != "_id"}},
                                         upsert=True)
         return {"task": updated, "reassignment": view(row)}
 
@@ -140,7 +142,8 @@ async def reassign(db, engine, *, user: Dict[str, Any], barn_id: str, scope: Dic
 
     for _ in range(3):
         prior = await db[COLLECTION].find_one({"_id": key}) if client_id else None
-        stamped = landed_here(await db.tasks.find_one(scope, {"_id": 0}) or task) if client_id else None
+        task = await db.tasks.find_one(scope, {"_id": 0}) or task
+        stamped = landed_here(task) if client_id else None
         if stamped is not None and (prior is None or prior.get("state") != "committed"):
             if stamped.get("fingerprint") != fingerprint:
                 raise _refuse(409, "care_reassign_id_reused",
@@ -154,6 +157,11 @@ async def reassign(db, engine, *, user: Dict[str, Any], barn_id: str, scope: Dic
                 return {"task": await db.tasks.find_one(scope, {"_id": 0}), "reassignment": view(prior),
                         "replayed": True}
             task = await db.tasks.find_one(scope, {"_id": 0}) or task
+        earlier = task.get("last_reassignment") or None
+        if earlier and earlier.get("id") != key:
+            done = await db[COLLECTION].find_one({"_id": earlier["id"]}, {"_id": 0, "state": 1})
+            if not done or done.get("state") != "committed":
+                await finish(earlier)  # an earlier move landed but was never finished: record it before replacing it
         if task.get("status") in terminal_statuses:
             raise _refuse(409, "care_task_closed", f"This task is {task.get('status')}; it can no longer be moved.")
         before = _assignment(task)
@@ -180,7 +188,8 @@ async def reassign(db, engine, *, user: Dict[str, Any], barn_id: str, scope: Dic
                                                   {"$set": {"reassigned_at": stamp}})).matched_count:
             continue  # a concurrent resend committed or dropped it: judge again
         moved = await db.tasks.update_one(
-            {**scope, "status": {"$nin": sorted(terminal_statuses)}, **_matches_assignment(before)},
+            {**scope, "status": {"$nin": sorted(terminal_statuses)}, **_matches_assignment(before),
+             "last_reassignment.id": earlier["id"] if earlier else {"$exists": False}},
             {"$set": {**after, "updated_at": stamp, "last_reassignment": row}})
         if moved.matched_count:
             return {**await finish(row), "replayed": False}

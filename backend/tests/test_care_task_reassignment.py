@@ -135,7 +135,7 @@ def test_two_leads_moving_the_same_task_cannot_both_land(on, monkeypatch):
     db = _seeded_db()
     coll = type(db.tasks)
     real_find = coll.find_one
-    left = {"n": 1}
+    left = {"n": 2}  # both reads before the compare-and-set
 
     async def find_one(self, query, *a, **k):
         row = await real_find(self, query, *a, **k)
@@ -310,3 +310,52 @@ def test_a_move_whose_record_was_lost_after_it_landed_is_recorded_by_its_resend(
     assert len(rows) == 1 and rows[0]["state"] == "committed" and rows[0]["_id"] == key
     other = _move(db, assignee_user_id="trainer-1", reason="Covering", client_reassign_id="op-5")
     assert other.status_code == 409 and other.json()["detail"]["code"] == "care_reassign_id_reused"
+
+
+def test_a_later_move_records_an_unfinished_earlier_one_and_its_resend_is_a_replay(on, monkeypatch):
+    from task_engine import TaskEngine
+    db = _seeded_db()
+    _fail_once(monkeypatch, TaskEngine, "emit_event")
+    with pytest.raises(RuntimeError):  # K lands (none -> groom-1), its event fails
+        _move(db, assignee_user_id="groom-1", reason="A", client_reassign_id="op-K")
+    k2 = _move(db, TRAINER, assignee_user_id="trainer-2", reason="B", client_reassign_id="op-K2")
+    assert k2.status_code == 200 and _task(db)["assignee_user_id"] == "trainer-2"
+    again = _move(db, assignee_user_id="groom-1", reason="A", client_reassign_id="op-K")
+    assert again.status_code == 200 and again.json()["replayed"] is True
+    assert _task(db)["assignee_user_id"] == "trainer-2"  # the resend does not undo the later move
+    rows = {r["_id"]: r for r in db[ctr.COLLECTION].rows}
+    k, k2_row = rows[_key("op-K")], rows[_key("op-K2")]
+    assert k["state"] == k2_row["state"] == "committed"
+    assert (k["before"]["assignee_user_id"], k["after"]["assignee_user_id"]) == (None, "groom-1")
+    assert (k2_row["before"]["assignee_user_id"], k2_row["after"]["assignee_user_id"]) == ("groom-1", "trainer-2")
+    reasons = [e["payload_snapshot"]["reason"] for e in db.task_events.rows if e["event_type"] == "task.reassigned"]
+    assert sorted(reasons) == ["A", "B"]
+
+
+def test_a_move_read_before_another_landed_cannot_replace_that_ones_stamp(on, monkeypatch):
+    db = _seeded_db()
+    s1, s2 = _key("op-S1"), _key("op-S2")
+    a = {"assignee_user_id": "groom-1", "assignee_role": None}
+    old_stamp = {**_pending(s1, {"assignee_user_id": None, "assignee_role": None}, a), "state": "committed"}
+    new_stamp = _pending(s2, {"assignee_user_id": "trainer-2", "assignee_role": None}, a)  # landed, unfinished
+    for s in (old_stamp, new_stamp):
+        s.pop("_id")
+    db.seed(ctr.COLLECTION, [{**old_stamp, "_id": s1}, {**new_stamp, "_id": s2}])
+    _task(db).update(assignee_user_id="groom-1", last_reassignment=new_stamp)
+    coll = type(db.tasks)
+    real_find = coll.find_one
+    left = {"n": 2}
+
+    async def find_one(self, query, *args, **k):
+        row = await real_find(self, query, *args, **k)
+        if row and self.name == "tasks" and left["n"] > 0:  # read when S1 was still the last move (same assignee)
+            left["n"] -= 1
+            return {**row, "last_reassignment": old_stamp}
+        return row
+
+    monkeypatch.setattr(coll, "find_one", find_one)
+    r = _move(db, assignee_user_id="trainer-1", reason="Covering")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "care_reassign_conflict"
+    assert _task(db)["last_reassignment"]["id"] == s2 and _task(db)["assignee_user_id"] == "groom-1"
+    assert _move(db, assignee_user_id="trainer-1", reason="Covering").status_code == 200  # fresh read: S2 recorded first
+    assert next(r for r in db[ctr.COLLECTION].rows if r["_id"] == s2)["state"] == "committed"
