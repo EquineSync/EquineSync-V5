@@ -453,3 +453,22 @@ def test_a_rider_not_yet_adult_is_untouched(on, monkeypatch):
         assert r1["minor_status"] == "minor_13_to_17" and r1["age"] == 17
         assert not [c for c in calls if c["action"] == "identity.adulthood.rider_row_updated"]
     run_db(check)
+
+
+def test_a_rider_rows_own_adult_birthdate_wins_and_an_unreadable_profile_birthdate_unsets_the_age(on, monkeypatch):
+    _audit_calls(monkeypatch)
+    today = date.today()
+
+    async def check(db):
+        case = {"id": "adt_x", "student_profile_id": "sp1", "barn_id": "barn-1"}
+        await db.riders.insert_many([
+            {"id": "r-own", "student_profile_id": "sp1", "barn_id": "barn-1", "birthdate": _born(-400, today), "age": 15,
+             "minor_status": "adult"},
+            {"id": "r-typed", "student_profile_id": "sp1", "barn_id": "barn-1", "age": 15, "minor_status": "adult"}])
+        result = await adulthood._settle_rider_rows(db, case, {"id": "sp1", "birthdate": "not a date"}, today=today, now="t")
+        own = await db.riders.find_one({"id": "r-own"}, {"_id": 0})
+        assert own["age"] == 15, "a row's own birthdate decides over its typed age; nothing to change"
+        typed = await db.riders.find_one({"id": "r-typed"}, {"_id": 0})
+        assert "age" not in typed and typed["minor_status"] == "adult"
+        assert result == {"rider_ids_updated": ["r-typed"], "rider_ids_birthdate_conflict": []}
+    run_db(check)

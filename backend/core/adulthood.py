@@ -440,7 +440,7 @@ def _age_on(born: date, today: date) -> int:
 
 
 async def _settle_rider_rows(db, case: Dict[str, Any], profile: Dict[str, Any], *, today: date,
-                             now: str) -> Dict[str, List[str]]:
+                             now: str, source: str = "adulthood_transition") -> Dict[str, List[str]]:
     """The rider rows for this person stop saying minor. Their minor_status
     becomes adult, and a typed age recorded while they were a minor is
     replaced by the age the profile's birthdate gives today (unset if it
@@ -448,7 +448,9 @@ async def _settle_rider_rows(db, case: Dict[str, Any], profile: Dict[str, Any], 
     18 keeps the rider hidden from account links (rider_access.
     adult_on_every_record). A row's own birthdate decides over a typed age and
     is never changed: a row whose birthdate still says minor is left as it is
-    and listed for staff review. Each row changed is audited. Safe to repeat."""
+    and listed for staff review. Each row changed is audited (``source`` names
+    the caller: the transition, or scripts/repair_adult_rider_rows.py for
+    riders who came of age before this). Safe to repeat."""
     from core import audit
     born = _birthdate(profile.get("birthdate"))
     age_now = _age_on(born, today) if born else None
@@ -477,7 +479,7 @@ async def _settle_rider_rows(db, case: Dict[str, Any], profile: Dict[str, Any], 
         await audit.record(action="identity.adulthood.rider_row_updated", actor_email="(system)", actor_role="(system)",
                            barn_id=rider.get("barn_id") or case.get("barn_id"), resource_type="rider",
                            resource_id=rider["id"], metadata={
-                               "case_id": case["id"], "student_profile_id": case["student_profile_id"],
+                               "case_id": case.get("id"), "student_profile_id": case["student_profile_id"], "source": source,
                                "before": {"minor_status": rider.get("minor_status"), "age": typed}, "after": after})
     return {"rider_ids_updated": updated, "rider_ids_birthdate_conflict": conflicts}
 
