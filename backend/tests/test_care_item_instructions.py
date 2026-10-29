@@ -216,7 +216,9 @@ def test_who_may_act(on, monkeypatch):
         run(cii.mark_purchased(db, barn_id=BARN, actor=GROOM, facilities_recommendation_id=REC))  # staff don't buy
     gid = REC[:-2] + "99"
     _recommend(db, rec=gid, horse_id="horse-g")
-    assert run(cii.mark_purchased(db, barn_id=BARN, actor=PARENT, facilities_recommendation_id=gid))["instruction"]
+    with pytest.raises(HTTPException) as err:  # a guardian named on the horse alone is not a verified link (B7-5)
+        run(cii.mark_purchased(db, barn_id=BARN, actor=PARENT, facilities_recommendation_id=gid))
+    assert err.value.status_code == 403
 
 
 def test_a_minor_owner_is_refused(on, monkeypatch):
@@ -403,3 +405,21 @@ def test_a_payer_linked_to_a_minors_owner_record_does_not_speak_for_the_horse(on
     rec9 = REC[:-1] + "9"
     _recommend(db, rec=rec9, horse_id="horse-9")
     assert run(cii.mark_purchased(db, barn_id=BARN, actor=adult, facilities_recommendation_id=rec9))["instruction"]
+
+
+def test_the_people_on_a_minors_owner_record_keep_their_place(on, monkeypatch):
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-j", "barn_id": BARN, "owner_id": "own-rec-j"}])
+    db.seed("owners", [{"id": "own-rec-j", "barn_id": BARN, "user_ids": ["minor-1", "coowner-1"],
+                        "account_user_id": "payer-1"}])
+    minor, coowner, payer = _user("minor-1", "rider"), _user("coowner-1", "horse_owner"), _user("payer-1", "parent")
+    db.seed("users", [minor, coowner, payer])
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", _minor_owner("minor-1"))
+    _recommend(db, horse_id="horse-j")
+    url = "/api/horses/horse-j/care-item-instructions"
+    assert _client(db, minor).get(url).status_code == 200  # the minor reads their horse's instructions
+    with pytest.raises(HTTPException) as err:
+        run(cii.mark_purchased(db, barn_id=BARN, actor=minor, facilities_recommendation_id=REC))
+    assert err.value.status_code == 403  # but does not act
+    assert _client(db, payer).get(url).status_code == 404
+    assert run(cii.mark_purchased(db, barn_id=BARN, actor=coowner, facilities_recommendation_id=REC))["instruction"]
