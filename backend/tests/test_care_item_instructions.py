@@ -1,0 +1,307 @@
+"""Care instructions from recommended purchases (FF-11-R003, founder B7-4),
+behind CARE_ITEM_INSTRUCTIONS_ENABLED. Fake DB, no network, no Mongo.
+"""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from core import care_item_instructions as cii
+from routes.care_item_instructions import build_router
+
+from .test_community_help import GROOM, MANAGER, OWNER, PARENT, RIDER, TRAINER, _capture_audit, _seeded_db, _user
+
+BARN = "barn-1"
+REC = "crec_0123456789abcdef0123456789abcdef"
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv(cii.ENV, "1")
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def _recommend(db, recommender=TRAINER, rec=REC, **over):
+    args = {"horse_id": "horse-2", "kind": "supplement", "item_name": "Biotin hoof supplement",
+            "instructions": "One scoop in the morning feed", "frequency": "Daily"}
+    args.update(over)
+    return run(cii.record_recommendation(db, barn_id=BARN, recommender=recommender,
+                                         facilities_recommendation_id=rec, **args))
+
+
+def _client(db, user):
+    async def current():
+        return dict(user)
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=current), prefix="/api")
+    return TestClient(app)
+
+
+def test_off_records_nothing(monkeypatch):
+    monkeypatch.delenv(cii.ENV, raising=False)
+    db = _seeded_db()
+    assert _recommend(db) == {"instruction": None, "replayed": False, "care": "off"}
+    assert run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))["care"] == "off"
+    assert db[cii.COLLECTION].rows == []
+
+
+def test_a_supplement_goes_drafted_pending_then_active_on_delivery(on):
+    db = _seeded_db()
+    rec = _recommend(db)["instruction"]
+    assert rec["state"] == cii.DRAFTED and rec["instructions"] == "One scoop in the morning feed"
+    bought = run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))["instruction"]
+    assert bought["state"] == cii.PENDING and bought["purchased_at"]
+    delivered = run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert delivered["instruction"]["state"] == cii.ACTIVE and delivered["instruction"]["active_since"]
+    assert db.written == {cii.COLLECTION}  # no task, no ration, no medication record
+
+
+def test_staff_can_confirm_delivery_too(on):
+    db = _seeded_db()
+    _recommend(db)
+    run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    r = run(cii.confirm_delivery(db, barn_id=BARN, actor=GROOM, facilities_recommendation_id=REC))
+    assert r["instruction"]["state"] == cii.ACTIVE
+
+
+def _bought_medication(db):
+    iid = _recommend(db, kind="medication", item_name="Bute paste", instructions="As the vet directs")["instruction"]["id"]
+    run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    return iid
+
+
+def test_a_medication_waits_for_management_or_the_care_lead(on, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    iid = _bought_medication(db)
+    held = run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))["instruction"]
+    assert held["state"] == cii.PENDING and held["held_reason"] == cii.MEDICATION_HOLD
+    assert held["delivery_reported_at"] and held["delivered_at"] is None  # the owner's word is only a report
+    groom = run(cii.confirm_delivery(db, barn_id=BARN, actor=GROOM, facilities_recommendation_id=REC))
+    assert groom["replayed"] is True and groom["instruction"]["state"] == cii.PENDING
+    url = f"/api/care-item-instructions/{iid}/confirm-medication"
+    assert _client(db, GROOM).post(url).status_code == 403
+    assert _client(db, OWNER).post(url).status_code == 403
+    assert db[cii.COLLECTION].rows[0]["state"] == cii.PENDING
+    ok = _client(db, TRAINER).post(url)
+    assert ok.status_code == 200 and ok.json()["instruction"]["state"] == cii.ACTIVE
+    assert ok.json()["instruction"]["held_reason"] is None and ok.json()["instruction"]["delivered_at"]
+    assert _client(db, MANAGER).post(url).json()["replayed"] is True
+
+
+def test_an_owner_confirming_a_medication_is_refused(on, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    iid = _bought_medication(db)
+    with pytest.raises(HTTPException) as err:
+        run(cii.confirm_medication(db, barn_id=BARN, actor=OWNER, instruction_id=iid))
+    assert err.value.status_code == 403
+    run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert db[cii.COLLECTION].rows[0]["state"] == cii.PENDING and db[cii.COLLECTION].rows[0]["active_since"] is None
+
+
+def test_a_lead_confirming_delivery_through_facilities_activates_a_medication(on):
+    db = _seeded_db()
+    _bought_medication(db)
+    d = run(cii.confirm_delivery(db, barn_id=BARN, actor=MANAGER, facilities_recommendation_id=REC))["instruction"]
+    assert d["state"] == cii.ACTIVE and d["delivered_at"] and d["held_reason"] is None
+    late = run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert late["replayed"] is True and late["instruction"]["state"] == cii.ACTIVE
+
+
+def test_a_medication_cannot_be_confirmed_before_it_is_bought_or_after_it_is_withdrawn(on, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    iid = _recommend(db, kind="medication", item_name="Bute", instructions="As the vet directs")["instruction"]["id"]
+    url = f"/api/care-item-instructions/{iid}/confirm-medication"
+    drafted = _client(db, MANAGER).post(url)
+    assert drafted.status_code == 409 and drafted.json()["detail"]["code"] == "care_instruction_out_of_order"
+    run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    run(cii.withdraw(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC, reason="Vet changed plan"))
+    assert _client(db, MANAGER).post(url).status_code == 409
+    assert db[cii.COLLECTION].rows[0]["state"] == cii.WITHDRAWN
+
+
+def test_another_barns_lead_cannot_confirm_a_medication(on, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    iid = _bought_medication(db)
+    other = _user("manager-b2", "barn_manager", barn_id="barn-2")
+    assert _client(db, other).post(f"/api/care-item-instructions/{iid}/confirm-medication").status_code == 404
+    with pytest.raises(HTTPException) as err:
+        run(cii.confirm_medication(db, barn_id=BARN, actor=other, instruction_id=iid))
+    assert err.value.status_code == 403
+    assert db[cii.COLLECTION].rows[0]["state"] == cii.PENDING
+
+
+def test_a_pending_medication_can_be_withdrawn_before_or_after_the_owners_report(on):
+    db = _seeded_db()
+    _bought_medication(db)
+    assert run(cii.withdraw(db, barn_id=BARN, actor=GROOM, facilities_recommendation_id=REC,
+                            reason="Not needed"))["instruction"]["state"] == cii.WITHDRAWN
+    rec2 = REC[:-1] + "1"
+    _recommend(db, rec=rec2, kind="medication", item_name="Bute", instructions="As the vet directs")
+    run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=rec2))
+    run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=rec2))
+    assert run(cii.withdraw(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=rec2,
+                            reason="Vet changed plan"))["instruction"]["state"] == cii.WITHDRAWN
+
+
+def test_a_supplement_never_needs_the_medication_confirmation(on, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    iid = _recommend(db)["instruction"]["id"]
+    assert _client(db, MANAGER).post(f"/api/care-item-instructions/{iid}/confirm-medication").status_code == 422
+
+
+def test_every_event_is_idempotent_and_out_of_order_is_refused(on):
+    db = _seeded_db()
+    with pytest.raises(HTTPException) as err:
+        run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert err.value.detail["code"] == "care_instruction_not_recommended"
+    assert _recommend(db)["replayed"] is False and _recommend(db)["replayed"] is True
+    with pytest.raises(HTTPException) as err:
+        _recommend(db, instructions="Two scoops")
+    assert err.value.detail["code"] == "care_instruction_recommendation_reused"
+    with pytest.raises(HTTPException) as err:
+        run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert err.value.detail["code"] == "care_instruction_out_of_order"  # not bought yet
+    run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))["replayed"] is True
+    run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))["replayed"] is True
+    assert len(db[cii.COLLECTION].rows) == 1
+
+
+def test_withdraw_by_owner_side_or_staff_and_never_after_active(on):
+    db = _seeded_db()
+    _recommend(db)
+    w = run(cii.withdraw(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC, reason="Not needed"))
+    assert w["instruction"]["state"] == cii.WITHDRAWN
+    assert run(cii.withdraw(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC,
+                            reason="Not needed"))["replayed"] is True
+    for late in (cii.mark_purchased, cii.confirm_delivery):
+        with pytest.raises(HTTPException) as err:
+            run(late(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+        assert err.value.detail["code"] == "care_instruction_out_of_order"
+    rec2 = REC[:-1] + "0"
+    _recommend(db, rec=rec2)
+    run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=rec2))
+    run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=rec2))
+    with pytest.raises(HTTPException) as err:
+        run(cii.withdraw(db, barn_id=BARN, actor=MANAGER, facilities_recommendation_id=rec2, reason="x"))
+    assert err.value.status_code == 409
+
+
+def test_who_may_act(on, monkeypatch):
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-g", "barn_id": BARN, "guardian_user_ids": ["parent-1"]}])
+    with pytest.raises(HTTPException) as err:
+        _recommend(db, recommender=OWNER)  # owners do not recommend care
+    assert err.value.status_code == 403
+    with pytest.raises(HTTPException):
+        _recommend(db, recommender=_user("trainer-b2", "trainer", barn_id="barn-2"))  # another barn's staff
+    _recommend(db)
+    for stranger in (RIDER, _user("owner-2", "horse_owner")):
+        with pytest.raises(HTTPException) as err:
+            run(cii.mark_purchased(db, barn_id=BARN, actor=stranger, facilities_recommendation_id=REC))
+        assert err.value.status_code == 403
+    with pytest.raises(HTTPException):
+        run(cii.mark_purchased(db, barn_id=BARN, actor=GROOM, facilities_recommendation_id=REC))  # staff don't buy
+    gid = REC[:-2] + "99"
+    _recommend(db, rec=gid, horse_id="horse-g")
+    assert run(cii.mark_purchased(db, barn_id=BARN, actor=PARENT, facilities_recommendation_id=gid))["instruction"]
+
+
+def test_a_minor_owner_is_refused(on, monkeypatch):
+    db = _seeded_db()
+    _recommend(db)
+
+    async def minors(db_, *, barn_id, user_ids):
+        return [{"user_id": "owner-1"}]
+
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", minors)
+    with pytest.raises(HTTPException) as err:
+        run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert err.value.status_code == 403
+
+
+def test_the_horses_instructions_are_read_by_staff_and_its_owner_side(on):
+    db = _seeded_db()
+    _recommend(db)
+    assert [i["item_name"] for i in _client(db, GROOM).get("/api/horses/horse-2/care-item-instructions").json()["items"]] \
+        == ["Biotin hoof supplement"]
+    assert _client(db, OWNER).get("/api/horses/horse-2/care-item-instructions").status_code == 200
+    assert _client(db, RIDER).get("/api/horses/horse-2/care-item-instructions").status_code == 404
+    other = _user("manager-b2", "barn_manager", barn_id="barn-2")
+    assert _client(db, other).get("/api/horses/horse-2/care-item-instructions").status_code == 404
+    run(cii.withdraw(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC, reason="Not needed"))
+    assert _client(db, GROOM).get("/api/horses/horse-2/care-item-instructions").json()["items"] == []
+
+
+def _stale_reads(db, monkeypatch, *, times, stale):
+    """The first ``times`` reads of the instruction return ``stale(row)``, as if another event landed after them."""
+    coll = type(db[cii.COLLECTION])
+    real_find = coll.find_one
+    left = {"n": times}
+
+    async def find_one(self, query, *a, **k):
+        row = await real_find(self, query, *a, **k)
+        if row and self.name == cii.COLLECTION and left["n"] > 0:
+            left["n"] -= 1
+            return stale(row)
+        return row
+
+    monkeypatch.setattr(coll, "find_one", find_one)
+
+
+def test_a_lost_race_is_judged_again_on_the_fresh_record(on, monkeypatch):
+    db = _seeded_db()
+    _bought_medication(db)
+    # The owner read the medication before a lead confirmed it; on the fresh record it is a replay, not 409.
+    run(cii.confirm_medication(db, barn_id=BARN, actor=MANAGER, instruction_id=db[cii.COLLECTION].rows[0]["_id"]))
+    before = {"state": cii.PENDING, "revision": 1, "delivered_at": None, "active_since": None, "held_reason": None}
+    _stale_reads(db, monkeypatch, times=1, stale=lambda row: {**row, **before, "history": row["history"][:2]})
+    r = run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert r["replayed"] is True and r["instruction"]["state"] == cii.ACTIVE
+    row = db[cii.COLLECTION].rows[0]
+    assert row["revision"] == 2 and [h["event"] for h in row["history"]] == ["recommended", "purchased", "delivered"]
+
+
+def test_a_withdraw_that_loses_to_activation_does_not_land(on, monkeypatch):
+    db = _seeded_db()
+    _recommend(db)
+    run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    run(cii.confirm_delivery(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    pending = {"state": cii.PENDING, "revision": 1, "active_since": None}
+    _stale_reads(db, monkeypatch, times=1, stale=lambda row: {**row, **pending, "history": row["history"][:2]})
+    with pytest.raises(HTTPException) as err:
+        run(cii.withdraw(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC, reason="Changed mind"))
+    assert err.value.detail["code"] == "care_instruction_out_of_order"
+    assert db[cii.COLLECTION].rows[0]["state"] == cii.ACTIVE and db[cii.COLLECTION].rows[0]["revision"] == 2
+
+
+def test_a_record_that_keeps_changing_answers_busy(on, monkeypatch):
+    db = _seeded_db()
+    _recommend(db)
+    _stale_reads(db, monkeypatch, times=99, stale=lambda row: {**row, "revision": -1})
+    with pytest.raises(HTTPException) as err:
+        run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert err.value.detail["code"] == "care_instruction_busy"
+    assert db[cii.COLLECTION].rows[0]["state"] == cii.DRAFTED
+
+
+def test_another_barns_staff_cannot_confirm_delivery(on):
+    db = _seeded_db()
+    _recommend(db)
+    run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    with pytest.raises(HTTPException) as err:
+        run(cii.confirm_delivery(db, barn_id=BARN, actor=_user("groom-b2", "groom", barn_id="barn-2"),
+                                 facilities_recommendation_id=REC))
+    assert err.value.status_code == 403
