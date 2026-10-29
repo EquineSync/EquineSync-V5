@@ -118,6 +118,7 @@ from routes.document_signatures import build_router as build_document_signatures
 from routes.paperwork_review import build_router as build_paperwork_review_router
 from routes.agreement_texts import build_router as build_agreement_texts_router
 from routes.docusign_sending import build_router as build_docusign_sending_router
+from routes.docusign_sending import build_platform_router as build_docusign_platform_router
 from routes.rider_profile import build_router as build_rider_profile_router
 from routes.own_lessons import build_router as build_own_lessons_router
 from routes.guardian_intake import build_router as build_guardian_intake_router
@@ -1248,6 +1249,9 @@ api_router.include_router(
     build_docusign_sending_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
+# The DocuSign sign-in check (super admin with a fresh step-up, audited,
+# read-only), without the facility gate, as break-glass is mounted.
+api_router.include_router(build_docusign_platform_router(db=db, get_current_user=get_current_user))
 
 # Phase HorseOps-1A — composed read-only Care Ledger endpoint.
 # The line below is the Admin-4b enforcement gate for this surface.
