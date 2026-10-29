@@ -456,3 +456,36 @@ def test_an_owner_record_in_another_barn_counts_for_nothing(client, isolated_app
     told = {n["user_id"] for n in db.notifications.find({"event_type": "provider_dormancy.owner_notice"})}
     assert told == {OWNER}                       # not the guardian, the minor, or the record id itself
     assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404
+
+
+def test_a_minor_account_holder_on_an_adults_record_gives_their_guardian_no_say(client, isolated_app_database,
+                                                                               enabled):
+    db = seed(isolated_app_database)
+    guardianship(db)
+    db.owners.insert_one({"id": "own-adult", "barn_id": BARN, "name": "Owner's record", "user_id": OWNER,
+                          "account_user_id": KID})
+    db.horses.update_one({"id": "do-h1"}, {"$set": {"owner_id": "own-adult"}})
+    db.horse_access_grants.delete_one({"id": "do-g3"})        # the guardian's own minor's horse is out of the way
+    run(client)
+    told = {n["user_id"] for n in db.notifications.find({"event_type": "provider_dormancy.owner_notice"})}
+    assert told == {OWNER}
+    for uid in (GUARD, KID):
+        assert client.get(MINE, headers=h(uid)).json()["items"] == []
+        assert client.post(f"{MINE}/{VET}/revoke", headers=h(uid)).status_code == 404
+    assert db.horse_access_grants.find_one({"id": "do-g1"})["status"] == "active"
+
+
+def test_a_mixed_record_is_a_minors_record(client, isolated_app_database, enabled):
+    # An adult and a minor on one record: the adult decides, the minor's guardian decides for the minor, and the
+    # record's account holder does not count (it is a minor's record), as Care reads it.
+    db = seed(isolated_app_database)
+    guardianship(db)
+    db.owners.insert_one({"id": "own-mixed", "barn_id": BARN, "name": "Shared record", "user_ids": [OWNER, KID],
+                          "account_user_id": STRANGER})
+    db.horses.update_one({"id": "do-h1"}, {"$set": {"owner_id": "own-mixed"}})
+    db.horse_access_grants.delete_one({"id": "do-g3"})
+    run(client)
+    told = {n["user_id"] for n in db.notifications.find({"event_type": "provider_dormancy.owner_notice"})}
+    assert told == {OWNER, GUARD}
+    assert client.post(f"{MINE}/{VET}/revoke", headers=h(STRANGER)).status_code == 404
+    assert [x["for_user_id"] for i in client.get(MINE, headers=h(GUARD)).json()["items"] for x in i["horses"]] == [KID]

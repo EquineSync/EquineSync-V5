@@ -192,14 +192,17 @@ async def _owner_people(db, horse: Dict[str, Any]) -> List[str]:
                                     **{f: 1 for f in OWNER_RECORD_PEOPLE}}).to_list(50)
     people = set(named) - {r.get("id") for r in records}
     own_of = {r.get("id"): _record_own(r) for r in records}
-    everyone = sorted(set().union(*own_of.values())) if own_of else []
+    accounts = {r.get("account_user_id") for r in records if isinstance(r.get("account_user_id"), str)} - {""}
+    everyone = sorted(set().union(accounts, *own_of.values())) if own_of else []
     minors = {m.get("user_id") for m in await resolve_minor_recipients(
         db, barn_id=horse.get("barn_id") or "", user_ids=everyone)} if everyone else set()
     for rec in records:
         own = own_of[rec.get("id")]
         people.update(own)
         account = rec.get("account_user_id")
-        if not (own & minors) and isinstance(account, str) and account:   # an adult's record (Care's rule)
+        # An adult's record, held by an adult account (Care's rule). A minor account holder has no say, and
+        # neither do their guardians: Care's speaks_for_horse and _require_owner_side refuse both.
+        if not (own & minors) and isinstance(account, str) and account and account not in minors:
             people.add(account)
     # Only accounts decide: an id that names neither a found record nor a user (a record in another barn, a horse
     # that moved) is nobody's to be told.
@@ -211,7 +214,8 @@ async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
     (None); for a minor owner, each of the minor's verified guardians (the minor's id). A minor and its
     guardians are those the message path resolves (core/minor_communication): an active guardian link, a
     current account, not withheld by an open protected report; never an account or paying link (founder,
-    29 Oct 2026, as B7-5). Owners named through an owner record are that record's own people."""
+    29 Oct 2026, as B7-5). Owners named through an owner record are that record's own people and, on an
+    adult's record, its adult account holder (``_owner_people``)."""
     ids = await without_terminated_principals(db, await _owner_people(db, horse))
     minors = await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "", user_ids=ids) if ids else []
     young = {m.get("user_id"): m for m in minors}
