@@ -233,7 +233,15 @@ async def replace_occurrences(db, engine, *, old_template: Dict[str, Any], templ
     from task_engine import parse_iso
     tenant_id = replaced.get("tenant_id")
     made = 0
-    made_ids: set = set()  # every task this edit made, in any round
+    made_ids: set = set()  # every task this edit made or carried onto, in any round
+    # A carry an earlier edit planned but never finished (it failed after deleting the task).
+    leftover = await db[COLLECTION].find({"carry_pending.template_id": replaced.get("template_id"),
+                                          "barn_id": replaced.get("barn_id")}, {"_id": 0}).to_list(500)
+    still_there = {t["id"] for t in await db.tasks.find(
+        {"id": {"$in": [r["carry_pending"]["from_task_id"] for r in leftover]}}, {"_id": 0, "id": 1}).to_list(500)
+    } if leftover else set()  # a task still there is carried from its own stamp below
+    pending = [(tuple(r["carry_pending"]["slot"]), _carry_source(r)) for r in leftover
+               if r["carry_pending"]["from_task_id"] not in still_there]
     for round_ in range(3):
         stamped = [r for r in await db.tasks.find({**replaced, "last_reassignment": {"$exists": True}},
                                                   {"_id": 0}).to_list(2000) if r["id"] not in made_ids]
@@ -250,10 +258,18 @@ async def replace_occurrences(db, engine, *, old_template: Dict[str, Any], templ
         if not round_:
             await db.tasks.delete_many({**replaced, "last_reassignment": {"$exists": False}})
         for r, slot in zip(stamped, slots):
+            # The carry is written down before the task goes, so a failure after the delete loses nothing.
+            await db[COLLECTION].update_one({"_id": r["last_reassignment"]["id"]}, {"$set": {"carry_pending": {
+                "template_id": replaced.get("template_id"), "from_task_id": r["id"], "slot": list(slot),
+                "assignment": _assignment(r)}}})
             gone = await db.tasks.delete_many({**replaced, "id": r["id"],
                                                "last_reassignment.id": r["last_reassignment"]["id"]})
             if gone.deleted_count:
                 to_carry.append((slot, r))
+            else:
+                await db[COLLECTION].update_one({"_id": r["last_reassignment"]["id"]}, {"$unset": {"carry_pending": ""}})
+        if not round_:
+            to_carry = pending + to_carry
         before = {t["id"] for t in await db.tasks.find(
             {"tenant_id": tenant_id, "barn_id": replaced.get("barn_id"), "template_id": replaced.get("template_id")},
             {"_id": 0, "id": 1}).to_list(5000)}
@@ -262,19 +278,30 @@ async def replace_occurrences(db, engine, *, old_template: Dict[str, Any], templ
             {"tenant_id": tenant_id, "barn_id": replaced.get("barn_id"), "template_id": replaced.get("template_id")},
             {"_id": 0, "id": 1}).to_list(5000)
         made_ids.update(t["id"] for t in everything if t["id"] not in before)
-        fresh = [t for t in await db.tasks.find(
-            {**replaced, "last_reassignment": {"$exists": False}}, {"_id": 0}).to_list(2000) if t["id"] in made_ids]
+        # After the delete every unstamped replaceable task of the template is new, whoever made it
+        # (this edit or a materialization that ran meanwhile).
+        fresh = await db.tasks.find({**replaced, "last_reassignment": {"$exists": False}}, {"_id": 0}).to_list(2000)
         new_slots = care_recurrence.slots_for(template, [parse_iso(t["scheduled_at"]) for t in fresh], tz)
         by_slot = {slot: (count, t) for t, (slot, count) in zip(fresh, new_slots)}
         for (slot, count), old in to_carry:
-            await _carry(db, engine, old=old, match=by_slot.get(slot), count=count, user=user)
+            onto = await _carry(db, engine, old=old, match=by_slot.get(slot), count=count, user=user)
+            if onto:
+                made_ids.add(onto)  # carried here: never taken as a leftover in a later round
     return made
 
 
-async def _carry(db, engine, *, old, match, count, user) -> None:
+def _carry_source(record: Dict[str, Any]) -> Dict[str, Any]:
+    """An old occurrence as a pending carry describes it, for a carry finished by a later edit."""
+    plan = record["carry_pending"]
+    landed = {k: v for k, v in record.items() if k not in ("_id", "carry_pending")}
+    return {"id": plan["from_task_id"], **plan["assignment"], "last_reassignment": landed}
+
+
+async def _carry(db, engine, *, old, match, count, user) -> Optional[str]:
     landed = old["last_reassignment"]
     rid = landed["id"]
     stamp = datetime.now(timezone.utc).isoformat()
+    await db[COLLECTION].update_one({"_id": rid}, {"$unset": {"carry_pending": ""}})
     if match and match[0] == count:
         new = match[1]
         carried = {**landed, "task_id": new["id"], "state": "committed"}
@@ -293,9 +320,10 @@ async def _carry(db, engine, *, old, match, count, user) -> None:
                     extra={"reassignment_id": rid, "from_task_id": old["id"], "reason": landed.get("reason")})
             except DuplicateKeyError:
                 pass
-            return
+            return new["id"]
         note = "The template edit re-made this occurrence, and another reassignment took it first."
     else:
         note = "The template edit changed this day's occurrences; the reassignment ended."
     await db[COLLECTION].update_one({"_id": rid}, {"$set": {
         "superseded_at": stamp, "superseded_by": "template_edit", "superseded_note": note}})
+    return None
