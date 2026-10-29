@@ -233,7 +233,8 @@ async def submit(db, user) -> Dict[str, Any]:
                                                session=session)
         if result.matched_count != 1:
             raise HTTPException(409, "The draft changed. Reload it and try again.")
-        await db[LISTINGS].update_one({"id": listing["id"]}, {"$set": {"withdrawn": False}, "$inc": {"revision": 1}},
+        await db[LISTINGS].update_one({"id": listing["id"]},
+                                      {"$set": {"withdrawn": False, "withdrawn_reason": None}, "$inc": {"revision": 1}},
                                       session=session)
     try:
         await _transaction(db, send)

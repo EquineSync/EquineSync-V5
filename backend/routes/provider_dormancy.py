@@ -38,7 +38,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="provider_dormancy.owner_revoked", user=user, request=request,
                            resource_type="provider_dormancy", resource_id=provider_user_id,
                            metadata={"horse_ids": out["horse_ids"], "ledger_grants_ended": out["ledger_grants_ended"],
-                                     "assignments_ended": out["assignments_ended"]})
+                                     "assignments_ended": out["assignments_ended"],
+                                     "assignment_ids": out["assignment_ids"]})
         return out
 
     @router.post("/admin/provider-dormancy/run", dependencies=gated)

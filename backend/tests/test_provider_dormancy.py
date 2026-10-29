@@ -163,7 +163,7 @@ def test_one_step_revoke_ends_the_providers_own_grants_on_the_owners_horses(clie
     out = client.post(f"{MINE}/{VET}/revoke", headers=h(OWNER))
     assert out.status_code == 200, out.text
     assert out.json() == {"provider_user_id": VET, "horse_ids": ["do-h1", "do-h2"], "ledger_grants_ended": 1,
-                          "assignments_ended": 1}
+                          "assignments_ended": 1, "assignment_ids": ["do-a2"]}
     g1 = db.horse_access_grants.find_one({"id": "do-g1"})
     assert g1["status"] == "revoked" and g1["revoke_reason"] == "owner_revoked_dormant_provider"
     assert g1["revoked_by_user_id"] == OWNER
@@ -226,3 +226,81 @@ def test_a_provider_can_go_dormant_again_after_coming_back(client, isolated_app_
             motor.close()
     assert asyncio.run(later())["entered"] == 2          # the vet again, and the farrier now quiet too
     assert db.provider_dormancy.count_documents({"provider_user_id": VET}) == 2
+
+
+def _with_motor(db, coro_fn):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    async def go():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await coro_fn(motor[db.name])
+        finally:
+            motor.close()
+    return asyncio.run(go())
+
+
+def test_overlapping_effect_runs_tell_each_owner_once(client, isolated_app_database, enabled):
+    import asyncio
+    from core import provider_dormancy as pd
+    db = seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    vet = db.users.find_one({"id": VET}, {"_id": 0})
+
+    async def both(mdb):
+        row = await pd._enter(mdb, vet, now)
+        return await asyncio.gather(pd._apply_effects(mdb, row, now), pd._apply_effects(mdb, row, now))
+    assert sorted(_with_motor(db, both)) == [0, 1]
+    assert db.notifications.count_documents({"event_type": "provider_dormancy.owner_notice"}) == 1
+
+
+def test_an_interrupted_entry_is_finished_without_telling_anyone_twice(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.provider_dormancy.insert_one({"id": "pdo_x", "provider_user_id": VET, "provider_name": "Vet",
+                                     "status": "dormant", "dormant_key": VET, "entered_at": ago(1),
+                                     "listing_withdrawn": False, "closed_opening_ids": [],
+                                     "notified_owner_ids": [OWNER], "horse_ids": [], "effects_done": False})
+    out = run(client)
+    assert out["entered"] == 0 and out["owners_told"] == 0
+    row = db.provider_dormancy.find_one({"id": "pdo_x"})
+    assert row["effects_done"] and row["listing_withdrawn"]
+    assert db.notifications.count_documents({"event_type": "provider_dormancy.owner_notice"}) == 0
+
+
+def test_a_provider_who_is_back_is_not_offered_before_the_next_pass(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    run(client)
+    db.refresh_tokens.insert_one({"id": "rt3", "user_id": VET, "token_hash": "c", "created_at": ago(0)})
+    assert client.get(MINE, headers=h(OWNER)).json()["items"] == []
+    assert client.post(f"{MINE}/{VET}/revoke", headers=h(OWNER)).status_code == 404
+    assert db.horse_access_grants.find_one({"id": "do-g1"})["status"] == "active"
+
+
+def test_a_recent_last_login_keeps_a_provider_out_of_dormancy(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": VET}, {"$set": {"last_login_at": ago(20)}})
+    assert run(client)["entered"] == 0
+
+
+def test_an_owner_whose_account_ended_is_not_told(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": OWNER}, {"$set": {"account_status": "deleted"}})
+    assert run(client)["owners_told"] == 0
+    assert db.provider_dormancy.find_one({"provider_user_id": VET})["notified_owner_ids"] == []
+
+
+def test_an_assignment_through_someone_elses_catalogue_entry_is_left_alone(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.service_providers.insert_many([
+        {"id": "sp-vet", "barn_id": BARN, "provider_user_id": VET, "name": "Vet", "status": "active"},
+        {"id": "sp-clinic", "barn_id": BARN, "provider_user_id": BUSY, "name": "Clinic", "status": "active"}])
+    db.horse_provider_assignments.update_one({"id": "do-a2"}, {"$set": {"provider_id": "sp-vet"}})
+    db.horse_provider_assignments.insert_one({"id": "do-a6", "horse_id": "do-h2", "barn_id": BARN,
+                                              "provider_user_id": VET, "provider_id": "sp-clinic",
+                                              "status": "active"})
+    run(client)
+    out = client.post(f"{MINE}/{VET}/revoke", headers=h(OWNER)).json()
+    assert out["assignment_ids"] == ["do-a2"]                       # its own catalogue entry
+    assert db.horse_provider_assignments.find_one({"id": "do-a6"})["status"] == "active"
