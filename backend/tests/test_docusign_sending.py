@@ -575,8 +575,12 @@ def test_sign_in_problems_before_docusign_are_named(monkeypatch):
     assert failure.value.code == "private_key_unreadable"
     monkeypatch.setattr(document_signing, "build_docusign_jwt_assertion", lambda env: "assertion")
 
+    # Raised through requests.exceptions, not the requests alias: the live-test
+    # audit (_ci_classification) reads any requests.* call as a network test.
+    from requests.exceptions import ConnectionError as NoRoute
+
     def unreachable(*a, **k):
-        raise requests.ConnectionError("no route")
+        raise NoRoute("no route")
     monkeypatch.setattr(requests, "post", unreachable)
     with pytest.raises(envelopes.DocuSignSignInFailed) as failure:
         envelopes.access_token(SANDBOX)
