@@ -51,6 +51,7 @@ from core.minor_safety import (
     GUARDIAN_WORKFLOW_CONSENT_COLLECTION,
     MINOR_STATUS_ADULT,
     STUDENT_PROFILE_COLLECTION,
+    minor_status_from_birthdate,
 )
 
 ENV_VAR = "IDENTITY_FEATURES"
@@ -345,7 +346,7 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
     if riders:
         await db.users.update_many({"id": {"$in": riders}},
                                    {"$set": {"minor_status": MINOR_STATUS_ADULT, "adult_since": case["adult_on"]}})
-    await db.riders.update_many({"student_profile_id": pid}, {"$set": {"minor_status": MINOR_STATUS_ADULT}})
+    settled_riders = await _settle_rider_rows(db, case, profile, today=today, now=now)
 
     continuations = case.get("continuations") or {}
     for link in await _active_links(db, pid):
@@ -425,13 +426,74 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
                           summary=(f"A rider reached adulthood. {len(payer_rows)} billing arrangement(s) still name a "
                                    "former guardian as payer; review whether each should continue."))
     outcome = {"kept_link_ids": kept, "ended_link_ids": ended,
-               "ended_restriction_ids": [r["id"] for r in restrictions],
+               "ended_restriction_ids": [r["id"] for r in restrictions], **settled_riders,
                "billing_responsibility_ids_for_review": [r["id"] for r in payer_rows]}
     await db[COLLECTION].update_one(
         {"id": case["id"], "status": COMPLETING},
         {"$set": {"status": COMPLETED, "completed_at": now, "outcome": outcome},
          "$push": {"history": {"action": "completed", "at": now, **outcome}}})
     return outcome
+
+
+def _age_on(born: date, today: date) -> int:
+    return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+
+async def _settle_rider_rows(db, case: Dict[str, Any], profile: Dict[str, Any], *, today: date,
+                             now: str, source: str = "adulthood_transition",
+                             rider_ids: Optional[List[str]] = None) -> Dict[str, List[str]]:
+    """The rider rows for this person stop saying minor. Their minor_status
+    becomes adult, and a typed age recorded while they were a minor is
+    replaced by the age the profile's birthdate gives today (unset if it
+    cannot be read), because with no birthdate on the row a typed age under
+    18 keeps the rider hidden from account links (rider_access.
+    adult_on_every_record). A row's own birthdate decides over a typed age and
+    is never changed: a row whose birthdate still says minor is left as it is
+    and listed for staff review. Each row changed is audited (``source`` names
+    the caller: the transition, or scripts/repair_adult_rider_rows.py for
+    riders who came of age before this; it passes ``rider_ids`` so only the
+    rows it listed are written). Safe to repeat."""
+    from core import audit
+    born = _birthdate(profile.get("birthdate"))
+    age_now = _age_on(born, today) if born else None
+    updated: List[str] = []
+    conflicts: List[str] = []
+    query: Dict[str, Any] = {"student_profile_id": case["student_profile_id"]}
+    if rider_ids is not None:
+        query["id"] = {"$in": list(rider_ids)}
+    for rider in await db.riders.find(query, {"_id": 0}).to_list(20):
+        own = rider.get("birthdate")
+        if own and minor_status_from_birthdate(own, as_of=today) != MINOR_STATUS_ADULT:
+            conflicts.append(rider["id"])
+            continue
+        change: Dict[str, Any] = {"$set": {}}
+        if rider.get("minor_status") != MINOR_STATUS_ADULT:
+            change["$set"]["minor_status"] = MINOR_STATUS_ADULT
+        typed = rider.get("age")
+        if not own and typed is not None and not _typed_adult(typed):
+            if age_now is not None and age_now >= 18:
+                change["$set"]["age"] = age_now
+            else:
+                change["$unset"] = {"age": ""}
+        if not change["$set"] and "$unset" not in change:
+            continue
+        change["$set"]["updated_at"] = now
+        await db.riders.update_one({"id": rider["id"]}, change)
+        updated.append(rider["id"])
+        after = {"minor_status": MINOR_STATUS_ADULT, "age": change["$set"].get("age", None if "$unset" in change else typed)}
+        await audit.record(action="identity.adulthood.rider_row_updated", actor_email="(system)", actor_role="(system)",
+                           barn_id=rider.get("barn_id") or case.get("barn_id"), resource_type="rider",
+                           resource_id=rider["id"], metadata={
+                               "case_id": case.get("id"), "student_profile_id": case["student_profile_id"], "source": source,
+                               "before": {"minor_status": rider.get("minor_status"), "age": typed}, "after": after})
+    return {"rider_ids_updated": updated, "rider_ids_birthdate_conflict": conflicts}
+
+
+def _typed_adult(value: Any) -> bool:
+    try:
+        return int(value) >= 18
+    except (TypeError, ValueError):
+        return False
 
 
 async def end_continuation(db, link: Dict[str, Any]) -> None:
