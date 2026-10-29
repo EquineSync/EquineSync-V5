@@ -201,13 +201,17 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/community-help/editor-commands/care_editor_community_review/approve",
               "POST /api/community-help/editor-commands/care_editor_community_review/recuse",
               "POST /api/community-help/editor-commands/care_editor_community_review/reject",
-              "POST /api/community-help/editor-commands/care_editor_community_task/report"),
+              "POST /api/community-help/editor-commands/care_editor_community_task/report",
+              "PUT /api/community-help/programs/rules", "POST /api/community-help/programs/admissions"),
            "community_help: opted-in active member to report or alert; admin, barn_manager or trainer to "
            "review (approval completes the task as the reviewer); require_capability('barn:manage') for "
-           "facility settings and escalation runs",
+           "facility settings and escalation runs; program rules (FF-23-R001): the program's operator "
+           "(admin, barn_owner or barn_manager, or for a trainer program that trainer); admissions: the "
+           "operator to invite, approve, decline, revoke or qualify, the member themselves to request, "
+           "accept or withdraw; both 404 unless FACILITY_FEATURES has help_programs",
            ("community_help_settings", "community_help_members", "community_help_reports",
             "community_help_alerts", "community_help_task_slots", "notifications", "tasks", "task_completions",
-            "task_events")),
+            "task_events", "community_help_program_rules", "community_help_admissions")),
     Action("queued_write_resolution", "FF-09", ("FF-09-R010",), "Resolve a queued care write held as a duplicate",
            CURRENT,
            _r("POST /api/sync-conflicts/{conflict_id}/resolve"),
@@ -311,6 +315,19 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/editor-commands/care_editor_owner_status/update"),
            "request: the horse's owner or current custodian; review: admin or barn_manager",
            ("service_requests", "horse_ledger_audit")),
+    Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
+           "Care instructions from a recommended supplement, medication or feed", HELD,
+           reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "
+                  "update the horse's care themselves.",
+           prerequisites=("environment_switch",), switch="core.care_item_instructions",
+           switched_routes=_r("GET /api/horses/{horse_id}/care-item-instructions",
+                              "POST /api/care-item-instructions/{instruction_id}/confirm-medication"),
+           switched_authority="read: barn staff or the horse's owner or guardian; medication confirmation: "
+                              "barn_scope.is_barn_lead; recommendation, purchase and delivery arrive only "
+                              "through core.care_item_instructions from Facilities",
+           switched_writers=("care_item_instructions",),
+           on_note="A supplement or feed takes effect on confirmed delivery; a medication only when management "
+                   "or the care lead confirms it. Nothing schedules tasks or writes a dose."),
     Action("owner_update", "FF-11", ("FF-11-R005",), "Human-reviewed owner update", CURRENT,
            _r("POST /api/owner-updates", "PATCH /api/owner-updates/{update_id}",
               "POST /api/owner-updates/{update_id}/submit", "POST /api/owner-updates/{update_id}/approve",
@@ -344,6 +361,24 @@ ACTIONS: Tuple[Action, ...] = (
            _r("POST /api/task-templates", "PATCH /api/task-templates/{tpl_id}",
               "DELETE /api/task-templates/{tpl_id}", "POST /api/tasks/materialize"),
            "barn_scope.require_barn_lead: admin, barn_manager or trainer", ("task_templates", "tasks")),
+    Action("preview_recurrence", "FF-21", ("FF-21-R002",), "Preview a recurring care task before saving it", HELD,
+           reason="Off here. A recurring task is saved as written; check its first occurrences on the board.",
+           prerequisites=("environment_switch",), switch="core.care_recurrence",
+           switched_routes=_r("POST /api/task-templates/preview"),
+           switched_authority="barn_scope.require_barn_lead: admin, barn_manager or trainer; the preview "
+                              "writes nothing, and the lane stamps occurrence slots and template revisions",
+           switched_writers=("tasks", "task_templates"),
+           on_note="A moved occurrence keeps its own date through later template edits."),
+    Action("correct_task_outcome", "FF-21", ("FF-21-R005",), "Correct a recorded care task outcome", HELD,
+           reason="Off here. A recorded outcome stands as written; void it and record it again if it was wrong.",
+           prerequisites=("environment_switch",), switch="core.care_task_outcomes",
+           switched_routes=_r("POST /api/tasks/{task_id}/outcome-corrections",
+                              "GET /api/tasks/{task_id}/outcome-corrections"),
+           switched_authority="barn_scope.require_barn_staff to read; to correct, the person who recorded the "
+                              "outcome or barn_scope.is_barn_lead",
+           switched_writers=("task_outcome_corrections", "task_completions", "tasks", "task_events"),
+           on_note="A correction appends to the record: the original outcome and evidence stay, and no side "
+                   "effect runs again."),
     Action("ai_care_handoff", "FF-21", ("FF-21-R010",), "Record a reviewed AI capture into the daily-care log",
            CURRENT,
            _r("POST /api/editor-commands/ai_care_handoff/record"),

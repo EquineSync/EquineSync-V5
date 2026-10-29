@@ -9,7 +9,7 @@ TaskEvent. Routes must not write side-effect logic inline.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any, Literal
 from datetime import datetime, timezone, timedelta
@@ -17,6 +17,7 @@ import uuid
 import logging
 
 from dateutil.rrule import rrulestr
+from pymongo.errors import DuplicateKeyError
 
 from core import barn_scope
 from core.account_route_context import resolve_read_facility_barn_id
@@ -181,6 +182,8 @@ class CompleteBody(BaseModel):
     media_ids: List[str] = Field(default_factory=list)
     evidence_attachments: List[Dict[str, Any]] = Field(default_factory=list)
     notes: Optional[str] = None
+    # Siri: the instruction binding read back (core/voice_features.py).
+    voice_review_binding: Optional[str] = None
 
     @field_validator("client_completion_id")
     @classmethod
@@ -199,6 +202,8 @@ class BulkCompleteItem(BaseModel):
     media_ids: List[str] = Field(default_factory=list)
     evidence_attachments: List[Dict[str, Any]] = Field(default_factory=list)
     notes: Optional[str] = None
+    # Siri: the instruction binding read back (core/voice_features.py).
+    voice_review_binding: Optional[str] = None
 
 
 class BulkCompleteBody(BaseModel):
@@ -212,6 +217,7 @@ class SkipBody(BaseModel):
     reason: Optional[str] = None
     refused: bool = False  # True => outcome=refused; False => skipped
     notes: Optional[str] = None
+    voice_review_binding: Optional[str] = None
 
 
 class ReassignBody(BaseModel):
@@ -287,6 +293,15 @@ class TaskEngine:
         await self.db.vet_records.create_index([("linked_task_id", 1)])
         await self.db.farrier_history.create_index([("horse_id", 1), ("date", -1)])
         await self.db.farrier_history.create_index([("linked_task_id", 1)])
+        # FF-09-R010: one closing completion per task. Built last, and only
+        # where the lane is on, so a switched-off environment boots unchanged.
+        from core import care_task_outcomes
+        if care_task_outcomes.enabled():
+            await care_task_outcomes.ensure_claim_index(self.db, strict=True)
+        # FF-21-R002: find a moved occurrence by where it began, without a scan.
+        from core import care_recurrence
+        if care_recurrence.enabled():
+            await self.db.tasks.create_index([("tenant_id", 1), ("template_id", 1), ("occurrence_key", 1)])
 
     # -- materialization --------------------------------------------------
     def _expand_rrule(self, template: dict, horizon: datetime, tz=None) -> List[datetime]:
@@ -340,18 +355,6 @@ class TaskEngine:
             "updated_at": now_iso,
         }
 
-    async def _existing_occurrence_times(self, tenant_id: str, template_id: str, barn_id: str) -> set:
-        existing = await self.db.tasks.find(
-            {
-                "tenant_id": tenant_id,
-                "barn_id": barn_id,
-                "template_id": template_id,
-                "scheduled_at": {"$gte": iso(now_utc() - timedelta(days=1))},
-            },
-            {"_id": 0, "scheduled_at": 1},
-        ).to_list(2000)
-        return {row["scheduled_at"] for row in existing}
-
     async def materialize_template(self, template: dict) -> int:
         """Create future Task occurrences for this template up to the horizon.
         Idempotent: existing tasks at the same scheduled_at are kept untouched.
@@ -362,9 +365,6 @@ class TaskEngine:
             return 0
         horizon = now_utc() + timedelta(days=MATERIALIZE_HORIZON_DAYS)
         tz = await barn_zone(self.db, template.get("barn_id") or PRIMARY_BARN_ID)
-        occurrences = [o.astimezone(timezone.utc) for o in self._expand_rrule(template, horizon, tz)]
-        if not occurrences:
-            return 0
 
         tenant_id = template.get("tenant_id", DEFAULT_TENANT_ID)
         # `or`, not a two-arg .get(): a template carrying an explicit
@@ -372,15 +372,22 @@ class TaskEngine:
         # materialized from it (the backfill only ever stamps null ->
         # primary, so primary is the one value it can legitimately mean).
         barn_id = template.get("barn_id") or PRIMARY_BARN_ID
-        existing_times = await self._existing_occurrence_times(tenant_id, template["id"], barn_id)
-
-        new_docs = [
-            self._build_task_doc(template, occ, tenant_id, barn_id)
-            for occ in occurrences
-            if iso(occ) not in existing_times
-        ]
+        # FF-21-R002: an occurrence's original time and slot stay taken once
+        # recorded (switch on or off); only the stamping below is switched.
+        from core import care_recurrence
+        rows = await self.db.tasks.find(
+            care_recurrence.existing_query(tenant_id, barn_id, template["id"], iso(now_utc() - timedelta(days=1))),
+            {"_id": 0, "scheduled_at": 1, care_recurrence.KEY_FIELD: 1, care_recurrence.SLOT_FIELD: 1,
+             care_recurrence.DAY_COUNT_FIELD: 1},
+        ).to_list(2000)
+        planned = await care_recurrence.plan(self, self.db, template, tenant_id=tenant_id, barn_id=barn_id,
+                                             tz=tz, rows=rows, horizon=horizon)
+        new_docs = [self._build_task_doc(template, occ, tenant_id, barn_id) for occ, _ in planned]
         if not new_docs:
             return 0
+        if care_recurrence.enabled():
+            for doc, (_, slot) in zip(new_docs, planned):
+                care_recurrence.stamp_occurrence(doc, template, slot)
         await self.db.tasks.insert_many(new_docs)
         for doc in new_docs:
             await self.emit_event(
@@ -431,10 +438,12 @@ class TaskEngine:
     # -- event fan-out ---------------------------------------------------
     async def emit_event(self, *, tenant_id: str, event_type: str, task: dict,
                          actor_user_id: Optional[str],
-                         extra: Optional[dict] = None):
-        # subject horses are always the task's linked horses (denormalized)
+                         extra: Optional[dict] = None, event_id: Optional[str] = None):
+        # subject horses are always the task's linked horses (denormalized).
+        # A caller-chosen event_id is also the _id, so a retry cannot write it twice.
         event_doc = {
-            "id": new_id(),
+            **({"_id": event_id} if event_id else {}),
+            "id": event_id or new_id(),
             "tenant_id": tenant_id,
             "barn_id": task.get("barn_id") or PRIMARY_BARN_ID,
             "event_type": event_type,
@@ -727,45 +736,103 @@ class TaskEngine:
                 require_replay_author(existing, "completed_by_user_id", user)
             return {"task": task, "completion": existing, "deduped": True}
 
+        # FF-21-R004 (CARE_TASK_OUTCOMES_ENABLED): partial is not done.
+        from core import care_task_outcomes
+        honest = care_task_outcomes.enabled()
+        if honest:
+            care_task_outcomes.require_reason(body.outcome, body.payload_actual, body.notes)
+
         from core.recovery_attachments import validate_task_references
         await validate_task_references(self.db, user, task_id, body.evidence_attachments)
 
         canonical = await self.db.task_completions.find_one(
             {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
-             "voided": {"$ne": True}}, {"_id": 0},
+             "voided": {"$ne": True}, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
         completion = self._build_completion_doc(task_id, body, user, tenant_id, barn_id)
+        stays_open = honest and care_task_outcomes.leaves_open(body.outcome)
+        if stays_open:
+            completion[care_task_outcomes.PROGRESS_FIELD] = True
+
+        async def _replay_same_key():
+            # The same client_completion_id raced in (a queued retry): replay it.
+            existing = await self.db.task_completions.find_one(
+                {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
+                 "client_completion_id": body.client_completion_id}, {"_id": 0})
+            if not existing:
+                return None
+            if not server_minted_key:
+                from core.field_reliability import require_replay_author
+                require_replay_author(existing, "completed_by_user_id", user)
+            return {"task": task, "completion": existing, "deduped": True}
+
+        async def _as_duplicate(canonical_row):
+            completion["voided"] = True
+            completion["voided_reason"] = "duplicate_concurrent_completion"
+            completion.pop(care_task_outcomes.CLAIM_FIELD, None)
+            completion.pop("_id", None)
+            try:
+                await self.db.task_completions.insert_one(completion)
+            except DuplicateKeyError:
+                replay = await _replay_same_key()
+                if replay is None:
+                    raise
+                return replay
+            completion.pop("_id", None)
+            await self._append_duplicate_note(canonical_row, body, user)
+            return {"task": task, "completion": canonical_row, "deduped": False,
+                    "duplicate_note_appended": True}
 
         # Concurrency: a different completion already canonicalized this task.
         if canonical:
-            completion["voided"] = True
-            completion["voided_reason"] = "duplicate_concurrent_completion"
-            await self.db.task_completions.insert_one(completion)
-            completion.pop("_id", None)
-            await self._append_duplicate_note(canonical, body, user)
-            return {"task": task, "completion": canonical, "deduped": False,
-                    "duplicate_note_appended": True}
+            return await _as_duplicate(canonical)
 
-        await self.db.task_completions.insert_one(completion)
+        if honest and not stays_open:
+            # FF-09-R010: one closing completion per task, enforced by the index.
+            await care_task_outcomes.ensure_claim_index(self.db)
+            completion[care_task_outcomes.CLAIM_FIELD] = task_id
+        try:
+            await self.db.task_completions.insert_one(completion)
+        except DuplicateKeyError as error:
+            if not care_task_outcomes.is_claim_conflict(error):
+                replay = await _replay_same_key()
+                if replay is None:
+                    raise
+                return replay
+            # Another completion id closed this task between our read and write.
+            winner = await self.db.task_completions.find_one(
+                {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, "voided": {"$ne": True},
+                 care_task_outcomes.CLAIM_FIELD: task_id, **care_task_outcomes.canonical_filter()}, {"_id": 0})
+            if not winner:
+                raise
+            return await _as_duplicate(winner)
         completion.pop("_id", None)
         await self._record_task_evidence(task, completion, body, user, tenant_id, barn_id)
 
-        new_status = self._outcome_to_status(body.outcome)
-        await self.db.tasks.update_one(
-            {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
-            {"$set": {
-                "status": new_status,
-                "updated_at": iso(now_utc()),
-                "client_completion_id": body.client_completion_id,
-            }},
-        )
+        new_status = care_task_outcomes.OPEN_STATUS if stays_open else self._outcome_to_status(body.outcome)
+        task_set = {"status": new_status, "updated_at": iso(now_utc())}
+        task_scope = {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}
+        if stays_open:
+            # A progress record never reopens a task another outcome just closed.
+            moved = await self.db.tasks.update_one(
+                {**task_scope, "status": {"$nin": sorted(TERMINAL_TASK_STATUSES)}}, {"$set": task_set})
+            if not moved.matched_count:
+                current = await self.db.tasks.find_one(task_scope, {"_id": 0, "status": 1}) or {}
+                new_status = current.get("status") or new_status
+        else:
+            task_set["client_completion_id"] = body.client_completion_id
+            await self.db.tasks.update_one(task_scope, {"$set": task_set})
         task["status"] = new_status
 
         # Phase-B post-completion hooks (vet → vet_record; farrier → farrier_history;
         # follow-up auto-scheduling). Side-effect outputs ride along on the event.
-        side_effects = await self._post_complete_hooks(task, body, completion, user, tenant_id)
+        # A partial progress record runs none: they run once, when the task closes.
+        side_effects = {} if stays_open else await self._post_complete_hooks(task, body, completion, user, tenant_id)
 
-        event_type = "task.skipped" if new_status == "skipped" else "task.completed"
+        if stays_open:
+            event_type = care_task_outcomes.PARTIAL_EVENT
+        else:
+            event_type = "task.skipped" if new_status == "skipped" else "task.completed"
         await self.emit_event(
             tenant_id=tenant_id,
             event_type=event_type,
@@ -804,11 +871,16 @@ class TaskEngine:
         if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import void
             return await void(self, task_id, reason, user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
+        from core import care_task_outcomes  # a partial progress record is not what closed the task
+        live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         canonical = await self.db.task_completions.find_one(
-            {"task_id": task_id, "voided": {"$ne": True},
-             "tenant_id": tenant_id, "barn_id": barn_id},
-            {"_id": 0},
+            {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
+        if not canonical:
+            # Nothing closed the task; a partial recorded by mistake can still be voided.
+            canonical = await self.db.task_completions.find_one(
+                {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0},
+            )
         if not canonical:
             raise HTTPException(404, "No active completion to void")
         await self.db.task_completions.update_one(
@@ -817,13 +889,16 @@ class TaskEngine:
                 "voided": True,
                 "voided_by_user_id": user["id"],
                 "voided_reason": reason or "voided",
-            }},
+            }, "$unset": {care_task_outcomes.CLAIM_FIELD: ""}},  # a void releases the task's closing claim
         )
         # revert task status to overdue/due based on time
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
         if task:
             new_status = self._derive_status({**task, "status": "scheduled"})
+            if await self.db.task_completions.find_one(
+                    {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
+                new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
             await self.db.tasks.update_one(
                 {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
@@ -937,7 +1012,15 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             raise HTTPException(409, "Care instruction templates require a participating revision writer")
         updates = body.model_dump()
         updates["updated_at"] = iso(now_utc())
-        await db.task_templates.update_one(scope, {"$set": updates})
+        from core import care_recurrence
+        op: Dict[str, Any] = {"$set": updates}
+        if care_recurrence.enabled():
+            # FF-21-R002: each edit is a new revision, and an edit that names no
+            # start keeps the stored one, as the preview shows.
+            op["$inc"] = {"revision": 1}
+            if not updates.get("dtstart"):
+                updates["dtstart"] = existing.get("dtstart")
+        await db.task_templates.update_one(scope, op)
         # Re-materialize future, untouched occurrences.
         # Delete future scheduled (not yet started) tasks; preserve any that
         # are in_progress/completed/skipped/cancelled or have a completion.
@@ -948,6 +1031,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "template_id": tpl_id,
             "status": "scheduled",
             "scheduled_at": {"$gt": future_cutoff},
+            # ...and an occurrence moved on its own keeps its date (switch on or off).
+            **care_recurrence.replaceable_filter(),
         })
         refreshed = await db.task_templates.find_one(scope, {"_id": 0})
         new_count = await engine.materialize_template(refreshed)
@@ -1103,6 +1188,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 groups["informational"].append(t)
             elif st in ("completed", "skipped"):
                 groups["completed_today"].append(t)
+            elif st == "in_progress":
+                # Partly done (FF-21-R004): still work in hand, never "upcoming".
+                groups["due_now"].append(t)
             elif st == "overdue" and prio == "critical":
                 groups["overdue_critical"].append(t)
             elif st == "overdue":
@@ -1210,6 +1298,18 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             updates["scheduled_at"] = iso(sched)
             updates["window_start"] = iso(window_start)
             updates["window_end"] = iso(window_end)
+            from core import care_recurrence
+            if (care_recurrence.enabled() and existing.get("template_id")
+                    and "care_instruction_binding_id" not in existing
+                    and updates["scheduled_at"] != existing.get("scheduled_at")):
+                # FF-21-R002: one occurrence moved; the rest of the series is untouched.
+                barn_scope.require_barn_lead(user, "Barn management or a trainer moves one occurrence of a recurring task")
+                original = existing.get(care_recurrence.KEY_FIELD) or existing.get("scheduled_at")
+                updates[care_recurrence.KEY_FIELD] = original
+                if updates["scheduled_at"] == original:
+                    updates[care_recurrence.EXCEPTION_FIELD] = False  # back where the series put it
+                else:
+                    updates[care_recurrence.EXCEPTION_FIELD] = True
             if conflict["state"] != "clear":
                 updates["schedule_conflict_state"] = conflict["state"]
                 updates["schedule_conflict_details"] = conflict
@@ -1226,19 +1326,36 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         updated = await db.tasks.find_one(scope, {"_id": 0})
         return {"task": updated}
 
+    async def _voice_feed_review(request, task_id, client_completion_id, binding, user):
+        # Siri carries no review screen, so the server holds the feed rule.
+        from core import voice_features
+        if voice_features.origin_of(request.headers):
+            await voice_features.require_feed_review(engine.db, task_id=task_id, user=user,
+                tenant_id=DEFAULT_TENANT_ID, client_completion_id=client_completion_id, binding=binding)
+
     @router.post("/tasks/{task_id}/complete")
-    async def complete(task_id: str, body: CompleteBody, user=Depends(get_current_user),
+    async def complete(task_id: str, body: CompleteBody, request: Request, user=Depends(get_current_user),
                        _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        from core import care_task_outcomes
+        if care_task_outcomes.enabled():  # FF-09-R003: never default to done
+            care_task_outcomes.require_explicit_outcome(body.model_fields_set)
+        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)
         return await engine.complete_task(task_id, body, user)
 
     @router.post("/tasks/bulk-complete")
-    async def bulk_complete(body: BulkCompleteBody, user=Depends(get_current_user),
+    async def bulk_complete(body: BulkCompleteBody, request: Request, user=Depends(get_current_user),
                             _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        from core import care_task_outcomes
+        explicit = care_task_outcomes.enabled()  # FF-21-R005: each row states its own outcome
         results = []
         for item in body.items:
             try:
+                if explicit:
+                    care_task_outcomes.require_explicit_outcome(item.model_fields_set)
+                await _voice_feed_review(request, item.task_id, item.client_completion_id,
+                                         item.voice_review_binding, user)
                 comp = CompleteBody(
                     client_completion_id=item.client_completion_id,
                     completed_at=item.completed_at,
@@ -1260,9 +1377,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         return {"results": results, "succeeded": succeeded, "total": len(results)}
 
     @router.post("/tasks/{task_id}/skip")
-    async def skip(task_id: str, body: SkipBody, user=Depends(get_current_user),
+    async def skip(task_id: str, body: SkipBody, request: Request, user=Depends(get_current_user),
                    _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)
         return await engine.skip_task(task_id, body, user)
 
     @router.post("/tasks/{task_id}/void")

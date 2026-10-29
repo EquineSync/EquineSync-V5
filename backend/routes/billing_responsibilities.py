@@ -113,6 +113,8 @@ def build_router(*, db, get_current_user):
     from routes.trainer_billing_authority import build_router as trainer_binding_router
     binding_router = trainer_binding_router(db=db, get_current_user=get_current_user)
     router.include_router(binding_router)
+    from routes.provider_payer_designations import build_router as provider_payer_router
+    router.include_router(provider_payer_router(db=db, get_current_user=get_current_user))
 
     from core import billing_payer_changes as changes
     age_router = APIRouter(route_class=BillingAgeRoute)
@@ -169,8 +171,12 @@ def build_router(*, db, get_current_user):
     @router.get('/billing/my-provider-invoices')
     async def my_provider_invoices(user=Depends(get_current_user)):
         await require_related_access(user)
-        rows = await db.provider_invoices.find(barn_filter(user, {'owner_id': user['id']}), {'_id': 0}).sort('created_at', -1).to_list(length=None)
         from core.billing_projection import project_provider_invoice
+        from core import provider_payer_designation as ppd
+        if ppd.enabled():
+            # FF-27-R010: the owner's rows plus any this person pays as a designated payer.
+            return [{**r, 'financial_projection': project_provider_invoice(r)} for r in await ppd.visible_provider_invoices(db, user)]
+        rows = await db.provider_invoices.find(barn_filter(user, {'owner_id': user['id']}), {'_id': 0}).sort('created_at', -1).to_list(length=None)
         return [{**r, 'financial_projection': project_provider_invoice(r)} for r in rows if r.get('status') != 'draft']
 
     @router.get('/billing/my-package-purchases')

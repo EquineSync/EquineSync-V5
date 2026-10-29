@@ -12,6 +12,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { Eye, EyeOff, RotateCcw, Trash2, ShieldAlert, Upload } from "lucide-react";
 import NotificationPrefsCard from "../components/NotificationPrefsCard";
+import MyQuietHoursCard from "../components/MyQuietHoursCard";
+import OwnerUpdateEmailCard from "../components/OwnerUpdateEmailCard";
 import SmsProofCard from "../components/SmsProofCard";
 import PushProofCard from "../components/PushProofCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
@@ -170,6 +172,10 @@ export default function Settings() {
       )}
 
       <NotificationPrefsCard />
+      {/* FF-29-R002: the reader's own quiet hours (dormant until the server offers them) */}
+      <MyQuietHoursCard />
+      {/* FF-29-R009: routine owner-update email cadence (owners; dormant until offered) */}
+      {user?.role === "horse_owner" && <OwnerUpdateEmailCard />}
 
       {canManageVisibility && (
         <Card className="mt-6" data-testid="barn-visibility-policy-card">

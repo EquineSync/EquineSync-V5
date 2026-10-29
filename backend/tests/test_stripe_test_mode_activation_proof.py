@@ -110,6 +110,9 @@ class _Collection:
     def find(self, query=None, projection=None):
         return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
 
+    async def create_index(self, *args, **kwargs):
+        return None
+
     async def insert_one(self, doc):
         self.insert_calls.append(dict(doc))
         self.rows.append(dict(doc))
@@ -190,6 +193,7 @@ class _FakeDB:
         self.users = _Collection([])
         self.riders = _Collection([])
         self.account_subscriptions = _Collection([])
+        self.subscription_payment_ledger = _Collection([])
     def __getitem__(self, name):
         return getattr(self, name)
 

@@ -260,6 +260,7 @@ async def process_store_event(db, event: StoreEvent) -> tuple[int, Dict[str, Any
             return 200, {"received": True, "handled": False, "type": event.event_type, "status": STATUS_IGNORED,
                          "reason": "unknown_product"}
         account_id, owner_user_id = await _resolve_account(db, event, plan_code)
+        await _record_ledger_fact(db, event, account_id=account_id)
         status_label, parts = await _apply_state(db, event, state, account_id=account_id, owner_user_id=owner_user_id)
     except _AccountUnresolved as ex:
         await _finalize(db, event, STATUS_ACCOUNT_UNRESOLVED, summary=_summary(event.event_type, "account_unresolved"))
@@ -320,6 +321,32 @@ async def _resolve_account(db, event: StoreEvent, plan_code: str) -> tuple[str, 
 # ----------------------------------------------------------------------
 # Apply
 # ----------------------------------------------------------------------
+async def _record_ledger_fact(db, event: StoreEvent, *, account_id: str) -> None:
+    """The per-payment fact for core.subscription_payment_ledger. Recorded
+    whatever the arrival order: each fact carries its own event time."""
+    from core import store_subscription_events as ev
+    from core import subscription_payment_ledger as ledger
+    kind = None
+    if (event.event_type in (ev.EVENT_INITIAL_PURCHASE, ev.EVENT_RENEWAL) and not event.is_trial
+            and (event.period_type or "").upper() != "PROMOTIONAL"):  # a free promotional period is not a payment
+        kind = ledger.KIND_PAID
+    elif event.event_type == ev.EVENT_CANCELLATION:
+        kind = (ledger.KIND_REFUNDED if event.cancel_reason == ev.CANCEL_REASON_REFUND
+                else ledger.KIND_PAYMENT_FAILED if event.cancel_reason == ev.CANCEL_REASON_BILLING
+                else ledger.KIND_CANCELED)
+    elif event.event_type in (ev.EVENT_EXPIRATION, ev.EVENT_SUBSCRIPTION_PAUSED):
+        kind = ledger.KIND_CANCELED
+    elif event.event_type == ev.EVENT_BILLING_ISSUE:
+        kind = ledger.KIND_PAYMENT_FAILED
+    if kind:
+        await ledger.record(db, key=f"store:{event.event_id}", account_id=account_id, source=ledger.SOURCE_STORE,
+                            kind=kind, at=event.event_at,
+                            refs={"store": event.store, "environment": event.environment, "event_type": event.event_type,
+                                  # membership ended: expired, paused (no entitlement), or a refund that ends it now
+                                  "terminal": event.event_type in (ev.EVENT_EXPIRATION, ev.EVENT_SUBSCRIPTION_PAUSED)
+                                  or (event.event_type == ev.EVENT_CANCELLATION and event.cancel_reason == ev.CANCEL_REASON_REFUND)})
+
+
 async def _apply_state(db, event: StoreEvent, state, *, account_id: str, owner_user_id: Optional[str]):
     row_id = store_subscription_row_id(account_id)
     current = await db.subscriptions.find_one({"id": row_id}, {"_id": 0})

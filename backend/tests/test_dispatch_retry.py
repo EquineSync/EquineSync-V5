@@ -24,8 +24,10 @@ import notifications as N  # noqa: E402
 
 
 def _get_db():
+    # A private database: the app's background dispatcher (booted by conftest)
+    # polls the shared one, and these tests replace N._dispatch_event module-wide.
     client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
-    return client[os.environ.get("DB_NAME", "test_database")], client
+    return client[f"{os.environ.get('DB_NAME', 'test_database')}_retry_{uuid.uuid4().hex[:8]}"], client
 
 
 def _patch(obj, attr, val):
@@ -77,6 +79,7 @@ def test_transient_error_retries_until_cap():
             await db.task_events.delete_one({"id": ev_id})
             restore_dispatch()
             restore_attempts()
+            await client.drop_database(db.name)
             client.close()
 
     asyncio.run(run())
@@ -127,6 +130,7 @@ def test_transient_error_recovers_on_later_success():
             await db.task_events.delete_one({"id": ev_id})
             restore_dispatch()
             restore_attempts()
+            await client.drop_database(db.name)
             client.close()
 
     asyncio.run(run())

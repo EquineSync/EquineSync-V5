@@ -310,6 +310,22 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any]) -> Set[str]:
 
 
 async def resolve_member_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    scope = await _program_scope(db, barn_id, user)
+    from core import community_help_programs as programs
+    if programs.enabled():
+        # FF-23-R001 (help_programs): only the programs that admitted the member count.
+        scope = await programs.apply_admission(db, barn_id, user, scope)
+    return scope
+
+
+async def resolve_alert_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """Scope for raising an alert: B31 (founder, 27 Oct) needs only opting in, so
+    admission (help_programs) does not narrow it. Tasks and reports keep
+    ``resolve_member_scope``. The board, the alert route and the care editor all use this."""
+    return await _program_scope(db, barn_id, user)
+
+
+async def _program_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
     """What a member may see.
 
     ``mode`` is one of:
@@ -639,8 +655,9 @@ async def reconcile_stale_pending_reports(db, barn_id: str, now: Optional[dateti
         task = await db.tasks.find_one({"id": report.get("task_id"), "barn_id": barn_id}, {"_id": 0})
         if not task or task.get("status") not in TERMINAL_TASK_STATUSES:
             continue
+        from core import care_task_outcomes  # a partial progress record never closed the task
         completion = await db.task_completions.find_one(
-            {"task_id": task["id"], "voided": {"$ne": True}}, {"_id": 0},
+            {"task_id": task["id"], "voided": {"$ne": True}, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
         if not completion or str(completion.get("client_completion_id") or "").startswith(COMMUNITY_COMPLETION_PREFIX):
             continue

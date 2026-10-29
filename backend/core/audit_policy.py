@@ -67,6 +67,9 @@ _CRITICAL = {
     ("POST", "/api/editor-commands/admin_facility_status_editor/disable"),
     # reconciliation of an uncertain money operation writes the ledger (no new provider effect)
     ("POST", "/api/admin/billing/operations/{operation_id}/reconcile"),
+    # a comped plan gives a workspace a paid plan free of charge, or takes it away (core/comped_plans.py)
+    ("POST", "/api/admin/billing/comps"),
+    ("POST", "/api/admin/billing/comps/{subscription_id}/end"),
 }
 _P01E_FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
 _P01E_ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
@@ -233,6 +236,76 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("GET", "/api/admin/provider-credentials"),
     ("GET", "/api/admin/provider-credentials/{credential_id}"),
     ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),
+    # routes/identity_duplicates.py (FF-02-R008), behind IDENTITY_FEATURES=duplicate_review.
+    # Reads name candidate accounts; the decision records keep-separate or an alias
+    # plan (no account is changed) and steps up in its handler. The D-02 role set
+    # and a D-03 step-up inventory entry await a Founder classification. Audit rows
+    # are the plain fail-open audit.record after each write.
+    ("GET", "/api/admin/identity/duplicate-cases"),
+    ("POST", "/api/admin/identity/duplicate-cases"),
+    ("GET", "/api/admin/identity/duplicate-cases/{case_id}"),
+    ("POST", "/api/admin/identity/duplicate-cases/{case_id}/evidence"),
+    ("POST", "/api/admin/identity/duplicate-cases/{case_id}/decision"),
+    ("POST", "/api/admin/identity/duplicate-cases/{case_id}/challenge"),
+    ("POST", "/api/admin/identity/duplicate-cases/{case_id}/withdraw"),
+    # routes/break_glass.py (FF-42-R006), behind IDENTITY_FEATURES=break_glass. Super_admin
+    # only; opening a grant steps up in its handler and writes a required audit row
+    # (audit.record_required) before it returns. The D-02 class and a D-03 inventory
+    # entry await a Founder classification, as for the duplicate-review routes.
+    ("GET", "/api/admin/break-glass/grants"),
+    ("POST", "/api/admin/break-glass/grants"),
+    ("POST", "/api/admin/break-glass/grants/{grant_id}/close"),
+    ("POST", "/api/admin/break-glass/grants/{grant_id}/review"),
+    # routes/provider_directory.py (FF-27-R003/R005/R011), behind PROVIDER_FEATURES=directory
+    # (reviews also need directory_reviews); off through the pilot. The queue names
+    # providers; held-review reads show review text and author ids; the decision,
+    # restrict and lift change a provider's public standing and step up in their
+    # handlers. The D-02 role set (super_admin, platform_admin, support_admin) and a
+    # D-03 step-up inventory entry await a Founder classification. Audit rows are the
+    # plain fail-open audit.record after each write.
+    ("GET", "/api/admin/provider-directory/queue"),
+    ("POST", "/api/admin/provider-directory/versions/{version_id}/decision"),
+    ("POST", "/api/admin/provider-directory/listings/{listing_id}/restrict"),
+    ("POST", "/api/admin/provider-directory/listings/{listing_id}/lift"),
+    ("GET", "/api/admin/provider-directory/listings/{listing_id}/reviews"),
+    # routes/pilot_close_scorecard.py (FF-45-R006), behind PROVIDER_FEATURES=pilot_scorecard.
+    # A read-only scorecard for super_admin and platform_admin over the FD-2026-09-20-19
+    # close-of-pilot criteria; it lists open support tickets (admin_ref, scrubbed subject,
+    # severity, never their bodies). Nothing is written but its audit row, the plain
+    # fail-open audit.record (counts only). The D-02 role set awaits a Founder
+    # classification.
+    ("GET", "/api/admin/pilot-close-scorecard"),
+    # routes/provider_referrals.py (FF-27-R006), behind PROVIDER_FEATURES=referrals. One trigger
+    # pass over waiting referrals for super_admin and platform_admin: it asks Finance to grant
+    # each side of a referral that qualified (core/referral_credit.grant, itself behind
+    # FINANCE_FEATURES=referral_credit). Its audit row is the plain fail-open audit.record with
+    # the pass counts. The D-02 role set awaits a Founder classification.
+    ("POST", "/api/admin/referrals/run"),
+    # routes/provider_succession.py (FF-46-R009, section C.4), behind PROVIDER_FEATURES=succession.
+    # One pass for super_admin and platform_admin that ends each departing provider's own grants
+    # once their handover date has come (ledger revokes write their own audit rows); the plain
+    # fail-open audit.record holds the pass counts. The D-02 role set awaits a Founder
+    # classification.
+    ("POST", "/api/admin/provider-successions/run"),
+    # routes/provider_dormancy.py (FF-46-R009, section A), behind PROVIDER_FEATURES=dormancy.
+    # One pass for super_admin and platform_admin (the daily job, on demand): it marks providers
+    # quiet for 365 days dormant, withdraws their listing, closes openings they made and tells
+    # owners; it revokes nothing. The plain fail-open audit.record holds the pass counts. The
+    # D-02 role set awaits a Founder classification.
+    ("POST", "/api/admin/provider-dormancy/run"),
+    # routes/testimonial_consents.py (FF-45-R005), behind PROVIDER_FEATURES=testimonial_consents.
+    # Super_admin and platform_admin record a testimonial consent request for one person,
+    # read them, check whether a use is covered, withdraw an unsigned request and record a
+    # revocation given elsewhere. Reads name the person, the testimonial and a minor's
+    # guardians. No step-up (nothing changes access or standing). The D-02 role set and any
+    # D-03 entry await a Founder classification. Audit rows are the plain fail-open
+    # audit.record after each write.
+    ("POST", "/api/admin/testimonial-consents"),
+    ("GET", "/api/admin/testimonial-consents"),
+    ("GET", "/api/admin/testimonial-consents/{consent_id}"),
+    ("GET", "/api/admin/testimonial-consents/{consent_id}/usable"),
+    ("POST", "/api/admin/testimonial-consents/{consent_id}/withdraw"),
+    ("POST", "/api/admin/testimonial-consents/{consent_id}/revoke"),
 })
 
 # F-PM-4 (APG-01 permission matrix, 22 Oct 2026): platform-gated routes, or the

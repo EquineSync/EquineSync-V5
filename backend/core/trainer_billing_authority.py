@@ -8,7 +8,7 @@ from pymongo.errors import DuplicateKeyError
 from core import billing_responsibility as br, billing_access
 from core.tenancy import barn_filter, resolve_barn_id
 from core.minor_safety import load_verified_guardian_linked_students, minor_status_for_student
-from core.rider_access import rider_is_adult
+from core.rider_access import adult_on_every_record
 from core.lesson_coverage_safety import agreement_write
 
 PROGRAMS = 'trainer_billing_programs'
@@ -103,7 +103,7 @@ async def subject(db, user, payer_id, kind, subject_id):
             student = await db.student_profiles.find_one(barn_filter(user, {'id': row['student_profile_id']}), {'_id': 0})
             if not student:
                 raise HTTPException(409, 'Review the rider identity before recording responsibility')
-        elif not rider_is_adult(row):
+        elif not await adult_on_every_record(db, row):
             raise HTTPException(409, 'A minor or unknown-age rider needs a verified student and guardian link')
     if student and minor_status_for_student(student) != 'adult':
         links = await load_verified_guardian_linked_students(db, barn_id=resolve_barn_id(user), guardian_user_id=payer_id)

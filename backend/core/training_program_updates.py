@@ -1,0 +1,204 @@
+"""Owner updates from program work, truthful delivery, and goal links (FF-13-R006/R007/R009).
+
+Behind ``TRAINING_FEATURES=programs``. Built on completed program work (core/training_program_work.py).
+
+* **Purposeful publishing (R006).** An owner update starts from a completion's
+  accepted brief update. Staff preview the exact text and the audience (the
+  horse's current owners, read now), then publish that preview by its
+  version. The completion's internal notes are never part of an update.
+  A brief update made stale by a correction must be decided again first.
+  A correction after publishing flags the owner's copy as changed since it
+  was shared; once the trainer decides the update again it is published as a
+  new revision that supersedes the old one, which stays in the history.
+* **Truthful delivery (R007).** Publishing makes the update readable to the
+  owners it was published to, while they remain current owners: a new owner
+  does not inherit updates written for the previous one. No notice is sent, and the record
+  says so: ``published`` is never shown as ``delivered``. The program's
+  written-update cadence is shown beside it as the trainer's commitment, not
+  as a delivery promise.
+* **Linked goals (R009).** A completion may link to training-plan goals for
+  the same horse that the session's trainer may use (their own plans, or any
+  plan for management). Links keep who linked them and when, and every change
+  is kept in a history. A rider's practice self-reports (FF-16) live apart and
+  are never linked in. Links to practice assignments are not built yet.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+from fastapi import HTTPException
+
+UPDATES = "training_owner_updates"
+
+
+def _te():
+    from core import training_events as te
+    return te
+
+
+def _work():
+    from core import training_program_work as work
+    return work
+
+
+def _tp():
+    from core import training_programs as tp
+    return tp
+
+
+async def _completed(db, user, work_id: str) -> Dict[str, Any]:
+    tp, work = _tp(), _work()
+    row = await work._work(db, user, work_id)
+    tp._require_program_actor(user, {"trainer_user_id": row["trainer_user_id"]})
+    if row["state"] != work.COMPLETED:
+        raise _te()._changed("not_completed", "An owner update follows a completed session.")
+    return row
+
+
+async def _audience(db, user, row) -> List[Dict[str, Any]]:
+    """The horse's current owners, read on every call: a removed owner is no longer in it."""
+    tp = _tp()
+    horse = await tp._horse(db, user, row["horse_id"])
+    ids = tp.owner_ids_of(horse)
+    users = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "name": 1}).to_list(len(ids) or 1)
+    return sorted(({"user_id": u["id"], "name": u.get("full_name") or u.get("name")} for u in users), key=lambda u: u["user_id"])
+
+
+async def preview(db, user, work_id: str) -> Dict[str, Any]:
+    te = _te()
+    row = await _completed(db, user, work_id)
+    brief = (row.get("completion") or {}).get("brief_update") or {}
+    if brief.get("state") != "accepted":
+        raise te._changed("no_accepted_update", "Accept a brief update for this session first; declined updates are never published.")
+    if brief.get("stale"):
+        raise te._changed("update_stale", "The session was corrected after the update was accepted. Decide the update again.")
+    current = await db[UPDATES].find_one({"barn_id": row["barn_id"], "work_id": row["id"], "superseded_by": None}, {"_id": 0})
+    if current and current.get("brief_decided_at") == brief.get("decided_at"):
+        raise te._changed("already_published", "This update is already published. Correct the session and decide the update again to replace it.",
+                          update_view(current, staff=True))
+    audience = await _audience(db, user, row)
+    if not audience:
+        raise te._changed("no_audience", "This horse has no current owner to share the update with.")
+    enrollment = await _tp()._enrollment(db, user, row["enrollment_id"])
+    content = {"text": brief["text"], "date": row["date"], "audience": [a["user_id"] for a in audience],
+               "decided_at": brief.get("decided_at"), "replaces": (current or {}).get("id")}
+    return {"work_id": row["id"], "text": brief["text"], "date": row["date"], "audience": audience,
+            "preview_version": te._digest(content), "replaces_update_id": (current or {}).get("id"),
+            "cadence": enrollment["terms"]["update_cadence"],
+            "will_send_notice": False,
+            "note": "Publishing makes this text readable to these owners in EquineSync. No notice is sent. Internal notes are never included."}
+
+
+async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    from pymongo.errors import DuplicateKeyError
+    te, work = _te(), _work()
+    request_id = te.request_id_of(body.get("request_id"))
+    row = await _completed(db, user, work_id)
+    await db[UPDATES].create_index([("barn_id", 1), ("request_id", 1)], unique=True, name="training_owner_updates_once")
+    await db[UPDATES].create_index([("barn_id", 1), ("work_id", 1), ("revision", 1)], unique=True, name="training_owner_updates_one_per_revision")
+    prior = await db[UPDATES].find_one({"barn_id": row["barn_id"], "request_id": request_id}, {"_id": 0})
+    if prior:
+        if prior["work_id"] != row["id"] or prior["preview_version"] != body.get("preview_version"):
+            raise te._changed("request_id_reused", "This request id was already used to publish something else.")
+        await _mark_published(db, row["barn_id"], row["id"], prior)  # repair the work row if an earlier attempt stopped short
+        return update_view(prior, staff=True)  # an exact replay
+    shown = await preview(db, user, work_id)
+    if body.get("preview_version") != shown["preview_version"]:
+        raise te._changed("preview_changed", "The update or its audience changed since the preview. Preview it again.", shown)
+    replaced = shown.get("replaces_update_id")
+    revision = 1
+    if replaced:
+        revision = (await db[UPDATES].find_one({"id": replaced, "barn_id": row["barn_id"]}, {"_id": 0, "revision": 1}) or {}).get("revision", 1) + 1
+    brief = row["completion"]["brief_update"]
+    doc = {"id": te._new("tou"), "barn_id": row["barn_id"], "work_id": row["id"], "horse_id": row["horse_id"],
+           "enrollment_id": row["enrollment_id"], "date": row["date"], "text": shown["text"], "revision": revision,
+           "replaces_update_id": replaced, "superseded_by": None, "brief_decided_at": brief.get("decided_at"),
+           "audience_user_ids": [a["user_id"] for a in shown["audience"]], "preview_version": shown["preview_version"],
+           "cadence": shown["cadence"], "published_at": te._now(), "published_by_user_id": user.get("id"),
+           "delivery": {"state": "published", "visible_in_app": True, "notice": "not_sent"}, "request_id": request_id}
+    try:
+        await db[UPDATES].insert_one(dict(doc))
+    except DuplicateKeyError:
+        raise te._changed("already_published", "Another update for this session was published at the same moment. Preview it again.") from None
+    if replaced:
+        await db[UPDATES].update_one({"id": replaced, "barn_id": row["barn_id"], "superseded_by": None},
+                                     {"$set": {"superseded_by": doc["id"], "superseded_at": doc["published_at"]}})
+    await _mark_published(db, row["barn_id"], row["id"], doc)
+    return update_view(doc, staff=True)
+
+
+async def _mark_published(db, barn_id: str, work_id: str, doc: Dict[str, Any]) -> None:
+    """Note on the session that this exact decision was published; only if the decision is still the one published."""
+    await db[_work().WORK].update_one(
+        {"id": work_id, "barn_id": barn_id, "completion.brief_update.decided_at": doc.get("brief_decided_at")},
+        {"$set": {"completion.brief_update.published": True, "completion.brief_update.published_update_id": doc["id"]}})
+
+
+def update_view(doc: Dict[str, Any], *, staff: bool, changed_since: bool = False) -> Dict[str, Any]:
+    view = {k: doc.get(k) for k in ("id", "work_id", "horse_id", "date", "text", "cadence", "published_at", "revision")}
+    delivery = doc.get("delivery") or {}
+    view["delivery"] = {"state": delivery.get("state", "published"), "visible_in_app": delivery.get("visible_in_app") is True,
+                        "notice": delivery.get("notice", "not_sent"),
+                        "note": "Readable in EquineSync. No notice was sent." if delivery.get("notice", "not_sent") == "not_sent" else None}
+    view["cadence_note"] = "The trainer's written-update commitment; not a promise of delivery."
+    view["changed_since_shared"] = changed_since
+    view["corrected"] = (doc.get("revision") or 1) > 1
+    if staff:
+        view.update({"audience_user_ids": doc.get("audience_user_ids"), "published_by_user_id": doc.get("published_by_user_id"),
+                     "preview_version": doc.get("preview_version")})
+    return view
+
+
+async def owner_updates(db, user, horse_id: str) -> Dict[str, Any]:
+    """Published updates on a horse, for its current owners (read now) or staff."""
+    te, tp = _te(), _tp()
+    horse = await tp._horse(db, user, horse_id)
+    staff = te.is_staff(user)
+    if not staff and not tp._is_owner(user, horse):
+        raise HTTPException(404, "Horse not found")
+    query = {"barn_id": horse["barn_id"], "horse_id": horse["id"]}
+    if not staff:  # current revisions only, and only those published to this owner
+        query.update({"superseded_by": None, "audience_user_ids": user.get("id")})
+    rows = await db[UPDATES].find(query, {"_id": 0}).sort([("date", -1), ("revision", -1), ("id", 1)]).to_list(200)
+    sessions = {w["id"]: w for w in await db[_work().WORK].find(
+        {"barn_id": horse["barn_id"], "id": {"$in": sorted({r["work_id"] for r in rows})}}, {"_id": 0, "id": 1, "completion": 1}).to_list(len(rows) or 1)}
+
+    def changed(r):  # the session was corrected after this was shared and not yet re-published
+        brief = ((sessions.get(r["work_id"]) or {}).get("completion") or {}).get("brief_update") or {}
+        return r.get("superseded_by") is None and (brief.get("stale") is True or brief.get("decided_at") != r.get("brief_decided_at"))
+    return {"horse_id": horse["id"], "items": [update_view(r, staff=staff, changed_since=changed(r)) for r in rows]}
+
+
+# ---------------------------------------------------------------- goal links (R009)
+
+async def link_goals(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Link a completed session to training-plan goals for the same horse; links keep who and when."""
+    from core.tenancy import barn_filter
+    te, work = _te(), _work()
+    goal_ids = body.get("goal_ids")
+    if not isinstance(goal_ids, list) or len(goal_ids) > 20 or any(not isinstance(g, str) or not g or len(g) > 100 for g in goal_ids):
+        raise HTTPException(422, "goal_ids must list up to 20 training-plan ids.")
+
+    async def change(row):
+        if row["state"] != work.COMPLETED:
+            raise te._changed("not_completed", "Goals link to a completed session.")
+        wanted = sorted(set(goal_ids))
+        plans = await db.training_plans.find(barn_filter(user, {"id": {"$in": wanted}, "archived_at": {"$exists": False}}),
+                                             {"_id": 0, "id": 1, "data": 1, "horse_id": 1}).to_list(len(wanted) or 1)
+
+        def permitted(p):  # this horse's plan, and the session's trainer's own unless management links it
+            data = p.get("data") or {}
+            mine = (data.get("trainer_user_id") or data.get("trainer_id")) == row["trainer_user_id"]
+            return (data.get("horse_id") or p.get("horse_id")) == row["horse_id"] and (mine or _tp()._manages(user))
+        found = {p["id"]: p for p in plans if permitted(p)}
+        if any(g not in found for g in wanted):
+            raise HTTPException(422, "Every goal must be a current training plan for this session's horse that its trainer may use.")
+        kept = {l["goal_id"]: l for l in row.get("goal_links") or [] if l["goal_id"] in wanted}
+        links = [kept.get(g) or {"goal_id": g, "goal": (found[g].get("data") or {}).get("goal"), "linked_by_user_id": user.get("id"),
+                                 "linked_at": te._now()} for g in wanted]
+        if [l["goal_id"] for l in links] == [l["goal_id"] for l in row.get("goal_links") or []]:
+            raise te._changed("no_change", "Those goals are already linked.")
+        entry = {"goal_ids": wanted, "previous": [l["goal_id"] for l in row.get("goal_links") or []],
+                 "by_user_id": user.get("id"), "at": te._now()}
+        return {"$set": {"goal_links": links}, "$push": {"goal_link_history": entry}}
+    return await work._step(db, user, work_id, body, "link_goals", change)

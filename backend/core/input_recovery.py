@@ -182,7 +182,7 @@ _MODULES = {'arena-schedule': {'fields': ['arena_name',
               'write_permission': 'training:write'},
  'staff-scheduling': {'fields': ['staff_name', 'role', 'shift_start', 'shift_end', 'area', 'notes'],
                       'write_permission': 'staff:write'},
- 'stall-map': {'fields': ['stall_id', 'horse_name', 'barn_area', 'row', 'column', 'status', 'notes'],
+ 'stall-map': {'fields': ['stall_id', 'horse_name', 'barn_area', 'row', 'column', 'status', 'notes', 'location_override_reason'],
                'write_permission': 'operations:write'},
  'time-clock': {'fields': ['staff_name', 'clock_in', 'clock_out', 'break_minutes', 'notes'],
                 'write_permission': 'staff:write'},
@@ -502,7 +502,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
         if adapter == "ai_review":
             from routes.ai_assistant import _output_version
             job = await db.ai_draft_jobs.find_one({"id": record, "user_id": user["id"], "barn_id": barn})
-            if not job or job.get("source_type") == "care_checklist":
+            if not job or job.get("source_type") in {"care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
             current_version = _output_version(job)
             historical = current_version != context.get("source_version")

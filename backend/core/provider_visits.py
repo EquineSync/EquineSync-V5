@@ -1,0 +1,352 @@
+"""Planned provider visits: timing, rescheduling, and per-horse results
+(FF-26-R002 flexible visit timing, FF-26-R005 per-horse results and
+follow-ups). Behind ``PROVIDER_FEATURES=provider_visits``.
+
+**Timing** is one of three modes, kept as given:
+
+* ``exact``: a time (``at``);
+* ``window``: an arrival window (``window_start`` to ``window_end``);
+* ``day``: a calendar day only (``day``), in the barn's time zone
+  (``barn_clock.barn_zone``).
+
+A planned visit with no recorded result reads ``missed`` only once its own
+timing has passed: after ``at``, after ``window_end``, or after the end of
+that day in the barn. A day-only visit is never missed at an invented hour.
+Rescheduling keeps the mode unless a new one is given, and the earlier timing
+stays in ``timing_history``. A visit with recorded results cannot be
+rescheduled.
+
+**Results** are per horse, with the actual service, date, notes, remaining
+work and follow-up date, and one of ``completed``, ``partial``, ``deferred``
+or ``not_seen``. A correction is a new version that names the version it
+corrects; earlier versions are kept. A visit summarises completed and
+unresolved horses separately, and it reads ``completed`` only when every
+horse's latest result is ``completed``.
+
+**Who.** A provider plans, reschedules, cancels and records results only for
+horses they currently hold a grant for, and only on their own visits; the
+Premium capability is the same one visit notes use (``client_notes``). The
+horse's owner and the barn's staff with ``health:read`` read the visits on
+that horse (``/horses/{id}/provider-visits``), including unresolved work,
+whether or not the provider still holds a grant: a provider leaving does not
+hide what remains to be done.
+
+A client ``operation_id`` makes a create or a result write safe to retry: the
+same id returns the record already written.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+
+from core import provider_features
+from core.barn_clock import barn_zone
+from core.provider_access import require_provider_horse_access
+
+FEATURE = "provider_visits"
+COLLECTION = "provider_visits"
+CAPABILITY = "client_notes"
+MODES = ("exact", "window", "day")
+OUTCOMES = ("completed", "partial", "deferred", "not_seen")
+UNRESOLVED = ("partial", "deferred", "not_seen")
+CATEGORIES = ("vet", "farrier", "body_worker", "rehab", "other")
+MAX_HORSES = 30
+# Timing outside these years is refused: far-future values cannot be compared.
+EARLIEST, LATEST = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
+_OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+
+
+def enabled(env=None) -> bool:
+    return provider_features.enabled(FEATURE, env)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _instant(value: Any, field: str) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(422, f"{field} is required")
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError
+        parsed = parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        raise HTTPException(422, f"{field} must be an ISO 8601 time with its offset") from None
+    if not EARLIEST <= parsed < LATEST:
+        raise HTTPException(422, f"{field} must be between 2000 and 2099")
+    return parsed
+
+
+def _day(value: Any, field: str = "day") -> str:
+    try:
+        parsed = date.fromisoformat(str(value).strip())
+    except (ValueError, TypeError):
+        raise HTTPException(422, f"{field} must be a date (YYYY-MM-DD)") from None
+    if not EARLIEST.year <= parsed.year < LATEST.year:
+        raise HTTPException(422, f"{field} must be between 2000 and 2099")
+    return parsed.isoformat()
+
+
+def normalize_timing(timing: Optional[Dict[str, Any]], *, keep_mode: Optional[str] = None) -> Dict[str, Any]:
+    timing = dict(timing or {})
+    mode = timing.get("mode") or keep_mode
+    if mode not in MODES:
+        raise HTTPException(422, f"timing.mode must be one of: {', '.join(MODES)}")
+    if mode == "exact":
+        return {"mode": mode, "at": _iso(_instant(timing.get("at"), "timing.at"))}
+    if mode == "window":
+        start = _instant(timing.get("window_start"), "timing.window_start")
+        end = _instant(timing.get("window_end"), "timing.window_end")
+        if end <= start:
+            raise HTTPException(422, "timing.window_end must be after timing.window_start")
+        return {"mode": mode, "window_start": _iso(start), "window_end": _iso(end)}
+    return {"mode": mode, "day": _day(timing.get("day"), "timing.day")}
+
+
+async def timing_ends(db, timing: Dict[str, Any], barn_id: Optional[str], zones=None) -> Optional[datetime]:
+    """The instant after which an unrecorded visit has been missed, or None
+    when the stored timing cannot be read (then it is never called missed)."""
+    try:
+        if timing["mode"] == "exact":
+            return datetime.fromisoformat(timing["at"])
+        if timing["mode"] == "window":
+            return datetime.fromisoformat(timing["window_end"])
+        zones = {} if zones is None else zones
+        if barn_id not in zones:
+            zones[barn_id] = await barn_zone(db, barn_id)
+        local_end = datetime.fromisoformat(timing["day"]).replace(tzinfo=zones[barn_id]) + timedelta(days=1)
+        return local_end.astimezone(timezone.utc)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+async def _missed(db, row: Dict[str, Any], now: datetime, zones=None) -> bool:
+    ends = await timing_ends(db, row.get("timing") or {}, row.get("barn_id"), zones)
+    return ends is not None and now > ends
+
+
+def latest_results(row: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for result in row.get("results") or []:
+        current = out.get(result["horse_id"])
+        if current is None or result["version"] > current["version"]:
+            out[result["horse_id"]] = result
+    return out
+
+
+async def view(db, row: Dict[str, Any], *, now: Optional[datetime] = None, zones=None) -> Dict[str, Any]:
+    latest = latest_results(row)
+    horses = row.get("horse_ids") or []
+    completed = [h for h in horses if (latest.get(h) or {}).get("outcome") == "completed"]
+    unresolved = [h for h in horses if (latest.get(h) or {}).get("outcome") in UNRESOLVED]
+    if row.get("status") == "cancelled":
+        state = "cancelled"
+    elif horses and len(completed) == len(horses):
+        state = "completed"
+    elif latest:
+        state = "recorded_with_unresolved" if unresolved else "in_progress"
+    elif await _missed(db, row, now or _now(), zones):
+        state = "missed"
+    else:
+        state = "planned"
+    return {
+        **{k: row.get(k) for k in ("id", "provider_user_id", "provider_name", "barn_id", "horse_ids", "category",
+                                   "service", "timing", "timing_history", "status", "created_at", "updated_at",
+                                   "revision")},
+        "state": state,
+        "summary": {"horses": len(horses), "completed": completed, "unresolved": unresolved,
+                    "not_recorded": [h for h in horses if h not in latest]},
+        "results": [latest[h] for h in horses if h in latest],
+        "result_history": sorted(row.get("results") or [], key=lambda r: (r["horse_id"], r["version"])),
+    }
+
+
+def _operation(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _OPERATION.fullmatch(value):
+        raise HTTPException(422, "operation_id must be 8 to 80 letters, digits, '-' or '_'.")
+    return value
+
+
+async def _granted_horses(db, user: Dict[str, Any], horse_ids: List[str]) -> List[Dict[str, Any]]:
+    return [await require_provider_horse_access(db, user, h) for h in horse_ids]
+
+
+async def ensure_indexes(db) -> None:
+    """Idempotent; called before each write, as core/horse_life_facts does."""
+    await db[COLLECTION].create_index(
+        [("provider_user_id", 1), ("operation_id", 1)], unique=True, name="uniq_provider_visit_operation",
+        partialFilterExpression={"operation_id": {"$type": "string"}})
+    await db[COLLECTION].create_index([("provider_user_id", 1), ("created_at", -1)], name="provider_visits_by_provider")
+    await db[COLLECTION].create_index([("horse_ids", 1), ("barn_id", 1)], name="provider_visits_by_horse")
+
+
+async def plan(db, user: Dict[str, Any], *, horse_ids: List[str], category: str, service: str,
+               timing: Dict[str, Any], operation_id: Optional[str]):
+    """Returns (row, created); a replayed operation returns the first row."""
+    op = _operation(operation_id)
+    await ensure_indexes(db)
+    if op:
+        prior = await db[COLLECTION].find_one({"provider_user_id": user.get("id"), "operation_id": op}, {"_id": 0})
+        if prior:
+            return prior, False
+    ids = list(dict.fromkeys(horse_ids or []))
+    if not 1 <= len(ids) <= MAX_HORSES:
+        raise HTTPException(422, f"Choose 1 to {MAX_HORSES} horses.")
+    if category not in CATEGORIES:
+        raise HTTPException(422, f"category must be one of: {', '.join(CATEGORIES)}")
+    label = (service or "").strip()
+    if not label:
+        raise HTTPException(422, "Name the service.")
+    horses = await _granted_horses(db, user, ids)
+    barns = {h.get("barn_id") for h in horses}
+    if len(barns) != 1:
+        raise HTTPException(422, "One visit covers horses in one barn.")
+    ts = _iso(_now())
+    row = {
+        "id": f"pvisit_{uuid.uuid4().hex[:24]}", "operation_id": op,
+        "provider_user_id": user.get("id"), "provider_name": user.get("full_name") or user.get("email"),
+        "barn_id": barns.pop(), "horse_ids": ids, "category": category, "service": label[:200],
+        "timing": normalize_timing(timing), "timing_history": [], "status": "planned", "results": [],
+        "created_at": ts, "updated_at": ts, "revision": 0,
+    }
+    try:
+        await db[COLLECTION].insert_one(dict(row))
+    except DuplicateKeyError:
+        prior = await db[COLLECTION].find_one({"provider_user_id": user.get("id"), "operation_id": op}, {"_id": 0})
+        if prior is None:
+            raise
+        return prior, False
+    return row, True
+
+
+async def _own(db, user: Dict[str, Any], visit_id: str) -> Dict[str, Any]:
+    row = await db[COLLECTION].find_one({"id": visit_id, "provider_user_id": user.get("id")}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Visit not found")
+    return row
+
+
+async def _write(db, row: Dict[str, Any], expected_revision: int, update: Dict[str, Any]) -> Dict[str, Any]:
+    update.setdefault("$set", {})["updated_at"] = _iso(_now())
+    update["$inc"] = {"revision": 1}
+    result = await db[COLLECTION].update_one({"id": row["id"], "revision": expected_revision}, update)
+    if result.matched_count != 1:
+        raise HTTPException(409, "This visit changed since you loaded it. Reload and try again.")
+    return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+
+
+async def reschedule(db, user: Dict[str, Any], visit_id: str, *, timing: Dict[str, Any], reason: Optional[str],
+                     expected_revision: int) -> Dict[str, Any]:
+    row = await _own(db, user, visit_id)
+    if row.get("status") != "planned" or row.get("results"):
+        raise HTTPException(409, "Only a planned visit with no recorded results can be rescheduled.")
+    await _granted_horses(db, user, row["horse_ids"])
+    new = normalize_timing(timing, keep_mode=row["timing"]["mode"])
+    entry = {"timing": row["timing"], "replaced_at": _iso(_now()), "by": user.get("id"),
+             "reason": (reason or "").strip()[:500] or None}
+    return await _write(db, row, expected_revision, {"$set": {"timing": new}, "$push": {"timing_history": entry}})
+
+
+async def cancel(db, user: Dict[str, Any], visit_id: str, *, reason: Optional[str],
+                 expected_revision: int) -> Dict[str, Any]:
+    row = await _own(db, user, visit_id)
+    if row.get("status") != "planned" or row.get("results"):
+        raise HTTPException(409, "Only a planned visit with no recorded results can be cancelled.")
+    return await _write(db, row, expected_revision, {"$set": {
+        "status": "cancelled", "cancelled_at": _iso(_now()), "cancel_reason": (reason or "").strip()[:500] or None}})
+
+
+async def record_result(db, user: Dict[str, Any], visit_id: str, *, horse_id: str, outcome: str,
+                        service_performed: Optional[str], notes: Optional[str], remaining_work: Optional[str],
+                        follow_up_due: Optional[str], performed_on: Optional[str], corrects_version: Optional[int],
+                        operation_id: Optional[str], expected_revision: int):
+    """Returns (row, created); a replayed operation for the same horse
+    returns the visit as it is, and the same id for another horse is refused."""
+    op = _operation(operation_id)
+    row = await _own(db, user, visit_id)
+    replay = [r for r in row.get("results") or [] if op and r.get("operation_id") == op]
+    if replay:
+        if replay[0]["horse_id"] != horse_id:
+            raise HTTPException(409, "That operation id was used for another horse.")
+        return row, False
+    if row.get("status") == "cancelled":
+        raise HTTPException(409, "This visit was cancelled.")
+    if horse_id not in row["horse_ids"]:
+        raise HTTPException(404, "That horse is not on this visit.")
+    if outcome not in OUTCOMES:
+        raise HTTPException(422, f"outcome must be one of: {', '.join(OUTCOMES)}")
+    await require_provider_horse_access(db, user, horse_id)
+    remaining = (remaining_work or "").strip() or None
+    if outcome in UNRESOLVED and not remaining:
+        raise HTTPException(422, "Say what remains to be done for a horse that was not fully seen.")
+    mine = [r for r in row.get("results") or [] if r["horse_id"] == horse_id]
+    latest = max((r["version"] for r in mine), default=0)
+    if mine and corrects_version != latest:
+        raise HTTPException(409, f"This horse already has a result; correct version {latest} explicitly.")
+    if not mine and corrects_version is not None:
+        raise HTTPException(409, "There is no earlier result to correct.")
+    entry = {
+        "horse_id": horse_id, "version": latest + 1, "corrects_version": corrects_version,
+        "outcome": outcome, "service_performed": (service_performed or "").strip()[:500] or None,
+        "notes": (notes or "").strip()[:4000] or None, "remaining_work": remaining,
+        "follow_up_due": _day(follow_up_due, "follow_up_due") if follow_up_due else None,
+        "performed_on": _day(performed_on, "performed_on") if performed_on else None,
+        "recorded_at": _iso(_now()), "recorded_by": user.get("id"), "operation_id": op,
+    }
+    return await _write(db, row, expected_revision, {"$push": {"results": entry}}), True
+
+
+async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = await db[COLLECTION].find({"provider_user_id": user.get("id")}, {"_id": 0}) \
+        .sort("created_at", -1).to_list(500)
+    now, zones = _now(), {}
+    return [await view(db, r, now=now, zones=zones) for r in rows]
+
+
+async def for_horse(db, horse: Dict[str, Any], *, owner: bool) -> List[Dict[str, Any]]:
+    """This horse's part of each visit, and nothing about any other horse on
+    a group visit: no group counts, no revision, no reasons, and a state from
+    this horse's own result and the timing only.
+
+    The owner sees every visit the horse has been on, in any barn, so a move
+    does not hide open work. Barn staff see the visits made in their barn.
+    """
+    hid = horse.get("id")
+    query: Dict[str, Any] = {"horse_ids": hid}
+    if not owner:
+        query["barn_id"] = horse.get("barn_id")
+    rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+    now, zones = _now(), {}
+    out = []
+    for row in rows:
+        mine = sorted((r for r in row.get("results") or [] if r["horse_id"] == hid), key=lambda r: r["version"])
+        own = mine[-1] if mine else None
+        if row.get("status") == "cancelled":
+            state = "cancelled"
+        elif own:
+            state = "completed" if own["outcome"] == "completed" else "unresolved"
+        elif await _missed(db, row, now, zones):
+            state = "missed"
+        else:
+            state = "planned"
+        out.append({
+            "id": row.get("id"), "horse_id": hid, "barn_id": row.get("barn_id"),
+            "provider_user_id": row.get("provider_user_id"), "provider_name": row.get("provider_name"),
+            "category": row.get("category"), "service": row.get("service"), "timing": row.get("timing"),
+            "rescheduled": bool(row.get("timing_history")), "created_at": row.get("created_at"),
+            "state": state, "result": own, "result_history": mine,
+        })
+    return out

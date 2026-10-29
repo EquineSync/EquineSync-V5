@@ -126,8 +126,10 @@ def test_dispatcher_holds_email_during_quiet_hours_and_sends_after():
 
     async def run():
         client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
-        db = client[os.environ.get("DB_NAME", "equinesync_test")]
         tag = uuid.uuid4().hex[:8]
+        # A private database: the app's background dispatcher (booted by
+        # conftest) polls the shared one and must not drain these events.
+        db = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_qh_{tag}"]
         barn = f"barn_qh_{tag}"
         tz = ZoneInfo("America/Chicago")
         now_local = datetime.now(timezone.utc).astimezone(tz)
@@ -170,8 +172,7 @@ def test_dispatcher_holds_email_during_quiet_hours_and_sends_after():
             assert emails == [f"mgr_{tag}", f"mgr_{tag}"]
         finally:
             N._deliver_email = real
-            await db.barn.delete_one({"id": barn}); await db.users.delete_one({"id": f"mgr_{tag}"})
-            await db.task_events.delete_many({"barn_id": barn}); await db.notifications.delete_many({"user_id": f"mgr_{tag}"})
+            await client.drop_database(db.name)
             client.close()
 
     asyncio.run(run())

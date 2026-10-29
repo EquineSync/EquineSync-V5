@@ -1,0 +1,168 @@
+"""Training programs and horse enrollment (FF-13-R001). See core/training_programs.py.
+
+Every route answers 404 unless ``TRAINING_FEATURES`` names ``programs``.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+
+from core import audit, training_features
+from core import training_program_work as work
+from core import training_program_updates as updates
+from core import training_program_week as program_week
+from core import training_programs as tp
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["training-programs"])
+
+    def _on() -> None:
+        if not training_features.enabled(training_features.PROGRAMS):
+            raise HTTPException(404, "Not found")
+
+    async def _audit(action: str, user, request: Request, kind: str, resource_id: str, metadata: Dict[str, Any]) -> None:
+        await audit.record(action=action, user=user, request=request, resource_type=kind,
+                           resource_id=resource_id, outcome="success", status_code=200, metadata=metadata, _db=db)
+
+    @router.get("/training-programs")
+    async def list_programs(user=Depends(get_current_user)):
+        _on()
+        return await tp.list_programs(db, user)
+
+    @router.post("/training-programs")
+    async def create_program(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await tp.create_program(db, user, body)
+        await _audit("training_program.created", user, request, "training_program", view["id"], {"terms_version": view["terms_version"]})
+        return view
+
+    @router.put("/training-programs/{program_id}/terms")
+    async def update_terms(program_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await tp.update_terms(db, user, program_id, body)
+        await _audit("training_program.terms_changed", user, request, "training_program", program_id, {"terms_version": view["terms_version"]})
+        return view
+
+    @router.post("/training-programs/{program_id}/publish")
+    async def publish(program_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await tp.publish_program(db, user, program_id, body)
+        await _audit("training_program.published", user, request, "training_program", program_id,
+                     {"version": view["version"], "terms_version": view["terms_version"]})
+        return view
+
+    @router.post("/training-programs/{program_id}/draft-terms/decision")
+    async def draft_terms(program_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await tp.decide_draft_terms(db, user, program_id, body)
+        await _audit("training_program.draft_terms_decided", user, request, "training_program", program_id,
+                     {"decision": body.get("decision"), "terms_version": view["terms_version"]})
+        return view
+
+    @router.post("/training-programs/{program_id}/archive")
+    async def archive(program_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await tp.archive_program(db, user, program_id, body)
+        await _audit("training_program.archived", user, request, "training_program", program_id, {})
+        return view
+
+    @router.get("/horses/{horse_id}/training-enrollments")
+    async def enrollments(horse_id: str, user=Depends(get_current_user)):
+        _on()
+        return await tp.enrollments_view(db, user, horse_id)
+
+    @router.post("/training-enrollments")
+    async def propose(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await tp.propose_enrollment(db, user, body)
+        await _audit("training_enrollment.proposed", user, request, "training_enrollment", view["id"],
+                     {"horse_id": view["horse_id"], "program_id": view["program_id"], "terms_version": view["terms_version"]})
+        return view
+
+    @router.post("/training-enrollments/{enrollment_id}/decision")
+    async def decide(enrollment_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await tp.decide_enrollment(db, user, enrollment_id, body)
+        await _audit("training_enrollment.decided", user, request, "training_enrollment", enrollment_id,
+                     {"state": view["state"], "terms_version": view["terms_version"]})
+        return view
+
+    @router.post("/training-enrollments/{enrollment_id}/end")
+    async def end(enrollment_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await tp.end_enrollment(db, user, enrollment_id, body)
+        await _audit("training_enrollment.ended", user, request, "training_enrollment", enrollment_id, {"effective_to": view["effective_to"]})
+        return view
+
+    # FF-13-R003/R004/R005/R008/R010: dated work, actual work, completion, exceptions, corrections.
+    @router.post("/training-enrollments/{enrollment_id}/work")
+    async def plan_work(enrollment_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await work.plan_work(db, user, enrollment_id, body)
+        if view["created_dates"]:  # a replay, or a day already planned, writes no new audit row
+            await _audit("training_work.planned", user, request, "training_enrollment", enrollment_id, {"dates": view["created_dates"]})
+        return view
+
+    @router.get("/training-work/queue")
+    async def work_queue(date: str, user=Depends(get_current_user)):
+        _on()
+        return await work.queue(db, user, date)
+
+    async def _work_step(action: str, fn, work_id: str, request: Request, body: Dict[str, Any], user):
+        _on()
+        view = await fn(db, user, work_id, body)
+        await _audit(action, user, request, "training_work", work_id, {"state": view["state"], "version": view["version"]})
+        return view
+
+    @router.post("/training-work/{work_id}/complete")
+    async def complete(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.completed", work.complete, work_id, request, body, user)
+
+    @router.put("/training-work/{work_id}/notes")
+    async def notes(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.notes_added", work.add_notes, work_id, request, body, user)
+
+    @router.post("/training-work/{work_id}/brief-update")
+    async def brief_update(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.brief_update_decided", work.brief_update, work_id, request, body, user)
+
+    @router.post("/training-work/{work_id}/exception")
+    async def exception(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.exception_recorded", work.record_exception, work_id, request, body, user)
+
+    @router.post("/training-work/{work_id}/correction")
+    async def correction(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.corrected", work.correct, work_id, request, body, user)
+
+    # FF-13-R006/R007/R009: owner updates, truthful delivery, goal links.
+    @router.get("/training-work/{work_id}/owner-update/preview")
+    async def update_preview(work_id: str, user=Depends(get_current_user)):
+        _on()
+        return await updates.preview(db, user, work_id)
+
+    @router.post("/training-work/{work_id}/owner-update")
+    async def update_publish(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await updates.publish(db, user, work_id, body)
+        await _audit("training_owner_update.published", user, request, "training_work", work_id,
+                     {"update_id": view["id"], "audience_count": len(view.get("audience_user_ids") or []), "notice": "not_sent"})
+        return view
+
+    @router.get("/horses/{horse_id}/training-updates")
+    async def horse_updates(horse_id: str, user=Depends(get_current_user)):
+        _on()
+        return await updates.owner_updates(db, user, horse_id)
+
+    @router.post("/training-work/{work_id}/goals")
+    async def link_goals(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await _work_step("training_work.goals_linked", updates.link_goals, work_id, request, body, user)
+
+    # FF-13-R002: a horse's week side by side, with no workload verdict.
+    @router.get("/horses/{horse_id}/training-week")
+    async def horse_week(horse_id: str, week_of: str, user=Depends(get_current_user)):
+        _on()
+        return await program_week.week(db, user, horse_id, week_of)
+
+    return router

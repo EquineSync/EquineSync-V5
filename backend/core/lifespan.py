@@ -23,6 +23,8 @@ from core.db import client, db
 from core.analytics import _track
 from core import runtime_state
 from core import horse_ledger_grants
+from core import identity_duplicates
+from core import agreement_texts
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
@@ -393,6 +395,10 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_access_grants.create_index([("grantee_email", 1), ("status", 1)])
             # FD-27 — horse-ledger access grants and custodian removal (core/horse_ledger_grants.py).
             await horse_ledger_grants.ensure_horse_ledger_grant_indexes(db)
+            # FF-02-R008 — duplicate-identity review cases (core/identity_duplicates.py).
+            await identity_duplicates.ensure_indexes(db)
+            # FF-30-R012 — immutable agreement text versions (core/agreement_texts.py).
+            await agreement_texts.ensure_indexes(db)
 
             await db.horse_provider_assignments.create_index("horse_id")
             await db.horse_provider_assignments.create_index(
@@ -438,6 +444,12 @@ def register_lifecycle(app, *, send_nudges):
                 [("task_id", 1)],
                 name="hdcl_task_id",
                 sparse=True,
+            )
+            # WS-D4 replay of a held write (field_reliability.held_repeat).
+            # Not unique: rows opened before the replay fix may repeat.
+            await db.sync_conflicts.create_index(
+                [("barn_id", 1), ("kind", 1), ("incoming_client_write_id", 1)],
+                name="sc_barn_kind_incoming_cwid",
             )
 
             await db.horse_ledger_alerts.create_index(
@@ -556,6 +568,44 @@ def register_lifecycle(app, *, send_nudges):
 
         if os.environ.get("DISABLE_TASK_MATERIALIZER", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_materialize_loop())
+
+        # FF-04-R013: adulthood transition cases open, notify and complete. Its
+        # own job, so turning the task materializer off does not stop it; each
+        # pass is a no-op unless IDENTITY_FEATURES names adulthood_transition.
+        async def _adulthood_loop():
+            await asyncio.sleep(5 * 60)
+            while True:
+                try:
+                    from core.adulthood import sweep as adulthood_sweep
+                    adult_counts = await adulthood_sweep(db)
+                    if any(adult_counts.values()):
+                        logger.info("Adulthood transition sweep: %s", adult_counts)
+                except Exception:
+                    logger.exception("Adulthood transition sweep failed")
+                    runtime_state.mark_job_failure("adulthood_transition")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_ADULTHOOD_TRANSITION", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_adulthood_loop())
+
+        # FF-42-R006: emergency access grants close at 60 minutes, the barn is
+        # told, and overdue reviews are flagged; a no-op unless IDENTITY_FEATURES
+        # names break_glass.
+        async def _break_glass_loop():
+            await asyncio.sleep(2 * 60)
+            while True:
+                try:
+                    from core.break_glass import sweep as break_glass_sweep
+                    glass_counts = await break_glass_sweep(db)
+                    if any(glass_counts.values()):
+                        logger.info("Break-glass sweep: %s", glass_counts)
+                except Exception:
+                    logger.exception("Break-glass sweep failed")
+                    runtime_state.mark_job_failure("break_glass")
+                await asyncio.sleep(5 * 60)
+
+        if os.environ.get("DISABLE_BREAK_GLASS", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_break_glass_loop())
 
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):
@@ -814,6 +864,93 @@ def register_lifecycle(app, *, send_nudges):
 
             asyncio.create_task(_community_help_escalation_loop())
 
+        # FF-46-R009 C.4: on each handover date the departing provider's own grants end
+        # (core/provider_succession.run_handovers, also on demand at
+        # POST /api/admin/provider-successions/run); a no-op unless PROVIDER_FEATURES
+        # names succession.
+        async def _provider_succession_handover_loop():
+            await asyncio.sleep(30 * 60)
+            while True:
+                try:
+                    from core import provider_succession
+                    if provider_succession.enabled():
+                        handover_counts = await provider_succession.run_handovers(db)
+                        if any(handover_counts.values()):
+                            logger.info("Provider succession handover pass: %s", handover_counts)
+                        if handover_counts.get("error"):
+                            runtime_state.mark_job_failure("provider_succession_handover")
+                except Exception:
+                    logger.exception("Provider succession handover loop failed")
+                    runtime_state.mark_job_failure("provider_succession_handover")
+                await asyncio.sleep(3600)
+
+        if os.environ.get("DISABLE_PROVIDER_SUCCESSION_HANDOVER", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_succession_handover_loop())
+
+        # FF-46-R006 (founder, 28 Oct 2026): a sale ends a provider service plan and the provider is told
+        # (core/provider_service_plans.end_sold_plans); a no-op unless PROVIDER_FEATURES names service_plans.
+        async def _provider_service_plan_sweep_loop():
+            await asyncio.sleep(35 * 60)
+            while True:
+                try:
+                    from core import provider_service_plans
+                    if provider_service_plans.enabled():
+                        plan_counts = await provider_service_plans.end_sold_plans(db)
+                        if plan_counts.get("ended"):
+                            logger.info("Provider service plan sweep: %s", plan_counts)
+                except Exception:
+                    logger.exception("Provider service plan sweep failed")
+                    runtime_state.mark_job_failure("provider_service_plan_sweep")
+                await asyncio.sleep(3600)
+
+        if os.environ.get("DISABLE_PROVIDER_SERVICE_PLAN_SWEEP", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_service_plan_sweep_loop())
+
+        # FF-46-R009 section A (founder B17, 27 Oct 2026): providers quiet for 365 days become dormant
+        # (core/provider_dormancy.run_pass, also on demand at /admin/provider-dormancy/run); a no-op
+        # unless PROVIDER_FEATURES names dormancy.
+        async def _provider_dormancy_loop():
+            await asyncio.sleep(40 * 60)
+            while True:
+                try:
+                    from core import provider_dormancy
+                    if provider_dormancy.enabled():
+                        dormancy_counts = await provider_dormancy.run_pass(db)
+                        if any(dormancy_counts.values()):
+                            logger.info("Provider dormancy pass: %s", dormancy_counts)
+                        if dormancy_counts.get("error"):
+                            runtime_state.mark_job_failure("provider_dormancy")
+                except Exception:
+                    logger.exception("Provider dormancy loop failed")
+                    runtime_state.mark_job_failure("provider_dormancy")
+                await asyncio.sleep(86400)
+
+        if os.environ.get("DISABLE_PROVIDER_DORMANCY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_dormancy_loop())
+
+        # Tack loan overdue notices (core/tack_loans.py, FF-25-R008): once per loan past its
+        # expected return, to the item's owner side and the borrower. Default off; a no-op
+        # unless FACILITY_FEATURES names tack_loans. Management can run it on demand.
+        if os.environ.get("ENABLE_TACK_LOAN_OVERDUE_NOTICES", "false").lower() in ("1", "true", "yes"):
+            from core.tack_loans import run_overdue_tick
+
+            async def _tack_loan_overdue_loop():
+                await asyncio.sleep(300)
+                while True:
+                    try:
+                        result = await run_overdue_tick(db)
+                        if result["stats"].get("overdue_noticed") or result["stats"].get("retried"):
+                            logger.info("Tack loan overdue tick: %s", result["stats"])
+                        if result["stats"].get("failed"):
+                            # A notice that could not be sent shows on /api/health/ready, not only in the loan.
+                            runtime_state.mark_job_failure("tack_loan_overdue")
+                    except Exception:
+                        logger.exception("Tack loan overdue loop iteration failed")
+                        runtime_state.mark_job_failure("tack_loan_overdue")
+                    await asyncio.sleep(3600)
+
+            asyncio.create_task(_tack_loan_overdue_loop())
+
         # Retention and deletion job (core/retention.py, FD-2026-09-09-20).
         # One bounded pass a day over the three retention windows in
         # docs/SERVICE_PROVIDER_REGISTER.md §2, the same run_retention_job
@@ -850,6 +987,41 @@ def register_lifecycle(app, *, send_nudges):
             # Disabled by configuration: nothing to ensure (same posture as
             # the owner-digest block above).
             runtime_state.mark_index_block_skipped("retention")
+
+        # FF-05-R009: Gmail recurring checks; separate default-off opt-in, and
+        # each pass is a no-op unless HLC_FEATURES names inbox_gmail.
+        async def _inbox_recurrence_loop():
+            await asyncio.sleep(40 * 60)
+            while True:
+                try:
+                    from core.inbox_gmail import run_recurrence_once
+                    from routes.ai_assistant import AI_DRAFT_ALLOWED_ROLES
+                    result = await run_recurrence_once(db, AI_DRAFT_ALLOWED_ROLES)
+                    logger.info("Inbox recurrence pass: %s", result)
+                except Exception:
+                    logger.exception("Inbox recurrence loop failed")
+                    runtime_state.mark_job_failure("inbox_recurrence")
+                await asyncio.sleep(24 * 3600)
+
+        if os.environ.get("ENABLE_INBOX_RECURRENCE", "false").lower() in ("1", "true", "yes"):
+            asyncio.create_task(_inbox_recurrence_loop())
+
+        # FF-44-R006: database watchdog behind /api/health/live, so the
+        # platform restarts an instance whose database connection is stuck
+        # (28 Oct 2026). Default-off opt-in; reads the database only to ping.
+        async def _liveness_db_watchdog_loop():
+            from core import db_watchdog
+            watchdog = db_watchdog.arm(db_watchdog.threshold())
+            while True:
+                try:
+                    await db_watchdog.watch(watchdog, lambda: db.command("ping"))
+                except Exception:
+                    logger.exception("Liveness database watchdog loop failed")
+                    runtime_state.mark_job_failure("liveness_db_watchdog")
+                    await asyncio.sleep(db_watchdog.INTERVAL)
+
+        if os.environ.get("ENABLE_LIVENESS_DB_WATCHDOG", "false").lower() in ("1", "true", "yes"):
+            asyncio.create_task(_liveness_db_watchdog_loop())
 
         # Phase 10B: structured startup-complete log — booleans/strings only,
         # no secrets/URLs/keys. Mirrors the /api/health/ready posture.

@@ -25,6 +25,8 @@ from typing import Any, Optional, Tuple
 import stripe
 from fastapi import HTTPException
 
+from core import billing_workspace
+from core import subscription_payment_ledger as ledger
 from core.dunning import sync_dunning_state
 from core.entitlements import normalize_plan_code, plan_by_code
 from core.stripe_client import stripe_client
@@ -64,7 +66,8 @@ REPLAY_STATUSES = {
 DEFAULT_STALE_LOCK_SECONDS = 60
 SUMMARY_MAX_CHARS = 500
 
-# 10 handler groups / 11 event types.
+# 13 handler groups / 15 event types. The last four record per-payment facts
+# in core.subscription_payment_ledger (FF-27-R006 retained-payment trigger).
 HANDLED_EVENTS = {
     "checkout.session.completed",
     "customer.subscription.created",
@@ -77,6 +80,10 @@ HANDLED_EVENTS = {
     "invoice.payment_failed",
     "payment_intent.succeeded",
     "payment_intent.payment_failed",
+    "invoice_payment.paid",
+    "charge.refunded",
+    "charge.dispute.created",
+    "charge.dispute.closed",
 }
 
 
@@ -605,7 +612,9 @@ async def _refresh_entitlements(db, sub_doc: dict, plan_tier_code: Optional[str]
         {"stripe_subscription_id": sub_doc["stripe_subscription_id"]},
         {"$set": {"entitlements_snapshot": snapshot, "updated_at": _now_iso()}},
     )
-    if sub_doc.get("barn_id"):
+    if sub_doc.get("barn_id") and await billing_workspace.subscription_holds_barn(
+            db, sub_doc["barn_id"], (sub_doc.get("id"), sub_doc.get("stripe_subscription_id"))):
+        # Only the subscription the barn points at sets its entitlements.
         await db.barns.update_one(
             {"id": sub_doc["barn_id"]},
             {
@@ -637,8 +646,17 @@ async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], s
     if not barn_id:
         return
     free_plan = await _resolve_plan_for_snapshot(db, "free")
+    # Only a barn that points at this subscription (or at none) drops to free:
+    # an ending subscription never clears a pointer it does not hold. The
+    # update is conditional on the pointer just read (compare and set).
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1})
+    if not barn:
+        return
+    pointer = barn.get("subscription_id")
+    if pointer not in (None, stripe_subscription_id):
+        return
     await db.barns.update_one(
-        {"id": barn_id},
+        {"id": barn_id, "subscription_id": pointer},
         {"$set": {
             "subscription_id": None,
             "subscription_entitlements": free_plan.get("feature_limits") or {},
@@ -717,6 +735,12 @@ async def _h_checkout_session_completed(db, event):
         {"stripe_subscription_id": stripe_subscription_id}
     )
     if existing:
+        # Repair the stored barn, unless the stored row is a personal plan a
+        # non-manager attached to a facility before the fix.
+        barn_id = await billing_workspace.billing_barn_for(
+            db, existing.get("barn_id") or barn_id, existing.get("owner_user_id") or metadata.get("owner_user_id"))
+        if barn_id != existing.get("barn_id"):
+            return barn_id, ("checkout_replay_not_repointed", stripe_subscription_id)
         await db.barns.update_one(
             {"id": barn_id},
             {
@@ -738,6 +762,9 @@ async def _h_checkout_session_completed(db, event):
     snapshot = (plan or {}).get("feature_limits") or {}
     items = (stripe_sub.get("items") or {}).get("data") or [{}]
     price_id = (items[0].get("price") or {}).get("id")
+    # A buyer who may not bill the session's barn (a facility they do not
+    # manage) gets the subscription on their own workspace instead.
+    barn_id = await billing_workspace.billing_barn_for(db, barn_id, metadata.get("owner_user_id"))
 
     sub_doc = {
         "id": stripe_subscription_id,
@@ -785,10 +812,12 @@ async def _h_subscription_created(db, event):
     if not stripe_subscription_id:
         raise _MetadataMissing(retryable=False, reason="missing subscription id")
     metadata = obj.get("metadata") or {}
-    barn_id = metadata.get("barn_id")
-    if not barn_id:
-        existing = await _resolve_subscription_local(db, stripe_subscription_id)
-        barn_id = (existing or {}).get("barn_id")
+    existing = await _resolve_subscription_local(db, stripe_subscription_id)
+    # A stored row is re-checked too: a personal plan a non-manager attached to
+    # a facility before the fix must not repoint it on a redelivery.
+    barn_id = await billing_workspace.billing_barn_for(
+        db, (existing or {}).get("barn_id") or metadata.get("barn_id"),
+        (existing or {}).get("owner_user_id") or metadata.get("owner_user_id"))
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     # Same upsert contract as checkout — idempotent.
@@ -862,7 +891,8 @@ async def _h_subscription_updated(db, event):
     stripe_subscription_id = obj.get("id")
     local = await _resolve_subscription_local(db, stripe_subscription_id)
     metadata = obj.get("metadata") or {}
-    barn_id = (local or {}).get("barn_id") or metadata.get("barn_id")
+    barn_id = (local or {}).get("barn_id") or await billing_workspace.billing_barn_for(
+        db, metadata.get("barn_id"), metadata.get("owner_user_id"))
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     items = (obj.get("items") or {}).get("data") or [{}]
@@ -994,6 +1024,7 @@ async def _h_subscription_updated(db, event):
             stripe_subscription_id=stripe_subscription_id,
         )
     await sync_dunning_state(db, subscription_id=stripe_subscription_id, status=obj.get("status"))
+    await _record_cancellation(db, barn_id, stripe_subscription_id, obj)
     return barn_id, tuple(summary_parts)
 
 
@@ -1020,6 +1051,11 @@ async def _h_subscription_deleted(db, event):
             stripe_subscription_id=stripe_subscription_id,
         )
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
+    if barn_id:
+        await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:deleted", account_id=barn_id,
+                            source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED,
+                            at=_ts_to_iso(obj.get("ended_at")) or _ts_to_iso(event.get("created")),
+                            refs={"stripe_subscription_id": stripe_subscription_id, "terminal": True})
     return barn_id, ("subscription_deleted", stripe_subscription_id)
 
 
@@ -1146,6 +1182,10 @@ async def _h_invoice_paid(db, event):
             },
             upsert=True,
         )
+    if (obj.get("amount_paid") or 0) > 0:
+        await ledger.record(db, key=f"stripe:paid:{iid}", account_id=barn_id, source=ledger.SOURCE_STRIPE,
+                            kind=ledger.KIND_PAID, at=_ts_to_iso(obj.get("status_transitions", {}).get("paid_at")),
+                            amount_cents=obj.get("amount_paid"), refs={"stripe_invoice_id": iid})
     # Pending-email flag (additive).
     sub_id = _invoice_subscription_id(obj)
     if sub_id:
@@ -1256,6 +1296,11 @@ async def _h_payment_intent(db, event):
         "processed_at": _now_iso(),
         "updated_at": _now_iso(),
     }
+    # From basil on a PaymentIntent names no invoice; a None here must not
+    # erase the link invoice_payment.paid recorded (refunds map through it).
+    for key in ("stripe_invoice_id", "subscription_id"):
+        if set_doc[key] is None:
+            set_doc.pop(key)
     await db.payments.update_one(
         {"stripe_payment_intent_id": pi_id},
         {
@@ -1268,6 +1313,97 @@ async def _h_payment_intent(db, event):
         upsert=True,
     )
     return barn_id, ("payment_intent", status, pi_id)
+
+
+async def _record_cancellation(db, barn_id: str, stripe_subscription_id: str, obj: dict) -> None:
+    """A scheduled or immediate cancellation is one ledger fact per
+    cancellation date; the same cancellation re-sent records nothing."""
+    state = _cancel_state(obj)
+    # unpaid and paused also break continuous paid membership
+    ended = (obj.get("status") or "").strip().lower() in {"canceled", "cancelled", "incomplete_expired", "unpaid", "paused"}
+    if not (state["cancel_at_period_end"] or ended):
+        return
+    status = (obj.get("status") or "").strip().lower()
+    marker = state["cancel_at"] or state["canceled_at"] or "ended"
+    if ended and status in {"unpaid", "paused"}:
+        marker = f"{status}:{obj.get('current_period_start') or _now_iso()}"  # one fact per lapse
+    await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:{marker}", account_id=barn_id,
+                        source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED,
+                        at=state["canceled_at"] or _now_iso(),
+                        refs={"stripe_subscription_id": stripe_subscription_id, "terminal": ended})
+
+
+async def _subscription_account_for_payment(db, payment_intent_id: Optional[str], invoice_id: Optional[str]) -> Optional[str]:
+    """The subscription account a charge paid for, or None for any other
+    charge on the platform (packages, barn invoices, provider payments)."""
+    if not invoice_id and payment_intent_id:
+        # The payment row ties a payment intent to the invoice it paid
+        # (invoice.paid before basil, invoice_payment.paid from basil on).
+        row = await db.payments.find_one({"stripe_payment_intent_id": payment_intent_id}, {"_id": 0, "stripe_invoice_id": 1})
+        invoice_id = (row or {}).get("stripe_invoice_id")
+    if invoice_id:  # only subscription invoices are recorded here
+        row = await db.subscription_invoices.find_one({"stripe_invoice_id": invoice_id}, {"_id": 0, "barn_id": 1})
+        if row and row.get("barn_id"):
+            return row["barn_id"]
+    return None
+
+
+async def _h_invoice_payment_paid(db, event):
+    """From basil onward a charge no longer names its invoice; this event is
+    the link from a subscription invoice to the payment intent that paid it."""
+    obj = (event.get("data") or {}).get("object") or {}
+    invoice_id = _ref_id(obj.get("invoice"))
+    payment = obj.get("payment") or {}
+    pi_id = _ref_id(payment.get("payment_intent"))
+    inv = await db.subscription_invoices.find_one({"stripe_invoice_id": invoice_id}, {"_id": 0}) if invoice_id else None
+    if not inv:
+        raise _MetadataMissing(retryable=True, reason="subscription invoice not synced for invoice payment")
+    if pi_id:
+        await db.payments.update_one(
+            {"stripe_payment_intent_id": pi_id},
+            {"$set": {"barn_id": inv.get("barn_id"), "subscription_id": inv.get("subscription_id"),
+                      "stripe_invoice_id": invoice_id, "amount_cents": obj.get("amount_paid") or 0,
+                      "currency": obj.get("currency"), "status": "succeeded", "updated_at": _now_iso()},
+             "$setOnInsert": {"id": pi_id, "stripe_payment_intent_id": pi_id, "created_at": _now_iso()}},
+            upsert=True,
+        )
+    return inv.get("barn_id"), ("invoice_payment_paid", invoice_id)
+
+
+async def _h_charge_refunded(db, event):
+    obj = (event.get("data") or {}).get("object") or {}
+    pi_id = _ref_id(obj.get("payment_intent"))
+    barn_id = await _subscription_account_for_payment(db, pi_id, _ref_id(obj.get("invoice")))
+    if not barn_id:
+        raise _NotSubscriptionEvent("refund of a charge that did not pay a subscription")
+    refunded = obj.get("amount_refunded") or 0
+    await ledger.record(db, key=f"stripe:refund:{obj.get('id')}:{refunded}", account_id=barn_id,
+                        source=ledger.SOURCE_STRIPE, kind=ledger.KIND_REFUNDED, at=_ts_to_iso(event.get("created")),
+                        amount_cents=refunded, refs={"stripe_charge_id": obj.get("id"), "stripe_payment_intent_id": pi_id})
+    if pi_id:
+        # Stripe's running total in its own field: refunded_amount_cents is the
+        # admin refund path's $inc-guarded total (admin_billing_actions.py).
+        await db.payments.update_one({"stripe_payment_intent_id": pi_id},
+                                     {"$set": {"stripe_amount_refunded_cents": refunded, "stripe_refunded_at": _now_iso()}})
+    return barn_id, ("charge_refunded", obj.get("id"), refunded)
+
+
+async def _h_charge_dispute(db, event):
+    obj = (event.get("data") or {}).get("object") or {}
+    pi_id = _ref_id(obj.get("payment_intent"))
+    barn_id = await _subscription_account_for_payment(db, pi_id, None)
+    if not barn_id:
+        raise _NotSubscriptionEvent("dispute on a charge that did not pay a subscription")
+    closed = (event.get("type") or "").endswith(".closed")
+    kind = ledger.KIND_DISPUTE_CLOSED if closed else ledger.KIND_DISPUTED
+    await ledger.record(db, key=f"stripe:dispute:{obj.get('id')}:{'closed' if closed else 'created'}", account_id=barn_id,
+                        source=ledger.SOURCE_STRIPE, kind=kind, at=_ts_to_iso(event.get("created")),
+                        amount_cents=obj.get("amount"),
+                        refs={"stripe_dispute_id": obj.get("id"), "status": obj.get("status"), "reason": obj.get("reason")})
+    if pi_id:
+        await db.payments.update_one({"stripe_payment_intent_id": pi_id},
+                                     {"$set": {"stripe_dispute_status": obj.get("status"), "stripe_disputed_at": _now_iso()}})
+    return barn_id, (kind, obj.get("id"), obj.get("status"))
 
 
 async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> dict:
@@ -1366,4 +1502,8 @@ _HANDLERS = {
     "invoice.payment_failed": _h_invoice_payment_failed,
     "payment_intent.succeeded": _h_payment_intent,
     "payment_intent.payment_failed": _h_payment_intent,
+    "invoice_payment.paid": _h_invoice_payment_paid,
+    "charge.refunded": _h_charge_refunded,
+    "charge.dispute.created": _h_charge_dispute,
+    "charge.dispute.closed": _h_charge_dispute,
 }

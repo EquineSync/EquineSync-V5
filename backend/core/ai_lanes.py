@@ -35,8 +35,11 @@ def _admitted() -> List[Dict[str, Any]]:
     from services.ai_draft_extractor import AI_SOURCE_TYPES
     from core import billing_responsibility as br
     from core.recovery_care_editors import MANAGERS
+    from core.permissions import CAPABILITIES
+    from core import ai_day_plan, ai_horse_week, ai_lesson_prep
+    from core import ai_equipment_comparison
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"})
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -70,6 +73,47 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "a care editor for that horse", "roles": sorted(MANAGERS & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "pilot", "activation": "provider",
          "manual_path": "/horses", "entry": "horse Care tab"},
+        {"id": "shift_briefing", "label": "Shift briefing draft",
+         "task": "Summarize selected recorded shift handoffs and their open tasks into short points, each citing its sources.",
+         "source_types": ["shift_briefing"], "tools": [], "output_schema": "shift briefing points with source IDs",
+         "reviewer": "the manager who asked, privately", "roles": sorted(CAPABILITIES["staff:read"] & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "FACILITY_FEATURES=shift_briefing",
+         "manual_path": "/handoff-reports", "entry": "/handoff-reports"},
+        # FF-38-R011, Barn Operations package B1 (founder B20/B23, 27 Oct 2026).
+        {"id": "day_plan_summary", "label": "Today's day plan",
+         "task": "Summarize today's open tasks, missed care, stall rest and handoffs into short points, each citing its records. Grooms get their own assigned tasks only.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
+         "reviewer": "the reader, privately", "roles": sorted(ai_day_plan.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_day_plan.FEATURE,
+         "manual_path": "/today", "entry": "/today"},
+        # FF-38-R011, Trainer package T1 (founder B20/B21, 27 Oct 2026).
+        {"id": "lesson_prep_summary", "label": "Lesson prep note",
+         "task": "Summarize one lesson's records (the lesson, the horse's care flags and recent work, the rider's goals and earlier lessons) into short points, each citing its records. A minor rider's name is withheld.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
+         "reviewer": "the trainer who asked, privately", "roles": sorted(ai_lesson_prep.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_lesson_prep.FEATURE,
+         "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-38-R011, Owner package O1 (founder B20/B25/B26c, 27 Oct 2026).
+        {"id": "horse_week_summary", "label": "Your horse's week",
+         "task": "Summarize the last seven days of what the owner already sees about their horse (shared training, published updates, owner-safe health sections, document titles) into short points, each citing its records, with a not-medical-advice notice.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs and health-record marks",
+         "reviewer": "the owner who asked, privately", "roles": sorted(ai_horse_week.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_horse_week.FEATURE,
+         "manual_path": "/owner", "entry": "owner horse care ledger"},
+        {"id": "agreement_explanation", "label": "Agreement explanation (a review aid, not legal advice)",
+         "task": "Explain one stored agreement text version in plain language; every point cites its paragraphs and the version's id and hash.",
+         "source_types": ["agreement_explanation"], "tools": [], "output_schema": "explanation points with paragraph IDs",
+         "reviewer": "the reader who asked, privately; the stored text stays the agreement",
+         # Managers, and any AI-drafting role as a party to a request (founder 28 Oct 2026).
+         "roles": sorted(policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=agreement_explanation",
+         "manual_path": "/forms-signatures", "entry": "/forms-signatures"},
+        {"id": "equipment_comparison", "label": "Equipment comparison for a tack setup",
+         "task": "Compare equipment the person may use for a stated need while building a horse's setup; every point cites the items, with their location, condition and loan status. A person checks fit.",
+         "source_types": ["equipment_comparison"], "tools": [], "output_schema": "comparison points with item source IDs",
+         "reviewer": "the person building the setup, privately", "roles": sorted(ai_equipment_comparison.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "FACILITY_FEATURES=equipment_comparison,tack_setups",
+         "manual_path": "/equipment", "entry": "/horses"},
     ]
 
 
@@ -79,6 +123,7 @@ def _family(id_, label, missing, *, scope="historical_assistant_family"):
 
 
 _NO_PACKAGE = "named use-case package: task, data, tools, output, reviewer and effect contract"
+_APPROVED = "package approved 27 Oct 2026; use cases not yet built: "
 
 # FF-38-R007/R008/R009/R011: retained design, not lanes. Nothing here has a
 # route, a tool or an effect; a provider key or a shared chat surface enables
@@ -90,13 +135,17 @@ NOT_ADMITTED = (
     _family("financial_explanation", "Financial summary explanation",
             "estimate/liability/invoice/payment evidence binding from Finance", scope="governed_design_g9"),
     _family("health_score", "Health score proposal", "separately scoped review-only lane; no clinical save tool", scope="future_review_only"),
-    _family("trainer_assistant", "Trainer Assistant", _NO_PACKAGE),
-    _family("barn_operations_assistant", "Barn Operations Assistant", _NO_PACKAGE),
-    _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant", _NO_PACKAGE + "; native voice capture (FF-48-R002)"),
+    # FF-38-R011: the Trainer, Barn Operations and Owner packages are approved
+    # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
+    # becomes its own lane above as it is built; the family itself never does.
+    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T2 to T4 (T1 is lesson_prep_summary)"),
+    _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 to B4 (B1 is day_plan_summary)"),
+    _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
+            "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
     _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
-    _family("document_intelligence_assistant", "Document Intelligence Assistant", _NO_PACKAGE + "; stored agreement text"),
+    _family("document_intelligence_assistant", "Document Intelligence Assistant", _NO_PACKAGE),
     _family("horse_intelligence", "Horse Intelligence", _NO_PACKAGE),
-    _family("owner_assistant", "Owner Assistant", _NO_PACKAGE),
+    _family("owner_assistant", "Owner Assistant", _APPROVED + "O2 (O1 is horse_week_summary); O3 stays out (G9)"),
     _family("provider_assistant", "Provider Assistant", _NO_PACKAGE),
     _family("guardian_assistant", "Guardian Assistant", _NO_PACKAGE),
     _family("business_assistant", "Business Assistant", _NO_PACKAGE),
@@ -109,8 +158,10 @@ NOT_ADMITTED = (
 )
 
 # FF-38-R010: role labels route only to admitted lanes (role_experiences()).
-# Named actions that are not built (briefing, equipment comparison, agreement
-# explanation, lesson prep, schedule proposals) are absent, not shown.
+# Named actions that are not built (equipment comparison, lesson prep,
+# schedule proposals) are absent, not shown. The shift briefing (FF-22-R006)
+# and the agreement explanation (FF-30-R012) are admitted above, each behind
+# its own switch.
 
 
 def _device(id_, requirement, missing, *, state="not_built"):
@@ -118,31 +169,67 @@ def _device(id_, requirement, missing, *, state="not_built"):
 
 
 # FF-48-R001: one independent record per device capability, never a single
-# device flag. Approving one capability activates none of the others. Every
-# capture capability is future device work: the app ships no microphone,
-# location, health or watch code, and the native shells request none of
-# those permissions (a test checks the manifests against this list).
+# device flag. Approving one capability activates none of the others. The iOS
+# shell asks only for the microphone and on-device speech, for foreground
+# dictation; it ships no location, health or watch code, and the Android
+# shell requests none of these (a test checks the manifests against this list).
 DEVICE_CAPABILITIES = (
     _device("pasted_transcript_review", "FF-48-R006",
-            "device capture origin; destinations beyond inventory and work tickets",
+            "destinations beyond inventory and work tickets; iOS dictation records its capture origin "
+            "(capture_origin, AI_FEATURES=voice_capture)",
             state="available_via_draft_extraction"),
+    # Founder decision A21 (27 Oct 2026): Apple SpeechAnalyzer on the iPhone only;
+    # no audio leaves the phone and no vendor key. Web and Android keep keyboards.
     _device("foreground_voice_capture", "FF-48-R002",
-            "deliberate-start microphone component with active indicator, stop/cancel, segment identity, "
-            "private interruption draft, and a chosen speech-to-text provider; always-listening stays rejected"),
+            "iOS 26 on-device dictation (Voice/DictationPlugin.swift: deliberate start, listening indicator, "
+            "stop/cancel, numbered segments, interruption returns a private draft, 5-minute limit) is written "
+            "but not yet built or run on a device; dormant behind AI_FEATURES=voice_capture; "
+            "always-listening and wake words stay rejected",
+            state="built_unverified"),
     _device("background_capture_continuation", "FF-48-R003",
             "native capture lifecycle per platform with truthful paused/stopped state; depends on foreground capture"),
     _device("lock_screen_projection", "FF-48-R003",
             "non-sensitive notification/widget projection with unlock and current-authority checks"),
     _device("headset_interaction", "FF-48-R001", "headset control binding; depends on foreground capture"),
+    # Founder decision 26 Oct 2026: Apple Watch and iOS HealthKit are the
+    # initial-launch focus; other smartwatches and health sensors are deferred.
+    # Founder decision A27 (27 Oct 2026): build the watch target, bridge, glance and
+    # acknowledgement record now, dormant; the founder registers the watch app id.
     _device("watch_glance_acknowledgment", "FF-48-R004",
-            "watch app target, urgent-alert/today-task glance and stable acknowledgment ids; "
-            "acknowledgment is never completion, approval, signing, consent or a message"),
-    _device("watch_drafts", "FF-48-R004", "watch app target and private draft capture"),
+            "watchOS target EquineSyncWatch (GlanceView, PhoneLink) asks the iPhone (Voice/WatchBridge.swift), which calls "
+            "GET /api/watch/glance and POST /api/watch/acknowledgements behind AI_FEATURES=watch; an acknowledgement records "
+            "'seen on the watch', never completion, approval, signing, consent or a message; written but not yet built or "
+            "run on a device, and not embedded in the iPhone app until the watch app id com.equinesync.app.watchkitapp is registered",
+            state="built_unverified"),
+    _device("watch_drafts", "FF-48-R004", "Apple Watch app target and private draft capture"),
+    _device("other_smartwatch", "FF-48-R004",
+            "deferred by founder decision (26 Oct 2026): Wear OS and other smartwatches are out of initial launch",
+            state="deferred"),
     _device("ride_session_capture", "FF-48-R005",
             "sensor/session producer with start/stop, pauses, missing segments, corrections and units; "
             "observations are never clinical judgment or proof a ride happened"),
+    # Founder approval 27 Oct 2026 (siri-build-plan.md): App Intents in the
+    # iOS app; server switch VOICE_FEATURES=siri. Not yet built or run on a device.
+    _device("siri_app_intents", "FF-48-R001",
+            "read intents and the session bridge are in frontend/ios/App/App/Voice but not yet built or run "
+            "on a device; write intents (tier B/C) not built; server side dormant behind VOICE_FEATURES=siri",
+            state="built_unverified"),
     _device("gps_location", "FF-48-R005", "location permission and capture plugin; RideGps.jsx is manual entry"),
-    _device("health_connection", "FF-48-R005", "HealthKit/Health Connect integration behind its own consent"),
+    _device("health_connection", "FF-48-R005",
+            "rider health (the person's own data, possibly a minor's) through iOS HealthKit and an Apple Watch "
+            "workout session, behind its own consent, guardian consent for minors; initial-launch focus per "
+            "founder decision 26 Oct 2026"),
+    _device("android_health_connection", "FF-48-R005",
+            "deferred by founder decision (26 Oct 2026): Android Health Connect is out of initial launch",
+            state="deferred"),
+    # Founder decision 26 Oct 2026: no horse health data from sensors at this time.
+    _device("horse_sensor_connection", "FF-48-R005",
+            "deferred by founder decision (26 Oct 2026): equine BLE heart-rate or motion sensors are out of scope",
+            state="deferred"),
+    _device("external_health_sensor", "FF-48-R005",
+            "deferred by founder decision (26 Oct 2026): rider chest straps and other external health sensors "
+            "are out of initial launch; Apple Watch is the only health sensor in scope",
+            state="deferred"),
 )
 
 
@@ -189,6 +276,30 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
                 continue  # Same answer as the lane's own capabilities read.
             if not ai_invoice_drafts.enabled():
                 state, reason = "not_activated", "This optional lane is off here. Manual Billing remains available."
+        if lane["id"] == "shift_briefing":
+            from core import ai_shift_briefings
+            if not ai_shift_briefings.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The handoff reports remain available."
+        if lane["id"] == "horse_week_summary":
+            from core import ai_features, ai_horse_week
+            if not ai_features.enabled(ai_horse_week.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. Your horse's records remain available."
+        if lane["id"] == "lesson_prep_summary":
+            from core import ai_features, ai_lesson_prep
+            if not ai_features.enabled(ai_lesson_prep.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. The lesson list remains available."
+        if lane["id"] == "day_plan_summary":
+            from core import ai_day_plan, ai_features
+            if not ai_features.enabled(ai_day_plan.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. The Today page remains available."
+        if lane["id"] == "equipment_comparison":
+            from core import ai_equipment_comparison
+            if not ai_equipment_comparison.enabled():
+                state, reason = "not_activated", "This optional lane is off here. Setups and the equipment list remain available."
+        if lane["id"] == "agreement_explanation":
+            from core import agreement_explanations
+            if not agreement_explanations.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The stored agreement text remains the record."
         # Saving an existing reviewed draft calls no provider and uses no budget.
         generates = lane["activation"] != "review_only"
         if generates and state == "available" and not provider_configured:

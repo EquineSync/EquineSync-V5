@@ -490,7 +490,10 @@ def test_document_uploads_is_verified_with_its_gate_ui_and_proof_recorded():
     assert "storage_app_proof.py" in runbook and "## 5. Results" in runbook
     assert pe.PREMIUM_CAPABILITIES["document_uploads"].startswith("Provider document uploads")
     route_src = (BACKEND / "routes" / "provider_documents.py").read_text(encoding="utf-8")
-    assert route_src.count("await _gate(user, request") == 5
+    # Five document routes, plus the two FF-26-R006 handoff routes a provider
+    # creates and lists with (withdrawing needs no Premium, so a lapsed plan
+    # can still pull back what was shared).
+    assert route_src.count("await _gate(user, request") == 7
     # FD-2026-09-09-28 (G1 A8): the owner reads too, so the facility check runs
     # inside _facility_horse after the owner is recognised.
     assert 'require_permission(user, HEALTH_READ)' in route_src and 'is_owner_of(user, horse)' in route_src

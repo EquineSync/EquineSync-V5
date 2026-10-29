@@ -53,7 +53,7 @@ exact-receipt lane (`reconcileTurnout`), unchanged.
 | `task_skip` | `taskSync.js:40` | `POST /tasks/{id}/skip`, `task_engine.py:1206` | As `task_complete` | As `task_complete` | As `task_complete` |
 | `task_bulk_complete` | `taskSync.js:48` | `POST /tasks/bulk-complete`, `task_engine.py:1179` | `require_barn_staff`, then per item as `task_complete` | Per item `client_completion_id`; per-item refusals come back inside a 200 and are now itemized by the queue | None |
 | `daily_check` | `CareLedgerTab.jsx:1681` | `POST /horse-ledger/{h}/daily-checks`, `horse_ledger.py:1893` | Horse in barn and not removed (`_load_horse_or_404`), creator role, experience gate; all before the replay lookup | `client_write_id`, barn-scoped `find_repeat`; returns id and `duplicate`; same-window match returns 202 conflict | None |
-| `daily_check_amend` | `CareLedgerTab.jsx:1681` | `PATCH /horse-ledger/{h}/daily-checks/{c}`, `horse_ledger.py:2021` | Horse and check in barn; admin, barn manager or author; experience gate | Only `last_amend_client_write_id` is compared | None |
+| `daily_check_amend` | `CareLedgerTab.jsx:1681` | `PATCH /horse-ledger/{h}/daily-checks/{c}`, `horse_ledger.py:2021` | Horse and check in barn; admin, barn manager or author; experience gate | Matched against the last 50 applied ids and applied conditionally (#648) | None |
 | `incident` | `Incidents.jsx:144` via `QuickAddSheet` | `POST /incidents`, `operations.py:1784` | Sign-in, barn and facility only | `client_write_id`, barn-scoped `find_repeat` runs first and returns the full record | None |
 | `medication_log` | No producer enqueues it | `POST /medication-logs`, `care.py:473` | Not a provider; `require_barn_staff`; medication in barn | `client_log_id`, barn-scoped; 202 conflict on a match | None |
 
@@ -69,11 +69,16 @@ None of these is changed by the queue PR. Each is a server or domain change.
    read (`operations.py:1798-1802`). Domain owner decides who may file.
 3. No readback route for non-turnout tasks, bulk, daily checks, amendments,
    incidents or medication logs. Unknown outcomes rely on replay idempotency.
-4. An amendment replay is skipped only when it matches the last amendment
-   (`horse_ledger.py:2044`); a later amendment by someone else lets a lost-reply
-   retry apply again. Care owner.
-5. A replayed held conflict opens a second `sync_conflicts` row
-   (`field_reliability.py:90-134`).
+4. Closed by #648 for daily-check amendments: a replay is matched against
+   the last 50 applied ids and applied conditionally, so two racing retries
+   apply once. A retry arriving after 50 later amendments would apply again;
+   a row from before the list keeps only its last id until its next amendment.
+5. Closed by #647 for held daily-check and medication-log writes (incidents
+   are written and flagged, not held): a replay by the same author gets 202
+   while the conflict is open and 409 after keep_existing; another person gets
+   409 `client_write_id_in_use`. New rows are keyed per held client id, so
+   racing replays share one; duplicates from before #647 may remain, and the
+   oldest answers.
 6. No unique index on `client_write_id` for daily checks, incidents or
    `client_log_id` for medication logs; two racing retries can both insert.
 7. Non-turnout `complete_task` does not apply `horse_read_filter` to linked

@@ -328,7 +328,26 @@ def test_other_response_sections_are_preserved(endpoint, role):
     db.ride_gps_tracks.rows = [ride]
     response = client.get(PATH)
     assert response.status_code == 200
-    assert response.json() == {"plans": [plan], "shows": [show], "rides": [ride], "ride_logs": [EXPECTED_PUBLIC]}
+    owner_plan = {"id": "plan", "horse_id": "H1", "horse_name": None, "trainer_id": None, "trainer_name": None,
+                  "goal": "existing-plan", "status": "planned", "updated_at": "2026-10-19"}
+    owner_show = {"id": "show", "horse_id": "H1", "horse_name": None, "rider_name": None, "show_name": None,
+                  "start_date": "2026-10-19", "entry_status": None, "results": "existing-show", "updated_at": None}
+    owner_ride = {"id": "ride", "horse_id": "H1", "horse_name": None, "rider_name": None, "started_at": "2026-10-19",
+                  "distance_miles": None, "duration_minutes": None}
+    assert response.json() == {"plans": [owner_plan], "shows": [owner_show], "rides": [owner_ride], "ride_logs": [EXPECTED_PUBLIC]}
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "parent"])
+def test_plan_notes_and_staff_metadata_never_reach_owners(endpoint, role):
+    client, db, _ = endpoint(role)
+    db.training_plans.rows = [{"id": "plan", "barn_id": "B1", "created_by": "STAFF_ID", "updated_by": "STAFF_ID",
+                               "data": {"horse_id": "H1", "horse_name": "Synthetic H1", "trainer_user_id": "T1", "goal": "Lengthen stride",
+                                        "status": "active", "plan_notes": "PRIVATE_PLAN_NOTES", "target_date": "2026-12-01"},
+                               "updated_at": "2026-10-19"}]
+    plans = client.get(PATH).json()["plans"]
+    assert plans == [{"id": "plan", "horse_id": "H1", "horse_name": "Synthetic H1", "trainer_id": "T1", "trainer_name": None,
+                      "goal": "Lengthen stride", "status": "active", "updated_at": "2026-10-19"}]
+    assert "PRIVATE_PLAN_NOTES" not in str(plans) and "STAFF_ID" not in str(plans)
 
 
 @pytest.mark.parametrize("role", ["horse_owner", "parent"])
@@ -339,3 +358,64 @@ def test_failed_training_read_never_returns_success_or_unfiltered_fallback(endpo
     assert response.status_code == 500
     assert "PRIVATE_" not in response.text
     assert "Synthetic training read failure" not in response.text
+
+
+@pytest.mark.parametrize("role", ["admin", "barn_manager", "trainer"])
+def test_staff_still_read_whole_plans(endpoint, role):
+    client, db, _ = endpoint(role)
+    plan = {"id": "plan", "barn_id": "B1", "created_by": "STAFF_ID",
+            "data": {"horse_id": "H1", "goal": "g", "plan_notes": "STAFF_NOTES"}, "updated_at": "2026-10-19"}
+    db.training_plans.rows = [plan]
+    assert client.get(PATH).json()["plans"] == [plan]
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "parent"])
+def test_no_gps_or_staff_metadata_reaches_owners_in_shows_or_rides(endpoint, role):
+    client, db, _ = endpoint(role)
+    db.show_entries.rows = [{"id": "show", "barn_id": "B1", "created_by": "STAFF_ID", "updated_by": "STAFF_ID",
+                             "data": {"horse_id": "H1", "show_name": "County", "start_date": "2026-10-19", "venue_lat": 41.9,
+                                      "entry_status": "submitted", "results": "2nd", "private_staff_note": "PRIVATE"}}]
+    db.ride_gps_tracks.rows = [{"id": "ride", "barn_id": "B1", "created_by": "STAFF_ID",
+                                "data": {"horse_id": "H1", "started_at": "2026-10-19", "distance_miles": 4.2, "duration_minutes": 50,
+                                         "track_url": "https://maps.example/track/abc", "coordinates": [[41.9, -87.6]],
+                                         "route_geojson": {"type": "LineString"}}}]
+    body = client.get(PATH).json()
+    assert body["shows"] == [{"id": "show", "horse_id": "H1", "horse_name": None, "rider_name": None, "show_name": "County",
+                              "start_date": "2026-10-19", "entry_status": "submitted", "results": "2nd", "updated_at": None}]
+    assert body["rides"] == [{"id": "ride", "horse_id": "H1", "horse_name": None, "rider_name": None, "started_at": "2026-10-19",
+                              "distance_miles": 4.2, "duration_minutes": 50}]
+    text = str(body["shows"]) + str(body["rides"])
+    for secret in ("track", "coordinates", "geojson", "41.9", "STAFF_ID", "PRIVATE", "venue_lat"):
+        assert secret not in text
+
+
+@pytest.mark.parametrize("role", ["admin", "barn_manager", "trainer"])
+def test_staff_still_read_whole_shows_and_rides(endpoint, role):
+    client, db, _ = endpoint(role)
+    ride = {"id": "ride", "barn_id": "B1", "data": {"horse_id": "H1", "started_at": "2026-10-19", "track_url": "kept-for-staff"}}
+    show = {"id": "show", "barn_id": "B1", "created_by": "STAFF_ID", "data": {"horse_id": "H1", "start_date": "2026-10-19", "x": 1}}
+    db.ride_gps_tracks.rows = [ride]
+    db.show_entries.rows = [show]
+    body = client.get(PATH).json()
+    assert body["rides"] == [ride] and body["shows"] == [show]
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "parent"])
+def test_a_structured_value_in_an_allowlisted_field_never_crosses(endpoint, role):
+    client, db, _ = endpoint(role)
+    ride_data = {"horse_id": "H1", "started_at": "2026-10-19", "distance_miles": {"route": [[41.9, -87.6]]}}
+    db.ride_gps_tracks.rows = [{"id": "ride", "barn_id": "B1", "data": ride_data}]
+    db.show_entries.rows = [{"id": "show", "barn_id": "B1", "data": {"horse_id": "H1", "results": {"route": [[41.9, -87.6]]}}}]
+    body = client.get(PATH).json()
+    assert body["rides"][0]["distance_miles"] is None and body["shows"][0]["results"] is None and "41.9" not in str(body)
+
+
+@pytest.mark.parametrize("flag", [True, "true", 1, [True], None])
+def test_plan_notes_cross_only_on_an_exact_true(endpoint, flag):
+    client, db, _ = endpoint("horse_owner")
+    row = {"id": "plan", "barn_id": "B1", "data": {"horse_id": "H1", "goal": "g", "plan_notes": "SHARED_NOTES"}, "updated_at": "2026-10-19"}
+    if flag is not None:
+        row["notes_owner_visible"] = flag
+    db.training_plans.rows = [row]
+    plans = client.get(PATH).json()["plans"]
+    assert ("SHARED_NOTES" in str(plans)) is (flag is True)

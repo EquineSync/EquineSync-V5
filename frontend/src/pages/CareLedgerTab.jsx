@@ -1,4 +1,5 @@
 import useCareRead from "../hooks/useCareRead";
+import HorseEquipmentLinks from "../components/HorseEquipmentLinks";
 /**
  * CareLedgerTab — Phase HorseOps-1A/1B Care Ledger surface.
  *
@@ -589,6 +590,7 @@ export default function CareLedgerTab({ horseId }) {
         ) : (
           <KV label="Status" value="No equipment recorded." />
         )}
+        <HorseEquipmentLinks horseId={horseId} equipment={Array.isArray(data.equipment) ? data.equipment : []} />
       </SectionShell>
 
       {/* Service providers — staff and, under FD-2026-09-09-28, the owner see the same list */}

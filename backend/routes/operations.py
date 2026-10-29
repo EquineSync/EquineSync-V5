@@ -19,7 +19,7 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core.finance_editor_commands import proven_update
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from core import field_reliability as _fr
 from pydantic import BaseModel, Field, field_validator
 from core.training_projection import owner_training_summary
@@ -110,6 +110,19 @@ async def _stamp_trainer_identity(db, user: Dict[str, Any], doc: Dict[str, Any])
 
 
 # ---------------- Models ----------------
+
+LESSON_ATTENDANCE = ("attended", "no_show", "late_cancel", "not_recorded")
+
+
+def _lesson_actuals_view(lesson: Dict[str, Any]) -> Dict[str, Any]:
+    """Planned beside actual, and how the actuals came to be (FF-15-R005)."""
+    return {"id": lesson.get("id"), "planned_horse_id": lesson.get("horse_id"),
+            "substitute_horse_id": lesson.get("substitute_horse_id"),
+            "actual_horse_id": lesson.get("actual_horse_id"), "attendance": lesson.get("attendance"),
+            "completed": bool(lesson.get("completed")),
+            "history": [{k: h.get(k) for k in ("actual_horse_id", "attendance", "reason", "previous", "lesson_start_time", "by_user_id", "at")}
+                        for h in lesson.get("actuals_history") or []]}
+
 
 def _lesson_start(value: str) -> str:
     """Validate an appointment timestamp without changing existing zone semantics."""
@@ -587,7 +600,171 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # part of the participant's existing lesson/status projection.
             for row in rows:
                 row.pop("editor_proofs", None)
+                row.pop("actuals_history", None)  # FF-15-R005: who recorded and corrected the actuals is staff detail
         return rows
+
+    @router.get("/horses/{horse_id}/lesson-impact", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def horse_lesson_impact(horse_id: str, start: str, end: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-15-R006: the recorded lessons and training a horse is planned for in a day or period.
+
+        Read only, behind TRAINING_FEATURES=lessons. A trainer sees their own
+        and covered sessions, as on /lessons. It lists only what is recorded:
+        a session with no horse yet cannot be found, and nothing here judges
+        another horse suitable or changes any booking.
+        """
+        from datetime import date as _date, timedelta as _timedelta
+        from core import training_features
+        if not training_features.enabled(training_features.LESSONS):
+            raise HTTPException(404, "Not found")
+        # training:write can be delegated; only barn staff read the whole roster's sessions.
+        barn_scope.require_barn_staff(user, "Permission denied")
+        try:
+            first = _date.fromisoformat(start)
+            last = _date.fromisoformat(end) if end else first
+        except (TypeError, ValueError):
+            raise HTTPException(422, "start and end must be dates (YYYY-MM-DD).") from None
+        if last < first or (last - first).days > 31:
+            raise HTTPException(422, "Choose a period of one day up to 32 days.")
+        if not isinstance(horse_id, str) or not horse_id or len(horse_id) > 100:
+            raise HTTPException(422, "horse_id is required.")
+        # The removed-custodian fence applies, as on every horse read here.
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0, "id": 1, "name": 1})
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        from core import barn_clock
+        zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
+        after = (last + _timedelta(days=1)).isoformat()
+        uses = {"$or": [{"horse_id": horse_id}, {"substitute_horse_id": horse_id}]}
+        # Stored times may be UTC ("Z"), offset or naive: read a day either side, then keep the barn's local days.
+        lesson_q = barn_filter(user, {"$and": [uses, {"start_time": {"$gte": (first - _timedelta(days=1)).isoformat(),
+                                                                     "$lt": (last + _timedelta(days=2)).isoformat()}}]})
+        training_q = barn_filter(user, {"$and": [uses, {"date": {"$gte": first.isoformat(), "$lt": after}}]})
+        if _is_trainer(user):
+            ids = await _trainer_ids_for(user)  # own, plus the trainers they cover
+            mine = {"$or": [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]}
+            lesson_q["$and"].append(mine)
+            training_q["$and"].append(mine)
+
+        def _role(row):
+            if row.get("substitute_horse_id") == horse_id:
+                return "substitute"
+            if row.get("substitute_horse_id"):
+                return "replaced_by_substitute"
+            return "planned"
+
+        def _live(row):
+            return not (row.get("cancelled") or row.get("status") == "cancelled" or row.get("completed"))
+
+        def _local_day(value):
+            if not isinstance(value, str) or len(value) < 10:
+                return None
+            try:
+                moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return value[:10]
+            return moment.astimezone(zone).date().isoformat() if moment.tzinfo else value[:10]
+
+        def _in_period(row):
+            day = _local_day(row.get("start_time"))
+            return day is not None and first.isoformat() <= day <= last.isoformat()
+
+        def _rider(row):
+            return row.get("substitute_rider_id") or row.get("rider_id")
+
+        lessons = await db.lessons.find(lesson_q, {"_id": 0}).sort([("start_time", 1), ("id", 1)]).to_list(500)
+        training = await db.training.find(training_q, {"_id": 0}).sort([("date", 1), ("id", 1)]).to_list(500)
+        lessons = [l for l in lessons if _live(l) and _in_period(l)]
+        riders = {r["id"]: r.get("full_name") for r in await db.riders.find(
+            barn_filter(user, {"id": {"$in": sorted({_rider(l) for l in lessons if _rider(l)})}}),
+            {"_id": 0, "id": 1, "full_name": 1}).to_list(500)}
+        return {
+            "horse": {"id": horse["id"], "name": horse.get("name")},
+            "period": {"start": first.isoformat(), "end": last.isoformat()},
+            "lessons": [{"id": l.get("id"), "start_time": l.get("start_time"), "duration_min": l.get("duration_min"),
+                         "rider_name": riders.get(_rider(l)), "trainer_name": l.get("trainer_name"),
+                         "horse_role": _role(l), "local_day": _local_day(l.get("start_time"))} for l in lessons],
+            "training": [{"id": t.get("id"), "date": t.get("date"), "discipline": t.get("discipline"),
+                          "trainer_name": t.get("trainer_name"), "horse_role": _role(t)} for t in training if _live(t)],
+            "barn_timezone": str(zone),
+            "limits": ["Only sessions with this horse recorded are listed; a session with no horse yet cannot be found.",
+                       "Standing weekly commitments are not recorded yet, so future weeks may hold more.",
+                       "Choosing another horse is a person's judgement of suitability, and any approvals still apply."],
+        }
+
+    @router.post("/lessons/{lesson_id}/actuals", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def record_lesson_actuals(lesson_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        """FF-15-R005: the horse actually used and the rider's attendance, recorded after the lesson.
+
+        Behind TRAINING_FEATURES=lessons. The planned horse is never overwritten:
+        the actual horse and attendance sit beside it, and every change keeps
+        the previous value, who, when and why (a correction needs a reason).
+        Each record names the start time it belongs to, so a rescheduled lesson
+        starts fresh and the earlier occurrence stays in the history.
+        Recording actuals never completes a lesson or moves a credit.
+        """
+        from core import training_features
+        from core import training_events as te
+        if not training_features.enabled(training_features.LESSONS):
+            raise HTTPException(404, "Not found")
+        barn_scope.require_barn_staff(user, "Permission denied")
+        request_id = te.request_id_of(body.get("request_id"))
+        attendance = body.get("attendance")
+        if attendance not in LESSON_ATTENDANCE:
+            raise HTTPException(422, "attendance must be attended, no_show, late_cancel or not_recorded.")
+        actual_horse_id = body.get("actual_horse_id")
+        reason = te._text(body.get("reason"), "reason", 500)
+        lesson = await db.lessons.find_one(await _session_scope(user, lesson_id), {"_id": 0})
+        if not lesson:
+            raise HTTPException(404, "Lesson not found")
+        history = lesson.get("actuals_history") or []
+        entry_key = {"actual_horse_id": actual_horse_id, "attendance": attendance, "reason": reason}
+        prior = next((h for h in history if h.get("request_id") == request_id), None)
+        if prior:  # an exact replay returns before anything else is judged
+            if {k: prior.get(k) for k in entry_key} != entry_key or prior.get("by_user_id") != user.get("id"):
+                raise te._changed("request_id_reused", "This request id was already used for different actuals.")
+            return _lesson_actuals_view(lesson)
+        if actual_horse_id is not None:
+            if not isinstance(actual_horse_id, str) or not actual_horse_id or len(actual_horse_id) > 100:
+                raise HTTPException(422, "actual_horse_id must be a horse id, or null when not known.")
+            if attendance == "late_cancel":
+                raise HTTPException(422, "A late cancellation has no actual horse.")
+            if not await db.horses.find_one(horse_read_filter(user, {"id": actual_horse_id}), {"_id": 0, "id": 1}):
+                raise HTTPException(422, "Choose a horse from this barn.")
+        start_time = lesson.get("start_time")
+        # Only actuals recorded for this start time are current; a reschedule begins a fresh record.
+        current_entries = [h for h in history if h.get("lesson_start_time") == start_time]
+        is_correction = bool(current_entries)
+        cancelled = lesson.get("cancelled") or lesson.get("status") == "cancelled"
+        if cancelled and not is_correction:
+            raise te._changed("lesson_cancelled", "A cancelled lesson has no actual horse or attendance.")
+        try:
+            started = datetime.fromisoformat(str(start_time).replace("Z", "+00:00"))
+        except ValueError:
+            raise te._changed("start_unknown", "This lesson's start time cannot be read, so nothing actual can be recorded.") from None
+        now = datetime.now(timezone.utc)
+        if not started.tzinfo:  # a naive time is the barn's wall clock
+            from core import barn_clock
+            started = started.replace(tzinfo=await barn_clock.barn_zone(db, lesson["barn_id"]))
+        if started > now and attendance != "late_cancel":
+            raise te._changed("not_yet", "This lesson has not started yet, so nothing actual is known.")
+        current = {"actual_horse_id": lesson.get("actual_horse_id"), "attendance": lesson.get("attendance")} if is_correction else None
+        if is_correction and {"actual_horse_id": actual_horse_id, "attendance": attendance} == current:
+            raise te._changed("no_change", "Those are already the recorded actuals.")
+        if is_correction and not reason:
+            raise HTTPException(422, "Give a reason for changing the recorded actuals.")
+        entry = {"request_id": request_id, **entry_key, "previous": current, "lesson_start_time": start_time,
+                 "by_user_id": user.get("id"), "at": now.isoformat()}
+        match = {"id": lesson["id"], "barn_id": lesson["barn_id"],
+                 **{k: lesson[k] if k in lesson else {"$exists": False} for k in ("updated_at", "start_time", "actual_horse_id", "attendance")}}
+        result = await db.lessons.update_one(match, proven_update({
+            "$set": {"actual_horse_id": actual_horse_id, "attendance": attendance, "updated_at": now.isoformat()},
+            "$push": {"actuals_history": {"$each": [entry], "$slice": -50}}}))
+        if result.modified_count != 1:
+            raise te._changed("lesson_changed", "This lesson changed. Review it again.")
+        await audit.record(action="lesson.actuals_recorded", user=user, request=request, resource_type="lesson", resource_id=lesson["id"],
+                           outcome="success", status_code=200,
+                           metadata={"attendance": attendance, "actual_horse_id": actual_horse_id, "correction": is_correction})
+        return _lesson_actuals_view(await db.lessons.find_one({"id": lesson["id"], "barn_id": lesson["barn_id"]}, {"_id": 0}))
 
     @router.post("/lessons", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_lesson(body: LessonIn, request: Request, user=Depends(get_current_user)):
@@ -1306,12 +1483,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     register_reply_routes(router, db, get_current_user)
     from core.ordinary_owner_messages import register_routes as register_ordinary_owner_routes
     register_ordinary_owner_routes(router, db, get_current_user)
+    # FF-28-R011: sent-message corrections, dormant (COMMS_FEATURES=message_corrections).
+    from core import message_corrections
+    message_corrections.register_routes(router, db, get_current_user)
 
     @router.get("/messages")
     async def list_messages(user=Depends(get_current_user)):
         # Audit finding 2 (2 Oct 2026): the inbox was the barn's every message.
         rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
-        return [message_response_projection(row) for row in rows]
+        return message_corrections.annotate(user, rows, [message_response_projection(row) for row in rows])
 
     @router.get("/messages/recipient-contexts")
     async def message_recipient_contexts(q: Optional[str] = None, user=Depends(get_current_user)):

@@ -23,8 +23,8 @@ from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_R
 from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core import barn_scope, billing_access, invoice_aging
-from core.training_projection import owner_training_summary
+from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, tack_loans, turnout_plans
+from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
 
 
@@ -216,6 +216,8 @@ MODULES: Dict[str, Dict[str, Any]] = {
             {"key": "column", "label": "Column", "type": NUMBER},
             {"key": "status", "label": "Status", "type": SELECT, "options": ["occupied", "open", "hold", "maintenance"]},
             {"key": "notes", "label": "Notes", "type": TEXTAREA},
+            # FF-18-R006 (FACILITY_FEATURES=locations): why a restricted or quarantined place is still right.
+            {"key": "location_override_reason", "label": "Reason for a restricted place", "type": TEXTAREA},
         ],
         ["Drag-and-drop ready row/column positions", "Occupancy status", "Barn area grouping"],
     ),
@@ -955,6 +957,35 @@ def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[
     }
 
 
+def _versions_required(module_key: str) -> bool:
+    """FF-25-R010, behind FACILITY_FEATURES=equipment_versions: an equipment
+    edit or archive must name the version it read, so two people changing
+    the same item cannot silently overwrite each other."""
+    from core import facility_features
+    # FF-18-R010, behind FACILITY_FEATURES=locations: stall-map and pasture writes too.
+    return ((module_key == "equipment" and facility_features.enabled("equipment_versions"))
+            or (module_key in {"stall-map", "pasture-schedule"} and facility_features.enabled("locations")))
+
+
+def _expected_record_version(module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
+    from core import onboarding_commands as commands
+    expected = getattr(request.state, "editor_record_version", None)
+    if _versions_required(module_key):
+        # Only an equipment write with the switch on reads If-Match: the bare
+        # version, or a quoted / weak ETag form of it.
+        raw = (request.headers.get("if-match") or "").strip()
+        if raw.startswith("W/"):
+            raw = raw[2:]
+        expected = expected or raw.strip('"') or None
+        if not expected:
+            raise HTTPException(428, {"code": "record_version_required",
+                                      "message": "Name the version you read (If-Match) before changing this item."})
+        if commands.version(existing) != expected:
+            raise HTTPException(409, {"code": "record_changed", "message": "This item changed. Review the current record.",
+                                      "current": {**_clean_doc(existing), "record_version": commands.version(existing)}})
+    return expected
+
+
 def _base_doc(*, user: dict, new_id, data: Dict[str, Any], barn_id: str = DEFAULT_BARN_ID) -> Dict[str, Any]:
     now = _now_iso()
     return {
@@ -1303,6 +1334,9 @@ def _arena_schedule_payload(*, share: Dict[str, Any], records: List[Dict[str, An
         else:
             row["owner_name"] = data.get("owner_name") or ""
             row["notes"] = data.get("notes") or ""
+            from core import arena_requests
+            if arena_requests.enabled():
+                row["lesson_id"] = data.get("lesson_id") or ""  # FF-19-R005: staff see which lesson a booking is for
         blocks.append(row)
     blocks = sorted(blocks, key=lambda item: (str(item.get("date") or ""), str(item.get("start_time") or ""), str(item.get("arena_name") or "")))
     return {
@@ -1857,7 +1891,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             records = automation_access.project(user, records)
         result = {
             "module": {k: v for k, v in mod.items() if k != "collection"},
-            "records": records[:500],
+            "records": ([{**r, "record_version": commands.version(r)} for r in records[:500]]
+                        if _versions_required(module_key) else records[:500]),
         }
         if module_key == "expenses":
             result["expense_report"] = _financial_report_summary([], _expense_report_rows(records[:500]),
@@ -1878,13 +1913,24 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "handoff-reports":
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
+        # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
+        await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
         doc = _base_doc(user=user, new_id=new_id, data=data)
+        if module_key == "pasture-schedule" and turnout_plans.enabled():
+            # The names stay the record; the resolved ids (None when any name is unknown or
+            # shared) let others count by horse (FF-37-R007). Server-derived, never in data.
+            horse_ids = await turnout_plans.resolve_horse_ids(db, doc["barn_id"], data.get("horse_names"))
+            doc["horse_ids"] = horse_ids
+            doc["move_history"] = [turnout_plans.move_entry(None, data, user, horse_ids)]
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
             doc = await arena_admission.create(db, doc)
             conflict = doc["data"]["conflict_details"]
+        elif module_key == "stall-map" and facility_locations.enabled():
+            # FF-18-R006: place status, capacity and one place per horse, inside a fence.
+            doc = await facility_locations.save_assignment(db, doc["barn_id"], db[mod["collection"]], doc)
         else:
             await db[mod["collection"]].insert_one(doc)
         clean = _clean_doc(doc)
@@ -1912,7 +1958,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
-        expected = getattr(request.state, "editor_record_version", None)
+        expected = _expected_record_version(module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(
@@ -1927,16 +1973,31 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data),
                                                previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
+        await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
         fields = {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
                   **({"financial_context": True} if financial_automation else {})}
+        if module_key == "pasture-schedule" and turnout_plans.enabled():
+            horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
+            fields["horse_ids"] = horse_ids
+            move = turnout_plans.move_entry(existing.get("data") or {}, data, user, horse_ids)
+            if move:  # the actual location history of a carried-out plan
+                fields["move_history"] = [*(existing.get("move_history") or []), move][-200:]
+        elif module_key == "pasture-schedule" and "horse_ids" in existing and \
+                data.get("horse_names") != (existing.get("data") or {}).get("horse_names"):
+            fields["horse_ids"] = None  # the switch is off: ids kept earlier can no longer be kept current
+        if module_key == "training-plans":
+            from core.training_plan_notes import reassignment_reset
+            fields.update(reassignment_reset(existing, data, user))
         if module_key == "arena-schedule":
             from core import arena_admission
             updated = await arena_admission.update(db, existing, fields)
             conflict = updated["data"]["conflict_details"]
+        elif module_key == "stall-map" and facility_locations.enabled():
+            updated = await facility_locations.update_assignment(db, existing["barn_id"], db[mod["collection"]], existing, fields)
         else:
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
             updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
@@ -1970,18 +2031,27 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
-        expected = getattr(request.state, "editor_record_version", None)
+        expected = _expected_record_version(module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
+        await turnout_plans.check(db, user, existing["barn_id"], module_key, existing.get("data") or {},
+                                  previous=existing.get("data") or {}, archive=True)
+        # FF-25-R004 (tack_loans): an item out on loan stays until its return is recorded.
+        await tack_loans.check_archive(db, existing["barn_id"], module_key, record_id)
         fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
+        if module_key == "stall-map" and facility_locations.enabled():
+            # FF-18-R006: an assignment ends with a reason; it stays as history.
+            fields["ended_reason"] = (getattr(request.state, "editor_end_reason", None)
+                                      or facility_locations.end_reason(request))
         if module_key == "arena-schedule":
             from core import arena_admission
             archived = await arena_admission.update(db, existing, fields)
         else:
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
+            await tack_loans.undo_archive_if_on_loan(db, existing, fields, module_key)
             archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
         await write_audit(
             action="record_archived",
@@ -2032,7 +2102,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/barn-location-share")
     async def barn_location_share(user=Depends(get_current_user)):
         role = user.get("role")
-        if role not in STAFF_ROLES and role not in ("horse_owner", "parent"):
+        # FF-18-R009: a barn owner sees their own facility's board.
+        if role not in STAFF_ROLES and role not in ADMIN_ROLES and role not in ("horse_owner", "parent"):
             raise HTTPException(403, "Permission denied")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         share = await db[BACKLOG_LOCATION_SHARE_COLLECTION].find_one({"barn_id": barn_id}, {"_id": 0})
@@ -2112,7 +2183,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/arena-schedule-share")
     async def arena_schedule_share(user=Depends(get_current_user)):
         role = user.get("role")
-        if role not in STAFF_ROLES and role not in ("horse_owner", "parent"):
+        # FF-19-R009: a barn owner sees their own facility's schedule.
+        if role not in STAFF_ROLES and role not in ADMIN_ROLES and role not in ("horse_owner", "parent"):
             raise HTTPException(403, "Permission denied")
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         share = await db[BACKLOG_ARENA_SHARE_COLLECTION].find_one({"barn_id": barn_id}, {"_id": 0})
@@ -2136,7 +2208,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         q = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         records = await db.arena_schedule_blocks.find(q, {"_id": 0}).sort([("data.date", 1), ("data.start_time", 1)]).to_list(500)
-        return _arena_schedule_payload(share=share, records=records, owner_view=owner_view)
+        payload = _arena_schedule_payload(share=share, records=records, owner_view=owner_view)
+        from core import arena_requests
+        if arena_requests.enabled() and not owner_view:
+            payload["lesson_links"] = True  # FF-19-R005: the page shows booking-to-lesson links
+        from core import arena_resources
+        if arena_resources.enabled():
+            # FF-19-R002: each arena's mode and limit, and the zone its times are in.
+            payload.update(await arena_resources.schedule_context(db, barn_id, records))
+        return payload
 
     # RF static source marker: @router.get("/integrations/placeholders")
     @router.get(
@@ -2830,6 +2910,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             # Scalar query equality also matches arrays containing True; only
             # an explicit Boolean publication may cross the response boundary.
             ride_logs = [owner_training_summary(row) for row in ride_logs if row.get("owner_visible") is True]
+            # Plans: the horse ledger's owner fields only; plan notes and staff metadata stay internal.
+            plans = [owner_plan_summary(row) for row in plans]
+            # Shows and rides: allowlisted fields; no GPS track or location, no staff metadata.
+            shows = [owner_show_summary(row) for row in shows]
+            rides = [owner_ride_summary(row) for row in rides]
         return {"plans": plans, "shows": shows, "rides": rides, "ride_logs": ride_logs}
 
     @router.get("/owner-portal/billing")
@@ -3175,6 +3260,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if end_at and clock_in > end_at:
                 continue
             derived = _entry_hours(data)
+            if payroll_rules.enabled():
+                # FF-22-R003 (founder, 27 Oct, final): the export always carries the raw exact minutes.
+                exact = payroll_rules.recorded_minutes(data)
+                extra = {"recorded_minutes": "" if exact is None else f"{exact:.2f}"}
+            else:
+                extra = {}
             rows.append({
                 "staff_user_id": data.get("staff_user_id") or "",
                 "staff_name": data.get("staff_name") or "",
@@ -3184,6 +3275,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "hours": "" if derived["hours"] is None else f"{derived['hours']:.2f}",
                 "hours_state": derived["state"],
                 "entry_id": record.get("id"),
+                **extra,
             })
 
         filename = f"equinesync-payroll-export-{_now_iso()[:10]}.csv"
@@ -3200,7 +3292,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "staff_name_filter": "retired" if staff_name_filter_retired else "legacy_until_backfill_verified",
             },
             # Free-text notes stay out of the export (FF-22-R009 privacy).
-            "columns": ["staff_user_id", "staff_name", "clock_in", "clock_out", "break_minutes", "hours", "hours_state", "entry_id"],
+            "columns": ["staff_user_id", "staff_name", "clock_in", "clock_out", "break_minutes", "hours", "hours_state", "entry_id",
+                        *(["recorded_minutes"] if payroll_rules.enabled() else [])],
             "row_count": len(rows),
             # Complete entries only; open and unreadable ones are counted, never added as zero.
             "total_hours": round(sum(float(row["hours"]) for row in rows if row["hours"]), 2),
@@ -3290,20 +3383,30 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         selected = []
-        for module_key in body.module_keys:
+        # Each source once: a repeated key would scan it again and repeat its rows.
+        for module_key in dict.fromkeys(body.module_keys):
             mod = _module_for(module_key)
             _require_module_permission(user, mod)
             selected.append(mod)
 
+        # REP01a / FF-37-R010: filter first, then cap, through the same bounded
+        # selection the native file export uses. The old path read the 250
+        # most recently updated records per source, filtered those, and still
+        # said "ready", so matching older records vanished without notice.
+        from core import report_selection as selection
+        until = selection.deadline()
         rows: List[Dict[str, Any]] = []
+        sources: List[Dict[str, Any]] = []
         for mod in selected:
             query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
             if mod["key"] == automation_access.MODULE:query = automation_access.query(user, query)
-            records = await db[mod["collection"]].find(query, {"_id": 0}).sort("updated_at", -1).to_list(250)
-            if mod["key"] == automation_access.MODULE:records = automation_access.project(user, records)
+            def project(batch, mod=mod):
+                return automation_access.project(user, batch) if mod["key"] == automation_access.MODULE else batch
+            records, covered = await selection.select_records(
+                db[mod["collection"]], query, "updated_at",
+                lambda raw: _matches_report_filters(raw, body.filters), project, until=until)
+            sources.append({"module_key": mod["key"], "coverage": covered})
             for record in records:
-                if not _matches_report_filters(record, body.filters):
-                    continue
                 rows.append({
                     "module_key": mod["key"],
                     "module_label": mod["label"],
@@ -3315,23 +3418,32 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "updated_by": record.get("updated_by"),
                     "data": record.get("data") or {},
                 })
+        complete = all(source["coverage"]["exhaustive"] for source in sources)
 
         download_format = "csv" if export_format == "xlsx" else "json"
-        filename = f"{_safe_filename(body.name)}-{_now_iso()[:10]}.{download_format}"
+        # A partial file says so in its name, so it stays marked after download.
+        partial_tag = "" if complete else "-partial"
+        filename = f"{_safe_filename(body.name)}-{_now_iso()[:10]}{partial_tag}.{download_format}"
         manifest = {
             "name": body.name,
-            "status": "export_manifest_ready",
+            # A capped source makes the manifest partial, never "ready".
+            "status": "export_manifest_ready" if complete else "export_manifest_partial",
+            "complete": complete,
+            "sources": sources,
             "format": export_format,
             "download_format": download_format,
             "filename": filename,
             "content_type": "text/csv" if download_format == "csv" else "application/json",
             "generated_at": _now_iso(),
-            "module_keys": body.module_keys,
+            "module_keys": [mod["key"] for mod in selected],
             "filters": body.filters,
             "columns": ["module_key", "module_label", "collection", "id", "created_at", "updated_at", "created_by", "updated_by", "data"],
             "row_count": len(rows),
             "rows": rows,
-            "message": "Use this manifest for spreadsheet/PDF generation; no third-party export service is required to preview the data.",
+            "message": "Use this manifest for spreadsheet/PDF generation; no third-party export service is required to preview the data."
+                       if complete else
+                       f"Partial: a source matched more than {selection.CAP} records, so only the {selection.CAP} most "
+                       "recently updated matches from it are included. Narrow the filters for a complete export.",
         }
         await write_audit(
             action="report_export_requested",
@@ -3339,8 +3451,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             collection=BACKLOG_AUDIT_COLLECTION,
             metadata={
                 "format": export_format,
-                "module_keys": body.module_keys,
+                "module_keys": [mod["key"] for mod in selected],
                 "row_count": len(rows),
+                "complete": complete,
                 "filename": filename,
             },
         )
@@ -3356,6 +3469,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _validate_record(mod, body.data)
             allowed = {field["key"] for field in mod["fields"]}
             if set(body.data) - allowed: raise HTTPException(422, "This setup editor cannot change those fields.")
+            if module_key == "stall-map" and facility_locations.enabled():
+                await facility_locations.check_assignment(db, user.get("barn_id") or DEFAULT_BARN_ID, body.data)
+            # Refused before the setup editor claims its receipt.
+            await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, body.data)
         return check
 
     for module_key in ("stall-map", "pasture-schedule", "supply-inventory", "equipment"):
@@ -3461,11 +3578,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if base != commands.version(rows): raise HTTPException(409, "The module changed. Review current records before acting.")
             target = next((row for row in rows if row["id"] == parsed.target_id), None)
             if not target: raise HTTPException(404, "Current record not found.")
+            stalls = context["subject_id"] == "stall-map" and facility_locations.enabled()
+            if action != "update":  # FF-25-R004: refused before the receipt is claimed
+                await tack_loans.check_archive(db, target["barn_id"], context["subject_id"], target["id"])
             if action == "update":
                 mod = _module_for(context["subject_id"])
                 allowed = {field["key"] for field in mod["fields"]}
                 if set(parsed.data) - allowed: raise HTTPException(422, "This editor cannot change those fields.")
                 _validate_record(mod, {**target.get("data", {}), **parsed.data})
+                if stalls:  # FF-18-R006 refusals come before the receipt is claimed
+                    await facility_locations.check_assignment(db, target["barn_id"], {**target.get("data", {}), **parsed.data}, existing=target)
+            elif stalls:
+                if set(parsed.data) - {"end_reason"} or not str(parsed.data.get("end_reason") or "").strip():
+                    raise HTTPException(422, {"code": "end_reason_required", "message": "Say why this assignment is ending."})
             elif parsed.data: raise HTTPException(422, "Archiving does not edit record fields.")
         async def execute(parsed, request, user, context, base, request_id):
             await preflight(parsed, user, context, base)
@@ -3473,6 +3598,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if commands.version(rows) != base: raise HTTPException(409, "The current record changed.")
             target = next(row for row in rows if row["id"] == parsed.target_id)
             request.state.editor_record_version = commands.version(target)
+            if parsed.data.get("end_reason"): request.state.editor_end_reason = str(parsed.data["end_reason"]).strip()[:500]
             if action == "update": await update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
             else: await archive_record(context["subject_id"], parsed.target_id, request, user)
             return {"id": parsed.target_id, "ok": True}

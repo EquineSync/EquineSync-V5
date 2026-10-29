@@ -8,7 +8,9 @@ import {
 import { toast } from "sonner";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
+import CommunityHelpProgramsCard from "../components/CommunityHelpProgramsCard";
 
 /**
  * Community Help — founder decisions 4–5 Sep and 8 Sep 2026.
@@ -60,6 +62,8 @@ export default function CommunityHelp() {
   const [queue, setQueue] = useState(null);
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
+  // FF-23 (community_help_v2): what the server has switched on, and what is not built.
+  const [caps, setCaps] = useState({ v2: false, unavailable: {} });
 
   const read=useCareRead(()=>{setSettings(null);setBoard(null);setQueue(null);});
   const load = useCallback(async () => {
@@ -68,6 +72,10 @@ export default function CommunityHelp() {
     try {
       const s = await read("/community-help/settings");
       setSettings(s.data);
+      try { setCaps((await read("/community-help/capabilities")).data || { v2: false, unavailable: {} }); }
+      // Unknown is not "off": the time field stays, since a server with the
+      // switch on refuses a report without it (and one without ignores it).
+      catch { setCaps({ v2: false, unknown: true, unavailable: {} }); }
       if (isMember) {
         const b = await read("/community-help/board");
         setBoard(b.data);
@@ -115,8 +123,17 @@ export default function CommunityHelp() {
       {settings && (
         <>
           <ProgramPanel settings={settings} onChange={load} isMember={isMember} />
-          {isMember && board && <MemberBoard board={board} settings={settings} onChange={load} />}
+          <CommunityHelpProgramsCard userId={user?.id} />
+          {isMember && board && <MemberBoard board={board} settings={settings} onChange={load} caps={caps} />}
           {isReviewer && queue && <ReviewQueue queue={queue} onChange={load} />}
+          {caps.v2 && Object.keys(caps.unavailable || {}).length > 0 && (
+            <Card hover={false} className="mb-6" data-testid="community-help-unavailable">
+              <div className="label-eyebrow-muted mb-2">Not available yet</div>
+              <ul className="list-disc ml-5 text-[12.5px] text-equine-inkMuted">
+                {Object.entries(caps.unavailable).map(([key, text]) => <li key={key}>{text}</li>)}
+              </ul>
+            </Card>
+          )}
           <PolicyFooter settings={settings} />
         </>
       )}
@@ -254,6 +271,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
                 {scope.mode === "trainer" && `You are covered by your trainer's roster (${(scope.horse_ids || []).length} horse${(scope.horse_ids || []).length === 1 ? "" : "s"}).`}
                 {scope.mode === "not_opted_in" && "A program covers you. Opt in to see the board and send alerts."}
                 {scope.mode === "off" && "Community help is not turned on for you yet. Ask your barn manager or trainer."}
+                {scope.mode === "not_admitted" && "This program admits members by invitation or request. Opt in here, then ask to join (or accept an invitation) under Who can help."}
               </div>
               <div className="flex items-center justify-between gap-3">
                 <StatusPill tone={membership.opted_in ? "success" : "neutral"}>{membership.opted_in ? "Opted in" : "Not opted in"}</StatusPill>
@@ -282,20 +300,51 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
 // Member board: tasks to report on, alerts to send, my history
 // ---------------------------------------------------------------------------
 
-const MemberBoard = ({ board, settings, onChange }) => {
+const VIEW_LABELS = { available: "Available work", mine: "My reports", helped: "I helped" };
+
+const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
   const scope = board.scope || {};
   const active = scope.mode === "facility" || scope.mode === "trainer";
   const horseName = (id) => board.horses?.[id] || "Horse";
+  const location = useLocation();
+  const navigate = useNavigate();
+  const asked = new URLSearchParams(location.search).get("view");
+  const view = caps.v2 && ["mine", "helped"].includes(asked) ? asked : "available";
+  const setView = (next) => navigate({ search: next === "available" ? "" : `?view=${next}` }, { replace: true });
+
+  if (caps.v2 && view !== "available") {
+    const reports = (board.my_reports || []).filter((r) => view === "mine" || r.status === "approved");
+    return (
+      <>
+        <ViewTabs view={view} setView={setView} />
+        <Card hover={false} className="mb-10" data-testid={`community-help-view-${view}`}>
+          {reports.length === 0 ? <EmptyState>{view === "helped" ? "Nothing approved yet." : "You have not reported anything yet."}</EmptyState> : (
+            <div className="space-y-2">
+              {reports.map((r) => (
+                <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
+                  <span className="text-equine-ink truncate">{r.task_title}{r.performed_at ? ` · done ${fmtDate(r.performed_at)} ${fmtTime(r.performed_at)}` : ""}{r.accepted_as === "factual_report" ? " · accepted as a report; staff record the task" : ""}</span>
+                  <ReportPill status={r.status} acceptedAs={r.accepted_as} />
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </>
+    );
+  }
 
   return (
     <>
+      {caps.v2 && <ViewTabs view={view} setView={setView} />}
       <SectionEyebrow>Routine care board</SectionEyebrow>
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">
         <div className="xl:col-span-2">
           <Card hover={false} data-testid="community-help-board">
             {!active ? (
               <EmptyState>
-                {scope.mode === "not_opted_in"
+                {scope.mode === "not_admitted"
+                  ? "You are not admitted to this program yet. See Who can help above."
+                  : scope.mode === "not_opted_in"
                   ? "Opt in above to see today's routine-care tasks."
                   : "The board opens when your facility or trainer turns community help on and you opt in."}
               </EmptyState>
@@ -304,14 +353,15 @@ const MemberBoard = ({ board, settings, onChange }) => {
             ) : (
               <div className="space-y-3">
                 {board.tasks.map((task) => (
-                  <TaskRow key={task.id} task={task} horseName={horseName} onChange={onChange} />
+                  <TaskRow key={task.id} task={task} horseName={horseName} onChange={onChange} askWhen={Boolean(caps.v2 || caps.unknown)} />
                 ))}
               </div>
             )}
           </Card>
         </div>
         <div className="space-y-6">
-          <AlertComposer board={board} active={active} onChange={onChange} />
+          {/* B31: an opted-in member may alert before a program admits them (the server says so). */}
+          <AlertComposer board={board} active={board.can_alert ?? active} onChange={onChange} />
           <MyActivity board={board} horseName={horseName} onChange={onChange} />
         </div>
       </div>
@@ -319,8 +369,26 @@ const MemberBoard = ({ board, settings, onChange }) => {
   );
 };
 
-const TaskRow = ({ task, horseName, onChange }) => {
+const ViewTabs = ({ view, setView }) => (
+  <div className="flex gap-2 mb-4" role="tablist" aria-label="Community help views">
+    {Object.entries(VIEW_LABELS).map(([key, label]) => (
+      <button key={key} type="button" role="tab" aria-selected={view === key} onClick={() => setView(key)}
+        className={view === key ? "btn-primary text-[12px] py-1.5 px-3" : "btn-secondary text-[12px] py-1.5 px-3"}
+        data-testid={`community-help-tab-${key}`}>{label}</button>
+    ))}
+  </div>
+);
+
+const localNow = () => {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+
+const TaskRow = ({ task, horseName, onChange, askWhen = false }) => {
   const [notes, setNotes] = useState("");
+  // FF-23-R004: when the member actually did the work (their local time).
+  // It starts empty so a page left open never records its load time.
+  const [doneAt, setDoneAt] = useState("");
   const [busy, setBusy] = useState(false);
   const editor = useCareEditor({ name: "community_task", subjectId: task.id, form: { notes },
     setForm: saved => setNotes(saved.notes || ""), onSuccess: () => onChange(), label: "Community task report" });
@@ -334,6 +402,11 @@ const TaskRow = ({ task, horseName, onChange }) => {
     setBusy(true);
     try {
       const values = { outcome, notes: notes.trim() || null };
+      if (askWhen) {
+        const when = new Date(doneAt);
+        if (!doneAt || Number.isNaN(when.getTime())) { toast.error("Say when you did it."); return; }
+        values.performed_at = when.toISOString();
+      }
       const key = JSON.stringify(values);
       if (attempt.current.key !== key) attempt.current = { key, id: newClientId() };
       const result = await editor.execute("report", { client_report_id: attempt.current.id, ...values });
@@ -371,6 +444,16 @@ const TaskRow = ({ task, horseName, onChange }) => {
         </div>
       ) : (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
+          {askWhen && (
+            <label className="text-[12px] text-equine-inkMuted flex flex-col">When you did it
+              <span className="flex gap-1">
+                <input type="datetime-local" className="input-field" value={doneAt} onChange={(e) => setDoneAt(e.target.value)}
+                  data-testid={`community-help-done-at-${task.id}`} disabled={editor.busy || editor.pending || editor.locked} />
+                <button type="button" className="btn-secondary text-[12px] px-2" onClick={() => setDoneAt(localNow())}
+                  disabled={editor.busy || editor.pending || editor.locked} data-testid={`community-help-done-now-${task.id}`}>Now</button>
+              </span>
+            </label>
+          )}
           <input disabled={editor.busy || editor.pending || editor.locked}
             className="input-field flex-1"
             placeholder="Optional note (what you did, anything staff should know)"
@@ -474,7 +557,7 @@ const MyActivity = ({ board, horseName, onChange }) => {
             <span className="text-equine-ink truncate">{r.task_title}{r.appeal ? " · appealed" : ""}</span>
             <span className="flex items-center gap-2">
               {r.status === "rejected" && !r.appeal && <button type="button" onClick={() => appeal(r)} data-testid={`community-help-appeal-${r.id}`} className="text-[11.5px] underline text-equine-lilac">Appeal</button>}
-              <ReportPill status={r.status} />
+              <ReportPill status={r.status} acceptedAs={r.accepted_as} />
             </span>
           </div>
         ))}
@@ -505,8 +588,11 @@ const ReviewQueue = ({ queue, onChange }) => {
     setBusyId(id);
     try {
       const action = url.split("/").pop();
-      if (!await editor.execute(action, { record_id: id, ...(body || {}) })) return;
-      toast.success(okMessage);
+      const done = await editor.execute(action, { record_id: id, ...(body || {}) });
+      if (!done) return;
+      // FF-23-R006: an approval the QR-081 gate kept as a factual report recorded nothing.
+      const factual = [done?.data?.accepted_as, done?.data?.result?.accepted_as].includes("factual_report");
+      toast.success(factual ? "Accepted as a report. The task was not recorded; record it from the task list." : okMessage);
       setNotes((n) => ({ ...n, [id]: "" }));
       onChange();
     } catch (err) {
@@ -541,7 +627,7 @@ const ReviewQueue = ({ queue, onChange }) => {
                     <div>
                       <div className="text-equine-ink font-display text-xl leading-tight">{r.task_title}</div>
                       <div className="text-[12.5px] text-equine-inkMuted mt-1">
-                        {r.reported_by_name} ({labelFor(r.reported_by_role)}) · {labelFor(r.outcome)} · {(r.linked_horse_ids || []).map(horseName).join(", ")} · {fmtTime(r.reported_at)} {fmtDate(r.reported_at)}
+                        {r.reported_by_name} ({labelFor(r.reported_by_role)}) · {labelFor(r.outcome)} · {(r.linked_horse_ids || []).map(horseName).join(", ")} · {fmtTime(r.reported_at)} {fmtDate(r.reported_at)}{r.performed_at ? ` · done ${fmtTime(r.performed_at)} ${fmtDate(r.performed_at)}` : ""}{r.member_withdrawn_at ? " · member has left community help" : ""}
                       </div>
                       {r.notes && <div className="text-[12.5px] text-equine-ink mt-2">“{r.notes}”</div>}
                     </div>
@@ -575,7 +661,7 @@ const ReviewQueue = ({ queue, onChange }) => {
                 {queue.recent_decisions.slice(0, 6).map((r) => (
                   <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
                     <span className="text-equine-ink truncate">{r.task_title} · {r.reported_by_name}</span>
-                    <ReportPill status={r.status} />
+                    <ReportPill status={r.status} acceptedAs={r.accepted_as} />
                   </div>
                 ))}
               </div>
@@ -638,7 +724,8 @@ const ReviewQueue = ({ queue, onChange }) => {
 // Small pieces
 // ---------------------------------------------------------------------------
 
-const ReportPill = ({ status }) => {
+const ReportPill = ({ status, acceptedAs }) => {
+  if (status === "approved" && acceptedAs === "factual_report") return <StatusPill tone="info" data-testid="community-help-factual">Accepted as a report</StatusPill>;
   if (status === "approved") return <StatusPill tone="success">Approved</StatusPill>;
   if (status === "rejected") return <StatusPill tone="neutral">Not approved</StatusPill>;
   if (status === "superseded_by_staff") return <StatusPill tone="neutral" data-testid="community-help-superseded">Recorded by staff</StatusPill>;

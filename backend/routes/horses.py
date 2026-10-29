@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, field_validator
 from core.account_route_context import account_barn_filter
 from core import limited_trial
 from core.permissions import require, require_capability
-from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, redact_for_grants
+from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, provider_horse_view
 from core.horse_scope import account_horse_read_filter, horse_read_filter
 from core import audit, barn_scope, hlc_features, horse_sharing
 from core.leasee_grants import is_owner_of
@@ -198,7 +198,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if is_provider_user(user):
             grants = await provider_grants(db, user)
             rows = await list_collection("horses", grant_horse_filter(grants))
-            return [redact_for_grants(h, grants) for h in rows]  # FD-27 identity redactions
+            return [provider_horse_view(h, grants) for h in rows]  # FD-27 redactions, no barn access lists
         # BN3C pilot: read scope can use selected account context; writes remain legacy-scoped.
         rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id))
         return await _for_reader(user, rows)
@@ -241,7 +241,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             h = await db.horses.find_one(grant_horse_filter(grants, horse_id), {"_id": 0})
             if not h:
                 raise HTTPException(404, "Horse not found")
-            return redact_for_grants(h, grants)  # FD-27 identity redactions
+            return provider_horse_view(h, grants)  # FD-27 redactions, no barn access lists
         # BN3C pilot: scope read by id + selected facility account; cross-account ids 404.
         h = await db.horses.find_one(await account_horse_read_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})
         if not h:
@@ -270,6 +270,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         refused = sorted(k for k in updates if k not in allowed)
         if refused:
             raise HTTPException(422, f"These fields cannot be changed here: {', '.join(refused)}")
+        # FF-18-R004 (turnout_plans): turnout group and stall are plan fields (QR-094).
+        from core import turnout_plans
+        await turnout_plans.check_horse_record(db, user, existing.get("barn_id"), existing, updates)
         if updates:
             await db.horses.update_one(scope, {"$set": updates})
         return await db.horses.find_one(scope, {"_id": 0})

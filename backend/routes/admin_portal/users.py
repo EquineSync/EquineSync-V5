@@ -534,10 +534,13 @@ def register(router, ctx) -> None:
                 # While the user is still suspended by this action no session can be
                 # minted, so every session that exists now predates the suspension:
                 # the cutoff is this moment, not the handler's entry time.
+                # ``revoked`` is the field every refresh-token reader honours (#488);
+                # the time and the reason are kept beside it for the record.
+                now_iso = datetime.now(timezone.utc).isoformat()
                 await db.refresh_tokens.update_many(
-                    {"user_id": user_id, "revoked_at": None,
-                     "created_at": {"$lte": datetime.now(timezone.utc).isoformat()}},
-                    {"$set": {"revoked_at": datetime.now(timezone.utc).isoformat(),
+                    {"user_id": user_id, "revoked": {"$ne": True}, "created_at": {"$lte": now_iso}},
+                    {"$set": {"revoked": True,
+                              "revoked_at": now_iso,
                               "revoked_reason": "admin.user.suspend"}},
                 )
             except Exception:

@@ -356,6 +356,26 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         await db.audit_log.find({"actor_user_id": uid}, {"_id": 0}).to_list(2000) if uid else []
     )
     out["subscription_history"] = await subscription_history_for_user(db, uid)
+    if uid:
+        # FF-48-R005: present only when the person has rider-health records.
+        from core.rider_health import export_for_account
+        try:
+            health = await export_for_account(db, uid)
+        except Exception:
+            logger.exception("account export: rider health section unavailable for %s", uid)
+            health = {"unavailable": True}  # said plainly, never silently dropped
+        if health is not None:
+            out["rider_health"] = health
+        # B7 phase 1: the person's own tack list (owner-scoped, not barn-scoped); present only when they keep one.
+        tack = await db.owner_tack_items.find({"owner_user_id": uid}, {"_id": 0, "create_request_id": 0,
+                                                                       "create_fingerprint": 0}).to_list(2000)
+        if tack:
+            out["owner_tack"] = tack
+        # B7 phase 4: the person's own Recurring orders (owner-scoped); present only when they keep any.
+        orders = await db.recurring_orders.find({"owner_user_id": uid}, {"_id": 0, "create_request_id": 0,
+                                                                         "create_fingerprint": 0}).to_list(2000)
+        if orders:
+            out["recurring_orders"] = orders
     out["note"] = (
         "This export covers records referencing your account id or email within "
         "your barn. Horses are listed by reference only, not exported in full — "
@@ -485,6 +505,46 @@ async def end_staff_grants_of_ended_accounts(db, *, apply: bool = True) -> Dict[
     return {"ended_accounts": len(ended), "open_grants": found, "revoked": revoked}
 
 
+GMAIL_STEP = "gmail_connection"
+
+
+async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
+    """FF-05-R009: finish the Gmail revoke for deleted accounts that still need it.
+
+    Selected: a deleted account whose connection still holds a token or was
+    never marked revoked, or whose deletion recorded the gmail_connection step
+    as incomplete (a revoke that failed after marking the row, before its
+    pending candidates were removed). Dry run with ``apply=False``. Only
+    deleted accounts: a suspended or disabled login is left to the inbox job,
+    which pauses it. Each account is finished on its own; one failure is
+    logged and counted, keeps its flag, and does not stop the rest."""
+    from core.inbox_gmail import CANDIDATES, CONNECTIONS, revoke_for_user
+    unfinished = {"$or": [{"status": {"$ne": "revoked"}},
+                          {"refresh_token_envelope": {"$exists": True, "$nin": [None, "", {}]}}]}
+    due = set()
+    async for user in db.users.find({"account_status": "deleted"},
+                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1}):
+        if GMAIL_STEP in (user.get("deletion_cleanup_incomplete") or []):
+            due.add(user["id"])
+        elif await db[CONNECTIONS].find_one({"user_id": user["id"], **unfinished}, {"_id": 1}):
+            due.add(user["id"])
+    if not apply:
+        return {"open_connections": len(due), "revoked": 0, "failed": 0}
+    revoked = failed = 0
+    for uid in sorted(due):
+        try:
+            await revoke_for_user(db, uid)
+            conn = await db[CONNECTIONS].find_one({"user_id": uid}, {"_id": 0, "id": 1})
+            if conn:
+                await db[CANDIDATES].delete_many({"connection_id": conn["id"]})
+            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+            revoked += 1
+        except Exception:
+            logger.exception("Gmail revoke for deleted account %s not finished", uid)
+            failed += 1
+    return {"open_connections": len(due), "revoked": revoked, "failed": failed}
+
+
 async def anonymize_and_deactivate_user(
     db,
     user: Dict[str, Any],
@@ -520,9 +580,13 @@ async def anonymize_and_deactivate_user(
         },
     )
     await db.guardian_links.update_many(
-        {"guardian_user_id": uid, "status": GUARDIAN_LINK_ACTIVE},
+        # "continuing": a guardian kept on past a rider's adulthood (FF-04-R013).
+        {"guardian_user_id": uid, "status": {"$in": [GUARDIAN_LINK_ACTIVE, "continuing"]}},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_reason": "guardian_account_deleted"}},
     )
+    # A deleted guardian keeps no horse-care standing either.
+    await db.horses.update_many({"guardian_user_ids": uid}, {"$pull": {"guardian_user_ids": uid}})
+    await db.horses.update_many({"guardian_user_id": uid}, {"$set": {"guardian_user_id": None}})
     await db.horse_provider_assignments.update_many(
         {"provider_user_id": uid, "status": "active"},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_reason": "provider_account_deleted"}},
@@ -577,6 +641,31 @@ async def anonymize_and_deactivate_user(
         from core.delegation import end_for_account
         await end_for_account(db, uid, now=now)
     await _step("delegations", _delegations)
+
+    async def _rider_health():
+        # FF-48-R005: rider health data does not outlive the account.
+        from core.rider_health import purge_for_account
+        await purge_for_account(db, uid, at=now)
+    await _step("rider_health", _rider_health)
+
+    async def _owner_tack():
+        # B7 phase 1: a person's own tack list is their personal data, with no ledger role: it goes with them.
+        await db.owner_tack_items.delete_many({"owner_user_id": uid})
+    await _step("owner_tack", _owner_tack)
+
+    async def _recurring_orders():
+        # B7 phase 4: a person's own Recurring orders are their personal data, with no ledger role: they go with them.
+        await db.recurring_orders.delete_many({"owner_user_id": uid})
+    await _step("recurring_orders", _recurring_orders)
+
+    async def _gmail():
+        # FF-05-R009: a Gmail grant given for inbox import is revoked at
+        # Google and its sealed token deleted now, not at the 90-day purge.
+        # Google failures are logged inside; a database error lands here and
+        # revoke_gmail_of_deleted_accounts finishes it.
+        from core.inbox_gmail import revoke_for_user
+        await revoke_for_user(db, uid)
+    await _step(GMAIL_STEP, _gmail)
     if incomplete:
         try:
             await db.users.update_one({"id": uid}, {"$set": {"deletion_cleanup_incomplete": incomplete,

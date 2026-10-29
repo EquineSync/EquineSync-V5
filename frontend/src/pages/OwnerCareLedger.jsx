@@ -30,6 +30,7 @@ import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetai
 import CuratedTimeline from "../components/CuratedTimeline";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
 import LifeEventsPanel from "../components/LifeEventsPanel";
+import HorseWeek from "../components/HorseWeek";
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "Care overview", message: "Review current instructions and recorded care activity below." },
@@ -244,6 +245,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <p className="text-sm text-equine-inkMuted">Recent recorded care milestones. Current care instructions are shown separately above.</p>
         <CuratedTimeline horseId={horseId} ownerView limit={40}/>
       </section>
+      <HorseWeek horseId={horseId} />
       </>}
       {purpose?.key === "training" && <section className="space-y-4" data-testid="owner-purpose-training">
         <p className="text-sm text-equine-inkMuted">Recent shared training, returned lesson and plan summaries, and recorded riding instructions. This is not a complete training history.</p>

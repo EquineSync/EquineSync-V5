@@ -59,7 +59,9 @@ JOB_NAMES = (
     "task_materializer", "notifications", "owner_digest", "owner_weekly_recap", "auto_nudges",
     "care_reminders", "provider_invoice_automation", "barn_recurring_automation",
     "trainer_invoice_automation", "subscription_email_dispatcher", "dunning_tick",
-    "community_help_escalation", "retention_job",
+    "community_help_escalation", "retention_job", "break_glass", "adulthood_transition", "inbox_recurrence",
+    "tack_loan_overdue", "provider_succession_handover", "provider_service_plan_sweep",
+    "provider_dormancy", "liveness_db_watchdog",
 )
 
 # Sentinel for a block that was deliberately not run because its feature is

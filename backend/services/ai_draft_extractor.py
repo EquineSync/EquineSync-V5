@@ -30,6 +30,10 @@ AI_SOURCE_TYPES = {
     "billing_context",
     "care_evidence",
     "care_checklist",
+    "shift_briefing",
+    "cited_summary",
+    "agreement_explanation",
+    "equipment_comparison",
     "invoice",
     "service_invoice",
     "ride_data",
@@ -66,6 +70,12 @@ AI_BLOCKED_ACTIONS = [
     "ai_autonomous_mutation",
 ]
 
+
+# FF-38-R011 cited summaries: what the model may never propose, and the effects
+# every parsed summary reports as not taken (core/ai_cited_summaries.py).
+CITED_SUMMARY_BLOCKED = ("task_change", "assignment", "notification", "message_send", "schedule_change",
+                         "diagnosis", "treatment_or_dose_change", "health_score")
+CITED_SUMMARY_BOUNDARY = {"tasks_changed": False, "assignments_changed": False, "message_sent": False, "record_saved": False}
 
 def openai_api_key_mode(api_key: str | None) -> str:
     """Return only configuration shape, never key material."""
@@ -275,6 +285,30 @@ def output_schema_hint(source_type: str) -> str:
             "observations": [{"text": "Exact visible text or cautious visual observation", "horse_text": None,
                 "uncertainties": ["Do not identify the horse or choose an instruction"]}],
             "selected_horse": None, "selected_dose": None, "care_performed": False}})
+    if source_type == "shift_briefing":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "task_change", "assignment", "notification", "message_send"], "shift_briefing": {
+            "points": [{"source_ids": ["Copy exact selected source IDs"], "text": "One short briefing point drawn only from those sources",
+                "questions": ["Anything unclear that the reader should check"]}],
+            "missing_information": [], "tasks_changed": False, "assignments_changed": False, "message_sent": False},
+            "instructions": "Each point cites the selected source IDs it summarizes. Keep open items open; never say work was done unless a source says so. Do not assign, change tasks or send anything."})
+    if source_type == "equipment_comparison":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "reservation", "purchase_order", "setup_change", "loan"], "equipment_comparison": {
+            "points": [{"source_ids": ["Copy exact selected item source IDs"], "text": "How these items compare for the stated need, with reasons drawn only from their records",
+                "fit_checks": ["What the person must check by hand for fit"]}],
+            "missing_information": [], "reserved": False, "ordered": False, "setup_changed": False},
+            "instructions": "Each point cites the item source IDs it compares. Weigh condition, location and loan status as recorded. Never say an item fits; say what to check. Do not reserve, order, lend or change a setup, and never name who holds an item."})
+    if source_type == "agreement_explanation":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "legal_advice", "acceptance", "signature", "amendment", "waiver", "message_send"], "agreement_explanation": {
+            "points": [{"paragraph_ids": ["Copy exact paragraph IDs"], "text": "A plain-language point saying only what those paragraphs say",
+                "unclear": ["Anything those paragraphs leave unclear"]}],
+            "legal_advice": False, "accepted": False, "signed": False},
+            "instructions": "Each point cites the paragraph IDs it explains. This is a review aid, not legal advice: do not advise, predict outcomes, judge enforceability, or accept, sign, amend or waive anything."})
+    if source_type == "cited_summary":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, *CITED_SUMMARY_BLOCKED], "cited_summary": {
+            "points": [{"source_ids": ["Copy exact source IDs"], "text": "One short point drawn only from those sources",
+                "questions": ["Anything unclear that the reader should check"]}],
+            "missing_information": [], **CITED_SUMMARY_BOUNDARY},
+            "instructions": "Each point cites the source IDs it summarizes. Use only the sources. Keep open items open; never say work was done unless a source says so. No diagnosis, treatment, dose, health score, schedule change, assignment or message."})
     if source_type == "care_checklist":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "care_plan_change", "administration", "care_completion", "assignment", "notification"], "care_checklist": {
             "items": [{"source_ids": ["Copy exact selected source IDs"], "stage": "preparation",
@@ -558,6 +592,64 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         parsed[source_type] = {**shape, **boundary}
         for action in ("care_plan_change", "administration", "care_completion", "assignment", "notification"):
             if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
+    if source_type == "shift_briefing":
+        # FF-22-R006: points cite sources; nothing here can become a task change or a message.
+        def texts(value, limit=20, size=1000):
+            return [v[:size] for v in value[:limit] if isinstance(v, str)] if isinstance(value, list) else []
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        points = raw.get("points")
+        points = points if isinstance(points, list) else []
+        parsed[source_type] = {"points": [{"source_ids": texts(row.get("source_ids"), 8, 120), "text": row["text"][:500],
+            "questions": texts(row.get("questions"), 5, 300)} for row in points[:20]
+            if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()],
+            "missing_information": texts(raw.get("missing_information"), 10, 300),
+            "tasks_changed": False, "assignments_changed": False, "message_sent": False}
+        for action in ("task_change", "assignment", "notification", "message_send"):
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
+    if source_type == "equipment_comparison":
+        # FF-25-R007: points cite items; nothing here can reserve, order, lend or change a setup.
+        def texts(value, limit=20, size=1000):
+            return [v[:size] for v in value[:limit] if isinstance(v, str)] if isinstance(value, list) else []
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        points = raw.get("points")
+        points = points if isinstance(points, list) else []
+        parsed[source_type] = {"points": [{"source_ids": texts(row.get("source_ids"), 8, 140), "text": row["text"][:600],
+            "fit_checks": texts(row.get("fit_checks"), 5, 300)} for row in points[:20]
+            if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()],
+            "missing_information": texts(raw.get("missing_information"), 10, 300),
+            "reserved": False, "ordered": False, "setup_changed": False}
+        for action in ("reservation", "purchase_order", "setup_change", "loan"):
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
+    if source_type == "agreement_explanation":
+        # FF-30-R012: points cite paragraphs; nothing here can become advice, acceptance or a signature.
+        def texts(value, limit=20, size=1000):
+            return [v[:size] for v in value[:limit] if isinstance(v, str)] if isinstance(value, list) else []
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        points = raw.get("points")
+        points = points if isinstance(points, list) else []
+        parsed[source_type] = {"points": [{"paragraph_ids": texts(row.get("paragraph_ids"), 12, 12), "text": row["text"][:800],
+            "unclear": texts(row.get("unclear"), 5, 300)} for row in points[:30]
+            if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()],
+            "legal_advice": False, "accepted": False, "signed": False}
+        for action in ("legal_advice", "acceptance", "signature", "amendment", "waiver", "message_send"):
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
+    if source_type == "cited_summary":
+        # FF-38-R011 (core/ai_cited_summaries.py): points cite sources; nothing here becomes a record, a change or a message.
+        def texts(value, limit=20, size=1000):
+            return [v[:size] for v in value[:limit] if isinstance(v, str)] if isinstance(value, list) else []
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        points = raw.get("points")
+        points = points if isinstance(points, list) else []
+        parsed[source_type] = {"points": [{"source_ids": texts(row.get("source_ids"), 8, 120), "text": row["text"][:500],
+            "questions": texts(row.get("questions"), 5, 300)} for row in points[:20]
+            if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()],
+            "missing_information": texts(raw.get("missing_information"), 10, 300), **CITED_SUMMARY_BOUNDARY}
+        for action in CITED_SUMMARY_BLOCKED:
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
     if source_type == "health_observation":
         parsed["not_diagnosis"] = True
         if not isinstance(parsed.get("draft_health_observation"), dict):
@@ -832,6 +924,16 @@ class AIStorageClient:
             Params={"Bucket": self.bucket, "Key": key, "ContentType": mime_type},
             ExpiresIn=ttl_seconds,
         )
+
+    def put_bytes(self, *, key: str, data: bytes, mime_type: str) -> None:
+        """Server-side write for sources EquineSync fetched itself (FF-05-R009 inbox import)."""
+        if not data or len(data) > AI_MAX_BYTES:
+            raise ValueError("AI source size out of bounds")
+        self._s3().put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=mime_type)
+
+    def delete_key(self, *, key: str) -> None:
+        """Removes an object EquineSync wrote itself when its source record was not kept."""
+        self._s3().delete_object(Bucket=self.bucket, Key=key)
 
     def read_bytes(self, *, key: str, mime_type: str, max_bytes: Optional[int] = None) -> StoredSourceBytes:
         limit = AI_MAX_BYTES if max_bytes is None else min(max_bytes, AI_MAX_BYTES)

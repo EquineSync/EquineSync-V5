@@ -25,6 +25,7 @@ from typing import Optional
 
 from fastapi import Depends, HTTPException, Request
 
+from core import break_glass
 from core import platform_assist as assist
 from core.permissions import require_platform_role
 
@@ -53,6 +54,9 @@ def register(router, ctx) -> None:
         view = await assist.account_view(db, user_id)
         if view is None:
             raise HTTPException(404, "Account not found.")
+        if break_glass.enabled():
+            # FF-42-R006: horse and invoice records are deep reads; the lookup names them only.
+            view = break_glass.limit_account_view(view)
         await assist.record_access(db, user, scope="account", target_kind="user", target_id=user_id, reason=why,
                                    request=request, includes_minor_data=view["includes_minor_data"], required=True)
         return view
@@ -62,12 +66,23 @@ def register(router, ctx) -> None:
                            user=Depends(get_current_user)):
         _require_assist(user)
         why = assist.require_reason(reason)
+        grant = None
+        if break_glass.enabled():
+            # FF-42-R006 (founder, 27 Oct 2026): a horse's record and ledger need
+            # an open emergency access grant for its barn.
+            located = await db.horses.find_one({"id": horse_id}, {"_id": 0, "barn_id": 1})
+            if located is None:
+                raise HTTPException(404, "Horse not found.")
+            grant = await break_glass.require_grant(db, user, located.get("barn_id"))
         view = await assist.horse_view(db, horse_id)
         if view is None:
             raise HTTPException(404, "Horse not found.")
+        extra = {"barn_id": (view.get("horse") or {}).get("barn_id")}
+        if grant:
+            extra["break_glass_grant_id"] = grant["id"]
         await assist.record_access(db, user, scope="horse", target_kind="horse", target_id=horse_id, reason=why,
                                    request=request, includes_minor_data=view["includes_minor_data"], required=True,
-                                   extra={"barn_id": (view.get("horse") or {}).get("barn_id")})
+                                   extra=extra)
         return view
 
     @router.get("/admin/portal/assist/facilities/{barn_id}")
@@ -75,12 +90,16 @@ def register(router, ctx) -> None:
                               user=Depends(get_current_user)):
         _require_assist(user)
         why = assist.require_reason(reason)
+        grant = await break_glass.require_grant(db, user, barn_id) if break_glass.enabled() else None
         view = await assist.facility_view(db, barn_id)
         if view is None:
             raise HTTPException(404, "Facility not found.")
+        extra = {"member_count": view["member_count"], "horse_count": view["horse_count"]}
+        if grant:
+            extra["break_glass_grant_id"] = grant["id"]
         await assist.record_access(db, user, scope="facility", target_kind="barn", target_id=barn_id, reason=why,
                                    request=request, includes_minor_data=view["includes_minor_data"], required=True,
-                                   extra={"member_count": view["member_count"], "horse_count": view["horse_count"]})
+                                   extra=extra)
         return view
 
     @router.get("/admin/portal/assist/features")

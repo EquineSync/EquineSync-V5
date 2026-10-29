@@ -7,13 +7,16 @@ import QuickAddSheet from "../components/QuickAddSheet";
 
 const STATUSES = ["planning", "submitted", "accepted", "scratched"];
 const STATUS_TONE = { planning: "info", submitted: "warning", accepted: "success", scratched: "critical" };
+// FF-17-R012: these are the barn's own notes. EquineSync never sends an entry
+// to a show office or receives its decision, so no label may say it did.
+const STATUS_LABEL = { planning: "Planning", submitted: "Marked submitted", accepted: "Marked accepted", scratched: "Scratched" };
 const ADD_FIELDS = [
   { key: "show_name", label: "Show", required: true, placeholder: "Show name", full: true },
   { key: "horse_name", label: "Horse", placeholder: "Horse name" },
   { key: "rider_name", label: "Rider", placeholder: "Rider name" },
   { key: "start_date", label: "Start", type: "date" },
-  { key: "entry_status", label: "Entry", kind: "select", opts: STATUSES },
-  { key: "results", label: "Results", kind: "textarea", rows: 3, full: true },
+  { key: "entry_status", label: "Entry (your own record)", kind: "select", opts: STATUSES },
+  { key: "results", label: "Result notes (unverified)", kind: "textarea", rows: 3, full: true },
 ];
 
 export default function Competitions() {
@@ -72,7 +75,7 @@ export default function Competitions() {
       <PageHeader
         eyebrow="Training"
         title="Shows & Competitions"
-        subtitle="Track competition calendar dates, show entries, horse/rider assignments, entry status, and results."
+        subtitle="Your own records of show dates, entries and result notes. EquineSync does not send entries to a show office or receive their decisions."
         action={
           <div className="flex items-center gap-3">
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="competitions-refresh">
@@ -88,10 +91,10 @@ export default function Competitions() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         {STATUSES.map((status) => (
           <Card key={status} hover={false} className="p-4">
-            <div className="label-eyebrow-muted mb-2 capitalize">{status}</div>
+            <div className="label-eyebrow-muted mb-2">{STATUS_LABEL[status]}</div>
             <div className="flex items-end justify-between gap-3">
               <div className="font-display text-4xl text-equine-ink leading-none">{stats[status]}</div>
-              <StatusPill tone={STATUS_TONE[status]}>{status}</StatusPill>
+              <StatusPill tone={STATUS_TONE[status]}>{STATUS_LABEL[status] || status}</StatusPill>
             </div>
           </Card>
         ))}
@@ -134,12 +137,12 @@ export default function Competitions() {
                       <div className="text-[12.5px] text-equine-inkMuted">
                         {data.horse_name || "Horse TBD"}{data.rider_name ? ` · ${data.rider_name}` : ""}
                       </div>
-                      {data.results && <div className="mt-2 text-[13px] text-equine-inkMuted">{data.results}</div>}
+                      {data.results && <div className="mt-2 text-[13px] text-equine-inkMuted"><span className="label-eyebrow-muted">Result notes (unverified) </span>{data.results}</div>}
                     </div>
-                    <StatusPill tone={STATUS_TONE[status]}>{status}</StatusPill>
+                    <StatusPill tone={STATUS_TONE[status]}>{STATUS_LABEL[status] || status}</StatusPill>
                     <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-                      {status !== "submitted" && <button type="button" onClick={() => setStatus(record, "submitted")} className="btn-secondary text-[12px] py-2 px-4">Submit</button>}
-                      {status !== "accepted" && <button type="button" onClick={() => setStatus(record, "accepted")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Accepted</button>}
+                      {status !== "submitted" && <button type="button" onClick={() => setStatus(record, "submitted")} className="btn-secondary text-[12px] py-2 px-4" title="Records that you submitted this entry yourself. EquineSync does not send it.">Mark submitted</button>}
+                      {status !== "accepted" && <button type="button" onClick={() => setStatus(record, "accepted")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Mark accepted</button>}
                       {status !== "scratched" && <button type="button" onClick={() => setStatus(record, "scratched")} className="btn-secondary text-[12px] py-2 px-4">Scratch</button>}
                       <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink px-2">Archive</button>
                     </div>

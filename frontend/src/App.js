@@ -133,6 +133,8 @@ import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
 import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
+import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
+import NativeGmailReturn from "./components/NativeGmailReturn";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
@@ -277,6 +279,7 @@ function App() {
           <InputRecoveryProvider>
           <Toaster position="top-right" theme="dark" />
           <AnalyticsRouteTracker />
+          <NativeGmailReturn />
           <Routes>
             <Route path="/" element={isNativeShell() ? <Navigate to="/login" replace /> : <Landing />} />
             <Route path="/enroll" element={<Enrollment />} />
@@ -389,8 +392,8 @@ function App() {
               <Route path="/rehab" element={<Navigate to="/stall-rest" replace />} />
               <Route path="/medications" element={permit(<Medications />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/turnout" element={permit(<Turnout />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
-              <Route path="/stall-map" element={permit(<StallMap />, ROLE_GROUPS.operations)} />
-              <Route path="/barn-locations" element={permit(<BarnLocations />, ROLE_GROUPS.locationShare)} />
+              <Route path="/stall-map" element={permit(<StallMap />, ROLE_GROUPS.stallMap)} />
+              <Route path="/barn-locations" element={permit(<BarnLocations />, ROLE_GROUPS.locationBoard)} />
               <Route path="/arena-schedule" element={permit(<ArenaSchedule />, ROLE_GROUPS.locationShare)} />
               <Route path="/waitlist" element={permit(<Waitlist />, ROLE_GROUPS.operations)} />
               <Route path="/pasture-schedule" element={permit(<PastureSchedule />, ROLE_GROUPS.operations)} />
@@ -462,6 +465,9 @@ function App() {
               <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
+              <Route path="/settings/inbox/gmail" element={permit(<InboxGmail />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
+              {/* Not role-gated: the page must always mount to clear the sign-in code from the address; the API checks the role. */}
+              <Route path="/settings/inbox/gmail/callback" element={<InboxGmailCallback />} />
               <Route path="/support" element={<Support />} />
               <Route path="/barn-access" element={<BarnAccess />} />
               <Route path="/horse-moves" element={permit(<HorseMoves />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"])} />

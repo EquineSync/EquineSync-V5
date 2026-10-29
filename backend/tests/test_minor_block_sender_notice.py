@@ -35,7 +35,41 @@ def _aunt_also_guards_an_unknown_age_student(db):
     return db
 
 
-def test_staff_sender_is_told_which_student_has_no_birthdate_and_how_to_fix_it():
+def _keys(value):
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            yield str(key)
+            yield from _keys(inner)
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            yield from _keys(inner)
+
+
+def _leaves(value, key=""):
+    if isinstance(value, dict):
+        return [leaf for k, inner in value.items() for leaf in _leaves(inner, str(k))]
+    if isinstance(value, (list, tuple)):
+        return [leaf for inner in value for leaf in _leaves(inner, key)]
+    return [(key, value)]
+
+
+def _rendered_text(value, key=""):
+    """Every string a person reads. Identifiers and timestamps are not text,
+    and their random digits (a uuid, microseconds) may contain any short run."""
+    if isinstance(value, dict):
+        for k, inner in value.items():
+            yield from _rendered_text(inner, str(k))
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            yield from _rendered_text(inner, key)
+    elif isinstance(value, str) and key != "id" and not key.endswith(("_id", "_at")):
+        yield value
+
+
+def test_staff_sender_is_told_which_student_has_no_birthdate_and_how_to_fix_it(monkeypatch):
+    from types import SimpleNamespace
+    ids = iter(f"00000000-0000-4000-8000-{n:012d}" for n in range(1, 100))
+    monkeypatch.setattr(bn, "uuid", SimpleNamespace(uuid4=lambda: next(ids)))  # fixed ids: no flake on an id
     db = _aunt_also_guards_an_unknown_age_student(_db())
     r = _messages_client(db, TRAINER).post("/api/messages", json=TEEN_MESSAGE)
     assert r.status_code == 403, r.text
@@ -50,9 +84,15 @@ def test_staff_sender_is_told_which_student_has_no_birthdate_and_how_to_fix_it()
     inbox = [n for n in db.notifications.rows if n["user_id"] == "trainer-1"]
     assert len(inbox) == 1 and inbox[0]["event_type"] == "message.blocked" and inbox[0]["id"] == notice["notice_id"]
     assert "birthdate" in inbox[0]["summary"] and "Pilot Minor unknown age" in inbox[0]["summary"]
-    blob = str(inbox[0]) + str(notice)
-    for private in ("secret", "private", "2011", "MINOR_STATUS_UNKNOWN"):
-        assert private not in blob
+    # No birth data travels in the notice or the inbox row, at any depth...
+    for payload in (notice, inbox[0]):
+        assert not [k for k in _keys(payload) if "birth" in k.lower() or k.lower() in {"dob", "date_of_birth"}]
+    # ...and no message content, internal status or date of birth is in anything a person reads.
+    text = " ".join(_rendered_text(notice)) + " " + " ".join(_rendered_text(inbox[0]))
+    for private in ("secret", "private", "MINOR_STATUS_UNKNOWN", "2011-", "/2011", "2011"):
+        assert private not in text, private
+    numbers = [v for _k, v in _leaves(notice) + _leaves(inbox[0]) if isinstance(v, int) and not isinstance(v, bool)]
+    assert 2011 not in numbers
 
 
 def test_a_non_staff_sender_gets_the_direction_but_no_student_names():
