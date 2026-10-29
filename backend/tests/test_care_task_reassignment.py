@@ -236,3 +236,77 @@ def test_a_second_barn_member_is_eligible_only_as_staff(on):
     assert _move(db, assignee_user_id="owner-x", reason="Covering").json()["detail"]["code"] \
         == "care_reassign_not_eligible"
     assert _move(db, assignee_user_id="groom-x", reason="Covering").status_code == 200
+
+
+def _key(client_id, tid="task-feed", barn="barn-1"):
+    import hashlib
+    import json
+    return "trs_" + hashlib.sha256(json.dumps(["task_reassign", barn, tid, client_id]).encode()).hexdigest()[:32]
+
+
+def _pending(key, before, after, reason="Covering"):
+    import hashlib
+    import json
+    changes = {"assignee_user_id": after["assignee_user_id"]}
+    fp = hashlib.sha256(json.dumps([changes, reason], sort_keys=True).encode()).hexdigest()
+    return {"_id": key, "id": key, "tenant_id": "default", "barn_id": "barn-1", "task_id": "task-feed",
+            "state": "pending", "before": before, "after": after, "reason": reason, "fingerprint": fp,
+            "released_user_id": before["assignee_user_id"], "reassigned_by": {"user_id": "manager-1"},
+            "reassigned_at": "2026-10-29T00:00:00+00:00"}
+
+
+def test_a_pending_record_dropped_by_a_concurrent_request_does_not_lose_the_move(on, monkeypatch):
+    db = _seeded_db()
+    key = _key("op-7")
+    none = {"assignee_user_id": None, "assignee_role": None}
+    db.seed(ctr.COLLECTION, [_pending(key, none, {"assignee_user_id": "groom-1", "assignee_role": None})])
+    coll = type(db[ctr.COLLECTION])
+    real = coll.update_one
+    left = {"n": 1}
+
+    async def update_one(self, query, update, *a, **k):
+        if self.name == ctr.COLLECTION and query.get("state") == "pending" and left["n"]:
+            left["n"] -= 1
+            self.rows = [r for r in self.rows if r.get("_id") != key]  # the other request drops it first
+        return await real(self, query, update, *a, **k)
+
+    monkeypatch.setattr(coll, "update_one", update_one)
+    r = _move(db, assignee_user_id="groom-1", reason="Covering", client_reassign_id="op-7")
+    assert r.status_code == 200, r.text
+    rows = db[ctr.COLLECTION].rows
+    assert len(rows) == 1 and rows[0]["state"] == "committed" and _task(db)["assignee_user_id"] == "groom-1"
+    assert sum(e["event_type"] == "task.reassigned" for e in db.task_events.rows) == 1
+
+
+def test_the_committed_record_describes_what_landed_not_a_stale_copy(on):
+    db = _seeded_db()
+    key = _key("op-6")
+    landed_before = {"assignee_user_id": "trainer-2", "assignee_role": None}
+    after = {"assignee_user_id": "groom-1", "assignee_role": None}
+    stamp = {**_pending(key, landed_before, after), "state": "pending"}
+    stamp.pop("_id")
+    _task(db).update(assignee_user_id="groom-1", last_reassignment=stamp)  # landed from trainer-2
+    stale = _pending(key, {"assignee_user_id": None, "assignee_role": None}, after)  # a resend's older read
+    db.seed(ctr.COLLECTION, [stale])
+    r = _move(db, assignee_user_id="groom-1", reason="Covering", client_reassign_id="op-6")
+    assert r.status_code == 200 and r.json()["replayed"] is True
+    row = db[ctr.COLLECTION].rows[0]
+    assert row["state"] == "committed" and row["before"]["assignee_user_id"] == "trainer-2"
+    assert row["released_user_id"] == "trainer-2"
+    event = next(e for e in db.task_events.rows if e["event_type"] == "task.reassigned")
+    assert event["payload_snapshot"]["previous_assignee_user_id"] == "trainer-2"
+
+
+def test_a_move_whose_record_was_lost_after_it_landed_is_recorded_by_its_resend(on):
+    db = _seeded_db()
+    key = _key("op-5")
+    after = {"assignee_user_id": "groom-1", "assignee_role": None}
+    stamp = _pending(key, {"assignee_user_id": None, "assignee_role": None}, after)
+    stamp.pop("_id")
+    _task(db).update(assignee_user_id="groom-1", last_reassignment=stamp)  # landed; no record row at all
+    r = _move(db, assignee_user_id="groom-1", reason="Covering", client_reassign_id="op-5")
+    assert r.status_code == 200 and r.json()["replayed"] is True
+    rows = db[ctr.COLLECTION].rows
+    assert len(rows) == 1 and rows[0]["state"] == "committed" and rows[0]["_id"] == key
+    other = _move(db, assignee_user_id="trainer-1", reason="Covering", client_reassign_id="op-5")
+    assert other.status_code == 409 and other.json()["detail"]["code"] == "care_reassign_id_reused"
