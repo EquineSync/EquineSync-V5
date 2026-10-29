@@ -9,6 +9,7 @@ import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import TackLoansCard from "../components/TackLoansCard";
+import { ClientTackKeptHere } from "../components/OwnerTackCard";
 import { Link } from "react-router-dom";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 
@@ -167,6 +168,7 @@ export default function Equipment() {
       )}
 
       <TackLoansCard />
+      <ClientTackKeptHere />
       <Card hover={false} className="mb-6 p-4">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
           <div className="relative flex-1">

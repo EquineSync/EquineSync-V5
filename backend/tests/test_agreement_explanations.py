@@ -64,8 +64,9 @@ def on_mongo(mongo_url, _require_mongo):
             db = client["es_agreement_explain_test_" + uuid.uuid4().hex]
             try:
                 await texts.ensure_indexes(db)
-                await db.users.insert_many([deepcopy(MANAGER), deepcopy(OWNER),
-                                            {"id": "parent", "barn_id": "barn", "role": "parent", "email_verified": True}])
+                await db.users.insert_many([deepcopy(MANAGER), deepcopy(OWNER)] + [
+                    {"id": role, "barn_id": "barn", "role": role, "email_verified": True}
+                    for role in ("parent", "rider", "trainer", "groom", "barn_owner", "working_student")])
                 await db.barns.insert_one({"id": "barn", "status": "active"})
                 await db.document_templates.insert_one(dict(TEMPLATE))
                 version = await texts.add_version(db, template=TEMPLATE, text=WAIVER, created_by="manager",
@@ -288,3 +289,42 @@ def test_a_repeated_citation_is_quoted_once_and_long_ids_are_refused(on_mongo):
         assert len(view["explanation"]["points"][0]["quotes"]) == 1
         assert (await prepare(api, version, request_id="explain-request-9", paragraph_ids=["p" * 40])).status_code == 422
     on_mongo(scenario)
+
+
+async def carried_by(db, version, user_id, rid="r-party", field="required_signer_user_ids"):
+    value = [user_id] if field != "subject_user_id" else user_id
+    await db.document_requests.insert_one({
+        "id": rid, "barn_id": "barn", "template_id": "t-1", field: value,
+        ENVELOPE_FIELD: {"state": "recorded", **texts.reference(version)}})
+
+
+@pytest.mark.parametrize("role", ["trainer", "groom", "barn_owner", "working_student"])
+def test_any_ai_drafting_role_that_is_a_party_may_ask(on_mongo, role):
+    # Founder decision 28 Oct 2026: explanations follow AI-drafting admission, not a role list here.
+    async def scenario(db, api, extractor, version):
+        assert (await prepare(api, version, request_id=f"{role}-request-0")).status_code == 404  # not a party yet
+        await carried_by(db, version, role)
+        _, view = await explained(api, version, request_id=f"{role}-request-1")
+        assert view["cites"]["version_id"] == version["id"] and view["label"] == ae.LABEL
+    on_mongo(scenario, user={"id": role, "barn_id": "barn", "role": role, "email_verified": True})
+
+
+@pytest.mark.parametrize("role,field", [("parent", "guardian_user_ids"), ("rider", "subject_user_id")])
+def test_parents_and_riders_who_are_parties_get_nothing_while_not_admitted_to_ai_drafting(on_mongo, role, field):
+    from routes.ai_assistant import AI_DRAFT_ALLOWED_ROLES
+    # Tripwire: admitting parents or riders to AI drafting must be a deliberate, reviewed change;
+    # once admitted, the party rule above would let them ask, and this test would need updating.
+    assert role not in AI_DRAFT_ALLOWED_ROLES
+
+    async def scenario(db, api, extractor, version):
+        await carried_by(db, version, role, field=field)
+        assert (await prepare(api, version, request_id=f"{role}-request-1")).status_code == 403
+        assert extractor.calls == []
+    on_mongo(scenario, user={"id": role, "barn_id": "barn", "role": role, "email_verified": True})
+
+
+def test_the_lane_lists_exactly_the_ai_drafting_roles():
+    from core import ai_lanes
+    lane = next(l for l in ai_lanes.registry()["lanes"] if l["id"] == "agreement_explanation")
+    # Managers read any version; the others only as a party. No parent or rider.
+    assert set(lane["roles"]) == {"admin", "barn_manager", "barn_owner", "trainer", "horse_owner", "groom", "working_student"}

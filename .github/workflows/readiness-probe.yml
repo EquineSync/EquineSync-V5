@@ -1,0 +1,49 @@
+name: Readiness probe
+
+# FF-44-R006. Production's readiness has to be polled by something: on 28 Oct
+# 2026 /api/health/live stayed 200 for two hours while /api/health/ready was
+# 503 "database unreachable", and nothing noticed. This job fails when the
+# service is not ready on two attempts 60 seconds apart; GitHub's failed
+# scheduled-run notification is the alert. It only reads two public health
+# endpoints: no secrets, no checkout of anything but the probe script.
+#
+# Cost: the repository is private, so each run bills at least one Actions
+# minute. Every 30 minutes is 48 runs a day, about 1,440 minutes a month when
+# healthy (about half of a 3,000-minute allowance, which the CI gate shares;
+# at exhaustion Actions stops or bills past the spending limit); a stuck run
+# bills about 3 to 5. Offset from :00 (GitHub's busiest
+# minute, where scheduled runs are delayed or dropped). If Actions cannot run
+# (quota, billing, plan), this alert is silent too: it has no heartbeat.
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: readiness-probe
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: '3.11'
+  PROBE_URLS: https://api.equine-sync.com
+
+jobs:
+  probe:
+    name: Production readiness
+    runs-on: ubuntu-latest
+    # Worst case per URL: 2 attempts x (live + ready, 45 s each) + 60 s gap = 240 s.
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: backend/scripts/readiness_probe.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Probe live and ready
+        run: python backend/scripts/readiness_probe.py

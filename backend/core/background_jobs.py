@@ -31,6 +31,7 @@ PAYMENT = "payment"                     # invoices, charges, dunning, provider m
 DATA_WRITE = "data_write"               # creates or changes application records
 DATA_DELETE = "data_delete"             # removes records (retention apply)
 PROVIDER_CALL = "provider_call"         # calls an external provider API
+PLATFORM_RESTART = "platform_restart"   # can make the hosting platform restart the instance
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,16 @@ JOBS: Tuple[JobSpec, ...] = (
             "Closes emergency access grants at 60 minutes, tells the barn, flags overdue reviews; "
             "no-op unless IDENTITY_FEATURES names break_glass.",
             "Identity owner", (DATA_WRITE,), "every 5 minutes after a 2 min warm-up"),
+    JobSpec("provider_succession_handover", "_provider_succession_handover_loop",
+            "DISABLE_PROVIDER_SUCCESSION_HANDOVER", True,
+            "Ends each departing provider's own grants once their handover date has come (FF-46-R009 C.4); "
+            "no-op unless PROVIDER_FEATURES names succession.", "Provider owner", (DATA_WRITE, OUTBOUND_MESSAGE),
+            "hourly after a 30 min warm-up"),
+    JobSpec("provider_service_plan_sweep", "_provider_service_plan_sweep_loop",
+            "DISABLE_PROVIDER_SERVICE_PLAN_SWEEP", True,
+            "Ends each service plan whose horse was sold and tells the provider (FF-46-R006, founder 28 Oct); "
+            "no-op unless PROVIDER_FEATURES names service_plans.", "Provider owner", (DATA_WRITE, OUTBOUND_MESSAGE),
+            "hourly after a 35 min warm-up"),
     JobSpec("tack_loan_overdue", "_tack_loan_overdue_loop", "ENABLE_TACK_LOAN_OVERDUE_NOTICES", False,
             "Overdue tack loan notices, once per loan (in-app; email per notification settings); "
             "no-op unless FACILITY_FEATURES names tack_loans.", "Facilities owner", (OUTBOUND_MESSAGE, DATA_WRITE),
@@ -109,6 +120,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Opted-in Gmail recurring checks: rechecks each connection, then lists new matching messages as "
             "candidates (metadata only, never imports); no-op unless HLC_FEATURES names inbox_gmail.",
             "Onboarding and imports owner", (DATA_WRITE, PROVIDER_CALL), "daily after a 40 min warm-up"),
+    JobSpec("liveness_db_watchdog", "_liveness_db_watchdog_loop", "ENABLE_LIVENESS_DB_WATCHDOG", False,
+            "Pings the database; /api/health/live fails once it has been unreachable for "
+            "LIVENESS_DB_STUCK_SECONDS (default 300) so the platform restarts the instance (FF-44-R006).",
+            "Operational incident commander", (PLATFORM_RESTART,), "every 15 s, started at the end of startup"),
 )
 
 # Switches that are not jobs but change what a job or request can do outside

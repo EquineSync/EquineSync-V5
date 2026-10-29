@@ -137,7 +137,9 @@ def _require_keeper(user, opening: Dict[str, Any]) -> None:
 
 
 def _active_person(row) -> bool:
-    return bool(row) and not row.get("disabled") and (row.get("account_status") or "active") == "active" \
+    # A found row counts as present even when it records none of these fields (absent means active):
+    # ``bool(row)`` would wrongly fail an empty projection such as ``{}``.
+    return row is not None and not row.get("disabled") and (row.get("account_status") or "active") == "active" \
         and (row.get("status") or "active") not in {"deleted", "suspended", "disabled", "inactive"}
 
 

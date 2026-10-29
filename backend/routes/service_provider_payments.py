@@ -58,6 +58,8 @@ from core import platform_service_fee as psf
 from core import provider_recurring_invoices as prec
 from core import dispute_cases
 from core import provider_payer_designation as ppd
+from core import service_plan_invoices
+from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import provider_branding as branding
 from core.minor_communication import resolve_delivery_recipients
@@ -780,9 +782,68 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await db.provider_invoices.update_one({"id": inv["id"]}, {"$set": {"reminders_sent": stamps}})
         return {"open_invoices": len(rows), "reminders_sent": sent}
 
+    async def _create_service_plan_invoice(terms: Dict[str, Any], period_start: str, amount_cents: int,
+                                           invoice_id: str, reduced: bool, clipped_to: Optional[str] = None) -> None:
+        """One service-plan period's invoice (core/service_plan_invoices), built
+        like a recurring one. Safe to call again for an id already created: an
+        invoice whose notice never went out (the pass died) is told then."""
+        existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if existing:
+            if not existing.get("owner_notified_at"):
+                await _notify_owner_invoice(existing, "created", prec.created_text(existing))
+                await db.provider_invoices.update_one({"id": invoice_id}, {"$set": {"owner_notified_at": _iso(_now())}})
+            return
+        provider = await db.users.find_one({"id": terms["provider_user_id"]}, {"_id": 0}) or {}
+        horse = await db.horses.find_one({"id": terms["horse_id"]}, {"_id": 0}) or {}
+        payee = await payee_rules.resolve_payee(db, provider, None, now=_now())
+        price = round(amount_cents / 100, 2)
+        label = f"{terms['service']} ({terms['cadence'].replace('_', ' ')}), period from {period_start}"
+        if clipped_to:
+            label += f" to the term's end on {clipped_to}"
+        if reduced:
+            label += f": reduced pause charge of ${price:.2f}"
+        items = [{"description": label, "quantity": 1, "unit_amount": price, "amount": price}]
+        subtotal, discount, tax_rate, tax_amount, total = compute_provider_invoice_money(items, None, None)
+        doc = {
+            "id": invoice_id, "barn_id": terms.get("barn_id") or horse.get("barn_id"),
+            "provider_user_id": terms["provider_user_id"], "provider_id": None,
+            "provider_name": provider.get("full_name") or provider.get("email"), "horse_id": terms["horse_id"],
+            "horse_name": horse.get("name"), "owner_id": terms["owner_user_id"], "items": items,
+            "subtotal": subtotal, "discount": discount, "tax_rate": tax_rate, "tax_amount": tax_amount, "total": total,
+            "due_date": (_now().date() + timedelta(days=service_plan_invoices.DUE_DAYS)).isoformat(),
+            "notes": None, "status": "open", "created_at": _iso(_now()),
+            "source": "service_plan", "service_plan_id": terms["plan_id"], "period_key": period_start,
+            "service_plan_version": terms.get("version"), "service_plan_terms_ref": terms.get("terms_ref"),
+            **payee,
+        }
+        if capability_granted(await resolve_provider_entitlements(db, provider), branding.CAPABILITY):
+            doc["branding"] = branding.snapshot(await branding.get_branding(db, terms["provider_user_id"]))
+        if ppd.enabled():   # FF-27-R010: the payer designation, on top of the accepting owner
+            if horse and horse.get("owner_id") == terms["owner_user_id"]:
+                payer = await ppd.provider_payer(db, provider, horse=horse, provider_user_id=terms["provider_user_id"])
+            else:
+                payer = {"payer_kind": "user", "payer_id": terms["owner_user_id"], "payer_name": None,
+                         "payer_designation_id": None, "payer_designation_version": None}
+            doc.update({k: payer[k] for k in ppd.STAMP_FIELDS})
+        try:
+            await db.provider_invoices.insert_one(doc)
+        except DuplicateKeyError:
+            return  # another pass made this period's invoice (unique service_plan_id + period_key)
+        await _notify_owner_invoice(doc, "created", prec.created_text(doc))
+        await db.provider_invoices.update_one({"id": invoice_id}, {"$set": {"owner_notified_at": _iso(_now())}})
+
     async def run_invoice_automation(today: Optional[date] = None) -> Dict[str, Any]:
         day = today or _now().date()
-        return {"day": day.isoformat(), "recurring": await _materialize_recurring(day), "reminders": await _remind_unpaid(day)}
+        result = {"day": day.isoformat(), "recurring": await _materialize_recurring(day)}
+        if service_plan_invoices.enabled():   # FINANCE_FEATURES=service_plan_invoices (dormant)
+            try:
+                result["service_plans"] = await service_plan_invoices.materialize(
+                    db, day, create_invoice=_create_service_plan_invoice)
+            except Exception:  # the reminders below still run
+                logger.exception("service-plan invoice pass failed")
+                result["service_plans"] = {"error": True}
+        result["reminders"] = await _remind_unpaid(day)
+        return result
 
     @router.post("/admin/provider-invoices/run")
     async def run_automation_now(request: Request, user=Depends(get_current_user)):

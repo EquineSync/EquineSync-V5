@@ -21,8 +21,12 @@ that version's text.
 It decides nothing: it is not acceptance, a signature, consent, an
 amendment, a waiver, legal advice or a legal interpretation, and it writes
 nothing outside the reader's private AI job. Readers are the barn's document
-managers, and a horse owner who is a party to a request whose envelope
-carried that version (core/agreement_text_receipts.py).
+managers, and any signer who is a party (subject, guardian or required
+signer) to a request whose envelope carried that version
+(core/agreement_text_receipts.py), when their role is admitted to AI
+drafting. Founder decision 28 Oct 2026: parents and riders get explanations
+only if they are admitted to AI drafting; a role admitted later is covered
+without a change here.
 
 Behind ``AI_FEATURES=agreement_explanation``; generation also needs the AI
 provider.
@@ -50,7 +54,6 @@ CONTEXT_KEY = "agreement_explanation_context"
 LABEL = "A review aid, not legal advice"
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"}
 MANAGERS = {"admin", "barn_manager"}  # routes.document_signatures.DOCUMENT_MANAGER_ROLES
-PARTY_ROLES = {"horse_owner"}  # signers who are also admitted to AI drafting
 NOT_DECIDED = ("acceptance", "signature", "consent", "amendment", "waiver", "legal_advice", "legal_interpretation")
 BOUNDARY = {"review_aid": True, "legal_advice": False, "binding": False, "effects": []}
 MAX_SOURCE_CHARS = 15000  # the draft-job source_text limit is 16000
@@ -100,9 +103,11 @@ async def current_explanation_actor(db, user, version_id):
     """A current AI-admitted reader of this version, or a refusal."""
     if not enabled():
         fail("Agreement explanations are not available.", 404)
+    # current_actor admits only roles allowed AI drafting, so a party in any
+    # other role (a parent or rider today) is refused before this check.
     actor = await current_actor(db, user)
     role = actor.get("role")
-    if role not in MANAGERS and not (role in PARTY_ROLES and version_id and await _is_party(db, actor, version_id)):
+    if role not in MANAGERS and not (version_id and await _is_party(db, actor, version_id)):
         fail("No stored agreement text is available to explain here.", 404)
     return actor
 

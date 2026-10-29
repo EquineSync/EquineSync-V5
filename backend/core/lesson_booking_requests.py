@@ -107,7 +107,7 @@ async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     if kind == "opening":
         opening = await lo._opening(db, user, body.get("opening_id"))
         trainer = await db.users.find_one({"id": opening["trainer_user_id"], "barn_id": barn_id, "role": "trainer"},
-                                          {"_id": 0, "account_status": 1, "status": 1, "disabled": 1})
+                                          {"_id": 0, "id": 1, "account_status": 1, "status": 1, "disabled": 1})
         if opening["status"] != "active" or not lo._includes(opening.get("audience") or {}, rider["id"]) or not lo._active_person(trainer):
             raise HTTPException(404, "Opening not found")  # as Find a lesson time: a departed trainer's openings are gone
         day = lo._date(body.get("date"), "date")

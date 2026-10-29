@@ -117,6 +117,7 @@ from routes.minor_contact_restrictions import build_router as build_minor_contac
 from routes.document_signatures import build_router as build_document_signatures_router
 from routes.paperwork_review import build_router as build_paperwork_review_router
 from routes.agreement_texts import build_router as build_agreement_texts_router
+from routes.docusign_sending import build_router as build_docusign_sending_router
 from routes.rider_profile import build_router as build_rider_profile_router
 from routes.own_lessons import build_router as build_own_lessons_router
 from routes.guardian_intake import build_router as build_guardian_intake_router
@@ -145,6 +146,10 @@ from routes.tack_setups import build_router as build_tack_setups_router
 from routes.tack_loans import build_router as build_tack_loans_router
 from routes.payroll_rules import build_router as build_payroll_rules_router
 from routes.equipment_ownership import build_router as build_equipment_ownership_router
+from routes.owner_tack import build_router as build_owner_tack_router
+from routes.tack_recommendations import build_router as build_tack_recommendations_router
+from routes.horse_equipment_links import build_router as build_horse_equipment_links_router
+from routes.consumable_recommendations import build_router as build_consumable_recommendations_router
 from routes.inventory_operations import build_router as build_inventory_operations_router
 from routes.restock_requests import build_router as build_restock_requests_router
 from routes.arena_resources import build_router as build_arena_resources_router
@@ -156,6 +161,7 @@ from routes.provider_service_menu import build_router as build_provider_service_
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
 from routes.provider_visit_requests import build_router as build_provider_visit_requests_router
+from routes.provider_service_plans import build_router as build_provider_service_plans_router
 from routes.provider_referrals import build_router as build_provider_referrals_router
 from routes.provider_succession import build_router as build_provider_succession_router
 from routes.pilot_close_scorecard import build_router as build_pilot_close_scorecard_router
@@ -456,6 +462,27 @@ api_router.include_router(build_payroll_rules_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # B7: who owns an equipment item, on the item's record, behind FACILITY_FEATURES=equipment_owner.
 api_router.include_router(build_equipment_ownership_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7 phase 1 (founder, 28 Oct): a person's own tack, kept with them, behind FACILITY_FEATURES=owner_tack.
+api_router.include_router(build_owner_tack_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7 phase 2 (founder, 28 Oct): trainers see clients' tack and recommend tack, behind FACILITY_FEATURES=tack_recommendations.
+api_router.include_router(build_tack_recommendations_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7 phase 3 (founder, 28 Oct): a horse's equipment rows may link to the owner's tack, behind FACILITY_FEATURES=horse_equipment_links.
+api_router.include_router(build_horse_equipment_links_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# B7 phase 4 (founder, 28 Oct): recurring-consumable recommendations and the owner's Recurring orders,
+# behind FACILITY_FEATURES=consumable_recommendations.
+api_router.include_router(build_consumable_recommendations_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -855,6 +882,16 @@ if _care_recurrence.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-11-R003 care instructions from recommended purchases (routes/care_item_instructions.py, B7-4):
+# mounts only when CARE_ITEM_INSTRUCTIONS_ENABLED is true for this environment.
+from core import care_item_instructions as _care_item_instructions  # noqa: E402
+if _care_item_instructions.enabled():
+    from routes.care_item_instructions import build_router as build_care_item_instructions_router  # noqa: E402
+    api_router.include_router(build_care_item_instructions_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth
@@ -947,6 +984,13 @@ api_router.include_router(build_provider_directory_router(
 # FF-26-R003 — service-visit requests with preferred timing and a response deadline
 # (core/provider_visit_requests.py), behind PROVIDER_FEATURES=visit_requests (404 while off).
 api_router.include_router(build_provider_visit_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R006 — recurring provider service plans on core/agreement_lifecycle.py (founder A25 with
+# QR-103/104/106), behind PROVIDER_FEATURES=service_plans (404 while off).
+api_router.include_router(build_provider_service_plans_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -1185,6 +1229,15 @@ api_router.include_router(
 # AI_FEATURES=agreement_explanation (every route is 404 while it is off).
 api_router.include_router(
     build_agreement_texts_router(db=db, get_current_user=get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+
+# FF-30-R006 — send a document request for signature through DocuSign
+# (core/docusign_envelopes.py, founder rows D1-D5, 28 Oct), behind
+# COMMS_FEATURES=docusign_send (every route is 404 while it is off). Live
+# envelopes also need DOCUSIGN_LIVE_ENVELOPES_ENABLED and live hosts.
+api_router.include_router(
+    build_docusign_sending_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 

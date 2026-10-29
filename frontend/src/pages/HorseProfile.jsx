@@ -1,6 +1,8 @@
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { TackSetupsCard } from "../components/TackSetupsCard";
 import EquipmentComparisonCard from "../components/EquipmentComparisonCard";
+import { TrainerTackCard } from "../components/TackRecommendationsCard";
+import { StaffSuppliesCard } from "../components/RecurringSuppliesCard";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ArrivalEntryLink } from "./HorseStays";
 import React, { useEffect, useState } from "react";
@@ -135,6 +137,8 @@ function HorseProfileBody({id,user}) {
 
       {tab === "Overview" && <TackSetupsCard horseId={horse.id || id} />}
       {tab === "Overview" && <EquipmentComparisonCard horseId={horse.id || id} />}
+      {tab === "Overview" && <TrainerTackCard horseId={horse.id || id} />}
+      {tab === "Overview" && <StaffSuppliesCard horseId={horse.id || id} />}
       {tab === "Overview" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* G1 WS-E (ES-FEAT-CARE-007): stall rest with reason, restrictions and review date */}

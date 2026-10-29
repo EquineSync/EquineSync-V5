@@ -22,7 +22,7 @@ from core.config import (
     allow_seed_route,
 )
 from core.monitoring import sentry_configured
-from core import runtime_state
+from core import db_watchdog, runtime_state
 
 logger = logging.getLogger(__name__)
 
@@ -95,8 +95,17 @@ def build_router(db) -> APIRouter:
     @router.get("/health/live")
     async def health_live():
         """Liveness probe (Phase 10B). Process-up only — NEVER touches Mongo or
-        any external service. Always 200 so a transient DB blip can't trigger a
-        restart of an otherwise-healthy process."""
+        any external service, so a transient DB blip can't trigger a restart
+        of an otherwise-healthy process.
+
+        FF-44-R006: when ENABLE_LIVENESS_DB_WATCHDOG is on, it returns 503
+        once core.db_watchdog has seen the database unreachable continuously
+        for LIVENESS_DB_STUCK_SECONDS, so the platform restarts a process
+        whose connection is stuck (28 Oct 2026). It reads the watchdog's
+        memory only; the watchdog does the pinging in the background."""
+        if db_watchdog.stuck():
+            return JSONResponse({"status": "stuck", "service": SERVICE_NAME,
+                                 "reason": "database unreachable"}, status_code=503)
         return {"status": "alive", "service": SERVICE_NAME}
 
     _stripe_account_cache: Dict[str, Any] = {}

@@ -864,6 +864,48 @@ def register_lifecycle(app, *, send_nudges):
 
             asyncio.create_task(_community_help_escalation_loop())
 
+        # FF-46-R009 C.4: on each handover date the departing provider's own grants end
+        # (core/provider_succession.run_handovers, also on demand at
+        # POST /api/admin/provider-successions/run); a no-op unless PROVIDER_FEATURES
+        # names succession.
+        async def _provider_succession_handover_loop():
+            await asyncio.sleep(30 * 60)
+            while True:
+                try:
+                    from core import provider_succession
+                    if provider_succession.enabled():
+                        handover_counts = await provider_succession.run_handovers(db)
+                        if any(handover_counts.values()):
+                            logger.info("Provider succession handover pass: %s", handover_counts)
+                        if handover_counts.get("error"):
+                            runtime_state.mark_job_failure("provider_succession_handover")
+                except Exception:
+                    logger.exception("Provider succession handover loop failed")
+                    runtime_state.mark_job_failure("provider_succession_handover")
+                await asyncio.sleep(3600)
+
+        if os.environ.get("DISABLE_PROVIDER_SUCCESSION_HANDOVER", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_succession_handover_loop())
+
+        # FF-46-R006 (founder, 28 Oct 2026): a sale ends a provider service plan and the provider is told
+        # (core/provider_service_plans.end_sold_plans); a no-op unless PROVIDER_FEATURES names service_plans.
+        async def _provider_service_plan_sweep_loop():
+            await asyncio.sleep(35 * 60)
+            while True:
+                try:
+                    from core import provider_service_plans
+                    if provider_service_plans.enabled():
+                        plan_counts = await provider_service_plans.end_sold_plans(db)
+                        if plan_counts.get("ended"):
+                            logger.info("Provider service plan sweep: %s", plan_counts)
+                except Exception:
+                    logger.exception("Provider service plan sweep failed")
+                    runtime_state.mark_job_failure("provider_service_plan_sweep")
+                await asyncio.sleep(3600)
+
+        if os.environ.get("DISABLE_PROVIDER_SERVICE_PLAN_SWEEP", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_service_plan_sweep_loop())
+
         # Tack loan overdue notices (core/tack_loans.py, FF-25-R008): once per loan past its
         # expected return, to the item's owner side and the borrower. Default off; a no-op
         # unless FACILITY_FEATURES names tack_loans. Management can run it on demand.
@@ -941,6 +983,23 @@ def register_lifecycle(app, *, send_nudges):
 
         if os.environ.get("ENABLE_INBOX_RECURRENCE", "false").lower() in ("1", "true", "yes"):
             asyncio.create_task(_inbox_recurrence_loop())
+
+        # FF-44-R006: database watchdog behind /api/health/live, so the
+        # platform restarts an instance whose database connection is stuck
+        # (28 Oct 2026). Default-off opt-in; reads the database only to ping.
+        async def _liveness_db_watchdog_loop():
+            from core import db_watchdog
+            watchdog = db_watchdog.arm(db_watchdog.threshold())
+            while True:
+                try:
+                    await db_watchdog.watch(watchdog, lambda: db.command("ping"))
+                except Exception:
+                    logger.exception("Liveness database watchdog loop failed")
+                    runtime_state.mark_job_failure("liveness_db_watchdog")
+                    await asyncio.sleep(db_watchdog.INTERVAL)
+
+        if os.environ.get("ENABLE_LIVENESS_DB_WATCHDOG", "false").lower() in ("1", "true", "yes"):
+            asyncio.create_task(_liveness_db_watchdog_loop())
 
         # Phase 10B: structured startup-complete log — booleans/strings only,
         # no secrets/URLs/keys. Mirrors the /api/health/ready posture.
