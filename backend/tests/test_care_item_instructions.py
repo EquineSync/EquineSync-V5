@@ -305,3 +305,46 @@ def test_another_barns_staff_cannot_confirm_delivery(on):
         run(cii.confirm_delivery(db, barn_id=BARN, actor=_user("groom-b2", "groom", barn_id="barn-2"),
                                  facilities_recommendation_id=REC))
     assert err.value.status_code == 403
+
+
+def _minor_owner(owner_id="owner-1", guardians=("parent-1",)):
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": owner_id, "guardian_user_ids": list(guardians)}] if owner_id in list(user_ids) else []
+    return resolve
+
+
+def test_a_minor_owners_verified_guardian_speaks_for_the_horse(on, monkeypatch):
+    db = _seeded_db()
+    _recommend(db)  # horse-2, owned by owner-1
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", _minor_owner())
+    with pytest.raises(HTTPException) as err:
+        run(cii.mark_purchased(db, barn_id=BARN, actor=OWNER, facilities_recommendation_id=REC))
+    assert err.value.status_code == 403  # the minor does not answer for themself
+    other_parent = _user("parent-9", "parent")
+    with pytest.raises(HTTPException) as err:
+        run(cii.mark_purchased(db, barn_id=BARN, actor=other_parent, facilities_recommendation_id=REC))
+    assert err.value.status_code == 403  # a guardian of someone else
+    bought = run(cii.mark_purchased(db, barn_id=BARN, actor=PARENT, facilities_recommendation_id=REC))
+    assert bought["instruction"]["state"] == cii.PENDING
+    assert _client(db, PARENT).get("/api/horses/horse-2/care-item-instructions").status_code == 200
+    assert _client(db, other_parent).get("/api/horses/horse-2/care-item-instructions").status_code == 404
+
+
+def test_an_adult_owners_account_link_is_not_a_guardian(on, monkeypatch):
+    db = _seeded_db()
+    _recommend(db)
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", _minor_owner("someone-else"))
+    with pytest.raises(HTTPException) as err:
+        run(cii.mark_purchased(db, barn_id=BARN, actor=PARENT, facilities_recommendation_id=REC))
+    assert err.value.status_code == 403
+
+
+def test_a_trainer_who_owns_the_horse_may_confirm_its_medication(on, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-t", "barn_id": BARN, "owner_id": "trainer-1"}])
+    _recommend(db, recommender=MANAGER, horse_id="horse-t", kind="medication", item_name="Bute",
+               instructions="As the vet directs")
+    run(cii.mark_purchased(db, barn_id=BARN, actor=TRAINER, facilities_recommendation_id=REC))
+    d = run(cii.confirm_delivery(db, barn_id=BARN, actor=TRAINER, facilities_recommendation_id=REC))["instruction"]
+    assert d["state"] == cii.ACTIVE and d["delivered_at"]  # founder, 29 Oct 2026: "Yes, trainer counts"

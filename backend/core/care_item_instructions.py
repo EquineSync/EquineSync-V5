@@ -27,7 +27,10 @@ dose. Facilities never writes Care's collections; the medication
 confirmation is Care's, through its own route.
 
 The owner's side is the horse's owner (directly or through a linked owner
-record) or its guardian; riders, lessees and minors are not.
+record), its guardian, or a verified guardian of a minor who owns it; riders,
+lessees and minors are not. Barn management or the care lead includes a
+trainer, so a trainer who owns a horse may confirm its medication (founder,
+29 Oct 2026).
 
 Off unless ``CARE_ITEM_INSTRUCTIONS_ENABLED`` is true for the environment;
 every call then records nothing and answers {"care": "off"}.
@@ -91,7 +94,8 @@ def view(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
-    """The horse's owner (by user id or a linked owner record) or its guardian."""
+    """The horse's owner (by user id or a linked owner record), its guardian, or
+    a verified guardian of a minor who owns it."""
     from core import leasee_grants as owners
     uid = user.get("id")
     if not uid:
@@ -100,6 +104,17 @@ async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn
         return True
     if uid == horse.get("guardian_user_id") or uid in (horse.get("guardian_user_ids") or []):
         return True
+    # A minor owner's guardians are those the message path resolves (an active
+    # guardian link, a current account, not withheld); never an account or
+    # paying link (founder B7-5, as core/provider_dormancy.py).
+    owner_ids = sorted({i for i in [horse.get(f) for f in owners.OWNER_FIELDS]
+                        + [i for f in owners.OWNER_LIST_FIELDS for i in (horse.get(f) or [])]
+                        if isinstance(i, str) and i and i != uid})
+    if owner_ids:
+        from core.minor_communication import resolve_minor_recipients
+        for minor in await resolve_minor_recipients(db, barn_id=barn_id, user_ids=owner_ids):
+            if uid in (minor.get("guardian_user_ids") or []):
+                return True
     from routes.backlog import _owner_link_ids_for_user  # the owner portal's own resolution
     linked = set(await _owner_link_ids_for_user(db, user, barn_id))
     named = {horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])}
