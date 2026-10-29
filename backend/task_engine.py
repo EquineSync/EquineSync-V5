@@ -223,6 +223,10 @@ class SkipBody(BaseModel):
 class ReassignBody(BaseModel):
     assignee_user_id: Optional[str] = None
     assignee_role: Optional[str] = None
+    # Read only with CARE_REASSIGNMENT_ENABLED (core/care_task_reassignment.py).
+    reason: Optional[str] = None
+    client_reassign_id: Optional[str] = None
+    expected_assignee_user_id: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -1395,6 +1399,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                        _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
         scope = {"id": task_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": resolve_barn_id(user)}
+        from core import care_task_reassignment
+        if care_task_reassignment.enabled():
+            return await care_task_reassignment.reassign(db, engine, user=user, barn_id=scope["barn_id"], scope=scope,
+                                                         body=body, terminal_statuses=TERMINAL_TASK_STATUSES)
         existing = await db.tasks.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Task not found")

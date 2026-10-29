@@ -355,8 +355,10 @@ ACTIONS: Tuple[Action, ...] = (
            _r("POST /api/tasks", "PATCH /api/tasks/{task_id}"),
            "barn_scope.require_barn_staff", ("tasks", "task_events")),
     Action("task_reassign", "FF-21", ("FF-21-R003",), "Reassign a care task", CURRENT,
-           _r("POST /api/tasks/{task_id}/reassign"), "barn_scope.require_barn_lead: admin, barn_manager or trainer",
-           ("tasks", "task_events")),
+           _r("POST /api/tasks/{task_id}/reassign"), "barn_scope.require_barn_lead: admin, barn_manager or trainer; "
+           "with CARE_REASSIGNMENT_ENABLED, a reason, a current staff assignee and an open task, compare-and-set "
+           "and recorded in task_reassignments",
+           ("tasks", "task_events", "task_reassignments")),
     Action("task_template_edit", "FF-21", ("FF-21-R002",), "Create or change a recurring care task", CURRENT,
            _r("POST /api/task-templates", "PATCH /api/task-templates/{tpl_id}",
               "DELETE /api/task-templates/{tpl_id}", "POST /api/tasks/materialize"),
