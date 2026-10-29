@@ -17,15 +17,16 @@ draft PROVIDERS_SUCCESSION_DORMANCY_RULE_DRAFT_2026-10-27.md, section A):
   - each adult owner (account current) of a horse that carries the provider's
     own grant (their FD-27 provider ledger grant, or an assignment row naming
     them whose catalogue entry, if any, is linked to them) is told, once per
-    dormancy, and offered a one-step revoke. A minor owner is not told and has
-    no revoke here (minors are classified by core/minor_communication); whether
-    their guardians should be is a founder question. Unaccepted offers expire under
+    dormancy, and offered a one-step revoke. For a minor owner, their verified
+    guardians are told and decide instead (founder, 29 Oct 2026, as B7-5): a
+    minor and its guardians are those core/minor_communication resolves, through
+    an active guardian link, never an account link. Anyone else is refused. Unaccepted offers expire under
     their own deadlines; nothing here touches them.
 * **What does not happen.** No grant is revoked by the pass: a grant stays until
   the owner acts or the account ends. Records stay readable to the owner and the
   barn; invoices stay collectible under Finance's rules.
 * **The owner's revoke** (``revoke_for_owner``) ends, on the horses the owner
-  owns now, the dormant provider's own ledger grants (``horse_ledger_grants.revoke``,
+  owns now (or, for a guardian, the horses their minor owns now), the dormant provider's own ledger grants (``horse_ledger_grants.revoke``,
   non-retroactive, as ``may_revoke`` allows) and the assignment rows naming
   them as the provider. Practice-level rows (``provider_id``,
   ``provider_user_ids``) are left to section D (G8), as the succession pass does.
@@ -51,7 +52,7 @@ from core import horse_ledger_grants as hlg
 from core import provider_features
 from core.account_memberships import (PRINCIPAL_STATUS_PROJECTION, principal_is_current,
                                       without_terminated_principals)
-from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of
+from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
 from core.minor_communication import resolve_minor_recipients
 from core.provider_access import PROVIDER_ROLES, is_provider_user
 
@@ -64,6 +65,7 @@ DORMANT = "dormant"
 ENDED = "ended"
 REASON = "provider_dormant"
 OWNER_REVOKE_REASON = "owner_revoked_dormant_provider"
+GUARDIAN_REVOKE_REASON = "guardian_revoked_dormant_provider"
 SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/account_lifecycle.py
 # (collection, the field naming the provider) for each kind of activity; each row carries created_at.
 ACTIVITY = (("refresh_tokens", "user_id"), ("provider_visits", "provider_user_id"),
@@ -167,11 +169,20 @@ def _linked_only_to(entry: Dict[str, Any], provider: Dict[str, Any]) -> bool:
     return bool(ids) or bool(email)
 
 
-async def _adult_owners(db, horse: Dict[str, Any]) -> List[str]:
+async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """Who decides for this horse, each mapped to whom they act for: a current adult owner for themselves
+    (None); for a minor owner, each of the minor's verified guardians (the minor's id). A minor and its
+    guardians are those the message path resolves (core/minor_communication): an active guardian link, a
+    current account, not withheld by an open protected report; never an account or paying link (founder,
+    29 Oct 2026, as B7-5)."""
     ids = await without_terminated_principals(db, _owner_ids(horse))
     minors = await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "", user_ids=ids) if ids else []
-    young = {m.get("user_id") for m in minors}
-    return [i for i in ids if i not in young]
+    young = {m.get("user_id"): m for m in minors}
+    out: Dict[str, Optional[str]] = {i: None for i in ids if i not in young}
+    for minor_id, item in sorted(young.items()):
+        for guardian_id in item.get("guardian_user_ids") or []:
+            out.setdefault(guardian_id, minor_id)   # an adult co-owner acts for themselves first
+    return out
 
 
 async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: str, *, event: str, link: str,
@@ -269,10 +280,14 @@ async def _apply_effects(db, row: Dict[str, Any], now: datetime) -> int:
     grants = await _own_grants(db, provider, now)
     horses = await _owned_horses(db, list(grants))
     by_owner: Dict[str, List[Dict[str, Any]]] = {}
+    minor_names: Dict[str, str] = {}
     for horse in horses:
-        for owner_id in await _adult_owners(db, horse):
+        for owner_id, for_minor in (await _deciders(db, horse)).items():
             if owner_id != provider["id"]:
-                by_owner.setdefault(owner_id, []).append(horse)
+                by_owner.setdefault(owner_id, []).append({**horse, "_for": for_minor})
+                if for_minor and for_minor not in minor_names:
+                    minor = await db.users.find_one({"id": for_minor}, {"_id": 0, "full_name": 1})
+                    minor_names[for_minor] = (minor or {}).get("full_name") or "the rider you are guardian for"
     name = provider.get("full_name") or "A provider"
     told = 0
     for owner_id, owned in sorted(by_owner.items()):
@@ -282,7 +297,8 @@ async def _apply_effects(db, row: Dict[str, Any], now: datetime) -> int:
                                                 {"$addToSet": {"notified_owner_ids": owner_id}})
         if claim.modified_count != 1:
             continue
-        names = ", ".join(sorted(h.get("name") or "your horse" for h in owned))
+        names = ", ".join(sorted((h.get("name") or "a horse") + (f" ({minor_names[h['_for']]}'s)" if h["_for"] else "")
+                                 for h in owned))
         await _notify(db, owner_id, row, f"{name} has been inactive for a year",
                       f"{name} has not used EquineSync for a year and still has access to {names}. You can end "
                       f"their access in one step. Nothing changes unless you do.",
@@ -323,17 +339,12 @@ async def _maybe_end(db, row: Dict[str, Any], now: datetime) -> bool:
 # --- the owner's view and one-step revoke --------------------------------------------------------------
 
 async def _owner_scope(db, user: Dict[str, Any], now: datetime):
-    """Horses the user owns now that carry a dormant provider's own grant, by provider."""
+    """Horses carrying a dormant provider's own grant that this user decides for now, by provider: as their
+    current adult owner, or as a verified guardian of a minor who owns them (``_deciders``, read live)."""
     uid = user.get("id")
     if not uid:
         return {}, {}
-    clauses = [{f: uid} for f in OWNER_FIELDS] + [{f: uid} for f in OWNER_LIST_FIELDS]
-    horses = await db.horses.find({"$or": clauses}, {"_id": 0}).to_list(2000)
-    horses = [h for h in horses if is_owner_of(user, h)]
-    # Adults only, as the notice: a minor is classified from their own records in any barn.
-    if not horses or await resolve_minor_recipients(db, barn_id=horses[0].get("barn_id") or "", user_ids=[uid]):
-        return {}, {}
-    by_id = {h["id"]: h for h in horses}
+    by_id: Dict[str, Dict[str, Any]] = {}
     rows = await db[COLLECTION].find({"status": DORMANT}, {"_id": 0}).to_list(5000)
     scope: Dict[str, Dict[str, Any]] = {}
     for row in rows:
@@ -343,9 +354,17 @@ async def _owner_scope(db, user: Dict[str, Any], now: datetime):
         if not provider or not principal_is_current(provider) or not is_provider_user(provider) \
                 or await active_since(db, provider, _parse(row.get("entered_at")) or now):
             continue
-        grants = await _own_grants(db, provider, now, horse_ids=list(by_id))
-        if grants:
-            scope[row["provider_user_id"]] = {"row": row, "grants": grants}
+        grants = await _own_grants(db, provider, now)
+        mine: Dict[str, List[Dict[str, Any]]] = {}
+        acting: Dict[str, Optional[str]] = {}
+        for horse in await _owned_horses(db, list(grants)):
+            deciders = await _deciders(db, horse)
+            if uid in deciders and uid != provider["id"]:
+                by_id[horse["id"]] = horse
+                mine[horse["id"]] = grants[horse["id"]]
+                acting[horse["id"]] = deciders[uid]
+        if mine:
+            scope[row["provider_user_id"]] = {"row": row, "grants": mine, "for": acting}
     return scope, by_id
 
 
@@ -356,44 +375,51 @@ async def owner_view(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         row = item["row"]
         out.append({"provider_user_id": pid, "provider_name": row.get("provider_name"),
                     "dormant_since": row.get("entered_at"),
-                    "horses": [{"horse_id": hid, "horse_name": horses[hid].get("name"), "grants": len(gs)}
+                    "horses": [{"horse_id": hid, "horse_name": horses[hid].get("name"), "grants": len(gs),
+                                "for_user_id": item["for"][hid]}
                                for hid, gs in sorted(item["grants"].items())]})
     return out
 
 
 async def revoke_for_owner(db, user: Dict[str, Any], provider_user_id: str, request=None) -> Dict[str, Any]:
-    """End a dormant provider's own grants on the horses this owner owns now. Non-retroactive."""
+    """End a dormant provider's own grants on the horses this user decides for now (as their adult owner, or
+    as a minor owner's verified guardian). Non-retroactive."""
     now = _now()
     scope, horses = await _owner_scope(db, user, now)
     item = scope.get(provider_user_id)
     if not item:
-        raise HTTPException(404, "No dormant provider holds access to a horse you own.")
-    ended_ledger, ended_rows, horse_ids, assignment_ids = 0, 0, [], []
+        raise HTTPException(404, "No dormant provider holds access to a horse you own or are guardian for.")
+    ended_ledger, ended_rows, horse_ids, assignment_ids, on_behalf_of = 0, 0, [], [], {}
     for horse_id, grants in sorted(item["grants"].items()):
         horse = horses[horse_id]
+        for_minor = item["for"][horse_id]
+        reason = GUARDIAN_REVOKE_REASON if for_minor else OWNER_REVOKE_REASON
         ended_here = False
         for g in grants:
             if g["kind"] == "ledger":
                 # Re-read just before revoking: a grant that ended meanwhile stays as it is.
                 fresh = await db[hlg.COLLECTION].find_one({"id": g["row"]["id"], "status": hlg.STATUS_ACTIVE},
                                                           {"_id": 0})
-                if fresh and hlg.may_revoke(user, horse, fresh):
-                    await hlg.revoke(db, grant_row=fresh, actor=user, reason=OWNER_REVOKE_REASON, request=request,
-                                     now=now)
+                # The owner may remove any party (FD-28); a guardian stands in for the minor owner (founder,
+                # 29 Oct 2026), whose authority _deciders has just checked.
+                if fresh and (for_minor or hlg.may_revoke(user, horse, fresh)):
+                    await hlg.revoke(db, grant_row=fresh, actor=user, reason=reason, request=request, now=now)
                     ended_ledger += 1
                     ended_here = True
             else:
                 result = await db.horse_provider_assignments.update_one(
                     {"id": g["row"]["id"], "provider_user_id": provider_user_id, "status": "active"},
-                    {"$set": {"status": "revoked", "revoked_at": now.isoformat(), "revoked_reason": OWNER_REVOKE_REASON,
-                              "revoked_by_user_id": user["id"]}})
+                    {"$set": {"status": "revoked", "revoked_at": now.isoformat(), "revoked_reason": reason,
+                              "revoked_by_user_id": user["id"], "revoked_for_user_id": for_minor}})
                 ended_rows += result.modified_count
                 if result.modified_count:
                     assignment_ids.append(g["row"]["id"])
                     ended_here = True
         if ended_here:
             horse_ids.append(horse_id)
+            if for_minor:
+                on_behalf_of[horse_id] = for_minor
     if not horse_ids:
         raise HTTPException(409, "Nothing was left to end; reload.")
     return {"provider_user_id": provider_user_id, "horse_ids": horse_ids, "ledger_grants_ended": ended_ledger,
-            "assignments_ended": ended_rows, "assignment_ids": assignment_ids}
+            "assignments_ended": ended_rows, "assignment_ids": assignment_ids, "on_behalf_of": on_behalf_of}

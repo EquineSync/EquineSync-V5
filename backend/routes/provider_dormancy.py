@@ -3,7 +3,7 @@
 
 All routes 404 unless ``PROVIDER_FEATURES`` names ``dormancy``.
 
-The horse's current adult owner:
+The horse's current adult owner, or a minor owner's verified guardian:
   GET  /me/dormant-providers                                  dormant providers with access to their horses
   POST /me/dormant-providers/{provider_user_id}/revoke        end that provider's own grants on them
 
@@ -39,7 +39,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="provider_dormancy", resource_id=provider_user_id,
                            metadata={"horse_ids": out["horse_ids"], "ledger_grants_ended": out["ledger_grants_ended"],
                                      "assignments_ended": out["assignments_ended"],
-                                     "assignment_ids": out["assignment_ids"]})
+                                     "assignment_ids": out["assignment_ids"],
+                                     "on_behalf_of": out["on_behalf_of"]})
         return out
 
     @router.post("/admin/provider-dormancy/run", dependencies=gated)
