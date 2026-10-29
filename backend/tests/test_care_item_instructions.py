@@ -382,3 +382,24 @@ def test_an_ended_minor_account_has_no_guardian_say(on, monkeypatch):
     with pytest.raises(HTTPException) as err:
         run(cii.mark_purchased(db, barn_id=BARN, actor=PARENT, facilities_recommendation_id=REC))
     assert err.value.status_code == 403
+
+
+def test_a_payer_linked_to_a_minors_owner_record_does_not_speak_for_the_horse(on, monkeypatch):
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-r", "barn_id": BARN, "owner_id": "own-rec-1"}])
+    db.seed("owners", [{"id": "own-rec-1", "barn_id": BARN, "user_id": "minor-1", "account_user_id": "payer-1"},
+                       {"id": "own-rec-9", "barn_id": BARN, "user_id": "adult-9", "account_user_id": "adult-9"}])
+    payer = _user("payer-1", "parent")
+    db.seed("users", [_user("minor-1", "rider"), payer])
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", _minor_owner("minor-1"))
+    _recommend(db, horse_id="horse-r")
+    with pytest.raises(HTTPException) as err:
+        run(cii.mark_purchased(db, barn_id=BARN, actor=payer, facilities_recommendation_id=REC))
+    assert err.value.status_code == 403
+    assert _client(db, payer).get("/api/horses/horse-r/care-item-instructions").status_code == 404
+    # an adult linked to their own owner record by account still speaks for their horse
+    db.seed("horses", [{"id": "horse-9", "barn_id": BARN, "owner_id": "own-rec-9"}])
+    adult = _user("adult-9", "horse_owner")
+    rec9 = REC[:-1] + "9"
+    _recommend(db, rec=rec9, horse_id="horse-9")
+    assert run(cii.mark_purchased(db, barn_id=BARN, actor=adult, facilities_recommendation_id=rec9))["instruction"]

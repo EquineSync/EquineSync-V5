@@ -42,7 +42,7 @@ import hashlib
 import json
 import os
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
@@ -108,17 +108,21 @@ async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     # A minor owner's guardians are those the message path resolves (an active
     # guardian link, a current account, not withheld); never an account or
     # paying link (founder B7-5, as core/provider_dormancy.py).
-    for minor in await _minor_owners(db, horse, barn_id):
+    guarded, minor_records = await _minor_owners(db, horse, barn_id)
+    for minor in guarded:
         if uid in (minor.get("guardian_user_ids") or []):
             return True
     from routes.backlog import _owner_link_ids_for_user  # the owner portal's own resolution
     linked = set(await _owner_link_ids_for_user(db, user, barn_id))
     named = {horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])}
-    return bool(linked & {n for n in named if n})
+    # A minor's owner record speaks for the horse only through the minor's
+    # verified guardians (above), never through a payer or account linked to it.
+    return bool(linked & ({n for n in named if n} - minor_records))
 
 
-async def _minor_owners(db, horse: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
-    """The horse's minor owners, each with their verified guardians. An owner
+async def _minor_owners(db, horse: Dict[str, Any], barn_id: str) -> Tuple[List[Dict[str, Any]], Set[str]]:
+    """The horse's current minor owners, each with their verified guardians,
+    and the ids of the owner records whose own person is a minor. An owner
     named by an owner record (``owners`` in this barn) is that record's own
     person; an account link on the record is not the owner (founder B7-5)."""
     from core import leasee_grants as owners
@@ -127,15 +131,21 @@ async def _minor_owners(db, horse: Dict[str, Any], barn_id: str) -> List[Dict[st
     named = {i for i in [horse.get(f) for f in owners.OWNER_FIELDS]
              + [i for f in owners.OWNER_LIST_FIELDS for i in (horse.get(f) or [])] if isinstance(i, str) and i}
     if not named:
-        return []
+        return [], set()
     people = set(named)
+    person_of: Dict[str, Set[str]] = {}
     for rec in await db.owners.find({"barn_id": barn_id, "id": {"$in": sorted(named)}},
-                                    {"_id": 0, "user_id": 1, "owner_user_id": 1, "linked_user_id": 1,
+                                    {"_id": 0, "id": 1, "user_id": 1, "owner_user_id": 1, "linked_user_id": 1,
                                      "user_ids": 1}).to_list(50):
-        people.update(v for v in (rec.get("user_id"), rec.get("owner_user_id"), rec.get("linked_user_id"),
-                                  *(rec.get("user_ids") or [])) if isinstance(v, str) and v)
-    current = await without_terminated_principals(db, sorted(people))  # an ended minor account has no say
-    return await resolve_minor_recipients(db, barn_id=barn_id, user_ids=current) if current else []
+        own = {v for v in (rec.get("user_id"), rec.get("owner_user_id"), rec.get("linked_user_id"),
+                           *(rec.get("user_ids") or [])) if isinstance(v, str) and v}
+        person_of[rec.get("id")] = own
+        people.update(own)
+    minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(people))
+    minor_ids = {m.get("user_id") for m in minors}
+    minor_records = {rid for rid, own in person_of.items() if own & minor_ids}
+    current = set(await without_terminated_principals(db, sorted(minor_ids)))  # an ended minor account has no say
+    return [m for m in minors if m.get("user_id") in current], minor_records
 
 
 async def _require_owner_side(db, user, horse, barn_id) -> None:
