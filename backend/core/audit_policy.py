@@ -249,6 +249,12 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # fail-open audit.record holds the pass counts. The D-02 role set awaits a Founder
     # classification.
     ("POST", "/api/admin/provider-successions/run"),
+    # routes/provider_dormancy.py (FF-46-R009, section A), behind PROVIDER_FEATURES=dormancy.
+    # One pass for super_admin and platform_admin (the daily job, on demand): it marks providers
+    # quiet for 365 days dormant, withdraws their listing, closes openings they made and tells
+    # owners; it revokes nothing. The plain fail-open audit.record holds the pass counts. The
+    # D-02 role set awaits a Founder classification.
+    ("POST", "/api/admin/provider-dormancy/run"),
     # routes/testimonial_consents.py (FF-45-R005), behind PROVIDER_FEATURES=testimonial_consents.
     # Super_admin and platform_admin record a testimonial consent request for one person,
     # read them, check whether a use is covered, withdraw an unsigned request and record a

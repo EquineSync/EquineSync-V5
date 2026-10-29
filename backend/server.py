@@ -164,6 +164,7 @@ from routes.provider_visit_requests import build_router as build_provider_visit_
 from routes.provider_service_plans import build_router as build_provider_service_plans_router
 from routes.provider_referrals import build_router as build_provider_referrals_router
 from routes.provider_succession import build_router as build_provider_succession_router
+from routes.provider_dormancy import build_router as build_provider_dormancy_router
 from routes.pilot_close_scorecard import build_router as build_pilot_close_scorecard_router
 from routes.testimonial_consents import build_router as build_testimonial_consents_router
 from routes.provider_visit_prep import build_router as build_provider_visit_prep_router
@@ -1006,6 +1007,13 @@ api_router.include_router(build_provider_referrals_router(
 # FF-46-R009 — provider succession, part C: per-horse consent (core/provider_succession.py;
 # founder decision 27 Oct 2026, B17), behind PROVIDER_FEATURES=succession (404 while off).
 api_router.include_router(build_provider_succession_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-46-R009 — provider dormancy, part A (core/provider_dormancy.py; founder decision
+# 27 Oct 2026, B17, 365 days), behind PROVIDER_FEATURES=dormancy (404 while off).
+api_router.include_router(build_provider_dormancy_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

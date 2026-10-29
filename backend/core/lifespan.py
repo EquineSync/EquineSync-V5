@@ -906,6 +906,28 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_PROVIDER_SERVICE_PLAN_SWEEP", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_provider_service_plan_sweep_loop())
 
+        # FF-46-R009 section A (founder B17, 27 Oct 2026): providers quiet for 365 days become dormant
+        # (core/provider_dormancy.run_pass, also on demand at /admin/provider-dormancy/run); a no-op
+        # unless PROVIDER_FEATURES names dormancy.
+        async def _provider_dormancy_loop():
+            await asyncio.sleep(40 * 60)
+            while True:
+                try:
+                    from core import provider_dormancy
+                    if provider_dormancy.enabled():
+                        dormancy_counts = await provider_dormancy.run_pass(db)
+                        if any(dormancy_counts.values()):
+                            logger.info("Provider dormancy pass: %s", dormancy_counts)
+                        if dormancy_counts.get("error"):
+                            runtime_state.mark_job_failure("provider_dormancy")
+                except Exception:
+                    logger.exception("Provider dormancy loop failed")
+                    runtime_state.mark_job_failure("provider_dormancy")
+                await asyncio.sleep(86400)
+
+        if os.environ.get("DISABLE_PROVIDER_DORMANCY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_dormancy_loop())
+
         # Tack loan overdue notices (core/tack_loans.py, FF-25-R008): once per loan past its
         # expected return, to the item's owner side and the borrower. Default off; a no-op
         # unless FACILITY_FEATURES names tack_loans. Management can run it on demand.
