@@ -9,7 +9,10 @@ import { WhoseList, forUser } from "./WhoseList";
 // trainer, barn management, or staff caring for it recommend a recurring
 // supplement, medication or specialized feed. The notice goes through the
 // horse-care message path; nothing is ordered. Bought puts it on the owner's
-// own Recurring orders list.
+// own Recurring orders list. Founder B7-4: the recommendation carries its care
+// instructions; after purchase they show pending, and take effect when delivery
+// is confirmed (a medication only by barn management or the care lead). Care
+// keeps the instruction's state; these cards show it.
 const KINDS = ["supplement", "medication", "feed"];
 const KIND_LABEL = { supplement: "Supplement", medication: "Medication", feed: "Specialized feed" };
 const newId = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -18,10 +21,31 @@ const refusal = (err, fallback) => {
   return typeof detail === "string" ? detail : detail?.message || fallback;
 };
 
+// Where the care instructions stand (Care's state, as Facilities last heard it).
+export function careLabel(rec) {
+  const care = rec?.care;
+  if (!care?.state) return null;
+  if (care.held_reason === "medication_awaits_lead_confirmation") return "Awaiting barn confirmation";
+  return { drafted: "Instructions recommended", pending_delivery: "Instructions pending delivery",
+    active: "In the care plan", withdrawn: "Instructions withdrawn" }[care.state] || null;
+}
+
+function RecDetails({ rec }) {
+  const care = careLabel(rec);
+  return (
+    <>
+      {rec.instructions && <div className="text-equine-ink/80"><span className="text-equine-inkMuted">Care instructions: </span>{rec.instructions}</div>}
+      {rec.note && <div className="text-equine-inkMuted">{rec.note}</div>}
+      {care && <StatusPill tone={rec.care.state === "active" ? "success" : "neutral"}>{care}</StatusPill>}
+    </>
+  );
+}
+
 export function StaffSuppliesCard({ horseId }) {
   const [caps, setCaps] = useState(null);
   const [view, setView] = useState(undefined);  // undefined: loading; null: not available
-  const [form, setForm] = useState({ owner: "", item: "", kind: "supplement", often: "", note: "", url: "" });
+  const [form, setForm] = useState({ owner: "", item: "", kind: "supplement", often: "", instructions: "", note: "", url: "" });
+  const [recs, setRecs] = useState([]);
   const [busy, setBusy] = useState(false);
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
@@ -30,9 +54,12 @@ export function StaffSuppliesCard({ horseId }) {
   const load = useCallback(async () => {
     const mine = ++epoch.current;  // a late answer for a previous horse is dropped
     try {
-      const { data } = await api.get("/consumable-recommendations/owners", { params: { horse_id: horseId } });
+      const [{ data }, sent] = await Promise.all([
+        api.get("/consumable-recommendations/owners", { params: { horse_id: horseId } }),
+        api.get("/consumable-recommendations", { params: { horse_id: horseId } })]);
       if (!live.current || mine !== epoch.current) return;
       setView(data);
+      setRecs(Array.isArray(sent.data) ? sent.data : []);
       setForm((f) => ({ ...f, owner: f.owner || (data.owners?.[0]?.user_id ?? "") }));
     } catch {
       if (live.current && mine === epoch.current) setView(null);
@@ -50,11 +77,12 @@ export function StaffSuppliesCard({ horseId }) {
   // Hidden unless this person may recommend for this horse.
   if (!caps?.enabled || !caps?.may_advise || view === null) return null;
 
-  const ready = form.owner && form.item.trim() && form.often.trim();
+  const ready = form.owner && form.item.trim() && form.often.trim() && form.instructions.trim();
   const send = async () => {
     if (busy || !ready) return;
     const body = { horse_id: horseId, owner_user_id: form.owner, item_name: form.item.trim(), kind: form.kind,
-      how_often: form.often.trim(), note: form.note.trim() || null, purchase_url: form.url.trim() || null };
+      how_often: form.often.trim(), instructions: form.instructions.trim(), note: form.note.trim() || null,
+      purchase_url: form.url.trim() || null };
     const key = JSON.stringify(body);
     if (attempt.current.key !== key) attempt.current = { key, id: newId("crec") };
     setBusy(true);
@@ -63,12 +91,34 @@ export function StaffSuppliesCard({ horseId }) {
       attempt.current = { key: "", id: "" };
       const reached = data?.notice?.outcome === "sent";
       toast[reached ? "success" : "error"](reached ? "Recommendation sent." : "Saved, but the owner could not be messaged about it.");
-      setForm((f) => ({ ...f, item: "", often: "", note: "", url: "" }));
+      setForm((f) => ({ ...f, item: "", often: "", instructions: "", note: "", url: "" }));
     } catch (err) {
       toast.error(refusal(err, "Could not send the recommendation."));
     } finally {
+      await load();
       setBusy(false);
     }
+  };
+  const confirm = async (rec) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/consumable-recommendations/${rec.id}/delivered`);
+      toast.success(careLabel(data) || "Delivery recorded.");
+    } catch (err) {
+      toast.error(refusal(err, "Could not record the delivery. Refreshed."));
+    } finally {
+      await load();
+      setBusy(false);
+    }
+  };
+  // A bought item waits for delivery; a medication someone else reported waits for a barn lead.
+  const action = (r) => {
+    if (r.status !== "bought") return null;
+    if (!r.delivered_by) return "Confirm delivered";
+    if (r.kind === "medication" && !r.lead_confirmed_by && caps.may_confirm_medication
+      && r.care?.state !== "active") return "Confirm medication arrived";
+    return null;
   };
 
   return (
@@ -92,12 +142,29 @@ export function StaffSuppliesCard({ horseId }) {
             onChange={(e) => setForm((f) => ({ ...f, item: e.target.value }))} />
           <input className="input" value={form.often} maxLength={120} placeholder="How often, e.g. one scoop daily" aria-label="How often"
             onChange={(e) => setForm((f) => ({ ...f, often: e.target.value }))} />
+          <textarea className="input sm:col-span-2" value={form.instructions} maxLength={2000} rows={3}
+            placeholder="Care instructions, e.g. one scoop in the evening feed" aria-label="Care instructions"
+            onChange={(e) => setForm((f) => ({ ...f, instructions: e.target.value }))} />
           <input className="input sm:col-span-2" value={form.note} maxLength={1000} placeholder="Why (optional)" aria-label="Why this supply"
             onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))} />
           <input className="input sm:col-span-2" value={form.url} maxLength={500} placeholder="https:// shop link (optional)" aria-label="Purchase link"
             onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))} />
           <button type="button" className="btn-primary" disabled={busy || !ready} onClick={send} data-testid="staff-supplies-send">Send recommendation</button>
         </div>
+      )}
+      {recs.length > 0 && (
+        <ul className="space-y-2 mt-4 border-t border-equine-hairline pt-3" aria-label="Recommended for this horse">
+          {recs.map((r) => (
+            <li key={r.id} className="text-[13px]" data-testid={`staff-supply-rec-${r.id}`}>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-equine-ink font-medium">{r.item_name}</span>
+                <span className="text-equine-inkMuted">{KIND_LABEL[r.kind] || r.kind} · {r.how_often} · {r.status === "open" ? "awaiting the owner" : r.status === "bought" ? (r.delivered_by ? "delivered" : "bought") : "not needed"}</span>
+                {action(r) && <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => confirm(r)}>{action(r)}</button>}
+              </div>
+              <RecDetails rec={r} />
+            </li>
+          ))}
+        </ul>
       )}
     </Card>
   );
@@ -165,6 +232,8 @@ export function RecurringOrdersCard({ horses = [] }) {
       setBusy(false);
     }
   };
+  const delivered = (row) => run(() => api.post(`/consumable-recommendations/${row.id}/delivered`),
+    (res) => careLabel(res?.data) || "Delivery recorded.", "Could not record the delivery. Refreshed.");
   const decide = (row, status) => run(() => api.post(`/consumable-recommendations/${row.id}/decision`, { status }),
     (res) => status !== "bought" ? "Marked not needed."
       : res?.data?.recurring_order_id ? "Added to the recurring orders." : "Marked bought. It will be added to the recurring orders shortly.",
@@ -186,7 +255,9 @@ export function RecurringOrdersCard({ horses = [] }) {
   };
   // Only the recommendations for the list shown: a minor's on theirs, everything else on mine.
   const minorIds = (caps.managed_minors || []).map((m) => m.user_id);
-  const open = recs.filter((r) => r.status === "open"
+  // Still to act on, or a medication delivered but waiting for the barn to confirm it (shown as pending).
+  const waiting = (r) => r.status === "bought" && (!r.delivered_by || (r.kind === "medication" && r.care?.state !== "active"));
+  const open = recs.filter((r) => (r.status === "open" || waiting(r))
     && (whose ? r.owner_user_id === whose : !minorIds.includes(r.owner_user_id)));
 
   return (
@@ -202,15 +273,18 @@ export function RecurringOrdersCard({ horses = [] }) {
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-equine-ink font-medium">{r.item_name}</span>
                 <span className="text-equine-inkMuted">{KIND_LABEL[r.kind] || r.kind} · {r.how_often} · for {r.horse_name} · from {r.from_name}</span>
-                <StatusPill tone="info">Recommended</StatusPill>
+                <StatusPill tone="info">{r.status === "open" ? "Recommended" : "Bought"}</StatusPill>
               </div>
-              {r.note && <div className="text-equine-inkMuted">{r.note}</div>}
+              <RecDetails rec={r} />
               <OutsideLink url={r.purchase_url} site={r.purchase_site} />
-              {!caps.read_only && (
+              {!caps.read_only && r.status === "open" && (
                 <div className="flex gap-2 mt-1">
                   <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "bought")}>I bought it</button>
                   <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "not_needed")}>Not needed</button>
                 </div>
+              )}
+              {!caps.read_only && r.status === "bought" && !r.delivered_by && (
+                <button type="button" className="btn-secondary text-[12px] mt-1" disabled={busy} onClick={() => delivered(r)}>It has arrived</button>
               )}
             </li>
           ))}

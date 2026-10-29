@@ -29,10 +29,13 @@ test("staff send a recurring-supply recommendation with how often and a link", a
   fireEvent.change(screen.getByLabelText("Recommended supply"), { target: { value: "Ulcer paste" } });
   expect(screen.getByTestId("staff-supplies-send")).toBeDisabled();  // how often is required
   fireEvent.change(screen.getByLabelText("How often"), { target: { value: "One tube daily for 28 days" } });
+  expect(screen.getByTestId("staff-supplies-send")).toBeDisabled();  // the care instructions travel with it (B7-4)
+  fireEvent.change(screen.getByLabelText("Care instructions"), { target: { value: "One tube before breakfast." } });
   fireEvent.change(screen.getByLabelText("Purchase link"), { target: { value: "https://shop.example.com/paste" } });
   fireEvent.click(screen.getByTestId("staff-supplies-send"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/consumable-recommendations", expect.objectContaining({
     horse_id: "h1", owner_user_id: "o1", item_name: "Ulcer paste", kind: "medication", how_often: "One tube daily for 28 days",
+    instructions: "One tube before breakfast.",
     purchase_url: "https://shop.example.com/paste", request_id: expect.stringMatching(/^crec-/) })));
 });
 
@@ -124,4 +127,61 @@ test("switching lists clears the horse and shows only that list's recommendation
   fireEvent.click(screen.getByTestId("recurring-order-add"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/recurring-orders", expect.objectContaining({ horse_id: null }),
     { params: { for_user_id: "m1" } }));
+});
+
+
+// Founder B7-4: instructions travel with the recommendation; delivery makes them take effect (medication: a barn lead).
+test("staff confirm a delivery, and a barn lead confirms a medication someone else reported", async () => {
+  const BOUGHT = { ...REC, id: "crec_b", status: "bought", delivered_by: null, care: { state: "pending_delivery" } };
+  const HELD = { ...REC, id: "crec_h", kind: "medication", item_name: "Ulcer paste", status: "bought",
+    delivered_by: { id: "o1" }, lead_confirmed_by: null, care: { state: "pending_delivery", held_reason: "medication_awaits_lead_confirmation" } };
+  api.get.mockImplementation((url, config) => Promise.resolve({ data: url.endsWith("/capabilities")
+    ? { enabled: true, may_advise: true, may_confirm_medication: true }
+    : url.endsWith("/owners") ? OWNERS : config?.params?.horse_id ? [BOUGHT, HELD] : [] }));
+  api.post.mockResolvedValue({ data: { care: { state: "active" } } });
+  render(<StaffSuppliesCard horseId="h1" />);
+  expect(await screen.findByTestId("staff-supply-rec-crec_h")).toHaveTextContent("Awaiting barn confirmation");
+  fireEvent.click(screen.getByText("Confirm medication arrived"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/consumable-recommendations/crec_h/delivered"));
+  await waitFor(() => expect(screen.getByText("Confirm delivered")).toBeEnabled());
+  fireEvent.click(screen.getByText("Confirm delivered"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/consumable-recommendations/crec_b/delivered"));
+});
+
+test("a staff member who is not a barn lead is not offered the medication confirmation", async () => {
+  const HELD = { ...REC, id: "crec_h", kind: "medication", status: "bought", delivered_by: { id: "o1" }, lead_confirmed_by: null,
+    care: { state: "pending_delivery", held_reason: "medication_awaits_lead_confirmation" } };
+  api.get.mockImplementation((url, config) => Promise.resolve({ data: url.endsWith("/capabilities")
+    ? { enabled: true, may_advise: true, may_confirm_medication: false }
+    : url.endsWith("/owners") ? OWNERS : config?.params?.horse_id ? [HELD] : [] }));
+  render(<StaffSuppliesCard horseId="h1" />);
+  expect(await screen.findByTestId("staff-supply-rec-crec_h")).toHaveTextContent("Awaiting barn confirmation");
+  expect(screen.queryByText("Confirm medication arrived")).toBeNull();
+});
+
+test("the owner sees the care instructions and says a bought item has arrived", async () => {
+  const BOUGHT = { ...REC, id: "crec_b", status: "bought", delivered_by: null, instructions: "One scoop in the evening feed.",
+    care: { state: "pending_delivery" } };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true }
+    : url === "/recurring-orders" ? [] : [BOUGHT] }));
+  api.post.mockResolvedValue({ data: { care: { state: "active" } } });
+  const { toast } = require("sonner");
+  render(<RecurringOrdersCard />);
+  const row = await screen.findByTestId("supply-rec-crec_b");
+  expect(row).toHaveTextContent("Care instructions: One scoop in the evening feed.");
+  expect(row).toHaveTextContent("Instructions pending delivery");
+  expect(screen.queryByText("I bought it")).toBeNull();
+  fireEvent.click(screen.getByText("It has arrived"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/consumable-recommendations/crec_b/delivered"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("In the care plan"));
+});
+
+test("an owner still sees a medication they reported, waiting for the barn to confirm it", async () => {
+  const HELD = { ...REC, id: "crec_h", kind: "medication", item_name: "Ulcer paste", status: "bought", delivered_by: { id: "o1" },
+    care: { state: "pending_delivery", held_reason: "medication_awaits_lead_confirmation" } };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true }
+    : url === "/recurring-orders" ? [] : [HELD] }));
+  render(<RecurringOrdersCard />);
+  expect(await screen.findByTestId("supply-rec-crec_h")).toHaveTextContent("Awaiting barn confirmation");
+  expect(screen.queryByText("It has arrived")).toBeNull();
 });
