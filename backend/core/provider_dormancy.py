@@ -169,24 +169,38 @@ def _linked_only_to(entry: Dict[str, Any], provider: Dict[str, Any]) -> bool:
     return bool(ids) or bool(email)
 
 
-# An owner record's own people; never its account_user_id (a payer or account link is not the owner, B7-5).
+# An owner record's own people. Its account_user_id counts only on an adult's record, as Care's
+# speaks_for_horse reads it: on a minor's record a payer or account link is never the owner (B7-5), and only
+# the minor's verified guardians decide (lead, 29 Oct 2026, matching Care).
 OWNER_RECORD_PEOPLE = ("user_id", "owner_user_id", "linked_user_id")
+
+
+def _record_own(rec: Dict[str, Any]) -> set:
+    return {v for v in [rec.get(f) for f in OWNER_RECORD_PEOPLE] + list(rec.get("user_ids") or [])
+            if isinstance(v, str) and v}
 
 
 async def _owner_people(db, horse: Dict[str, Any]) -> List[str]:
     """The user ids who own the horse. A horse's owner fields hold user ids or ids of owner records
     (``owners`` in the horse's barn); a record stands for its own people, as Care's _minor_owners
-    (core/care_item_instructions.py) reads it."""
+    (core/care_item_instructions.py) reads it, and an adult's record also for its account holder."""
     named = _owner_ids(horse)
     if not named:
         return []
     records = await db.owners.find({"barn_id": horse.get("barn_id"), "id": {"$in": named}},
-                                   {"_id": 0, "id": 1, "user_ids": 1, **{f: 1 for f in OWNER_RECORD_PEOPLE}}
-                                   ).to_list(50)
+                                   {"_id": 0, "id": 1, "user_ids": 1, "account_user_id": 1,
+                                    **{f: 1 for f in OWNER_RECORD_PEOPLE}}).to_list(50)
     people = set(named) - {r.get("id") for r in records}
+    own_of = {r.get("id"): _record_own(r) for r in records}
+    everyone = sorted(set().union(*own_of.values())) if own_of else []
+    minors = {m.get("user_id") for m in await resolve_minor_recipients(
+        db, barn_id=horse.get("barn_id") or "", user_ids=everyone)} if everyone else set()
     for rec in records:
-        people.update(v for v in [rec.get(f) for f in OWNER_RECORD_PEOPLE] + list(rec.get("user_ids") or [])
-                      if isinstance(v, str) and v)
+        own = own_of[rec.get("id")]
+        people.update(own)
+        account = rec.get("account_user_id")
+        if not (own & minors) and isinstance(account, str) and account:   # an adult's record (Care's rule)
+            people.add(account)
     # Only accounts decide: an id that names neither a found record nor a user (a record in another barn, a horse
     # that moved) is nobody's to be told.
     return sorted(await db.users.distinct("id", {"id": {"$in": sorted(people)}})) if people else []
