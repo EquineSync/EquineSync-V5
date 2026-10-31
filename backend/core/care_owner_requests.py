@@ -242,6 +242,8 @@ async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> 
 def _one_off(item: Dict[str, Any]) -> bool:
     """Founder, 31 Oct 2026: owners ask for one-off services only. Monthly or recurring items (board
     and the like) change through barn management."""
+    if item.get("category") == "board":  # a board level, however its billing kind is set
+        return False
     return (item.get("billing_kind") or "per_occurrence") == "per_occurrence"
 
 

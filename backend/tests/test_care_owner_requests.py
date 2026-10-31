@@ -28,7 +28,11 @@ def _db():
         {"id": "svc-old", "barn_id": "barn-1", "description": "Retired", "unit_amount": 10.0, "active": False},
         {"id": "svc-b2", "barn_id": "barn-2", "description": "Elsewhere", "unit_amount": 5.0, "active": True},
         {"id": "svc-board", "barn_id": "barn-1", "description": "Full board", "unit_amount": 900.0, "active": True,
-         "billing_kind": "recurring", "category": "board"}])
+         "billing_kind": "recurring", "category": "board"},
+        {"id": "svc-fly", "barn_id": "barn-1", "description": "Monthly fly spray", "unit_amount": 20.0, "active": True,
+         "billing_kind": "recurring"},
+        {"id": "svc-board-flipped", "barn_id": "barn-1", "description": "Pasture board", "unit_amount": 400.0,
+         "active": True, "billing_kind": "per_occurrence", "category": "board"}])
     db.seed("horse_documents", [
         {"id": "doc-1", "horse_id": "horse-2", "barn_id": "barn-1", "uploaded_by_user_id": "owner-1",
          "status": "uploaded", "title": "Vet note"},
@@ -219,5 +223,6 @@ def test_monthly_items_are_not_requestable(on):
     db = _db()
     items = _client(db, OWNER).get("/api/horses/horse-2/care-requests/services").json()["items"]
     assert [i["catalog_item_id"] for i in items] == ["svc-clip"]  # board is managed by the barn, not requested
-    r = _post(db, request_id="req-board1", category="service", details="x", service={"catalog_item_id": "svc-board"})
-    assert r.status_code == 422 and r.json()["detail"]["code"] == "care_request_unknown_service"
+    for item in ("svc-board", "svc-fly", "svc-board-flipped"):  # recurring by kind, or a board level by category
+        r = _post(db, request_id=f"req-{item}", category="service", details="x", service={"catalog_item_id": item})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "care_request_unknown_service", item
