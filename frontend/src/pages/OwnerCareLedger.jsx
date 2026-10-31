@@ -37,6 +37,17 @@ const CARE_STATUS_COPY = {
   barn_reviewing:       { label: "Barn team reviewing", message: "The barn team is reviewing care for this horse." },
   follow_up_available:  { label: "Follow-up in progress", message: "Your follow-up is with the barn team." },
 };
+// FF-11-R006: what is open and when care was last recorded, never a conclusion from what is missing.
+function careStateCopy(state) {
+  if (!state) return null;
+  if (state.state === "alerts_open") return { label: "Barn team reviewing", message: "The barn team is reviewing an open alert for this horse." };
+  if (state.state === "owner_request_open") return { label: "Follow-up in progress", message: "Your follow-up is with the barn team." };
+  if (state.state !== "nothing_open") return null;
+  const last = state.last_recorded_at
+    ? `The most recent care record is from ${fmtDateTime(state.last_recorded_at)}.`
+    : "No care has been recorded for this horse yet.";
+  return { label: "Care overview", message: `No open alerts or requests are recorded. ${last} This is not a statement about your horse's health.` };
+}
 
 const REQUEST_TYPES = [
   { value: "question",            label: "General question" },
@@ -195,7 +206,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   if (err)   return <div className="p-6 text-equine-inkMuted space-y-4" data-testid="owner-care-error"><p role="alert">{err}</p><Link to={backTo} className="underline">{backLabel}</Link><button type="button" onClick={refetch} className="btn-secondary">Try again</button></div>;
   if (!data) return <div className="p-6 text-equine-inkMuted" data-testid="owner-care-loading">Loading…</div>;
 
-  const statusCopy = CARE_STATUS_COPY[data.care_status] || { label: "Status unavailable", message: "Current care status could not be confirmed. Ask the barn to review it." };
+  const statusCopy = careStateCopy(data.care_state) || CARE_STATUS_COPY[data.care_status] || { label: "Status unavailable", message: "Current care status could not be confirmed. Ask the barn to review it." };
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-care-ledger">
@@ -214,6 +225,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <section
         data-testid="owner-care-status"
         data-status={data.care_status}
+        data-state={data.care_state?.state}
         className="rounded-lg border border-equine-silver/15 bg-equine-black/40 p-5"
       >
         <div className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 mb-1">
