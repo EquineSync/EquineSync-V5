@@ -41,7 +41,8 @@ def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
                           "shift_briefing", "day_plan_summary", "lesson_prep_summary", "horse_week_summary", "agreement_explanation",
-                          "equipment_comparison"}
+                          "equipment_comparison", "shift_changes_summary"}
+    assert set(by_id["shift_changes_summary"]["roles"]) == {"admin", "barn_manager"}  # B4: barn managers
     assert set(by_id["horse_week_summary"]["roles"]) == {"horse_owner"}  # O1: owners with paid coverage (B26c)
     assert set(by_id["lesson_prep_summary"]["roles"]) == {"trainer"}  # T1: the lesson's own trainer only
     # FF-38-R011 B1 (founder B23): barn owners and managers, and grooms for their own tasks.
@@ -84,7 +85,7 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
         "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "agreement_explanation",
                     "equipment_comparison"],
         "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                 "shift_briefing", "day_plan_summary", "agreement_explanation", "equipment_comparison"],
+                 "shift_briefing", "day_plan_summary", "shift_changes_summary", "agreement_explanation", "equipment_comparison"],
         "rider": [], "document": [],
     }
 
@@ -110,7 +111,7 @@ def test_each_role_sees_only_its_eligible_lanes_with_truthful_states():
     assert states == {"draft_extraction": "available", "inventory_supply": "available", "work_task_repair": "available",
                       "billing_invoice_preparation": "not_activated", "care_checklist": "available",
                       "shift_briefing": "not_activated", "day_plan_summary": "not_activated", "agreement_explanation": "not_activated",
-                      "equipment_comparison": "not_activated"}
+                      "equipment_comparison": "not_activated", "shift_changes_summary": "not_activated"}
     groom = {lane["id"] for lane in lanes_for("groom").json()["lanes"]}
     # Agreement explanations follow AI-drafting admission for any party (founder 28 Oct 2026).
     assert groom == {"draft_extraction", "inventory_supply", "work_task_repair", "day_plan_summary", "agreement_explanation"}
