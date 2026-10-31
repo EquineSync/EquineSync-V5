@@ -49,7 +49,8 @@ def expiry_key(purchase: Dict[str, Any]) -> str:
 def _result(outcome: str, purchase_id: str, credits: int = 0, entry_id: Optional[str] = None,
             notice_pending: bool = False) -> Dict[str, Any]:
     """``notice_pending`` is true when the trainer's refund-due notice is still owed after this
-    call (its write failed), so the caller can count it as a failure and call again."""
+    call (its write failed, or its refund-due entry cannot be found and needs a person), so the
+    caller can count it as a failure and call again."""
     return {"outcome": outcome, "purchase_id": purchase_id, "credits": int(credits), "entry_id": entry_id,
             "notice_pending": bool(notice_pending)}
 

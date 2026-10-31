@@ -260,3 +260,26 @@ def test_racing_resends_and_a_moved_on_purchase_still_give_exactly_one_notice(_r
         assert await db.notifications.count_documents({"event_type": "trainer_package.expiry_refund_due"}) == 1
         assert (await _row(db, "tpp_race"))["expiry_notice_pending"] is False
     _scenario(check)
+
+
+class _NoticeWritesAlwaysFail(_NoticeWriteFails):
+    def __getattr__(self, name):
+        self.failed = False  # every notice write is lost
+        return super().__getattr__(name)
+
+
+def test_notice_pending_reports_what_is_still_owed(_require_mongo):
+    async def check(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_due", remaining=1, at_expiry="refund", refund_form="cash"),
+            _purchase("tpp_forfeit"),
+            _purchase("tpp_nobody", remaining=1, at_expiry="refund", refund_form="cash", trainer_user_id=None)])
+        broken = _NoticeWritesAlwaysFail(db)
+        assert (await X.apply_expiry(broken, "tpp_due", now=NOW))["notice_pending"] is True
+        assert (await X.apply_expiry(broken, "tpp_due", now=NOW))["notice_pending"] is True  # still owed
+        assert (await X.apply_expiry(db, "tpp_due", now=NOW))["notice_pending"] is False    # written at last
+        for pid in ("tpp_forfeit", "tpp_nobody"):
+            first = await X.apply_expiry(db, pid, now=NOW)
+            assert first["notice_pending"] is False
+            assert (await X.apply_expiry(db, pid, now=NOW))["notice_pending"] is False
+    _scenario(check)
