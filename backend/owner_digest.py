@@ -7,6 +7,9 @@ around the user's editorial direction:
   - concise summaries · meaningful updates · soft hierarchy
 Exclusions are explicit (per OWNER_VISIBLE_CATEGORIES in task_engine):
   no stall cleaning, no turnout-only, no internal staffing chatter.
+Founder, 31 Oct 2026 15:21Z: every care item reaches the owner. Categories
+with no line of their own are counted as recorded (never described, no
+notes or titles) beside the existing lines.
 """
 from __future__ import annotations
 
@@ -23,6 +26,9 @@ from routes.owner import _friendly_title  # DRY: shared owner-facing title human
 logger = logging.getLogger(__name__)
 
 OWNER_DIGEST_CATEGORIES = {"medication", "farrier", "vet", "rehab", "feed"}
+# Categories with no phrase of their own, counted in the "Also recorded" line.
+RECORDED_CARE_LABELS = {"feed": "feeding", "turnout_out": "turnout", "turnout_in": "bringing in",
+                        "stall_clean": "stall cleaning", "custom": "other care"}
 
 
 def _now() -> datetime:
@@ -167,10 +173,33 @@ def _upcoming_phrase(tasks: List[dict], horse_name: str) -> Optional[str]:
     return " ".join(lines) if lines else None
 
 
+def _recorded_care_phrase(events: List[dict]) -> Optional[str]:
+    """Closing records in the categories without a line of their own: a count per category, with the
+    skipped or refused ones said. A partial is progress, not a record of its own; a voided record is not counted."""
+    voided = {(e.get("payload_snapshot") or {}).get("voided_completion_id")
+              for e in events if e.get("event_type") == "task.voided"} - {None}
+    counts: Dict[str, list] = {}
+    for e in events:
+        label = RECORDED_CARE_LABELS.get(e.get("category"))
+        if not label or e.get("event_type") not in ("task.completed", "task.skipped"):
+            continue
+        if (e.get("payload_snapshot") or {}).get("completion_id") in voided:
+            continue
+        tally = counts.setdefault(label, [0, 0])
+        tally[0] += 1
+        tally[1] += e["event_type"] == "task.skipped"
+    if not counts:
+        return None
+    parts = [f"{label} ({counts[label][0]}, {counts[label][1]} skipped or refused)" if counts[label][1]
+             else f"{label} ({counts[label][0]})" for label in RECORDED_CARE_LABELS.values() if label in counts]
+    return "Also recorded today: " + ", ".join(parts) + "."
+
+
 def compose_horse_section(horse: dict, events_24h: List[dict],
                           events_7d_meds: List[dict],
                           upcoming_7d: List[dict],
-                          events_7d_all: Optional[List[dict]] = None) -> Optional[dict]:
+                          events_7d_all: Optional[List[dict]] = None,
+                          recorded_24h: Optional[List[dict]] = None) -> Optional[dict]:
     """Returns {horse_name, lines: [string], muted: bool} or None if nothing meaningful.
 
     If `events_7d_all` is provided, an optional calm 7-day pulse line may
@@ -204,6 +233,11 @@ def compose_horse_section(horse: dict, events_24h: List[dict],
 
     if not lines:
         return None
+
+    # The rest of the day's recorded care, counted. It joins a section; it does not make one.
+    recorded = _recorded_care_phrase(events_24h if recorded_24h is None else recorded_24h)
+    if recorded:
+        lines.append(recorded)
 
     # Optional wellness-pulse line (observational, restrained — only added
     # when there's something meaningful to say AND the section already has
@@ -256,6 +290,20 @@ async def build_digest_for_owner(db, owner_user_id: str,
     ).sort("occurred_at", -1)
     events_24h = await events_24h_cursor.to_list(500)
 
+    # 2b. The rest of the day's recorded care, counted in its own read so it never crowds out the lines above;
+    # voids too, so a withdrawn record is not counted. Small projection: no titles or notes are read.
+    recorded_24h = await db.task_events.find(
+        {
+            "barn_id": owner_barn,
+            "subject_horse_ids": {"$in": horse_ids},
+            "category": {"$in": sorted(RECORDED_CARE_LABELS)},
+            "event_type": {"$in": ["task.completed", "task.skipped", "task.voided"]},
+            "occurred_at": {"$gte": _iso(since_24h)},
+        },
+        {"_id": 0, "category": 1, "event_type": 1, "subject_horse_ids": 1,
+         "payload_snapshot.completion_id": 1, "payload_snapshot.voided_completion_id": 1},
+    ).to_list(5000)
+
     # 3. Medication events over the last 7d for the "completed all this week" line
     events_7d_meds = await db.task_events.find(
         {
@@ -301,7 +349,8 @@ async def build_digest_for_owner(db, owner_user_id: str,
         e7 = [e for e in events_7d_meds if h["id"] in (e.get("subject_horse_ids") or [])]
         e7_all = [e for e in events_7d_all if h["id"] in (e.get("subject_horse_ids") or [])]
         up = [t for t in upcoming if h["id"] in (t.get("linked_horse_ids") or [])]
-        sec = compose_horse_section(h, e24, e7, up, events_7d_all=e7_all)
+        rec = [e for e in recorded_24h if h["id"] in (e.get("subject_horse_ids") or [])]
+        sec = compose_horse_section(h, e24, e7, up, events_7d_all=e7_all, recorded_24h=rec)
         if sec:
             sections.append(sec)
 
