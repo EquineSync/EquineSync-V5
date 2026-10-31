@@ -1257,14 +1257,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 matching=[item for item in events if item.get("id")==event_id_to_restore and item.get("lesson_id")==lesson_id and not item.get("restored")]
                 if len(matching)!=1:
                     coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Exact allocation evidence needs review.")
-                restored=int(purchase.get("lesson_credits_remaining") or 0)+1
-                maximum=int(purchase.get("lesson_credits_total") or 0)-int(purchase.get("refunded_credits") or 0)
-                if restored>maximum:
+                # FF-14-R006: after expiry was applied the returned credit is an
+                # expired one; it follows the purchase's at-expiry terms (Finance).
+                from core import trainer_package_expiry as package_expiry
+                returned=package_expiry.returned_credit(purchase,lesson_id=lesson_id,at=now)
+                restored=int(purchase.get("lesson_credits_remaining") or 0)+(0 if returned else 1)
+                expired_after=package_expiry.expired_out(purchase)+(1 if returned else 0)
+                if restored+int(purchase.get("refunded_credits") or 0)+expired_after>int(purchase.get("lesson_credits_total") or 0):
                     coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Restoring this lesson would exceed the purchased balance.")
                 revised=[{**item,"restored":True,"restored_at":now} if item.get("id")==event_id_to_restore else item for item in events]
+                credit_update={"$set":{"lesson_credits_remaining":restored,"lesson_credit_events":revised,"updated_at":now,
+                    **({} if returned else {"status":"active","depleted_at":None})},**(returned or {})}
                 changed=await db.trainer_package_purchases.update_one(barn_filter(user,{"id":purchase_id,
                     "lesson_credits_remaining":purchase["lesson_credits_remaining"],"financial_effect":None,"lesson_credit_events":events}),
-                    {"$set":{"lesson_credits_remaining":restored,"lesson_credit_events":revised,"status":"active","depleted_at":None,"updated_at":now}},session=session)
+                    credit_update,session=session)
                 if changed.matched_count!=1:
                     coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Package credits changed; refresh status.")
                 restore={"trainer_package_purchase_id":purchase_id,"lesson_credits_remaining":restored}

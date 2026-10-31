@@ -168,7 +168,11 @@ def refund_plan(purchase: dict, credits_to_refund: int) -> dict:
     total = int(purchase.get("lesson_credits_total") or 0)
     remaining = int(purchase.get("lesson_credits_remaining") or 0)
     already_refunded_credits = int(purchase.get("refunded_credits") or 0)
-    consumed = total - remaining - already_refunded_credits
+    # Credits taken out at expiry (FF-14-R006) were neither used nor refunded
+    # here: they never count as consumed, and they are not in `remaining`, so
+    # they can never be refunded through this plan.
+    expired_out = int(purchase.get("forfeited_credits") or 0) + int(purchase.get("refund_due_credits") or 0)
+    consumed = total - remaining - already_refunded_credits - expired_out
     credits_to_refund = int(credits_to_refund)
     if total <= 0 or remaining <= 0:
         raise ValueError("nothing left to refund on this purchase")

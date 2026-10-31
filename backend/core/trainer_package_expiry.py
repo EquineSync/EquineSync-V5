@@ -1,0 +1,198 @@
+"""What happens to a trainer package's lesson credits when they expire (FF-14-R006).
+
+Training (core/package_terms.py, PR #769) snapshots each purchase's expiry terms
+and stops expired credits covering lessons. This module is Finance's half: it
+takes the expired credits out of the balance, so they can never cover a lesson
+or become refundable afterwards, and records what the trainer's terms say happens
+to them. Founder, 31 Oct 2026 05:29Z:
+
+- ``forfeit`` (the default): the credits move into ``forfeited_credits``.
+- ``refund``: the credits move into ``refund_due_credits`` and the trainer is
+  told. Nothing is paid here. The trainer confirms the refund later, as cash
+  through the existing trainer-package refund path or as account credit, which
+  the trainer chooses what it can be spent on and which carries no fee.
+
+``apply_expiry`` is the one call Training's at-expiry sweep makes. It reads the
+purchase's own snapshot (never terms from a caller) and is idempotent on
+(purchase, terms version, expiry instant): every terminal outcome writes
+``expiry_applied_key``, so a repeat or a concurrent call returns the first
+outcome and moves nothing twice. No Stripe call is made anywhere in this module.
+"""
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+from core import package_terms
+
+logger = logging.getLogger("equinesync.trainer_package_expiry")
+REVIEWS = "trainer_package_expiry_reviews"
+APPLICABLE_STATUSES = ("active", "depleted")
+
+FORFEITED = "forfeited"
+REFUND_DUE = "refund_due"
+ALREADY_APPLIED = "already_applied"
+NOT_DUE = "not_due"
+NOTHING_LEFT = "nothing_left"
+UNREADABLE = "unreadable"
+CONFLICT = "conflict"
+
+
+def expiry_key(purchase: Dict[str, Any]) -> str:
+    """The idempotency key: a deliberate change to the terms or the expiry instant is a new key."""
+    terms = purchase.get("credit_expiry") if isinstance(purchase.get("credit_expiry"), dict) else {}
+    return f"{terms.get('terms_version')}:{purchase.get('credit_expires_at')}"
+
+
+def _result(outcome: str, purchase_id: str, credits: int = 0, entry_id: Optional[str] = None) -> Dict[str, Any]:
+    return {"outcome": outcome, "purchase_id": purchase_id, "credits": int(credits), "entry_id": entry_id}
+
+
+def _unreadable_reason(purchase: Dict[str, Any]) -> Optional[str]:
+    """Why the purchase's expiry cannot be acted on, or None when it can."""
+    if purchase.get("credit_expiry_unreadable"):
+        return "terms_unreadable_at_activation"
+    terms = purchase.get("credit_expiry")
+    if terms.get("at_expiry") not in package_terms.AT_EXPIRY:
+        return "at_expiry_unknown"
+    if terms.get("at_expiry") == "refund" and terms.get("refund_form") not in package_terms.REFUND_FORMS:
+        return "refund_form_unknown"
+    if package_terms._instant(purchase.get("credit_expires_at")) is None:
+        return "expiry_instant_unreadable"
+    if not isinstance(purchase.get("lesson_credits_remaining"), int) or purchase["lesson_credits_remaining"] < 0:
+        return "balance_unreadable"
+    return None
+
+
+def _scope(purchase: Dict[str, Any], key: str) -> Dict[str, Any]:
+    """The exact purchase that was read: same balance, no held refund, expiry not yet applied."""
+    return {"id": purchase["id"], "lesson_credits_remaining": purchase.get("lesson_credits_remaining"),
+            "expiry_applied_key": {"$ne": key},
+            "$or": [{"financial_effect": None}, {"financial_effect": {"$exists": False}}]}
+
+
+def _stamp(key: str, outcome: str, at: str, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    return {"expiry_applied_key": key, "expiry_outcome": outcome, "expiry_applied_at": at, "updated_at": at, **(extra or {})}
+
+
+async def apply_expiry(db, purchase_id: str, *, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Apply the purchase's own at-expiry terms once. See the module docstring for the outcomes."""
+    now = now or datetime.now(timezone.utc)
+    at = now.isoformat()
+    purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+    if not purchase:
+        return _result(NOT_DUE, purchase_id)
+    terms = purchase.get("credit_expiry")
+    if not (isinstance(terms, dict) and terms.get("expires")) and not purchase.get("credit_expiry_unreadable"):
+        return _result(NOT_DUE, purchase_id)
+    if purchase.get("status") not in APPLICABLE_STATUSES:
+        return _result(NOT_DUE, purchase_id)
+    key = expiry_key(purchase)
+    if purchase.get("expiry_applied_key") == key:
+        return _result(ALREADY_APPLIED, purchase_id, purchase.get("expiry_applied_credits") or 0,
+                       purchase.get("expiry_applied_entry_id"))
+
+    reason = _unreadable_reason(purchase) if isinstance(terms, dict) or purchase.get("credit_expiry_unreadable") else None
+    if reason:
+        # Recorded once and set aside for a person; nothing moves. Whoever repairs the
+        # terms clears expiry_applied_key so the next sweep reconsiders the purchase.
+        changed = await db.trainer_package_purchases.update_one(
+            {"id": purchase_id, "expiry_applied_key": {"$ne": key}},
+            {"$set": _stamp(key, UNREADABLE, at, {"expiry_unreadable_reason": reason})})
+        if changed.matched_count == 1:
+            await db[REVIEWS].update_one(
+                {"_id": f"{purchase_id}:{key}"},
+                {"$setOnInsert": {"purchase_id": purchase_id, "trainer_user_id": purchase.get("trainer_user_id"),
+                                  "key": key, "reason": reason, "recorded_at": at}},
+                upsert=True)
+            logger.warning("trainer package %s expiry needs review: %s", purchase_id, reason)
+        return _result(UNREADABLE, purchase_id)
+
+    ends = package_terms._instant(purchase.get("credit_expires_at"))
+    if now < ends:
+        return _result(NOT_DUE, purchase_id)
+    remaining = purchase["lesson_credits_remaining"]
+    if remaining == 0:
+        changed = await db.trainer_package_purchases.update_one(
+            _scope(purchase, key), {"$set": _stamp(key, NOTHING_LEFT, at, {"expiry_applied_credits": 0})})
+        return _result(NOTHING_LEFT if changed.matched_count == 1 else CONFLICT, purchase_id)
+    if terms["at_expiry"] == "forfeit":
+        return await forfeit(db, purchase, key=key, now=now)
+    return await record_refund_due(db, purchase, key=key, refund_form=terms["refund_form"], now=now)
+
+
+async def forfeit(db, purchase: Dict[str, Any], *, key: str, now: datetime) -> Dict[str, Any]:
+    """Move every remaining credit into forfeited_credits, with an append-only record."""
+    at, credits = now.isoformat(), int(purchase["lesson_credits_remaining"])
+    entry = {"id": str(uuid.uuid4()), "at": at, "credits": credits, "actor": "expiry", "key": key,
+             "terms_version": purchase["credit_expiry"].get("terms_version"),
+             "credit_expires_at": purchase.get("credit_expires_at")}
+    changed = await db.trainer_package_purchases.update_one(
+        _scope(purchase, key),
+        {"$set": {"lesson_credits_remaining": 0,
+                  **_stamp(key, FORFEITED, at, {"expiry_applied_credits": credits, "expiry_applied_entry_id": entry["id"]})},
+         "$inc": {"forfeited_credits": credits},
+         "$push": {"credit_forfeits": entry}})
+    if changed.matched_count != 1:
+        return _result(CONFLICT, purchase["id"])
+    return _result(FORFEITED, purchase["id"], credits, entry["id"])
+
+
+async def record_refund_due(db, purchase: Dict[str, Any], *, key: str, refund_form: str, now: datetime) -> Dict[str, Any]:
+    """Hold every remaining credit as refund due and tell the trainer; nothing is paid here."""
+    at, credits = now.isoformat(), int(purchase["lesson_credits_remaining"])
+    entry = {"id": str(uuid.uuid4()), "at": at, "credits": credits, "refund_form": refund_form, "state": "due",
+             "key": key, "terms_version": purchase["credit_expiry"].get("terms_version"),
+             "credit_expires_at": purchase.get("credit_expires_at")}
+    changed = await db.trainer_package_purchases.update_one(
+        _scope(purchase, key),
+        {"$set": {"lesson_credits_remaining": 0,
+                  **_stamp(key, REFUND_DUE, at, {"expiry_applied_credits": credits, "expiry_applied_entry_id": entry["id"]})},
+         "$inc": {"refund_due_credits": credits},
+         "$push": {"refund_due": entry}})
+    if changed.matched_count != 1:
+        return _result(CONFLICT, purchase["id"])
+    if purchase.get("trainer_user_id"):
+        form = "account credit" if refund_form == "account_credit" else "a refund"
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": purchase["trainer_user_id"],
+            "event_id": entry["id"],
+            "event_type": "trainer_package.expiry_refund_due",
+            "category": "trainer_packages",
+            "title": f"Expired credits to return: {purchase.get('package_name') or 'a package'}",
+            "summary": (f"{credits} lesson credit{'s' if credits != 1 else ''} expired. Your terms return them as "
+                        f"{form}; review and confirm it."),
+            "link": f"/billing/trainer-packages/{purchase['id']}",
+            "link_label": "Review",
+            "task_id": None,
+            "subject_horse_ids": [],
+            "occurred_at": at,
+            "read_at": None,
+            "created_at": at,
+        })
+    return _result(REFUND_DUE, purchase["id"], credits, entry["id"])
+
+
+def expired_out(purchase: Dict[str, Any]) -> int:
+    """Credits taken out of the balance at expiry: neither used nor refunded."""
+    return int(purchase.get("forfeited_credits") or 0) + int(purchase.get("refund_due_credits") or 0)
+
+
+def returned_credit(purchase: Dict[str, Any], *, lesson_id: str, at: str) -> Optional[Dict[str, Any]]:
+    """Where a credit goes when a lesson that spent it is undone after expiry was
+    applied: it is an expired credit, so it follows the purchase's own at-expiry
+    terms instead of rejoining the balance. Returns the extra update operators, or
+    None when expiry has not been applied (the credit rejoins the balance)."""
+    if purchase.get("expiry_outcome") not in (FORFEITED, REFUND_DUE, NOTHING_LEFT):
+        return None
+    terms = purchase.get("credit_expiry") or {}
+    entry = {"id": str(uuid.uuid4()), "at": at, "credits": 1, "lesson_id": lesson_id, "key": purchase.get("expiry_applied_key"),
+             "terms_version": terms.get("terms_version"), "credit_expires_at": purchase.get("credit_expires_at")}
+    if terms.get("at_expiry") == "refund":
+        return {"$inc": {"refund_due_credits": 1},
+                "$push": {"refund_due": {**entry, "refund_form": terms.get("refund_form"), "state": "due",
+                                         "reason": "lesson_reopened"}}}
+    return {"$inc": {"forfeited_credits": 1}, "$push": {"credit_forfeits": {**entry, "actor": "lesson_reopened"}}}

@@ -1,0 +1,174 @@
+"""FF-14-R006, Finance's half: expired lesson credits leave the balance once (31 Oct 2026).
+
+Founder, 31 Oct 05:29Z: at expiry the credits are forfeit (default) or refunded,
+as account credit or cash; a refund waits for the trainer to confirm it. Real
+Mongo, private database per test; no Stripe calls anywhere.
+"""
+import asyncio
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import motor.motor_asyncio
+import pytest
+
+from core import billing_projection
+from core import trainer_billing_packages as tbp
+from core import trainer_package_expiry as X
+
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+EXPIRED = (NOW - timedelta(days=1)).isoformat()
+FUTURE = (NOW + timedelta(days=1)).isoformat()
+
+
+def _purchase(pid="tpp_1", *, remaining=3, at_expiry="forfeit", refund_form=None, expires_at=EXPIRED, **extra):
+    row = {"id": pid, "trainer_user_id": "u_trainer", "purchased_by_user_id": "u_owner", "package_name": "Ten lessons",
+           "status": "active", "lesson_credits_total": 4, "lesson_credits_remaining": remaining, "refunded_credits": 0,
+           "amount_cents": 1200, "platform_service_fee_cents": 200, "trainer_proceeds_cents": 1000,
+           "credit_expiry": {"expires": True, "expires_after_days": 30, "at_expiry": at_expiry,
+                             "refund_form": refund_form, "terms_version": 1},
+           "credit_expires_at": expires_at, "financial_effect": None}
+    row.update(extra)
+    return row
+
+
+def _scenario(callback):
+    async def run():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_expiry_{uuid.uuid4().hex[:8]}"]
+        try:
+            await callback(db)
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(run())
+
+
+async def _row(db, pid="tpp_1"):
+    return await db.trainer_package_purchases.find_one({"id": pid}, {"_id": 0})
+
+
+def test_forfeit_moves_every_remaining_credit_out_once(_require_mongo):
+    async def check(db):
+        await db.trainer_package_purchases.insert_one(_purchase())
+        first = await X.apply_expiry(db, "tpp_1", now=NOW)
+        assert first["outcome"] == X.FORFEITED and first["credits"] == 3 and first["entry_id"]
+        row = await _row(db)
+        assert (row["lesson_credits_remaining"], row["forfeited_credits"]) == (0, 3)
+        assert row["expiry_applied_key"] == f"1:{EXPIRED}" and row["expiry_outcome"] == X.FORFEITED
+        assert [e["credits"] for e in row["credit_forfeits"]] == [3] and row["credit_forfeits"][0]["actor"] == "expiry"
+        again = await X.apply_expiry(db, "tpp_1", now=NOW + timedelta(days=3))
+        assert again == {**first, "outcome": X.ALREADY_APPLIED}
+        assert (await _row(db))["forfeited_credits"] == 3
+        # A forfeited credit can never be refunded, and the package stays readable.
+        with pytest.raises(ValueError):
+            tbp.refund_plan(row, 1)
+        assert billing_projection.project_package_purchase(row)["available_credits"] == 0
+    _scenario(check)
+
+
+def test_concurrent_sweeps_move_the_credits_exactly_once(_require_mongo):
+    async def check(db):
+        await db.trainer_package_purchases.insert_one(_purchase())
+        results = await asyncio.gather(*[X.apply_expiry(db, "tpp_1", now=NOW) for _ in range(5)])
+        assert [r["outcome"] for r in results].count(X.FORFEITED) == 1
+        assert {r["outcome"] for r in results} <= {X.FORFEITED, X.ALREADY_APPLIED, X.CONFLICT}
+        row = await _row(db)
+        assert (row["lesson_credits_remaining"], row["forfeited_credits"], len(row["credit_forfeits"])) == (0, 3, 1)
+    _scenario(check)
+
+
+def test_a_refund_at_expiry_holds_the_credits_and_tells_the_trainer_without_paying(_require_mongo):
+    async def check(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_cash", remaining=2, at_expiry="refund", refund_form="cash"),
+            _purchase("tpp_credit", remaining=1, at_expiry="refund", refund_form="account_credit")])
+        cash = await X.apply_expiry(db, "tpp_cash", now=NOW)
+        credit = await X.apply_expiry(db, "tpp_credit", now=NOW)
+        assert (cash["outcome"], cash["credits"], credit["outcome"], credit["credits"]) == (X.REFUND_DUE, 2, X.REFUND_DUE, 1)
+        row = await _row(db, "tpp_cash")
+        assert (row["lesson_credits_remaining"], row["refund_due_credits"]) == (0, 2)
+        assert row["refund_due"][0]["state"] == "due" and row["refund_due"][0]["refund_form"] == "cash"
+        assert (await _row(db, "tpp_credit"))["refund_due"][0]["refund_form"] == "account_credit"
+        notes = await db.notifications.find({"event_type": "trainer_package.expiry_refund_due"}, {"_id": 0}).to_list(10)
+        assert sorted((n["user_id"], n["event_id"]) for n in notes) == sorted(
+            [("u_trainer", cash["entry_id"]), ("u_trainer", credit["entry_id"])])
+        assert "refunded_amount_cents" not in row and not row.get("refunds")  # nothing paid
+        with pytest.raises(ValueError):
+            tbp.refund_plan(row, 1)  # held credits are not in the ordinary refund balance
+    _scenario(check)
+
+
+def test_not_due_writes_nothing(_require_mongo):
+    async def check(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_future", expires_at=FUTURE),
+            _purchase("tpp_never", credit_expiry=None, credit_expires_at=None),
+            _purchase("tpp_refunded", status="refunded")])
+        for pid in ("tpp_future", "tpp_never", "tpp_refunded", "tpp_missing"):
+            assert (await X.apply_expiry(db, pid, now=NOW))["outcome"] == X.NOT_DUE
+        for pid in ("tpp_future", "tpp_never", "tpp_refunded"):
+            row = await _row(db, pid)
+            assert "expiry_applied_key" not in row and row["lesson_credits_remaining"] == 3
+    _scenario(check)
+
+
+def test_nothing_left_and_unreadable_are_recorded_once_so_the_sweep_stops(_require_mongo):
+    async def check(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_empty", remaining=0, status="depleted"),
+            _purchase("tpp_bad", credit_expiry_unreadable=True, credit_expiry=None, credit_expires_at=None),
+            _purchase("tpp_bad_form", at_expiry="refund", refund_form="gift_card")])
+        assert (await X.apply_expiry(db, "tpp_empty", now=NOW))["outcome"] == X.NOTHING_LEFT
+        assert (await _row(db, "tpp_empty"))["expiry_outcome"] == X.NOTHING_LEFT
+        for pid, reason in (("tpp_bad", "terms_unreadable_at_activation"), ("tpp_bad_form", "refund_form_unknown")):
+            assert (await X.apply_expiry(db, pid, now=NOW))["outcome"] == X.UNREADABLE
+            row = await _row(db, pid)
+            assert row["expiry_outcome"] == X.UNREADABLE and row["expiry_unreadable_reason"] == reason
+            assert row["lesson_credits_remaining"] == 3  # nothing moved
+            assert (await X.apply_expiry(db, pid, now=NOW))["outcome"] == X.ALREADY_APPLIED
+        reviews = await db[X.REVIEWS].find({}, {"_id": 0}).to_list(10)
+        assert sorted(r["purchase_id"] for r in reviews) == ["tpp_bad", "tpp_bad_form"]
+    _scenario(check)
+
+
+def test_a_held_refund_or_a_racing_lesson_is_a_conflict_that_moves_nothing(_require_mongo):
+    async def check(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_held", financial_effect={"id": "fx1", "kind": "refund", "state": "pending"}),
+            _purchase("tpp_race")])
+        assert (await X.apply_expiry(db, "tpp_held", now=NOW))["outcome"] == X.CONFLICT
+        held = await _row(db, "tpp_held")
+        assert held["lesson_credits_remaining"] == 3 and "expiry_applied_key" not in held
+        # A lesson allocation lands between the sweep's read and its write.
+        stale = await _row(db, "tpp_race")
+        await db.trainer_package_purchases.update_one({"id": "tpp_race"}, {"$set": {"lesson_credits_remaining": 2}})
+        assert (await X.forfeit(db, stale, key=X.expiry_key(stale), now=NOW))["outcome"] == X.CONFLICT
+        assert (await _row(db, "tpp_race"))["lesson_credits_remaining"] == 2
+        # The next sweep reads the new balance and forfeits exactly that.
+        assert (await X.apply_expiry(db, "tpp_race", now=NOW))["credits"] == 2
+    _scenario(check)
+
+
+def test_expired_credits_never_count_as_consumed_or_balance_errors():
+    unused = _purchase(remaining=4)
+    assert tbp.refund_plan(unused, 4)["full_unused_package"] is True  # unchanged without expiry
+    after = _purchase(remaining=0, forfeited_credits=2, refunded_credits=0)  # two used, two forfeited
+    assert billing_projection.project_package_purchase(after)["hold"] is None
+    broken = _purchase(remaining=1, forfeited_credits=2, refund_due_credits=2)  # 1 + 2 + 2 > 4
+    assert billing_projection.project_package_purchase(broken)["hold"] == "Lesson credit balances need reconciliation."
+
+
+def test_a_credit_returned_after_expiry_follows_the_terms():
+    """Undoing a lesson after expiry was applied (routes/operations.py reopen)."""
+    at = NOW.isoformat()
+    assert X.returned_credit(_purchase(), lesson_id="l1", at=at) is None  # expiry not applied: back to the balance
+    forfeited = X.returned_credit(_purchase(expiry_outcome=X.FORFEITED), lesson_id="l1", at=at)
+    assert forfeited["$inc"] == {"forfeited_credits": 1} and forfeited["$push"]["credit_forfeits"]["lesson_id"] == "l1"
+    due = X.returned_credit(_purchase(at_expiry="refund", refund_form="cash", expiry_outcome=X.REFUND_DUE), lesson_id="l2", at=at)
+    assert due["$inc"] == {"refund_due_credits": 1}
+    assert (due["$push"]["refund_due"]["state"], due["$push"]["refund_due"]["refund_form"]) == ("due", "cash")
+    # Every credit was used before expiry: a lesson undone afterwards still returns an expired credit.
+    late = X.returned_credit(_purchase(remaining=0, expiry_outcome=X.NOTHING_LEFT), lesson_id="l3", at=at)
+    assert late["$inc"] == {"forfeited_credits": 1}
+    assert X.returned_credit(_purchase(expiry_outcome=X.UNREADABLE), lesson_id="l4", at=at) is None
