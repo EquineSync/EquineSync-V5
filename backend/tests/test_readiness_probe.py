@@ -414,7 +414,7 @@ def test_workflow_compares_www_with_release_and_the_preview():
     workflow = _workflow()
     assert "FRONTEND_URL: https://www.equine-sync.com\n" in workflow
     assert "PREVIEW_URL: https://equine-sync-v5-git-main-equine-sync.vercel.app\n" in workflow
-    assert "FRONTEND_COMMIT_REQUIRED: 'false'" in workflow
+    assert "FRONTEND_COMMIT_REQUIRED: 'true'" in workflow     # since promotion 76 (FF-44-R001)
     assert 'gh api "repos/${GITHUB_REPOSITORY}/commits/release/production"' in workflow
     assert "GH_TOKEN: ${{ github.token }}" in workflow
     # A GitHub API problem never stops the backend probe, and only a well-formed answer is used.

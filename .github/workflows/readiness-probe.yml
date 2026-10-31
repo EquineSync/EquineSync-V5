@@ -31,12 +31,11 @@ env:
   PYTHON_VERSION: '3.11'
   PROBE_URLS: https://api.equine-sync.com
   # FF-44-R001 (31 Oct 2026): what www serves must be release/production's build and
-  # never the git-main preview's. Builds before version.json publish no commit, so a
-  # missing one warns until FRONTEND_COMMIT_REQUIRED is set to 'true' after the next
-  # promotion.
+  # never the git-main preview's. Since promotion 76 every production build publishes
+  # its commit at /version.json, so a missing one fails the run.
   FRONTEND_URL: https://www.equine-sync.com
   PREVIEW_URL: https://equine-sync-v5-git-main-equine-sync.vercel.app
-  FRONTEND_COMMIT_REQUIRED: 'false'
+  FRONTEND_COMMIT_REQUIRED: 'true'
 
 jobs:
   probe:
