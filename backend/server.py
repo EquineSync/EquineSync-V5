@@ -147,6 +147,7 @@ from routes.turnout_plans import build_router as build_turnout_plans_router
 from routes.tack_setups import build_router as build_tack_setups_router
 from routes.tack_loans import build_router as build_tack_loans_router
 from routes.payroll_rules import build_router as build_payroll_rules_router
+from routes.staff_offboarding import build_router as build_staff_offboarding_router
 from routes.equipment_ownership import build_router as build_equipment_ownership_router
 from routes.owner_tack import build_router as build_owner_tack_router
 from routes.tack_recommendations import build_router as build_tack_recommendations_router
@@ -468,6 +469,11 @@ api_router.include_router(build_tack_loans_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-22-R003: per-barn pay rules and regular/overtime hours, behind FACILITY_FEATURES=payroll_rules.
 api_router.include_router(build_payroll_rules_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-22-R008: read-only offboarding preview, behind FACILITY_FEATURES=offboarding.
+api_router.include_router(build_staff_offboarding_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -909,6 +915,16 @@ from core import care_views as _care_views  # noqa: E402
 if _care_views.enabled():
     from routes.care_views import build_router as build_care_views_router  # noqa: E402
     api_router.include_router(build_care_views_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-11-R006 observational Wellness Pulse (routes/care_wellness_pulse.py):
+# mounts only when CARE_WELLNESS_PULSE_ENABLED is true for this environment.
+from core import care_wellness_pulse as _care_wellness_pulse  # noqa: E402
+if _care_wellness_pulse.enabled():
+    from routes.care_wellness_pulse import build_router as build_care_wellness_pulse_router  # noqa: E402
+    api_router.include_router(build_care_wellness_pulse_router(
         db=db,
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)

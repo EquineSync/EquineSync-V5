@@ -373,7 +373,13 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
   const privateForm = useMemo(() => ({ reason, substituteTrainerId, substituteRiderId, substituteHorseId, newStart, newDuration, stopSubject }), [reason, substituteTrainerId, substituteRiderId, substituteHorseId, newStart, newDuration, stopSubject]);
   const editor = useFinanceEditor({ adapter: "lesson_action", subjectId: `${action.lesson.id}:${action.type}`, recordId: action.lesson.id, form: privateForm,
     emptyForm: { reason: "", substituteTrainerId: "", substituteRiderId: action.lesson.rider_id || "", substituteHorseId: action.lesson.horse_id || "", newStart: toLocalInput(action.lesson.start_time), newDuration: String(action.lesson.duration_min || 60), stopSubject: action.lesson.horse_id ? "horse" : "rider" },
-    setForm: value => { setReason(value.reason); setSubstituteTrainerId(value.substituteTrainerId); setSubstituteRiderId(value.substituteRiderId); setSubstituteHorseId(value.substituteHorseId); setNewStart(value.newStart); setNewDuration(value.newDuration); setStopSubject(value.stopSubject); }, label: "Lesson change", onSuccess: () => onSubmit() });
+    setForm: value => { setReason(value.reason); setSubstituteTrainerId(value.substituteTrainerId); setSubstituteRiderId(value.substituteRiderId); setSubstituteHorseId(value.substituteHorseId); setNewStart(value.newStart); setNewDuration(value.newDuration); setStopSubject(value.stopSubject); }, label: "Lesson change", onSuccess: (result) => {
+      // Founder 2026-10-31T13:33Z: when availability cannot be confirmed the move goes ahead, with a warning.
+      if (Array.isArray(result?.conflict_warnings) && result.conflict_warnings.length) {
+        toast.warning("Lesson moved. Some participants' availability could not be confirmed; check the schedule.");
+      }
+      return onSubmit();
+    } });
   const canSubmit = (isReschedule ? Boolean(newStart) : reason.trim().length > 0) && !saving && !editor.disabled;
   const trainerOptions = staffOptions((staff || []).filter((person) => person.role === "trainer"));
 

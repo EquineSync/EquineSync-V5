@@ -261,7 +261,8 @@ def project_package_purchase(row):
          'amount_cents':row.get('amount_cents'),'recorded_refund_cents':row.get('refunded_amount_cents') or 0,'available_credits':None,'hold':None}
     try:
         total=_integer_cents(row.get('lesson_credits_total'));remaining=_integer_cents(row.get('lesson_credits_remaining'));refunded=_integer_cents(row.get('refunded_credits') or 0)
-        if remaining+refunded>total:raise ValueError('Lesson credit balances need reconciliation.')
+        expired_out=_integer_cents(row.get('forfeited_credits') or 0)+_integer_cents(row.get('refund_due_credits') or 0)  # FF-14-R006
+        if remaining+refunded+expired_out>total:raise ValueError('Lesson credit balances need reconciliation.')
         if row.get('financial_effect'):raise ValueError('A financial action needs confirmation before credits can change.')
         if row.get('settlement_status') in {'processing','awaiting_authorization','returned'}:raise ValueError('Package settlement is not confirmed.')
         if row.get('status') not in {'active','depleted','refunded'}:raise ValueError('The package is not active.')

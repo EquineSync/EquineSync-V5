@@ -35,7 +35,7 @@ PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Activ
 MAX_TEXT = 16000
 # Each kind's module defines SPEC. Approved but unbuilt kinds are absent.
 KINDS = {"day-plan": "core.ai_day_plan", "lesson-prep": "core.ai_lesson_prep", "horse-week": "core.ai_horse_week",
-         "shift-changes": "core.ai_shift_changes"}
+         "owner-update": "core.ai_owner_update_draft", "shift-changes": "core.ai_shift_changes"}
 SUBJECT = r"^[A-Za-z0-9_.:-]{1,80}$"
 COMMON_PROMPT = (" Every point cites the source IDs it summarizes and says nothing the sources do not say. "
                  "Keep open items open. Do not diagnose, suggest treatment or doses, score health, change a "

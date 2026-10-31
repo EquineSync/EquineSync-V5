@@ -253,8 +253,9 @@ async def upsert_invite_membership(
             "$set": {k: v for k, v in doc.items() if k != "id"},
             "$setOnInsert": {"id": doc["id"], "created_at": generated_at},
             # An invite accepted again reactivates a row that ended (an owner
-            # whose last horse left, core.horse_moves); the old ending goes.
-            "$unset": {"ended_at": "", "ended_reason": "", "ended_by_move_id": ""},
+            # whose last horse left, core.horse_moves; a staff member a barn
+            # ended, core.barn_staff_end); the old ending goes.
+            "$unset": {"ended_at": "", "ended_reason": "", "ended_by_move_id": "", "ended_by": ""},
         },
         upsert=True,
     )

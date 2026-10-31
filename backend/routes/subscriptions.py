@@ -108,18 +108,26 @@ def trial_days_for(user: dict, tier: str, prior_sub_count: int, *, invited: Opti
     return TRIAL_DAYS
 
 
+class TrialEligibilityUnavailable(Exception):
+    """The invite lookup that decides the Provider trial could not be read."""
+
+
 async def provider_was_invited(db, user: dict) -> bool:
     """True when this user arrived through an invite: the user row created by
     invite acceptance carries `via_invite_id` (routes/invites.py), and the
     membership row written for either a new or an existing user carries
-    `invited_by_id` (core/account_memberships.upsert_invite_membership)."""
+    `invited_by_id` (core/account_memberships.upsert_invite_membership).
+
+    A lookup that fails raises TrialEligibilityUnavailable: an unreadable
+    invite is not "not invited", which would hand an invited provider the
+    self-signup trial (FD-2026-09-28-38, FF-35-R002)."""
     if user.get("via_invite_id") or user.get("invited_by_id"):
         return True
     try:
         row = await db.account_memberships.find_one(
             {"user_id": user.get("id"), "invited_by_id": {"$exists": True, "$ne": None}}, {"_id": 0, "id": 1})
-    except Exception:
-        row = None
+    except Exception as exc:
+        raise TrialEligibilityUnavailable(type(exc).__name__) from exc
     return bool(row)
 
 # Platform roles that may open a live-money Stripe session. The same triple the
@@ -701,13 +709,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # attach the Stripe customer + subscription references.
         barn = await _resolve_or_create_barn(db, user, tier=tier)
         await _require_may_bill(db, user, barn)
+
+        # 14-day trial only if this barn has no prior subscription. Decided
+        # before any Stripe call, so an unreadable invite leaves nothing behind.
+        prior_sub_count = await db.subscriptions.count_documents({"barn_id": barn["id"]})
+        try:
+            invited = await provider_was_invited(db, user) if tier == "service_provider_premium" else False
+        except TrialEligibilityUnavailable:
+            raise HTTPException(503, "We couldn't confirm whether this plan includes a free trial. "
+                                     "Nothing was charged; please try again in a moment.")
+        trial_days: Optional[int] = trial_days_for(user, tier, prior_sub_count, invited=invited)
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
-
-        # 14-day trial only if this barn has no prior subscription.
-        prior_sub_count = await db.subscriptions.count_documents({"barn_id": barn["id"]})
-        invited = await provider_was_invited(db, user) if tier == "service_provider_premium" else False
-        trial_days: Optional[int] = trial_days_for(user, tier, prior_sub_count, invited=invited)
         # A founder proof (Directive 23, FD-2026-09-23-31) must produce one
         # real charge, so a live session opened by a platform billing role
         # while the proof flag is on carries no trial. A customer's session

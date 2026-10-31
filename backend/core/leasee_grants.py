@@ -49,6 +49,11 @@ STATUS_PENDING = "pending"
 STATUS_ACTIVE = "active"
 STATUS_REVOKED = "revoked"
 STATUS_EXPIRED = "expired"
+# FF-07-R004 gap 3: paused by a transfer until the new owner keeps or ends it
+# (core/transfer_grant_review.py). Not active, so it gives nothing. Set only by
+# that module, so it is outside STATUSES (the statuses a grant is issued and
+# expires through).
+STATUS_HELD = "held_for_new_owner_review"
 STATUSES = (STATUS_PENDING, STATUS_ACTIVE, STATUS_REVOKED, STATUS_EXPIRED)
 
 SCOPE = ["read", "request"]
@@ -229,10 +234,12 @@ async def stale_lessee_entries(db) -> List[Dict[str, Any]]:
     the same horse kept the id; this finds those. Read-only."""
     out: List[Dict[str, Any]] = []
     async for horse in db.horses.find({HORSE_FIELD: {"$exists": True, "$ne": []}}, {"_id": 0, "id": 1, HORSE_FIELD: 1}):
+        # A lease held for a new owner's review (FF-07-R004) still supports its id: keeping it restores access.
         leases = await db[COLLECTION].find(
-            {"horse_id": horse["id"], "grant_type": GRANT_TYPE, "status": STATUS_ACTIVE},
+            {"horse_id": horse["id"], "grant_type": GRANT_TYPE, "status": {"$in": [STATUS_ACTIVE, STATUS_HELD]}},
             {"_id": 0, "grantee_user_id": 1, "status": 1, "ends_at": 1}).to_list(1000)
-        valid = {r.get("grantee_user_id") for r in leases if effective_status(r) == STATUS_ACTIVE}
+        valid = {r.get("grantee_user_id") for r in leases
+                 if r.get("status") == STATUS_HELD or effective_status(r) == STATUS_ACTIVE}
         extra = [u for u in (horse.get(HORSE_FIELD) or []) if u not in valid]
         if extra:
             out.append({"horse_id": horse["id"], "unsupported_lessee_user_ids": extra})
@@ -242,9 +249,10 @@ async def stale_lessee_entries(db) -> List[Dict[str, Any]]:
 async def repair_lessee_entry(db, horse_id: str, user_id: str) -> bool:
     """Remove one unsupported lessee id, rechecking support first."""
     leases = await db[COLLECTION].find(
-        {"horse_id": horse_id, "grant_type": GRANT_TYPE, "grantee_user_id": user_id, "status": STATUS_ACTIVE},
+        {"horse_id": horse_id, "grant_type": GRANT_TYPE, "grantee_user_id": user_id,
+         "status": {"$in": [STATUS_ACTIVE, STATUS_HELD]}},
         {"_id": 0, "status": 1, "ends_at": 1}).to_list(50)
-    if any(effective_status(r) == STATUS_ACTIVE for r in leases):
+    if any(r.get("status") == STATUS_HELD or effective_status(r) == STATUS_ACTIVE for r in leases):
         return False
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, HORSE_FIELD: 1})
     current = list((horse or {}).get(HORSE_FIELD) or [])
