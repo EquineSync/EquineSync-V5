@@ -126,11 +126,13 @@ def test_the_ledger_date_is_the_day_the_work_was_done(client, isolated_app_datab
     assert row["completed_at"] == "2026-10-18T17:00:00+00:00"        # noon in the barn (Chicago, CDT), stored in UTC
 
 
-def test_the_follow_up_date_survives_a_long_description(client, isolated_app_database, on):
+def test_the_follow_up_is_the_date_only_and_never_the_providers_own_words(client, isolated_app_database, on):
     db = seed(isolated_app_database)
-    result(client, plan(client), outcome="completed", remaining_work="x" * 1500, follow_up_due="2026-12-01")
+    result(client, plan(client), outcome="completed", remaining_work="Recheck the left fore heel bulb",
+           follow_up_due="2026-12-01")
     row = db.horse_provider_visit_entries.find_one({})
-    assert row["follow_up"].startswith("Follow up by 2026-12-01.")
+    assert row["follow_up"] == "Follow up by 2026-12-01."
+    assert "heel bulb" not in str(row) and "heel bulb" not in str(ledger(client))
 
 
 def test_an_unresolved_first_result_leaves_no_placeholder(client, isolated_app_database, on):

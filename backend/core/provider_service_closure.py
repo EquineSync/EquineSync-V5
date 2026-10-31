@@ -9,8 +9,9 @@ raise a question related to visit, or raise concern if there is an inaccuracy or
   provider's latest result for that horse is ``completed`` (core/provider_visits.py). There is no owner
   confirm step. That completion goes into the horse's care ledger automatically (``sync_ledger``, through
   Care's writer core/care_provider_visits.py, with its provenance): the visit's service and category, what
-  was performed, the follow-up, and the day it was done. The provider's free-text notes are not sent (ledger
-  history reaches barn roles the visit's own reads do not). A correction to a result
+  was performed, the follow-up date, and the day it was done. The provider's own words (notes, remaining
+  work) are not sent: they stay guarded and are shared only at the owner's approval (founder, 31 Oct 2026
+  13:10Z; a follow-up, FF-46-R008-F1). A correction to a result
   that is no longer complete takes the entry out of the history; a later completion brings it back. A
   refusal from Care (the same version with changed facts, or a horse no longer in the visit's barn) is
   audited and never undoes the provider's own result.
@@ -81,11 +82,10 @@ def _services(visit: Dict[str, Any], latest: Dict[str, Any]) -> list:
 
 
 def _follow_up(latest: Dict[str, Any]) -> Optional[str]:
-    # The date first, so a long description can never cut it off.
-    parts = [f"Follow up by {latest['follow_up_due']}." if latest.get("follow_up_due") else "",
-             (latest.get("remaining_work") or "").strip()]
-    text = " ".join(p for p in parts if p)
-    return text[:1000] or None
+    # Structured values only (founder, 31 Oct 2026 13:10Z: the provider's own words stay guarded and are shared
+    # only at the owner's approval): the follow-up date, never the typed remaining-work text.
+    due = latest.get("follow_up_due")
+    return f"Follow up by {due}." if isinstance(due, str) and due else None
 
 
 async def _completed_at(db, visit: Dict[str, Any], mine: list, latest: Dict[str, Any]) -> str:
