@@ -7,8 +7,10 @@ automatically. Providers authorizes the provider and the completion and calls
 its provenance (source ``provider_visit``, source id the visit, author the
 provider), and the ledger history shows it as ``provider_visit``.
 
-Only structured facts are accepted: category, services, a follow-up date and
-listed follow-up services, and the provider's name. The provider's free-text
+Only structured facts are accepted: the visit's category (one of Providers'
+fixed categories), a follow-up date, and the provider's name. There is no
+service catalogue yet, so ``services`` must be empty: a typed service label
+or what was performed is the provider's own words too. The provider's free-text
 notes stay with the visit (founder, 31 Oct 2026 13:10Z, superseding an earlier
 "include": "it should stay guarded and only be shared at owner's approval"),
 because barn staff and vets read the ledger but not the visit. A free-text
@@ -27,12 +29,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
 COLLECTION = "horse_provider_visit_entries"
+# Providers' visit categories (core/provider_visits.CATEGORIES; a test keeps the two equal).
+CATEGORIES = ("vet", "farrier", "body_worker", "rehab", "other")
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _bad(message: str) -> HTTPException:
@@ -79,45 +85,55 @@ def _key(barn_id: str, visit_id: str, horse_id: str) -> str:
 
 
 def _follow_up(value: Any) -> Optional[Dict[str, Any]]:
-    """A follow-up is a date and listed services, never free text."""
+    """A follow-up is a date, never free text. ``services`` is accepted only empty (no catalogue yet)."""
     if value is None:
         return None
     if not isinstance(value, dict) or set(value) - {"due_date", "services"}:
-        raise _bad("follow_up is a due_date and listed services, not free text.")
+        raise _bad("follow_up is a due_date, not free text.")
+    if value.get("services") not in (None, []):
+        raise _bad("follow_up.services must be empty: there is no service catalogue to name from.")
     due = value.get("due_date")
-    if due is not None:
-        try:
-            due = date.fromisoformat(due).isoformat() if isinstance(due, str) else None
-        except ValueError:
-            due = None
-        if due is None:
-            raise _bad("follow_up.due_date must be a date (YYYY-MM-DD).")
-    services = value.get("services") or []
-    if not isinstance(services, list) or len(services) > 10:
-        raise _bad("follow_up.services is a list of at most 10.")
-    services = [_text(s, "follow_up.services[]", 120, required=True) for s in services]
-    if due is None and not services:
+    if due is None:
         return None
-    return {"due_date": due, "services": services}
+    try:
+        if not isinstance(due, str) or not _DAY.match(due):
+            raise ValueError
+        parsed = date.fromisoformat(due)
+    except ValueError:
+        raise _bad("follow_up.due_date must be a date (YYYY-MM-DD).")
+    if not EARLIEST.year <= parsed.year < LATEST.year:
+        raise _bad("follow_up.due_date must be between 2000 and 2099.")
+    return {"due_date": parsed.isoformat(), "services": []}
 
 
 def public_follow_up(value: Any) -> Optional[Dict[str, Any]]:
-    """The follow-up as the ledger shows it: structured only. Free text an older entry may hold is
+    """The follow-up as the ledger shows it: its date only. Free text an older entry may hold is
     never shown."""
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or not isinstance(value.get("due_date"), str) or not _DAY.match(value["due_date"]):
         return None
-    return {"due_date": value.get("due_date") if isinstance(value.get("due_date"), str) else None,
-            "services": [s for s in (value.get("services") or []) if isinstance(s, str)]}
+    return {"due_date": value["due_date"], "services": []}
+
+
+def _earlier(row: Dict[str, Any]) -> Dict[str, Any]:
+    """One earlier version as kept in previous_versions: structured facts only."""
+    return {**{k: row.get(k) for k in ("result_version", "completed_at", "retracted")}, **public_facts(row)}
 
 
 def view(row: Dict[str, Any]) -> Dict[str, Any]:
-    keep = ("id", "horse_id", "visit_id", "result_version", "category", "services",
-            "provider_name", "completed_at", "retracted", "source")
-    return {**{k: row.get(k) for k in keep}, "follow_up": public_follow_up(row.get("follow_up"))}
+    keep = ("id", "horse_id", "visit_id", "result_version", "provider_name", "completed_at", "retracted", "source")
+    return {**{k: row.get(k) for k in keep}, **public_facts(row)}
+
+
+def public_facts(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The visit facts any ledger reader sees: a known category, no services, the follow-up date.
+    Text an older entry may hold is never shown."""
+    return {"category": row.get("category") if row.get("category") in CATEGORIES else "other",
+            "services": [], "follow_up": public_follow_up(row.get("follow_up"))}
 
 
 async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: str, result_version: int,
-                                 provider: Dict[str, Any], completed_at: str, category: str, services: List[str],
+                                 provider: Dict[str, Any], completed_at: str, category: str,
+                                 services: Optional[List[str]] = None,
                                  result: Optional[str] = None,
                                  follow_up: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Record (or bring up to date) one horse's completed visit. Pass the visit's own barn: a horse no
@@ -136,10 +152,11 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
         raise _bad("result_version must be a whole number from 1.")
     if not isinstance(provider, dict) or not provider.get("user_id"):
         raise _bad("provider names the provider's user_id and name.")
-    if not isinstance(services, list) or len(services) > 20:
-        raise _bad("services is a list of at most 20.")
-    facts = {"category": _text(category, "category", 60, required=True),
-             "services": [_text(s, "services[]", 120, required=True) for s in services],
+    if services not in (None, []):
+        raise _bad("services must be empty: there is no service catalogue to name from.")
+    if category not in CATEGORIES:
+        raise _bad(f"category must be one of: {', '.join(CATEGORIES)}.")
+    facts = {"category": category, "services": [],
              "follow_up": _follow_up(follow_up),
              "completed_at": _instant(completed_at)}
     name = _text(provider.get("name") or "Provider", "provider.name", 160, required=True)
@@ -147,9 +164,8 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
     if not horse:
         raise HTTPException(404, "Horse not found")
     key = _key(barn_id, visit_id, horse_id)
-    # A provider renaming their profile, or the services in another order, is the same entry.
-    fingerprint = hashlib.sha256(json.dumps({**facts, "services": sorted(facts["services"])},
-                                            sort_keys=True).encode()).hexdigest()
+    # A provider renaming their profile is the same entry.
+    fingerprint = hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
     now = datetime.now(timezone.utc).isoformat()
     for _ in range(3):
         prior = await db[COLLECTION].find_one({"_id": key})
@@ -176,8 +192,7 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
                 raise HTTPException(409, {"code": "provider_visit_entry_changed",
                                           "message": "This result version was recorded with different details."})
             return {"entry": view(prior), "replayed": True}
-        earlier = {**{k: prior.get(k) for k in ("result_version", "category", "services", "completed_at", "retracted")},
-                   "follow_up": public_follow_up(prior.get("follow_up"))}  # no free text carried forward
+        earlier = _earlier(prior)  # no free text carried forward, from this version or any before it
         moved = await db[COLLECTION].update_one(
             {"_id": key, "result_version": version},
             {"$set": {**facts, "result_version": result_version, "provider_name": name, "fingerprint": fingerprint,
@@ -185,7 +200,8 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
                       "source": {"system": "provider_visit", "source_id": visit_id,
                                  "author_user_id": str(provider["user_id"])},
                       "retracted": False, "updated_at": now, "result": None,
-                      "previous_versions": [*(prior.get("previous_versions") or []), earlier]}})
+                      "previous_versions": [*(_earlier(v) for v in prior.get("previous_versions") or []
+                                              if isinstance(v, dict)), earlier]}})
         if moved.matched_count:
             return {"entry": view(await db[COLLECTION].find_one({"_id": key})), "replayed": False, "superseded": True}
     raise HTTPException(409, {"code": "provider_visit_entry_busy", "message": "This visit's entry is changing; retry."})

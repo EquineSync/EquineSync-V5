@@ -2317,7 +2317,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             visit_q["completed_at"] = ts_q
         visits = await db.horse_provider_visit_entries.find(visit_q, {"_id": 0}) \
             .sort("completed_at", -1).to_list(cap)
-        from core.care_provider_visits import public_follow_up as _visit_follow_up
+        from core.care_provider_visits import public_facts as _visit_facts
         # Merge + sort desc by ts (per-entry timestamp field varies).
         def _ts(entry, key):
             return entry.get(key) or ""
@@ -2341,9 +2341,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "actor_user_id": au.get("actor_user_id")})
         for v in visits:
             merged.append({"entry_type": "provider_visit", "ts": _ts(v, "completed_at"), "id": v["id"],
-                           "visit_id": v.get("visit_id"), "category": v.get("category"),
-                           "services": v.get("services") or [],
-                           "follow_up": _visit_follow_up(v.get("follow_up")), "provider_name": v.get("provider_name")})
+                           "visit_id": v.get("visit_id"), **_visit_facts(v),
+                           "provider_name": v.get("provider_name")})
         merged.sort(key=lambda e: e["ts"], reverse=True)
         items = merged[:limit]
         # Stripe-scrub the merged response.
