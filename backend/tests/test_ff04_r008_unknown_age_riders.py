@@ -34,12 +34,16 @@ def test_an_invited_rider_with_no_age_anywhere_is_guardian_only_not_an_adult():
     assert (found["minor_status"], found["rule"], found["guardian_user_ids"]) == ("unknown", "guardian_only", [])
 
 
-def test_an_account_with_an_active_rider_membership_and_no_age_is_also_unknown():
+def test_a_staff_or_owner_account_with_a_rider_membership_elsewhere_is_not_held():
+    # The account keeps its role when invited as a rider into a second barn, is
+    # never asked for an age there, and so is not made unknown age by it.
     db = _db()
-    db.users.rows.append({"id": "member-rider", "role": "", "barn_id": "barn-1"})
-    db.account_memberships.rows.append({"id": "m1", "user_id": "member-rider", "barn_id": "barn-1",
-                                        "role": "rider", "membership_status": "active"})
-    assert _resolve(db, "member-rider")["member-rider"]["rule"] == "guardian_only"
+    db.users.rows += [{"id": "trainer-x", "role": "trainer", "barn_id": "barn-1"},
+                      {"id": "owner-y", "role": "horse_owner", "barn_id": "barn-1"}]
+    db.account_memberships.rows += [
+        {"id": "m1", "user_id": "trainer-x", "barn_id": "barn-2", "role": "rider", "membership_status": "active"},
+        {"id": "m3", "user_id": "owner-y", "barn_id": "barn-2", "role": "rider", "membership_status": "active"}]
+    assert _resolve(db, "trainer-x", "owner-y") == {}
 
 
 def test_an_ended_rider_membership_does_not_make_an_account_a_rider():
@@ -83,6 +87,26 @@ def test_the_users_own_student_profile_id_is_read_when_the_account_has_no_age():
     db.users.rows.append({"id": "pointed-rider", "role": "rider", "barn_id": "barn-1", "student_profile_id": "sp-kid"})
     found = _resolve(db, "pointed-rider")["pointed-rider"]
     assert (found["rule"], found["student_profile_id"]) == ("guardian_only", "sp-kid")
+
+
+def test_a_self_recorded_adult_age_never_hides_a_minor_the_barn_recorded():
+    db = _db()
+    db.users.rows.append({"id": "launder-1", "role": "rider", "barn_id": "barn-1", "birthdate": "1990-01-01",
+                          "minor_status": "adult"})
+    db.student_profiles.rows.append({"id": "sp-launder", "barn_id": "barn-1", "linked_user_id": "launder-1",
+                                     "minor_status": "minor_13_to_17"})
+    found = _resolve(db, "launder-1")["launder-1"]
+    assert (found["minor_status"], found["rule"], found["student_profile_id"]) == ("minor_13_to_17", "guardian_copy", "sp-launder")
+    db.student_profiles.rows.pop()
+    db.riders.rows.append({"id": "rr-1", "barn_id": "barn-1", "user_id": "launder-1", "minor_status": "under_13"})
+    assert _resolve(db, "launder-1")["launder-1"]["rule"] == "guardian_only"
+
+
+def test_an_adult_record_beside_an_adult_account_stays_direct():
+    db = _db()
+    db.users.rows.append({"id": "both-adult", "role": "rider", "barn_id": "barn-1", "minor_status": "adult"})
+    db.riders.rows.append({"id": "rr-2", "barn_id": "barn-1", "user_id": "both-adult", "minor_status": "adult"})
+    assert _resolve(db, "both-adult") == {}
 
 
 def test_a_trainer_cannot_message_an_invited_rider_of_unknown_age_directly(_quiet_audit):
@@ -172,3 +196,24 @@ def db_async(sync_db):
     import os
     from motor.motor_asyncio import AsyncIOMotorClient
     return AsyncIOMotorClient(os.environ["MONGO_URL"])[sync_db.name]
+
+
+def test_a_rider_the_barn_already_records_cannot_set_their_own_age(client, isolated_app_database):
+    db = isolated_app_database
+    uid, headers = _rider(db)
+    db.student_profiles.insert_one({"id": f"sp-{uid}", "barn_id": "barn-r008", "linked_user_id": uid,
+                                    "minor_status": "minor_13_to_17"})
+    refused = client.post("/api/me/birthdate", headers=headers, json={"birthdate": "1990-01-01"})
+    assert refused.status_code == 409
+    assert "birthdate" not in db.users.find_one({"id": uid})
+
+
+def test_an_under_13_date_is_recorded_and_leaves_the_account_guardian_only(client, isolated_app_database):
+    from datetime import date
+    db = isolated_app_database
+    uid, headers = _rider(db)
+    child = date.today().replace(year=date.today().year - 10, day=1).isoformat()
+    saved = client.post("/api/me/birthdate", headers=headers, json={"birthdate": child})
+    assert saved.status_code == 200 and saved.json()["minor_status"] == "under_13"
+    found = asyncio.run(mc.resolve_minor_recipients(db_async(db), barn_id="barn-r008", user_ids=[uid]))
+    assert [(f["rule"], f["guardian_user_ids"]) for f in found] == [("guardian_only", [])]

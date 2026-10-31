@@ -315,15 +315,14 @@ def build_router(
             # FF-04-R008: the same age gate as rider sign-up, for an account
             # that would become a rider with no age recorded. An account
             # already in another barn keeps its role (below), so only a new
-            # account, a private-workspace one, or a rider is asked. Decided
-            # here; written with the new account, or after an existing one's
-            # password is verified.
-            becomes_rider = inv.get("role") == "rider" and (
-                not existing_user or barn_joining.in_private_workspace(existing_user)
-                or existing_user.get("role") == "rider")
-            rider_age = None
-            if becomes_rider and not (existing_user or {}).get("minor_status") \
-                    and not (existing_user or {}).get("birthdate"):
+            # account, a private-workspace one, or a rider is asked. A new
+            # account is checked before it is created; an existing one only
+            # after its password is verified, so the token alone learns nothing.
+            async def rider_age_gate(account):
+                becomes_rider = inv.get("role") == "rider" and (
+                    not account or barn_joining.in_private_workspace(account) or account.get("role") == "rider")
+                if not becomes_rider or (account or {}).get("minor_status") or (account or {}).get("birthdate"):
+                    return None
                 if not body.birthdate:
                     raise HTTPException(422, "Enter your date of birth to accept a rider invitation.")
                 rider_minor_status = minor_status_from_birthdate(body.birthdate)
@@ -335,7 +334,9 @@ def build_router(
                         metadata={"reason_code": gate["reason_code"], "role": "rider"},
                     )
                     raise HTTPException(403, {"code": gate["reason_code"], "message": gate["message"]})
-                rider_age = {"birthdate": body.birthdate, "minor_status": rider_minor_status}
+                return {"birthdate": body.birthdate, "minor_status": rider_minor_status}
+
+            rider_age = None if existing_user else await rider_age_gate(None)
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
                     raise HTTPException(401, "Invalid email or password")
@@ -359,9 +360,15 @@ def build_router(
                 }
                 await db.users.insert_one(accepted_user)
                 accepted_existing_user = False
-            if accepted_existing_user and rider_age:
-                await db.users.update_one({"id": accepted_user["id"]}, {"$set": rider_age})
-                accepted_user = {**accepted_user, **rider_age}
+            if accepted_existing_user:
+                rider_age = await rider_age_gate(accepted_user)
+                if rider_age:  # only where no age is recorded yet; never overwrites one
+                    written = await db.users.update_one(
+                        {"id": accepted_user["id"], "minor_status": {"$in": [None, ""]}, "birthdate": {"$in": [None, ""]}},
+                        {"$set": rider_age})
+                    if written.matched_count != 1:
+                        raise HTTPException(409, "Your age was recorded meanwhile. Accept the invitation again.")
+                    accepted_user = {**accepted_user, **rider_age}
 
             # FD-2026-10-05-47: an account added by a barn belongs to that barn.
             # An existing account already in a barn is never overwritten (the

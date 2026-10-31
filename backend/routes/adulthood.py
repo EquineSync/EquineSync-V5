@@ -152,11 +152,15 @@ def build_me_router(*, db, get_current_user) -> APIRouter:
         date of birth once; an adult is then reached directly, a minor stays
         guardian-only. Only an account with no age of its own may use this,
         and only once: a recorded age is never replaced here."""
-        if not rider_age_missing(user):
+        from core.minor_communication import barn_records_age_for
+        if not rider_age_missing(user) or await barn_records_age_for(db, user):
             raise HTTPException(409, "Your age is already on record. Ask your barn to correct it if it is wrong.")
         status = minor_status_from_birthdate(body.birthdate)
         if status == MINOR_STATUS_UNKNOWN:
             raise HTTPException(422, "Enter a valid date of birth")
+        # Any real date is recorded, an under-13 one too: the account already
+        # exists, and recording the age only makes it guardian-only (it is
+        # never loosened here). account_creation_decision governs new accounts.
         result = await db.users.update_one(
             {"id": user["id"], "minor_status": {"$in": [None, ""]}, "birthdate": {"$in": [None, ""]}},
             {"$set": {"birthdate": body.birthdate, "minor_status": status}})

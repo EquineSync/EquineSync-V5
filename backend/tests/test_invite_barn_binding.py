@@ -228,3 +228,29 @@ def test_a_wrong_password_is_refused_before_any_age_is_written(client, isolated_
     sent, _ = _rider_invite(client, db, monkeypatch, email=email)
     assert _accept(client, sent, password="wrongpass99", birthdate="1980-01-01").status_code == 401
     assert "birthdate" not in db.users.find_one({"id": uid})
+
+
+def test_a_non_rider_invitation_ignores_a_date_of_birth(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    db.barns.insert_one({"id": barn_id, "name": "Groom Barn"})
+    _, admin = _seed(db, "admin", barn_id)
+    email = f"g_{uuid.uuid4().hex[:8]}@example.com"
+    assert _accept(client, _invite(client, admin, email, "groom", monkeypatch), birthdate="2015-01-01").status_code == 200
+    user = db.users.find_one({"email": email})
+    assert user["role"] == "groom" and "birthdate" not in user and "minor_status" not in user
+
+
+def test_an_existing_rider_with_no_age_is_asked_only_after_the_password_checks(client, isolated_app_database, monkeypatch):
+    from core import barn_joining
+    db = isolated_app_database
+    uid = f"u_{uuid.uuid4().hex[:10]}"
+    email = f"{uid}@example.com"
+    db.users.insert_one({"id": uid, "email": email, "full_name": "Solo", "role": "rider",
+                         "password_hash": hash_pwd("securepass1"), "email_verified": True,
+                         **barn_joining.signup_workspace_fields({"id": uid})})
+    sent, _ = _rider_invite(client, db, monkeypatch, email=email)
+    assert _accept(client, sent, password="wrongpass99").status_code == 401  # not 422: the token learns nothing
+    assert _accept(client, sent).status_code == 422
+    assert _accept(client, sent, birthdate="1984-02-03").status_code == 200
+    assert db.users.find_one({"id": uid})["minor_status"] == "adult"
