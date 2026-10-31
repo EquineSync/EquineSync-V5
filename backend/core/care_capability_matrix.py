@@ -445,8 +445,10 @@ ACTIONS: Tuple[Action, ...] = (
                               "POST /api/ai/barn-walk/proposals/{proposal}/record",
                               "POST /api/ai/barn-walk/proposals/{proposal}/dismiss"),
            switched_authority="ai_barn_walk: barn staff propose from their own walk notes for a horse they may read; "
-                              "only a care editor (recovery_care_editors.MANAGERS: admin or barn manager) records it, "
-                              "through the horse ledger's daily-check writer, or dismisses it with a reason",
+                              "only a care editor (recovery_care_editors.MANAGERS: admin or barn manager, the ledger's "
+                              "mutator gate) records it, choosing ok or needs attention, through the horse ledger's "
+                              "daily-check writer, or dismisses it with a reason. Barn owners are deliberately out: "
+                              "the ledger's daily-check creator roles exclude them",
            switched_writers=("ai_barn_walk_care_proposals", "horse_daily_check_logs", "horse_ledger_audit",
                              "horse_ledger_alerts", "horse_ledger_alert_events"),
            on_note="A proposal is not a care record: no owner view, digest, alert or AI context sees it until a care "

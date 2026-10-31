@@ -17,15 +17,18 @@ test('only a care editor sees the queue', async () => {
   expect(screen.queryByText('Care observations to review')).toBeNull();
 });
 
-test('recording needs the editor to confirm the exact passage and horse', async () => {
+test('recording needs the editor to choose fine or needs attention, with no default, and confirm', async () => {
   serve({ enabled: true, may_walk: true, may_review_care: true });
   show();
   await screen.findByText(row.source_quote);
   const record = screen.getByText("Record on the horse's daily checks");
-  expect(record).toBeDisabled();
+  expect(screen.getByLabelText('Fine')).not.toBeChecked();
+  expect(screen.getByLabelText(/Needs attention/)).not.toBeChecked();
   fireEvent.click(screen.getByRole('checkbox'));
+  expect(record).toBeDisabled();  // confirmed, but no status chosen yet
+  fireEvent.click(screen.getByLabelText('Fine'));
   fireEvent.click(record);
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith('/ai/barn-walk/proposals/p1/record', { expected_version: row.version, confirm_exact_item: true }, {}));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith('/ai/barn-walk/proposals/p1/record', { expected_version: row.version, status: 'ok', confirm_exact_item: true }, {}));
 });
 
 test('dismissing needs a reason and sends it', async () => {

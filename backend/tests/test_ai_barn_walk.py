@@ -245,7 +245,7 @@ def test_a_care_editor_records_it_through_the_daily_check_writer(on):
     db, extractor, who, client = setup()
     propose(client, observed(client, walk_job(client)))
     proposal = db[walk.PROPOSALS].rows[0]
-    body = {"expected_version": proposal["version"], "confirm_exact_item": True}
+    body = {"expected_version": proposal["version"], "status": "needs_attention", "confirm_exact_item": True}
     assert client.post(f"/api/ai/barn-walk/proposals/{proposal['id']}/record", json=body).status_code == 403  # the walker
     act_as(who, TRAINER)
     assert client.post(f"/api/ai/barn-walk/proposals/{proposal['id']}/record", json=body).status_code == 403
@@ -273,6 +273,27 @@ def test_a_care_editor_records_it_through_the_daily_check_writer(on):
     assert dismissed.status_code == 409
 
 
+def test_the_editor_chooses_whether_it_needs_attention_and_a_good_note_raises_no_alert(on):
+    """Care review of #839: "needs attention" raises an owner-visible alert, so it is never the default."""
+    db, extractor, who, client = setup()
+    propose(client, observed(client, walk_job(client)))
+    proposal = db[walk.PROPOSALS].rows[0]
+    act_as(who, EDITOR)
+    path = f"/api/ai/barn-walk/proposals/{proposal['id']}/record"
+    assert client.post(path, json={"expected_version": proposal["version"], "confirm_exact_item": True}).status_code == 422
+    assert client.post(path, json={"expected_version": proposal["version"], "status": "missed", "confirm_exact_item": True}).status_code == 422
+    assert not care_written(db)
+    done = client.post(path, json={"expected_version": proposal["version"], "status": "ok", "confirm_exact_item": True})
+    assert done.status_code == 200, done.text
+    check = db.horse_daily_check_logs.rows[0]
+    assert check["status"] == "ok" and check["check_type"] == "general"
+    assert not db.horse_ledger_alerts.rows and not db.horse_ledger_alert_events.rows
+    # Provenance names people by id only: the horse's direct owner reads the whole check row.
+    review = check["ai_care_review"]
+    assert {review["proposed_by_user_id"], review["reviewed_by_user_id"]} == {"walker", "editor"}
+    assert not any(isinstance(v, str) and ("Walker" in v or "Editor" in v) for v in review.values())
+
+
 def test_a_dismissed_proposal_is_kept_for_staff_with_who_and_why(on):
     db, extractor, who, client = setup()
     propose(client, observed(client, walk_job(client)))
@@ -286,7 +307,7 @@ def test_a_dismissed_proposal_is_kept_for_staff_with_who_and_why(on):
     assert row["status"] == "dismissed" and row["dismissed"]["by_user_id"] == "editor"
     assert row["dismissed"]["reason"] == "Old scar, vet saw it" and not care_written(db)
     recorded = client.post(f"/api/ai/barn-walk/proposals/{proposal['id']}/record",
-                           json={"expected_version": row["version"], "confirm_exact_item": True})
+                           json={"expected_version": row["version"], "status": "needs_attention", "confirm_exact_item": True})
     assert recorded.status_code == 409 and not care_written(db)
     act_as(who, WALKER)
     mine = client.get("/api/ai/barn-walk/proposals?status=dismissed").json()["proposals"]
@@ -300,7 +321,7 @@ def test_removed_walk_notes_cannot_be_recorded(on):
     db.ai_draft_jobs.rows[0]["deleted_at"] = "2026-10-31T00:00:00+00:00"
     act_as(who, EDITOR)
     done = client.post(f"/api/ai/barn-walk/proposals/{proposal['id']}/record",
-                       json={"expected_version": proposal["version"], "confirm_exact_item": True})
+                       json={"expected_version": proposal["version"], "status": "needs_attention", "confirm_exact_item": True})
     assert done.status_code == 409 and not care_written(db)
 
 

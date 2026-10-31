@@ -12,8 +12,9 @@ Behind ``AI_FEATURES=assistant_barn_walk``; generation also needs the AI provide
   open, and an inventory quantity starts unknown), and care observations.
 * A care observation is a staff proposal, not a care record (lead, 31 Oct 2026). The person chooses the
   horse and sends the exact quoted words to the care editors for that horse (admin and barn manager, the
-  ``MANAGERS`` of core/recovery_care_editors). Only when an editor records it does it reach the daily-care
-  log, through the same daily-check writer as every other check, and so any alert and the owner's view.
+  ``MANAGERS`` of core/recovery_care_editors). Only when an editor records it, choosing whether it is fine
+  or needs attention, does it reach the daily-care log, through the same daily-check writer as every other
+  check, and so any alert and the owner's view. Recording never completes or advances a task.
   An editor may dismiss it instead, with a reason; dismissed proposals are kept, for staff only. Pending
   and dismissed proposals are read by nothing else: no owner view, digest or AI context.
 * Never: a care-plan, medication or incident change, a task marked done, or a horse chosen by the model.
@@ -122,6 +123,9 @@ class Propose(BaseModel):
 class Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_version: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # The editor's own judgement, with no default: "needs attention" raises an owner-visible alert, so a
+    # good-news note ("coat shining") must not become one by inference (Care review, FF-21-R010).
+    status: Literal["ok", "needs_attention"]
     confirm_exact_item: StrictBool
 
 
@@ -273,7 +277,7 @@ def register(router, *, db, get_current_user, load_horse, require_creator, exper
             if not job or job.get("deleted_at") or job.get("discarded_at") or await output_removed(db, job, session=session):
                 fail("The walk notes behind this observation were removed.")
             check_id = "hdcl_bw_" + ai_workflows.digest({"proposal": row["id"]})[:32]
-            daily = {"check_type": "general", "status": "needs_attention", "notes": row["source_quote"],
+            daily = {"check_type": "general", "status": body.status, "notes": row["source_quote"],
                      "payload": {"general": {"observation": row["source_quote"]}}}
             provenance = {"kind": "barn_walk_observation", "proposal_id": row["id"], "source_job_id": row["source_job_id"],
                           "source_output_version": row["source_output_version"], "source_sha256": row.get("source_sha256"),

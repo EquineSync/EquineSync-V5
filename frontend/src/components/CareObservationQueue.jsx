@@ -35,6 +35,8 @@ export default function CareObservationQueue() {
 
 function Proposal({ row, scope, onDone }) {
   const [checked, setChecked] = useState(false);
+  // No default: "needs attention" raises an alert the owner sees, so the editor decides each time.
+  const [status, setStatus] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -50,9 +52,13 @@ function Proposal({ row, scope, onDone }) {
   return <article className="mt-3 border rounded p-3" aria-label={`Care observation for ${row.horse_name || "a horse"}`}>
     <p><Link to={`/horses/${encodeURIComponent(row.horse_id)}?tab=care`}><strong>{row.horse_name || "Horse"}</strong></Link></p>
     <blockquote className="my-2">{row.source_quote}</blockquote>
-    <label className="flex items-start gap-2"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
-      I reviewed this exact passage and the horse. Record it now as a daily check that needs attention; the time it was seen is not known. No task is completed and no care plan or medication changes.</label>
-    <button type="button" className="btn-primary mt-2" disabled={!checked || busy} onClick={() => decide("record", { confirm_exact_item: true })}>Record on the horse's daily checks</button>
+    <fieldset className="mt-2"><legend className="text-sm">Record it as</legend>
+      <label className="mr-4"><input type="radio" name={`status-${row.id}`} value="ok" checked={status === "ok"} onChange={() => setStatus("ok")} /> Fine</label>
+      <label><input type="radio" name={`status-${row.id}`} value="needs_attention" checked={status === "needs_attention"} onChange={() => setStatus("needs_attention")} /> Needs attention (raises an alert the owner sees)</label>
+    </fieldset>
+    <label className="flex items-start gap-2 mt-2"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)} />
+      I reviewed this exact passage and the horse. Record it now as a daily check; the time it was seen is not known. No task is completed and no care plan or medication changes.</label>
+    <button type="button" className="btn-primary mt-2" disabled={!checked || !status || busy} onClick={() => decide("record", { status, confirm_exact_item: true })}>Record on the horse's daily checks</button>
     <label className="block mt-3">Reason to dismiss<textarea className="input-field block w-full" maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></label>
     <button type="button" className="btn-secondary mt-2" disabled={reason.trim().length < 3 || busy} onClick={() => decide("dismiss", { reason: reason.trim() })}>Dismiss</button>
     {error && <p role="alert">{error}</p>}
