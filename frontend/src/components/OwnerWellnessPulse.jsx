@@ -8,9 +8,10 @@ import { api, fmtDate, fmtDateTime } from "../lib/api";
 const DAY_CHOICES = [7, 14, 30];
 
 const STATUS_LABELS = { ok: "OK", needs_attention: "needs attention", missed: "missed", not_applicable: "not applicable",
-  recorded: "recorded" };
+  recorded: "recorded", done: "done", partial: "partially completed", skipped: "skipped", refused: "refused",
+  issue: "noted as an issue" };
 
-// The status staff recorded on each check, as recorded: never summed into a verdict.
+// The status staff recorded on each check, or each completion's outcome, as recorded: never summed into a verdict.
 function statusText(byStatus) {
   const parts = Object.entries(byStatus || {}).map(([k, n]) => `${n} ${STATUS_LABELS[k] || k}`);
   return parts.length ? ` (${parts.join(", ")})` : "";
@@ -22,15 +23,13 @@ function isPulse(data, horseId) {
 }
 
 function Source({ source }) {
-  const coverage = source.coverage;
   return (
     <section className="rounded-lg border border-equine-hairline p-4 space-y-2" data-testid={`wellness-pulse-source-${source.key}`}>
       <h3 className="font-medium text-equine-ink">{source.label}</h3>
-      <p className="text-sm" data-testid={`wellness-pulse-message-${source.key}`}>{source.message}</p>
+      <p className="text-sm" data-testid={`wellness-pulse-message-${source.key}`}>
+        {source.message}{source.state === "stale" && source.last_recorded_day ? ` Last recorded ${fmtDate(source.last_recorded_day)}.` : ""}
+      </p>
       {source.state === "recorded" && <>
-        {coverage && <p className="text-sm text-equine-inkMuted">
-          Records on {coverage.days_with_records} of {coverage.days_in_window} days
-        </p>}
         <ul className="text-sm space-y-1">
           {source.observations.map((o) => (
             <li key={o.kind}>{o.label}: {o.count} recorded{statusText(o.by_status)}{o.last_day ? `, last ${fmtDate(o.last_day)}` : ""}</li>
@@ -68,8 +67,10 @@ export default function OwnerWellnessPulse({ horseId }) {
     }
   }, [horseId]);
 
-  useEffect(() => {
+  useEffect(() => {  // a new horse starts empty
     setPulse(null); setHidden(false); setRefreshFailed(false);
+  }, [horseId]);
+  useEffect(() => {  // a new window keeps the panel, and what was shown, until it arrives
     if (horseId) load(days);
     return () => { epoch.current += 1; };
   }, [horseId, days, load]);

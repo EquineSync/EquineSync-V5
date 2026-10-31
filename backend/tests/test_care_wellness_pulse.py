@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 from core import care_wellness_pulse as wp
 from routes.care_wellness_pulse import build_router
 
+_orig_pulse = wp.pulse  # the real function, before the fixture pins "now"
+
 from .test_community_help import GROOM, MANAGER, OWNER, RIDER, TRAINER, _seeded_db, _user
 
 NOW = datetime(2026, 11, 10, 15, 0, tzinfo=timezone.utc)  # 10 Nov, 10:00 in New York
@@ -108,7 +110,7 @@ def test_records_only_before_the_window_are_stale_with_their_last_date():
     body = _get(_db([_event("old", "vet", "2026-10-20T16:00:00+00:00")])).json()
     care = body["sources"][0]
     assert care["state"] == "stale" and care["dates"] == [] and care["last_recorded_at"] == "2026-10-20T16:00:00+00:00"
-    assert care["message"] == "Nothing recorded in this window. Last recorded 2026-10-20."
+    assert care["message"] == "Nothing recorded in this window." and care["last_recorded_day"] == "2026-10-20"
     assert body["state"] == "stale"
     wide = _get(_db([_event("old", "vet", "2026-10-20T16:00:00+00:00")]), days="30").json()
     assert wide["sources"][0]["state"] == "recorded" and wide["sources"][0]["dates"] == ["2026-10-20"]
@@ -199,3 +201,59 @@ def test_daily_checks_count_by_check_and_recorded_status_without_their_notes():
     assert "PRIVATE" not in json.dumps(body)  # notes are not part of the pulse
     for who in (MANAGER, GROOM):
         assert _get(_db(checks=checks), who).status_code == (200 if who is MANAGER else 404)
+
+
+def _completion(cid, category, at, outcome="done", completed_at=None, voided=False):
+    ev = _event(f"ev-{cid}", category, at)
+    ev["payload_snapshot"] = {"outcome": outcome, "completion_id": cid, "notes": "PRIVATE completion note"}
+    row = {"id": cid, "completed_at": completed_at or at, **({"voided": True} if voided else {})}
+    return ev, row
+
+
+def test_recorded_care_drops_voided_completions_and_counts_the_corrected_outcome():
+    e1, c1 = _completion("c1", "medication", "2026-11-10T12:00:00+00:00", outcome="issue")
+    e2, c2 = _completion("c2", "medication", "2026-11-09T12:00:00+00:00")
+    e3, c3 = _completion("c3", "feed", "2026-11-08T12:00:00+00:00")
+    e4, c4 = _completion("c4", "feed", "2026-11-07T12:00:00+00:00", voided=True)  # voided on the completion row
+    voided_ev = _event("void-c3", "feed", "2026-11-08T13:00:00+00:00", event_type="task.voided")
+    voided_ev["payload_snapshot"] = {"voided_completion_id": "c3"}
+    fix_old = _event("fix1", "medication", "2026-11-10T13:00:00+00:00", event_type="task.outcome_corrected")
+    fix_old["payload_snapshot"] = {"completion_id": "c2", "before": "done", "after": "partial"}
+    fix_new = _event("fix2", "medication", "2026-11-10T14:00:00+00:00", event_type="task.outcome_corrected")
+    fix_new["payload_snapshot"] = {"completion_id": "c2", "before": "partial", "after": "refused"}
+    db = _db([e1, e2, e3, e4, voided_ev, fix_new, fix_old])
+    db.seed("task_completions", [c1, c2, c3, c4])
+    care = _get(db).json()["sources"][0]
+    assert care["dates"] == ["2026-11-09", "2026-11-10"]  # the voided feed completions are gone
+    med = next(o for o in care["observations"] if o["kind"] == "medication")
+    assert med["count"] == 2 and med["by_status"] == {"issue": 1, "refused": 1}  # the latest correction wins
+    assert not any(o["kind"] == "feed" for o in care["observations"])
+
+
+def test_recorded_care_is_dated_by_when_the_care_was_done():
+    ev, row = _completion("c9", "feed", "2026-11-10T12:00:00+00:00", completed_at="2026-11-06T12:00:00+00:00")
+    db = _db([ev])
+    db.seed("task_completions", [row])
+    assert _get(db).json()["sources"][0]["dates"] == ["2026-11-06"]  # completed offline on the 6th, synced on the 10th
+
+
+def test_a_rider_sees_recorded_care_but_not_checks_or_visits():
+    checks = [_check("c1", "water", "ok", "2026-11-10T11:00:00+00:00", horse="horse-1")]
+    visits = [{"id": "v1", "barn_id": "barn-1", "horse_id": "horse-1", "category": "vet", "retracted": False,
+               "completed_at": "2026-11-06T15:00:00+00:00"}]
+    db = _db([_event("e1", "feed", "2026-11-10T12:00:00+00:00", horse="horse-1")], visits, checks)
+    next(h for h in db.horses.rows if h["id"] == "horse-1")["rider_user_id"] = "rider-1"
+    body = _client(db, RIDER).get("/api/horses/horse-1/wellness-pulse").json()
+    assert [s["key"] for s in body["sources"]] == ["recorded_care"]  # left out, never shown as empty
+    assert "daily_checks" not in json.dumps(body) and "Vet visit" not in json.dumps(body)
+    owner = _client(db, MANAGER).get("/api/horses/horse-1/wellness-pulse").json()
+    assert [s["key"] for s in owner["sources"]] == ["recorded_care", "daily_checks", "provider_visits"]
+
+
+def test_the_window_counts_calendar_days_across_a_daylight_saving_change():
+    db = _db()
+    spring = datetime(2026, 3, 9, 4, 30, tzinfo=timezone.utc)  # 00:30 EDT, the day after the clocks went forward
+    for days, first in ((2, "2026-03-08"), (7, "2026-03-03")):
+        body = asyncio.run(_orig_pulse(db, user=OWNER, barn_id="barn-1", horse_id="horse-2", days=str(days), now=spring))
+        assert body["window"]["first_day"] == first and body["window"]["last_day"] == "2026-03-09", days
+        assert body["window"]["start"] == ("2026-03-08T05:00:00+00:00" if days == 2 else "2026-03-03T05:00:00+00:00")

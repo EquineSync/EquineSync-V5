@@ -2,7 +2,7 @@
 // "not enough recorded information" when nothing was recorded; a failed refresh keeps what was
 // loaded and says when; absent when the server does not offer it.
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
 import { api } from "../lib/api";
 import OwnerWellnessPulse from "./OwnerWellnessPulse";
@@ -32,7 +32,7 @@ test("shows the window, refresh time, coverage and counts, with the observation-
   render(<OwnerWellnessPulse horseId="h1" />);
   expect(await screen.findByTestId("wellness-pulse-window")).toHaveTextContent("Nov 4, 2026 to Nov 10, 2026 (7 barn days, America/New_York)");
   const care = screen.getByTestId("wellness-pulse-source-recorded_care");
-  expect(care).toHaveTextContent("Records on 2 of 7 days");
+  expect(care).toHaveTextContent("Recorded on 2 of 7 days.");
   expect(care).toHaveTextContent("Feeding: 3 recorded, last Nov 10, 2026");
   expect(care).toHaveTextContent("Dates with records: Nov 9, 2026, Nov 10, 2026");
   expect(screen.getByTestId("wellness-pulse-message-provider_visits")).toHaveTextContent("Not enough recorded information.");
@@ -69,6 +69,7 @@ test("choosing a wider window reads it", async () => {
   render(<OwnerWellnessPulse horseId="h1" />);
   await screen.findByTestId("wellness-pulse-window");
   fireEvent.change(screen.getByTestId("wellness-pulse-days"), { target: { value: "30" } });
+  expect(screen.getByTestId("wellness-pulse-days")).toBeInTheDocument();  // the panel stays while the window loads
   await screen.findByTestId("wellness-pulse-window");
   expect(api.get).toHaveBeenLastCalledWith("/horses/h1/wellness-pulse", { params: { days: 30 } });
 });
@@ -83,4 +84,20 @@ test("absent when the server does not offer it, or answers for another horse", a
   const second = render(<OwnerWellnessPulse horseId="h1" />);
   await new Promise((r) => setTimeout(r, 0));
   expect(second.container).toBeEmptyDOMElement();
+});
+
+test("a stale source shows its last recorded day", async () => {
+  api.get.mockResolvedValue({ data: pulse({ sources: [{ key: "recorded_care", label: "Recorded care", state: "stale",
+    message: "Nothing recorded in this window.", last_recorded_day: "2026-10-20", dates: [], coverage: { days_with_records: 0, days_in_window: 7 },
+    observations: [] }] }) });
+  render(<OwnerWellnessPulse horseId="h1" />);
+  expect(await screen.findByTestId("wellness-pulse-message-recorded_care")).toHaveTextContent("Nothing recorded in this window. Last recorded Oct 20, 2026.");
+});
+
+test("a 404 after a successful load hides the panel", async () => {
+  api.get.mockResolvedValueOnce({ data: pulse() }).mockRejectedValueOnce({ response: { status: 404 } });
+  const { container } = render(<OwnerWellnessPulse horseId="h1" />);
+  await screen.findByTestId("wellness-pulse-window");
+  fireEvent.click(screen.getByRole("button", { name: "Refresh observations" }));
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
 });
