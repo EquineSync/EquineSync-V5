@@ -15,6 +15,7 @@ import re
 
 from core import care_editor_commands
 
+import logging
 from datetime import datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -226,6 +227,8 @@ class LessonCompleteIn(BaseModel):
     completed_at: Optional[str] = None
     notes: Optional[str] = None
 
+
+logger = logging.getLogger("equinesync.operations")
 
 # Manual reschedule (founder 2026-10-31T12:48Z): any conflict blocks a move to a future time.
 # Founder 2026-10-31T13:33Z, "Warn, allow the move": where the recheck cannot tell whether a
@@ -1236,6 +1239,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # A lesson recorded under trainer_user_id only is that trainer's (as _session_scope reads it).
         subject = {**existing, "trainer_id": existing.get("trainer_id") or existing.get("trainer_user_id")}
         result = await schedule_change_context(user, subject, arena_data, action="lesson.reschedule")
+        # Founder 2026-10-31T14:05Z: a failed availability read warns like missing data, and is
+        # logged so a recurring failure is visible (the trainer sees only the warning).
+        read = (result.get("version_material") or {}).get("participants") or {}
+        if read.get("read") == "unavailable" or read.get("truncated"):
+            logger.warning("lesson reschedule %s: participant availability %s; the move was checked with a warning",
+                           existing["id"], "could not be read" if read.get("read") == "unavailable" else "was truncated")
         blocking = [b for b in result["blockers"] if UNKNOWN_BLOCKS or b != PARTICIPANT_UNKNOWN]
         if blocking:
             raise HTTPException(409, {"code": "lesson_conflict_review_required",

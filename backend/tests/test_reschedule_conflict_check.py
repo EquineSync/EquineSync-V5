@@ -203,3 +203,23 @@ def test_another_trainers_lesson_gets_not_found_never_a_conflict_answer(client, 
             "data": {"target_id": "l_move", "payload": {"start_time": start, "duration_min": 45, "reason": None}}})
         assert response.status_code == 404, response.text
     assert db.lessons.find_one({"id": "l_move"})["start_time"] == at(9)
+
+
+def test_a_failed_availability_read_warns_saves_the_move_and_is_logged(client, db, monkeypatch, caplog):
+    # Founder 2026-10-31T14:05Z, "Warn and allow": a read failure is treated like missing data.
+    from core import schedule_participant_availability as availability
+    async def broken(database, barn_id):
+        raise RuntimeError("synthetic read failure")
+    monkeypatch.setattr(availability, "_zone", broken)
+    with caplog.at_level("WARNING"):
+        moved = move(client, start=at(11))
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["conflict_warnings"] == ["participant_availability_unknown"]
+    assert db.lessons.find_one({"id": "l_move"})["start_time"] == at(11)
+    assert any("lesson reschedule l_move: participant availability could not be read" in r.getMessage() for r in caplog.records)
+    caplog.clear()
+    db.training.insert_one({"id": "t_quiet", "barn_id": BARN, "trainer_id": "trainer_rs", "date": DAY.isoformat()})
+    monkeypatch.undo()
+    with caplog.at_level("WARNING"):
+        assert move(client, start=at(12)).status_code == 200  # missing data alone warns but is not logged as a failure
+    assert not any("participant availability" in r.getMessage() for r in caplog.records)
