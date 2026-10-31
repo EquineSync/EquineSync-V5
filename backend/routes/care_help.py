@@ -2,8 +2,10 @@
 
 Mounted only when ``CARE_NEED_HELP_ENABLED`` is true. A barn manager turns
 Need help on and names its recipients; staff ask for help (when on) and
-record direct contacts (always); recipients acknowledge; coordinators see
-every request with its true state.
+record direct contacts (always); recipients acknowledge and take
+responsibility; the person who asked, the person handling it or management
+closes it with what happened (FF-41-R003); coordinators see every request
+with its true state.
 """
 from __future__ import annotations
 
@@ -60,6 +62,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _staff(user)
         result = await help_.acknowledge(db, user=user, barn_id=resolve_barn_id(user), request_id=request_id)
         return await _audit(request, user, "care.need_help.acknowledged", result, "care_help_request")
+
+    @router.post("/care-help/requests/{request_id}/take")
+    async def take(request_id: str, request: Request, user=Depends(get_current_user)):
+        _staff(user)
+        result = await help_.take(db, user=user, barn_id=resolve_barn_id(user), request_id=request_id)
+        return await _audit(request, user, "care.need_help.taken", result, "care_help_request")
+
+    @router.post("/care-help/requests/{request_id}/close")
+    async def close(request_id: str, body: help_.CloseIn, request: Request, user=Depends(get_current_user)):
+        _staff(user)
+        result = await help_.close(db, user=user, barn_id=resolve_barn_id(user), request_id=request_id, body=body)
+        return await _audit(request, user, "care.need_help.closed", result, "care_help_request")
 
     @router.get("/care-help/requests")
     async def list_requests(user=Depends(get_current_user)):
