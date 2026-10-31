@@ -95,11 +95,16 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
     permissions = _read(FRONTEND / "lib" / "permissions.js")
     assert 'export const ADMIN_ROLES = ["admin", "barn_owner", "barn_manager"]' in permissions
 
+    # FF-19-R009 (31 Oct): the arena schedule is the barn owner's own, like the facility board, so it is
+    # linked here and its route admits barn owners (no dead link).
+    assert 'item("/arena-schedule", "Schedule", "calendar")' in barn_owner
+    assert '<Route path="/arena-schedule" element={permit(<ArenaSchedule />, ROLE_GROUPS.arenaSchedule)} />' in app
+    assert 'arenaSchedule: [...STAFF_ROLES, ...OWNER_ROLES, "barn_owner"]' in permissions
+
     forbidden = [
         '"/staff"',
         '"/billing"',
         '"/forms-signatures"',
-        '"/arena-schedule"',
         '"/admin',
         '"Staff"',
         '"Billing"',

@@ -29,6 +29,8 @@ export const ROLE_GROUPS = {
   locationShare: [...STAFF_ROLES, ...OWNER_ROLES],
   // FF-18-R009: the facility board is also the barn owner's own.
   locationBoard: [...STAFF_ROLES, ...OWNER_ROLES, "barn_owner"],
+  // FF-19-R009: so is the arena schedule (GET /arena-schedule-share already serves barn owners).
+  arenaSchedule: [...STAFF_ROLES, ...OWNER_ROLES, "barn_owner"],
   stallMap: [...STAFF_ROLES, "barn_owner"],
   reporting: ["admin", "barn_manager", "trainer"],
   integrations: ADMIN_ROLES,
