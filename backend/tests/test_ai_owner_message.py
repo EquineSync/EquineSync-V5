@@ -129,3 +129,11 @@ def test_the_generic_draft_route_cannot_create_one(on):
     made = client.post("/api/ai/draft-jobs", json={"source_type": "owner_message", "requested_output": "owner_message_draft",
                                                    "source_text": WORDS})
     assert made.status_code == 403 and extractor.calls == []
+
+
+def test_a_one_letter_name_or_long_expansion_never_cuts_the_words(on):
+    db, extractor, client = setup()
+    db.riders.rows.append({"id": "r-j", "barn_id": "barn", "full_name": "Jo Small", "preferred_name": "J", "age": 9})
+    assert prepare(client, words="J J and J, ends: thanks").status_code == 201
+    sent = json.loads(extractor.calls[0]["text"])["words"]
+    assert sent.endswith("ends: thanks")

@@ -21,7 +21,7 @@ export default function OwnerMessageDraft({ horseId, fill }) {
   const [message, setMessage] = useState("");
   const pending = useRef(null);
   // A barn or account change drops any draft in flight (its answer is for the old context).
-  const scope = useOperationalContext(() => { pending.current = null; setMay(false); setMessage(""); });
+  const scope = useOperationalContext(() => { pending.current = null; setMay(false); setMessage(""); setWords(""); setBusy(false); });
   const owner = user?.role === "horse_owner";
   const horse = horseId && horseId !== "__none__" ? horseId : null;
   const chosen = useRef(horse);  // the horse on the form now (or none), so a late answer for another is dropped
@@ -60,9 +60,11 @@ export default function OwnerMessageDraft({ horseId, fill }) {
         return;
       }
       if ((data.draft?.horse_id ?? null) !== horse) throw refused();
-      pending.current = null;
       const values = Object.fromEntries(FIELDS.filter(key => data.draft[key]).map(key => [key, data.draft[key]]));
-      const used = Object.keys(values).length ? fill(values) : false;
+      const used = Object.keys(values).length ? fill(values) : true;
+      // A draft the compose box could not take (a send was held) keeps its request: trying again
+      // replays the same draft instead of paying for a new one.
+      if (used !== false) pending.current = null;
       setMessage(!Object.keys(values).length ? "Nothing could be drafted from those words. Write the message yourself."
         : used === false ? "Finish or check the message being sent before adding the draft."
         : "Added from your words. Read it, choose who it goes to, and send it yourself. Nothing has been sent.");

@@ -92,6 +92,8 @@ const LANE_EFFECT_LABELS = {
   private_draft_only: "a private draft only", create_reviewed_inventory_records: "new inventory records after your review",
   create_open_work_tickets: "open work tickets after your review (not proof the work was done)",
   unsent_invoice_drafts_only: "unsent invoice drafts only", private_review_only: "a private proposal only",
+  form_prefill_only: "a pre-filled form you review and save or send yourself",
+  proposal_applied_by_trainer_after_recheck: "a proposed time the lesson's own trainer applies after a full recheck",
 };
 
 const OFFICIAL_SAVE_LANES = {

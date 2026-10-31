@@ -94,8 +94,8 @@ class Drafts:
         from routes.ai_assistant import DraftJobCreateIn
         actor = await current_message_actor(self.db, user, body.horse_id)
         clean = redactor(await barn_minor_names(self.db, actor))
-        # Redacted in full, never cut: "the rider" is longer than most names it replaces.
-        words = clean(body.words, len(body.words) * 5)
+        # Redacted in full, never cut (no limit); the size check below decides what is too long.
+        words = clean(body.words, None)
         if len(words) > SENT_MAX:
             fail("These words are too long to draft from. Shorten them.", 422)
         # Only the redacted words are hashed and stored, so no young rider's name can be recovered from the job.

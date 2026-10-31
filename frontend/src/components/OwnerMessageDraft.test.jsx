@@ -63,3 +63,14 @@ test('nothing shows without coverage or when switched off', async () => {
   await act(async () => answered({ data: { enabled: true, configured: true, may_draft: false } }));
   expect(screen.queryByLabelText(/in your own words/)).not.toBeInTheDocument();
 });
+
+test('a draft the compose box could not take keeps its request, so trying again replays it', async () => {
+  const fill = jest.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+  api.post.mockResolvedValue({ data: ok });
+  render(<OwnerMessageDraft horseId="h1" fill={fill} />);
+  await type();
+  await screen.findByText(/Finish or check the message being sent/);
+  fireEvent.click(screen.getByText('Draft my message'));
+  await screen.findByText(/Nothing has been sent/);
+  expect(api.post.mock.calls[0][1].request_id).toBe(api.post.mock.calls[1][1].request_id);
+});
