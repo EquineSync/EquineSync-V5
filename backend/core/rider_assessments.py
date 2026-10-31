@@ -393,14 +393,24 @@ async def staff_view(db, user, rider_id: str) -> Dict[str, Any]:
 
 
 async def _own_login(db, user, rider: Dict[str, Any]) -> bool:
-    """The rider's own login: their student profile is linked to this person (never the paying-account link)."""
+    """The rider's own login: their student profile is linked to this person (never the paying-account link).
+    A user record naming the profile counts only while the profile names no one else (as own_lessons does)."""
     sid, me = rider.get("student_profile_id"), user.get("id")
     if not sid or not me:
         return False
-    if str(user.get("student_profile_id") or "") == str(sid):
+    profile = await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"]}, {"_id": 0}) or {}
+    if me in (profile.get("linked_user_id"), profile.get("user_id")):
         return True
-    return bool(await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"],
-                                                    "$or": [{"linked_user_id": me}, {"user_id": me}]}, {"_id": 0, "id": 1}))
+    return str(user.get("student_profile_id") or "") == str(sid) and profile.get("linked_user_id") in (None, "")
+
+
+def _login_says_minor(user: Dict[str, Any]) -> bool:
+    """The reader's own login records them as a minor: issued logins copy the profile's status and birth date."""
+    from core.minor_safety import MINOR_STATUS_ADULT, minor_status_from_birthdate
+    status = str(user.get("minor_status") or "").strip().lower()
+    if status and status not in (MINOR_STATUS_ADULT, "unknown"):
+        return True
+    return bool(user.get("birthdate")) and minor_status_from_birthdate(user.get("birthdate")) != MINOR_STATUS_ADULT
 
 
 async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
@@ -413,7 +423,7 @@ async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
         raise HTTPException(404, "Rider not found")
     minor = await pa._is_minor(db, user, rider)
     if await _own_login(db, user, rider):
-        if not minor:
+        if not (minor or _login_says_minor(user)):  # every recorded fact, the reader's own login included
             return {**await _full(db, rider), "reader": "rider"}
         full = await _full(db, rider)
         labels = {d["key"]: d["label"] for d in rr.DISCIPLINES}

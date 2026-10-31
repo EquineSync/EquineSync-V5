@@ -56,8 +56,20 @@ def test_an_adult_rider_reads_their_full_record_and_their_payer_reads_nothing(cl
     assert {(s["discipline"], s["level"], s["achieved"]) for s in mine["standing"]} == {("jumping", 2, True), ("flatwork", 1, False)}
     assert any(c.get("note") == "Circles drift" for a in mine["assessments"] for c in a["criteria"])
     assert mine["assessments"][0]["assessor_name"] == "trainer_ra"
-    payer = read(client, "payer_ra", "r_adult")  # not even a level (founder, 31 Oct)
-    assert payer.status_code == 404 and "jumping" not in payer.text
+    # The lesson workspace does let the payer reach the rider; the assessments still say nothing (founder, 31 Oct).
+    from core.own_lessons import visible_riders
+    import asyncio
+    import motor.motor_asyncio
+    import os
+    async def reach():
+        client_ = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            payer = await client_[family.name].users.find_one({"id": "payer_ra"}, {"_id": 0})
+            return [r["id"] for r in await visible_riders(client_[family.name], {**payer, "barn_id": BARN})]
+        finally:
+            client_.close()
+    assert "r_adult" in asyncio.run(reach())
+    assert read(client, "payer_ra", "r_adult").status_code == 404
     assert read(client, "stranger_ra", "r_adult").status_code == 404
 
 
@@ -115,3 +127,27 @@ def test_reaching_a_minor_is_not_enough_to_read_them(client, family, monkeypatch
     assert read(client, "stranger_ra", "r_minor").status_code == 404
     assert read(client, "payer_ra", "r_minor").status_code == 404
     assert ok(read(client, "guardian_ra", "r_minor"))["reader"] == "guardian"
+    for change in ({"status": "pending"}, {"status": "revoked"}, {"status": "active", "consent_status": "pending"}):
+        family.guardian_links.update_one({"id": "gl"}, {"$set": change})  # a stale link, reached anyway
+        assert read(client, "guardian_ra", "r_minor").status_code == 404
+
+
+def test_a_payer_never_becomes_the_riders_own_login(client, family):
+    """Review finding: a user record naming the rider's profile counts as own only while the profile names no one else."""
+    _two_days(client, "r_adult", "trainer_ra")
+    family.users.update_one({"id": "payer_ra"}, {"$set": {"student_profile_id": "s_adult"}})  # s_adult is rider_ra's
+    assert read(client, "payer_ra", "r_adult").status_code == 404
+    family.student_profiles.update_one({"id": "s_minor"}, {"$unset": {"linked_user_id": ""}})
+    family.users.update_one({"id": "minor_ra"}, {"$set": {"student_profile_id": "s_minor"}})  # own through the login
+    assert list(ok(read(client, "minor_ra", "r_minor"))) == ["rider_id", "reader", "levels_achieved", "note"]
+
+
+def test_a_birth_date_on_any_record_makes_a_minor(client, family):
+    _two_days(client, "r_adult", "trainer_ra")
+    family.riders.update_one({"id": "r_adult"}, {"$set": {"birthdate": "2012-05-01"}})
+    own = ok(read(client, "rider_ra", "r_adult"))
+    assert "assessments" not in own and own["levels_achieved"][0]["discipline"] == "jumping"
+    family.riders.update_one({"id": "r_adult"}, {"$unset": {"birthdate": ""}})
+    family.users.update_one({"id": "rider_ra"}, {"$set": {"minor_status": "minor_13_to_17"}})  # the reader's own login
+    assert "assessments" not in ok(read(client, "rider_ra", "r_adult"))
+
