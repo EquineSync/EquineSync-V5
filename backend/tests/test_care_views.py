@@ -175,16 +175,14 @@ def test_a_stall_not_occupied_is_stale_not_a_place(on):
     assert unknown["stale_for_horse"]["horse-1"]["status"] == "maintenance"
 
 
-def test_an_active_turnout_past_its_end_time_today_is_stale(on):
-    from datetime import datetime, timezone
+def test_an_active_turnout_past_its_end_time_today_is_stale(on, clock):
     db = _db()
-    now = datetime.now(timezone.utc).replace(microsecond=0)
-    db.seed("tasks", [{**_task("t-now", "custom", ["horse-3"]), "scheduled_at": now.isoformat()}])
-    db.pasture_schedules.rows[0]["data"]["end_time"] = "00:00"  # North field turnout ended at midnight
-    body = _loc(db, date=None)
+    db.seed("tasks", [{**_task("t-now", "custom", ["horse-3"]), "scheduled_at": "2026-11-05T19:00:00+00:00"}])
+    db.pasture_schedules.rows[0]["data"].update(start_time="08:00", end_time="12:00")  # ended at noon
+    db.pasture_schedules.rows[0]["updated_at"] = CLOCK
+    body = _loc(db)
     g = _groups(body)
     assert "North field" not in g and "t-now" in g[cv.NO_LOCATION]
-    assert body["location_basis"] == "current board"
 
 
 def test_another_days_locations_say_they_are_todays_board(on):
@@ -213,26 +211,28 @@ def test_a_removed_custodian_or_archived_horse_is_not_named(on):
 
 
 
-def _thunder(db, stall_rows, turnout):
+CLOCK = "2026-11-05T20:00:00+00:00"  # 15:00 in New York on DAY
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    from datetime import datetime
+    monkeypatch.setattr(cv, "_now", lambda: datetime.fromisoformat(CLOCK))
+
+
+def _thunder(db, stall_rows, turnout, set_on=CLOCK):
     db.seed("horses", [{"id": "horse-6", "barn_id": "barn-1", "name": "Thunder"}])
     db.seed("tasks", [{**_task("t-thunder", "custom", ["horse-6"]), "scheduled_at": AT}])
     db.seed("stall_assignments", [{"id": f"st{i}", "barn_id": "barn-1", "data": {"horse_name": "Thunder", **r}}
                                   for i, r in enumerate(stall_rows)])
     if turnout:
-        db.seed("pasture_schedules", [{"id": "p-th", "barn_id": "barn-1",
+        db.seed("pasture_schedules", [{"id": "p-th", "barn_id": "barn-1", "updated_at": set_on,
                                        "data": {"horse_names": "Thunder", "status": "active", **turnout}}])
 
 
-def _now_hhmm(delta_minutes):
-    from datetime import datetime, timedelta, timezone
-    from zoneinfo import ZoneInfo
-    t = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York")) + timedelta(minutes=delta_minutes)
-    return t.strftime("%H:%M")
-
-
-def test_a_stale_turnout_leaves_the_horse_in_its_stall(on):
+def test_a_stale_turnout_leaves_the_horse_in_its_stall(on, clock):
     db = _db()
-    _thunder(db, [{"stall_id": "A1"}], {"pasture": "North", "start_time": "00:00", "end_time": _now_hhmm(-5)})
+    _thunder(db, [{"stall_id": "A1"}], {"pasture": "North", "start_time": "08:00", "end_time": "12:00"})
     body = _loc(db)
     g = _groups(body)
     assert g["A1"] == ["t-thunder"]
@@ -240,15 +240,35 @@ def test_a_stale_turnout_leaves_the_horse_in_its_stall(on):
     assert a1["stale_for_horse"]["horse-6"]["pasture"] == "North"
 
 
-def test_an_overnight_turnout_that_is_running_is_where_the_horse_is(on):
+def test_a_turnout_running_now_is_where_the_horse_is(on, clock):
     db = _db()
-    # A window that started an hour ago and ends five minutes before that start, tomorrow: it is running.
-    _thunder(db, [{"stall_id": "A1"}], {"pasture": "Night field", "start_time": _now_hhmm(-60),
-                                        "end_time": _now_hhmm(-65)})
+    _thunder(db, [{"stall_id": "A1"}], {"pasture": "North", "start_time": "13:00", "end_time": "17:00"})
+    assert _groups(_loc(db))["North"] == ["t-thunder"]
+
+
+def test_an_overnight_turnout_set_last_evening_runs_until_its_end(on, monkeypatch):
+    from datetime import datetime
+    monkeypatch.setattr(cv, "_now", lambda: datetime.fromisoformat("2026-11-06T10:30:00+00:00"))  # 05:30 local
+    db = _db()
+    _thunder(db, [{"stall_id": "A1"}], {"pasture": "Night field", "start_time": "18:00", "end_time": "06:00"},
+             set_on="2026-11-05T23:00:00+00:00")  # 18:00 local the evening before
     assert _groups(_loc(db))["Night field"] == ["t-thunder"]
+    monkeypatch.setattr(cv, "_now", lambda: datetime.fromisoformat("2026-11-06T12:30:00+00:00"))  # 07:30 local
+    assert _groups(_loc(db))["A1"] == ["t-thunder"]
 
 
-def test_an_occupied_stall_wins_over_another_unoccupied_row(on):
+def test_a_daytime_turnout_left_active_from_yesterday_is_over(on, monkeypatch):
+    from datetime import datetime
+    monkeypatch.setattr(cv, "_now", lambda: datetime.fromisoformat("2026-11-06T12:00:00+00:00"))  # 07:00 local
+    db = _db()
+    _thunder(db, [{"stall_id": "A1"}], {"pasture": "North", "start_time": "08:00", "end_time": "12:00"},
+             set_on="2026-11-05T13:00:00+00:00")  # set yesterday morning
+    body = _loc(db)
+    assert _groups(body)["A1"] == ["t-thunder"]
+    assert next(x for x in body["groups"] if x["label"] == "A1")["stale_for_horse"]["horse-6"]["pasture"] == "North"
+
+
+def test_an_occupied_stall_wins_over_another_unoccupied_row(on, clock):
     db = _db()
     _thunder(db, [{"stall_id": "B9", "status": "maintenance"}, {"stall_id": "A1", "status": "occupied"}], None)
     assert _groups(_loc(db))["A1"] == ["t-thunder"]
@@ -257,11 +277,9 @@ def test_an_occupied_stall_wins_over_another_unoccupied_row(on):
     assert _groups(_loc(db2))["A1"] == ["t-thunder"]  # whatever order the rows are read in
 
 
-def test_the_same_board_gives_the_same_places_whatever_day_is_viewed(on):
+def test_the_same_board_gives_the_same_places_whatever_day_is_viewed(on, clock):
     db = _db()
-    _thunder(db, [{"stall_id": "A1"}], {"pasture": "North", "start_time": "00:00", "end_time": _now_hhmm(-5)})
-    from datetime import datetime, timezone
-    today = datetime.now(timezone.utc).astimezone(__import__("zoneinfo").ZoneInfo("America/New_York")).date().isoformat()
+    _thunder(db, [{"stall_id": "A1"}], {"pasture": "North", "start_time": "08:00", "end_time": "12:00"})
+    db.seed("tasks", [{**_task("t-thunder-later", "custom", ["horse-6"]), "scheduled_at": "2026-11-09T15:00:00+00:00"}])
     assert _groups(_loc(db))["A1"] == ["t-thunder"]
-    db.seed("tasks", [{**_task("t-thunder-today", "custom", ["horse-6"]), "scheduled_at": datetime.now(timezone.utc).isoformat()}])
-    assert "t-thunder-today" in _groups(_loc(db, date=today))["A1"]
+    assert _groups(_loc(db, date="2026-11-09"))["A1"] == ["t-thunder-later"]

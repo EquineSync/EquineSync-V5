@@ -73,15 +73,37 @@ def _minutes(value: Any) -> Optional[int]:
         return None
 
 
-def _turnout_over(start: Any, end: Any, now_local: datetime) -> bool:
-    """Whether an active turnout's window has ended as of now (barn-local). A window that ends
-    before it starts runs overnight: it is over only between its end and its next start."""
+def _now() -> datetime:
+    """The clock the views read (one place, so tests can pin it)."""
+    return datetime.now(timezone.utc)
+
+
+def _local_date(value: Any, tz):
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(tz).date()
+    except (ValueError, TypeError):
+        return None
+
+
+def _turnout_over(start: Any, end: Any, now_local: datetime, set_on=None) -> bool:
+    """Whether an active turnout's window has ended as of now (barn-local). The window is a time
+    of day; ``set_on`` is the barn-local day the row was last written. A window that ends before it
+    starts runs overnight, into the day after it was set; any other window lives on the day it was
+    set, so one left "active" from an earlier day is over."""
     stop = _minutes(end)
     if stop is None:
         return False
     now = now_local.hour * 60 + now_local.minute
     begin = _minutes(start)
-    if begin is not None and stop < begin:  # overnight
+    today = now_local.date()
+    overnight = begin is not None and stop < begin
+    if set_on is not None:
+        age = (today - set_on).days
+        if not overnight:
+            return age >= 1 or now > stop
+        if age >= 2 or (age == 1 and now > stop):
+            return True
+    if overnight:
         return stop < now < begin
     return now > stop
 
@@ -113,7 +135,7 @@ async def _locations(db, barn_id: str, horses: Dict[str, Dict[str, Any]], *, tz)
     shared = {k for k, ids in seen.items() if len(ids) > 1}
     on_board = {norm((s.get("data") or {}).get("horse_name")) for s in stalls} | {
         norm(n) for p in pastures for n in _split_horse_names((p.get("data") or {}).get("horse_names"))}
-    now_local = datetime.now(timezone.utc).astimezone(tz)
+    now_local = _now().astimezone(tz)
 
     out: Dict[str, Dict[str, Any]] = {}
     for hid, horse in horses.items():
@@ -122,7 +144,8 @@ async def _locations(db, barn_id: str, horses: Dict[str, Dict[str, Any]], *, tz)
         unknown = {"key": "none", "label": NO_LOCATION, "kind": "unknown", "planned": None, "stale": None}
         my_stalls = sorted((s.get("data") or {} for s in stalls if norm((s.get("data") or {}).get("horse_name")) in names),
                            key=lambda d: (str(d.get("barn_area") or ""), str(d.get("stall_id") or "")))
-        my_turnouts = sorted((p.get("data") or {} for p in pastures
+        my_turnouts = sorted(({**(p.get("data") or {}), "_set_on": _local_date(p.get("updated_at") or p.get("created_at"), tz)}
+                              for p in pastures
                               if names & {norm(n) for n in _split_horse_names((p.get("data") or {}).get("horse_names"))}),
                              key=lambda d: (str(d.get("pasture") or ""), str(d.get("start_time") or "")))
         if not my_stalls and not my_turnouts:
@@ -135,7 +158,7 @@ async def _locations(db, barn_id: str, horses: Dict[str, Dict[str, Any]], *, tz)
         for d in my_turnouts:
             if d.get("status") != "active":
                 continue
-            if _turnout_over(d.get("start_time"), d.get("end_time"), now_local):
+            if _turnout_over(d.get("start_time"), d.get("end_time"), now_local, d.get("_set_on")):
                 stale = stale or {"pasture": d.get("pasture"), "reason": "turnout end time has passed"}
             else:
                 running = running or d
