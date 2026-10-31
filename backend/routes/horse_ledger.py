@@ -2587,14 +2587,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return None
         async def _newest(coll, query, field, keep=None):
             # The newest few rows, so one malformed or excluded row falls back to the next.
-            rows = await coll.find(query, {"_id": 0}).sort(field, -1).limit(5).to_list(5)
+            rows = await coll.find(query, {"_id": 0, field: 1}).sort(field, -1).limit(5).to_list(5)
             return next((r.get(field) for r in rows if _instant(r.get(field)) and (keep is None or keep(r))), None)
         completed = await db.task_events.find(
             {"tenant_id": "default", "barn_id": horse["barn_id"], "subject_horse_ids": horse_id,
              "event_type": "task.completed"}, {"_id": 0}).sort("occurred_at", -1).limit(5).to_list(5)
         ids = [(r.get("payload_snapshot") or {}).get("completion_id") for r in completed]
+        # task_id leads, so the (task_id, client_completion_id) index serves this rather than a scan.
         voided = {c.get("id") for c in await db.task_completions.find(
-            {"id": {"$in": [i for i in ids if i]}, "voided": True}, {"_id": 0, "id": 1}).to_list(5)} if any(ids) else set()
+            {"task_id": {"$in": [r.get("task_id") for r in completed if r.get("task_id")]},
+             "id": {"$in": [i for i in ids if i]}, "voided": True}, {"_id": 0, "id": 1}).to_list(5)} if any(ids) else set()
         latest = [v for v in (
             next((r.get("occurred_at") for r in completed if _instant(r.get("occurred_at"))
                   and (r.get("payload_snapshot") or {}).get("completion_id") not in voided), None),

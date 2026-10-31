@@ -57,11 +57,12 @@ def test_a_voided_completion_or_a_malformed_check_is_never_the_latest_record(cli
     seed(db)
     db.task_events.insert_one({"id": "ev-good", "tenant_id": "default", "barn_id": BARN, "subject_horse_ids": ["Juniper"],
                                "event_type": "task.completed", "category": "feed", "occurred_at": "2026-11-05T12:00:00+00:00",
-                               "payload_snapshot": {"completion_id": "c-good"}})
+                               "task_id": "t-good", "payload_snapshot": {"completion_id": "c-good"}})
     db.task_events.insert_one({"id": "ev-voided", "tenant_id": "default", "barn_id": BARN, "subject_horse_ids": ["Juniper"],
                                "event_type": "task.completed", "category": "medication",
-                               "occurred_at": "2026-11-10T12:00:00+00:00", "payload_snapshot": {"completion_id": "c-void"}})
-    db.task_completions.insert_one({"id": "c-void", "voided": True})
+                               "occurred_at": "2026-11-10T12:00:00+00:00", "task_id": "t-void",
+                               "payload_snapshot": {"completion_id": "c-void"}})
+    db.task_completions.insert_one({"id": "c-void", "task_id": "t-void", "voided": True})
     db.horse_daily_check_logs.insert_one({"id": "c-bad", "barn_id": BARN, "horse_id": "Juniper", "check_type": "water",
                                           "status": "ok", "checked_at": "not a time"})
     db.horse_daily_check_logs.insert_one({"id": "c-ok", "barn_id": BARN, "horse_id": "Juniper", "check_type": "water",
