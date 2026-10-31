@@ -435,6 +435,40 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "barn_id": scope.get("barn_id"),
         }
 
+    async def _require_transfer_owner(owner_id: str, status: str, user: Dict[str, Any]) -> str:
+        """The new owner a management transfer names. Any status: the caller,
+        a member of this barn (not a vet or farrier, as the owner picker
+        offers), or an owner record of this barn. A pending or approved note
+        may also name a horse-owner account in another barn, as a staged
+        transfer may, since it writes only ``pending_owner_id``; a completed
+        one writes ``owner_id`` at once with no acceptance, so it may not. An
+        owner record from another barn is always refused: the owner side reads
+        records and named people by id, wherever they were written. An ended
+        account is refused (suspension does not stop owner horse grants,
+        founder 25 Oct 2026). Returns the id as checked, which is the id the
+        transfer writes."""
+        from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                              membership_status_for_user)
+        owner_id = (owner_id or "").strip()
+        refused = HTTPException(422, "Choose a member or an owner record of this facility. A horse owner from "
+                                     "another facility may be named only on a pending or approved transfer.")
+        if not owner_id:
+            raise refused
+        if owner_id == user.get("id"):
+            return owner_id
+        projection = {**PRINCIPAL_STATUS_PROJECTION, "role": 1}
+        member = await db.users.find_one(barn_filter(user, {"id": owner_id}), projection)
+        if member and member.get("role") not in ("veterinarian", "farrier") \
+                and membership_status_for_user(member) != MEMBERSHIP_STATUS_ENDED:
+            return owner_id
+        if await db.owners.find_one(barn_filter(user, {"id": owner_id}), {"_id": 0, "id": 1}):
+            return owner_id
+        if status in ("pending", "approved"):
+            elsewhere = await db.users.find_one({"id": owner_id, "role": "horse_owner"}, projection)
+            if elsewhere and membership_status_for_user(elsewhere) != MEMBERSHIP_STATUS_ENDED:
+                return owner_id
+        raise refused
+
     @router.post(
         "/horses/{horse_id}/transfer",
         dependencies=[Depends(require_capability("barn:manage", get_current_user))],
@@ -455,13 +489,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, {"code": "ownership_change_needs_owner_transfer",
                                       "message": "Ownership changes when the new owner accepts a transfer started by the "
                                                  "current owner. Record this as pending or approved instead."})
+        to_owner_id = await _require_transfer_owner(body.to_owner_id, status, user)
         now = _iso(_now_utc())
         transfer = {
             "id": new_id(),
             "horse_id": horse_id,
             "barn_id": user.get("barn_id") or "primary",
             "from_owner_id": (await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0, "owner_id": 1}) or {}).get("owner_id"),
-            "to_owner_id": body.to_owner_id,
+            "to_owner_id": to_owner_id,
             "reason": body.reason,
             "effective_date": body.effective_date,
             "status": status,
@@ -469,9 +504,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "created_by_user_id": user.get("id"),
         }
         await db.horse_transfers.insert_one(transfer)
-        horse_updates = {"transfer_state": status, "pending_owner_id": body.to_owner_id, "updated_at": now}
+        horse_updates = {"transfer_state": status, "pending_owner_id": to_owner_id, "updated_at": now}
         if status == "completed":
-            horse_updates.update({"owner_id": body.to_owner_id, "pending_owner_id": None})
+            horse_updates.update({"owner_id": to_owner_id, "pending_owner_id": None})
         await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), {"$set": horse_updates})
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
