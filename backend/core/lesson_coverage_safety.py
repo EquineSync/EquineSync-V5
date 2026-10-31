@@ -70,10 +70,18 @@ def _date(value):
     except ValueError: return None
 
 async def purchase_for(db,user,lesson,session=None):
+    """The rider's package credit a lesson would use: soonest-expiring first, then the
+    oldest, skipping credits expired before the lesson starts (FF-14-R006). Every active
+    purchase with credits for this rider and trainer is read: expired ones stay active
+    until the at-expiry step, so a fixed limit could hide a usable credit behind them."""
+    from core import package_terms
     trainer=lesson.get('trainer_id') or lesson.get('trainer_user_id')
     if not trainer or not lesson.get('rider_id'): return None
-    return await db.trainer_package_purchases.find_one(barn_filter(user,{'rider_id':lesson['rider_id'],'trainer_user_id':trainer,
-        'status':'active','lesson_credits_remaining':{'$gt':0}}),{'_id':0},sort=[('activated_at',1)],session=session)
+    rows=await db.trainer_package_purchases.find(barn_filter(user,{'rider_id':lesson['rider_id'],'trainer_user_id':trainer,
+        'status':'active','lesson_credits_remaining':{'$gt':0}}),{'_id':0},**({'session':session} if session is not None else {})
+        ).sort([('activated_at',1)]).to_list(None)
+    usable=[row for row in rows if package_terms.usable_for(row,lesson.get('start_time'))]
+    return min(usable,key=package_terms.selection_key) if usable else None
 
 async def needs_review(db,user,lesson,session=None):
     """Potential coverage only; never units, weekly remaining or eligibility."""
