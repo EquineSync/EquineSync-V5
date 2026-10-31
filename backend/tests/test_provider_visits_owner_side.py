@@ -1,0 +1,87 @@
+"""GET /horses/{id}/provider-visits reads as an owner for the whole owner side (founder 31 Oct 2026 15:21Z):
+a direct owner, an owner named through a linked owner record, or a minor owner's verified guardian, using
+Care's speaks_for_horse. Management access is unchanged. PROVIDER_FEATURES=provider_visits. Real app, test DB."""
+import pytest
+
+from core.auth import create_token
+
+BARN, OTHER = "os-barn", "os-other"
+VET, REC, KID, GUARD, PAYER, MANAGER, STRANGER = ("os-vet", "os-rec", "os-kid", "os-guard", "os-payer", "os-mgr",
+                                                  "os-stranger")
+ROLES = {VET: "veterinarian", REC: "horse_owner", KID: "horse_owner", GUARD: "parent", PAYER: "parent",
+         MANAGER: "barn_manager", STRANGER: "horse_owner"}
+
+
+def h(uid):
+    return {"Authorization": "Bearer " + create_token(uid, ROLES[uid], BARN), "X-Active-Barn": BARN}
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits")
+
+
+def visit(vid, horse, barn):
+    return {"id": vid, "operation_id": None, "provider_user_id": VET, "provider_name": "Os-Vet", "barn_id": barn,
+            "horse_ids": [horse], "category": "vet", "service": "Check", "timing": {"mode": "day", "day": "2026-10-20"},
+            "timing_history": [], "status": "planned", "revision": 1, "created_at": "2026-10-10T00:00:00+00:00",
+            "results": [{"horse_id": horse, "version": 1, "corrects_version": None, "outcome": "completed",
+                         "service_performed": "Check", "notes": "Fine", "remaining_work": None,
+                         "follow_up_due": None, "performed_on": "2026-10-20",
+                         "recorded_at": "2026-10-20T00:00:00+00:00", "recorded_by": VET, "operation_id": None}]}
+
+
+def seed(db):
+    db.barns.insert_many([{"id": BARN, "name": "Barn", "status": "active"},
+                          {"id": OTHER, "name": "Other", "status": "active"}])
+    for uid, role in ROLES.items():
+        db.users.insert_one({"id": uid, "barn_id": BARN, "role": role, "full_name": uid.title(),
+                             "email": uid + "@example.invalid", "email_verified": True,
+                             "account_status": "active", "role_status": "active",
+                             **({"minor_status": "minor_13_to_17", "student_profile_id": "s_os"} if uid == KID else {})})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.student_profiles.insert_one({"id": "s_os", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": KID})
+    db.guardian_links.insert_one({"id": "gl_os", "barn_id": BARN, "guardian_user_id": GUARD,
+                                  "student_profile_id": "s_os", "status": "active"})
+    # Bella is owned through an owner record whose own person is REC; Pip is owned by a minor directly, with a payer
+    # (account link) on the minor's record that is not an owner.
+    db.owners.insert_many([{"id": "own-rec", "barn_id": BARN, "user_id": REC},
+                           {"id": "own-kid", "barn_id": BARN, "user_id": KID, "account_user_id": PAYER}])
+    db.horses.insert_many([{"id": "os-h1", "barn_id": BARN, "name": "Bella", "owner_id": "own-rec"},
+                           {"id": "os-h2", "barn_id": BARN, "name": "Pip", "owner_id": "own-kid"}])
+    db.provider_visits.insert_many([visit("pv-here", "os-h1", BARN), visit("pv-elsewhere", "os-h1", OTHER),
+                                    visit("pv-pip", "os-h2", BARN)])
+    return db
+
+
+def read(client, uid, horse):
+    return client.get(f"/api/horses/{horse}/provider-visits", headers=h(uid))
+
+
+def test_an_owner_through_an_owner_record_reads_every_barns_visits(client, isolated_app_database, on):
+    seed(isolated_app_database)
+    out = read(client, REC, "os-h1")
+    assert out.status_code == 200, out.text
+    assert sorted(v["id"] for v in out.json()["items"]) == ["pv-elsewhere", "pv-here"]   # the owner view, every barn
+
+
+def test_a_minor_owners_verified_guardian_reads_as_the_owner(client, isolated_app_database, on):
+    seed(isolated_app_database)
+    out = read(client, GUARD, "os-h2")
+    assert out.status_code == 200, out.text
+    assert [v["id"] for v in out.json()["items"]] == ["pv-pip"]
+
+
+def test_a_payer_on_a_minors_record_and_a_stranger_are_refused(client, isolated_app_database, on):
+    seed(isolated_app_database)
+    for uid, horse in ((PAYER, "os-h2"), (STRANGER, "os-h1"), (GUARD, "os-h1")):
+        assert read(client, uid, horse).status_code in (403, 404)
+
+
+def test_management_access_is_unchanged(client, isolated_app_database, on):
+    seed(isolated_app_database)
+    out = read(client, MANAGER, "os-h1")
+    assert out.status_code == 200, out.text
+    assert [v["id"] for v in out.json()["items"]] == ["pv-here"]          # barn-scoped, as before

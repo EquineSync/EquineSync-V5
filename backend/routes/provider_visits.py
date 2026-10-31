@@ -23,7 +23,6 @@ from pydantic import BaseModel, Field
 from core import audit
 from core import provider_visits as pv
 from core.horse_ledger_grants import is_removed_custodian
-from core.leasee_grants import is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.permissions import require_permission
 from core.provider_access import is_provider_user
@@ -136,7 +135,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if is_provider_user(user):
             raise HTTPException(403, "Providers read their visits through /service-provider/visits")
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
-        owner = bool(horse and is_owner_of(user, horse))
+        # The owner side reads as an owner (founder, 31 Oct 2026 15:21Z: everything about the care of an owner's
+        # horse is visible to the owner): a direct owner, an owner named through a linked owner record, or a
+        # minor owner's verified guardian, the same scope Care's reads use. Management access is unchanged.
+        from core.care_item_instructions import speaks_for_horse
+        owner = bool(horse) and await speaks_for_horse(db, user, horse, horse.get("barn_id") or "")
         # Founder decision 27 Oct 2026 ("All three"): an active leasee reads, read-only, the visits made in the
         # horse's current barn (barn-scoped like the FD-08 lessee reads; the owner sees every barn's).
         lessee = not owner and bool(horse) and not is_removed_custodian(user, horse) \
