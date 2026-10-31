@@ -222,8 +222,10 @@
   @container es-logo (max-width: 14em) {
     .es-logo-copy { display: none; }
   }
+  /* Libre Bodoni, not Bodoni Moda: the wordmark renders at 24px on narrow
+     screens, below the 28px floor where Bodoni Moda's hairlines hold. */
   .es-wordmark {
-    font-family: var(--font-hero);
+    font-family: var(--font-display);
     font-size: var(--es-wordmark-size, var(--font-size-wordmark));
     font-weight: var(--font-weight-semibold);
     line-height: 1.2;

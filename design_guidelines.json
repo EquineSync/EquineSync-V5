@@ -49,13 +49,13 @@
       "body": "Source Sans 3, 'Segoe UI', Arial, sans-serif"
     },
     "weights": {
-      "wordmark_and_prominent_headings": "Bodoni Moda 500 upright for the wordmark; Libre Bodoni 600 for prominent headings",
+      "wordmark_and_prominent_headings": "Libre Bodoni 600 for the wordmark and prominent headings",
       "major_page_and_section_titles": "Libre Bodoni 600",
       "spacious_display": "Libre Bodoni 600",
       "tagline_and_interface_labels": "Source Sans 3 500 upright",
       "body_and_operational_content": "Source Sans 3 400",
       "meaningful_interface_emphasis": "Source Sans 3 600",
-      "marketing_hero": "Bodoni Moda 500, normally at least 28px; never on operational screens, interface text or email"
+      "marketing_hero": "Bodoni Moda 500, normally at least 28px; never on the wordmark, operational screens, interface text or email"
     },
     "hierarchy": {
       "spacious_display": "es-display text-equine-platinum",
@@ -68,7 +68,7 @@
     },
     "heading_semantics": "Choose the typography class by content role, preserving HTML heading order. Do not apply serif styling solely from an h1-h4 tag. Small card/dialog headings and financial or care values use Source Sans 3.",
     "brand": {
-      "wordmark": "EquineSync \u2014 es-wordmark, Bodoni Moda 500 upright, approximately -0.02em tracking, 24px compact / 28px desktop minimum treatment",
+      "wordmark": "EquineSync \u2014 es-wordmark, Libre Bodoni 600 upright, approximately -0.02em tracking, 24px compact / 28px desktop minimum treatment",
       "tagline": "Every Horse. Every Task. In Sync. \u2014 es-tagline, Source Sans 3 500 upright, sentence case, normal tracking, 14px compact; wrap between complete phrases or omit when constrained"
     },
     "readability": "Use relative units. Body and editable fields are 16px; essential instructions, care information, errors, payment values and actionable statuses are at least 14px. Use genuine weights/italic faces and tabular numerals for aligned operational values.",

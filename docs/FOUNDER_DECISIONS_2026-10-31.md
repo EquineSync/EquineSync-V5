@@ -17,8 +17,8 @@ This ID was allocated after checking the repository for existing `FD-2026-10-31-
 
 The approved platform typography is **Bodoni Moda + Libre Bodoni + Source Sans 3**.
 
-- **Bodoni Moda** — spacious marketing display only, normally 28px and above. Medium 500 for hero headlines. Its high-contrast hairlines thin out below that size and it must not be used for operational screens, interface text or email.
-- **Libre Bodoni** — all other display roles: the wordmark, page titles, section titles and card titles. Semibold 600. A sturdier Bodoni cut chosen specifically because it holds its weight at 17–32px, where Bodoni Moda does not.
+- **Bodoni Moda** — spacious marketing display only, normally 28px and above. Medium 500 for hero headlines. Its high-contrast hairlines thin out below that size and it must not be used for operational screens, interface text or email. **This floor admits no exceptions, including the wordmark**, which renders at 24px on narrow screens and therefore takes Libre Bodoni.
+- **Libre Bodoni** — all other display roles: the wordmark, page titles, section titles and card titles. Semibold 600. A sturdier Bodoni cut chosen specifically because it holds its weight at 17–32px, where Bodoni Moda does not. The wordmark keeps Libre Bodoni at every breakpoint rather than switching family at 28px, so the brand mark never changes shape between a phone and a desktop.
 - **Source Sans 3** — unchanged from FD-2026-10-19-01. Body, interface, labels, navigation, buttons, and all operational information: quantities, dates, times, doses and balances.
 
 **Headline accent.** One accent phrase per headline, maximum. The phrase takes italic and Smoky Lilac `#B8AECF` together, via `.es-hero-accent`. **Dark surfaces only:** lilac text measures 7.08:1 on Midnight Graphite and 5.74:1 on Slate Navy, both clearing WCAG AA, but only 1.98:1 on Frost White, which fails. On light surfaces use Slate `#2E3550` italic or no accent. Lilac remains available on light surfaces as a background fill or border at low opacity.

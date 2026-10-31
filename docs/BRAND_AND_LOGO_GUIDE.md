@@ -69,9 +69,9 @@ Visual language combines: elite stable aesthetics, refined modern SaaS design, u
 
 | Treatment | Exact family / weight | Role |
 | --- | --- | --- |
-| Bodoni Moda Medium | `Bodoni Moda` 500, upright | EquineSync wordmark and marketing hero headlines, normally at least 28px. Never on operational screens, interface text or email |
+| Bodoni Moda Medium | `Bodoni Moda` 500, upright | Marketing hero headlines, normally at least 28px. Never on the wordmark, operational screens, interface text or email |
 | Bodoni Moda Italic | `Bodoni Moda` 500, italic | One accent phrase per headline, in Smoky Lilac `#B8AECF`. Dark surfaces only |
-| Libre Bodoni Semibold | `Libre Bodoni` 600 | Prominent headings, major page/section titles and spacious display within the product |
+| Libre Bodoni Semibold | `Libre Bodoni` 600 | The EquineSync wordmark, prominent headings, major page/section titles and spacious display within the product |
 | Source Sans 3 Medium | `Source Sans 3` 500, upright | Entire tagline, navigation, tabs, buttons, labels and short functional headings |
 | Source Sans 3 Regular | `Source Sans 3` 400; 600 for meaningful emphasis | Body copy, instructions, care/task records, forms, tables, reports and operational values |
 
@@ -86,7 +86,7 @@ This decision supersedes Cormorant Garamond/Benjamin and Inter/Manrope options, 
 - **Secondary Logo (Horizontal Compact Lockup):** dashboard nav, mobile headers, footer, small-width interfaces.
 - **Icon Mark (horse symbol only):** app icon, favicon, notifications, watermarks, social, mobile launch screen. → `assets/brand/equinesync-icon.png`
 
-The wordmark uses **Bodoni Moda 500**, approximately `-0.02em` tracking and 1.2 line height. Compact wordmarks are 24px narrow / 28px desktop. Spacious placements use 32–40px narrow / 48–64px desktop, subject to visual kerning/layout checks. The tagline uses **Source Sans 3 500**, normal tracking (`0em`) and 1.5 line height: at least 14px compact, 18–20px in spacious placements. Keep all three phrases in the same treatment. Never uppercase, italicize, stretch, condense or justify it to the wordmark width.
+The wordmark uses **Libre Bodoni 600**, approximately `-0.02em` tracking and 1.2 line height. Compact wordmarks are 24px narrow / 28px desktop. Spacious placements use 32–40px narrow / 48–64px desktop, subject to visual kerning/layout checks. The tagline uses **Source Sans 3 500**, normal tracking (`0em`) and 1.5 line height: at least 14px compact, 18–20px in spacious placements. Keep all three phrases in the same treatment. Never uppercase, italicize, stretch, condense or justify it to the wordmark width.
 
 In constrained headers, omit the tagline when it cannot fit legibly. Larger placements may wrap between complete phrases. Do not restore the former 8.5–9.5px tagline. Preserve the approved horse mark, tone colors and logo hierarchy; image/SVG logo treatments need an accessible name and editable source for updated wordmark artwork.
 

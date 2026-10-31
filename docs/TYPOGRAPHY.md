@@ -10,7 +10,7 @@ The current decision is [FD-2026-10-31-01](FOUNDER_DECISIONS_2026-10-31.md): **B
 | --- | --- | --- |
 | Marketing hero | Bodoni Moda 500 | Spacious marketing display, normally at least 28px. **Never** on operational screens, interface text or email |
 | Headline accent | Bodoni Moda italic | One phrase per headline, in Smoky Lilac `#B8AECF`. **Dark surfaces only** |
-| Wordmark | Bodoni Moda 500 | Exact `EquineSync`; preserve capital E/S, no hyphen or transform |
+| Wordmark | Libre Bodoni 600 | Exact `EquineSync`; preserve capital E/S, no hyphen or transform. Libre Bodoni at every breakpoint: the wordmark is 24px on narrow screens, below Bodoni Moda's 28px floor |
 | Prominent heading | Libre Bodoni 600 | Selected marketing or major page headings needing stronger hierarchy |
 | Major page/section title | Libre Bodoni 600 | Major visual hierarchy, with semantic heading order preserved |
 | Spacious display | Libre Bodoni 600 | Brand/editorial display within the product |
@@ -39,7 +39,7 @@ At a 16px root size, the semantic defaults are:
 | --- | --- | --- | --- |
 | `.es-hero` | Bodoni Moda 500 | Set by utilities | Marketing hero; `-0.01em` tracking, 1.05 line height. Size comes from the page |
 | `.es-hero-accent` | Bodoni Moda italic | Inherits | One accent phrase, Smoky Lilac. Dark surfaces only |
-| `.es-wordmark` | Bodoni Moda 500 | 24px / 28px | Compact shared logo; `-0.02em` tracking, 1.2 line height |
+| `.es-wordmark` | Libre Bodoni 600 | 24px / 28px | Compact shared logo; `-0.02em` tracking, 1.2 line height |
 | `.es-tagline` | Source Sans 3 500 | 14px / 14px | Compact tagline; normal spacing, 1.5 line height |
 | `.es-display` | Libre Bodoni 600 | 32px / 48px | Spacious display |
 | `.es-page-title` | Libre Bodoni 600 | 28px / 32px | Major page title |
