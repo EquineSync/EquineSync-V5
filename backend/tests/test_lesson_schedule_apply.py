@@ -423,7 +423,7 @@ def test_a_twin_opening_is_tried_when_the_first_at_that_time_is_held(on):
 
 def test_the_lessons_own_booking_never_conflicts_with_its_move_but_a_stale_link_does(on):
     db, _, client = setup()
-    own = {"id": "own", "barn_id": "barn", "data": {"date": DAY, "arena_name": "Indoor", "start_time": "11:00", "end_time": "12:00",
+    own = {"id": "own", "barn_id": "barn", "data": {"date": DAY, "arena_name": "Indoor", "start_time": "10:00", "end_time": "11:30",
                                                     "status": "lesson", "title": "This lesson", "lesson_id": "lesson",
                                                     "lesson_start": f"{DAY}T10:00:00+00:00"}}
     db.arena_schedule_blocks.rows = [own]
@@ -432,3 +432,15 @@ def test_the_lessons_own_booking_never_conflicts_with_its_move_but_a_stale_link_
     assert view["can_apply"] is True and "arena_agreement_required" not in view["blockers"]
     own["data"]["lesson_start"] = f"{DAY}T09:00:00+00:00"  # linked at another start: no longer provably this lesson's
     assert "arena_agreement_required" in client.get(f"{ROOT}/{pid}/apply").json()["blockers"]
+
+
+@pytest.mark.parametrize("change", [{"status": "maintenance", "title": "Resurfacing"},  # linked, but not a booking that holds it
+                                    {"start_time": "11:00", "end_time": "12:00"}])  # linked, but not at the lesson's time
+def test_a_linked_block_that_is_not_the_lessons_own_booking_still_blocks(on, change):
+    db, _, client = setup()
+    db.arena_schedule_blocks.rows = [{"id": "linked", "barn_id": "barn", "data": {
+        "date": DAY, "arena_name": "Indoor", "start_time": "10:00", "end_time": "11:30", "status": "lesson",
+        "lesson_id": "lesson", "lesson_start": f"{DAY}T10:00:00+00:00", **change}}]
+    pid = held(client)
+    view = client.get(f"{ROOT}/{pid}/apply").json()
+    assert view["can_apply"] is False and "arena_agreement_required" in view["blockers"], change

@@ -8,9 +8,12 @@ AI dependencies and writes nothing.
 * Guardian rules: the lesson's students (resolved by the caller, who knows the
   rider and student-profile rules) through the lesson-ready workflow gate.
 * Arena: the proposed booking against the barn's arena schedule blocks, leaving out the
-  lesson's own booking at its current time (a block whose ``data.lesson_id`` is this lesson
-  and whose ``data.lesson_start`` is its current start, the link core/lesson_arena reads),
-  so a lesson never conflicts with itself. A booking linked at another start still counts.
+  lesson's own booking at its current time, so a lesson never conflicts with itself. A block
+  is the lesson's own only when everything says so: ``data.lesson_id`` is this lesson and
+  ``data.lesson_start`` its current start (the link core/lesson_arena reads), its status
+  holds the arena (core/lesson_arena.HOLDS) under a named arena, and it sits on the lesson's
+  barn-local date with a window containing the lesson's current local start. Anything else
+  linked to the lesson (a maintenance block, a clinic, a booking at another time) still counts.
 * Participants: recorded trainer, horse and rider conflicts
   (core/schedule_participant_availability; unknown is never clear).
 
@@ -31,10 +34,24 @@ GUARDIAN = "guardian_agreement_required"
 ARENA = "arena_agreement_required"
 
 
-def _own_booking(row: Dict[str, Any], lesson: Dict[str, Any]) -> bool:
+def _own_booking(row: Dict[str, Any], lesson: Dict[str, Any], zone) -> bool:
+    from datetime import datetime
+    from core.lesson_arena import HOLDS
     data = row.get("data") if isinstance(row.get("data"), dict) else {}
-    return (isinstance(data.get("lesson_id"), str) and data["lesson_id"] == lesson.get("id")
-            and bool(data.get("lesson_start")) and data.get("lesson_start") == lesson.get("start_time"))
+    if not (isinstance(data.get("lesson_id"), str) and data["lesson_id"] == lesson.get("id")
+            and bool(data.get("lesson_start")) and data.get("lesson_start") == lesson.get("start_time")
+            and data.get("status") in HOLDS and str(data.get("arena_name") or "").strip()):
+        return False
+    try:
+        start = datetime.fromisoformat(str(lesson.get("start_time")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if start.tzinfo is None:
+        return False  # a start with no time zone is unknown, as core/lesson_arena treats it
+    local = start.astimezone(zone)
+    at = local.strftime("%H:%M")
+    return (data.get("date") == local.date().isoformat() and isinstance(data.get("start_time"), str)
+            and isinstance(data.get("end_time"), str) and data["start_time"] <= at < data["end_time"])
 
 
 async def recheck(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: Dict[str, Any], *,
@@ -53,7 +70,9 @@ async def recheck(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data:
     rows = await db.arena_schedule_blocks.find(barn_filter(actor), {"_id": 0}).sort("id", 1).limit(ARENA_ROW_LIMIT + 1).to_list(ARENA_ROW_LIMIT + 1)
     if len(rows) > ARENA_ROW_LIMIT:
         raise HTTPException(409, "Arena review exceeds its safe bound. Review the arena schedule manually.")
-    arena = _classify_arena_conflicts(arena_data, [row for row in rows if not _own_booking(row, lesson)])
+    from core.barn_clock import barn_zone
+    zone = await barn_zone(db, barn_id)
+    arena = _classify_arena_conflicts(arena_data, [row for row in rows if not _own_booking(row, lesson, zone)])
     participants = await participant_availability.assess(db, actor, lesson, arena_data)
     blocked = []
     if gate["decision"] != DECISION_ALLOW:
