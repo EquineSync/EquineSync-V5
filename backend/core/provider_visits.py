@@ -332,8 +332,9 @@ async def for_horse(db, horse: Dict[str, Any], *, owner: bool, provider_words: b
     owner side and an active leasee do; barn management reads the structured
     rest (outcome, date worked, follow-up date, the planned service label) and
     not the typed words, which stay guarded until the owner shares them
-    (founder 31 Oct 2026 13:10Z; lead decision 31 Oct, as Care's ledger;
-    FF-46-R008-F1 is the owner's sharing).
+    (founder 31 Oct 2026 13:10Z; lead decision 31 Oct, as Care's ledger).
+    A result the owner side shared (FF-46-R008-F1, ``provider_word_sharing``)
+    shows its words to that reader too, marked ``shared_words``.
     """
     hid = horse.get("id")
     query: Dict[str, Any] = {"horse_ids": hid}
@@ -362,4 +363,10 @@ async def for_horse(db, horse: Dict[str, Any], *, owner: bool, provider_words: b
             "rescheduled": bool(row.get("timing_history")), "created_at": row.get("created_at"),
             "state": state, "result": own, "result_history": mine,
         })
+    if not provider_words:
+        from core import provider_word_sharing as ws   # imports this module
+        shares = await ws.standing(db, rows, hid)
+        if shares:
+            ws.apply_standing(out, {r.get("id"): [x for x in r.get("results") or [] if x.get("horse_id") == hid]
+                                    for r in rows}, shares)
     return out

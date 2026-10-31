@@ -122,6 +122,15 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
                 # what was performed are typed by the provider, so they stay guarded like the notes.
                 category=visit.get("category") if visit.get("category") in pv.CATEGORIES else "other", services=[],
                 result=None, follow_up=_follow_up(latest))
+            # A share the owner side made before this entry existed (FF-46-R008-F1) joins it now.
+            from core import provider_word_sharing as ws
+            shared = await ws.ledger_share(db, visit, horse_id)
+            if shared and shared.startswith("provider_visit_"):   # Care refused the share: on record, never retried
+                await audit.record(action="provider_visit.words_ledger_refused", user=user, request=request,
+                                   barn_id=visit.get("barn_id"), resource_type="provider_visit",
+                                   resource_id=visit.get("id"),
+                                   metadata={"horse_id": horse_id, "result_version": latest.get("version"),
+                                             "code": shared})
             return {"ledger": "recorded", "replayed": bool(out.get("replayed"))}
         if any(r.get("outcome") == "completed" for r in mine[:-1]):
             await care.retract_completed_visit(db, **where)
