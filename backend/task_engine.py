@@ -405,7 +405,8 @@ class TaskEngine:
         # recorded (switch on or off); only the stamping below is switched.
         from core import care_recurrence
         rows = await self.db.tasks.find(
-            care_recurrence.existing_query(tenant_id, barn_id, template["id"], iso(now_utc() - timedelta(days=1))),
+            care_recurrence.existing_query(tenant_id, barn_id, template["id"],
+                                           iso(care_recurrence.rows_cutoff(now_utc(), tz))),
             {"_id": 0, "scheduled_at": 1, care_recurrence.KEY_FIELD: 1, care_recurrence.SLOT_FIELD: 1,
              care_recurrence.DAY_COUNT_FIELD: 1},
         ).to_list(2000)

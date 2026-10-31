@@ -103,3 +103,28 @@ def test_a_rule_that_adds_a_time_of_day_still_gets_it_today(clock, monkeypatch):
     two = {**BODY, "rrule": "FREQ=DAILY;BYHOUR=8,18", "dtstart": "2026-10-20T12:00:00+00:00"}
     assert c.patch(f"/api/task-templates/{tpl['id']}", json=two).status_code == 200
     assert _on(db, tpl["id"], "2026-10-21") == ["2026-10-21T12:00", "2026-10-21T22:00"]
+
+
+@pytest.mark.parametrize("recurrence", ["", "1"])
+def test_dropping_a_time_of_day_keeps_the_remaining_dose(clock, monkeypatch, recurrence):
+    monkeypatch.setenv("CARE_RECURRENCE_ENABLED", recurrence)
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    two = {**BODY, "rrule": "FREQ=DAILY;BYHOUR=8,18", "dtstart": "2026-10-20T12:00:00+00:00"}
+    tpl = c.post("/api/task-templates", json=two).json()["template"]
+    clock["now"] = datetime(2026, 10, 21, 16, 0, tzinfo=timezone.utc)  # 12:00 EDT: 08:00 passed, 18:00 ahead
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json={**two, "rrule": "FREQ=DAILY;BYHOUR=18"}).status_code == 200
+    assert _on(db, tpl["id"], "2026-10-21") == ["2026-10-21T12:00", "2026-10-21T22:00"]  # the evening dose stays
+
+
+@pytest.mark.parametrize("recurrence", ["", "1"])
+def test_yesterdays_earlier_task_counts_against_yesterday(clock, monkeypatch, recurrence):
+    monkeypatch.setenv("CARE_RECURRENCE_ENABLED", recurrence)
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    morning = {**BODY, "dtstart": "2026-10-19T12:00:00+00:00"}  # 08:00 EDT daily
+    clock["now"] = datetime(2026, 10, 19, 11, 0, tzinfo=timezone.utc)
+    tpl = c.post("/api/task-templates", json=morning).json()["template"]
+    clock["now"] = datetime(2026, 10, 21, 16, 0, tzinfo=timezone.utc)  # 12:00 EDT on the 21st
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json={**morning, "dtstart": "2026-10-20T00:00:00+00:00"}).status_code == 200  # 20:00
+    assert _on(db, tpl["id"], "2026-10-20") == ["2026-10-20T12:00"]  # no 20:00 ghost on the 20th
