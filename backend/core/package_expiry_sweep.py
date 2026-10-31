@@ -12,7 +12,8 @@ lost notice is resent, any purchase whose refund-due notice is still pending, wh
 (a confirmed refund can move it on before the notice is written). apply_expiry writes the key on
 every terminal outcome, so a finished purchase is never selected again unless its refund-due
 notice is pending. Any writer that later changes a purchase's credit_expires_at or terms_version
-must unset expiry_applied_key, or this sweep will not reconsider it.
+must unset expiry_applied_key, or this sweep will not reconsider it. It must leave
+expiry_notice_pending alone: clearing it would drop a notice that is still owed (Finance, 31 Oct).
 
 A notice still owed after apply_expiry returns (notice_pending in its result, or a pending notice
 on a purchase apply_expiry found not due) is counted under NOTICE_PENDING and, like a purchase that
