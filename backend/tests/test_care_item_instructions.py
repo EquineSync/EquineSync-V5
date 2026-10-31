@@ -451,3 +451,13 @@ def test_an_owner_record_the_horse_does_not_name_gives_nothing(on, monkeypatch):
                        {"id": "own-other", "barn_id": "barn-old", "user_id": "stranger"}])
     horse = next(h for h in db.horses.rows if h["id"] == "horse-z")
     assert run(cii.speaks_for_horse(db, _user("stranger", "horse_owner"), horse, BARN)) is False
+
+
+def test_an_adult_records_account_holder_named_as_a_secondary_owner_counts_after_a_move(on):
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-s", "barn_id": BARN, "owner_id": "someone-else", "secondary_owner_ids": ["own-old-3"]}])
+    db.seed("owners", [{"id": "own-old-3", "barn_id": "barn-old", "account_user_id": "adult-x"}])
+    adult = _user("adult-x", "horse_owner")
+    db.seed("users", [adult])
+    horse = next(h for h in db.horses.rows if h["id"] == "horse-s")
+    assert run(cii.speaks_for_horse(db, adult, horse, BARN)) is True
