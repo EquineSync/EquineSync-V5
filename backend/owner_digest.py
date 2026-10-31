@@ -400,8 +400,9 @@ async def build_digest_for_owner(db, owner_user_id: str,
 
 
 def _owner_update_line(item: dict) -> str:
+    from core.owner_update_email import update_title
     when = _fmt_short(_parse(item.get("published_at"))) if item.get("published_at") else ""
-    return f"New update about {item.get('horse_name') or 'your horse'}" + (f" · {when}" if when else "")
+    return update_title(item.get("horse_name"), bool(item.get("corrected"))) + (f" · {when}" if when else "")
 
 
 # ---------------------------------------------------------------------------

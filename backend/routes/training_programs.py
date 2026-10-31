@@ -149,7 +149,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("training_owner_update.published", user, request, "training_work", work_id,
                      {"update_id": view["id"], "audience_count": len(view.get("audience_user_ids") or []),
                       "notice": view["delivery"]["notice"]})
+        await _email_readers(view["id"], user)
         return view
+
+    async def _email_readers(update_id: str, user) -> None:
+        """FF-29-R009 part (b2), COMMS_FEATURES=owner_update_email: queue the update
+        for readers who chose an email for each update. Never blocks a publish."""
+        from core import owner_update_email as oue
+        if not oue.enabled():
+            return
+        try:
+            doc = await db[updates.UPDATES].find_one({"id": update_id}, {"_id": 0})
+            if doc:
+                await oue.emit_training_update(db, doc, user.get("id"))
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("training owner update email event failed for update=%s", update_id)
 
     @router.get("/horses/{horse_id}/training-updates")
     async def horse_updates(horse_id: str, user=Depends(get_current_user)):
