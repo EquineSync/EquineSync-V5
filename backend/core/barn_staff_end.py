@@ -8,7 +8,8 @@ deleted. A member whose home is elsewhere loses only this barn.
 What ``end_barn_staff_membership`` does, for one person in one barn:
 
 - Their staff membership rows here end (kept, with ``ended_at``,
-  ``ended_reason``, ``ended_by``). A later invite reactivates the same row
+  ``ended_reason``, ``ended_by``; the reason itself is in the audit row). A
+  later invite reactivates the same row
   (``account_memberships.upsert_invite_membership`` unsets the ending). Rows of
   other kinds here (rider, parent, owner) stay.
 - Home barn: the account moves to its FD-44 private workspace
@@ -26,8 +27,11 @@ What ``end_barn_staff_membership`` does, for one person in one barn:
   membership (core/active_barn), so the barn drops out on the next one.
 
 Behind ``IDENTITY_FEATURES=barn_staff_end``. Barn management of the barn only;
-nobody ends themselves or the barn's recorded owner. Safe to repeat: a second
-call finds no membership and changes nothing.
+nobody ends themselves, the barn's owner (role ``barn_owner``, its creator or
+its recorded owner), or the barn's last management account. Safe to repeat: a
+home move goes first and only while the account is still this barn's home
+staff; every later step can run again, so a second call finishes an end that
+failed part way, and otherwise finds no membership and changes nothing.
 """
 from __future__ import annotations
 
@@ -47,6 +51,9 @@ HOME_BARN = "home_barn"
 SECOND_BARN = "second_barn"
 ENDED = "ended"
 NOT_A_MEMBER = "not_a_member"
+# The account changed between the decision and the move (moved elsewhere, role
+# changed): nothing was ended; read it again and decide again.
+CHANGED = "changed"
 STAFF_ROLES = sorted(barn_scope.BARN_STAFF_ROLES)
 
 
@@ -76,8 +83,10 @@ def _is_home_staff(person: Dict[str, Any], barn_id: str) -> bool:
 
 
 async def _staff_rows_here(db, person: Dict[str, Any], barn_id: str) -> List[str]:
+    # Any staff row not already ended: a suspended or pending one too, so an
+    # unsuspend later cannot bring staff access back.
     rows = await db.account_memberships.find(
-        {"user_id": person["id"], "membership_status": MEMBERSHIP_STATUS_ACTIVE, "role": {"$in": STAFF_ROLES},
+        {"user_id": person["id"], "membership_status": {"$ne": MEMBERSHIP_STATUS_ENDED}, "role": {"$in": STAFF_ROLES},
          "source": {"$ne": SOURCE_USERS_MIRROR}, **_in_barn(barn_id)}, {"_id": 0, "id": 1}).to_list(50)
     return [r["id"] for r in rows if r.get("id")]
 
@@ -111,6 +120,64 @@ async def _end_grants_here(db, uid: str, barn_id: str, actor: Dict[str, Any], no
             "delegations": count(delegations)}
 
 
+async def _is_last_management(db, person: Dict[str, Any], barn_id: str) -> bool:
+    """Whether no other current management account would be left in the barn."""
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    roles = sorted(barn_scope.BARN_MANAGEMENT_ROLES)
+    others = {u["id"] for u in await db.users.find(
+        {"barn_id": barn_id, "role": {"$in": roles}, "id": {"$ne": person["id"]},
+         "workspace": {"$ne": "private"}}, PRINCIPAL_STATUS_PROJECTION).to_list(100) if principal_is_current(u)}
+    for row in await db.account_memberships.find(
+            {"membership_status": MEMBERSHIP_STATUS_ACTIVE, "role": {"$in": roles}, "user_id": {"$ne": person["id"]},
+             "source": {"$ne": SOURCE_USERS_MIRROR}, **_in_barn(barn_id)}, {"_id": 0, "user_id": 1}).to_list(100):
+        if row.get("user_id"):
+            others.add(row["user_id"])
+    if not others:
+        return True
+    current = [u for u in await db.users.find({"id": {"$in": sorted(others)}}, PRINCIPAL_STATUS_PROJECTION).to_list(100)
+               if principal_is_current(u)]
+    return not current
+
+
+async def _unfinished(db, person: Dict[str, Any], barn_id: str) -> bool:
+    """After a home move: whether any step is still to do (the mirror row still
+    in the barn, a staff row, or an open grant there). Refresh tokens are not a
+    sign: after the move the person signs in again, and that session is theirs."""
+    from core import barn_grants, delegation, trainer_billing_authority as billing_authority
+    uid = person["id"]
+    if await db.account_memberships.find_one({"user_id": uid, "source": SOURCE_USERS_MIRROR, "barn_id": barn_id,
+                                             "membership_status": MEMBERSHIP_STATUS_ACTIVE}, {"_id": 1}):
+        return True
+    if await _staff_rows_here(db, person, barn_id):
+        return True
+    checks = (
+        (barn_grants.COLLECTION, {"status": {"$in": list(barn_grants._OPEN)},
+                                  "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid, "kind": barn_grants.LESSON_COVER}]}),
+        (billing_authority.GRANTS, {"status": "active", "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid}]}),
+        (delegation.COLLECTION, {"status": "active", "$or": [{"from_user_id": uid}, {"to_user_id": uid}]}),
+    )
+    for collection, query in checks:
+        if await db[collection].find_one({"barn_id": barn_id, **query}, {"_id": 1}):
+            return True
+    return False
+
+
+async def _finish(db, person: Dict[str, Any], barn_id: str, actor: Dict[str, Any], stamp: str,
+                  ended_by: Dict[str, Any]) -> Dict[str, Any]:
+    """Every step after the decision, each safe to repeat, so a retry finishes
+    an end that failed part way: grants, then the staff rows (last for a second
+    barn, so a retry still finds the person), then a home move's mirror row and
+    sessions."""
+    grants = await _end_grants_here(db, person["id"], barn_id, actor, stamp)
+    ids = await _staff_rows_here(db, person, barn_id)
+    if ids:
+        await db.account_memberships.update_many(
+            {"id": {"$in": ids}, "membership_status": {"$ne": MEMBERSHIP_STATUS_ENDED}},
+            {"$set": {"membership_status": MEMBERSHIP_STATUS_ENDED, "ended_at": stamp, "ended_reason": ENDED_REASON,
+                      "ended_by": ended_by, "updated_at": stamp}})
+    return {"grants": grants, "ended_membership_ids": ids}
+
+
 async def end_barn_staff_membership(db, *, person: Dict[str, Any], barn_id: str, actor: Dict[str, Any],
                                     reason: str, request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
     if not enabled():
@@ -120,48 +187,59 @@ async def end_barn_staff_membership(db, *, person: Dict[str, Any], barn_id: str,
     reason = (reason or "").strip()
     if not reason:
         raise ValueError("A reason is required")
-    if not person or not person.get("id") or person["id"] == actor.get("id"):
+    # The stored account, not the caller's copy: a request-resolved user carries
+    # "primary" for a legacy row with no barn_id and an active-barn overlay.
+    person = await db.users.find_one({"id": (person or {}).get("id")}, {"_id": 0, "password_hash": 0}) if (person or {}).get("id") else None
+    if not person or person["id"] == actor.get("id"):
         raise PermissionError("Ending your own staff membership is not done here")
-    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1}) or {}
-    if barn.get("owner_user_id") and barn["owner_user_id"] == person["id"]:
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1, "created_by": 1}) or {}
+    if _role(person) == "barn_owner" or person["id"] in {barn.get("owner_user_id"), barn.get("created_by")}:
         raise PermissionError("The barn's owner cannot be ended as staff")
-
-    here = await membership_here(db, person, barn_id)
-    if not here:
-        return {"outcome": NOT_A_MEMBER, "membership_here": None, "ended_membership_ids": [],
-                "moved_to_private_workspace": False, "grants": {}, "sessions_ended": False}
 
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     ended_by = {"user_id": actor.get("id"), "role": _role(actor)}
-    ids = await _staff_rows_here(db, person, barn_id)
-    if ids:
-        await db.account_memberships.update_many(
-            {"id": {"$in": ids}, "membership_status": MEMBERSHIP_STATUS_ACTIVE},
-            {"$set": {"membership_status": MEMBERSHIP_STATUS_ENDED, "ended_at": stamp, "ended_reason": ENDED_REASON,
-                      "ended_by": ended_by, "ended_note": reason[:500], "updated_at": stamp}})
+    from core.barn_joining import in_private_workspace
+    resuming = (in_private_workspace(person) and person.get("staff_ended_from_barn_id") == barn_id
+                and await _unfinished(db, person, barn_id))
+    here = HOME_BARN if resuming else await membership_here(db, person, barn_id)
+    if not here:
+        return {"outcome": NOT_A_MEMBER, "membership_here": None, "ended_membership_ids": [],
+                "moved_to_private_workspace": False, "grants": {}, "sessions_ended": False}
+    if not resuming and _role(person) in barn_scope.BARN_MANAGEMENT_ROLES and await _is_last_management(db, person, barn_id):
+        raise PermissionError("The barn's last management account cannot be ended")
 
     moved = sessions_ended = False
     if here == HOME_BARN:
-        from auth_security import revoke_all_user_refresh_tokens
-        from core.barn_joining import signup_workspace_fields
-        fields = {**signup_workspace_fields(person), "previous_workspace_id": barn_id,
-                  "staff_ended_at": stamp, "staff_ended_from_barn_id": barn_id, "staff_ended_by": ended_by}
-        # Only while they are still this barn's home staff: a concurrent move wins.
-        moved_row = await db.users.update_one(
-            {"id": person["id"], "barn_id": person.get("barn_id"), "workspace": {"$ne": "private"}},
-            {"$set": fields, "$inc": {"session_version": 1}})
-        moved = bool(getattr(moved_row, "modified_count", 0))
-        if moved:
-            await backfill_account_memberships_from_users(db, users=[{**person, **fields}])
+        if not resuming:
+            # The move comes first and only while they are still this barn's home
+            # staff; everything after it is safe to repeat (``resuming``), so a
+            # failure part way is finished by calling again.
+            from core.barn_joining import signup_workspace_fields
+            fields = {**signup_workspace_fields(person), "previous_workspace_id": barn_id,
+                      "staff_ended_at": stamp, "staff_ended_from_barn_id": barn_id}  # who ended it: the audit row
+            moved_row = await db.users.update_one(
+                {"id": person["id"], "barn_id": person.get("barn_id"), "role": person.get("role"),
+                 "workspace": {"$ne": "private"}},
+                {"$set": fields, "$inc": {"session_version": 1}})
+            if not getattr(moved_row, "modified_count", 0):
+                return {"outcome": CHANGED, "membership_here": here, "ended_membership_ids": [],
+                        "moved_to_private_workspace": False, "grants": {}, "sessions_ended": False}
+            person = {**person, **fields}
+            moved = True
+            # Straight after the move (the session_version bump already refuses
+            # older access tokens); not on a resume, which would end the new session.
+            from auth_security import revoke_all_user_refresh_tokens
             await revoke_all_user_refresh_tokens(db, person["id"])
             sessions_ended = True
-
-    grants = await _end_grants_here(db, person["id"], barn_id, actor, stamp)
+        await backfill_account_memberships_from_users(db, users=[person])
+    done = await _finish(db, person, barn_id, actor, stamp, ended_by)
     await audit.record(
         action="membership.staff_ended", user=actor, request=request, barn_id=barn_id,
         resource_type="user", resource_id=person["id"],
-        metadata={"membership_here": here, "ended_membership_ids": ids, "moved_to_private_workspace": moved,
-                  "grants": grants, "sessions_ended": sessions_ended, "reason": reason[:500]},
+        metadata={"membership_here": here, "ended_membership_ids": done["ended_membership_ids"],
+                  "moved_to_private_workspace": moved or resuming, "resumed": resuming, "grants": done["grants"],
+                  "sessions_ended": sessions_ended, "reason": reason[:500]},
     )
-    return {"outcome": ENDED, "membership_here": here, "ended_membership_ids": ids,
-            "moved_to_private_workspace": moved, "grants": grants, "sessions_ended": sessions_ended}
+    return {"outcome": ENDED, "membership_here": here, "ended_membership_ids": done["ended_membership_ids"],
+            "moved_to_private_workspace": moved or resuming, "grants": done["grants"],
+            "sessions_ended": sessions_ended}
