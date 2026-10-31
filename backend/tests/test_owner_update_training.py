@@ -13,11 +13,18 @@ Real Mongo, behind COMMS_FEATURES=owner_update_email with dispatch_ledger.
 """
 from datetime import datetime, timezone
 
+import pytest
+
 import notifications as N
 import owner_digest as D
 from core import owner_update_email as oue
 from test_owner_update_email import ON, _choose, _scenario
 from test_training_program_updates import EMAIL_ON, _dates_now, act, done, ok, preview, publish  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def _programs_on(monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "programs")
 
 
 def _training_doc(uid="tou_1", horse="h1", audience=("own1", "lease1"), revision=1, notice=oue.TRAINING_NOTICE, **extra):
@@ -51,6 +58,10 @@ def test_publishing_through_trainings_route_queues_the_update_and_a_correction_i
     second = ok(publish(client, redone, ok(preview(client, redone))["preview_version"], rid="pu-pub-2"))
     event2 = isolated_app_database.task_events.find_one({"id": oue.training_event_id(second["id"])}, {"_id": 0})
     assert second["revision"] == 2 and event2["payload_snapshot"]["title"] == "Updated: Apple"
+    # An exact replay of the publish adds no second event.
+    replay = ok(publish(client, redone, second["preview_version"], rid="pu-pub-2"))
+    assert replay["id"] == second["id"]
+    assert isolated_app_database.task_events.count_documents({"payload_snapshot.training_update_id": second["id"]}) == 1
 
 
 def test_an_update_published_while_its_record_said_no_notice_is_never_queued(client, done, isolated_app_database, monkeypatch):
@@ -156,6 +167,53 @@ def test_care_and_training_updates_share_one_digest_in_publishing_order(monkeypa
 def test_without_communications_training_sender_nothing_is_sent(monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", ON)
     monkeypatch.setattr(oue, "TRAINING_UPDATES_AVAILABLE", False)
+
+    async def check(db, as_, sent):
+        await _choose(as_, "own1", "each")
+        assert await _emit(db, _training_doc()) is None
+        assert await _digest(db, "own1") == []
+    _scenario(check)
+
+
+def test_the_daily_pass_reaches_an_owner_whose_account_role_is_not_owner(monkeypatch):
+    """A minor whose login came from a student profile is a rider; they own the horse."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        await db.users.insert_one({"id": "rider1", "barn_id": "barn-a", "email": "rider1@example.com", "full_name": "Rider",
+                                   "role": "rider", "minor_status": "adult"})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["rider1"]}})
+        await _emit(db, _training_doc(audience=("own1", "rider1")))
+        mails = []
+
+        async def send(**kw):
+            mails.append(kw)
+            return {"id": "m"}
+        await D.run_daily_digest_pass(db, {"send": send})
+        mine = [m for m in mails if m["to"] == "rider1@example.com"]
+        assert len(mine) == 1 and "New update about Halo" in mine[0]["text"]
+    _scenario(check)
+
+
+def test_someone_named_on_the_horse_who_cannot_be_in_its_barn_gets_nothing(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        await db.users.insert_one({"id": "away1", "barn_id": "barn-z", "email": "away1@example.com", "full_name": "Away",
+                                   "role": "horse_owner", "minor_status": "adult"})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["away1"]}})
+        doc = _training_doc(audience=("own1", "away1"))
+        await db[oue.TRAINING_UPDATES].insert_one(dict(doc))
+        assert await oue.training_update_audience(db, doc) == ["own1"]
+        await db.account_memberships.insert_one({"user_id": "away1", "barn_id": "barn-a", "account_type": "facility",
+                                                 "role": "horse_owner", "membership_status": "active", "source": "invite"})
+        assert await oue.training_update_audience(db, doc) == ["away1", "own1"]
+    _scenario(check)
+
+
+def test_with_training_programs_off_nothing_goes(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    monkeypatch.delenv("TRAINING_FEATURES")
 
     async def check(db, as_, sent):
         await _choose(as_, "own1", "each")

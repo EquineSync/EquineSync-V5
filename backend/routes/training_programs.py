@@ -159,7 +159,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not oue.enabled():
             return
         try:
-            doc = await db[updates.UPDATES].find_one({"id": update_id}, {"_id": 0})
+            from core.tenancy import resolve_barn_id
+            doc = await db[updates.UPDATES].find_one({"id": update_id, "barn_id": resolve_barn_id(user)}, {"_id": 0})
             if doc:
                 await oue.emit_training_update(db, doc, user.get("id"))
         except Exception:

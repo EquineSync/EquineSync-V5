@@ -200,12 +200,16 @@ async def care_update_audience(db, doc: Dict[str, Any]) -> List[str]:
 async def training_update_audience(db, doc: Dict[str, Any]) -> List[str]:
     """Who reads this training update in the app today
     (core/training_program_updates.owner_updates): published to them, still a
-    current owner of the horse, and the current revision. Only an update whose
-    record says owners are told by email (fixed when it was published) has any."""
-    if (not TRAINING_UPDATES_AVAILABLE or doc.get("superseded_by") is not None
-            or (doc.get("delivery") or {}).get("notice") != TRAINING_NOTICE):
+    current owner of the horse, able to be in the horse's barn (home barn or an
+    active facility membership there, as the app requires), and the current
+    revision, while training programs are on. Only an update whose record says
+    owners are told by email (fixed when it was published) has any."""
+    from core import training_features
+    if (not TRAINING_UPDATES_AVAILABLE or not training_features.enabled(training_features.PROGRAMS)
+            or doc.get("superseded_by") is not None or (doc.get("delivery") or {}).get("notice") != TRAINING_NOTICE):
         return []
-    horse = await db.horses.find_one({"id": doc.get("horse_id"), "barn_id": doc.get("barn_id")}, {"_id": 0})
+    barn = doc.get("barn_id")
+    horse = await db.horses.find_one({"id": doc.get("horse_id"), "barn_id": barn}, {"_id": 0})
     if not horse:
         return []
     from core.training_programs import owner_ids_of
@@ -214,8 +218,13 @@ async def training_update_audience(db, doc: Dict[str, Any]) -> List[str]:
     if not named:
         return []
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    users = await db.users.find({"id": {"$in": named}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(named))
-    return sorted(u["id"] for u in users if principal_is_current(u))
+    users = await db.users.find({"id": {"$in": named}}, {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1}).to_list(len(named))
+    rows = await db.account_memberships.find(
+        {"user_id": {"$in": named}, "membership_status": "active", "account_type": "facility"},
+        {"_id": 0, "user_id": 1, "barn_id": 1, "account_id": 1, "source": 1}).to_list(len(named) * 10)
+    members = {m["user_id"] for m in rows if (m.get("barn_id") or m.get("account_id")) == barn and m.get("source") != "users_mirror"}
+    return sorted(u["id"] for u in users if principal_is_current(u)
+                  and (u["id"] in members or (u.get("barn_id") or "primary") == barn))
 
 
 async def current_audience(db, event: Dict[str, Any]) -> List[str]:
@@ -252,7 +261,7 @@ async def each_email_taken(db, event_id: str, user_id: str, barn_id: Optional[st
 
 
 async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], since, until) -> List[Dict[str, Any]]:
-    """The care updates for this reader's daily digest, published in
+    """The care and training updates for this reader's daily digest, published in
     (since, until]: still readable by them now, published while their cadence
     was "daily" (or "each" and switched to "daily" before it was emailed),
     and not emailed one by one. Nothing while "off". Read when the digest is
@@ -351,7 +360,7 @@ async def emit_training_update(db, doc: Dict[str, Any], actor_user_id: Optional[
     audience = await training_update_audience(db, doc)
     if not audience:
         return None
-    horse = await db.horses.find_one({"id": doc.get("horse_id")}, {"_id": 0, "name": 1}) or {}
+    horse = await db.horses.find_one({"id": doc.get("horse_id"), "barn_id": doc.get("barn_id")}, {"_id": 0, "name": 1}) or {}
     eid = training_event_id(doc["id"])
     event = {
         "id": eid, "tenant_id": TENANT, "barn_id": doc.get("barn_id"), "event_type": EVENT_TYPE, "category": CATEGORY,
