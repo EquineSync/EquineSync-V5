@@ -302,6 +302,8 @@ WRITTEN_BY_END = ("account_memberships", "users", "refresh_tokens", "barn_privil
 
 
 def _snapshot(db):
+    # The named collections only: the booted app's background jobs may write elsewhere in this
+    # database during a test, which a whole-database snapshot would report as the check's write.
     return {name: sorted((repr(sorted(doc.items())) for doc in db[name].find({}, {"_id": 0})))
             for name in WRITTEN_BY_END}
 
@@ -327,4 +329,4 @@ def test_the_read_only_check_raises_the_same_refusals_and_writes_nothing(db):
     with pytest.raises(ValueError):
         check("groom-h", reason=" ")
     assert _snapshot(db) == before
-    assert any(before[name] for name in WRITTEN_BY_END if name != "audit_log")  # the snapshot is not vacuous
+    assert all(before[name] for name in WRITTEN_BY_END if name != "audit_log")  # the snapshot is not vacuous
