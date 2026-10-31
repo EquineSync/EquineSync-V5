@@ -240,7 +240,9 @@ def test_a_withdrawal_before_the_visit_reaches_the_ledger_holds_when_it_does():
     assert _withdraw(db) == {"entry": None, "withdrawn": False}
     _record(db)  # the ledger write heals
     assert _code(lambda: _share(db)) == (409, "provider_visit_approval_withdrawn")
-    assert db[cpv.COLLECTION].rows[0].get("approved_words") is None
+    row = db[cpv.COLLECTION].rows[0]
+    assert row.get("approved_words") is None
+    assert not any(e["event"] == "shared" for e in row.get("approved_words_history") or [])  # never written, not even briefly
 
 
 def test_a_withdrawal_landing_while_a_share_is_written_wins():
