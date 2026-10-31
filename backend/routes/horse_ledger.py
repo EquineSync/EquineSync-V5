@@ -2333,14 +2333,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             audit_q["ts"] = ts_q
         audits = await db.horse_ledger_audit.find(audit_q, {"_id": 0}) \
             .sort("ts", -1).to_list(cap)
-        # 4. completed provider visits (core/care_provider_visits.py; structured facts only, never the
-        #    provider's free-text notes, which stay with the visit)
+        # 4. completed provider visits (core/care_provider_visits.py; structured facts, and the provider's
+        #    words only where the owner approved them for this version, FF-46-R008-F1)
         visit_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": barn_id, "retracted": {"$ne": True}}
         if ts_q:
             visit_q["completed_at"] = ts_q
         visits = await db.horse_provider_visit_entries.find(visit_q, {"_id": 0}) \
             .sort("completed_at", -1).to_list(cap)
-        from core.care_provider_visits import public_facts as _visit_facts
+        from core.care_provider_visits import public_facts as _visit_facts, shared_words as _visit_words
         # Merge + sort desc by ts (per-entry timestamp field varies).
         def _ts(entry, key):
             return entry.get(key) or ""
@@ -2365,7 +2365,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for v in visits:
             merged.append({"entry_type": "provider_visit", "ts": _ts(v, "completed_at"), "id": v["id"],
                            "visit_id": v.get("visit_id"), **_visit_facts(v),
-                           "provider_name": v.get("provider_name")})
+                           "provider_name": v.get("provider_name"),
+                           "shared_words": _visit_words(v)})  # only what the owner approved for this version
         merged.sort(key=lambda e: e["ts"], reverse=True)
         items = merged[:limit]
         # Stripe-scrub the merged response.

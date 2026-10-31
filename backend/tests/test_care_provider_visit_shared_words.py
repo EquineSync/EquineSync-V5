@@ -1,0 +1,157 @@
+"""A provider's words shared with the owner's approval (Providers FF-46-R008-F1; Care's side).
+
+Providers records the owner's approval of one result version and calls share_approved_words. Care keeps the words
+on that version only and shows them as shared by the owner; a newer version or a retraction clears them; a
+withdrawal blanks them and keeps only the approval and withdrawal events. Fake DB, no network, no Mongo.
+"""
+from __future__ import annotations
+
+import pytest
+from fastapi import HTTPException
+
+from core import care_provider_visits as cpv
+from core import provider_visits
+
+from .test_care_provider_visits import MANAGER, OWNER, _client, _record, run
+from .test_community_help import _seeded_db
+
+WORDS = {"notes": "Left fore heel bruise; re-check in 4 weeks", "service_performed": "Full reset, four shoes",
+         "remaining_work": None}
+APPROVAL = {"approval_id": "appr-1", "approved_by": "owner-1", "acting_for": None,
+            "approved_at": "2026-11-06T10:00:00+00:00"}
+
+
+def _share(db, version=1, approval=None, words=None):
+    return run(cpv.share_approved_words(db, barn_id="barn-1", visit_id="visit-1", horse_id="horse-2",
+                                        result_version=version, approval=approval or APPROVAL,
+                                        words=WORDS if words is None else words))
+
+
+def _withdraw(db, approval_id="appr-1"):
+    return run(cpv.withdraw_approved_words(db, barn_id="barn-1", visit_id="visit-1", horse_id="horse-2",
+                                           approval_id=approval_id, withdrawn_by="owner-1"))
+
+
+def _code(fn):
+    with pytest.raises(HTTPException) as err:
+        fn()
+    return err.value.status_code, (err.value.detail or {}).get("code") if isinstance(err.value.detail, dict) else None
+
+
+def test_the_word_fields_are_providers_own():
+    assert tuple(cpv.WORD_LIMITS) == provider_visits.PROVIDER_WORDS
+
+
+def test_shared_words_show_on_the_entry_and_in_the_history_as_shared_by_the_owner():
+    db = _seeded_db()
+    _record(db)
+    out = _share(db)
+    assert out["replayed"] is False
+    shared = out["entry"]["shared_words"]
+    assert shared["notes"] == WORDS["notes"] and shared["service_performed"] == WORDS["service_performed"]
+    assert shared["remaining_work"] is None and shared["shared_by"] == "owner" and shared["acting_for_minor"] is False
+    assert "owner-1" not in str(shared)  # the role, never the approver
+    for who in (MANAGER, OWNER):
+        items = _client(db, who).get("/api/horse-ledger/horse-2/history").json()["items"]
+        visit = next(i for i in items if i["entry_type"] == "provider_visit")
+        assert visit["shared_words"]["notes"] == WORDS["notes"], who["id"]
+
+
+def test_without_an_approval_the_history_shows_no_words():
+    db = _seeded_db()
+    _record(db)
+    items = _client(db, MANAGER).get("/api/horse-ledger/horse-2/history").json()["items"]
+    assert next(i for i in items if i["entry_type"] == "provider_visit")["shared_words"] is None
+
+
+def test_the_same_approval_replays_and_another_is_refused_while_one_stands():
+    db = _seeded_db()
+    _record(db)
+    _share(db)
+    assert _share(db)["replayed"] is True
+    assert _code(lambda: _share(db, approval={**APPROVAL, "approval_id": "appr-2"})) == (409, "provider_visit_words_already_shared")
+    assert _code(lambda: _share(db, words={**WORDS, "notes": "Changed"})) == (409, "provider_visit_words_already_shared")
+
+
+def test_only_the_current_version_and_never_a_retracted_entry():
+    db = _seeded_db()
+    _record(db, result_version=2)
+    assert _code(lambda: _share(db, version=1)) == (409, "provider_visit_share_version_mismatch")
+    assert _code(lambda: _share(db, version=3)) == (409, "provider_visit_share_version_mismatch")
+    run(cpv.retract_completed_visit(db, barn_id="barn-1", visit_id="visit-1", horse_id="horse-2", result_version=3))
+    assert _code(lambda: _share(db, version=3)) == (409, "provider_visit_retracted")
+    assert _code(lambda: run(cpv.share_approved_words(db, barn_id="barn-1", visit_id="visit-9", horse_id="horse-2",
+                                                      result_version=1, approval=APPROVAL, words=WORDS)))[0] == 404
+
+
+def test_a_newer_version_clears_the_words_and_needs_its_own_approval():
+    db = _seeded_db()
+    _record(db)
+    _share(db)
+    newer = _record(db, result_version=2, follow_up={"due_date": "2027-01-07"})
+    assert newer["superseded"] is True and newer["entry"]["shared_words"] is None
+    row = db[cpv.COLLECTION].rows[0]
+    assert row["approved_words"] is None  # cleared on the entry, not only hidden by the version check
+    assert WORDS["notes"] not in str(row.get("previous_versions"))  # no words carried into earlier versions
+    again = _share(db, version=2, approval={**APPROVAL, "approval_id": "appr-2"})
+    assert again["entry"]["shared_words"]["approval_id"] == "appr-2"
+
+
+def test_a_retraction_clears_the_words():
+    db = _seeded_db()
+    _record(db)
+    _share(db)
+    out = run(cpv.retract_completed_visit(db, barn_id="barn-1", visit_id="visit-1", horse_id="horse-2",
+                                          result_version=2))
+    assert out["entry"]["shared_words"] is None and db[cpv.COLLECTION].rows[0]["approved_words"] is None
+
+
+def test_withdrawal_blanks_the_words_and_keeps_only_the_events():
+    db = _seeded_db()
+    _record(db)
+    _share(db)
+    out = _withdraw(db)
+    assert out["withdrawn"] is True and out["entry"]["shared_words"] is None
+    row = db[cpv.COLLECTION].rows[0]
+    assert row["approved_words"] is None
+    assert [e["event"] for e in row["approved_words_history"]] == ["shared", "withdrawn"]
+    assert WORDS["notes"] not in str(row) and WORDS["service_performed"] not in str(row)
+    assert _withdraw(db)["withdrawn"] is False  # again: nothing to do
+    _share(db, approval={**APPROVAL, "approval_id": "appr-2"})
+    assert _withdraw(db, approval_id="appr-1")["withdrawn"] is False  # an earlier approval no longer stands
+    assert _code(lambda: run(cpv.withdraw_approved_words(db, barn_id="barn-1", visit_id="visit-9", horse_id="horse-2",
+                                                         approval_id="appr-1", withdrawn_by="owner-1")))[0] == 404
+
+
+def test_a_guardian_acting_for_a_minor_is_said_as_such():
+    db = _seeded_db()
+    _record(db)
+    out = _share(db, approval={**APPROVAL, "approved_by": "guardian-1", "acting_for": "minor-1"})
+    assert out["entry"]["shared_words"]["acting_for_minor"] is True and "minor-1" not in str(out["entry"]["shared_words"])
+
+
+@pytest.mark.parametrize("approval,words", [
+    ({**APPROVAL, "extra": "x"}, WORDS),
+    ({k: v for k, v in APPROVAL.items() if k != "approval_id"}, WORDS),
+    ({**APPROVAL, "approved_at": "yesterday"}, WORDS),
+    (APPROVAL, {**WORDS, "result": "free text"}),
+    (APPROVAL, {"notes": "x" * 4001}),
+    (APPROVAL, {"service_performed": "x" * 501}),
+    (APPROVAL, {"notes": "  ", "service_performed": None}),
+    (APPROVAL, {"notes": 7}),
+])
+def test_invalid_shares_are_refused_and_nothing_is_written(approval, words):
+    db = _seeded_db()
+    _record(db)
+    assert _code(lambda: _share(db, approval=approval, words=words))[0] == 422
+    assert db[cpv.COLLECTION].rows[0].get("approved_words") is None
+
+
+def test_words_stored_for_another_version_are_never_shown():
+    db = _seeded_db()
+    _record(db, result_version=2)
+    row = db[cpv.COLLECTION].rows[0]
+    row["approved_words"] = {**APPROVAL, "result_version": 1, **WORDS}  # left over from an earlier version
+    assert cpv.view(row)["shared_words"] is None
+    items = _client(db, MANAGER).get("/api/horse-ledger/horse-2/history").json()["items"]
+    assert WORDS["notes"] not in str(items)
