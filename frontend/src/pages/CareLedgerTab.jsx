@@ -1974,6 +1974,7 @@ function HistorySection({ horseId }) {
               <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 min-w-[80px]">
                 {it.entry_type === "daily_check" ? "Check"
                   : it.entry_type === "alert"       ? "Alert"
+                  : it.entry_type === "provider_visit" ? "Visit"
                   : "Audit"}
               </span>
               <span className="text-equine-silver/80 truncate">
@@ -1981,6 +1982,8 @@ function HistorySection({ horseId }) {
                   ? `${CHECK_TYPE_LABELS[it.check_type] || it.check_type} · ${it.status}`
                   : it.entry_type === "alert"
                   ? `${ALERT_TYPE_LABELS[it.alert_type] || it.alert_type} · ${SEVERITY_LABELS[it.severity] || it.severity} · ${it.status}`
+                  : it.entry_type === "provider_visit"
+                  ? [it.provider_name, it.category, (it.services || []).join(", "), it.result].filter(Boolean).join(" · ")
                   : `${it.section}.${it.action}`}
               </span>
               <span className="ml-auto text-[11.5px] text-equine-platinum/55 shrink-0">

@@ -56,6 +56,8 @@ from core.provider_access import service_provider_user_exists
 from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
+from core import leasee_grants as fd08  # FF-07-R004: lessee reads go through the lease
+from core.provider_lessee_reads import is_active_lessee
 from routes.admin_portal._helpers import _redact_stripe_in_string
 
 
@@ -1047,7 +1049,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await _load_horse_or_404(horse_id, user)
         role = (user.get("role") or "").strip().lower()
         owner_view = role in {"horse_owner", "parent"}
-        if owner_view and not _owner_of(user, horse) and user.get("id") not in (horse.get("lessee_user_ids") or []):
+        if owner_view and not _owner_of(user, horse) and not await is_active_lessee(db, user, horse):
             raise HTTPException(404, "Horse not found")
         if not owner_view and not barn_scope.is_barn_staff(user):
             raise HTTPException(404, "Horse not found")  # audit finding 18: full rows are the staff's
@@ -2308,6 +2310,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             audit_q["ts"] = ts_q
         audits = await db.horse_ledger_audit.find(audit_q, {"_id": 0}) \
             .sort("ts", -1).to_list(cap)
+        # 4. completed provider visits (core/care_provider_visits.py; owner-visible facts only)
+        visit_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": barn_id, "retracted": {"$ne": True}}
+        if ts_q:
+            visit_q["completed_at"] = ts_q
+        visits = await db.horse_provider_visit_entries.find(visit_q, {"_id": 0}) \
+            .sort("completed_at", -1).to_list(cap)
         # Merge + sort desc by ts (per-entry timestamp field varies).
         def _ts(entry, key):
             return entry.get(key) or ""
@@ -2329,6 +2337,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "action": au.get("action"),
                            "field_paths": au.get("field_paths") or [],
                            "actor_user_id": au.get("actor_user_id")})
+        for v in visits:
+            merged.append({"entry_type": "provider_visit", "ts": _ts(v, "completed_at"), "id": v["id"],
+                           "visit_id": v.get("visit_id"), "category": v.get("category"),
+                           "services": v.get("services") or [], "result": v.get("result"),
+                           "follow_up": v.get("follow_up"), "provider_name": v.get("provider_name")})
         merged.sort(key=lambda e: e["ts"], reverse=True)
         items = merged[:limit]
         # Stripe-scrub the merged response.
@@ -2382,10 +2395,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         guardians = horse.get("guardian_user_ids") or []
         return isinstance(guardians, list) and uid in guardians
 
-    def _can_use_owner_request_contract(user, horse) -> bool:
+    async def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()
-        # FD-08: an active lessee may use the owner request contract.
-        if role in {"horse_owner", "parent", "rider"} and user.get("id") in (horse.get("lessee_user_ids") or []):
+        # FD-08: an active lessee may use the owner request contract. FF-07-R004:
+        # the lease decides, so an expired one stops at its end, not at the expiry pass.
+        if role in {"horse_owner", "parent", "rider"} and await is_active_lessee(db, user, horse):
             return True
         if role == "horse_owner":
             return _is_horse_owner_for(user, horse)
@@ -2405,7 +2419,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "discipline": horse.get("discipline") or data.get("discipline"),
         })
 
-    def _owner_safe_horse_clauses(user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def _owner_safe_horse_clauses(user: Dict[str, Any], leased_ids: List[str]) -> List[Dict[str, Any]]:
         uid = user.get("id")
         if not uid:
             return []
@@ -2421,14 +2435,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"rider_user_ids": uid},
             # FD-08: an active leasee grant (core/leasee_grants.py) reads like
             # ownership on the owner-safe surfaces; the owner keeps oversight.
-            {"lessee_user_ids": uid},
+            # FF-07-R004: matched through the lease, so an expired one drops out.
+            fd08.lessee_ids_clause(leased_ids),
         ]
 
     async def _list_owner_safe_horses(user) -> Dict[str, Any]:
         role = (user.get("role") or "").strip().lower()
         if role not in {"horse_owner", "parent", "rider"}:
             raise HTTPException(403, "Owner-safe horse list is owner/guardian/rider only.")
-        clauses = _owner_safe_horse_clauses(user)
+        clauses = _owner_safe_horse_clauses(user, await fd08.leased_horse_ids(db, user))
         if not clauses:
             return {"items": []}
         rows = await db.horses.find(
@@ -2454,7 +2469,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if role in {"horse_owner", "parent"}:
             if horse.get("barn_id") != user.get("barn_id"):
                 raise HTTPException(404, "Not found.")
-            if not _can_use_owner_request_contract(user, horse):
+            if not await _can_use_owner_request_contract(user, horse):
                 raise HTTPException(404, "Not found.")
             return horse
         # Staff preview: must be in the same barn AND be admin/manager.
@@ -2741,7 +2756,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         }
         owner_response = False
         if role in {"horse_owner", "parent"}:
-            if not _can_use_owner_request_contract(user, horse):
+            if not await _can_use_owner_request_contract(user, horse):
                 raise HTTPException(404, "Not found.")
             q["owner_user_id"] = user["id"]
             owner_response = True

@@ -31,7 +31,9 @@ CATEGORY = "owner_update"
 DAILY, EACH, OFF = "daily", "each", "off"
 CADENCES = (DAILY, EACH, OFF)
 DEFAULT = DAILY
-OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids", "lessee_user_ids")
+# Lessees join through their lease (FF-07-R004), not the horse's lessee_user_ids,
+# which keeps an expired lease until the expiry pass runs.
+OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids")
 # QR-029 governs routine updates only. Incident and billing updates, and any
 # update sensitive enough to need review, keep their own rules (none of them
 # is emailed by this module).
@@ -107,6 +109,10 @@ async def care_update_audience(db, doc: Dict[str, Any]) -> List[str]:
         for uid in _ids(horse.get(field)):
             if uid not in named:
                 named.append(uid)
+    from core import leasee_grants as fd08
+    for uid in await fd08.active_lessee_ids(db, horse):
+        if uid not in named:
+            named.append(uid)
     if not named:
         return []
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current

@@ -25,6 +25,16 @@ RESERVED_DECISIONS = (
     "payment_or_debt_decision", "message_send", "access_control_change",
     "schedule_change", "health_score",
 )
+# The only lanes that may reach a reserved decision, and how. Each lane declares what it
+# reaches in "reaches_reserved"; tests pin this table exactly, so widening it is a reviewed
+# change here, never a new effect name that happens not to match.
+RESERVED_EXCEPTIONS = {
+    "lesson_schedule_proposal": {
+        "schedule_change": ("Only through the lesson's own teaching trainer's one confirmation (confirm_apply) after the full "
+                            "guardian, arena and participant recheck, with no override; the move is the scheduling route's "
+                            "own write, recorded as AI-proposed and trainer-applied (founder A23, 27 Oct 2026; FF-38-R007)."),
+    },
+}
 
 PROVIDER = "openai"
 SHARED_DAILY_BUDGET = "ai_usage_daily (per barn): jobs, estimated tokens, source bytes"
@@ -107,6 +117,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the trainer, who saves the form", "roles": sorted(ai_training_log.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "form_prefill_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_training_log.FEATURE,
          "manual_path": "/training", "entry": "/training"},
+        # FF-38-R007, Trainer package T4 (founder A23, lead 31 Oct 2026): the AI proposes, the lesson's own trainer applies.
+        {"id": "lesson_schedule_proposal", "label": "Lesson schedule proposal",
+         "task": "Turn a schedule note into a proposed new time for one lesson, offer up to three other clear times from the trainer's own openings, and let the lesson's own trainer apply one after a full guardian, arena and participant recheck. Nothing is sent.",
+         "source_types": ["lesson_schedule"], "tools": [], "output_schema": "schedule candidates; options as reviewed selections",
+         "reviewer": "the lesson's own trainer, who applies with one confirmation", "roles": ["trainer"],
+         "effect": "proposal_applied_by_trainer_after_recheck", "reaches_reserved": ["schedule_change"], "release_stage": "staging",
+         "activation": "AI_FEATURES=assistant_lesson_schedule", "manual_path": "/lessons", "entry": "/lessons"},
         # FF-38-R011, Owner package O1 (founder B20/B25/B26c, 27 Oct 2026).
         {"id": "horse_week_summary", "label": "Your horse's week",
          "task": "Summarize the last seven days of what the owner already sees about their horse (shared training, published updates, owner-safe health sections, document titles) into short points, each citing its records, with a not-medical-advice notice.",
@@ -152,7 +169,7 @@ NOT_ADMITTED = (
     # FF-38-R011: the Trainer, Barn Operations and Owner packages are approved
     # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
     # becomes its own lane above as it is built; the family itself never does.
-    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T3 and T4 (T1 is lesson_prep_summary, T2 is training_log_draft)"),
+    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T3 (T1 is lesson_prep_summary, T2 is training_log_draft, T4 is lesson_schedule_proposal)"),
     _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 and B3 (B1 is day_plan_summary, B4 is shift_changes_summary)"),
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
             "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
@@ -267,8 +284,11 @@ def role_experiences() -> Dict[str, List[str]]:
 
 
 def registry() -> Dict[str, Any]:
-    return {"lanes": _admitted(), "not_admitted": [dict(row) for row in NOT_ADMITTED],
-            "reserved_decisions": list(RESERVED_DECISIONS), "role_experiences": role_experiences(),
+    lanes = [{"reaches_reserved": [], **lane} for lane in _admitted()]
+    return {"lanes": lanes, "not_admitted": [dict(row) for row in NOT_ADMITTED],
+            "reserved_decisions": list(RESERVED_DECISIONS),
+            "reserved_exceptions": {lane: dict(rules) for lane, rules in RESERVED_EXCEPTIONS.items()},
+            "role_experiences": role_experiences(),
             "device_capabilities": [dict(row) for row in DEVICE_CAPABILITIES]}
 
 
@@ -306,6 +326,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_training_log
             if not ai_training_log.enabled():
                 state, reason = "not_activated", "This optional lane is off here. The training form remains available."
+        if lane["id"] == "lesson_schedule_proposal":
+            from core import schedule_change_proposals
+            if not schedule_change_proposals.apply_enabled():
+                state, reason = "not_activated", "This optional lane is off here. Rescheduling from the lesson list remains available."
         if lane["id"] == "shift_changes_summary":
             from core import ai_features, ai_shift_changes
             if not ai_features.enabled(ai_shift_changes.FEATURE):

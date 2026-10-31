@@ -158,3 +158,42 @@ def test_a_failed_lookup_request_does_not_abort_the_step():
 def test_the_helper_makes_no_network_calls():
     source = (ROOT / "backend/scripts/render_deploy.py").read_text(encoding="utf-8")
     assert not re.search(r"\b(urllib|http\.client|requests|socket|subprocess)\b", source.split('"""', 2)[2])
+
+
+# ── check-frontend (FF-44-R001, 31 Oct 2026) ─────────────────────────────
+
+@pytest.mark.parametrize("version,code", [
+    ({"commit": SHA, "ref": "release/production", "vercel_env": "production"}, 0),
+    ({"commit": SHA.upper(), "ref": "release/production"}, 0),
+    ({"commit": SHA, "ref": None}, 0),                                 # ref not published: the commit decides
+    ({"commit": "b" * 40, "ref": "release/production"}, rd.NOT_YET),     # Vercel still building
+    ({"commit": None, "ref": None}, rd.NOT_YET),
+    (None, rd.NOT_YET),                                                  # index.html for a missing file
+    ([], rd.NOT_YET),
+    ({"commit": SHA, "ref": "main"}, rd.WRONG_BRANCH),                   # the 30-31 Oct shape
+    ({"commit": "b" * 40, "ref": "claude/some-branch"}, rd.WRONG_BRANCH),
+])
+def test_check_frontend(version, code):
+    assert rd.check_frontend(version, SHA)[0] == code
+
+
+def test_check_frontend_cli_exit_codes(capsys):
+    env = {"GITHUB_SHA": SHA}
+    assert rd.main(["check-frontend"], env=env, stdin=io.StringIO('{"commit": "%s", "ref": "release/production"}' % SHA)) == 0
+    assert rd.main(["check-frontend"], env=env, stdin=io.StringIO("<!doctype html>")) == rd.NOT_YET
+    assert rd.main(["check-frontend"], env=env, stdin=io.StringIO('{"commit": "%s", "ref": "main"}' % SHA)) == rd.WRONG_BRANCH
+    assert "came from main" in capsys.readouterr().err
+
+
+def test_production_waits_for_www_and_staging_does_not():
+    gate_d, production = _jobs()
+    step = production[production.index("- name: Verify www serves this release"):]
+    assert "python3 backend/scripts/render_deploy.py check-frontend" in step
+    assert '0) exit 0 ;;' in step                                    # a match passes
+    assert '3) wrong_branch=$((wrong_branch + 1)) ;;' in step and '-ge 8 ]' in step   # wrong branch: 8 in a row fails
+    assert rd.WRONG_BRANCH == 3                                      # never Python's own exit 2
+    assert "--max-time 10" in step
+    assert production.index("- name: Verify production health") < production.index("- name: Verify www serves this release")
+    assert "FRONTEND_URL: ${{ vars.PRODUCTION_FRONTEND_URL || 'https://www.equine-sync.com' }}" in production
+    assert "check-frontend" not in gate_d
+    assert "timeout-minutes: 35" in production

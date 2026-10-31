@@ -233,6 +233,16 @@ def listing_state(horse: Dict[str, Any]) -> str:
     return state if state in LISTING_STATES else LISTING_NOT_LISTED
 
 
+def in_effect(grant: Dict[str, Any], horse: Dict[str, Any], now: Optional[datetime] = None) -> bool:
+    """FF-07-R004: a grant gives access only while it is active and unexpired
+    and, for a prospective category, while the horse's listing still admits it.
+    Withdrawing the listing stops prospective access at once, without a write."""
+    if effective_status(grant, now) != STATUS_ACTIVE:
+        return False
+    category = grant.get("category")
+    return category not in LISTING_REQUIRED or listing_allows(category, listing_state(horse))
+
+
 def listing_allows(category: str, state: str) -> bool:
     required = LISTING_REQUIRED.get(category)
     return True if required is None else state in required
@@ -508,18 +518,29 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
     care_profile = {k: profile.get(k) for k in ("feeding", "hay_access", "stall_bedding", "turnout",
                                                  "handling_behavior", "riding_training") if profile.get(k)}
-    meds = await db.medications.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
-    vet_records = await db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(100)
-    injuries = await db.injuries.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
-    wellness = await db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(20)
-    farrier = await db.farrier_history.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(100)
-    notes = await db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(100)
-    checks = await db.horse_daily_check_logs.find(
-        {"horse_id": horse_id}, {"_id": 0, "applied_amend_client_write_ids": 0}).sort("checked_at", -1).to_list(20)
-    alerts = await db.horse_ledger_alerts.find(
-        {"horse_id": horse_id, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0}).to_list(50)
-    equipment = await db.horse_equipment.find({"horse_id": horse_id, "status": {"$ne": "retired"}}, {"_id": 0}).to_list(100)
-    providers = await db.horse_provider_assignments.find({"horse_id": horse_id}, {"_id": 0}).to_list(100)
+    # FF-07-R004: each section says how many rows it shows and whether the
+    # cap cut it short, so a long history is never silently partial.
+    sections: Dict[str, Dict[str, Any]] = {}
+
+    async def capped(name: str, cursor, cap: int) -> List[Dict[str, Any]]:
+        rows = await cursor.to_list(cap + 1)
+        sections[name] = {"shown": min(len(rows), cap), "truncated": len(rows) > cap, "cap": cap}
+        return rows[:cap]
+
+    meds = await capped("medications", db.medications.find({"horse_id": horse_id}, {"_id": 0}), 200)
+    vet_records = await capped("vet_records", db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1), 100)
+    injuries = await capped("injuries", db.injuries.find({"horse_id": horse_id}, {"_id": 0}), 200)
+    wellness = await capped("wellness", db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 20)
+    farrier = await capped("farrier_history", db.farrier_history.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1), 100)
+    notes = await capped("provider_visit_notes",
+                         db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)
+    checks = await capped("daily_checks", db.horse_daily_check_logs.find(
+        {"horse_id": horse_id}, {"_id": 0, "applied_amend_client_write_ids": 0}).sort("checked_at", -1), 20)
+    alerts = await capped("alerts", db.horse_ledger_alerts.find(
+        {"horse_id": horse_id, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0}), 50)
+    equipment = await capped("equipment", db.horse_equipment.find(
+        {"horse_id": horse_id, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
+    providers = await capped("service_providers", db.horse_provider_assignments.find({"horse_id": horse_id}, {"_id": 0}), 100)
     return {
         "horse_id": horse_id,
         "grant_id": grant_row.get("id"),
@@ -540,6 +561,8 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         "alerts": alerts,
         "equipment": equipment,
         "service_providers": providers,
+        "sections": sections,
+        "generated_at": iso(now_utc()),
     }
 
 
