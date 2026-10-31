@@ -140,7 +140,7 @@ export default function Reports() {
                 ))}
               </div>
 
-              <button onClick={runNudges} disabled={running || candidates.length === 0} data-testid="run-nudges"
+              <button onClick={runNudges} disabled={running || loading || candidates.length === 0} data-testid="run-nudges"
                 className="btn-primary w-full inline-flex items-center justify-center gap-2 disabled:opacity-50">
                 <Send className="w-4 h-4" /> {running ? "Sending…" : `Send reminder${candidates.length === 1 ? "" : "s"}`}
               </button>
