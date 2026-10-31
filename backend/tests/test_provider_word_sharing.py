@@ -1,0 +1,250 @@
+"""FF-46-R008-F1: the owner side shares what a provider typed on a result (core/provider_word_sharing.py), behind
+PROVIDER_FEATURES=word_sharing. Founder 31 Oct 2026 13:10Z ("only be shared at owner's approval"); lead decisions
+L1-L3 and Care's contract (#832), 31 Oct 2026. Real application, normal JWT, test DB."""
+import pytest
+
+from core.auth import create_token
+
+BARN = "ws-barn"
+VET, OWNER, MANAGER, KID, GUARD, STRANGER, PAYER = ("ws-vet", "ws-owner", "ws-mgr", "ws-kid", "ws-guard",
+                                                    "ws-stranger", "ws-payer")
+ROLES = {VET: "veterinarian", OWNER: "horse_owner", MANAGER: "barn_manager", KID: "horse_owner", GUARD: "parent",
+         STRANGER: "horse_owner", PAYER: "parent"}
+WORDS = {"notes": "Mild swelling expected", "service_performed": "EWT and rabies", "remaining_work": "Coggins next"}
+
+
+def h(uid):
+    return {"Authorization": "Bearer " + create_token(uid, ROLES[uid], BARN), "X-Active-Barn": BARN}
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure,word_sharing")
+
+
+def seed(db):
+    db.barns.insert_one({"id": BARN, "name": "Barn", "status": "active", "timezone": "America/Chicago"})
+    for uid, role in ROLES.items():
+        db.users.insert_one({"id": uid, "barn_id": BARN, "role": role, "full_name": uid.title(),
+                             "email": uid + "@example.invalid", "email_verified": True,
+                             "account_status": "active", "role_status": "active",
+                             **({"minor_status": "minor_13_to_17", "student_profile_id": "s_ws"} if uid == KID else {})})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.student_profiles.insert_one({"id": "s_ws", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": KID})
+    db.guardian_links.insert_one({"id": "gl_ws", "barn_id": BARN, "guardian_user_id": GUARD,
+                                  "student_profile_id": "s_ws", "status": "active",
+                                  "authority_scopes": ["COMMUNICATION"], "version": 1})
+    db.subscriptions.insert_one({"id": "ws-sub", "owner_user_id": VET, "plan_tier_code": "service_provider_premium",
+                                 "status": "active"})
+    # Bella is the adult owner's; Pip is the minor's, through an owner record that also names a payer.
+    db.owners.insert_one({"id": "own-kid", "barn_id": BARN, "user_id": KID, "account_user_id": PAYER})
+    db.horses.insert_many([{"id": "ws-h1", "barn_id": BARN, "name": "Bella", "owner_id": OWNER},
+                           {"id": "ws-h2", "barn_id": BARN, "name": "Pip", "owner_id": "own-kid"}])
+    for hid in ("ws-h1", "ws-h2"):
+        db.horse_provider_assignments.insert_one({"id": f"ws-a-{hid}", "horse_id": hid, "barn_id": BARN,
+                                                  "provider_user_id": VET, "status": "active", "category": "vet"})
+    return db
+
+
+def plan(client, horse="ws-h1"):
+    out = client.post("/api/service-provider/visits", headers=h(VET),
+                      json={"horse_ids": [horse], "category": "vet", "service": "Spring vaccines",
+                            "timing": {"mode": "day", "day": "2026-10-20"}})
+    assert out.status_code == 201, out.text
+    return out.json()
+
+
+def result(client, visit, horse="ws-h1", **over):
+    body = {"horse_id": horse, "outcome": "completed", **WORDS, "follow_up_due": "2026-11-20",
+            "expected_revision": visit["revision"], **over}
+    out = client.post(f"/api/service-provider/visits/{visit['id']}/results", headers=h(VET), json=body)
+    assert out.status_code == 200, out.text
+    return out.json()
+
+
+def share(client, uid, visit, horse="ws-h1", version=1, **extra):
+    return client.post(f"/api/horses/{horse}/provider-visits/{visit['id']}/share-words", headers=h(uid),
+                       json={"result_version": version, **extra})
+
+
+def withdraw(client, uid, visit, horse="ws-h1"):
+    return client.post(f"/api/horses/{horse}/provider-visits/{visit['id']}/share-words/withdraw", headers=h(uid))
+
+
+def managed(client, visit_id, horse="ws-h1"):
+    out = client.get(f"/api/horses/{horse}/provider-visits", headers=h(MANAGER))
+    assert out.status_code == 200, out.text
+    return next(v for v in out.json()["items"] if v["id"] == visit_id), out.text
+
+
+def ledger(client, horse="ws-h1", uid=OWNER):
+    out = client.get(f"/api/horse-ledger/{horse}/history", headers=h(uid))
+    assert out.status_code == 200, out.text
+    body = out.json()
+    items = body if isinstance(body, list) else next((v for v in body.values() if isinstance(v, list)), [])
+    return [e for e in items if e.get("entry_type") == "provider_visit"]
+
+
+def notices(db, kind):
+    return list(db.notifications.find({"event_type": f"provider_visit.words_{kind}"}, {"_id": 0}))
+
+
+def test_both_routes_are_404_while_the_switch_is_off(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    assert share(client, OWNER, visit).status_code == 404
+    assert withdraw(client, OWNER, visit).status_code == 404
+    item, text = managed(client, visit["id"])
+    assert "notes" not in item["result"] and WORDS["notes"] not in text
+
+
+def test_the_owner_shares_and_management_and_the_ledger_see_the_words(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    item, text = managed(client, visit["id"])
+    assert WORDS["notes"] not in text                                    # guarded until the owner shares
+    out = share(client, OWNER, visit)
+    assert out.status_code == 200, out.text
+    assert out.json()["ledger"] == "shared" and out.json()["share"]["acting_for_minor"] is False
+    item, _ = managed(client, visit["id"])
+    assert {k: item["result"][k] for k in WORDS} == WORDS
+    assert item["result"]["shared_words"]["shared_by"] == "owner"
+    assert item["result_history"][-1]["notes"] == WORDS["notes"]
+    entries = ledger(client)
+    assert len(entries) == 1 and WORDS["notes"] in str(entries[0])
+    # The provider is told; the audit row names the share, never the words.
+    told = notices(db, "shared")
+    assert [n["user_id"] for n in told] == [VET] and "owner" in told[0]["summary"]
+    row = db.audit_log.find_one({"action": "provider_visit.words_shared"})
+    assert row and row["metadata"]["result_version"] == 1
+    assert not any(w in str(row) for w in WORDS.values())
+    # The words are never copied into the share record.
+    assert not any(w in str(db.provider_visit_word_shares.find_one({})) for w in WORDS.values())
+
+
+def test_a_minor_owners_guardian_shares_for_them_and_the_minor_payer_and_others_cannot(
+        client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client, "ws-h2")
+    result(client, visit, "ws-h2")
+    for uid in (KID, PAYER, STRANGER, MANAGER, VET):
+        assert share(client, uid, visit, "ws-h2").status_code in (403, 404), uid
+    out = share(client, GUARD, visit, "ws-h2")
+    assert out.status_code == 200, out.text
+    assert out.json()["share"]["acting_for_minor"] is True
+    assert "guardian" in notices(db, "shared")[0]["summary"]
+    item, _ = managed(client, visit["id"], "ws-h2")
+    assert item["result"]["shared_words"]["acting_for_minor"] is True
+    for uid in (KID, PAYER, STRANGER):
+        assert withdraw(client, uid, visit, "ws-h2").status_code in (403, 404), uid
+
+
+def test_a_correction_needs_its_own_approval(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    result(client, v1, notes="Corrected: no swelling", corrects_version=1)
+    item, text = managed(client, visit["id"])
+    assert "Corrected" not in text and WORDS["notes"] not in text         # the old share does not carry over
+    assert "Corrected" not in str(ledger(client)) and WORDS["notes"] not in str(ledger(client))
+    stale = share(client, OWNER, visit, version=1)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "provider_visit_share_version_mismatch"
+    assert share(client, OWNER, visit, version=2).status_code == 200
+    item, _ = managed(client, visit["id"])
+    assert item["result"]["notes"] == "Corrected: no swelling"
+    assert "notes" not in item["result_history"][0]                       # version 1's words were never shared
+    assert db.provider_visit_word_shares.count_documents({"status": "active"}) == 2
+
+
+def test_only_a_completed_result_with_words_can_be_shared(client, isolated_app_database, on):
+    seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit, outcome="deferred", remaining_work="Rabies next week")
+    out = share(client, OWNER, visit)
+    assert out.status_code == 409 and out.json()["detail"]["code"] == "provider_visit_share_not_completed"
+    result(client, v1, outcome="completed", notes=None, service_performed=None, remaining_work=None,
+           corrects_version=1)
+    out = share(client, OWNER, visit, version=2)
+    assert out.status_code == 422 and out.json()["detail"]["code"] == "provider_visit_no_words"
+
+
+def test_withdrawal_takes_the_words_back_everywhere_and_tells_the_provider(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "own-co", "barn_id": BARN, "user_id": STRANGER})       # a co-owner decides too
+    db.horses.update_one({"id": "ws-h1"}, {"$set": {"secondary_owner_ids": ["own-co"]}})
+    visit = plan(client)
+    result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    out = withdraw(client, STRANGER, visit)                                # any current decider withdraws
+    assert out.status_code == 200 and out.json()["withdrawn"] is True
+    item, text = managed(client, visit["id"])
+    assert not any(w in text for w in WORDS.values())
+    assert not any(w in str(ledger(client)) for w in WORDS.values())
+    assert [n["user_id"] for n in notices(db, "withdrawn")] == [VET]
+    again = withdraw(client, OWNER, visit)
+    assert again.status_code == 200 and again.json()["withdrawn"] is False
+    assert len(notices(db, "withdrawn")) == 1
+    assert db.audit_log.count_documents({"action": "provider_visit.words_withdrawn"}) == 1
+    # The owner can share again: a new approval, which Care accepts.
+    assert share(client, OWNER, visit).status_code == 200
+
+
+def test_a_retried_share_replays_and_another_approval_is_refused_while_one_stands(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "own-co", "barn_id": BARN, "user_id": STRANGER})
+    db.horses.update_one({"id": "ws-h1"}, {"$set": {"secondary_owner_ids": ["own-co"]}})
+    visit = plan(client)
+    result(client, visit)
+    first = share(client, OWNER, visit, operation_id="ws-op-0001")
+    again = share(client, OWNER, visit, operation_id="ws-op-0001")
+    assert first.status_code == again.status_code == 200
+    assert again.json()["replayed"] is True and again.json()["share"]["id"] == first.json()["share"]["id"]
+    assert len(notices(db, "shared")) == 1
+    assert db.audit_log.count_documents({"action": "provider_visit.words_shared"}) == 1
+    other = share(client, STRANGER, visit)
+    assert other.status_code == 409 and other.json()["detail"]["code"] == "provider_visit_words_already_shared"
+
+
+def test_a_share_made_before_the_ledger_entry_joins_it_when_the_entry_is_written(
+        client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,word_sharing")      # the ledger is off
+    visit = plan(client)
+    result(client, visit, operation_id="ws-op-heal-1")
+    out = share(client, OWNER, visit)
+    assert out.status_code == 200 and out.json()["ledger"] == "off"
+    item, _ = managed(client, visit["id"])
+    assert item["result"]["notes"] == WORDS["notes"]                        # management sees it already
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure,word_sharing")
+    result(client, visit, operation_id="ws-op-heal-1")                       # the replay writes the entry
+    entries = ledger(client)
+    assert len(entries) == 1 and WORDS["notes"] in str(entries[0])
+    assert db.horse_provider_visit_entries.count_documents({}) == 1
+
+
+def test_a_withdrawn_share_never_reaches_a_ledger_entry_written_later(client, isolated_app_database, on, monkeypatch):
+    seed(isolated_app_database)
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,word_sharing")
+    visit = plan(client)
+    result(client, visit, operation_id="ws-op-heal-2")
+    assert share(client, OWNER, visit).status_code == 200
+    assert withdraw(client, OWNER, visit).json()["withdrawn"] is True
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure,word_sharing")
+    result(client, visit, operation_id="ws-op-heal-2")
+    entries = ledger(client)
+    assert len(entries) == 1 and not any(w in str(entries[0]) for w in WORDS.values())
+
+
+def test_the_owner_side_reads_the_words_whether_or_not_they_are_shared(client, isolated_app_database, on):
+    seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    out = client.get("/api/horses/ws-h1/provider-visits", headers=h(OWNER))
+    item = next(v for v in out.json()["items"] if v["id"] == visit["id"])
+    assert {k: item["result"][k] for k in WORDS} == WORDS and "shared_words" not in item["result"]
