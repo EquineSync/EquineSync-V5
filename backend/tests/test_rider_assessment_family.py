@@ -279,3 +279,21 @@ def test_the_staff_family_path_keeps_the_workspaces_own_limits(client, family):
     family.riders.update_one({"id": "r_minor"}, {"$unset": {"status": ""}})
     family.barns.update_one({"id": BARN}, {"$set": {"status": "disabled"}})
     assert read(client, "manager_ra", "r_minor").status_code == 403
+
+
+def test_own_login_is_proven_the_same_way_on_both_paths(client, family):
+    """Review findings: a profile's user_id is no reading identity, and a profile no longer in use is no one's."""
+    ok(record(client, "fam-o-1", rider="r_adult"))
+    family.student_profiles.update_one({"id": "s_adult"}, {"$set": {"user_id": "groom_ra"}})
+    assert read(client, "groom_ra", "r_adult").status_code == 404
+    family.student_profiles.insert_one({"id": "s_tf", "barn_id": BARN, "minor_status": "adult", "linked_user_id": "trainer_free",
+                                        "status": "archived"})
+    family.riders.insert_one({"id": "r_tf", "barn_id": BARN, "full_name": "Tess", "student_profile_id": "s_tf", "minor_status": "adult"})
+    assert read(client, "trainer_free", "r_tf").status_code == 404
+
+
+def test_a_guardian_whose_login_is_switched_off_is_not_told(client, family):
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"disabled": True}})
+    row = ok(record(client, "fam-dis-1", rider="r_minor", user="manager_ra"))
+    assert not list(family.notifications.find({"event_id": row["id"]}))
+

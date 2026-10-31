@@ -409,8 +409,11 @@ async def _own_login(db, user, rider: Dict[str, Any]) -> bool:
     sid, me = rider.get("student_profile_id"), user.get("id")
     if not sid or not me:
         return False
-    profile = await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"]}, {"_id": 0}) or {}
-    if me in (profile.get("linked_user_id"), profile.get("user_id")):
+    from core.own_lessons import _available
+    profile = await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"]}, {"_id": 0})
+    if not _available(profile):  # a profile no longer in use is no one's own login (as own_lessons)
+        return False
+    if profile.get("linked_user_id") == me:
         return True
     return str(user.get("student_profile_id") or "") == str(sid) and profile.get("linked_user_id") in (None, "")
 
@@ -507,7 +510,8 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
             by_guardian.setdefault(str(link["guardian_user_id"]), []).append((link, reason))
     for guardian, links in by_guardian.items():
         account = await db.users.find_one({"id": guardian}, {"_id": 0})
-        if not account or str(account.get("account_status") or "active").lower() in {"disabled", "deleted", "suspended"}:
+        if (not account or account.get("disabled")
+                or str(account.get("account_status") or "active").lower() in {"disabled", "deleted", "suspended"}):
             reason = "account_unavailable"
         elif any(_restricts_communication(link) for link, _ in links):
             reason = "communication_restricted"
