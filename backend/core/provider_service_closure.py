@@ -8,10 +8,10 @@ raise a question related to visit, or raise concern if there is an inaccuracy or
 * **Service closes when the provider records it.** A horse's part of a visit is closed when the
   provider's latest result for that horse is ``completed`` (core/provider_visits.py). There is no owner
   confirm step. That completion goes into the horse's care ledger automatically (``sync_ledger``, through
-  Care's writer core/care_provider_visits.py, with its provenance): the visit's service and category, what
-  was performed, the follow-up date, and the day it was done. The provider's own words (notes, remaining
-  work) are not sent: they stay guarded and are shared only at the owner's approval (founder, 31 Oct 2026
-  13:10Z; a follow-up, FF-46-R008-F1). A correction to a result
+  Care's writer core/care_provider_visits.py, with its provenance): structured values only, namely the
+  visit's category, the provider, the day the work was done and the follow-up date. Nothing the provider
+  typed (the service label, what was performed, notes, remaining work) is sent: it stays guarded and is
+  shared only at the owner's approval (founder, 31 Oct 2026 13:10Z; follow-up FF-46-R008-F1). A correction to a result
   that is no longer complete takes the entry out of the history; a later completion brings it back. A
   refusal from Care (the same version with changed facts, or a horse no longer in the visit's barn) is
   audited and never undoes the provider's own result.
@@ -72,15 +72,6 @@ async def _decider_horse(db, user: Dict[str, Any], visit: Dict[str, Any], horse_
     return horse, who[user["id"]]
 
 
-def _services(visit: Dict[str, Any], latest: Dict[str, Any]) -> list:
-    out = []
-    for value in (visit.get("service"), latest.get("service_performed")):
-        text = (value or "").strip()[:120] if isinstance(value, str) else ""
-        if text and text not in out:    # Care takes non-empty strings only
-            out.append(text)
-    return out
-
-
 def _follow_up(latest: Dict[str, Any]) -> Optional[str]:
     # Structured values only (founder, 31 Oct 2026 13:10Z: the provider's own words stay guarded and are shared
     # only at the owner's approval): the follow-up date, never the typed remaining-work text.
@@ -123,13 +114,13 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
              "result_version": latest.get("version")}
     try:
         if latest.get("outcome") == "completed":
-            # The provider's free-text notes are not sent: ledger history reaches barn roles that the visit's
-            # own reads do not (a founder/Care decision before they go in).
             out = await care.record_completed_visit(
                 db, **where,
                 provider={"user_id": visit.get("provider_user_id"), "name": visit.get("provider_name") or "Provider"},
                 completed_at=await _completed_at(db, visit, mine, latest),
-                category=(visit.get("category") or "visit")[:60], services=_services(visit, latest),
+                # Structured values only: the visit's category (an enum) and the dates. The service label and
+                # what was performed are typed by the provider, so they stay guarded like the notes.
+                category=(visit.get("category") or "visit")[:60], services=[],
                 result=None, follow_up=_follow_up(latest))
             return {"ledger": "recorded", "replayed": bool(out.get("replayed"))}
         if any(r.get("outcome") == "completed" for r in mine[:-1]):

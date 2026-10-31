@@ -68,8 +68,10 @@ def test_a_completed_visit_goes_into_the_care_ledger(client, isolated_app_databa
     entries = ledger(client)
     assert len(entries) == 1, entries
     text = str(entries[0])
-    assert "Spring vaccines" in text and "EWT and rabies" in text and "2026-11-20" in text
-    assert "Mild swelling" not in text           # the provider's free-text notes stay on the visit
+    assert "vet" in text and "2026-11-20" in text and "Vl-Vet" in text
+    # Nothing the provider typed: not the notes, the service label or what was performed (founder, 31 Oct 13:10Z).
+    for typed in ("Mild swelling", "Spring vaccines", "EWT and rabies"):
+        assert typed not in text
     assert db.audit_log.count_documents({"action": "provider_visit.ledger_refused"}) == 0
 
 
@@ -89,7 +91,7 @@ def test_an_unresolved_result_writes_nothing(client, isolated_app_database, on):
 
 def test_a_correction_away_from_completed_takes_the_entry_out_and_a_later_completion_brings_it_back(
         client, isolated_app_database, on):
-    seed(isolated_app_database)
+    db = seed(isolated_app_database)
     visit = plan(client)
     v1 = result(client, visit)
     assert len(ledger(client)) == 1
@@ -97,7 +99,8 @@ def test_a_correction_away_from_completed_takes_the_entry_out_and_a_later_comple
     assert ledger(client) == []
     result(client, v2, outcome="completed", corrects_version=2, service_performed="Rabies given")
     entries = ledger(client)
-    assert len(entries) == 1 and "Rabies given" in str(entries[0])
+    assert len(entries) == 1 and "Rabies given" not in str(entries[0])
+    assert db.horse_provider_visit_entries.find_one({})["result_version"] == 3
 
 
 def test_a_retried_result_write_writes_no_second_entry(client, isolated_app_database, on):
