@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core import leasee_grants as fd08
 from core import communication_commands as commands
 from pymongo.errors import DuplicateKeyError
 from fastapi.responses import JSONResponse
@@ -115,7 +116,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                         {"secondary_owner_ids": uid},
                         {"owner_user_id": uid},
                         {"owner_user_ids": uid},
-                        {"lessee_user_ids": uid},  # FD-08 leasee grants
+                        fd08.lessee_ids_clause(await fd08.leased_horse_ids(db, user)),  # FD-08, through the lease (FF-07-R004)
                     ],
                 },
             ),

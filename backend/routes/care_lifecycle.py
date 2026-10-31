@@ -10,6 +10,7 @@ from core import audit
 from core import care_lifecycle as cl
 from core.horse_scope import horse_read_filter
 from core.leasee_grants import is_owner_of
+from core.provider_lessee_reads import is_active_lessee
 from core.permissions import require_capability
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -44,7 +45,8 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
         if not horse:
             raise HTTPException(404, "Horse not found")
         role = (user.get("role") or "").strip().lower()
-        if role in STAFF or is_owner_of(user, horse) or user.get("id") in (horse.get("lessee_user_ids") or []):
+        # FF-07-R004: a lessee reads through the lease, so an expired one stops at its end.
+        if role in STAFF or is_owner_of(user, horse) or await is_active_lessee(db, user, horse):
             return horse
         raise HTTPException(404, "Horse not found")
 

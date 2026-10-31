@@ -7,6 +7,7 @@ from core import recovery_notifications as recovery,barn_scope
 from core.tenancy import barn_filter,resolve_barn_id
 from core.horse_scope import horse_read_filter
 from core.leasee_grants import is_owner_of
+from core.provider_lessee_reads import is_active_lessee
 active_command=ContextVar('service_editor_command',default=None)
 class ServiceForm(BaseModel):
     model_config=ConfigDict(extra='forbid')
@@ -29,7 +30,8 @@ async def request_source(db,user):
 async def authorize_horse(db,user,horse_id):
     horse=await db.horses.find_one(horse_read_filter(user,{'id':horse_id}))
     uid=user['id']
-    if not horse or (not barn_scope.is_barn_staff(user) and not (is_owner_of(user,horse) or horse.get('guardian_user_id')==uid or uid in horse.get('guardian_user_ids',[]) or uid in horse.get('lessee_user_ids',[]) or horse.get('rider_user_id')==uid or uid in horse.get('rider_user_ids',[]))):raise HTTPException(404,'Horse not found')
+    # FF-07-R004: a lessee through the lease itself, as routes/operations create_sr.
+    if not horse or (not barn_scope.is_barn_staff(user) and not (is_owner_of(user,horse) or horse.get('guardian_user_id')==uid or uid in horse.get('guardian_user_ids',[]) or horse.get('rider_user_id')==uid or uid in horse.get('rider_user_ids',[]) or await is_active_lessee(db,user,horse))):raise HTTPException(404,'Horse not found')
     return horse
 async def verify_source(db,user,base):
     if version(await request_source(db,user))!=base:raise HTTPException(409,'The service request list changed. Review it before submitting.')

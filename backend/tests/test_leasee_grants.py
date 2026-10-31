@@ -286,18 +286,21 @@ def test_active_grant_reaches_owner_updates_and_revocation_removes_it():
     assert {u["id"] for u in _owner_updates_client(db, OWNER).get("/api/owner-updates").json()} == {"ou-1", "ou-2"}
 
 
-def test_owner_safe_clause_lists_and_request_contract_carry_the_lessee_field():
+def test_owner_safe_clause_lists_and_request_contract_carry_the_lessee_through_the_lease():
+    # FF-07-R004: these read through the lease (leased_horse_ids / is_active_lessee), not the horse's
+    # lessee_user_ids alone, which kept an expired lease reading until the expiry pass ran.
     ledger = (BACKEND / "routes" / "horse_ledger.py").read_text(encoding="utf-8")
     backlog = (BACKEND / "routes" / "backlog.py").read_text(encoding="utf-8")
     updates = (BACKEND / "routes" / "owner_updates.py").read_text(encoding="utf-8")
     clauses = ledger.split("def _owner_safe_horse_clauses", 1)[1].split("async def _list_owner_safe_horses", 1)[0]
-    assert '{"lessee_user_ids": uid}' in clauses and '{"owner_user_ids": uid}' in clauses
+    assert "fd08.lessee_ids_clause(leased_ids)" in clauses and '{"owner_user_ids": uid}' in clauses
+    assert '{"lessee_user_ids": uid}' not in clauses
     contract = ledger.split("def _can_use_owner_request_contract", 1)[1].split("def _owner_safe_horse_projection", 1)[0]
-    assert 'user.get("id") in (horse.get("lessee_user_ids") or [])' in contract
+    assert "await is_active_lessee(db, user, horse)" in contract and "lessee_user_ids" not in contract
     owned = backlog.split("async def _owned_horse_ids_for_user", 1)[1].split("horse_docs = await db.horses.find(", 1)[0]
-    assert '{"lessee_user_ids": user_id}' in owned
+    assert "fd08.lessee_ids_clause(await fd08.leased_horse_ids(db, user))" in owned
     owner_ids = updates.split("async def _owner_horse_ids", 1)[1].split("return [h[\"id\"] for h in horses]", 1)[0]
-    assert '{"lessee_user_ids": uid}' in owner_ids
+    assert "fd08.lessee_ids_clause(await fd08.leased_horse_ids(db, user))" in owner_ids
     assert lg.lessee_clause({"id": "u"}) == {"lessee_user_ids": "u"}
 
 

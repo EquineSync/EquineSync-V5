@@ -52,6 +52,7 @@ from core.minor_safety import (
 from core.permissions import require, require_capability
 from core.horse_scope import horse_read_filter
 from core.leasee_grants import is_owner_of
+from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
 from core import audit, barn_grants, barn_scope
 from core import minor_block_notice as block_notice
@@ -1657,7 +1658,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 is_owner_of(user, horse)
                 or horse.get("guardian_user_id") == uid
                 or uid in (horse.get("guardian_user_ids") or [])
-                or uid in (horse.get("lessee_user_ids") or [])
+                or await is_active_lessee(db, user, horse)  # FF-07-R004: the lease decides
                 or horse.get("rider_user_id") == uid
                 or uid in (horse.get("rider_user_ids") or [])
             )
