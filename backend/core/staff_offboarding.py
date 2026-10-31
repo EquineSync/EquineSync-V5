@@ -21,6 +21,8 @@ staff it would end their membership rows here; for home-barn staff it needs a fo
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -232,8 +234,14 @@ async def preview(db, user: Dict[str, Any], barn_id: str, staff_user_id: Any) ->
     access = await _access(db, barn_id, uid, cut)
     work = await _work(db, barn_id, uid, cut)
     schedule = await _schedule(db, barn_id, uid, cut)
+    # What was reviewed: apply refuses if any listed item has changed since (FF-22-R008 apply).
+    listed = sorted([[i["kind"], str(i.get("id")), i.get("on_suspend")] for i in access["received"] + access["given"]]
+                    + [[w["kind"], str(w.get("id")), str(w.get("status"))] for w in work]
+                    + [[s["kind"], str(s.get("id")), str(s.get("start"))] for s in schedule])
+    version = hashlib.sha256(json.dumps([person["membership_status"], listed]).encode()).hexdigest()[:24]
     return {
         "person": person,
+        "preview_version": version,
         "access": access,
         "open_work": work,
         "scheduled": schedule,
@@ -243,7 +251,5 @@ async def preview(db, user: Dict[str, Any], barn_id: str, staff_user_id: Any) ->
         "limit_per_kind": LIMIT,
         "truncated": sorted(cut),  # collections with more than LIMIT matching records: newest shown
         "changes_nothing": True,
-        "not_built": {"apply": "Reassigning and revoking at an effective time is a later step (FF-22-R008).",
-                      "end_here": "Ending staff membership in this barn only: Identity, with a founder rule for "
-                                  "home-barn staff."},
+        "not_built": {"effective_time": "Applying at a later effective time is not built; apply runs now."},
     }

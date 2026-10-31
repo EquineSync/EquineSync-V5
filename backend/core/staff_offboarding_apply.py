@@ -1,0 +1,255 @@
+"""Offboarding apply for one staff member (FF-22-R008), behind FACILITY_FEATURES=offboarding.
+
+Management confirms the preview it reviewed (``preview_version``), names a current staff member to take the
+work over and gives a reason. In this order, so that a refusal moves nothing:
+
+1. the preview is unchanged and Identity's read-only guard passes (core/barn_staff_end.check_barn_staff_end:
+   not yourself, not the barn's owner, not its last management account);
+2. the person's work moves to the replacement, each kind only through its own governed path: routines'
+   default assignee (no governed path exists: set here and audited), open tasks
+   (care_task_reassignment.reassign), open maintenance issues (facility_maintenance.act "assign") and open
+   event duties (training_event_duties.assign), each with a request id derived from this run, so a re-run
+   replays rather than repeats;
+3. turnout designations they hold or gave end (Facilities' own; Identity does not cover them);
+4. Identity ends their staff membership here (core/barn_staff_end.end_barn_staff_membership), which also ends
+   their staff grants, billing-program grants and delegations here and, for home-barn staff, moves the account
+   to a private workspace (founder, 31 Oct 2026). Rider or parent roles here stay (founder, 31 Oct 13:19Z).
+
+What has no governed path is left where it is and listed for a person to finish, never rewritten here:
+staff tasks and shifts (edited on their module pages), handoffs (a record of what the person reported), an
+open time entry, and care-provider assignments (revoked separately). Unresolved work stays actionable.
+
+A run is keyed by its request id: a finished run replays its result; one that stopped part way resumes, since
+every step above is safe to repeat. If a governed path refuses an item, the run stops before step 4 (outcome
+"work_refused") unless management confirms ``end_even_if_refused``. Needs IDENTITY_FEATURES=barn_staff_end as
+well; without it nothing moves.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List
+
+from fastapi import HTTPException
+
+from core import audit, barn_scope, facility_features
+from core import staff_offboarding as so
+
+RUNS = "staff_offboarding_runs"
+MOVABLE = {"task_template", "task", "maintenance_issue", "event_duty"}
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
+LEFT_HOW = {
+    "staff_task": "Edit the task assignment on Staff Tasks.",
+    "handoff": "Complete or review the handoff; it records what this person reported.",
+    "shift": "Edit or remove the shift on Staff Scheduling.",
+    "open_time_entry": "Close the open time entry on the Time Clock.",
+    "provider_assignment": "Revoke the care-provider assignment on the horse's record.",
+}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _item_request_id(run_id: str, kind: str, item_id: Any) -> str:
+    return "off_" + hashlib.sha256(f"{run_id}|{kind}|{item_id}".encode()).hexdigest()[:32]
+
+
+def _refused(error: Exception) -> Dict[str, Any]:
+    detail = getattr(error, "detail", None)
+    if isinstance(detail, dict):
+        return {"code": detail.get("code"), "message": detail.get("message") or detail.get("detail")}
+    return {"code": getattr(error, "status_code", None), "message": str(detail or error)[:300]}
+
+
+def _identity_error(error: Exception) -> HTTPException:
+    from core import barn_staff_end as bse
+    if isinstance(error, bse.BarnStaffEndDisabled):
+        return HTTPException(409, {"code": "identity_switch_off",
+                                   "message": "Ending a staff membership is not switched on (IDENTITY_FEATURES=barn_staff_end)."})
+    if isinstance(error, PermissionError):
+        return HTTPException(403, {"code": "not_permitted", "message": str(error)})
+    if isinstance(error, LookupError):
+        return HTTPException(404, "No such account")
+    return HTTPException(422, str(error))
+
+
+async def _move_routines(db, barn_id, uid, replacement, run_id, actor, moved) -> None:
+    # Routines first: tasks the materializer makes from now on carry the new default.
+    rows = await db.task_templates.find({"barn_id": barn_id, "default_assignee_user_id": uid, "active": {"$ne": False}},
+                                        {"_id": 0, "id": 1, "title": 1}).to_list(so.LIMIT)
+    for t in rows:
+        changed = await db.task_templates.update_one(
+            {"barn_id": barn_id, "id": t["id"], "default_assignee_user_id": uid},
+            {"$set": {"default_assignee_user_id": replacement, "updated_at": _now()}})
+        if getattr(changed, "modified_count", 0):
+            await audit.record(action="task_template.default_assignee_changed", user=actor, barn_id=barn_id,
+                               resource_type="task_template", resource_id=t["id"], _db=db,
+                               metadata={"from": uid, "to": replacement, "staff_offboarding_run": run_id})
+        moved.append({"kind": "task_template", "id": t["id"], "label": t.get("title") or "Routine"})
+
+
+async def _move_tasks(db, barn_id, uid, replacement, reason, run_id, actor, work, moved, refused, left) -> None:
+    from core import care_task_reassignment as ctr
+    tasks = [w for w in work if w["kind"] == "task"]
+    if not ctr.enabled():
+        left.extend({**w, "how": "Reassign the task on Tasks (care reassignment is not switched on)."} for w in tasks)
+        return
+    from task_engine import DEFAULT_TENANT_ID, TERMINAL_TASK_STATUSES, ReassignBody, TaskEngine
+    engine = TaskEngine(db)
+    for w in tasks:
+        body = ReassignBody(assignee_user_id=replacement, reason=reason[:500], expected_assignee_user_id=uid,
+                            client_reassign_id=_item_request_id(run_id, "task", w["id"]))
+        try:
+            await ctr.reassign(db, engine, user=actor, barn_id=barn_id, body=body,
+                               scope={"id": w["id"], "tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id},
+                               terminal_statuses=TERMINAL_TASK_STATUSES)
+            moved.append({"kind": "task", "id": w["id"], "label": w["label"]})
+        except HTTPException as error:
+            refused.append({"kind": "task", "id": w["id"], "label": w["label"], **_refused(error)})
+
+
+async def _move_issues(db, barn_id, uid, replacement, run_id, actor, work, moved, refused, left) -> None:
+    from core import facility_maintenance as fm
+    issues = [w for w in work if w["kind"] == "maintenance_issue"]
+    if not facility_features.enabled(facility_features.MAINTENANCE):
+        left.extend({**w, "how": "Reassign the issue on Maintenance."} for w in issues)
+        return
+    for w in issues:
+        current = await db[fm.ISSUES].find_one({"barn_id": barn_id, "id": w["id"]}, {"_id": 0, "version": 1}) or {}
+        try:
+            result = await fm.act(db, actor, w["id"], {"action": "assign", "assignee_id": replacement,
+                                                       "version": current.get("version"),
+                                                       "request_id": _item_request_id(run_id, "issue", w["id"])})
+            if not result.get("replayed"):
+                await audit.record(action="facility_maintenance.assign", user=actor, barn_id=barn_id,
+                                   resource_type="facility_maintenance_issue", resource_id=w["id"], _db=db,
+                                   metadata={"to": replacement, "staff_offboarding_run": run_id})
+            moved.append({"kind": "maintenance_issue", "id": w["id"], "label": w["label"]})
+        except HTTPException as error:
+            refused.append({"kind": "maintenance_issue", "id": w["id"], "label": w["label"], **_refused(error)})
+
+
+async def _move_duties(db, barn_id, uid, replacement, run_id, actor, work, moved, refused, left) -> None:
+    from core import training_event_duties as ted
+    from core import training_features
+    duties = [w for w in work if w["kind"] == "event_duty"]
+    if not training_features.enabled(training_features.EVENTS):
+        left.extend({**w, "how": "Reassign the duty on the event."} for w in duties)
+        return
+    for w in duties:
+        # One event's duties share a version: read it before each item.
+        record = await db[ted.DUTIES].find_one({"barn_id": barn_id, "event_id": w["event_id"]}, {"_id": 0, "version": 1}) or {}
+        try:
+            await ted.assign(db, actor, w["event_id"], w["id"], {"assignee": {"user_id": replacement},
+                                                                 "version": record.get("version"),
+                                                                 "request_id": _item_request_id(run_id, "duty", w["id"])})
+            await audit.record(action="training_event.duty_assigned", user=actor, barn_id=barn_id,
+                               resource_type="training_event", resource_id=w["event_id"], _db=db,
+                               metadata={"item_id": w["id"], "to": replacement, "staff_offboarding_run": run_id})
+            moved.append({"kind": "event_duty", "id": w["id"], "label": w["label"], "event_id": w["event_id"]})
+        except HTTPException as error:
+            refused.append({"kind": "event_duty", "id": w["id"], "label": w["label"], **_refused(error)})
+
+
+async def _end_designations(db, barn_id, uid, run_id, actor) -> Dict[str, int]:
+    from core import turnout_plans
+    now, ended = _now(), {}
+    for side, field in (("held", "user_id"), ("given", "designated_by")):
+        rows = await db[turnout_plans.DESIGNEES].find({"barn_id": barn_id, field: uid, "revoked_at": None},
+                                                      {"_id": 0, "user_id": 1, "designated_by": 1}).to_list(so.LIMIT)
+        result = await db[turnout_plans.DESIGNEES].update_many(
+            {"barn_id": barn_id, field: uid, "revoked_at": None}, {"$set": {"revoked_at": now, "revoked_by": actor.get("id")}})
+        for r in rows:
+            await audit.record(action="turnout_plans.designee_revoked", user=actor, barn_id=barn_id,
+                               resource_type="turnout_plan_designee", resource_id=r.get("user_id"), _db=db,
+                               metadata={"designated_by": r.get("designated_by"), "staff_offboarding_run": run_id})
+        ended[side] = int(getattr(result, "modified_count", 0) or 0)
+    return ended
+
+
+async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], request=None) -> Dict[str, Any]:
+    from core import barn_staff_end as bse
+    barn_scope.require_barn_management(user, "Only barn management may offboard staff.")
+    staff_id, replacement = body.get("staff_user_id"), body.get("replacement_user_id")
+    reason = (body.get("reason") or "").strip() if isinstance(body.get("reason"), str) else ""
+    request_id = body.get("request_id")
+    if not isinstance(request_id, str) or not _REQUEST_ID.match(request_id):
+        raise HTTPException(422, "request_id must be 6 to 128 letters, digits, '-' or '_'.")
+    if not reason or len(reason) > 500:
+        raise HTTPException(422, "Give a reason of up to 500 characters.")
+    run_key = f"{barn_id}:{request_id}"
+    run = await db[RUNS].find_one({"_id": run_key})
+    if run and (run.get("staff_user_id") != staff_id or run.get("replacement_user_id") != replacement):
+        raise HTTPException(409, {"code": "request_id_reused", "message": "This request id was used for another offboarding."})
+    if run and run.get("state") == "completed":
+        return {**run["result"], "replayed": True}
+    try:
+        checked = await bse.check_barn_staff_end(db, person={"id": staff_id}, barn_id=barn_id, actor=user, reason=reason)
+    except (bse.BarnStaffEndDisabled, PermissionError, LookupError, ValueError) as error:
+        raise _identity_error(error) from None
+    if not run:
+        current = await so.preview(db, user, barn_id, staff_id)
+        if body.get("preview_version") != current["preview_version"]:
+            raise HTTPException(409, {"code": "preview_changed", "message": "This person's access or work changed. "
+                                      "Review the current preview.", "preview": current})
+        if checked["membership_here"] is None:
+            return {"outcome": "not_staff_here", "person": current["person"], "moved": [], "refused": [], "left": []}
+        movable = any(w["kind"] in MOVABLE for w in current["open_work"])
+        candidates = {p["id"] for p in current["replacement_candidates"]}
+        if (movable or replacement) and replacement not in candidates:
+            raise HTTPException(422, "Choose a current staff member of this barn to take the work over.")
+        run = {"_id": run_key, "barn_id": barn_id, "request_id": request_id, "staff_user_id": staff_id,
+               "replacement_user_id": replacement, "preview_version": current["preview_version"],
+               "state": "running", "started_at": _now(), "started_by": user.get("id")}
+        await db[RUNS].insert_one(run)
+    # A resume reads what is still assigned, so what already moved is not listed again.
+    cut: set = set()
+    work = await so._work(db, barn_id, staff_id, cut)
+    scheduled = await so._schedule(db, barn_id, staff_id, cut)
+    access = await so._access(db, barn_id, staff_id, cut)
+    moved: List[Dict[str, Any]] = []
+    refused: List[Dict[str, Any]] = []
+    left: List[Dict[str, Any]] = []
+    if replacement:
+        await _move_routines(db, barn_id, staff_id, replacement, request_id, user, moved)
+        await _move_tasks(db, barn_id, staff_id, replacement, reason, request_id, user, work, moved, refused, left)
+        await _move_issues(db, barn_id, staff_id, replacement, request_id, user, work, moved, refused, left)
+        await _move_duties(db, barn_id, staff_id, replacement, request_id, user, work, moved, refused, left)
+    left.extend({**w, "how": LEFT_HOW[w["kind"]]} for w in work + scheduled if w["kind"] in LEFT_HOW)
+    left.extend({**g, "how": LEFT_HOW["provider_assignment"]} for g in access["received"]
+                if g["kind"] == "provider_assignment")
+    if refused and not body.get("end_even_if_refused"):
+        # Work a governed path refused would stay with someone who can no longer act on it: stop before the
+        # end, so management fixes it and runs again (same request id), or confirms ending anyway.
+        result = {"outcome": "work_refused", "identity": None, "moved": moved, "refused": refused, "left": left,
+                  "turnout_designations_ended": {}, "truncated": sorted(cut), "request_id": request_id}
+        await audit.record(action="staff_offboarding.applied", user=user, request=request, barn_id=barn_id,
+                           resource_type="user", resource_id=staff_id, _db=db, outcome="partial",
+                           metadata={"outcome": "work_refused", "moved": len(moved), "refused": len(refused),
+                                     "request_id": request_id})
+        return result
+    designations = await _end_designations(db, barn_id, staff_id, request_id, user)
+    try:
+        ended = await bse.end_barn_staff_membership(db, person={"id": staff_id}, barn_id=barn_id, actor=user,
+                                                    reason=reason, request=request)
+    except (bse.BarnStaffEndDisabled, PermissionError, LookupError, ValueError) as error:
+        ended = {"outcome": "not_ended", **_refused(_identity_error(error))}
+    except Exception:  # noqa: BLE001 - Identity's end is safe to repeat: once more before reporting
+        try:
+            ended = await bse.end_barn_staff_membership(db, person={"id": staff_id}, barn_id=barn_id, actor=user,
+                                                        reason=reason, request=request)
+        except Exception as error:  # noqa: BLE001
+            ended = {"outcome": "not_ended", "code": "identity_failed", "message": str(error)[:300]}
+    outcome = {"ended": "ended", "not_a_member": "ended_previously"}.get(ended.get("outcome"), "work_moved_not_ended")
+    result = {"outcome": outcome, "identity": ended, "moved": moved, "refused": refused, "left": left,
+              "turnout_designations_ended": designations, "truncated": sorted(cut), "request_id": request_id}
+    if outcome != "work_moved_not_ended":
+        await db[RUNS].update_one({"_id": run_key}, {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
+    await audit.record(action="staff_offboarding.applied", user=user, request=request, barn_id=barn_id,
+                       resource_type="user", resource_id=staff_id, _db=db,
+                       metadata={"outcome": outcome, "replacement_user_id": replacement, "moved": len(moved),
+                                 "refused": len(refused), "left": len(left), "request_id": request_id,
+                                 "reason": reason})
+    return result

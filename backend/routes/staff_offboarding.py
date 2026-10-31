@@ -1,7 +1,8 @@
-"""Offboarding preview (FF-22-R008). See core/staff_offboarding.py.
+"""Offboarding preview and apply (FF-22-R008). See core/staff_offboarding.py and core/staff_offboarding_apply.py.
 
 Every route except ``capabilities`` answers 404 unless ``FACILITY_FEATURES``
-names ``offboarding``. The preview is read-only.
+names ``offboarding``. The preview is read-only; apply also needs
+``IDENTITY_FEATURES=barn_staff_end``.
 """
 from __future__ import annotations
 
@@ -9,7 +10,8 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from core import audit, barn_scope
+from core import audit, barn_scope, barn_staff_end
+from core import staff_offboarding_apply as offboarding_apply
 from core import staff_offboarding as so
 from core.permissions import require_capability
 from core.tenancy import resolve_barn_id
@@ -27,7 +29,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def capabilities(user=Depends(get_current_user)):
         on = so.enabled()
         return {"enabled": on, "can_preview": on and barn_scope.is_barn_management(user),
-                "can_apply": False, "not_built": {"apply": "Reassigning and revoking at an effective time"} if on else {}}
+                "can_apply": on and barn_scope.is_barn_management(user) and barn_staff_end.enabled(),
+                "not_built": {"effective_time": "Applying at a later effective time"} if on else {}}
 
     @router.post(f"{root}/preview", dependencies=[Depends(require_capability("staff:read", get_current_user))])
     async def preview(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
@@ -39,5 +42,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="user", resource_id=result["person"]["id"], outcome="success",
                            status_code=200, metadata={"barn_id": barn_id, **result["counts"]}, _db=db)
         return result
+
+    @router.post(f"{root}/apply", dependencies=[Depends(require_capability("staff:read", get_current_user))])
+    async def apply(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        """Move the person's work to a replacement, then end their staff membership here (audited inside)."""
+        _require_on()
+        return await offboarding_apply.apply(db, user, resolve_barn_id(user), body, request=request)
 
     return router
