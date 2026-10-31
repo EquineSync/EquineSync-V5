@@ -1,0 +1,124 @@
+"""Account credit a client holds with a trainer (FF-14-R006).
+
+Founder, 31 Oct 2026 05:29Z: a refund of expired lesson credits may be issued as
+account credit; the trainer chooses what the credit may be spent on, and no
+platform fee is charged when it is spent. This module is the ledger: one wallet
+per (barn, trainer, payer) with an append-only entry log. The trainer keeps the
+cash they were paid, so the credit is the trainer's obligation, not
+EquineSync's; nothing here calls Stripe.
+
+Writes run inside the caller's MongoDB transaction (``in_transaction``), so a
+wallet balance and its entry always commit together. Each entry carries a
+``source_ref`` with a unique index: issuing for the same source twice returns
+the first entry and moves nothing again. Spending is a later slice.
+
+Behind ``FINANCE_FEATURES=account_credit`` (off unless named).
+"""
+from __future__ import annotations
+
+import uuid
+from typing import Any, Dict, List, Optional
+
+from core import finance_features
+
+FEATURE = finance_features.ACCOUNT_CREDIT
+WALLETS = "trainer_credit_wallets"
+ENTRIES = "trainer_credit_entries"
+SETTINGS = "trainer_credit_settings"
+# What a trainer may let the credit be spent on (founder: the trainer chooses).
+# The exact choices await the founder (batched 31 Oct); spending is not built yet.
+SPEND_SCOPES = ("packages", "packages_and_invoices", "anything")
+DEFAULT_SPEND_SCOPE = "packages"
+_indexed: set = set()
+
+
+def enabled(env=None) -> bool:
+    return finance_features.enabled(FEATURE, env)
+
+
+def wallet_id(barn_id: str, trainer_user_id: str, payer_user_id: str) -> str:
+    return f"{barn_id}|{trainer_user_id}|{payer_user_id}"
+
+
+def credit_value_cents(plan: Dict[str, Any]) -> int:
+    """What a refund due confirmed as account credit is worth, from its refund plan:
+    the trainer's proceeds for the expired credits. The platform fee was already
+    taken at purchase and is not refunded, and the trainer never owes value for a
+    fee they did not receive (founder question batched 31 Oct; one place to change)."""
+    return int(plan.get("proceeds_refunded_cents") or 0)
+
+
+async def ensure_indexes(db) -> None:
+    name = getattr(db, "name", "")
+    if name not in _indexed:
+        await db[ENTRIES].create_index("source_ref", unique=True, name="trainer_credit_entries_one_per_source",
+                                       partialFilterExpression={"source_ref": {"$type": "string"}})
+        _indexed.add(name)
+
+
+async def in_transaction(db, apply):
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    async with await db.client.start_session() as session:
+        return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                              write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+
+
+async def issue(db, session, *, barn_id: str, trainer_user_id: str, payer_user_id: str, amount_cents: int,
+                source_ref: str, reason: str, at: str, actor_id: Optional[str],
+                spend_scope: str = DEFAULT_SPEND_SCOPE) -> Dict[str, Any]:
+    """Add credit to the payer's wallet with this trainer, inside ``session``'s
+    transaction. Returns the entry (the existing one when ``source_ref`` was
+    already issued). The entry keeps the trainer's spend scope at issue, so a later
+    change to the setting never widens or narrows credit already given."""
+    if type(amount_cents) is not int or amount_cents < 0:
+        raise ValueError("credit amount must be a whole number of cents, 0 or more")
+    prior = await db[ENTRIES].find_one({"source_ref": source_ref}, {"_id": 0}, session=session)
+    if prior:
+        return prior
+    wid = wallet_id(barn_id, trainer_user_id, payer_user_id)
+    entry = {"id": str(uuid.uuid4()), "wallet_id": wid, "barn_id": barn_id, "trainer_user_id": trainer_user_id,
+             "payer_user_id": payer_user_id, "kind": "issue", "amount_cents": amount_cents,
+             "source_ref": source_ref, "reason": reason, "actor_id": actor_id, "at": at,
+             "spend_scope": spend_scope if spend_scope in SPEND_SCOPES else DEFAULT_SPEND_SCOPE}
+    await db[ENTRIES].insert_one(dict(entry), session=session)
+    await db[WALLETS].update_one(
+        {"_id": wid},
+        {"$inc": {"balance_cents": amount_cents, "issued_cents": amount_cents},
+         "$set": {"updated_at": at},
+         "$setOnInsert": {"barn_id": barn_id, "trainer_user_id": trainer_user_id,
+                          "payer_user_id": payer_user_id, "created_at": at}},
+        upsert=True, session=session)
+    return entry
+
+
+def _wallet_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {"wallet_id": row["_id"], "barn_id": row.get("barn_id"), "trainer_user_id": row.get("trainer_user_id"),
+            "payer_user_id": row.get("payer_user_id"), "balance_cents": int(row.get("balance_cents") or 0),
+            "issued_cents": int(row.get("issued_cents") or 0), "updated_at": row.get("updated_at")}
+
+
+async def wallets(db, *, trainer_user_id: Optional[str] = None, payer_user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    query = {k: v for k, v in (("trainer_user_id", trainer_user_id), ("payer_user_id", payer_user_id)) if v}
+    if not query:
+        raise ValueError("a trainer or a payer is required")
+    rows = await db[WALLETS].find(query).sort("updated_at", -1).to_list(length=500)
+    return [_wallet_view(r) for r in rows]
+
+
+async def entries(db, wid: str, *, limit: int = 100) -> List[Dict[str, Any]]:
+    return await db[ENTRIES].find({"wallet_id": wid}, {"_id": 0}).sort("at", -1).to_list(length=limit)
+
+
+async def spend_scope(db, trainer_user_id: str) -> str:
+    row = await db[SETTINGS].find_one({"_id": trainer_user_id}) or {}
+    scope = row.get("spend_scope")
+    return scope if scope in SPEND_SCOPES else DEFAULT_SPEND_SCOPE
+
+
+async def set_spend_scope(db, trainer_user_id: str, scope: str, at: str) -> str:
+    if scope not in SPEND_SCOPES:
+        raise ValueError(f"spend scope is one of {', '.join(SPEND_SCOPES)}")
+    await db[SETTINGS].update_one({"_id": trainer_user_id}, {"$set": {"spend_scope": scope, "updated_at": at}},
+                                  upsert=True)
+    return scope

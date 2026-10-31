@@ -1,0 +1,170 @@
+"""FF-14-R006: expired credits confirmed as account credit (31 Oct 2026).
+
+Founder, 31 Oct 05:29Z: a refund may be issued as account credit; the trainer
+chooses what it may be spent on; no fee is charged for using it. Real Mongo
+(transactions need a replica set), private database per test; no Stripe.
+"""
+import asyncio
+import os
+import uuid
+
+import httpx
+import motor.motor_asyncio
+import pytest
+from fastapi import FastAPI
+
+from core import trainer_credit_ledger as L
+from routes import trainer_billing_packages as R
+
+TRAINER = {"id": "trainer-1", "role": "trainer", "barn_id": "barn-1", "minor_status": "adult"}
+OWNER = {"id": "owner-1", "role": "horse_owner", "barn_id": "barn-1", "minor_status": "adult"}
+
+
+def _held(entries, pid="tpp-c", **over):
+    due = sum(e["credits"] for e in entries if e.get("state", "due") == "due")
+    row = {"id": pid, "barn_id": "barn-1", "status": "depleted", "trainer_user_id": "trainer-1",
+           "purchased_by_user_id": "owner-1", "package_name": "Ten lessons", "lesson_credits_total": 10,
+           "lesson_credits_remaining": 0, "refunded_credits": 0, "amount_cents": 16050,
+           "trainer_proceeds_cents": 15000, "platform_service_fee_cents": 1050, "stripe_payment_intent_id": "pi_c",
+           "refund_due_credits": due, "financial_effect": None,
+           "refund_due": [{"state": "due", "refund_form": "account_credit", **e} for e in entries]}
+    row.update(over)
+    return row
+
+
+def _scenario(callback, *, enabled=True, monkeypatch=None):
+    if monkeypatch is not None:
+        monkeypatch.setenv("FINANCE_FEATURES", "account_credit" if enabled else "")
+
+    async def run():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_credit_{uuid.uuid4().hex[:8]}"]
+        actor = {"value": TRAINER}
+
+        async def current():
+            return dict(actor["value"])
+        app = FastAPI()
+        app.include_router(R.build_router(db=db, get_current_user=current), prefix="/api")
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+                await callback(c, db, actor)
+        finally:
+            L._indexed.discard(db.name)
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(run())
+
+
+def test_confirming_as_credit_credits_the_proceeds_and_settles_the_held_entries(_require_mongo, monkeypatch):
+    async def check(c, db, actor):
+        await db.trainer_package_purchases.insert_one(_held([{"id": "due-7", "credits": 7}]))  # 3 of 10 used
+        r = await c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
+                         json={"refund_due_entry_id": "due-7", "reason": "Expired; credit per my terms"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["credit_cents"], body["credits"], body["refund_due_entry_ids"]) == (10500, 7, ["due-7"])
+        row = await db.trainer_package_purchases.find_one({"id": "tpp-c"})
+        assert (row["refund_due_credits"], row["refunded_credits"], row["status"]) == (0, 7, "refunded")
+        assert row["refund_due"][0]["state"] == "credited" and row["refund_due"][0]["credit_cents"] == 10500
+        assert "refunded_amount_cents" not in row  # no cash moved
+        wallet = await db[L.WALLETS].find_one({"_id": L.wallet_id("barn-1", "trainer-1", "owner-1")})
+        assert wallet["balance_cents"] == 10500
+        [entry] = await db[L.ENTRIES].find({}, {"_id": 0}).to_list(5)
+        assert entry["kind"] == "issue" and entry["spend_scope"] == "packages" and entry["id"] == body["entry_id"]
+        note = await db.notifications.find_one({"event_type": "trainer_package.account_credit"})
+        assert note["user_id"] == "owner-1" and "$105.00" in note["summary"]
+        again = await c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
+                             json={"refund_due_entry_id": "due-7", "reason": "again"})
+        assert again.status_code == 409
+        assert (await db[L.WALLETS].find_one({}))["balance_cents"] == 10500  # credited once
+    _scenario(check, monkeypatch=monkeypatch)
+
+
+def test_a_whole_unused_package_credits_the_proceeds_not_the_fee(_require_mongo, monkeypatch):
+    async def check(c, db, actor):
+        await db.trainer_package_purchases.insert_one(_held([{"id": "due-a", "credits": 9}, {"id": "due-b", "credits": 1}]))
+        r = await c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
+                         json={"refund_due_entry_id": "due-a", "reason": "Expired"})
+        assert r.status_code == 200, r.text
+        assert r.json()["credit_cents"] == 15000 and r.json()["refund_due_entry_ids"] == ["due-a", "due-b"]
+    _scenario(check, monkeypatch=monkeypatch)
+
+
+def test_concurrent_confirmations_credit_once(_require_mongo, monkeypatch):
+    async def check(c, db, actor):
+        await db.trainer_package_purchases.insert_one(_held([{"id": "due-7", "credits": 7}]))
+        results = await asyncio.gather(*[c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
+                                                json={"refund_due_entry_id": "due-7", "reason": "race"}) for _ in range(4)])
+        assert sorted(r.status_code for r in results).count(200) == 1
+        assert await db[L.ENTRIES].count_documents({}) == 1
+        assert (await db[L.WALLETS].find_one({}))["balance_cents"] == 10500
+    _scenario(check, monkeypatch=monkeypatch)
+
+
+def test_refusals_and_the_switch(_require_mongo, monkeypatch):
+    async def check(c, db, actor):
+        await db.trainer_package_purchases.insert_one(
+            _held([{"id": "due-cash", "credits": 2, "refund_form": "cash"}, {"id": "due-cr", "credits": 1}]))
+        post = lambda eid: c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
+                                  json={"refund_due_entry_id": eid, "reason": "x"})
+        assert (await post("due-cash")).status_code == 409  # a cash refund is not credited
+        assert (await post("nope")).status_code == 409
+        actor["value"] = {**TRAINER, "id": "other-trainer"}
+        assert (await post("due-cr")).status_code == 404  # not this trainer's purchase
+        actor["value"] = OWNER
+        assert (await post("due-cr")).status_code == 403
+        assert await db[L.ENTRIES].count_documents({}) == 0
+    _scenario(check, monkeypatch=monkeypatch)
+
+    async def off(c, db, actor):
+        await db.trainer_package_purchases.insert_one(_held([{"id": "due-cr", "credits": 1}]))
+        r = await c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
+                         json={"refund_due_entry_id": "due-cr", "reason": "x"})
+        assert r.status_code == 404 and (await c.get("/api/trainer/credit-wallets")).status_code == 404
+    _scenario(off, enabled=False, monkeypatch=monkeypatch)
+
+
+def test_the_trainer_chooses_the_spend_scope_and_issued_credit_keeps_its_own(_require_mongo, monkeypatch):
+    async def check(c, db, actor):
+        await db.trainer_package_purchases.insert_many([_held([{"id": "d1", "credits": 1}], pid="tpp-1"),
+                                                        _held([{"id": "d2", "credits": 1}], pid="tpp-2")])
+        assert (await c.put("/api/trainer/credit-settings", json={"spend_scope": "everything"})).status_code == 422
+        assert (await c.post("/api/trainer/package-purchases/tpp-1/refund-due/credit",
+                             json={"refund_due_entry_id": "d1", "reason": "x"})).status_code == 200
+        assert (await c.put("/api/trainer/credit-settings",
+                            json={"spend_scope": "packages_and_invoices"})).json()["spend_scope"] == "packages_and_invoices"
+        assert (await c.post("/api/trainer/package-purchases/tpp-2/refund-due/credit",
+                             json={"refund_due_entry_id": "d2", "reason": "x"})).status_code == 200
+        scopes = [e["spend_scope"] for e in await db[L.ENTRIES].find({}, {"_id": 0}).sort("source_ref", 1).to_list(5)]
+        assert scopes == ["packages", "packages_and_invoices"]
+        mine = (await c.get("/api/trainer/credit-wallets")).json()
+        assert mine["spend_scope"] == "packages_and_invoices" and mine["wallets"][0]["balance_cents"] == 3000
+        actor["value"] = OWNER
+        held = (await c.get("/api/trainer-credit-wallets")).json()["wallets"]
+        assert [(w["trainer_user_id"], w["balance_cents"]) for w in held] == [("trainer-1", 3000)]
+    _scenario(check, monkeypatch=monkeypatch)
+
+
+def test_issue_is_idempotent_on_its_source(_require_mongo):
+    async def run():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_issue_{uuid.uuid4().hex[:8]}"]
+        try:
+            await L.ensure_indexes(db)
+            for _ in range(2):
+                async def apply(session):
+                    return await L.issue(db, session, barn_id="b", trainer_user_id="t", payer_user_id="p",
+                                         amount_cents=500, source_ref="src-1", reason="r", at="2026-10-31T00:00:00+00:00",
+                                         actor_id="t")
+                await L.in_transaction(db, apply)
+            assert await db[L.ENTRIES].count_documents({}) == 1
+            assert (await db[L.WALLETS].find_one({}))["balance_cents"] == 500
+            with pytest.raises(ValueError):
+                await L.in_transaction(db, lambda s: L.issue(db, s, barn_id="b", trainer_user_id="t", payer_user_id="p",
+                                                             amount_cents=-1, source_ref="src-2", reason="r",
+                                                             at="x", actor_id="t"))
+        finally:
+            L._indexed.discard(db.name)
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(run())

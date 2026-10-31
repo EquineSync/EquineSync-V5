@@ -13,6 +13,7 @@ from typing import Mapping, Optional
 ENV_VAR = "FINANCE_FEATURES"
 REFERRAL_CREDIT = "referral_credit"
 SERVICE_PLAN_INVOICES = "service_plan_invoices"
+ACCOUNT_CREDIT = "account_credit"  # FF-14-R006: payer-to-trainer account credit
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
