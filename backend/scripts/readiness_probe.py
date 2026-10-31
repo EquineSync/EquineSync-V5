@@ -166,9 +166,13 @@ def probe(base: str, *, attempts: int = DEFAULT_ATTEMPTS, gap: float = DEFAULT_G
     return verdict, hints
 
 
+FRONTEND_ATTEMPTS = 2
+FRONTEND_GAP = 10
+
+
 def frontend_version(base: str, fetch: Fetch = fetch, timeout: float = FRONTEND_TIMEOUT,
-                     attempts: int = 2, sleep: Callable[[float], None] = time.sleep,
-                     gap: float = 10) -> Tuple[Optional[str], Optional[str]]:
+                     attempts: int = FRONTEND_ATTEMPTS, sleep: Callable[[float], None] = time.sleep,
+                     gap: float = FRONTEND_GAP) -> Tuple[Optional[str], Optional[str]]:
     """(commit, ref) a frontend publishes at /version.json; each None when missing or unrecognised.
     A missing file is answered by the single-page app's index.html, so only a JSON body counts.
     One retry absorbs a transient miss."""
@@ -199,7 +203,7 @@ def check_frontend(www: Optional[str], preview: Optional[str], expected: Optiona
         return False, f"www's build came from {www_ref}, not {EXPECT_REF}"
     if www and expected and www == expected:
         return True, f"www serves release/production ({www})"
-    if www and preview and www == preview:
+    if www and preview and www == preview and www_ref != EXPECT_REF:   # a release/production build is never "a main build"
         return False, f"www serves the git-main preview's build ({www}), a main build, not a promotion"
     if www and expected and www != expected:
         if expected_at is not None and now - expected_at < FRONTEND_GRACE:   # a clock ahead counts as fresh

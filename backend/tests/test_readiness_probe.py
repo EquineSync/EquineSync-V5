@@ -239,7 +239,8 @@ def test_workflow_timeout_covers_the_worst_case():
     minutes = int(_re.search(r"timeout-minutes: (\d+)", workflow).group(1))
     per_url = (probe_mod.DEFAULT_ATTEMPTS * 2 * probe_mod.DEFAULT_TIMEOUT
                + (probe_mod.DEFAULT_ATTEMPTS - 1) * probe_mod.DEFAULT_GAP)
-    frontend = 2 * probe_mod.FRONTEND_TIMEOUT          # www and the git-main preview
+    frontend = 2 * (probe_mod.FRONTEND_ATTEMPTS * probe_mod.FRONTEND_TIMEOUT       # www and the git-main preview
+                    + (probe_mod.FRONTEND_ATTEMPTS - 1) * probe_mod.FRONTEND_GAP)
     setup = 90  # checkout + setup-python + the release/production read, generously
     assert len(urls) * per_url + frontend + setup < minutes * 60
 
@@ -338,14 +339,14 @@ def test_frontend_version_retries_one_transient_miss():
                                       sleep=lambda s: None)[0] == RELEASE
 
 
-def _site_fetch(www, preview):
+def _site_fetch(www, preview, www_ref=None):
     def fetch(url, timeout):
         if url.endswith(probe_mod.LIVE_PATH):
             return 200, {"status": "alive"}
         if url.endswith(probe_mod.READY_PATH):
             return 200, READY
         if url.startswith("https://www.example.test"):
-            return 200, {"commit": www} if www else None
+            return 200, {"commit": www, "ref": www_ref} if www else None
         if url.startswith("https://preview.example.test"):
             return 200, {"commit": preview} if preview else None
         raise AssertionError(url)
@@ -364,6 +365,22 @@ def _run_frontend(fetch, env_extra=None):
 def test_main_fails_when_www_serves_main():
     code, lines = _run_frontend(_site_fetch(PREVIEW, PREVIEW))
     assert code == 1 and "git-main preview" in lines[-1] and probe_mod.HINT_FRONTEND in lines[-1]
+
+
+def test_main_fails_on_the_30_oct_shape_even_when_the_commit_matches():
+    # Vercel built production from main: the published ref says so, whatever the commit.
+    code, lines = _run_frontend(_site_fetch(RELEASE, PREVIEW, www_ref="main"))
+    assert code == 1 and "came from main" in lines[-1]
+
+
+def test_a_release_build_that_the_preview_shares_is_not_called_a_main_build():
+    # release/production fast-forwarded to main's head and the release read failed this run.
+    lines = []
+    code = probe_mod.main(["--url", BASE, "--frontend", "https://www.example.test",
+                           "--preview", "https://preview.example.test"], env={},
+                          fetch=_site_fetch(PREVIEW, PREVIEW, www_ref="release/production"),
+                          sleep=lambda s: None, out=lines.append)
+    assert code == 0 and "WARN" in lines[-2]
 
 
 def test_main_passes_when_www_serves_release():

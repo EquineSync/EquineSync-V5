@@ -43,7 +43,7 @@ jobs:
     name: Production readiness
     runs-on: ubuntu-latest
     # Worst case per URL: 2 attempts x (live + ready, 45 s each) + 60 s gap = 240 s,
-    # plus two 20 s version.json reads for the frontend check.
+    # plus the frontend check: 2 origins x (2 reads of 20 s + a 10 s gap) = 100 s.
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
