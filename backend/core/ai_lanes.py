@@ -93,6 +93,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the trainer who asked, privately", "roles": sorted(ai_lesson_prep.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_lesson_prep.FEATURE,
          "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-38-R007, Trainer package T4 (founder A23, lead 31 Oct 2026): the AI proposes, the lesson's own trainer applies.
+        {"id": "lesson_schedule_proposal", "label": "Lesson schedule proposal",
+         "task": "Turn a schedule note into a proposed new time for one lesson, offer up to three other clear times from the trainer's own openings, and let the lesson's own trainer apply one after a full guardian, arena and participant recheck. Nothing is sent.",
+         "source_types": ["lesson_schedule"], "tools": [], "output_schema": "schedule candidates; options as reviewed selections",
+         "reviewer": "the lesson's own trainer, who applies with one confirmation", "roles": ["trainer"],
+         "effect": "proposal_applied_by_trainer_after_recheck", "release_stage": "staging",
+         "activation": "AI_FEATURES=assistant_lesson_schedule", "manual_path": "/lessons", "entry": "/lessons"},
         # FF-38-R011, Owner package O1 (founder B20/B25/B26c, 27 Oct 2026).
         {"id": "horse_week_summary", "label": "Your horse's week",
          "task": "Summarize the last seven days of what the owner already sees about their horse (shared training, published updates, owner-safe health sections, document titles) into short points, each citing its records, with a not-medical-advice notice.",
@@ -138,7 +145,7 @@ NOT_ADMITTED = (
     # FF-38-R011: the Trainer, Barn Operations and Owner packages are approved
     # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
     # becomes its own lane above as it is built; the family itself never does.
-    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T2 to T4 (T1 is lesson_prep_summary)"),
+    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T2 and T3 (T1 is lesson_prep_summary, T4 is lesson_schedule_proposal)"),
     _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 to B4 (B1 is day_plan_summary)"),
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
             "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
@@ -288,6 +295,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_features, ai_lesson_prep
             if not ai_features.enabled(ai_lesson_prep.FEATURE):
                 state, reason = "not_activated", "This optional lane is off here. The lesson list remains available."
+        if lane["id"] == "lesson_schedule_proposal":
+            from core import schedule_change_proposals
+            if not schedule_change_proposals.apply_enabled():
+                state, reason = "not_activated", "This optional lane is off here. Rescheduling from the lesson list remains available."
         if lane["id"] == "day_plan_summary":
             from core import ai_day_plan, ai_features
             if not ai_features.enabled(ai_day_plan.FEATURE):
