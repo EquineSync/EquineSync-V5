@@ -80,9 +80,30 @@ async def _names(db, barn_id, ids):
     return {r["id"]: r.get("barn_name") or r.get("name") for r in rows}
 
 
-async def _window(collection, query, field):
+# Only the fields each source uses: a turnout audit event otherwise carries whole records
+# (move history included), and this runs on every manager's Today page.
+FIELDS = {
+    "care_plan_changes": ("id", "horse_id", "sections", "previous", "reason", "effective_date", "created_at"),
+    "horse_ledger_audit": ("id", "horse_id", "section", "field_paths", "actor_role", "ts"),
+    "audit_log": ("id", "resource_id", "action", "metadata.meal", "actor_role", "ts"),
+    "backlog_audit_events": ("id", "action", "module_key", "actor_role", "created_at", "before.data", "after.data"),
+}
+
+
+def _touches_left_out(change):
+    """Did the change touch a left-out field in any section, before or after?"""
+    for side in ("sections", "previous"):
+        for section, values in (change.get(side) or {}).items():
+            if set(values or {}) - set(_kept(section, values)):
+                return True
+    return False
+
+
+async def _window(db, name, query, field):
     """Every row in the window, newest first, and how many lie beyond the read bound."""
-    rows = await collection.find(query, {"_id": 0}).sort([(field, -1), ("id", -1)]).limit(READ).to_list(READ)
+    collection = db[name]
+    projection = {"_id": 0, **{key: 1 for key in FIELDS[name]}}
+    rows = await collection.find(query, projection).sort([(field, -1), ("id", -1)]).limit(READ).to_list(READ)
     beyond = max(0, await collection.count_documents(query) - READ) if len(rows) >= READ else 0
     return rows, beyond
 
@@ -107,12 +128,12 @@ async def sources(db, reader):
     clean = redactor(await barn_minor_names(db, reader))
     rows, omitted = [], 0
 
-    changes, beyond = await _window(db.care_plan_changes, {"barn_id": barn_id, "created_at": {"$gte": since}}, "created_at")
+    changes, beyond = await _window(db, "care_plan_changes", {"barn_id": barn_id, "created_at": {"$gte": since}}, "created_at")
     omitted += beyond
-    audits, beyond = await _window(db.horse_ledger_audit, {"barn_id": barn_id, "section": {"$in": list(SECTIONS)},
+    audits, beyond = await _window(db, "horse_ledger_audit", {"barn_id": barn_id, "section": {"$in": list(SECTIONS)},
                                                            "action": "updated", "ts": {"$gte": since}}, "ts")
     omitted += beyond
-    meals, beyond = await _window(db.audit_log, {"barn_id": barn_id, "ts": {"$gte": since},
+    meals, beyond = await _window(db, "audit_log", {"barn_id": barn_id, "ts": {"$gte": since},
                                                  "action": {"$in": ["horse.feed_schedule.on", "horse.feed_schedule.off"]}}, "ts")
     omitted += beyond
 
@@ -144,7 +165,11 @@ async def sources(db, reader):
 
     for change, kept in feed:
         horse = names.get(change.get("horse_id")) or "a horse"
-        values = {"horse": horse, "effective_date": change.get("effective_date"), "reason": _render(change.get("reason"), clean, 500)}
+        # A free-text reason can name what was left out (a medication, an allergy), so it is
+        # withheld whenever the change touched a left-out field.
+        reason = None if _touches_left_out(change) else _render(change.get("reason"), clean, 500)
+        values = {"horse": horse, "effective_date": change.get("effective_date"), "reason": reason,
+                  **({"reason_withheld": True} if reason is None and change.get("reason") else {})}
         for section, (now_values, before_values) in kept.items():
             values[f"{section}_now"] = _render(now_values, clean)
             values[f"{section}_before"] = _render(before_values, clean)
@@ -169,7 +194,7 @@ async def sources(db, reader):
 
     # Status updates (carrying out a plan) share these modules; every event in the window
     # is classified before any cap, so a busy day of status changes cannot hide a plan change.
-    events, beyond = await _window(db.backlog_audit_events, {"barn_id": barn_id, "module_key": {"$in": list(TURNOUT_MODULES)},
+    events, beyond = await _window(db, "backlog_audit_events", {"barn_id": barn_id, "module_key": {"$in": list(TURNOUT_MODULES)},
                                                              "created_at": {"$gte": since}}, "created_at")
     omitted += beyond
     plans = []

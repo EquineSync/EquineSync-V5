@@ -179,3 +179,14 @@ def test_rows_that_show_nothing_never_take_a_slot(on):
                                           "sections": {"stall_bedding": {"type": "straw"}}, "previous": {}})
     ctx = client.get(ROOT + "/context").json()
     assert "care_plan_change:c1" in [s["id"] for s in ctx["sources"]] and ctx["omitted"] == 0
+
+
+def test_a_reason_is_withheld_when_the_change_also_touched_a_left_out_field(on):
+    db, _, client = setup()
+    db.care_plan_changes.rows.append({"id": "c-mixed", "barn_id": "barn", "horse_id": "h1", "created_at": _recent(hours=1),
+                                      "reason": "Started bute for the abscess; grain up",
+                                      "sections": {"feeding": {"grain": "3 lb", "meds_with_feed": "bute"}},
+                                      "previous": {"feeding": {"grain": "2 lb"}}})
+    row = next(s for s in client.get(ROOT + "/context").json()["sources"] if s["id"] == "care_plan_change:c-mixed")
+    assert row["values"]["reason"] is None and row["values"]["reason_withheld"] is True
+    assert "bute" not in json.dumps(row) and "3 lb" in row["values"]["feeding_now"]
