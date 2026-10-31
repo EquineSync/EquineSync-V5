@@ -262,6 +262,12 @@ def test_family_never_assess_whatever_staff_role_they_also_hold(client, db):
         assert record(client, "ra-fam-1", rider="r_minor", user="guardian_ra").status_code == 403
         db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "pending"}})  # a pending link is still family
         assert record(client, "ra-fam-2", rider="r_minor", user="guardian_ra").status_code == 403
+        # A former guardian is still a parent, while someone else's link keeps the minor assessable.
+        db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked"}})
+        db.guardian_links.insert_one({"id": "gl2", "barn_id": BARN, "guardian_user_id": "groom_ra", "student_profile_id": "s_minor",
+                                      "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+        assert record(client, "ra-fam-2b", rider="r_minor", user="guardian_ra").status_code == 403
+        assert ok(record(client, "ra-fam-2c", rider="r_minor", user="owner_ra"))["assessor_basis"] == "management"
     finally:
         ROLES["guardian_ra"] = "parent"
     db.student_profiles.update_one({"id": "s_adult"}, {"$set": {"linked_user_id": "manager_ra"}})
@@ -270,8 +276,11 @@ def test_family_never_assess_whatever_staff_role_they_also_hold(client, db):
     db.student_profiles.update_one({"id": "s_adult"}, {"$set": {"linked_user_id": "rider_ra"}})
     db.users.update_one({"id": "owner_ra"}, {"$set": {"student_profile_id": "s_adult"}})
     assert record(client, "ra-fam-4", user="owner_ra").status_code == 403
+    db.users.update_one({"id": "owner_ra"}, {"$unset": {"student_profile_id": ""}})
+    db.student_profiles.update_one({"id": "s_adult"}, {"$set": {"user_id": "owner_ra"}})  # the profile's own-login field
+    assert record(client, "ra-fam-4b", user="owner_ra").status_code == 403
     assert ok(record(client, "ra-fam-5", user="manager_ra"))["assessor_basis"] == "management"
-    assert db.rider_assessments.count_documents({}) == 1
+    assert db.rider_assessments.count_documents({}) == 2
 
 
 def test_a_replay_answers_only_its_assessor_and_is_audited_once(client, db):
@@ -289,8 +298,11 @@ def test_a_correction_checks_only_what_it_changes(client, db):
     row = ok(record(client, "ra-chg-1", lesson_id="l_adult", day=YESTERDAY))
     db.horses.update_one({"id": "h_one"}, {"$set": {"deleted_at": "2026-10-31T00:00:00Z"}})
     db.lessons.update_one({"id": "l_adult"}, {"$set": {"status": "cancelled"}})
-    fixed = ok(correct(client, row, "ra-chg-2", reason="Rating slip", ratings=rate(3, "developing")))
+    # A correction form that resends every field unchanged is still only a ratings change.
+    fixed = ok(correct(client, row, "ra-chg-2", reason="Rating slip", ratings=rate(3, "developing"),
+                       horse_id="h_one", lesson_id="l_adult", date=YESTERDAY))
     assert fixed["horse_id"] == "h_one" and fixed["lesson_id"] == "l_adult" and fixed["date"] == YESTERDAY
+    fixed = ok(correct(client, fixed, "ra-chg-2b", reason="Second look", ratings=rate(3, "not_shown")))
     assert correct(client, fixed, "ra-chg-3", reason="Wrong horse", horse_id="h_away", ratings=rate(3, "developing")).status_code == 422
     assert correct(client, fixed, "ra-chg-4", reason="Wrong day", date=EARLIER, ratings=rate(3, "developing")).status_code == 422
     moved = ok(correct(client, fixed, "ra-chg-5", reason="Not that lesson", lesson_id=None, date=EARLIER, horse_id="h_two",
@@ -304,6 +316,9 @@ def test_the_heights_are_those_in_force_on_the_day_assessed(client, db):
     before = ok(record(client, "ra-day-2", day=YESTERDAY))  # recorded today, jumped yesterday at the old height
     assert before["height_cm"] == 45 and before["settings_version"] == 0 and "45 cm" in before["criteria"][0]["text"]
     assert ok(record(client, "ra-day-3"))["height_cm"] == 50
+    # Moving the record to a day with other heights would leave it disagreeing with its own day.
+    assert code(correct(client, before, "ra-day-4", reason="Was today", date=TODAY, ratings=rate(3))) == "settings_differ_that_day"
+    assert ok(correct(client, before, "ra-day-5", reason="Was the day before", date=EARLIER, ratings=rate(3)))["date"] == EARLIER
 
 
 def test_two_corrections_landing_together_meet_the_one_version_rule(client, db, monkeypatch):

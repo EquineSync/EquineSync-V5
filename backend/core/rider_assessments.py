@@ -86,9 +86,9 @@ async def _basis(db, user, rider: Dict[str, Any]) -> str:
 
 
 async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
-    """The rider's own login, a guardian (an active or pending link), or the account that pays: by identity,
-    whatever staff role the person also holds in the barn (a barn manager whose child rides there)."""
-    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_PENDING
+    """The rider's own login, a guardian (a link in any status: pending, active, or ended, since a former
+    guardian is still a parent), or the account that pays: by identity, whatever staff role the person
+    also holds in the barn (a barn manager whose child rides there)."""
     me, sid = user.get("id"), rider.get("student_profile_id")
     if not me:
         return True
@@ -98,11 +98,10 @@ async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
         return False
     if str(user.get("student_profile_id") or "") == str(sid):
         return True
-    if await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"], "linked_user_id": me}, {"_id": 0, "id": 1}):
+    if await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"],
+                                           "$or": [{"linked_user_id": me}, {"user_id": me}]}, {"_id": 0, "id": 1}):
         return True
-    return bool(await db.guardian_links.find_one(
-        {"student_profile_id": sid, "guardian_user_id": me, "status": {"$in": [GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_PENDING]}},
-        {"_id": 0, "id": 1}))
+    return bool(await db.guardian_links.find_one({"student_profile_id": sid, "guardian_user_id": me}, {"_id": 0, "id": 1}))
 
 
 async def has_verified_guardian(db, rider: Dict[str, Any]) -> bool:
@@ -173,7 +172,8 @@ async def _evidence(db, user, rider: Dict[str, Any], body: Dict[str, Any],
     only what the correction changes is checked: a horse or lesson changed since stays as recorded."""
     from core.tenancy import barn_filter
     te, pa = _te(), _pa()
-    given = (lambda key: True) if recorded is None else (lambda key: key in body)
+    # A correction form may resend every field: only a value that differs from the record is a change.
+    given = (lambda key: True) if recorded is None else (lambda key: key in body and body[key] != recorded.get(key))
     out = {k: recorded.get(k) for k in ("date", "horse_id", "lesson_id")} if recorded else {}
     if given("date"):
         day = te._date(body.get("date"), "date")
@@ -203,7 +203,8 @@ async def _evidence(db, user, rider: Dict[str, Any], body: Dict[str, Any],
 
 async def _settings_on(db, barn_id: str, day: str) -> Dict[str, Any]:
     """The barn's rubric settings in force at the end of that barn-local day (the heights the rider jumped).
-    A version is in force until the ``until`` its history entry records; the last 50 versions are kept."""
+    A version is in force until the ``until`` its history entry records. Only the last 50 versions are
+    kept, so a day before the oldest kept one gets the oldest kept version."""
     from datetime import date, datetime, time, timedelta, timezone
     from core import barn_clock
     current = await rr.settings(db, barn_id)
@@ -233,7 +234,7 @@ async def _insert(db, row: Dict[str, Any], body_hash: str) -> Dict[str, Any]:
     except DuplicateKeyError:
         winner = await db[ASSESSMENTS].find_one({"barn_id": row["barn_id"], "create_request_id": row["create_request_id"]},
                                                 {"_id": 0})
-        if winner and winner.get("create_body_hash") == body_hash:
+        if winner and winner.get("create_body_hash") == body_hash and winner.get("assessor_user_id") == row["assessor_user_id"]:
             return winner  # this request, recorded by a retry that won
         if winner:
             raise te._changed("request_id_reused", "This request id was already used for a different assessment.") from None
@@ -309,6 +310,11 @@ async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Tuple[D
     # The criteria as recorded that day, so a later rubric or height change never rewrites them.
     criteria = _ratings(body.get("ratings"), [{"text": c["text"]} for c in earlier["criteria"]])
     evidence = await _evidence(db, user, rider, body, recorded=earlier)
+    if evidence["date"] != earlier["date"] and (await _settings_on(db, rider["barn_id"], evidence["date"])).get(
+            "version", 0) != earlier.get("settings_version"):
+        # The heights and wording kept are those of the recorded day; another day's may differ.
+        raise te._changed("settings_differ_that_day", "The barn's rubric settings were different on that day. "
+                                                      "Correct this record to all not_shown and record that day anew.")
     if criteria == earlier["criteria"] and all(evidence[k] == earlier.get(k) for k in evidence):
         raise te._changed("no_change", "That is the assessment as recorded.")
     now = te._now()
