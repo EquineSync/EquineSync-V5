@@ -155,3 +155,79 @@ def test_words_stored_for_another_version_are_never_shown():
     assert cpv.view(row)["shared_words"] is None
     items = _client(db, MANAGER).get("/api/horse-ledger/horse-2/history").json()["items"]
     assert WORDS["notes"] not in str(items)
+
+
+def test_a_share_replayed_after_a_withdrawal_never_brings_the_words_back():
+    db = _seeded_db()
+    _record(db)
+    _share(db)
+    _withdraw(db)
+    assert _code(lambda: _share(db)) == (409, "provider_visit_approval_withdrawn")
+    row = db[cpv.COLLECTION].rows[0]
+    assert row["approved_words"] is None and WORDS["notes"] not in str(row)
+
+
+def test_a_withdrawal_that_arrives_before_the_share_still_holds():
+    db = _seeded_db()
+    _record(db)
+    early = _withdraw(db)
+    assert early["withdrawn"] is False  # nothing was shown yet, but the withdrawal is kept
+    assert _code(lambda: _share(db)) == (409, "provider_visit_approval_withdrawn")
+    assert db[cpv.COLLECTION].rows[0].get("approved_words") is None
+    assert _withdraw(db)["withdrawn"] is False  # again: nothing more to do
+    events = [e["event"] for e in db[cpv.COLLECTION].rows[0]["approved_words_history"]]
+    assert events == ["withdrawn"]
+
+
+def test_a_duplicate_share_holding_a_stale_read_neither_restores_words_nor_drops_events():
+    import copy
+    db = _seeded_db()
+    _record(db)
+    coll = db[cpv.COLLECTION]
+    stale = copy.deepcopy(coll.rows[0])  # what a second delivery of the same share read before anything happened
+    _share(db)
+    _withdraw(db)
+    real_find_one, served = coll.find_one, []
+
+    async def stale_once(query, *a, **k):
+        if not served:
+            served.append(True)
+            return copy.deepcopy(stale)
+        return await real_find_one(query, *a, **k)
+    coll.find_one = stale_once
+    assert _code(lambda: _share(db)) == (409, "provider_visit_approval_withdrawn")
+    coll.find_one = real_find_one
+    row = coll.rows[0]
+    assert row["approved_words"] is None and WORDS["notes"] not in str(row)
+    assert [e["event"] for e in row["approved_words_history"]] == ["shared", "withdrawn"]
+
+
+def test_the_same_approval_id_with_different_approval_details_is_not_a_replay():
+    db = _seeded_db()
+    _record(db)
+    _share(db)
+    assert _code(lambda: _share(db, approval={**APPROVAL, "approved_by": "someone-else"})) == \
+        (409, "provider_visit_words_already_shared")
+
+
+def test_a_new_approval_written_from_a_stale_read_keeps_every_earlier_event():
+    import copy
+    db = _seeded_db()
+    _record(db)
+    coll = db[cpv.COLLECTION]
+    stale = copy.deepcopy(coll.rows[0])
+    _share(db)
+    _withdraw(db)
+    real_find_one, served = coll.find_one, []
+
+    async def stale_once(query, *a, **k):
+        if not served:
+            served.append(True)
+            return copy.deepcopy(stale)
+        return await real_find_one(query, *a, **k)
+    coll.find_one = stale_once
+    out = _share(db, approval={**APPROVAL, "approval_id": "appr-2"})
+    coll.find_one = real_find_one
+    assert out["entry"]["shared_words"]["approval_id"] == "appr-2"
+    assert [(e["event"], e["approval_id"]) for e in coll.rows[0]["approved_words_history"]] == \
+        [("shared", "appr-1"), ("withdrawn", "appr-1"), ("shared", "appr-2")]

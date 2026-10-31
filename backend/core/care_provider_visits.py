@@ -19,7 +19,7 @@ older entry may hold. Sharing the provider's words with the owner's approval is 
 FF-46-R008-F1: Providers records the owner's approval of one result version and calls
 ``share_approved_words``, which keeps the words on that version only (a newer version or a retraction
 clears them) and shows them as shared by the owner; ``withdraw_approved_words`` blanks them again,
-keeping only the approval and withdrawal events. One entry per (barn, visit,
+keeping only the approval and withdrawal events, and a withdrawn approval can never be shared again. One entry per (barn, visit,
 horse), following the provider's result version: the same version again is a
 replay (or refused if its facts differ); a newer version supersedes it and
 keeps the earlier facts; a result corrected to one no longer complete is
@@ -66,16 +66,16 @@ def _text(value: Any, field: str, limit: int, *, required: bool) -> Optional[str
 EARLIEST, LATEST = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
 
 
-def _instant(value: Any) -> str:
+def _instant(value: Any, field: str = "completed_at") -> str:
     try:
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         if parsed.tzinfo is None or parsed.utcoffset() is None:
-            raise _bad("completed_at must include a time zone offset.")
+            raise _bad(f"{field} must include a time zone offset.")
         parsed = parsed.astimezone(timezone.utc)
     except (TypeError, ValueError, OverflowError):
-        raise _bad("completed_at must be an ISO 8601 date and time.")
+        raise _bad(f"{field} must be an ISO 8601 date and time.")
     if not EARLIEST <= parsed < LATEST:
-        raise _bad("completed_at must be between 2000 and 2100.")
+        raise _bad(f"{field} must be between 2000 and 2100.")
     return parsed.isoformat()
 
 
@@ -266,7 +266,8 @@ async def share_approved_words(db, *, barn_id: str, visit_id: str, horse_id: str
                                approval: Dict[str, Any], words: Dict[str, Any]) -> Dict[str, Any]:
     """Providers recorded the owner's approval of this horse's result version: keep the provider's words on the
     entry at exactly that version. A different version, or a retracted entry, is refused (a correction must be
-    approved again). The same approval again is a replay; another approval while one stands is refused."""
+    approved again). The same approval again is a replay; another approval while one stands is refused; an approval
+    that was withdrawn, even before this call arrived, is refused for good, so no retry brings the words back."""
     barn_id, horse_id, visit_id = _id(barn_id, "barn_id"), _id(horse_id, "horse_id"), _id(visit_id, "visit_id")
     if not isinstance(result_version, int) or isinstance(result_version, bool) or result_version < 1:
         raise _bad("result_version must be a whole number from 1.")
@@ -277,7 +278,7 @@ async def share_approved_words(db, *, barn_id: str, visit_id: str, horse_id: str
     acting_for = approval.get("acting_for")
     if acting_for is not None:
         acting_for = _id(acting_for, "approval.acting_for")
-    approved_at = _instant(approval.get("approved_at"))
+    approved_at = _instant(approval.get("approved_at"), "approval.approved_at")
     if not isinstance(words, dict) or set(words) - set(WORD_LIMITS):
         raise _bad(f"words are {', '.join(WORD_LIMITS)} only.")
     clean = {k: _text(words.get(k), k, limit, required=False) for k, limit in WORD_LIMITS.items()}
@@ -290,6 +291,8 @@ async def share_approved_words(db, *, barn_id: str, visit_id: str, horse_id: str
         prior = await db[COLLECTION].find_one({"_id": key, "barn_id": barn_id})
         if prior is None:
             raise HTTPException(404, "This visit is not in the horse's care ledger")
+        if approval_id in (prior.get("withdrawn_approval_ids") or []):
+            raise _share_bad("provider_visit_approval_withdrawn", "This approval was withdrawn.")
         if prior.get("retracted"):
             raise _share_bad("provider_visit_retracted", "This result was taken out of the ledger.")
         if prior.get("result_version") != result_version:
@@ -297,17 +300,20 @@ async def share_approved_words(db, *, barn_id: str, visit_id: str, horse_id: str
                              "The words approved belong to another version of this result.")
         current = prior.get("approved_words")
         if isinstance(current, dict) and current.get("result_version") == result_version:
-            if current.get("approval_id") == approval_id and all(current.get(k) == clean[k] for k in WORD_LIMITS):
+            if all(current.get(k) == v for k, v in shared.items()):
                 return {"entry": view(prior), "replayed": True}
             raise _share_bad("provider_visit_words_already_shared", "Words are already shared for this version.")
-        # The filter admits one writer for this transition, so the event list can be rewritten whole.
+        rev = prior.get("words_rev")
         history = [*(prior.get("approved_words_history") or []),
                    {"event": "shared", "approval_id": approval_id, "approved_by": approved_by, "acting_for": acting_for,
                     "approved_at": approved_at, "result_version": result_version}]
+        # Applied only to the revision read, so the event list rewritten here is the one that was read; and never
+        # for a withdrawn approval, whatever landed in between.
         moved = await db[COLLECTION].update_one(
-            {"_id": key, "result_version": result_version, "retracted": {"$ne": True},
+            {"_id": key, "words_rev": rev, "result_version": result_version, "retracted": {"$ne": True},
+             "withdrawn_approval_ids": {"$nin": [approval_id]},
              "$or": [{"approved_words": None}, {"approved_words.result_version": {"$ne": result_version}}]},
-            {"$set": {"approved_words": shared, "approved_words_history": history}})
+            {"$set": {"approved_words": shared, "approved_words_history": history, "words_rev": (rev or 0) + 1}})
         if moved.matched_count:
             return {"entry": view(await db[COLLECTION].find_one({"_id": key})), "replayed": False}
     raise HTTPException(409, {"code": "provider_visit_entry_busy", "message": "This visit's entry is changing; retry."})
@@ -316,22 +322,29 @@ async def share_approved_words(db, *, barn_id: str, visit_id: str, horse_id: str
 async def withdraw_approved_words(db, *, barn_id: str, visit_id: str, horse_id: str, approval_id: str,
                                   withdrawn_by: str) -> Dict[str, Any]:
     """The owner side withdrew an approval: the words leave the entry; the approval and its withdrawal stay as
-    events, without the words. Withdrawing again, or an approval that is no longer the one on the entry, changes
-    nothing."""
+    events, without the words. The withdrawal is kept even when the approval is not (or not yet) on the entry, so a
+    share that arrives late, or a retry of one, is refused. Withdrawing again changes nothing."""
     barn_id, horse_id, visit_id = _id(barn_id, "barn_id"), _id(horse_id, "horse_id"), _id(visit_id, "visit_id")
     approval_id, withdrawn_by = _id(approval_id, "approval_id"), _id(withdrawn_by, "withdrawn_by")
     key = _key(barn_id, visit_id, horse_id)
-    now = datetime.now(timezone.utc).isoformat()
-    prior = await db[COLLECTION].find_one({"_id": key, "barn_id": barn_id})
-    if prior is None:
-        raise HTTPException(404, "This visit is not in the horse's care ledger")
-    if (prior.get("approved_words") or {}).get("approval_id") != approval_id:
-        return {"entry": view(prior), "withdrawn": False}  # already withdrawn, or superseded by a newer version
-    # Only while this approval stands, so one withdrawal writes the event list; a second finds nothing to do.
-    history = [*(prior.get("approved_words_history") or []),
-               {"event": "withdrawn", "approval_id": approval_id, "withdrawn_by": withdrawn_by, "withdrawn_at": now}]
-    moved = await db[COLLECTION].update_one(
-        {"_id": key, "barn_id": barn_id, "approved_words.approval_id": approval_id},
-        {"$set": {"approved_words": None, "approved_words_history": history}})
-    row = await db[COLLECTION].find_one({"_id": key, "barn_id": barn_id})
-    return {"entry": view(row), "withdrawn": bool(moved.matched_count)}
+    for _ in range(3):
+        prior = await db[COLLECTION].find_one({"_id": key, "barn_id": barn_id})
+        if prior is None:
+            raise HTTPException(404, "This visit is not in the horse's care ledger")
+        standing = (prior.get("approved_words") or {}).get("approval_id") == approval_id
+        if approval_id in (prior.get("withdrawn_approval_ids") or []) and not standing:
+            return {"entry": view(prior), "withdrawn": False}  # already withdrawn
+        rev = prior.get("words_rev")
+        change: Dict[str, Any] = {
+            "withdrawn_approval_ids": sorted({*(prior.get("withdrawn_approval_ids") or []), approval_id}),
+            "approved_words_history": [*(prior.get("approved_words_history") or []),
+                                       {"event": "withdrawn", "approval_id": approval_id, "withdrawn_by": withdrawn_by,
+                                        "withdrawn_at": datetime.now(timezone.utc).isoformat(),
+                                        "words_were_shown": standing}],
+            "words_rev": (rev or 0) + 1}
+        if standing:
+            change["approved_words"] = None
+        moved = await db[COLLECTION].update_one({"_id": key, "barn_id": barn_id, "words_rev": rev}, {"$set": change})
+        if moved.matched_count:
+            return {"entry": view(await db[COLLECTION].find_one({"_id": key})), "withdrawn": standing}
+    raise HTTPException(409, {"code": "provider_visit_entry_busy", "message": "This visit's entry is changing; retry."})
