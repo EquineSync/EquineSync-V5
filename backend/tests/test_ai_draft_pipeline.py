@@ -32,6 +32,14 @@ class InsertResult:
         self.inserted_id = inserted_id
 
 
+def _field_matches(row, key, value):
+    if isinstance(value, dict) and set(value) == {"$exists"}:
+        return (key in row) == value["$exists"]
+    if isinstance(value, dict) and set(value) == {"$in"}:
+        return row.get(key) in value["$in"]
+    return row.get(key) == value
+
+
 class FakeCollection:
     def __init__(self):
         self.rows = []
@@ -44,7 +52,7 @@ class FakeCollection:
     async def find_one(self, query, projection=None, **kwargs):
         for row in self.rows:
             # Same {"$exists": bool} rule as find() below.
-            if all((k in row) == v["$exists"] if isinstance(v, dict) and set(v) == {"$exists"} else row.get(k) == v for k, v in query.items()):
+            if all(_field_matches(row, k, v) for k, v in query.items()):
                 out = dict(row)
                 if projection:
                     for key, include in projection.items():
@@ -70,7 +78,7 @@ class FakeCollection:
     def find(self, query, projection=None, **kwargs):
         matches = []
         for row in self.rows:
-            if all((k in row) == v["$exists"] if isinstance(v, dict) and set(v) == {"$exists"} else row.get(k) == v for k, v in query.items()):
+            if all(_field_matches(row, k, v) for k, v in query.items()):
                 out = dict(row)
                 if projection:
                     for key, include in projection.items():

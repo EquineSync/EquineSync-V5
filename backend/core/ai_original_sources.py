@@ -97,6 +97,30 @@ def _removed(row):
     return row.get("deleted_at") or row.get("discarded_at") or row.get("status") in {"deleted", "discarded"}
 
 
+SOURCE_STATE = {"_id": 0, "id": 1, "deleted_at": 1, "discarded_at": 1, "status": 1}
+
+
+async def output_removed(db, job, *, sources=None, session=None):
+    """FF-38-R014, one rule for every read of a job's draft (the workflow view's
+    core/ai_workflows.removed_outputs): the job or its source document removed, a
+    workflow job rejected, or the source row missing where there is a draft it would
+    expose (a failed attempt whose source was never stored stays in the history).
+    ``sources`` is an optional prefetched {source id: row} map."""
+    if _removed(job) or (job.get("workflow_id") and job.get("review_status") == "rejected"):
+        return True
+    if not job.get("source_id"):
+        return False
+    if sources is not None:
+        source = sources.get(job["source_id"])
+    else:
+        source = await db["ai_draft_sources"].find_one(
+            {"id": job["source_id"], "barn_id": job.get("barn_id"), "user_id": job.get("user_id")}, SOURCE_STATE,
+            **({"session": session} if session else {}))
+    if source is None:
+        return job.get("draft_result") is not None
+    return bool(_removed(source))
+
+
 async def original_source(db, actor, job_id):
     """Current-author read. No admin bypass and no snapshot-derived authority.
 
