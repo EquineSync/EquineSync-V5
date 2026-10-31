@@ -231,7 +231,9 @@ def test_sms_minor_without_a_preference_is_held_and_the_outcome_says_so(monkeypa
 def test_two_users_sharing_an_address_are_delivered_once_under_their_own_reason(monkeypatch):
     _capture(monkeypatch)
     db = _seed(_db())
-    db.users.rows.append({"id": "grown-2", "role": "rider", "barn_id": "barn-1", "email": "GROWN@x.test"})
+    # An adult rider: since FF-04-R008 a rider with no age at all is unknown age and held for that instead.
+    db.users.rows.append({"id": "grown-2", "role": "rider", "barn_id": "barn-1", "email": "GROWN@x.test",
+                          "minor_status": "adult"})
     r = _resolve(db, "email", ["grown-1", "grown-2"])
     assert _delivered(r) == [("grown-1", "recipient")]
     assert _held(r) == {"grown-2": "held_duplicate_address"}

@@ -406,7 +406,7 @@ async def message_guardian_minor_safeguarding_gate(
 # FD-2026-09-09-16 — recipient rules for minors
 # ---------------------------------------------------------------------------
 
-_STUDENT_USER_FIELDS = ("user_id", "rider_user_id", "minor_user_id", "student_user_id")
+_STUDENT_USER_FIELDS = ("linked_user_id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")
 _RIDER_USER_FIELDS = ("id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")
 
 
@@ -428,10 +428,12 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
 
     Order: the user account's own minor status or birthdate (issue-login and
     rider sign-up write them); then the student profile linked to the user
-    id in any barn; then a rider row in any barn. ``barn_id`` is the sender's
-    barn and is only a fallback for a stand-in that has no barn of its own.
-    An id with no user, profile or rider anywhere is an adult by the 6 Sep
-    account rule and is not listed.
+    id in any barn (``linked_user_id`` is what issue-login writes); then a
+    rider row in any barn. ``barn_id`` is the sender's barn and is only a
+    fallback for a stand-in that has no barn of its own. A rider account
+    with none of these is unknown age (FF-04-R008). Any other id with no
+    user, profile or rider anywhere is an adult by the 6 Sep account rule
+    and is not listed.
     """
     users = getattr(db, "users", None)
     user_row = await _find_one(users, {"id": user_id}, {"_id": 0}) if users is not None else None
@@ -448,6 +450,10 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
         student["minor_status"] = _stricter(student.get("minor_status"), user_row.get("minor_status"))
         student["birthdate"] = student.get("birthdate") or user_row.get("birthdate")
         return student
+    if user_row and user_row.get("student_profile_id"):
+        linked = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user_row["student_profile_id"])}, {"_id": 0})
+        if linked:
+            return linked
     for field in _STUDENT_USER_FIELDS:
         student = await _find_one(db[STUDENT_PROFILE_COLLECTION], {field: user_id}, {"_id": 0})
         if student:
@@ -457,7 +463,22 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
         rider = await _find_one(riders, {field: user_id}, {"_id": 0})
         if rider:
             return await _student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id, rider=rider)
+    # FF-04-R008: a rider account with no age anywhere (an invited rider
+    # records none) is unknown age, so guardian-only, never a direct adult.
+    if user_row and await _is_rider_account(db, user_row):
+        return {"id": "", "barn_id": user_row.get("barn_id") or barn_id, "minor_status": MINOR_STATUS_UNKNOWN}
     return None
+
+
+async def _is_rider_account(db: Any, user_row: Dict[str, Any]) -> bool:
+    """The account itself is a rider: its role, or an active rider membership."""
+    if str(user_row.get("role") or "").strip().lower() == "rider":
+        return True
+    memberships = getattr(db, "account_memberships", None)
+    if memberships is None:
+        return False
+    return bool(await _find_one(memberships, {"user_id": user_row.get("id"), "role": "rider",
+                                              "membership_status": "active"}, {"_id": 0, "id": 1}))
 
 
 def _stricter(a: Any, b: Any) -> str:

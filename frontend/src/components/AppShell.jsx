@@ -12,6 +12,7 @@ import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
+import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
 
 const MIN_SEARCH_LENGTH = 2;
@@ -355,6 +356,7 @@ export default function AppShell() {
         </header>
 
         <MembershipBanners user={user} />
+        <RiderBirthdatePrompt />
         <ConnectionBanner />
 
         <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
