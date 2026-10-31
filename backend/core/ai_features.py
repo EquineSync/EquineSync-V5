@@ -38,6 +38,7 @@ ASSISTANT_HORSE_WEEK = "assistant_horse_week"  # O1, core/ai_horse_week.py
 ASSISTANT_TRAINING_LOG = "assistant_training_log"  # T2, core/ai_training_log.py
 ASSISTANT_OWNER_UPDATE = "assistant_owner_update"  # T3, core/ai_owner_update_draft.py
 ASSISTANT_INCIDENT_DRAFT = "assistant_incident_draft"  # B3, core/ai_incident_draft.py
+ASSISTANT_OWNER_MESSAGE = "assistant_owner_message"  # O2, core/ai_owner_message.py
 ASSISTANT_LESSON_SCHEDULE = "assistant_lesson_schedule"  # T4, core/schedule_change_proposals.py apply
 # FF-48-R002 (founder A21, 27 Oct 2026): iOS on-device dictation into typed
 # voice transcripts (routes/ai_voice_capture.py, Voice/DictationPlugin.swift).

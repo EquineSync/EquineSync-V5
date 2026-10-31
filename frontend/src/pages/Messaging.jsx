@@ -6,6 +6,7 @@ import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import MessageCareRecipients from "../components/MessageCareRecipients";
 import useCommunicationDraft from "../hooks/useCommunicationDraft";
+import OwnerMessageDraft from "../components/OwnerMessageDraft";
 import { CommunicationDraftStatus } from "../components/OwnerUpdateEditors";
 import { CorrectionLineage, MessageCorrectionEditor } from "../components/MessageCorrection";
 const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only" };
@@ -40,6 +41,17 @@ function MessagingWorkspace({ user }) {
     onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; load(); },
   });
   const sending = uploading || draft.busy;
+  // O2: a drafted message joins the compose box only while no send is held (its input stays exactly as sent),
+  // adds to what is already written, and sets the subject only when it is empty. Recipients are never touched.
+  const held = useRef(false);
+  held.current = Boolean(sending || draft.pending);
+  const fillFromDraft = values => {
+    if (held.current) return false;
+    setForm(current => ({ ...current,
+      subject: current.subject.trim() ? current.subject : (values.subject || current.subject),
+      body: values.body ? (current.body.trim() ? `${current.body.trimEnd()}\n\n${values.body}` : values.body) : current.body }));
+    return true;
+  };
 
   const requestContext = draft.requestContext;
   const load = useCallback(() => {
@@ -104,6 +116,7 @@ function MessagingWorkspace({ user }) {
           <form onSubmit={send} className="space-y-3" data-testid="message-form">
             <fieldset disabled={sending || draft.pending} className="space-y-3">
             <MessageCareRecipients form={form} onChange={change => setForm(current => ({ ...current, ...change }))} requestContext={draft.requestContext} disabled={sending || draft.pending} enabled={draft.recovery.ready} refreshKey={recipientRefresh} onReady={setRecipientsReady} />
+            <OwnerMessageDraft horseId={form.horse_id} fill={fillFromDraft} />
             <input required value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="Subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none" />
             <textarea required value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} placeholder="Message…" rows={5} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none" />
             <select value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none">

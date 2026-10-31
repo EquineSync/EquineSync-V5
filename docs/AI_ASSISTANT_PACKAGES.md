@@ -14,7 +14,8 @@ Approved by the founder on 27 Oct 2026. This is the contract each use case is bu
 | T4 Lesson schedule | `lesson_schedule_proposal` | `assistant_lesson_schedule` | Built, dormant (`core/schedule_change_proposals.py` apply and options, `core/lesson_conflicts.py`, Lessons page `ScheduleChangeProposalPanel`) |
 | B4 Feed and turnout changes | `shift_changes_summary` | `assistant_shift_changes` | Built, dormant (`core/ai_shift_changes.py`, Today page card). Barn managers and admins. Lists only recorded changes since the start of yesterday (care-plan versions, profile edits, meal switches, turnout and stall plan changes); a fixed notice names the edits that keep no history. |
 | B3 Incident report draft | `incident_report_draft` | `assistant_incident_draft` | Built, dormant (`core/ai_incident_draft.py`, `routes/ai_incident_draft.py`, Incidents page `IncidentDraft`) |
-| B2, O2 | | | Not built |
+| O2 Owner message draft | `owner_message_draft` | `assistant_owner_message` | Built, dormant (`core/ai_owner_message.py`, `routes/ai_owner_message.py`, Messaging compose box `OwnerMessageDraft`). O2 coverage = O1 (FD 31 Oct 13:40Z): the same paid-coverage gate, B26 to B26e. |
+| B2 | | | Not built |
 
 Every summary kind runs on the shared cited-summary module (`core/ai_cited_summaries.py`):
 - Source type `cited_summary`; routes `/api/ai/summaries/{kind}/...`.
@@ -64,6 +65,12 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
 - What is sent: the person's description (typed, or marked as on-device dictation) and the chosen horse's name, with the name of every rider in the barn not known to be an adult replaced by "the rider" before sending or storing (founder's must-never). Only the redacted words are hashed.
 - What comes back fills only type (one of the form's types), title, when and a factual description of what, where and who. "When" is in the device's time zone, as the form's date-time field reads it: the device sends its local now (refused unless it is a real current wall clock somewhere), and only an exact time from the week before it, not after it, is kept. A medication error or loose horse is never filled as the type, because the server requires their own facts; it comes back as a suggestion and the message asks the person to choose the type and fill them in. Severity stays the person's own choice (the form keeps its default), and follow-up, escalation, and the medication-error and loose-horse facts are never drafted. Nothing is saved or sent until the person submits; escalation stays on the existing route.
 - Retries and replays follow T2: one request id per description, kept for a running or unknown outcome. The generic draft route cannot create one.
+
+**O2 notes:**
+- Only a horse owner with paid coverage may ask. Coverage is O1's rule unchanged (`core/ai_horse_week.paid_coverage`, B26 to B26e): O2 coverage = O1 (FD 31 Oct 13:40Z). A horse is optional; when chosen it must be one they own (O1's owner rule), and the model never picks one.
+- What is sent: the owner's words (typed, or marked as on-device dictation) and the chosen horse's name, with the name of every rider in the barn not known to be an adult replaced by "the rider" (the owner is not barn staff, as O1). Only the redacted words are hashed and stored.
+- What comes back fills only the compose box's subject and message. Recipients, visibility and care recipients are never drafted, and the prompt forbids promising payment or giving consent for the owner. The text joins the box only while no send is held, adds to what is already written, and sets the subject only when it is empty. The owner chooses who it goes to and sends with the existing button (`compose_message`, with its minor and guardian gates).
+- Retries and replays follow T2 and B3.
 
 **B1 notes:**
 - Missed care and stall rest are included only for the roles whose routes read them (`routes/care_lifecycle.py` `STAFF`), so a barn owner's day plan has tasks and handoffs only.
