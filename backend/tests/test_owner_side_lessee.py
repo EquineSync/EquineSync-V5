@@ -2,7 +2,8 @@
 active lessees see care items; a rider who only rides sees recorded care, as today (owner transparency T1d).
 
 An active lessee joins the owner side on the timeline (every task and what happened, notes held) and on daily
-checks, alerts and history (structured facts, notes held). A lease that ended does not.
+checks, alerts and history (structured facts, notes held). A lease that expired, was revoked, or is past its end
+but not yet swept does not.
 Fake DB, no network, no Mongo.
 """
 from __future__ import annotations
@@ -18,16 +19,20 @@ from test_role_scoping_audit_batch3 import RIDER, _client as timeline_client, _d
 LESSEE = {"id": "lessee-1", "role": "rider", "barn_id": "barn-1", "email": "lessee@x.test", "full_name": "Lee"}
 
 
-def _lease(horse_id: str, status: str = "active") -> Dict[str, Any]:
+LAPSED = [{"status": "expired"}, {"status": "revoked"},
+          {"status": "active", "ends_at": "2026-01-01T00:00:00+00:00"}]  # the last: past its end, not yet swept
+
+
+def _lease(horse_id: str, status: str = "active", **extra) -> Dict[str, Any]:
     return {"id": f"lease-{horse_id}", "horse_id": horse_id, "barn_id": "barn-1", "grant_type": leasee_grants.GRANT_TYPE,
-            "grantee_user_id": LESSEE["id"], "status": status}
+            "grantee_user_id": LESSEE["id"], "status": status, **extra}
 
 
-def _leased(db, horse_id: str, status: str = "active"):
+def _leased(db, horse_id: str, status: str = "active", **extra):
     horse = next(h for h in db.horses.rows if h["id"] == horse_id)
     horse[leasee_grants.HORSE_FIELD] = [LESSEE["id"]]
     db.users.rows.append(dict(LESSEE))
-    db[leasee_grants.COLLECTION].rows.append(_lease(horse_id, status))
+    db[leasee_grants.COLLECTION].rows.append(_lease(horse_id, status, **extra))
     return db
 
 
@@ -52,9 +57,17 @@ def test_an_active_lessee_sees_every_task_with_notes_held(monkeypatch):
     assert "e-staff" not in seen  # an internal stream is never the owner side's
 
 
-def test_a_lease_that_ended_keeps_only_the_curated_view_or_none(monkeypatch):
-    status, seen = _timeline_for(monkeypatch, LESSEE, _leased(timeline_db(), "h-olive", status="ended"))
-    assert status == 404 or set(seen) <= {"feed-done"}
+def test_a_lease_that_lapsed_gets_no_timeline(monkeypatch):
+    for lapsed in LAPSED:
+        status, _ = _timeline_for(monkeypatch, LESSEE, _leased(timeline_db(), "h-olive", **lapsed))
+        assert status == 404, lapsed
+
+
+def test_a_lapsed_lessee_who_also_rides_keeps_the_curated_view(monkeypatch):
+    db = _leased(timeline_db(), "h-olive", status="expired")
+    db.horses.rows[0]["rider_user_id"] = LESSEE["id"]
+    status, seen = _timeline_for(monkeypatch, LESSEE, db)
+    assert status == 200 and list(seen) == ["feed-done"]
 
 
 def test_a_rider_who_only_rides_keeps_the_curated_view(monkeypatch):
@@ -76,11 +89,11 @@ def test_an_active_lessee_reads_checks_alerts_and_history_without_notes():
         assert "PRIVATE" not in r.text and "not finishing hay" not in r.text, path
 
 
-def test_an_ended_lease_reads_none_of_them():
-    db = _leased(ledger_db(), "h-bella", status="ended")
-    lessee = ledger_client(db, LESSEE)
-    for path in ("daily-checks", "alerts", "history"):
-        assert lessee.get(f"/api/horse-ledger/h-bella/{path}").status_code in (403, 404), path
+def test_a_lapsed_lease_reads_none_of_them():
+    for lapsed in LAPSED:
+        lessee = ledger_client(_leased(ledger_db(), "h-bella", **lapsed), LESSEE)
+        for path in ("daily-checks", "alerts", "history"):
+            assert lessee.get(f"/api/horse-ledger/h-bella/{path}").status_code == 403, (lapsed, path)
 
 
 def test_the_timeline_gate_is_unchanged_for_a_stranger(monkeypatch):
