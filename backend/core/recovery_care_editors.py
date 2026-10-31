@@ -98,7 +98,7 @@ FORMS["profile"] = set().union(*PROFILE_FIELDS.values())
 FIELDS = {_PREFIX + name: {"form", "baseVersion", "pendingCreate", "acknowledged", "submittedAction"} for name in FORMS}
 FORM_FIELDS = {_PREFIX + name: fields for name, fields in FORMS.items()}
 MANAGERS = {"admin", "barn_manager"}  # parity with horse_ledger mutator gate
-CHECK_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
+from core.barn_scope import DAILY_CHECK_ROLES as CHECK_ROLES  # the ledger's daily-check roles close alerts too
 PROFILE_SECTIONS = {"feeding", "hay_access", "stall_bedding", "turnout", "handling_behavior", "riding_training"}
 
 

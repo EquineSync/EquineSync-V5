@@ -1615,10 +1615,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     # Staff roles that may CREATE a daily check (hybrid gate). PATCH is
     # restricted further to the original author or admin/barn_manager.
-    # The barn's staff record daily checks: every barn staff role (barn_scope.BARN_STAFF_ROLES, so a barn owner
-    # running their own barn and a working student too, as everywhere else in Care), plus the vet and staff roles
-    # this gate always admitted.
-    _STAFF_CREATE_ROLES = set(barn_scope.BARN_STAFF_ROLES) | {"vet", "staff"}
+    # The barn's staff record daily checks (a barn owner running their own barn and a working student too, as
+    # everywhere else in Care): barn_scope.DAILY_CHECK_ROLES, shared with the recovery and editor gates.
+    _STAFF_CREATE_ROLES = set(barn_scope.DAILY_CHECK_ROLES)
 
     def _require_check_creator(user, horse):
         role = (user.get("role") or "").strip().lower()
@@ -1626,8 +1625,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Insufficient role for daily checks.")
 
     def _require_check_amender(user, horse, existing_log):
-        role = (user.get("role") or "").strip().lower()
-        if role in {"admin", "barn_manager"}:
+        if barn_scope.is_barn_management(user):  # admin, barn owner or manager (lead, 31 Oct)
             return
         if existing_log.get("checked_by_user_id") == user.get("id"):
             return
@@ -1646,7 +1644,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     async def _enforce_experience_gate(user, horse, check_type, *, store=None):
         role = (user.get("role") or "").strip().lower()
-        if role in {"admin", "barn_manager"}:
+        if barn_scope.is_barn_management(user):  # barn management bypasses it; a working student does not
             return
         if check_type not in _EXP_GATED_CHECK_TYPES:
             return
@@ -2251,8 +2249,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 updates["resolution_note"] = body["resolution_note"]
             event_type = "closed"
         elif new_status == "open" and cur == "closed":
-            # Reopen — only managers may do this.
-            if role not in {"admin", "barn_manager"}:
+            # Reopen — only barn management may do this.
+            if not barn_scope.is_barn_management(user):
                 raise HTTPException(403, "Only a manager may reopen an alert.")
             updates["status"] = "open"
             updates["closed_at"] = None
@@ -2266,7 +2264,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # it, and setting it always emits an alert_event + audit row so
         # the change is visible on the alert's history.
         if "next_escalation_at" in body:
-            if role not in {"admin", "barn_manager"}:
+            if not barn_scope.is_barn_management(user):
                 raise HTTPException(
                     403, "Only a manager may set next_escalation_at.")
             v = body["next_escalation_at"]

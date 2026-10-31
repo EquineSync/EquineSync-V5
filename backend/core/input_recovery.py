@@ -30,7 +30,7 @@ COLLECTION = "private_input_recovery"
 MAX_BYTES = 256 * 1024
 SCHEMA_VERSION = 1
 AI_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "horse_owner"}
-CARE_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
+from core.barn_scope import DAILY_CHECK_ROLES as CARE_ROLES  # the ledger's daily-check creators
 FIELDS = {
     "ai_care_intake": {"sourceIds", "sourceVersion", "photoJobId", "photoVersion", "suppliedDetails", "pendingCreate", "jobId"},
     "ai_care_review": {"clarifications", "pendingConfirmation"},
@@ -420,7 +420,8 @@ def validate_payload(adapter, payload, context=None):
 
 
 async def _check_experience(db, user, horse_id, kind):
-    if kind in {"feed", "hay", "hay_net", "water", "bedding"} and user.get("role") not in {"admin", "barn_manager"}:
+    from core.barn_scope import is_barn_management
+    if kind in {"feed", "hay", "hay_net", "water", "bedding"} and not is_barn_management(user):
         profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}) or {}
         required = (profile.get("handling_behavior") or {}).get("required_staff_experience_level")
         ranks = {"novice": 0, "intermediate": 1, "experienced": 2, "advanced": 3}
@@ -547,7 +548,8 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         elif record:
             check = await db.horse_daily_check_logs.find_one({"id": record, "horse_id": subject, "barn_id": barn})
-            if not check or not (role in {"admin", "barn_manager"} or check.get("checked_by_user_id") == user["id"]):
+            from core.barn_scope import is_barn_management
+            if not check or not (is_barn_management(user) or check.get("checked_by_user_id") == user["id"]):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
             if (check.get("amended_at") or "original") != context.get("source_version"):
                 fail(409, "recovery_source_changed", "This check changed. Review the current record before restoring edits.")

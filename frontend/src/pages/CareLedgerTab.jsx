@@ -49,6 +49,9 @@ const SECTION_LABELS = {
 };
 
 const MUTATOR_ROLES = new Set(["admin", "barn_manager"]);
+// Barn management (barn_scope.is_barn_management): amends another person's check, reopens an alert and bypasses the
+// experience gate. Care-profile edits stay with MUTATOR_ROLES.
+const MANAGEMENT_ROLES = new Set(["admin", "barn_owner", "barn_manager"]);
 
 // Phase HorseOps-1C — any same-barn staff role may create a daily check (a barn owner and a working student too,
 // as the backend's barn staff set). PATCH is further restricted (author or manager) by the backend.
@@ -1396,9 +1399,9 @@ const StatusBadge = ({ status }) => {
 const fmtWhen = (iso) => fmtDateTime(iso); // G1 A17: shared, date-only safe
 
 function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExperience, callerExperience, onAddCheck, onAmend }) {
-  const canAmend = (c) => MUTATOR_ROLES.has(role) || c?.checked_by_user_id === currentUserId;
+  const canAmend = (c) => MANAGEMENT_ROLES.has(role) || c?.checked_by_user_id === currentUserId;
   const EXP_RANK = { novice: 0, intermediate: 1, experienced: 2, advanced: 3 };
-  const bypassesGate = MUTATOR_ROLES.has(role);
+  const bypassesGate = MANAGEMENT_ROLES.has(role);
   const callerRank = EXP_RANK[callerExperience || "novice"] ?? 0;
   const requiredRank = requiredExperience ? (EXP_RANK[requiredExperience] ?? null) : null;
   const isBlocked = !bypassesGate && requiredRank !== null && callerRank < requiredRank;
@@ -1865,7 +1868,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
                   >
                     Close
                   </button>
-                ) : MUTATOR_ROLES.has(role) ? (
+                ) : MANAGEMENT_ROLES.has(role) ? (
                   <button
                     type="button"
                     onClick={() => transition(a.id, { status: "open" })}
