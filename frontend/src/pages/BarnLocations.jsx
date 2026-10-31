@@ -59,7 +59,7 @@ export default function BarnLocations() {
   useEffect(() => {
     if (!canPublish || baseVersion) return;
     const active=editorRef.current,current=active.capture();
-    api.get("/onboarding/sources/location-share",active.requestConfig).then(r=>{if(current()){setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Retain your note and refresh before publishing.");});
+    api.get("/onboarding/sources/location-share",active.requestConfig).then(r=>{if(current()){setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Refresh the page to load it before editing or publishing.");});
   },[canPublish,baseVersion]);
 
 
@@ -122,7 +122,7 @@ export default function BarnLocations() {
             <div className="flex-1">
               <div className="label-eyebrow-muted mb-1.5">Owner note</div>
               <textarea
-                disabled={editor.disabled || !baseVersion}
+                disabled={editor.disabled || !baseVersion || !board}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
@@ -135,7 +135,7 @@ export default function BarnLocations() {
               <button
                 type="button"
                 onClick={() => publish(true)}
-                disabled={saving || editor.disabled || !baseVersion}
+                disabled={saving || editor.disabled || !baseVersion || !board}
                 className="btn-primary inline-flex items-center gap-2 disabled:opacity-60"
                 data-testid="barn-locations-publish"
               >
@@ -144,7 +144,7 @@ export default function BarnLocations() {
               <button
                 type="button"
                 onClick={() => publish(false)}
-                disabled={saving || editor.disabled || !baseVersion}
+                disabled={saving || editor.disabled || !baseVersion || !board}
                 className="btn-secondary disabled:opacity-60"
                 data-testid="barn-locations-pause"
               >

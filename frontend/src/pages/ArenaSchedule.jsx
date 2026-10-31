@@ -109,7 +109,7 @@ export default function ArenaSchedule() {
   useEffect(() => {
     if (!canPublish || baseVersion) return;
     const active=editorRef.current,current=active.capture();
-    api.get("/onboarding/sources/arena-share",active.requestConfig).then(r=>{if(current()){setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Retain your note and refresh before publishing.");});
+    api.get("/onboarding/sources/arena-share",active.requestConfig).then(r=>{if(current()){setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Refresh the page to load it before editing or publishing.");});
   },[canPublish,baseVersion]);
 
 
@@ -202,7 +202,7 @@ export default function ArenaSchedule() {
             <div className="flex-1">
               <div className="label-eyebrow-muted mb-1.5">Owner note</div>
               <textarea
-                disabled={editor.disabled || !baseVersion}
+                disabled={editor.disabled || !baseVersion || !board}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
@@ -212,10 +212,10 @@ export default function ArenaSchedule() {
               />
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => publish(true)} disabled={sharing || editor.disabled || !baseVersion} className="btn-primary inline-flex items-center gap-2 disabled:opacity-60" data-testid="arena-publish">
+              <button type="button" onClick={() => publish(true)} disabled={sharing || editor.disabled || !baseVersion || !board} className="btn-primary inline-flex items-center gap-2 disabled:opacity-60" data-testid="arena-publish">
                 <Share2 className="w-4 h-4" /> Publish
               </button>
-              <button type="button" onClick={() => publish(false)} disabled={sharing || editor.disabled || !baseVersion} className="btn-secondary disabled:opacity-60" data-testid="arena-pause">
+              <button type="button" onClick={() => publish(false)} disabled={sharing || editor.disabled || !baseVersion || !board} className="btn-secondary disabled:opacity-60" data-testid="arena-pause">
                 Pause sharing
               </button>
             </div>
