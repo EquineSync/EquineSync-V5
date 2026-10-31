@@ -9,6 +9,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import useFinanceEditor from "../hooks/useFinanceEditor";
 import FinanceRecovery from "../components/FinanceRecovery";
 import SoftWarning from "../components/SoftWarning";
+import TrainingLogDraft from "../components/TrainingLogDraft";
 import { normalizeStaffDirectory, staffOptions } from "../lib/staffDirectory";
 
 function todayISO() {
@@ -189,6 +190,7 @@ function TrainingWorkspace() {
         initialValues={{ date: todayISO() }}
         transform={(form) => ({ ...form, date: form.date || todayISO() })}
         renderWarnings={renderWarnings}
+        renderTop={(form, { fill }) => <TrainingLogDraft horseId={form.horse_id} fill={fill} />}
         submitLabel="Save session"
         testidPrefix="training-add"
         onCreated={load}
