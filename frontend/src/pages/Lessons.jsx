@@ -183,7 +183,7 @@ function LessonsWorkspace() {
         }
       />
 
-      <ScheduleChangeProposalPanel lessons={lessons} />
+      <ScheduleChangeProposalPanel lessons={lessons} onLessonsChanged={load} />
 
       {isTrainer && <TrainerPackagesPanel className="mb-6" purchaseRefreshVersion={purchaseRefreshVersion} />}
 
