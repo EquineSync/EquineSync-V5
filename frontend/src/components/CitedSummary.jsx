@@ -22,7 +22,7 @@ export function useSummaryOffered(kind, enabled = true) {
   return offered;
 }
 
-export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", describe, onUnavailable }) {
+export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", describe, onUnavailable, onUse, useLabel = "Use this text" }) {
   const root = `/ai/summaries/${kind}`;
   const [context, setContext] = useState(null);
   const [view, setView] = useState(null);
@@ -110,6 +110,11 @@ export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", 
             </div>
           ))}
           {view.summary.points.length === 0 && <div className="text-[12.5px] text-equine-inkMuted">No point could be tied to a record.</div>}
+          {/* Optional: hand the cited points to a composer the person saves themselves (T3). */}
+          {onUse && view.summary.points.length > 0 && (
+            <button type="button" className="btn-secondary text-[12px] !py-2 !px-3" data-testid={`summary-${kind}-use`}
+              onClick={() => onUse(view.summary.points.map((p) => p.text).join("\n\n"))}>{useLabel}</button>
+          )}
           {view.summary.dropped_uncited_points > 0 && (
             <div className="text-[12px] text-equine-inkMuted">{view.summary.dropped_uncited_points} point(s) left out because they named no record.</div>
           )}

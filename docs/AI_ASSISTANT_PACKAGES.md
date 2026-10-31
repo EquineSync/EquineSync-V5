@@ -9,7 +9,8 @@ Approved by the founder on 27 Oct 2026. This is the contract each use case is bu
 | B1 Day plan | `day_plan_summary` | `assistant_day_plan` | Built, dormant (`core/ai_day_plan.py`, `routes/ai_summaries.py`, Today page card) |
 | T1 Lesson prep | `lesson_prep_summary` | `assistant_lesson_prep` | Built, dormant (`core/ai_lesson_prep.py`, Lessons page `LessonPrep`) |
 | O1 Horse week | `horse_week_summary` | `assistant_horse_week` | Built, dormant (`core/ai_horse_week.py`, owner care page `HorseWeek`). Gate per founder B26c/B26d (correct B26): any paid coverage, either the owner's paid owner plan (`OWNER_TIERS`) or a paid barn or trainer plan at the horse's barn (`HOST_TIERS`; provider plans excluded). Since #708 a trainer plan bills the trainer's private workspace, so it covers owners the trainer hosts there and not an owner a paying trainer invited into a free facility; founder B26e (28 Oct) keeps it that way: "Only owners hosted in the trainer's own workspace are covered." Before switching O1 on in production, run `backend/scripts/billing_pointer_inventory.py`: a pre-#708 facility pointer left on a trainer plan would cover that facility's owners. |
-| T2–T4, B2–B4, O2 | | | Not built |
+| T3 Owner update draft | `owner_update_draft` | `assistant_owner_update` | Built, dormant (`core/ai_owner_update_draft.py`, horse Updates composer `HorseOwnerUpdates`) |
+| T2, T4, B2–B4, O2 | | | Not built |
 
 Every summary kind runs on the shared cited-summary module (`core/ai_cited_summaries.py`):
 - Source type `cited_summary`; routes `/api/ai/summaries/{kind}/...`.
@@ -31,6 +32,11 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
 - No name of any rider in the barn who is not known to be an adult (`training_event_guardians.adult_rider_ids`) is sent: whole names and their parts (split on spaces, hyphens, apostrophes and dots, matched case- and accent-insensitively, including letters such as ł and ø) become "the rider" in every text value and label, before any text is shortened. This is founder B21 applied barn-wide, so a name in another rider's note, a stall-rest reason or a task title cannot slip through. A rider called Will or May can turn an ordinary word into "the rider"; the prompt tells the model so.
 - The trainer's earlier lessons with the rider (focus and notes) serve as progress notes.
 - The horse's lessons with other riders show only the date and focus.
+
+**T3 notes:**
+- Only a trainer who may author owner updates (`owner_update:create`), for a horse they may read, may ask. Sources are their own and covered sessions for that horse (the T1 rule), marked owner-visible, from the last seven barn-local days up to today, with only the fields the owner already sees on the shared ledger (`owner_training_summary`: date, discipline, exercises, homework, trainer). Private notes, ratings, safety stops and suitability are never read.
+- Lessons carry no owner-visible mark, so none are read (the package's "nothing not marked owner-visible" rule). A young rider's name becomes "the rider".
+- Nothing is written by the summary. "Use as the update text" puts the cited points in the composer; the trainer edits and saves a draft with the existing button. Sensitive updates still need a second approver, unchanged.
 
 **B1 notes:**
 - Missed care and stall rest are included only for the roles whose routes read them (`routes/care_lifecycle.py` `STAFF`), so a barn owner's day plan has tasks and handoffs only.

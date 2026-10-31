@@ -7,7 +7,7 @@ const EMPTY = { kind: "routine", visibility: "owner_facing", body: "", sensitive
 export function CommunicationDraftStatus({ draft }) {
   return <><RecoveryStatus recovery={draft.recovery} />{draft.error && <p role="alert" className="text-sm text-equine-clay mt-2">{draft.error}</p>}{draft.pending && <p role="status" className="text-sm mt-2">Checking the receipt will confirm the original action without sending it again.</p>}</>;
 }
-export function OwnerUpdateEditor({ horseId, update, onSuccess, openInitially = false, onOpenChange }) {
+export function OwnerUpdateEditor({ horseId, update, onSuccess, openInitially = false, onOpenChange, seed }) {
   const [open, setOpen] = useState(openInitially);
   const initial = update ? { kind: update.kind, visibility: update.visibility, body: update.body, sensitive: Boolean(update.sensitive) } : EMPTY;
   const [form, setForm] = useState(initial);
@@ -21,6 +21,10 @@ export function OwnerUpdateEditor({ horseId, update, onSuccess, openInitially = 
     receiptPath: id => `/owner-updates/command-receipts/${action}/${id}`,
     onSuccess: result => { setOpen(false); onOpenChange?.(false); onSuccess?.(result); },
   });
+  // T3: text the trainer chose from an owner update draft becomes the body; they still edit and save it.
+  useEffect(() => {
+    if (!update && seed?.body) setForm(f => ({ ...f, body: seed.body, kind: "training" }));
+  }, [update, seed]);
   useEffect(() => {
     if (update?.recoveryOnly && draft.recovery.status === "completed") onSuccess?.();
   }, [update?.recoveryOnly, draft.recovery.status, onSuccess]);
