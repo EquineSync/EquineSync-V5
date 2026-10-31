@@ -35,6 +35,9 @@ export function OwnerUpdateEditor({ horseId, update, onSuccess, openInitially = 
                     kind: f.kind === EMPTY.kind ? "training" : f.kind }));
   }, [update, seed]);
   useEffect(() => {
+    if (!draft.pending && !draft.busy) setSeedNotice("");  // the held save finished: the notice no longer applies
+  }, [draft.pending, draft.busy]);
+  useEffect(() => {
     if (update?.recoveryOnly && draft.recovery.status === "completed") onSuccess?.();
   }, [update?.recoveryOnly, draft.recovery.status, onSuccess]);
   const id = suffix => update ? `edit-${suffix}-${update.id}` : `composer-${suffix}`;
