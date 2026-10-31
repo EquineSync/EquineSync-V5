@@ -504,6 +504,9 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             job = await db.ai_draft_jobs.find_one({"id": record, "user_id": user["id"], "barn_id": barn})
             if not job or job.get("source_type") in {"care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
+            from core.ai_original_sources import output_removed
+            if await output_removed(db, job):  # FF-38-R014: no historical draft of a removed output either
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
             current_version = _output_version(job)
             historical = current_version != context.get("source_version")
             if historical and not allow_historical_ai:
@@ -648,14 +651,23 @@ class RecoveryStore:
         self.db = db
         self.rows = db[COLLECTION]
 
-    async def _owned(self, draft_id, user, *, active=True):
+    async def _owned(self, draft_id, user, *, active=True, discarding=False):
         query = {"draft_id": draft_id, "user_id": user["id"], "barn_id": resolve_barn_id(user)}
         if active:
             query["state"] = "active"
         row = await self.rows.find_one(query)
         if not row:
             fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
-        await authorize(self.db, user, row)
+        try:
+            await authorize(self.db, user, row)
+        except HTTPException as exc:
+            # A person may always discard (tombstone) their own private copy: a 404 or 409
+            # here means the record is gone, removed (FF-38-R014) or changed, or the person's
+            # current access to it changed, and none of that may hold the copy indefinitely.
+            # 401, 403 and 422 (session, account, unknown adapter) still stop the discard;
+            # in-flight commands are refused by discard's own pending check.
+            if not discarding or exc.status_code not in (404, 409):
+                raise
         return row
 
     def _decrypt_snapshot(self, row, key):
@@ -841,7 +853,7 @@ class RecoveryStore:
 
     async def discard(self, draft_id, user, expected_revision):
         _, keys, _ = configuration()
-        row = await self._owned(draft_id, user, active=False)
+        row = await self._owned(draft_id, user, active=False, discarding=True)
         from core.recovery_disposition import require_current_policy
         require_current_policy(row)
         if row["state"] == "discarded" and row.get("discarded_revision") == expected_revision:

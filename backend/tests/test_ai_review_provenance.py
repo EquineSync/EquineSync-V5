@@ -108,6 +108,9 @@ def test_work_ticket_is_planned_work_and_a_bad_date_asks_for_clarification():
                 assert ticket["status"] == "open" and ticket["work_timing"] == "planned"
                 assert ticket["performance_recorded"] is False
                 assert ticket["ai_provenance"]["source_reference"] == "voice note at 0:42"
+                listed = (await h.http.get("/api/ai/draft-jobs/official-records", params={"lane": "work_task_repair"})).json()
+                row = next(r for r in listed["records"] if r["id"] == ticket["id"])
+                assert (row["work_timing"], row["performance_recorded"]) == ("planned", False)  # readable for a smoke
 
     asyncio.run(run())
 

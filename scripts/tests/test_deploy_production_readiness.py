@@ -2,6 +2,8 @@
 
 Runs the workflow's actual shell bodies in bash. PATH contains only local
 fixtures for curl/date/jq/seq/sleep; none invokes real commands or networking.
+`python3` is a wrapper that runs only the repository's pure decision helper,
+backend/scripts/render_deploy.py (no network, isolated mode).
 All credentials, URLs, responses, timestamps and deploy identities are synthetic.
 No application import, GitHub dispatch or hosting operation is performed.
 """
@@ -58,7 +60,7 @@ with (root / "calls.jsonl").open("a") as stream:
 if command == "sleep":
     assert args in (["10"], ["15"])
 elif command == "seq":
-    assert args in (["1", "18"], ["1", "40"])
+    assert args in (["1", "18"], ["1", "40"], ["1", "6"])
     print("\n".join(str(i) for i in range(1, int(args[1]) + 1)))
 elif command == "date":
     if args == ["-u", "+%Y-%m-%dT%H:%M:%SZ"]:
@@ -91,6 +93,8 @@ elif command == "curl":
         method = args[args.index("--request") + 1]
         if method == "POST":
             result = config.get("post", {"body": {"id": "dep-synthetic"}, "exit": 0})
+        elif method == "GET" and args[args.index("--url") + 1].endswith("/deploys?limit=20"):
+            result = config.get("list", {"body": [], "exit": 0})
         elif method == "GET":
             result = config.get("poll", {"body": {"status": "live"}, "exit": 0})
         else:
@@ -99,13 +103,33 @@ elif command == "curl":
         sys.stdout.write(body if isinstance(body, str) else json.dumps(body))
         sys.exit(result.get("exit", 0))
     else:
-        result = config.get("health", {"body": {"started_at": "2026-10-24T00:00:01Z"}, "code": "200"})
+        result = config.get("health", {"body": {"started_at": "2026-10-24T00:00:01Z",
+                                                "release": {"commit": "a" * 40}}, "code": "200"})
+        sequence = config.get("health_sequence")
+        if sequence:   # one answer per health call, the last one repeating
+            seen = sum(1 for line in (root / "calls.jsonl").read_text().splitlines()
+                       if json.loads(line)["command"] == "curl" and "--request" not in json.loads(line)["args"])
+            result = sequence[min(seen - 1, len(sequence) - 1)]
         if result.get("exit", 0):
             sys.exit(result["exit"])
         body = result["body"]
         sys.stdout.write((body if isinstance(body, str) else json.dumps(body)) + "\n" + result["code"])
 else:
     sys.exit(98)
+'''
+
+
+HELPER = ROOT / "backend/scripts/render_deploy.py"
+PYTHON_WRAPPER = r'''
+import json, os, runpy, sys
+from pathlib import Path
+root = Path(os.environ["FIXTURE_ROOT"])
+with (root / "calls.jsonl").open("a") as stream:
+    stream.write(json.dumps({"command": "python3", "args": sys.argv[1:]}) + "\n")
+if not sys.argv[1:] or sys.argv[1] != "backend/scripts/render_deploy.py":
+    sys.exit(98)
+sys.argv = ["@HELPER@"] + sys.argv[2:]
+runpy.run_path("@HELPER@", run_name="__main__")
 '''
 
 
@@ -122,6 +146,10 @@ class WorkflowFixture:
             script = self.bin / name
             script.write_text("#!" + sys.executable + " -I\n" + STUB)
             script.chmod(0o700)
+        # python3 runs only the pure helper, from the repository, isolated.
+        python = self.bin / "python3"
+        python.write_text("#!" + sys.executable + " -I\n" + PYTHON_WRAPPER.replace("@HELPER@", str(HELPER)))
+        python.chmod(0o700)
         # Deliberately do not inherit credentials, shell hooks or the user's PATH.
         self.env = {
             "PATH": str(self.bin), "LC_ALL": "C", "FIXTURE_ROOT": str(root),
@@ -247,6 +275,68 @@ class ProductionReadinessTests(unittest.TestCase):
                     args = call["args"]
                     self.assertEqual(args[args.index("--request") + 1], "GET")
                     self.assertTrue(args[args.index("--url") + 1].endswith("/dep-synthetic"))
+
+    def test_queued_reply_is_found_by_commit_and_time_without_a_second_post(self):
+        listing = [
+            {"deploy": {"id": "dep-other-commit", "commit": {"id": "b" * 40}, "createdAt": "2026-10-24T00:00:02Z"}},
+            {"deploy": {"id": "dep-earlier-same", "commit": {"id": "a" * 40}, "createdAt": "2026-10-23T23:50:00Z"}},
+            {"deploy": {"id": "dep-queued-ours", "commit": {"id": "a" * 40}, "createdAt": "2026-10-24T00:00:01Z"}},
+        ]
+        f = self.fixture(response={"post": {"body": {}, "exit": 0}, "list": {"body": listing}})
+        result = f.run(TRIGGER)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(f.output.read_text(), "deploy_started_at=" + START + "\ndeploy_id=dep-queued-ours\n")
+        methods = [c["args"][c["args"].index("--request") + 1] for c in f.calls("curl")]
+        self.assertEqual(methods, ["POST", "GET"])          # one POST only, then a lookup
+
+    def test_queued_reply_with_no_matching_deploy_fails_after_six_lookups(self):
+        stale = [{"deploy": {"id": "dep-old", "commit": {"id": "a" * 40}, "createdAt": "2026-10-23T23:00:00Z"}}]
+        f = self.fixture(response={"post": {"body": {}, "exit": 0}, "list": {"body": stale}})
+        result = f.run(TRIGGER)
+        self.assertNotEqual(result.returncode, 0)
+        methods = [c["args"][c["args"].index("--request") + 1] for c in f.calls("curl")]
+        self.assertEqual(methods, ["POST"] + ["GET"] * 6)
+        self.assertEqual(len(f.calls("sleep")), 5)
+        self.assertNotIn("deploy_id=", f.output.read_text())
+
+    def test_new_instance_on_another_commit_never_passes(self):
+        # Another commit's instance can answer during the swap (a deploy queued
+        # ahead of ours): not ours yet, so the gate keeps polling, then fails.
+        for release in ({"commit": "b" * 40}, {"commit": None, "source": None}, None):
+            with self.subTest(release=release):
+                body = {"started_at": NEW}
+                if release is not None:
+                    body["release"] = release
+                f = self.fixture(response={"health": {"body": body, "code": "200"}})
+                result = f.run(HEALTH)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(len(f.calls("curl")), 18)
+                self.assertIn("another commit; waiting for ours", result.stdout)
+
+    def test_another_commit_then_ours_passes(self):
+        other = {"body": {"started_at": NEW, "release": {"commit": "b" * 40}}, "code": "200"}
+        ours = {"body": {"started_at": NEW, "release": {"commit": "a" * 40}}, "code": "200"}
+        f = self.fixture(response={"health_sequence": [other, other, ours]})
+        result = f.run(HEALTH)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(f.calls("curl")), 3)
+        self.assertEqual(len(f.calls("sleep")), 2)
+
+    def test_wrong_commit_timeout_says_so(self):
+        other = {"body": {"started_at": NEW, "release": {"commit": "b" * 40}}, "code": "200"}
+        f = self.fixture(response={"health": other})
+        result = f.run(HEALTH)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("never on " + "a" * 40, result.stderr)
+
+    def test_a_failing_lookup_is_retried_not_fatal(self):
+        f = self.fixture(response={"post": {"body": {}, "exit": 0}, "list": {"body": "busy", "exit": 22}})
+        result = f.run(TRIGGER)
+        self.assertNotEqual(result.returncode, 0)
+        methods = [c["args"][c["args"].index("--request") + 1] for c in f.calls("curl")]
+        self.assertEqual(methods, ["POST"] + ["GET"] * 6)    # six lookups despite failures, one POST
+        self.assertIn("Deploy lookup 1 failed; retrying.", result.stderr)
+        self.assertNotIn("deploy_id=", f.output.read_text())
 
     def test_health_step_is_required_and_guard_precedes_dispatch(self):
         steps = production_steps()

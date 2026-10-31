@@ -497,7 +497,9 @@ def _official_record_projection(doc: Dict[str, Any], lane: str) -> Dict[str, Any
     else:
         row.update({"title": doc.get("title"), "type": doc.get("type"), "details": doc.get("details"),
                     "priority": doc.get("priority"), "due_date": doc.get("due_date"),
-                    "assigned_role": doc.get("assigned_role"), "assigned_user_id": doc.get("assigned_user_id")})
+                    "assigned_role": doc.get("assigned_role"), "assigned_user_id": doc.get("assigned_user_id"),
+                    # FF-38-R006: a captured work item is planned work, never a record that it was done.
+                    "work_timing": doc.get("work_timing"), "performance_recorded": doc.get("performance_recorded")})
     return row
 
 
@@ -734,7 +736,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             "barn_id": resolve_barn_id(user), "user_id": user.get("id"),
         }, {"_id": 0})
 
-    def _create_replay(job, fingerprint):
+    async def _create_replay(job, fingerprint):
         if job.get("create_request_sha256") != fingerprint:
             raise HTTPException(409, {
                 "code": "create_request_conflict",
@@ -742,7 +744,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             })
         # Running and failed attempts remain held. Neither replay nor receipt
         # lookup may resume an extractor whose outcome could already be paid.
-        return {"job": _job_projection(job), "create_replayed": True}
+        return {"job": await _receipt_view(job), "create_replayed": True}
 
     @router.get("/create-receipts/{request_id}")
     async def get_create_receipt(request_id: str, response: Response, user=Depends(get_current_user)):
@@ -755,7 +757,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             # Absence is not proof that an earlier network request cannot
             # still arrive. The client must retain its unresolved command.
             raise HTTPException(404, "Extraction receipt is not available; keep this request for reconciliation")
-        return {"job": _job_projection(job)}
+        return {"job": await _receipt_view(job)}
 
     @router.post("/upload-intents", status_code=201)
     async def create_upload_intent(
@@ -968,7 +970,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         if body.idempotency_key:
             previous = await _create_receipt(user, body.idempotency_key)
             if previous:
-                return _create_replay(previous, fingerprint)
+                return await _create_replay(previous, fingerprint)
         configured = getattr(extractor, "configured", None)
         if callable(configured) and not configured():
             # FF-38-R013: say so before a job, usage or source is recorded.
@@ -1068,7 +1070,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             if body.idempotency_key:
                 previous = await _create_receipt(user, body.idempotency_key)
                 if previous:
-                    return _create_replay(previous, fingerprint)
+                    return await _create_replay(previous, fingerprint)
                 # Absence is not a durable negative receipt: a concurrent winner
                 # may appear after this read. Keep the UI's request identity held.
                 reason = _detail_message(error.detail)
@@ -1140,7 +1142,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             previous = await _create_receipt(user, body.idempotency_key)
             if previous is None:
                 raise HTTPException(503, "Extraction receipt is unavailable. Keep this request for reconciliation.")
-            return _create_replay(previous, fingerprint)
+            return await _create_replay(previous, fingerprint)
         result_publication_started = False
         calls = None
         try:
@@ -1352,8 +1354,26 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         # Lane-private jobs are read past and dropped, so they do not use up the list's slots.
         cursor = db[AI_JOB_COLLECTION].find(query, {"_id": 0, "prompt": 0}).sort("created_at", -1).limit(limit * 4)
         jobs = [job for job in await cursor.to_list(length=limit * 4)
-                if job.get("source_type") not in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}][:limit]
+                if job.get("source_type") not in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}]
+        from core.ai_original_sources import SOURCE_STATE
+        ids = sorted({job["source_id"] for job in jobs if job.get("source_id")})
+        rows = await db[AI_SOURCE_COLLECTION].find(
+            {"id": {"$in": ids}, "barn_id": resolve_barn_id(user), "user_id": user.get("id")}, SOURCE_STATE).to_list(length=len(ids)) if ids else []
+        sources = {row["id"]: row for row in rows}
+        jobs = [job for job in jobs if not await _output_removed(job, sources)][:limit]
         return {"jobs": [await _with_source(job) for job in jobs]}
+
+    async def _output_removed(job: Dict[str, Any], sources: Optional[Dict[str, Any]] = None) -> bool:
+        from core.ai_original_sources import output_removed
+        return await output_removed(db, job, sources=sources)
+
+    async def _receipt_view(job: Dict[str, Any]) -> Dict[str, Any]:
+        """A create receipt stays readable for reconciliation (absence would read as
+        "may never have arrived"), but never carries a removed output's draft."""
+        out = _job_projection(job)
+        if await _output_removed(job):
+            out.update(draft_result=None, output_removed=True)
+        return out
 
     async def _with_source(job: Dict[str, Any]) -> Dict[str, Any]:
         """G1 A15 (V5F-137): the job carries its source's provenance (type,
@@ -1410,6 +1430,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             {"_id": 0, "prompt": 0},
         )
         if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+            raise HTTPException(404, "AI draft job not found")
+        if await _output_removed(job):
+            # FF-38-R014: a removed job, or one whose source document was removed, is
+            # not readable here either (the workflow and original-source reads refuse too).
             raise HTTPException(404, "AI draft job not found")
         return {"job": await _with_source(job)}
 
@@ -1553,7 +1577,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 {"id": job.get("source_id"), "barn_id": barn_id, "user_id": user.get("id")},
                 {"_id": 0}, session=session,
             )
-            if not source:
+            from core.ai_original_sources import _removed as _source_removed
+            if not source or _source_removed(source):  # FF-38-R014: a removed source is not saveable
                 raise HTTPException(409, "The draft source is unavailable; official save requires source provenance")
             # Legacy inline checksums were computed server-side. A legacy
             # binary upload checksum was only asserted by the uploader; require

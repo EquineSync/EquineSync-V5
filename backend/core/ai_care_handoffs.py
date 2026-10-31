@@ -92,6 +92,9 @@ async def load_job(db, user, job_id, *, session=None):
     job = await db[policy.AI_JOB_COLLECTION].find_one({"id": job_id, "barn_id": resolve_barn_id(actor),
         "user_id": actor["id"]}, {"_id": 0}, **({"session": session} if session else {}))
     if not job or job.get("deleted_at") or job.get("discarded_at") or job.get("source_type") != "voice_transcript": raise HTTPException(404, "Care draft unavailable.")
+    from core.ai_original_sources import output_removed
+    if await output_removed(db, job, session=session):  # FF-38-R014: a removed source or workflow output
+        raise HTTPException(404, "Care draft unavailable.")
     if job.get("status") not in {"draft_ready", "draft_needs_manual_review"} or job.get("review_status") == "rejected":
         raise HTTPException(409, "This care draft is not available for confirmation.")
     return actor, job

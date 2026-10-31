@@ -239,3 +239,16 @@ def test_owner_and_granted_daily_read_get_only_bounded_planned_snapshot(setup):
     # The existing full-material-record grant has its own care_profile view;
     # this assertion covers the newly added immutable daily-check projection.
     assert granted["daily_checks"][0]["ai_care_review"] == row["ai_care_review"]
+
+
+@pytest.mark.parametrize("change", ["source_removed", "workflow_rejected"])
+def test_a_removed_source_or_rejected_workflow_output_is_not_readable_here_either(setup, change):
+    """FF-38-R014: the care-handoff view reads the transcript quotes, so it follows the same
+    removed-output rule as the draft-job read and the workflow view."""
+    db, _, client = setup
+    if change == "source_removed":
+        db.ai_draft_sources.rows[0]["deleted_at"] = "2026-10-31T00:00:00+00:00"
+    else:
+        db.ai_draft_jobs.rows[0].update(workflow_id="wf-1", review_status="rejected")
+    response = client.get("/api/ai/care-handoffs/job")
+    assert response.status_code == 404 and "Fed Valencia" not in response.text

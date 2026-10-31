@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Equipment from "./Equipment";
 import { api } from "../lib/api";
@@ -41,4 +41,38 @@ test("when the claims cannot be read, no item is called barn property (B7)", asy
   render(<MemoryRouter><Equipment /></MemoryRouter>);
   expect(await screen.findByTestId("equipment-card-e1")).toHaveTextContent("Owner unknown");
   expect(screen.getByTestId("equipment-card-e1")).not.toHaveTextContent("Barn property");
+});
+
+test("the not-available list names only features that are off here (FF-25-R011)", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data:
+    url === "/tack-setups/capabilities" ? { enabled: true }
+    : url === "/tack-loans/capabilities" ? { enabled: false }
+    : url === "/ai/equipment-comparison/capabilities" ? { enabled: true, configured: false }
+    : { records: [{ id: "e1", data: { name: "Saddle", condition: "good" } }] } }));
+  render(<MemoryRouter><Equipment /></MemoryRouter>);
+  await screen.findByTestId("equipment-card-e1");
+  const list = await screen.findByTestId("equipment-unavailable");
+  await waitFor(() => expect(list).not.toHaveTextContent("Tack setups"));
+  expect(list).not.toHaveTextContent("Sharing a setup");
+  expect(list).toHaveTextContent("Loans, check-out and returns");
+  expect(list).toHaveTextContent("AI comparison");  // switched on but no provider configured: not available
+});
+
+test("with every feature on, the not-available list is gone (FF-25-R011)", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data:
+    url.endsWith("/capabilities") ? { enabled: true, configured: true }
+    : { records: [{ id: "e1", data: { name: "Saddle", condition: "good" } }] } }));
+  render(<MemoryRouter><Equipment /></MemoryRouter>);
+  await screen.findByTestId("equipment-card-e1");
+  await waitFor(() => expect(screen.queryByTestId("equipment-unavailable")).toBeNull());
+});
+
+test("a capability that cannot be read keeps its line (FF-25-R011)", async () => {
+  api.get.mockImplementation((url) => url === "/tack-loans/capabilities" ? Promise.reject(new Error("offline"))
+    : Promise.resolve({ data: url.endsWith("/capabilities") ? { enabled: true, configured: true }
+      : { records: [{ id: "e1", data: { name: "Saddle", condition: "good" } }] } }));
+  render(<MemoryRouter><Equipment /></MemoryRouter>);
+  await screen.findByTestId("equipment-card-e1");
+  await waitFor(() => expect(screen.getByTestId("equipment-unavailable")).not.toHaveTextContent("Tack setups"));
+  expect(screen.getByTestId("equipment-unavailable")).toHaveTextContent("Loans, check-out and returns");
 });

@@ -315,6 +315,16 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/editor-commands/care_editor_owner_status/update"),
            "request: the horse's owner or current custodian; review: admin or barn_manager",
            ("service_requests", "horse_ledger_audit")),
+    Action("care_views", "FF-09", ("FF-09-R001",),
+           "See one day's care work by horse, by location or by assignee", HELD,
+           reason="Off here. The task board lists the day's care work; group it by horse or person by hand.",
+           prerequisites=("environment_switch",), switch="core.care_views",
+           switched_routes=_r("GET /api/care/views", "PUT /api/care/views/preference"),
+           switched_authority="barn_scope.require_barn_staff; the preference is the reader's own and grants nothing",
+           switched_writers=("care_view_preferences",),
+           on_note="All three views list the same occurrences from one read (also FF-21-R010's views). A horse's "
+                   "location is its stall or active turnout; a planned turnout is shown as a plan, and no stall is "
+                   "made up."),
     Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
            "Care instructions from a recommended supplement, medication or feed", HELD,
            reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "
