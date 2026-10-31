@@ -96,10 +96,11 @@ def seed(db):
         {"id": "ho_done", "barn_id": BARN, "data": {"incoming_staff_user_id": g, "status": "reviewed"}},
     ])
     db.maintenance_issues.insert_many([
+        # Real issues carry their reporter and create request (a unique index once maintenance has run).
         {"id": "mi_open", "barn_id": BARN, "status": "assigned", "assignee": {"user_id": g, "name": g},
-         "target": {"kind": "place", "label": "Wash rack"}},
+         "reporter": {"user_id": "mgr_o"}, "create_request_id": "mi-open", "target": {"kind": "place", "label": "Wash rack"}},
         {"id": "mi_closed", "barn_id": BARN, "status": "closed", "assignee": {"user_id": g, "name": g},
-         "target": {"kind": "place", "label": "Gate"}},
+         "reporter": {"user_id": "mgr_o"}, "create_request_id": "mi-closed", "target": {"kind": "place", "label": "Gate"}},
     ])
     db.training_event_duties.insert_one({"event_id": "ev1", "barn_id": BARN, "sections": [{"key": "arrival", "items": [
         {"id": "dty_a", "label": "Unload horses", "assignee": {"user_id": g}, "status": "open"},
@@ -203,8 +204,9 @@ def test_an_ended_staff_member_can_still_be_previewed(client, db, on):
 
 
 def test_a_second_barn_staff_member_is_previewed_here_and_can_take_work_over(client, db, on):
-    db.account_memberships.insert_one({"user_id": "far_o", "barn_id": BARN, "account_id": BARN, "account_type": "facility",
-                                       "source": "invite", "role": "groom", "membership_status": "active"})
+    db.account_memberships.insert_one({"id": "am_far", "user_id": "far_o", "barn_id": BARN, "account_id": BARN,
+                                       "account_type": "facility", "source": "invite", "role": "groom",
+                                       "membership_status": "active"})
     r = client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": "far_o"})
     assert r.status_code == 200
     assert r.json()["person"]["membership_here"] == "second_barn"
@@ -213,8 +215,9 @@ def test_a_second_barn_staff_member_is_previewed_here_and_can_take_work_over(cli
 
 
 def test_an_ended_second_barn_membership_reads_as_ended_here_and_is_no_candidate(client, db, on):
-    db.account_memberships.insert_one({"user_id": "far_o", "barn_id": BARN, "account_id": BARN, "account_type": "facility",
-                                       "source": "invite", "role": "groom", "membership_status": "ended"})
+    db.account_memberships.insert_one({"id": "am_far_ended", "user_id": "far_o", "barn_id": BARN, "account_id": BARN,
+                                       "account_type": "facility", "source": "invite", "role": "groom",
+                                       "membership_status": "ended"})
     r = client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": "far_o"})
     assert r.status_code == 200
     assert r.json()["person"]["membership_status"] == "ended" and r.json()["person"]["current"] is False
