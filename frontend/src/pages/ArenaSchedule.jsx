@@ -71,6 +71,7 @@ export default function ArenaSchedule() {
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
   const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const savingId = actionEditor.busy ? "pending" : null;
+  const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
 
   const [note, setNote] = useState("");
   const [baseVersion, setBaseVersion] = useState("");
@@ -95,6 +96,9 @@ export default function ArenaSchedule() {
       if (!current()) return;
       setBoard(shareRes.data);
       setRecords(canManage ? (moduleRes.data.records || []) : (shareRes.data.blocks || []).map((row) => ({ id: row.id, data: row })));
+      // Row actions are checked against the version of the list shown: a block added elsewhere on this page must
+      // not leave them refused as "the module changed" (found on staging, 31 Oct).
+      if (canManage) await actionRef.current.refreshSource?.();
     } catch (err) {
       if (current()) setError(err?.response?.data?.detail || "Arena schedule is not available.");
     } finally {

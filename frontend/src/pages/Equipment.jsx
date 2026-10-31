@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Plus, RefreshCw, Search, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
@@ -96,6 +96,7 @@ export default function Equipment() {
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
   const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"equipment",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const {capture, requestConfig} = actionEditor;
+  const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
   const savingId = actionEditor.busy ? "pending" : null;
 
   const load = useCallback(async () => {
@@ -105,6 +106,9 @@ export default function Equipment() {
     try {
       const r = await api.get("/feature-modules/equipment", requestConfig);
       if(current()) setRecords(r.data.records || []);
+      // Row actions are checked against the version of the list shown: an item added (or changed) elsewhere on
+      // this page must not leave them refused as "the module changed" (found on staging, 31 Oct).
+      if(current()) await actionRef.current.refreshSource?.();
     } catch (err) {
       if(current()) setError(err?.response?.data?.detail || "Could not load equipment.");
     } finally {
