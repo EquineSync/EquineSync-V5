@@ -84,6 +84,18 @@ def test_durations_name_only_test_files():
     assert all(v >= 0 for v in durations.values())
 
 
+def test_merge_keeps_one_exit_code_when_every_shard_agrees(tmp_path):
+    _two_shards(tmp_path)
+    (tmp_path / "shard-1" / cs.SHARD_EXIT).write_text("0\n")
+    assert cs.merge(2, tmp_path, FILES)[2] == "0"
+
+
+def test_split_refuses_an_empty_shard(monkeypatch, tmp_path):
+    monkeypatch.setattr(cs, "test_files", lambda: ["test_only.py"])
+    with pytest.raises(SystemExit, match="has no test files"):
+        cs.main(["split", "--shards", "2", "--index", "2", "--out", str(tmp_path / "f.txt")])
+
+
 def test_split_command_writes_the_files_and_the_build_flag(tmp_path):
     out, flags = tmp_path / "files.txt", tmp_path / "github-output"
     holder = next(i for i, b in enumerate(cs.plan(cs.test_files(), cs.load_durations(), 4), 1)
@@ -139,7 +151,7 @@ def _two_shards(tmp_path):
 def test_merge_sums_the_shards(tmp_path):
     _two_shards(tmp_path)
     junit, output, exit_code = cs.merge(2, tmp_path, FILES)
-    assert exit_code == "1"
+    assert exit_code == "shard1=1 shard2=0"
     counts, seconds = cs.parse_summary(output)
     assert counts == {"failed": 1, "passed": 2, "deselected": 3, "warnings": 3, "subtests passed": 4}
     assert seconds == 15.5

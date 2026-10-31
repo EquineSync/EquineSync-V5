@@ -196,7 +196,10 @@ def merge(shards: int, directory: Path, expected_files: Sequence[str]) -> Tuple[
     if missing or extra:
         raise ValueError(f"shard files do not cover the suite exactly: missing={missing[:5]} "
                          f"({len(missing)}) unexpected={extra[:5]} ({len(extra)})")
-    exit_code = "0" if all(code == "0" for code in exits) else next(c for c in exits if c != "0")
+    # One code when every shard agrees; otherwise every shard's, so an interrupted
+    # shard (exit 2) is not hidden behind another shard's ordinary failures (exit 1).
+    exit_code = exits[0] if len(set(exits)) == 1 else " ".join(
+        f"shard{index}={code}" for index, code in enumerate(exits, 1))
     output = "\n".join(outputs) + "\n" + summary_line(counts, seconds) + "\n"
     return merge_junit(junits), output, exit_code
 
@@ -252,6 +255,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not 1 <= args.index <= args.shards:
             raise SystemExit("--index must be between 1 and --shards")
         mine = bins[args.index - 1]
+        if not mine:
+            # pytest with no paths would collect from the repository root instead.
+            raise SystemExit(f"shard {args.index} of {args.shards} has no test files")
         text = "\n".join(mine) + "\n"
         if args.out:
             args.out.write_text(text, encoding="utf-8")

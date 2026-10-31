@@ -11,12 +11,18 @@ from fastapi.testclient import TestClient
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
 
-admin_portal_pkg = types.ModuleType("routes.admin_portal")
-admin_portal_pkg.__path__ = []
-admin_helpers = types.ModuleType("routes.admin_portal._helpers")
-admin_helpers._redact_stripe_in_string = lambda value: value
-sys.modules.setdefault("routes.admin_portal", admin_portal_pkg)
-sys.modules.setdefault("routes.admin_portal._helpers", admin_helpers)
+# Use the real admin-portal package when it imports. A stub left in sys.modules
+# would shadow it for every later test in the same process, and which tests share
+# a process depends on the CI shard plan, not on this file.
+try:
+    import routes.admin_portal._helpers  # noqa: F401
+except ImportError:
+    admin_portal_pkg = types.ModuleType("routes.admin_portal")
+    admin_portal_pkg.__path__ = []
+    admin_helpers = types.ModuleType("routes.admin_portal._helpers")
+    admin_helpers._redact_stripe_in_string = lambda value: value
+    sys.modules.setdefault("routes.admin_portal", admin_portal_pkg)
+    sys.modules.setdefault("routes.admin_portal._helpers", admin_helpers)
 
 from routes.horse_ledger import build_router as build_horse_ledger_router
 
