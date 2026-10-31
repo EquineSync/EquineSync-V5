@@ -83,3 +83,19 @@ test("individual horse owners can discover their permitted lesson view without s
   expect(items.find((item) => item.label === "My Lessons").to).toBe("/my-lessons");
   expect(items.some((item) => ["/lessons", "/riders"].includes(item.to))).toBe(false);
 });
+
+test("an expiring package says when its credits expire, and an expired one says which lessons it still covers", async () => {
+  mockUser.role = "parent";
+  api.get.mockResolvedValue({ data: { ...data, allowances: [
+    { id: "package:soon", rider_id: "rider", kind: "package_credits", label: "Ten lessons", total: 10, remaining: 7, expires_at: "2099-01-01T12:00:00+00:00", expired: false },
+    { id: "package:gone", rider_id: "rider", kind: "package_credits", label: "Five lessons", total: 5, remaining: 2, expires_at: "2026-01-01T12:00:00+00:00", expired: true },
+    { id: "package:never", rider_id: "rider", kind: "package_credits", label: "Old block", total: 3, remaining: 3, expires_at: null, expired: false },
+    { id: "package:broken", rider_id: "rider", kind: "package_credits", label: "Unreadable", total: 4, remaining: 4, expires_at: null, expired: true },
+  ] } });
+  render(view());
+  expect(await screen.findByTestId("my-lessons-expiry-package:soon")).toHaveTextContent(/^These credits cover lessons that start before /);
+  expect(screen.getByTestId("my-lessons-expiry-package:broken")).toHaveTextContent(/needs review/);  // covers nothing, so it must say so
+  expect(screen.getByTestId("my-lessons-expiry-package:gone")).toHaveTextContent(/^Expired .*cover only lessons that started before then\.$/);
+  expect(screen.queryByTestId("my-lessons-expiry-package:never")).not.toBeInTheDocument();
+  expect(screen.getByText("Package credits: 2 remaining of 5.")).toBeInTheDocument();  // the balance stays shown
+});

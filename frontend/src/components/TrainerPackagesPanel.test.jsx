@@ -117,3 +117,108 @@ test("no refund control on a depleted or pending purchase", async () => {
   expect(screen.queryByTestId("trainer-package-refund-tpp_p")).toBeNull();
   expect(screen.getByTestId("trainer-package-sale-refunded-tpp_r")).toHaveTextContent("Refunded $1.07");
 });
+
+describe("credit expiry terms (FF-14-R006)", () => {
+  const withOptions = (available) => api.get.mockImplementation((url) => {
+    if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
+    if (url === "/trainer/packages") return Promise.resolve({ data: [legacyPkg, { ...legacyPkg, id: "tpkg_exp", credit_expiry: { expires: true, expires_after_days: 30, at_expiry: "forfeit", refund_form: null, terms_version: 1 } }] });
+    if (url === "/trainer/packages/terms-options") return Promise.resolve({ data: { credit_expiry: { available, max_days: 1095, at_expiry: ["forfeit", "refund"], refund_forms: ["account_credit", "cash"] } } });
+    return Promise.resolve({ data: [] });
+  });
+  const fill = async () => {
+    await userEvent.click(await screen.findByTestId("trainer-package-new"));
+    await userEvent.type(screen.getByTestId("trainer-package-name"), "Ten lessons");
+    await userEvent.type(screen.getByTestId("trainer-package-proceeds"), "150");
+    await userEvent.type(screen.getByTestId("trainer-package-credits"), "10");
+  };
+  const sent = () => api.post.mock.calls.find(([url]) => url === "/editor-commands/trainer_package/create")?.[1]?.data?.payload;
+  beforeEach(() => api.post.mockImplementation((url,body)=>Promise.resolve({data:{request_id:body.request_id,adapter:"trainer_package",action:"create",state:"completed",result:{id:"package-new"}}})));
+
+  test("while the API does not allow expiry, the form offers none and sends none", async () => {
+    withOptions(false);
+    render(<TrainerPackagesPanel />);
+    await fill();
+    expect(screen.queryByTestId("trainer-package-expiry")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("trainer-package-submit"));
+    await waitFor(() => expect(sent()).toEqual({ name: "Ten lessons", description: null, trainer_proceeds_cents: 15000, lesson_credits: 10 }));
+  });
+
+  test("with expiry offered but unticked, the payload is exactly as before", async () => {
+    withOptions(true);
+    render(<TrainerPackagesPanel />);
+    await fill();
+    expect(await screen.findByTestId("trainer-package-expires")).not.toBeChecked();
+    await userEvent.click(screen.getByTestId("trainer-package-submit"));
+    await waitFor(() => expect(sent()).toEqual({ name: "Ten lessons", description: null, trainer_proceeds_cents: 15000, lesson_credits: 10 }));
+  });
+
+  test("an expired sale with refund terms says the refund is not handled yet", async () => {
+    const sale = { id: "tpp_r", package_name: "Ten lessons", price: 160.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 3,
+      activated_at: "2025-01-01T12:00:00+00:00", credit_expiry: { expires: true, expires_after_days: 30, at_expiry: "refund", refund_form: "cash" },
+      credit_expires_at: "2025-01-31T12:00:00+00:00" };
+    api.get.mockImplementation((url) => {
+      if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
+      if (url === "/trainer/package-purchases") return Promise.resolve({ data: [sale] });
+      return Promise.resolve({ data: [] });
+    });
+    render(<TrainerPackagesPanel />);
+    expect(await screen.findByTestId("trainer-package-sale-expiry-tpp_r")).toHaveTextContent(/Refund due as cash: not handled yet\.$/);
+  });
+
+  test("no refund is shown as due when the expiry is unreadable or nothing is left", async () => {
+    const base = { package_name: "Ten lessons", price: 160.5, status: "active", lesson_credits_total: 10, activated_at: "2025-01-01T12:00:00+00:00",
+      credit_expiry: { expires: true, expires_after_days: 30, at_expiry: "refund", refund_form: "cash" } };
+    const sales = [{ ...base, id: "tpp_u", lesson_credits_remaining: 3, credit_expiry_unreadable: true },
+                   { ...base, id: "tpp_0", lesson_credits_remaining: 0, status: "depleted", credit_expires_at: "2025-01-31T12:00:00+00:00" }];
+    api.get.mockImplementation((url) => {
+      if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
+      if (url === "/trainer/package-purchases") return Promise.resolve({ data: sales });
+      return Promise.resolve({ data: [] });
+    });
+    render(<TrainerPackagesPanel />);
+    expect(await screen.findByTestId("trainer-package-sale-expiry-tpp_u")).toHaveTextContent(/needs review/);
+    expect(screen.getByTestId("trainer-package-sale-expiry-tpp_u")).not.toHaveTextContent(/Refund due/);
+    expect(screen.getByTestId("trainer-package-sale-expiry-tpp_0")).not.toHaveTextContent(/Refund due/);
+  });
+
+  test("unticked sends no terms; ticked defaults to forfeit; a refund needs its form", async () => {
+    withOptions(true);
+    render(<TrainerPackagesPanel />);
+    expect(await screen.findByTestId("trainer-package-terms-tpkg_exp")).toHaveTextContent("Credits expire 30 days after they are issued. Unused credits are then forfeit.");
+    await fill();
+    await userEvent.click(screen.getByTestId("trainer-package-expires"));
+    await userEvent.type(screen.getByTestId("trainer-package-expiry-days"), "90");
+    expect(screen.getByTestId("trainer-package-expiry-forfeit")).toBeChecked();
+    await userEvent.click(screen.getByTestId("trainer-package-expiry-refund"));
+    await userEvent.click(screen.getByTestId("trainer-package-submit"));
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("account credit or cash"));
+    expect(sent()).toBeUndefined();
+    await userEvent.click(screen.getByTestId("trainer-package-refund-credit"));
+    await userEvent.click(screen.getByTestId("trainer-package-submit"));
+    await waitFor(() => expect(sent()).toEqual({ name: "Ten lessons", description: null, trainer_proceeds_cents: 15000, lesson_credits: 10,
+      credit_expiry: { expires: true, expires_after_days: 90, at_expiry: "refund", refund_form: "account_credit" } }));
+  });
+
+  test("days outside 1 to 1095 are refused before anything is sent", async () => {
+    withOptions(true);
+    render(<TrainerPackagesPanel />);
+    await fill();
+    await userEvent.click(await screen.findByTestId("trainer-package-expires"));
+    await userEvent.type(screen.getByTestId("trainer-package-expiry-days"), "1096");
+    await userEvent.click(screen.getByTestId("trainer-package-submit"));
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("1 to 1095 days"));
+    expect(sent()).toBeUndefined();
+  });
+
+  test("a sale shows when its credits expire", async () => {
+    const sale = { id: "tpp_e", package_name: "Ten lessons", price: 160.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 7,
+      credit_expiry: { expires: true, expires_after_days: 30, at_expiry: "forfeit" }, credit_expires_at: "2099-01-01T12:00:00+00:00" };
+    api.get.mockImplementation((url) => {
+      if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
+      if (url === "/trainer/package-purchases") return Promise.resolve({ data: [sale] });
+      return Promise.resolve({ data: [] });
+    });
+    render(<TrainerPackagesPanel />);
+    expect(await screen.findByTestId("trainer-package-sale-expiry-tpp_e")).toHaveTextContent(/^These credits cover lessons that start before /);
+  });
+});

@@ -22,6 +22,7 @@ import TodayGroup from "../components/today/TodayGroup";
 import OperationalResources from "../components/OperationalResources";
 import { feedInstructionBinding } from "../hooks/useFeedInstructionReview";
 import DayPlanCard from "../components/DayPlanCard";
+import ShiftChangesCard from "../components/ShiftChangesCard";
 
 /**
  * Today — the unified operational hub. State + composition only; visual
@@ -255,6 +256,7 @@ export default function Today() {
       </nav>
       <OperationalResources user={scope.user} barnId={scope.barnId} locked={scope.locked} />
       <DayPlanCard />
+      <ShiftChangesCard />
 
       {/* Filter / bulk toolbar — chips bumped to ≥44px tap-zone for one-handed mobile use */}
       <div className="sticky top-[64px] z-10 -mx-5 lg:mx-0 px-5 lg:px-0 py-3 mb-5 bg-equine-black/85 backdrop-blur-md border-b border-equine-hairline">

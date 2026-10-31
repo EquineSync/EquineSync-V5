@@ -346,6 +346,10 @@ jobs:
       - name: Build
         run: npm run build
 
+      # FF-44-R001: every build publishes its commit (frontend/scripts/write-version.js).
+      - name: Verify the build published version.json
+        run: python3 -c "import json; d = json.load(open('build/version.json')); assert set(d) == {'commit', 'ref', 'vercel_env', 'built_at'}, d"
+
       - name: Summarize
         if: always()
         working-directory: .

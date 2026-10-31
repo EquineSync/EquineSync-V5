@@ -12,6 +12,7 @@ import { ShoppingBag } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
+import { describeTerms, purchaseExpiry } from "../lib/packageExpiry";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
@@ -109,6 +110,7 @@ export default function TrainerPackagesShop({ className = "" }) {
                 <div className="text-equine-ivory text-[15px]">{p.name}</div>
                 <div className="text-[12px] text-equine-platinum/55 mt-0.5">{p.trainer_name || "Trainer"} · {p.lesson_credits} lesson credit{p.lesson_credits === 1 ? "" : "s"}</div>
                 {p.description && <div className="text-[12.5px] text-equine-platinum/65 mt-1">{p.description}</div>}
+                {describeTerms(p.credit_expiry) && <div className="text-[12.5px] text-equine-platinum/80 mt-1" data-testid={`shop-package-terms-${p.id}`}>{describeTerms(p.credit_expiry)}</div>}
               </div>
               <div className="text-right shrink-0">
                 <div className="font-display text-xl text-equine-ivory mb-1">{money(p.price)}</div>
@@ -129,8 +131,10 @@ export default function TrainerPackagesShop({ className = "" }) {
           <div className="label-eyebrow mb-2">Your purchases</div>
           <div className="space-y-2">
             {purchases.map((s) => (
-              <div key={s.id} className="py-2 hairline flex items-center justify-between gap-3 text-[13px]" data-testid={`shop-purchase-${s.id}`}>
-                <div className="text-equine-silver/85">{s.package_name} <span className="text-equine-platinum/55">· {money(s.price)}</span></div>
+              <div key={s.id} className="py-2 hairline flex flex-wrap items-center justify-between gap-3 text-[13px]" data-testid={`shop-purchase-${s.id}`}>
+                <div className="text-equine-silver/85">{s.package_name} <span className="text-equine-platinum/55">· {money(s.price)}</span>
+                  {purchaseExpiry(s) && <div className={`text-[12px] mt-0.5 ${purchaseExpiry(s).expired ? "text-equine-amber" : "text-equine-platinum/55"}`} data-testid={`shop-purchase-expiry-${s.id}`}>{purchaseExpiry(s).text}</div>}
+                </div>
                 <div className="flex items-center gap-2">
                   <span className="text-equine-platinum/65">{s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
                   <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>

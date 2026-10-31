@@ -71,6 +71,7 @@
   "scripts": {
     "start": "craco start",
     "build": "craco build",
+    "postbuild": "node scripts/write-version.js",
     "test": "craco test"
   },
   "browserslist": {

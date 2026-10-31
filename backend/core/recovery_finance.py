@@ -12,7 +12,8 @@ from core.tenancy import barn_filter, resolve_barn_id
 FORM_FIELDS = {
     'finance_catalog': {'draft', 'editing'},
     'finance_recurring': {'form', 'picked', 'move', 'open', 'moveOpen'},
-    'trainer_package': {'name', 'description', 'proceeds', 'lesson_credits'},
+    'trainer_package': {'name', 'description', 'proceeds', 'lesson_credits',
+                        'expires', 'expires_after_days', 'at_expiry', 'refund_form'},  # FF-14-R006 credit expiry
     'trainer_package_refund': {'credits', 'reason'},
     'billing_revoke': {'reasons'},
     'lesson_completion': set(),

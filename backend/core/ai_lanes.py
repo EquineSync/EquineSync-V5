@@ -36,7 +36,7 @@ def _admitted() -> List[Dict[str, Any]]:
     from core import billing_responsibility as br
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
-    from core import ai_day_plan, ai_horse_week, ai_lesson_prep
+    from core import ai_day_plan, ai_horse_week, ai_lesson_prep, ai_shift_changes
     from core import ai_equipment_comparison
 
     draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"})
@@ -85,6 +85,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
          "reviewer": "the reader, privately", "roles": sorted(ai_day_plan.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_day_plan.FEATURE,
+         "manual_path": "/today", "entry": "/today"},
+        # FF-38-R011, Barn Operations package B4 (founder B20, 27 Oct 2026).
+        {"id": "shift_changes_summary", "label": "Feed and turnout changes since yesterday",
+         "task": "Summarize the recorded feed, hay and turnout changes since the start of yesterday (care-plan versions, profile edits, meal switches, turnout and stall plan changes) into short points, each citing its record. No feeding advice.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
+         "reviewer": "the reader, privately", "roles": sorted(ai_shift_changes.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_shift_changes.FEATURE,
          "manual_path": "/today", "entry": "/today"},
         # FF-38-R011, Trainer package T1 (founder B20/B21, 27 Oct 2026).
         {"id": "lesson_prep_summary", "label": "Lesson prep note",
@@ -146,7 +153,7 @@ NOT_ADMITTED = (
     # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
     # becomes its own lane above as it is built; the family itself never does.
     _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T2 and T3 (T1 is lesson_prep_summary, T4 is lesson_schedule_proposal)"),
-    _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 to B4 (B1 is day_plan_summary)"),
+    _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 and B3 (B1 is day_plan_summary, B4 is shift_changes_summary)"),
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
             "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
     _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
@@ -299,6 +306,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import schedule_change_proposals
             if not schedule_change_proposals.apply_enabled():
                 state, reason = "not_activated", "This optional lane is off here. Rescheduling from the lesson list remains available."
+        if lane["id"] == "shift_changes_summary":
+            from core import ai_features, ai_shift_changes
+            if not ai_features.enabled(ai_shift_changes.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. The horse care pages remain available."
         if lane["id"] == "day_plan_summary":
             from core import ai_day_plan, ai_features
             if not ai_features.enabled(ai_day_plan.FEATURE):

@@ -14,8 +14,9 @@ one of three things, each kept as its own kind:
 A request may name up to five of the horse's documents the requester uploaded
 (today the horse documents module holds compliance documents only: Coggins,
 CVI and vaccination certificates); the details text carries anything else.
-An owner sees the barn's offered services, name and listed price only, to
-choose from.
+An owner sees the barn's one-off offered services, name and listed price only,
+to choose from; monthly or recurring items (board and the like) are not
+requestable here (founder, 31 Oct 2026).
 
 Submitting records the request and nothing else: it never changes a care
 plan, books a service, creates a charge or sends anything. Review and its
@@ -146,7 +147,7 @@ async def _clean(db, user, horse, barn_id, body: Dict[str, Any]) -> Dict[str, An
             from routes.billing import CATALOG_COLLECTION, catalog_view
             row = await db[CATALOG_COLLECTION].find_one({"id": s["catalog_item_id"], "barn_id": barn_id}, {"_id": 0})
             item = catalog_view(row) if row else None
-            if not item or not item.get("active"):
+            if not item or not item.get("active") or not _one_off(item):
                 raise _bad("That service is not offered here.", "care_request_unknown_service")
             out["service"] = {"kind": "offered", "catalog_item_id": item["id"], "description": item["description"]}
             out["price"] = {"state": "listed", "amount": item["unit_amount"],
@@ -238,6 +239,14 @@ async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> 
     return [view(r) for r in rows]
 
 
+def _one_off(item: Dict[str, Any]) -> bool:
+    """Founder, 31 Oct 2026: owners ask for one-off services only. Monthly or recurring items (board
+    and the like) change through barn management."""
+    if item.get("category") == "board":  # a board level, however its billing kind is set
+        return False
+    return (item.get("billing_kind") or "per_occurrence") == "per_occurrence"
+
+
 async def offered_services(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> List[Dict[str, Any]]:
     """The barn's offered services an owner can ask for: name and listed price only (not a quote)."""
     from routes.billing import CATALOG_COLLECTION, catalog_view
@@ -246,4 +255,4 @@ async def offered_services(db, *, user: Dict[str, Any], barn_id: str, horse_id: 
     rows = await db[CATALOG_COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
     items = [catalog_view(r) for r in rows]
     return sorted(({"catalog_item_id": i["id"], "description": i["description"], "listed_amount": i["unit_amount"]}
-                   for i in items if i.get("active")), key=lambda i: str(i["description"] or "").lower())
+                   for i in items if i.get("active") and _one_off(i)), key=lambda i: str(i["description"] or "").lower())

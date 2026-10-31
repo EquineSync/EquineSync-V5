@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import LessonPreparation from "../components/LessonPreparation";
+import { purchaseExpiry } from "../lib/packageExpiry";
 
 const FAMILY_ROLES = new Set(["parent", "rider", "horse_owner"]);
 const when = (value) => {
@@ -66,7 +67,8 @@ function MyLessonsWorkspace() {
               {allowances.length === 0 ? <p>No current allowance information is available here. Your trainer can confirm your lesson arrangement.</p> : <ul className="space-y-3">
                 {allowances.map((row) => <li key={row.id} className="border border-equine-cloud rounded-xl p-4">
                   <p className="font-medium">{row.label}</p>
-                  {row.kind === "package_credits" ? <p>Package credits: {row.remaining} remaining of {row.total}.</p>
+                  {row.kind === "package_credits" ? <><p>Package credits: {row.remaining} remaining of {row.total}.</p>
+                    {purchaseExpiry(row) && <p className={purchaseExpiry(row).expired ? "text-sm text-equine-amber" : "text-sm text-equine-inkMuted"} data-testid={`my-lessons-expiry-${row.id}`}>{purchaseExpiry(row).text}</p>}</>
                     : <><p>Contract allowance: {row.count} {row.unit} {row.period === "weekly" ? "per week" : row.period === "monthly" ? "per month" : "for the contract term"}.</p>
                       <p className="text-sm text-equine-inkMuted">This is the included contract allowance. A remaining balance is not calculated here.</p></>}
                 </li>)}
