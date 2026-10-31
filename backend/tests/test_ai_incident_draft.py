@@ -170,3 +170,12 @@ def test_a_device_clock_that_is_not_now_anywhere_is_refused(on, now_local):
     _, extractor, client = setup()
     made = client.post(ROOT + "/prepare", json={"request_id": "incident-request-5", "horse_id": "h1", "words": WORDS, "now_local": now_local})
     assert made.status_code == 422 and extractor.calls == []
+
+
+def test_the_device_clock_reaches_the_prompt_and_a_late_replay_still_answers(on):
+    _, extractor, client = setup()
+    first = prepare(client)
+    assert json.loads(extractor.calls[0]["text"])["now_local"] == local()
+    stale = client.post(ROOT + "/prepare", json={"request_id": "incident-request-1", "horse_id": "h1", "words": WORDS,
+                                                 "now_local": "2020-01-01T00:00"})  # a retry long after the first press
+    assert stale.status_code == 201 and stale.json()["job"]["id"] == first.json()["job"]["id"] and len(extractor.calls) == 1

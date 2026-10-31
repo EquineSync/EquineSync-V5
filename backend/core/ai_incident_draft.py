@@ -129,7 +129,6 @@ class Drafts:
         from core.ai_minor_names import barn_minor_names, redactor
         from routes.ai_assistant import DraftJobCreateIn
         actor = await current_incident_actor(self.db, user, body.horse_id)
-        now = _device_now(body.now_local)
         clean = redactor(await barn_minor_names(self.db, actor))
         # Redacted in full, never cut: "the rider" is longer than most names it replaces.
         words = clean(body.words, len(body.words) * 5)
@@ -142,6 +141,9 @@ class Drafts:
             if prior.get("source_type") != SOURCE_TYPE or ctx.get("horse_id") != body.horse_id or ctx.get("words_sha256") != digest(words):
                 fail("That request id belongs to a different draft.")
             return await self.read(user, prior["id"])
+        # The device clock is checked only for a new draft: a replay answers with the job already made,
+        # however long ago its request was first sent.
+        _device_now(body.now_local)
         barn_id = resolve_barn_id(actor)
         horse = await self.db.horses.find_one({"id": body.horse_id, "barn_id": barn_id}, {"_id": 0, "name": 1, "barn_name": 1}) \
             if body.horse_id else None
