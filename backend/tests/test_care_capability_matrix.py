@@ -30,7 +30,7 @@ CARE_MODULES = {"routes.care", "routes.horse_ledger", "routes.horse_feed", "task
                 "routes.care_preparations", "routes.care_help", "routes.specialist_incidents",
                 "routes.care_task_corrections", "routes.care_recurrence",
                 "routes.care_item_instructions", "routes.care_views", "routes.care_owner_requests",
-                "routes.care_wellness_pulse"}
+                "routes.care_wellness_pulse", "routes.care_staff_notes"}
 CARE_OPERATION_PREFIXES = ("/api/incidents", "/api/safety-stops", "/api/lessons/{lesson_id}/safety-stop",
                            "/api/service-requests")
 # Every editor-command adapter is either Care (its routes are matrix rows) or
@@ -142,7 +142,8 @@ SWITCHED = {"record_preparation": ("CARE_PREPARATION_ENABLED", "routes.care_prep
             "recommended_item_instructions": ("CARE_ITEM_INSTRUCTIONS_ENABLED", "routes.care_item_instructions"),
             "care_views": ("CARE_VIEWS_ENABLED", "routes.care_views"),
             "typed_owner_requests": ("CARE_OWNER_REQUESTS_ENABLED", "routes.care_owner_requests"),
-            "owner_wellness_pulse": ("CARE_WELLNESS_PULSE_ENABLED", "routes.care_wellness_pulse")}
+            "owner_wellness_pulse": ("CARE_WELLNESS_PULSE_ENABLED", "routes.care_wellness_pulse"),
+            "staff_notes": ("CARE_STAFF_NOTES_ENABLED", "routes.care_staff_notes")}
 
 
 @pytest.mark.parametrize("row_id", sorted(SWITCHED))
