@@ -248,3 +248,155 @@ def test_the_owner_side_reads_the_words_whether_or_not_they_are_shared(client, i
     out = client.get("/api/horses/ws-h1/provider-visits", headers=h(OWNER))
     item = next(v for v in out.json()["items"] if v["id"] == visit["id"])
     assert {k: item["result"][k] for k in WORDS} == WORDS and "shared_words" not in item["result"]
+
+
+# --- review round 1: Care is answered first, and Providers never runs ahead of it -----------------------------------
+
+def _flaky(monkeypatch, name, fail_times=1, exc=None):
+    from fastapi import HTTPException
+    from core import care_provider_visits as care
+    real, calls = getattr(care, name), {"n": 0}
+
+    async def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] <= fail_times:
+            raise exc or HTTPException(409, {"code": "provider_visit_entry_busy", "message": "busy"})
+        return await real(*a, **k)
+    monkeypatch.setattr(care, name, flaky)
+    return calls
+
+
+def test_a_withdrawal_care_refused_changes_nothing_and_its_retry_takes_the_words_back(
+        client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    _flaky(monkeypatch, "withdraw_approved_words")
+    assert withdraw(client, OWNER, visit).status_code == 409             # Care was busy: nothing changed
+    item, _ = managed(client, visit["id"])
+    assert item["result"]["notes"] == WORDS["notes"]                     # still shared, as Care still shows it
+    assert notices(db, "withdrawn") == []
+    out = withdraw(client, OWNER, visit)
+    assert out.status_code == 200 and out.json()["withdrawn"] is True
+    assert not any(w in str(ledger(client)) for w in WORDS.values())
+    item, text = managed(client, visit["id"])
+    assert WORDS["notes"] not in text
+    assert len(notices(db, "withdrawn")) == 1
+    assert db.audit_log.count_documents({"action": "provider_visit.words_withdrawn"}) == 1
+
+
+def test_a_retry_of_a_withdrawn_share_never_shares_the_words_again(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    assert share(client, OWNER, visit, operation_id="ws-op-late-01").status_code == 200
+    assert withdraw(client, OWNER, visit).json()["withdrawn"] is True
+    late = share(client, OWNER, visit, operation_id="ws-op-late-01")
+    assert late.status_code == 409 and late.json()["detail"]["code"] == "provider_visit_approval_withdrawn"
+    assert db.provider_visit_word_shares.count_documents({"status": "active"}) == 0
+    assert not any(w in str(ledger(client)) for w in WORDS.values())
+    assert len(notices(db, "shared")) == 1
+
+
+def test_a_share_care_did_not_take_shows_nowhere_and_its_retry_finishes_it_once(
+        client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    _flaky(monkeypatch, "share_approved_words")
+    assert share(client, OWNER, visit, operation_id="ws-op-busy-01").status_code == 409
+    item, text = managed(client, visit["id"])
+    assert WORDS["notes"] not in text                                    # pending: shown nowhere
+    assert notices(db, "shared") == [] and db.audit_log.count_documents({"action": "provider_visit.words_shared"}) == 0
+    out = share(client, OWNER, visit, operation_id="ws-op-busy-01")
+    assert out.status_code == 200 and out.json()["replayed"] is False and out.json()["ledger"] == "shared"
+    item, _ = managed(client, visit["id"])
+    assert item["result"]["notes"] == WORDS["notes"] and WORDS["notes"] in str(ledger(client))
+    assert len(notices(db, "shared")) == 1
+    assert db.audit_log.count_documents({"action": "provider_visit.words_shared"}) == 1
+
+
+def test_a_pending_share_can_be_withdrawn_and_the_provider_is_not_told_of_a_share_that_never_stood(
+        client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    _flaky(monkeypatch, "share_approved_words")
+    assert share(client, OWNER, visit).status_code == 409
+    out = withdraw(client, OWNER, visit)
+    assert out.status_code == 200 and out.json()["withdrawn"] is True
+    assert notices(db, "shared") == [] and notices(db, "withdrawn") == []
+    assert share(client, OWNER, visit).status_code == 200                # a fresh share works afterwards
+
+
+def test_a_ledger_that_lags_behind_takes_the_share_when_it_catches_up(client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    calls = _flaky(monkeypatch, "record_completed_visit", exc=RuntimeError("database unreachable"))
+    result(client, v1, notes="Second look: fine", corrects_version=1, operation_id="ws-op-lag-001")
+    assert calls["n"] == 1 and db.horse_provider_visit_entries.find_one({})["result_version"] == 1
+    out = share(client, OWNER, visit, version=2)
+    assert out.status_code == 200 and out.json()["ledger"] == "behind"
+    item, _ = managed(client, visit["id"])
+    assert item["result"]["notes"] == "Second look: fine"
+    result(client, v1, notes="Second look: fine", corrects_version=1, operation_id="ws-op-lag-001")  # the heal
+    assert "Second look: fine" in str(ledger(client))
+
+
+def test_withdrawal_stays_open_while_sharing_is_switched_off(client, isolated_app_database, on, monkeypatch):
+    seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    assert share(client, OWNER, visit).status_code == 404
+    out = withdraw(client, OWNER, visit)
+    assert out.status_code == 200 and out.json()["withdrawn"] is True
+    assert not any(w in str(ledger(client)) for w in WORDS.values())
+
+
+def test_an_active_leasee_reads_the_words_but_cannot_share_them(client, isolated_app_database, on):
+    from datetime import datetime, timedelta, timezone
+    db = seed(isolated_app_database)
+    ROLES["ws-lessee"] = "horse_owner"
+    try:
+        db.users.insert_one({"id": "ws-lessee", "barn_id": BARN, "role": "horse_owner", "full_name": "Ws-Lessee",
+                             "email": "ws-lessee@example.invalid", "email_verified": True,
+                             "account_status": "active", "role_status": "active"})
+        db.account_memberships.insert_one({"id": "m-ws-lessee", "user_id": "ws-lessee", "account_id": BARN,
+                                           "barn_id": BARN, "account_type": "facility", "role": "horse_owner",
+                                           "role_status": "active", "membership_status": "active"})
+        db.horses.update_one({"id": "ws-h1"}, {"$set": {"lessee_user_ids": ["ws-lessee"]}})
+        db.horse_access_grants.insert_one({
+            "id": "ws-lease", "barn_id": BARN, "horse_id": "ws-h1", "grant_type": "lessee",
+            "grantee_user_id": "ws-lessee", "status": "active", "scope": ["read", "request"],
+            "ends_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()})
+        visit = plan(client)
+        result(client, visit)
+        reads = client.get("/api/horses/ws-h1/provider-visits", headers=h("ws-lessee"))
+        assert reads.status_code == 200 and WORDS["notes"] in reads.text      # the leasee reads (founder Q2)
+        assert share(client, "ws-lessee", visit).status_code == 404           # and does not decide (lead L1)
+        assert withdraw(client, "ws-lessee", visit).status_code == 404
+    finally:
+        ROLES.pop("ws-lessee", None)
+
+
+def test_on_a_group_visit_a_share_is_one_horses_words_only(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.horses.insert_one({"id": "ws-h3", "barn_id": BARN, "name": "Duke", "owner_id": OWNER})
+    db.horse_provider_assignments.insert_one({"id": "ws-a-ws-h3", "horse_id": "ws-h3", "barn_id": BARN,
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    out = client.post("/api/service-provider/visits", headers=h(VET),
+                      json={"horse_ids": ["ws-h1", "ws-h3"], "category": "vet", "service": "Spring vaccines",
+                            "timing": {"mode": "day", "day": "2026-10-20"}})
+    assert out.status_code == 201, out.text
+    visit = out.json()
+    v = result(client, visit)
+    result(client, v, horse="ws-h3", notes="Duke's own note", expected_revision=v["revision"])
+    assert share(client, OWNER, visit).status_code == 200                 # Bella's result only
+    bella, _ = managed(client, visit["id"])
+    assert bella["result"]["notes"] == WORDS["notes"]
+    duke, text = managed(client, visit["id"], "ws-h3")
+    assert "Duke's own note" not in text and "notes" not in duke["result"]

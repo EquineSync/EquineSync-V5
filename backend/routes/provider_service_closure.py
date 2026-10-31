@@ -8,9 +8,12 @@ The horse's current adult owner, or a minor owner's verified guardian:
   POST /horses/{horse_id}/provider-visits/{visit_id}/question    ask the visit's provider (a message)
   POST /horses/{horse_id}/provider-visits/{visit_id}/concern     raise a concern (a service complaint)
 
-Behind ``PROVIDER_FEATURES=word_sharing`` as well as ``provider_visits`` (FF-46-R008-F1; core/provider_word_sharing.py):
+FF-46-R008-F1 (core/provider_word_sharing.py), with ``provider_visits``:
   POST /horses/{horse_id}/provider-visits/{visit_id}/share-words            the owner side shares one result's words
-  POST /horses/{horse_id}/provider-visits/{visit_id}/share-words/withdraw   and withdraws them
+                                                                             (also needs ``word_sharing``)
+  POST /horses/{horse_id}/provider-visits/{visit_id}/share-words/withdraw   and withdraws them (open while
+                                                                             ``word_sharing`` is off, so shared
+                                                                             words can always be taken back)
 """
 from __future__ import annotations
 
@@ -55,6 +58,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     sharing = [Depends(_sharing)]
 
+    def _withdrawing() -> None:
+        # Withdrawal stays open while sharing is switched off, so words already shared can always be taken back.
+        if not pv.enabled():
+            raise HTTPException(404, "Not found")
+
     @router.post("/horses/{horse_id}/provider-visits/{visit_id}/share-words", dependencies=sharing)
     async def share_words(horse_id: str, visit_id: str, body: ShareWordsIn, request: Request,
                           user=Depends(get_current_user)):
@@ -70,7 +78,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                          "acting_for_minor": out["share"]["acting_for_minor"]})
         return out
 
-    @router.post("/horses/{horse_id}/provider-visits/{visit_id}/share-words/withdraw", dependencies=sharing)
+    @router.post("/horses/{horse_id}/provider-visits/{visit_id}/share-words/withdraw",
+                 dependencies=[Depends(_withdrawing)])
     async def withdraw_words(horse_id: str, visit_id: str, request: Request, user=Depends(get_current_user)):
         out = await ws.withdraw(db, user, visit_id=visit_id, horse_id=horse_id)
         if out["withdrawn"]:

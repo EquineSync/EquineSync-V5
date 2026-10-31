@@ -37,7 +37,9 @@ from core import provider_visits as pv
 
 FEATURE = "word_sharing"
 COLLECTION = "provider_visit_word_shares"
-ACTIVE, WITHDRAWN = "active", "withdrawn"
+# A share is written ``pending``, becomes ``active`` only once Care has answered, and ends ``withdrawn`` (or
+# ``failed`` when the result moved on before the ledger took it). Only an active share shows anywhere.
+PENDING, ACTIVE, WITHDRAWN, FAILED = "pending", "active", "withdrawn", "failed"
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 
 
@@ -50,10 +52,12 @@ def _now() -> str:
 
 
 async def ensure_indexes(db) -> None:
-    # One standing share per horse's result version; withdrawn ones are history.
+    # One pending-or-active share per horse's result version (``holds``); an operation id names one share ever.
     await db[COLLECTION].create_index(
-        [("visit_id", 1), ("horse_id", 1), ("result_version", 1)], name="word_share_one_active",
-        unique=True, partialFilterExpression={"status": ACTIVE})
+        [("visit_id", 1), ("horse_id", 1), ("result_version", 1)], name="word_share_one_holding",
+        unique=True, partialFilterExpression={"holds": True})
+    await db[COLLECTION].create_index([("operation_id", 1)], name="word_share_operation", unique=True,
+                                      partialFilterExpression={"operation_id": {"$type": "string"}})
     await db[COLLECTION].create_index([("visit_id", 1), ("horse_id", 1)], name="word_share_by_visit_horse")
 
 
@@ -62,13 +66,18 @@ def _latest(visit: Dict[str, Any], horse_id: str) -> Optional[Dict[str, Any]]:
     return max(mine, key=lambda r: r.get("version") or 0) if mine else None
 
 
+def _version(visit: Dict[str, Any], horse_id: str, version: Any) -> Dict[str, Any]:
+    return next((r for r in visit.get("results") or [] if r.get("horse_id") == horse_id
+                 and r.get("version") == version), {})
+
+
 def _words(result: Dict[str, Any]) -> Dict[str, Any]:
     return {k: result.get(k) for k in pv.PROVIDER_WORDS}
 
 
 def _view(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: row.get(k) for k in ("id", "visit_id", "horse_id", "barn_id", "result_version", "status", "approved_at",
-                                    "withdrawn_at")} | {"acting_for_minor": bool(row.get("acting_for"))}
+    return {k: row.get(k) for k in ("id", "visit_id", "horse_id", "barn_id", "result_version", "status",
+                                    "approved_at", "withdrawn_at")} | {"acting_for_minor": bool(row.get("acting_for"))}
 
 
 async def standing(db, rows: Iterable[Dict[str, Any]], horse_id: str) -> Dict[str, Dict[str, Any]]:
@@ -113,6 +122,10 @@ def _care_code(exc: HTTPException) -> Optional[str]:
     return exc.detail.get("code") if isinstance(exc.detail, dict) else None
 
 
+def _conflict(code: str, message: str) -> HTTPException:
+    return HTTPException(409, {"code": code, "message": message})
+
+
 async def _to_ledger(db, share: Dict[str, Any], words: Dict[str, Any]) -> str:
     """Give Care the share. ``absent`` while the visit has no ledger entry (``ledger_share`` adds it when one is
     written); any other refusal is Care's answer and is raised."""
@@ -134,6 +147,27 @@ async def _to_ledger(db, share: Dict[str, Any], words: Dict[str, Any]) -> str:
     return "shared"
 
 
+async def _holding(db, user_id: str, where: Dict[str, Any], operation_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The share this request continues, if any: one with its operation id (in any state), or this decider's own
+    pending-or-active share on the same version. Another decider's holding share, a reused operation id, or a
+    withdrawn one is refused."""
+    if operation_id:
+        prior = await db[COLLECTION].find_one({"operation_id": operation_id}, {"_id": 0})
+        if prior:
+            if prior.get("approved_by") != user_id or any(prior.get(k) != v for k, v in where.items()):
+                raise _conflict("provider_visit_operation_reused", "That operation id names another share.")
+            if prior.get("status") == WITHDRAWN:
+                raise _conflict("provider_visit_approval_withdrawn", "This share was withdrawn. Share again.")
+            if prior.get("status") == FAILED:
+                raise _conflict("provider_visit_share_version_mismatch",
+                                "That is not this horse's latest result. Review the latest one.")
+            return prior
+    holder = await db[COLLECTION].find_one({**where, "holds": True}, {"_id": 0})
+    if holder and holder.get("approved_by") != user_id:
+        raise _conflict("provider_visit_words_already_shared", "These words are already shared.")
+    return holder
+
+
 async def share(db, user: Dict[str, Any], *, visit_id: str, horse_id: str, result_version: Any,
                 operation_id: Optional[str] = None) -> Dict[str, Any]:
     """The owner side shares this horse's result at ``result_version``: the latest, completed result only."""
@@ -144,75 +178,98 @@ async def share(db, user: Dict[str, Any], *, visit_id: str, horse_id: str, resul
     visit, horse = await _visit_and_horse(db, visit_id, horse_id)
     acting_for = await _decider(db, user, visit, horse)
     await ensure_indexes(db)
+    where = {"visit_id": visit_id, "horse_id": horse_id, "result_version": result_version}
+    row = await _holding(db, user["id"], where, operation_id)
     latest = _latest(visit, horse_id)
-    if not latest or latest.get("version") != result_version:
-        raise HTTPException(409, {"code": "provider_visit_share_version_mismatch",
-                                  "message": "That is not this horse's latest result. Review the latest one."})
-    if latest.get("outcome") != "completed":
-        raise HTTPException(409, {"code": "provider_visit_share_not_completed",
-                                  "message": "Only a completed result can be shared."})
-    words = _words(latest)
-    if not any(isinstance(v, str) and v.strip() for v in words.values()):
-        raise HTTPException(422, {"code": "provider_visit_no_words", "message": "There are no words to share."})
-    where = {"visit_id": visit_id, "horse_id": horse_id, "result_version": result_version, "status": ACTIVE}
-    row = {"id": "pvws_" + uuid.uuid4().hex, **where, "barn_id": visit.get("barn_id"),
-           "provider_user_id": visit.get("provider_user_id"),
-           "fields": [k for k in pv.PROVIDER_WORDS if isinstance(words.get(k), str) and words[k].strip()],
-           "approved_by": user["id"], "acting_for": acting_for, "approved_at": _now(), "operation_id": operation_id,
-           "withdrawn_by": None, "withdrawn_at": None}
-    from pymongo.errors import DuplicateKeyError
-    try:
-        await db[COLLECTION].insert_one(dict(row))
-        created = True
-    except DuplicateKeyError:
-        row = await db[COLLECTION].find_one(where, {"_id": 0})
-        created = False
-        if not row or not (operation_id and row.get("operation_id") == operation_id
-                           and row.get("approved_by") == user["id"]):
-            raise HTTPException(409, {"code": "provider_visit_words_already_shared",
-                                      "message": "These words are already shared."})
+    if not row:
+        if not latest or latest.get("version") != result_version:
+            raise _conflict("provider_visit_share_version_mismatch",
+                            "That is not this horse's latest result. Review the latest one.")
+        if latest.get("outcome") != "completed":
+            raise _conflict("provider_visit_share_not_completed", "Only a completed result can be shared.")
+        words = _words(latest)
+        if not any(isinstance(v, str) and v.strip() for v in words.values()):
+            raise HTTPException(422, {"code": "provider_visit_no_words", "message": "There are no words to share."})
+        row = {"id": "pvws_" + uuid.uuid4().hex, **where, "status": PENDING, "holds": True,
+               "barn_id": visit.get("barn_id"), "provider_user_id": visit.get("provider_user_id"),
+               "fields": [k for k in pv.PROVIDER_WORDS if isinstance(words.get(k), str) and words[k].strip()],
+               "approved_by": user["id"], "acting_for": acting_for, "approved_at": _now(),
+               "operation_id": operation_id, "withdrawn_by": None, "withdrawn_at": None}
+        from pymongo.errors import DuplicateKeyError
+        try:
+            await db[COLLECTION].insert_one(dict(row))
+        except DuplicateKeyError:   # a concurrent share for this version or operation id won
+            row = await _holding(db, user["id"], where, operation_id)
+            if not row:
+                raise _conflict("provider_visit_words_already_shared", "These words are already shared.")
     row.pop("_id", None)
+    if not latest or latest.get("version") != result_version or latest.get("outcome") != "completed":
+        # An earlier share on a result since corrected no longer stands; it is never replayed as if it did.
+        raise _conflict("provider_visit_share_version_mismatch",
+                        "That is not this horse's latest result. Review the latest one.")
+    if row.get("status") == ACTIVE:
+        return {"share": _view(row), "ledger": "replayed", "replayed": True}
+    # Pending: Care first, then active. A failure leaves it pending, shown nowhere, and a retry resumes it.
     try:
-        ledger = await _to_ledger(db, row, words)
+        ledger = await _to_ledger(db, row, _words(_version(visit, horse_id, result_version)))
     except HTTPException as exc:
-        if created and _care_code(exc) in ("provider_visit_share_version_mismatch", "provider_visit_retracted"):
-            # The result moved on between the check and the ledger: nothing was shared.
-            await db[COLLECTION].delete_one({"id": row["id"], "status": ACTIVE})
-        raise
-    if created:
-        await _tell_provider(db, row, horse, shared=True)
-    return {"share": _view(row), "ledger": ledger, "replayed": not created}
+        if _care_code(exc) not in ("provider_visit_share_version_mismatch", "provider_visit_retracted"):
+            raise
+        fresh = await db[pv.COLLECTION].find_one({"id": visit_id}, {"_id": 0}) or {}
+        now_latest = _latest(fresh, horse_id) or {}
+        if now_latest.get("version") == result_version and now_latest.get("outcome") == "completed":
+            ledger = "behind"   # the ledger has not caught up with this result; its next write takes the share
+        else:   # the result moved on: nothing was shared
+            await db[COLLECTION].update_one({"id": row["id"], "status": PENDING},
+                                            {"$set": {"status": FAILED}, "$unset": {"holds": ""}})
+            raise
+    moved = await db[COLLECTION].find_one_and_update(
+        {"id": row["id"], "status": PENDING}, {"$set": {"status": ACTIVE, "activated_at": _now()}},
+        projection={"_id": 0}, return_document=True)
+    if not moved:   # withdrawn while Care was answering, or another retry activated it
+        again = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or {}
+        if again.get("status") != ACTIVE:
+            raise _conflict("provider_visit_approval_withdrawn", "This share was withdrawn. Share again.")
+        return {"share": _view(again), "ledger": ledger, "replayed": True}
+    await _tell_provider(db, moved, horse, shared=True)
+    return {"share": _view(moved), "ledger": ledger, "replayed": False}
 
 
 async def withdraw(db, user: Dict[str, Any], *, visit_id: str, horse_id: str) -> Dict[str, Any]:
-    """Any current decider withdraws the standing share on this horse's part of the visit."""
+    """Any current decider withdraws the share on this horse's part of the visit. Care first: its withdrawal is
+    kept even before a ledger entry exists and repeats safely, so a failure here changes nothing and a retry
+    finishes the job; asking again re-sends Care the last withdrawal."""
     visit, horse = await _visit_and_horse(db, visit_id, horse_id)
     await _decider(db, user, visit, horse)
-    row = await db[COLLECTION].find_one({"visit_id": visit_id, "horse_id": horse_id, "status": ACTIVE}, {"_id": 0},
+    from core import care_provider_visits as care
+    row = await db[COLLECTION].find_one({"visit_id": visit_id, "horse_id": horse_id, "holds": True}, {"_id": 0},
                                         sort=[("result_version", -1)])
     if not row:
         last = await db[COLLECTION].find_one({"visit_id": visit_id, "horse_id": horse_id, "status": WITHDRAWN},
                                              {"_id": 0}, sort=[("withdrawn_at", -1)])
-        if last:
-            return {"share": _view(last), "withdrawn": False}   # already withdrawn: nothing changes
-        raise HTTPException(404, "Nothing is shared for this visit")
-    moved = await db[COLLECTION].find_one_and_update(
-        {"id": row["id"], "status": ACTIVE},
-        {"$set": {"status": WITHDRAWN, "withdrawn_by": user["id"], "withdrawn_at": _now()}},
-        projection={"_id": 0}, return_document=True)
-    if not moved:
-        return {"share": _view(row), "withdrawn": False}   # another decider withdrew it first
-    # Care keeps the withdrawal even without a ledger entry, so a late share of this approval is refused.
-    from core import care_provider_visits as care
+        if not last:
+            raise HTTPException(404, "Nothing is shared for this visit")
+        await care.withdraw_approved_words(db, barn_id=last["barn_id"], visit_id=visit_id, horse_id=horse_id,
+                                           approval_id=last["id"], withdrawn_by=last.get("withdrawn_by") or user["id"])
+        return {"share": _view(last), "withdrawn": False}   # already withdrawn: nothing changes here
     await care.withdraw_approved_words(db, barn_id=row["barn_id"], visit_id=visit_id, horse_id=horse_id,
                                        approval_id=row["id"], withdrawn_by=user["id"])
-    await _tell_provider(db, moved, horse, shared=False)
+    moved = await db[COLLECTION].find_one_and_update(
+        {"id": row["id"], "holds": True},
+        {"$set": {"status": WITHDRAWN, "withdrawn_by": user["id"], "withdrawn_at": _now()}, "$unset": {"holds": ""}},
+        projection={"_id": 0}, return_document=True)
+    if not moved:
+        again = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
+        return {"share": _view(again), "withdrawn": False}   # another decider withdrew it first
+    if row.get("status") == ACTIVE:   # the provider was told of the share, so is told of its end
+        await _tell_provider(db, moved, horse, shared=False)
     return {"share": _view(moved), "withdrawn": True}
 
 
 async def ledger_share(db, visit: Dict[str, Any], horse_id: str) -> Optional[str]:
     """After the care ledger records this horse's result (``provider_service_closure.sync_ledger``): give it the
-    share standing on that version, if any. Safe to repeat (Care replays the same approval)."""
+    active share on that version, if any. Safe to repeat (Care replays the same approval); a pending share is
+    its own request's to finish. Care's refusals are answers, never retried here."""
     if not enabled():
         return None
     latest = _latest(visit, horse_id)
@@ -225,8 +282,10 @@ async def ledger_share(db, visit: Dict[str, Any], horse_id: str) -> Optional[str
     try:
         return await _to_ledger(db, row, _words(latest))
     except HTTPException as exc:
-        if _care_code(exc) == "provider_visit_approval_withdrawn":
-            return "withdrawn"   # final in Care; never retried
+        code = _care_code(exc)
+        if code:
+            logging.getLogger(__name__).warning("Care refused word share %s: %s", row.get("id"), code)
+            return code
         raise
 
 
