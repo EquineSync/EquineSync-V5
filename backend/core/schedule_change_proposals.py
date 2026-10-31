@@ -11,6 +11,13 @@ held proposal with one confirmation. The whole context is rechecked
 guardian, arena or participant blocker stands; there is no override on this
 path. The move is the scheduling route's own write, recorded as AI-proposed and
 trainer-applied. Nothing is sent and the arena booking is not moved.
+
+Options: up to OPTIONS_MAX other times for the same proposal, taken only from the
+trainer's own published openings (core/lesson_openings: a running date, no
+blackout, nobody's standing commitment, the trainer free) and each passed through
+the same recheck with no blocker. An option is a ready selection for /context and
+/confirm, never a move. The suggested message text is for the trainer to edit and
+send through the existing message compose; nothing here sends.
 """
 from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
@@ -75,6 +82,9 @@ class Apply(BaseModel):
     confirm_apply: bool = Field(strict=True)
 
 
+OPTIONS_MAX = 3
+OPTIONS_DAYS = 14
+OPTIONS_CHECKED = 12  # occurrences rechecked per request, so one request stays bounded
 AGREEMENT = 'scheduling_agreement_required'  # applying is that agreement, by the trainer
 APPLY_BASIS = 'ai_proposed_trainer_applied'
 
@@ -313,3 +323,50 @@ class Proposals:
             'calendar_changed': True, 'basis': APPLY_BASIS}})
         return {'proposal': await self.receipt(user, row['request_id']), 'lesson': {k: moved.get(k) for k in ('id', 'start_time', 'duration_min')},
                 'arena_booking_moved': False, 'messages_sent': False}
+
+    async def options(self, user, proposal_id):
+        from core import lesson_openings
+        from core.barn_clock import barn_zone
+        actor, row, lesson = await self._applicable(user, proposal_id)
+        selection = row['reviewed_context']['selection']
+        barn_id = resolve_barn_id(actor)
+        zone = await barn_zone(self.db, barn_id)
+        now = datetime.now(timezone.utc)
+        today = now.astimezone(zone).date()
+        openings = await self.db[lesson_openings.OPENINGS].find(
+            {'barn_id': barn_id, 'trainer_user_id': actor['id'], 'status': 'active', 'duration_min': {'$gte': selection['duration_min']}},
+            {'_id': 0}).sort('id', 1).to_list(100)
+        dates = []
+        for opening in openings:
+            first = today + timedelta(days=(opening['weekday'] - today.weekday()) % 7)
+            dates += [(first + timedelta(days=7 * week), opening) for week in range(OPTIONS_DAYS // 7 + 1)
+                      if first + timedelta(days=7 * week) <= today + timedelta(days=OPTIONS_DAYS)]
+        dates.sort(key=lambda pair: (pair[0], pair[1]['start'], pair[1]['id']))
+        found, checked = [], 0
+        for day, opening in dates:
+            if len(found) >= OPTIONS_MAX or checked >= OPTIONS_CHECKED:
+                break
+            if opening['start'] == selection['proposed_time'] and day.isoformat() == selection['proposed_date']:
+                continue  # the proposal itself
+            slot = await lesson_openings.occurrence(self.db, opening, day.isoformat())
+            if (not slot['runs'] or slot['blackout'] or slot['holders'] or slot['trainer_busy']
+                    or slot['start'] < now + timedelta(hours=opening.get('notice_hours') or 0)):
+                continue
+            checked += 1
+            choice = Selection.model_validate({**selection, 'proposed_date': day.isoformat(), 'proposed_time': opening['start']})
+            try:
+                arena = arena_request(choice)
+            except HTTPException:
+                continue
+            domain = await self.domain_context(actor, lesson, arena)
+            if domain['blockers']:
+                continue
+            found.append({'selection': choice.model_dump(), 'opening_id': opening['id'],
+                          'start_time': slot['start'].astimezone(zone).isoformat(), 'guardian': domain['guardian'],
+                          'arena': domain['arena']})
+        lines = [f"- {datetime.fromisoformat(o['start_time']).strftime('%A %-d %B, %H:%M')}" for o in found]
+        return {'proposal_id': row['id'], 'options': found, 'checked': checked, 'days': OPTIONS_DAYS,
+                'barn_timezone': getattr(zone, 'key', None),
+                'message_suggestion': ('Could we move the lesson to one of these times?\n' + '\n'.join(lines)) if found else None,
+                'communications': {'send_allowed': False, 'recipient_review_required': True, 'content_review_required': True},
+                'calendar_changed': False}

@@ -27,6 +27,9 @@ def build_router(*, db, get_current_user, domain_context, apply_move=None):
     @router.get('/{proposal_id}/apply')
     async def apply_view(proposal_id: str, user=Depends(get_current_user)): return await service.apply_view(user, proposal_id)
 
+    @router.get('/{proposal_id}/options')
+    async def options(proposal_id: str, user=Depends(get_current_user)): return await service.options(user, proposal_id)
+
     @router.post('/{proposal_id}/apply')
     async def apply(proposal_id: str, body: Apply, request: Request, user=Depends(get_current_user)):
         return await service.apply(user, proposal_id, body, request)

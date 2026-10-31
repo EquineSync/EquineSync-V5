@@ -4,6 +4,7 @@ Actual operations router (the scheduling route's own write), synthetic DB; behin
 AI_FEATURES=assistant_lesson_schedule.
 """
 from copy import deepcopy
+import re
 
 import pytest
 from fastapi import FastAPI
@@ -15,12 +16,92 @@ from routes.operations import build_router
 import test_ai_care_checklists as care_tests
 
 
+_MISSING = object()
+
+
+def _get(row, path):
+    for part in path.split("."):
+        if isinstance(row, list) and part.isdigit():
+            row = row[int(part)] if int(part) < len(row) else _MISSING
+        elif isinstance(row, dict):
+            row = row.get(part, _MISSING)
+        else:
+            return _MISSING
+    return row
+
+
+def matches(row, query):
+    """The shared matcher plus ranges and list-index paths (the openings' reads use both)."""
+    for key, want in query.items():
+        if key == "$or":
+            if not any(matches(row, q) for q in want):
+                return False
+            continue
+        got = _get(row, key)
+        if isinstance(want, dict) and want and all(k.startswith("$") for k in want):
+            for op, value in want.items():
+                if op == "$not":
+                    if matches(row, {key: value}):
+                        return False
+                    continue
+                if op == "$regex":
+                    if not (isinstance(got, str) and re.search(value, got)):
+                        return False
+                    continue
+                ok = {"$in": lambda: got in value, "$nin": lambda: got not in value,
+                      "$exists": lambda: (got is not _MISSING and got is not None) == value,
+                      "$gte": lambda: got is not _MISSING and got is not None and got >= value,
+                      "$gt": lambda: got is not _MISSING and got is not None and got > value,
+                      "$lt": lambda: got is not _MISSING and got is not None and got < value,
+                      "$lte": lambda: got is not _MISSING and got is not None and got <= value}[op]()
+                if not ok:
+                    return False
+        elif (None if got is _MISSING else got) != want:
+            return False
+    return True
+
+
+class Cursor:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def sort(self, key, direction=1):
+        keys = key if isinstance(key, list) else [(key, direction)]
+        for name, way in reversed(keys):
+            self.rows.sort(key=lambda r: str(r.get(name)), reverse=way == -1)
+        return self
+
+    def limit(self, n):
+        self.rows = self.rows[:n] if n else self.rows
+        return self
+
+    async def to_list(self, n=None):
+        return self.rows[:n] if n else self.rows
+
+    def __aiter__(self):
+        async def rows():
+            for row in self.rows:
+                yield row
+        return rows()
+
+
 class Collection(care_tests.Collection):
-    """The shared fake, with update_one matching like find_one (the move's compare-and-set
-    guard uses $exists and $or)."""
+    """The shared fake, with one matcher for every read and write (the move's compare-and-set
+    guard uses $exists and $or; the openings' reads use ranges)."""
+    async def find_one(self, query, projection=None, **kwargs):
+        for row in self.rows:
+            if matches(row, query):
+                out = deepcopy(row)
+                if projection and any(v == 1 for v in projection.values()):
+                    return {k: v for k, v in out.items() if projection.get(k) == 1}
+                return {k: v for k, v in out.items() if not projection or projection.get(k) != 0}
+
+    def find(self, query, projection=None, **kwargs):
+        return Cursor([{k: v for k, v in deepcopy(r).items() if k != "_id"} for r in self.rows if matches(r, query)])
+
     async def update_one(self, query, update, upsert=False, **kwargs):
         for row in self.rows:
-            if care_tests.matches(row, query):
+            if matches(row, query):
                 row.update(update.get("$set", {}))
                 for key in update.get("$unset", {}):
                     row.pop(key, None)
@@ -154,3 +235,68 @@ def test_never_another_trainers_lesson_and_only_trainers_apply(on):
     db.lessons.rows[0]["substitute_trainer_id"] = "someone-else"  # another trainer now teaches it
     db.lessons.rows[0]["substitution_state"] = "active"
     assert client.get(f"{ROOT}/{pid}/apply").status_code == 404
+
+
+# ---------------------------------------------------------------- options from the trainer's own openings
+
+from datetime import date as _date, timedelta as _td
+
+TODAY = _date.today()
+
+
+def _opening(oid, day, start="09:00", *, trainer="trainer", duration=60, **extra):
+    return {"id": oid, "barn_id": "barn", "trainer_user_id": trainer, "status": "active", "weekday": day.weekday(),
+            "start": start, "duration_min": duration, "valid_from": TODAY.isoformat(), "notice_hours": 0, "horizon_days": 28,
+            "audience": {"kind": "all_riders"}, **extra}
+
+
+def test_options_come_only_from_the_trainers_clear_openings_and_send_nothing(on):
+    db, _, client = setup()
+    pid = held(client)
+    d2, d3, d4, d5, d6 = (TODAY + _td(days=n) for n in (2, 3, 4, 5, 6))
+    db.lesson_openings.rows = [
+        _opening("o-clear", d2), _opening("o-blackout", d3, blackout_dates=[d3.isoformat()]),
+        _opening("o-held", d4), _opening("o-arena", d5, "14:00"), _opening("o-other-trainer", d6, trainer="someone-else"),
+        _opening("o-short", d6, duration=30)]
+    db.lesson_standing_commitments.rows = [{"id": "c", "barn_id": "barn", "opening_id": "o-held", "rider_id": "other-rider",
+                                            "starts_on": TODAY.isoformat(), "ends_on": None, "status": "active"}]
+    db.arena_schedule_blocks.rows = [{"id": "block", "barn_id": "barn", "data": {"date": d5.isoformat(), "arena_name": "Indoor",
+                                      "start_time": "13:30", "end_time": "15:00", "status": "approved", "title": "Clinic"}}]
+    before = deepcopy(db.lessons.rows)
+    view = client.get(f"{ROOT}/{pid}/options")
+    assert view.status_code == 200, view.text
+    body = view.json()
+    offered = {(o["opening_id"], o["selection"]["proposed_date"]) for o in body["options"]}
+    assert ("o-clear", d2.isoformat()) in offered
+    # The blackout and the arena clinic block one date each; a commitment holds every week; the rest never qualify.
+    assert not offered & {("o-blackout", d3.isoformat()), ("o-arena", d5.isoformat())}
+    assert not {o for o, _ in offered} & {"o-held", "o-other-trainer", "o-short"}
+    assert len(body["options"]) <= 3 and body["checked"] <= 12
+    assert body["communications"]["send_allowed"] is False and body["calendar_changed"] is False
+    assert body["message_suggestion"].startswith("Could we move the lesson")
+    assert db.lessons.rows == before and not db.messages.rows
+
+
+def test_an_option_is_confirmed_and_applied_through_the_same_checks(on):
+    db, _, client = setup()
+    pid = held(client)
+    db.lesson_openings.rows = [_opening("o-clear", TODAY + _td(days=2), "15:00")]
+    option = client.get(f"{ROOT}/{pid}/options").json()["options"][0]["selection"]
+    view = client.post(ROOT + "/context", json=option).json()
+    made = client.post(ROOT + "/confirm", json={**option, "request_id": "request-two", "confirm_review": True,
+                                                "expected_output_version": view["output_version"], "context_version": view["context_version"]})
+    assert made.status_code == 201 and made.json()["state"] == "held_for_agreement", made.text
+    second = made.json()["id"]
+    ready = client.get(f"{ROOT}/{second}/apply").json()
+    applied = client.post(f"{ROOT}/{second}/apply", json={"context_version": ready["context_version"], "confirm_apply": True})
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["lesson"]["start_time"] == f"{(TODAY + _td(days=2)).isoformat()}T15:00:00+00:00"
+
+
+def test_options_are_hidden_while_the_switch_is_off_and_from_other_roles(monkeypatch):
+    _, _, client = setup()
+    pid = held(client)
+    assert client.get(f"{ROOT}/{pid}/options").status_code == 404
+    monkeypatch.setenv("AI_FEATURES", "assistant_lesson_schedule")
+    _, _, manager = setup(role="barn_manager")
+    assert manager.get(f"{ROOT}/{held(manager)}/options").status_code == 403
