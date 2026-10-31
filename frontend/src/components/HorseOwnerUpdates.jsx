@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import useOwnerUpdateRecoveryContexts from "../hooks/useOwnerUpdateRecoveryContexts";
 import { OwnerUpdateEditor } from "./OwnerUpdateEditors";
+import CitedSummary, { useSummaryOffered } from "./CitedSummary";
 
 /**
  * Phase 7C-2 — staff composer for Owner Updates, scoped to one horse.
@@ -39,6 +40,9 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
   const retained = useOwnerUpdateRecoveryContexts("owner_update_edit", horseId);
   const [busyId, setBusyId] = useState(null);
   const [editing, setEditing] = useState({});
+  // FF-38-R011 T3: an owner update drafted from this week's shared training, for trainers.
+  const draftOffered = useSummaryOffered("owner-update", user?.role === "trainer");
+  const [seed, setSeed] = useState(null);
 
   const load = useCallback(() => {
     const version = generation.current;
@@ -81,7 +85,13 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
             </div>
           </div>
         </div>
-        <OwnerUpdateEditor horseId={horseId} onSuccess={() => { toast.success("Draft saved."); load(); }} />
+        {draftOffered && (
+          <div className="mb-4">
+            <CitedSummary kind="owner-update" subject={horseId} prepareLabel="Draft from this week's shared training"
+              useLabel="Use as the update text" onUse={(body) => setSeed({ body, at: Date.now() })} />
+          </div>
+        )}
+        <OwnerUpdateEditor horseId={horseId} seed={seed} onSuccess={() => { setSeed(null); toast.success("Draft saved."); load(); }} />
       </Card>
 
       {retained.error && <p role="alert" className="text-sm mb-3">{retained.error}</p>}
