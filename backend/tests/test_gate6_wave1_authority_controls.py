@@ -132,6 +132,9 @@ def test_gate6_wave1_authority_controls(client, isolated_app_database):
     assert training.status_code == 409
     assert training.json()["detail"] == "Safety Stop blocks lesson/training participation"
 
+    # The transfer below names a current horse-owner account (an unknown id is refused).
+    isolated_app_database.users.insert_one({"id": "owner_new", "role": "horse_owner", "barn_id": "barn_wave1",
+                                            "email": "owner_new@example.test", "account_status": "active"})
     isolated_app_database.horses.insert_many([
         {"id": "horse_target", "barn_id": "barn_wave1", "name": "Target", "status": "active", "owner_id": "owner_old"},
         {"id": "horse_source", "barn_id": "barn_wave1", "name": "Duplicate", "status": "active"},

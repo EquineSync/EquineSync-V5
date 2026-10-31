@@ -435,6 +435,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "barn_id": scope.get("barn_id"),
         }
 
+    async def _require_transfer_owner(owner_id: str, user: Dict[str, Any]) -> None:
+        """The new owner a management transfer names: a horse-owner account that
+        has not ended (in any barn, as a staged transfer allows) or an owner record
+        of this barn. An owner record from another barn is refused: the owner
+        side reads records by the ids a horse names, wherever they were
+        written, so naming one would hand that record's people this horse."""
+        from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                              membership_status_for_user)
+        owner_id = (owner_id or "").strip()
+        account = await db.users.find_one({"id": owner_id, "role": "horse_owner"},
+                                          {**PRINCIPAL_STATUS_PROJECTION, "id": 1}) if owner_id else None
+        # Suspension does not stop owner horse grants (founder, 25 Oct 2026); an ended account does.
+        if account and membership_status_for_user(account) != MEMBERSHIP_STATUS_ENDED:
+            return
+        if owner_id and await db.owners.find_one(barn_filter(user, {"id": owner_id}), {"_id": 0, "id": 1}):
+            return
+        raise HTTPException(422, "Choose a horse owner account, or an owner record in this facility.")
+
     @router.post(
         "/horses/{horse_id}/transfer",
         dependencies=[Depends(require_capability("barn:manage", get_current_user))],
@@ -449,6 +467,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         status = (body.transfer_status or "pending").strip().lower()
         if status not in {"pending", "approved", "completed"}:
             raise HTTPException(422, "Unsupported transfer status")
+        await _require_transfer_owner(body.to_owner_id, user)
         if status == "completed" and hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
             # FF-07-R005: with staged transfers on, ownership changes only when
             # the new owner accepts an owner-started transfer, never by a note.
