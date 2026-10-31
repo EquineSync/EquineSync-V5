@@ -87,26 +87,42 @@ def _stamp(key: str, outcome: str, at: str, extra: Optional[Dict[str, Any]] = No
     return {"expiry_applied_key": key, "expiry_outcome": outcome, "expiry_applied_at": at, "updated_at": at, **(extra or {})}
 
 
+def _notice_entry(purchase: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The refund-due entry whose trainer notice is still owed (rows from before
+    expiry_notice_entry_id fall back to the applied entry)."""
+    eid = purchase.get("expiry_notice_entry_id") or purchase.get("expiry_applied_entry_id")
+    return next((e for e in purchase.get("refund_due") or [] if e.get("id") == eid), None)
+
+
 async def apply_expiry(db, purchase_id: str, *, now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Apply the purchase's own at-expiry terms once. See the module docstring for the outcomes."""
+    """Apply the purchase's own at-expiry terms once. See the module docstring for the outcomes.
+
+    A refund-due notice still owed is settled first, whatever the key, status or terms say
+    now: a later terms change (which unsets expiry_applied_key) never strands it."""
     now = now or datetime.now(timezone.utc)
     at = now.isoformat()
     purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
     if not purchase:
         return _result(NOT_DUE, purchase_id)
+    if purchase.get("expiry_notice_pending"):
+        entry = _notice_entry(purchase)
+        if not (entry and await _notify_refund_due(db, purchase, entry, at=at)):
+            # The owed notice stays the purchase's one open obligation: nothing new is applied
+            # (which could overwrite its reference) until it is written. The caller retries.
+            return _result(CONFLICT, purchase_id, notice_pending=True)
+        purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0}) or purchase
+    return await _apply(db, purchase, now)
+
+
+async def _apply(db, purchase: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+    at, purchase_id = now.isoformat(), purchase["id"]
     terms = purchase.get("credit_expiry")
     if not (isinstance(terms, dict) and terms.get("expires")) and not purchase.get("credit_expiry_unreadable"):
         return _result(NOT_DUE, purchase_id)
     key = expiry_key(purchase)
     if purchase.get("expiry_applied_key") == key:
-        # Resent whatever the purchase's status is now (a later refund may have moved it on).
-        pending = False
-        if purchase.get("expiry_notice_pending") and purchase.get("expiry_outcome") == REFUND_DUE:
-            entry = next((e for e in purchase.get("refund_due") or []
-                          if e.get("id") == purchase.get("expiry_applied_entry_id")), None)
-            pending = not (entry and await _notify_refund_due(db, purchase, entry, at=at))  # an earlier notice was lost
         return _result(ALREADY_APPLIED, purchase_id, purchase.get("expiry_applied_credits") or 0,
-                       purchase.get("expiry_applied_entry_id"), notice_pending=pending)
+                       purchase.get("expiry_applied_entry_id"))
     if purchase.get("status") not in APPLICABLE_STATUSES:
         return _result(NOT_DUE, purchase_id)
 
@@ -168,7 +184,8 @@ async def record_refund_due(db, purchase: Dict[str, Any], *, key: str, refund_fo
                   **_stamp(key, REFUND_DUE, at, {"expiry_applied_credits": credits, "expiry_applied_entry_id": entry["id"],
                                                  # Cleared only once the trainer's notice exists, so a lost
                                                  # notice is resent by the next apply_expiry call.
-                                                 "expiry_notice_pending": bool(purchase.get("trainer_user_id"))})},
+                                                 "expiry_notice_pending": bool(purchase.get("trainer_user_id")),
+                                                 "expiry_notice_entry_id": entry["id"]})},
          "$inc": {"refund_due_credits": credits},
          "$push": {"refund_due": entry}})
     if changed.matched_count != 1:
@@ -182,7 +199,10 @@ async def _notify_refund_due(db, purchase: Dict[str, Any], entry: Dict[str, Any]
     resend after a lost write never duplicates it. A failure leaves the purchase's
     expiry_notice_pending set for the next call; the recorded refund due stands."""
     if not purchase.get("trainer_user_id"):
-        return True  # nobody to tell: nothing is owed
+        # Nobody to tell: nothing is owed, so a flag left from an earlier trainer is cleared.
+        await db.trainer_package_purchases.update_one(
+            {"id": purchase["id"], "expiry_notice_pending": True}, {"$set": {"expiry_notice_pending": False}})
+        return True
     credits, form = int(entry["credits"]), ("account credit" if entry.get("refund_form") == "account_credit" else "a refund")
     notice = {
         "id": f"trainer-package-expiry-due-{entry['id']}",
@@ -209,7 +229,9 @@ async def _notify_refund_due(db, purchase: Dict[str, Any], entry: Dict[str, Any]
         logger.exception("trainer package %s: refund-due notice not written; it is retried", purchase["id"])
         return False
     await db.trainer_package_purchases.update_one(
-        {"id": purchase["id"], "expiry_applied_entry_id": entry["id"], "expiry_notice_pending": True},
+        {"id": purchase["id"], "expiry_notice_pending": True,
+         "$or": [{"expiry_notice_entry_id": entry["id"]},
+                 {"expiry_notice_entry_id": {"$exists": False}, "expiry_applied_entry_id": entry["id"]}]},
         {"$set": {"expiry_notice_pending": False, "expiry_notice_sent_at": at}})
     return True
 
