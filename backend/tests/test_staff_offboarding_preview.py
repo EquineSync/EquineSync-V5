@@ -56,8 +56,10 @@ def seed(db):
         {"id": "bg_old", "barn_id": BARN, "kind": "lesson_cover", "grantee_user_id": g, "grantor_user_id": "mgr_o",
          "status": "revoked"},
     ])
-    db.trainer_billing_action_grants.insert_one({"id": "tb_in", "barn_id": BARN, "grantee_user_id": g,
-                                                 "grantor_user_id": "trainer_o", "status": "active"})
+    db.trainer_billing_action_grants.insert_many([
+        {"id": "tb_in", "barn_id": BARN, "grantee_user_id": g, "grantor_user_id": "trainer_o", "status": "active"},
+        {"id": "tb_out", "barn_id": BARN, "grantee_user_id": "ws_o", "grantor_user_id": g, "status": "active"},
+    ])
     db.delegations.insert_many([
         {"id": "dl_out", "barn_id": BARN, "from_user_id": g, "to_user_id": "ws_o", "status": "active",
          "starts_at": "2026-01-01T00:00:00+00:00", "ends_at": FUTURE, "capabilities": ["operations:write"]},
@@ -149,6 +151,7 @@ def test_management_sees_access_work_schedule_and_who_could_take_over(client, db
         ("staff_grant", "bg_cover"): ("keeps_running", "ends"),     # lesson cover: FF-04-R009
         ("staff_grant", "bg_inv"): ("unchanged", "unchanged"),      # invoice authority follows the grantee
         ("delegation", "dl_out"): ("paused", "ends"),
+        ("trainer_billing_grant", "tb_out"): ("paused", "ends"),  # the program refuses a suspended trainer
         ("horse_grant", "hg_out"): ("keeps_running", "ends"),
         ("turnout_designation", "ws_o"): ("paused", "ends"),
     }
@@ -161,7 +164,8 @@ def test_management_sees_access_work_schedule_and_who_could_take_over(client, db
     assert scheduled["sh_soon"]["time_readable"] and not scheduled["sh_text"]["time_readable"]
     # Current staff only, never the person being offboarded, an ended account or another barn's staff.
     assert [p["id"] for p in body["replacement_candidates"]] == ["mgr_o", "trainer_o", "ws_o"]
-    assert body["counts"] == {"received": 4, "given": 5, "open_work": 6, "scheduled": 3}
+    assert body["counts"] == {"received": 4, "given": 6, "open_work": 6, "scheduled": 3}
+    assert body["truncated"] == []
     assert body["changes_nothing"] is True
     assert _snapshot(db) == before
     audit = db.audit_log.find_one({"action": "staff_offboarding.previewed"}, {"_id": 0})
@@ -206,3 +210,23 @@ def test_a_second_barn_staff_member_is_previewed_here_and_can_take_work_over(cli
     assert r.json()["person"]["membership_here"] == "second_barn"
     r = client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": "groom_o"})
     assert "far_o" in [p["id"] for p in r.json()["replacement_candidates"]]
+
+
+def test_an_ended_second_barn_membership_reads_as_ended_here_and_is_no_candidate(client, db, on):
+    db.account_memberships.insert_one({"user_id": "far_o", "barn_id": BARN, "account_id": BARN, "account_type": "facility",
+                                       "source": "invite", "role": "groom", "membership_status": "ended"})
+    r = client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": "far_o"})
+    assert r.status_code == 200
+    assert r.json()["person"]["membership_status"] == "ended" and r.json()["person"]["current"] is False
+    r = client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": "groom_o"})
+    assert "far_o" not in [p["id"] for p in r.json()["replacement_candidates"]]
+
+
+def test_past_the_read_limit_the_newest_records_are_shown_and_the_cut_is_named(client, db, on):
+    db.staff_shifts.insert_many([{"id": f"old{n}", "barn_id": BARN, "staff_user_id": "ws_o",
+                                  "data": {"shift_start": "2020-01-01T06:00"}} for n in range(205)])
+    db.staff_shifts.insert_one({"id": "next", "barn_id": BARN, "staff_user_id": "ws_o",
+                                "data": {"shift_start": f"{SOON}T06:00"}})
+    body = client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": "ws_o"}).json()
+    assert [s["id"] for s in body["scheduled"]] == ["next"]
+    assert body["truncated"] == ["staff_shifts"]

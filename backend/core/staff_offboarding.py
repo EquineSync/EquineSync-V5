@@ -10,9 +10,9 @@ modules enforce it (core/delegation.py, core/barn_grants.py, core/account_lifecy
 core/turnout_plans.py, core/trainer_billing_authority.py); the preview only reports it:
 
 * received grants are unusable while the holder cannot sign in, and end with the account;
-* delegations and turnout designations they gave pause while they are suspended;
-* lesson cover, horse grants and trainer billing grants they gave keep running through a
-  suspension and end with the account;
+* delegations, turnout designations and trainer billing grants they gave pause while they are
+  suspended (the program refuses a suspended trainer: billing_responsibility.member_in_context);
+* lesson cover and horse grants they gave keep running through a suspension and end with the account;
 * invoice authority and draft preparation they gave follow the grantee and do not change.
 
 ``on_account_end`` is the account ending (deletion or disable), which is account-wide. Ending
@@ -54,17 +54,22 @@ async def _person(db, barn_id: str, staff_user_id: Any) -> Dict[str, Any]:
         raise HTTPException(422, "staff_user_id names the staff member.")
     row = await db.users.find_one({"id": staff_user_id},
                                   {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1, "barn_id": 1})
-    role, here = None, "home_barn"
+    role, here, status_here = None, "home_barn", None
     if row and row.get("barn_id") == barn_id:
         role = row.get("role")
     elif row:
-        membership = await db.account_memberships.find_one(
+        rows = await db.account_memberships.find(
             {"user_id": staff_user_id, "account_type": "facility", "source": {"$ne": "users_mirror"},
-             "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "role": 1})
-        role, here = (membership or {}).get("role"), "second_barn"
+             "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
+            {"_id": 0, "role": 1, "membership_status": 1}).to_list(20)
+        # An active staff membership here wins over an ended one, whatever order they are read in.
+        membership = next((m for m in rows if m.get("membership_status") == MEMBERSHIP_STATUS_ACTIVE), rows[0] if rows else {})
+        role, here, status_here = membership.get("role"), "second_barn", membership.get("membership_status")
     if not row or role not in STAFF_ASSIGNMENT_TARGET_ROLES:
         raise HTTPException(404, "No staff member of this barn has that id.")
-    status = membership_status_for_user(row)
+    # A second-barn membership that is no longer active here is reported as it stands here; the
+    # account's status elsewhere is not this barn's to read.
+    status = status_here if status_here not in (None, MEMBERSHIP_STATUS_ACTIVE) else membership_status_for_user(row)
     return {"id": row["id"], "name": row.get("full_name") or "Member", "role": role, "membership_here": here,
             "membership_status": status, "current": status == MEMBERSHIP_STATUS_ACTIVE}
 
@@ -74,50 +79,54 @@ def _item(kind: str, row: Dict[str, Any], label: str, on_suspend: str, on_accoun
             "on_account_end": on_account_end, **extra}
 
 
-async def _find(db, collection: str, query: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return await db[collection].find(query, {"_id": 0}).to_list(LIMIT)
+async def _find(db, collection: str, query: Dict[str, Any], cut: set) -> List[Dict[str, Any]]:
+    """Newest records first, at most LIMIT; a collection with more is named in ``cut``."""
+    rows = await db[collection].find(query).sort("_id", -1).to_list(LIMIT + 1)
+    if len(rows) > LIMIT:
+        cut.add(collection)
+    return [{k: v for k, v in r.items() if k != "_id"} for r in rows[:LIMIT]]
 
 
-async def _access(db, barn_id: str, uid: str) -> Dict[str, List[Dict[str, Any]]]:
+async def _access(db, barn_id: str, uid: str, cut: set) -> Dict[str, List[Dict[str, Any]]]:
     from core import barn_grants, delegation, leasee_grants, trainer_billing_authority as billing, turnout_plans
     now = _now().isoformat()
     received, given = [], []
     for g in await _find(db, barn_grants.COLLECTION, {"barn_id": barn_id, "grantee_user_id": uid,
-                                                      "status": {"$in": list(barn_grants._OPEN)}}):
+                                                      "status": {"$in": list(barn_grants._OPEN)}}, cut):
         received.append(_item("staff_grant", g, g.get("kind") or "staff grant", UNUSABLE, ENDS, status=g.get("status")))
     for g in await _find(db, barn_grants.COLLECTION, {"barn_id": barn_id, "grantor_user_id": uid,
-                                                      "status": {"$in": list(barn_grants._OPEN)}}):
+                                                      "status": {"$in": list(barn_grants._OPEN)}}, cut):
         cover = g.get("kind") == barn_grants.LESSON_COVER
         given.append(_item("staff_grant", g, g.get("kind") or "staff grant", KEEPS_RUNNING if cover else UNCHANGED,
                            ENDS if cover else UNCHANGED, grantee_user_id=g.get("grantee_user_id"), status=g.get("status")))
-    for g in await _find(db, billing.GRANTS, {"barn_id": barn_id, "grantee_user_id": uid, "status": "active"}):
+    for g in await _find(db, billing.GRANTS, {"barn_id": barn_id, "grantee_user_id": uid, "status": "active"}, cut):
         received.append(_item("trainer_billing_grant", g, "trainer billing actions", UNUSABLE, ENDS))
-    for g in await _find(db, billing.GRANTS, {"barn_id": barn_id, "grantor_user_id": uid, "status": "active"}):
-        given.append(_item("trainer_billing_grant", g, "trainer billing actions", KEEPS_RUNNING, ENDS,
+    for g in await _find(db, billing.GRANTS, {"barn_id": barn_id, "grantor_user_id": uid, "status": "active"}, cut):
+        given.append(_item("trainer_billing_grant", g, "trainer billing actions", PAUSED, ENDS,
                            grantee_user_id=g.get("grantee_user_id")))
     live = {"barn_id": barn_id, "status": "active", "ends_at": {"$gt": now}}
-    for g in await _find(db, delegation.COLLECTION, {**live, "to_user_id": uid}):
+    for g in await _find(db, delegation.COLLECTION, {**live, "to_user_id": uid}, cut):
         received.append(_item("delegation", g, "delegated capabilities", UNUSABLE, ENDS,
                               capabilities=g.get("capabilities") or []))
-    for g in await _find(db, delegation.COLLECTION, {**live, "from_user_id": uid}):
+    for g in await _find(db, delegation.COLLECTION, {**live, "from_user_id": uid}, cut):
         given.append(_item("delegation", g, "delegated capabilities", PAUSED, ENDS, grantee_user_id=g.get("to_user_id"),
                            capabilities=g.get("capabilities") or []))
     horse_open = {"$in": [leasee_grants.STATUS_ACTIVE, leasee_grants.STATUS_PENDING]}
-    for g in await _find(db, leasee_grants.COLLECTION, {"barn_id": barn_id, "grantee_user_id": uid, "status": horse_open}):
+    for g in await _find(db, leasee_grants.COLLECTION, {"barn_id": barn_id, "grantee_user_id": uid, "status": horse_open}, cut):
         received.append(_item("horse_grant", g, g.get("grant_type") or "horse grant", UNUSABLE, ENDS,
                               horse_id=g.get("horse_id")))
     for g in await _find(db, leasee_grants.COLLECTION, {"barn_id": barn_id, "granted_by_user_id": uid,
-                                                        "status": horse_open}):
+                                                        "status": horse_open}, cut):
         given.append(_item("horse_grant", g, g.get("grant_type") or "horse grant", KEEPS_RUNNING, ENDS,
                            grantee_user_id=g.get("grantee_user_id"), horse_id=g.get("horse_id")))
     for g in await _find(db, "horse_provider_assignments", {"barn_id": barn_id, "provider_user_id": uid,
-                                                            "status": "active"}):
+                                                            "status": "active"}, cut):
         received.append(_item("provider_assignment", g, "care provider for a horse", UNUSABLE, ENDS,
                               horse_id=g.get("horse_id")))
-    for g in await _find(db, turnout_plans.DESIGNEES, {"barn_id": barn_id, "user_id": uid, "revoked_at": None}):
+    for g in await _find(db, turnout_plans.DESIGNEES, {"barn_id": barn_id, "user_id": uid, "revoked_at": None}, cut):
         received.append(_item("turnout_designation", {"id": g.get("designated_by")}, "turnout planning", UNUSABLE, ENDS,
                               designated_by=g.get("designated_by")))
-    for g in await _find(db, turnout_plans.DESIGNEES, {"barn_id": barn_id, "designated_by": uid, "revoked_at": None}):
+    for g in await _find(db, turnout_plans.DESIGNEES, {"barn_id": barn_id, "designated_by": uid, "revoked_at": None}, cut):
         given.append(_item("turnout_designation", {"id": g.get("user_id")}, "turnout planning", PAUSED, ENDS,
                            grantee_user_id=g.get("user_id")))
     return {"received": received, "given": given}
@@ -127,38 +136,39 @@ def _any(clauses: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"$or": clauses}
 
 
-async def _work(db, barn_id: str, uid: str) -> List[Dict[str, Any]]:
+async def _work(db, barn_id: str, uid: str, cut: set) -> List[Dict[str, Any]]:
     from core import facility_maintenance as fm, training_event_duties as ted
     from routes.backlog import _staff_handoff_clauses, _staff_task_clauses
     out = []
     for t in await _find(db, "tasks", {"barn_id": barn_id, "assignee_user_id": uid,
-                                       "status": {"$nin": list(OPEN_TASK_STATUSES_EXCLUDED)}}):
+                                       "status": {"$nin": list(OPEN_TASK_STATUSES_EXCLUDED)}}, cut):
         out.append({"kind": "task", "id": t.get("id"), "label": t.get("title") or "Task", "status": t.get("status"),
                     "scheduled_at": t.get("scheduled_at"), "reassign": "POST /tasks/{id}/reassign"})
     for t in await _find(db, "task_templates", {"barn_id": barn_id, "default_assignee_user_id": uid,
-                                                "active": {"$ne": False}}):
+                                                "active": {"$ne": False}}, cut):
         out.append({"kind": "task_template", "id": t.get("id"), "label": t.get("title") or "Routine",
                     "status": "default assignee", "reassign": "edit the routine's default assignee"})
     for t in await _find(db, "staff_task_assignments", {"barn_id": barn_id, "archived_at": {"$exists": False},
                                                         "data.status": {"$in": list(OPEN_STAFF_TASK)},
-                                                        **_any(_staff_task_clauses(uid))}):
+                                                        **_any(_staff_task_clauses(uid))}, cut):
         data = t.get("data") or {}
         out.append({"kind": "staff_task", "id": t.get("id"), "label": data.get("title") or "Task",
                     "status": data.get("status"), "due": data.get("due_at"), "reassign": "edit the task assignment"})
     for t in await _find(db, "shift_handoff_reports", {"barn_id": barn_id, "archived_at": {"$exists": False},
                                                        "data.status": {"$in": list(OPEN_HANDOFF)},
-                                                       **_any(_staff_handoff_clauses(uid))}):
+                                                       **_any(_staff_handoff_clauses(uid))}, cut):
         data = t.get("data") or {}
         side = "outgoing" if uid in (data.get("outgoing_staff_user_id"), *(data.get("outgoing_staff_user_ids") or [])) \
             else "incoming"
         out.append({"kind": "handoff", "id": t.get("id"), "label": f"Shift handoff ({side})",
                     "status": data.get("status"), "reassign": "complete or review the handoff"})
     for t in await _find(db, fm.ISSUES, {"barn_id": barn_id, "assignee.user_id": uid,
-                                         "status": {"$in": list(fm.OPEN_STATES)}}):
+                                         "status": {"$in": list(fm.OPEN_STATES)}}, cut):
         target = t.get("target") or {}
         out.append({"kind": "maintenance_issue", "id": t.get("id"), "label": target.get("label") or "Maintenance issue",
                     "status": t.get("status"), "reassign": "assign the issue to someone else"})
-    for d in await _find(db, ted.DUTIES, {"barn_id": barn_id, "sections.items.assignee.user_id": uid}):
+    for d in await _find(db, ted.DUTIES, {"barn_id": barn_id, "sections.items": {"$elemMatch": {
+            "assignee.user_id": uid, "status": ted.OPEN}}}, cut):
         for section in d.get("sections") or []:
             for i in section.get("items") or []:
                 if (i.get("assignee") or {}).get("user_id") == uid and i.get("status") == ted.OPEN:
@@ -176,12 +186,12 @@ def _date_of(value: Any) -> Optional[str]:
         return None
 
 
-async def _schedule(db, barn_id: str, uid: str) -> List[Dict[str, Any]]:
+async def _schedule(db, barn_id: str, uid: str, cut: set) -> List[Dict[str, Any]]:
     from routes.backlog import _staff_shift_clauses, _staff_time_clock_clauses
     since = (_now() - timedelta(days=1)).date().isoformat()  # barn time zones differ by at most a day
     out = []
     for s in await _find(db, "staff_shifts", {"barn_id": barn_id, "archived_at": {"$exists": False},
-                                              **_any(_staff_shift_clauses(uid))}):
+                                              **_any(_staff_shift_clauses(uid))}, cut):
         data = s.get("data") or {}
         day = _date_of(data.get("shift_end")) or _date_of(data.get("shift_start"))
         if day is not None and day < since:
@@ -190,7 +200,7 @@ async def _schedule(db, barn_id: str, uid: str) -> List[Dict[str, Any]]:
                     "area": data.get("area"), "time_readable": day is not None})
     for e in await _find(db, "time_clock_entries", {"barn_id": barn_id, "archived_at": {"$exists": False},
                                                     "data.clock_out": {"$in": [None, ""]},
-                                                    **_any(_staff_time_clock_clauses(uid))}):
+                                                    **_any(_staff_time_clock_clauses(uid))}, cut):
         out.append({"kind": "open_time_entry", "id": e.get("id"), "start": (e.get("data") or {}).get("clock_in")})
     return out
 
@@ -218,9 +228,10 @@ async def preview(db, user: Dict[str, Any], barn_id: str, staff_user_id: Any) ->
     barn_scope.require_barn_management(user, "Only barn management may preview offboarding.")
     person = await _person(db, barn_id, staff_user_id)
     uid = person["id"]
-    access = await _access(db, barn_id, uid)
-    work = await _work(db, barn_id, uid)
-    schedule = await _schedule(db, barn_id, uid)
+    cut: set = set()
+    access = await _access(db, barn_id, uid, cut)
+    work = await _work(db, barn_id, uid, cut)
+    schedule = await _schedule(db, barn_id, uid, cut)
     return {
         "person": person,
         "access": access,
@@ -230,6 +241,7 @@ async def preview(db, user: Dict[str, Any], barn_id: str, staff_user_id: Any) ->
         "counts": {"received": len(access["received"]), "given": len(access["given"]),
                    "open_work": len(work), "scheduled": len(schedule)},
         "limit_per_kind": LIMIT,
+        "truncated": sorted(cut),  # collections with more than LIMIT matching records: newest shown
         "changes_nothing": True,
         "not_built": {"apply": "Reassigning and revoking at an effective time is a later step (FF-22-R008).",
                       "end_here": "Ending staff membership in this barn only: Identity, with a founder rule for "
