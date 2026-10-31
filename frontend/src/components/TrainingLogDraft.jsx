@@ -9,6 +9,8 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 // and suitability are never drafted.
 const ROOT = "/ai/training-log";
 const FIELDS = ["date", "discipline", "exercises", "notes", "homework"];
+// An answer this page refuses is definite: unlike a lost answer it frees the request and says so.
+const refused = () => Object.assign(new Error("Draft mismatch"), { refused: true });
 const newId = () => globalThis.crypto?.randomUUID?.() || `training-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 export default function TrainingLogDraft({ horseId, fill }) {
@@ -48,7 +50,7 @@ export default function TrainingLogDraft({ horseId, fill }) {
       const { data } = await api.post(`${ROOT}/prepare`, { request_id: pending.current.id, horse_id: horse, words }, scope.requestConfig);
       if (!current()) return;
       if (chosen.current !== pending.current?.horse) { pending.current = null; setMessage("The horse changed, so that draft was not used."); return; }
-      if (data?.saved !== false || data?.owner_visible !== false) throw new Error("Draft mismatch");
+      if (data?.saved !== false || data?.owner_visible !== false) throw refused();
       if (data.draft === null) {
         const status = data.job?.status;
         // Only a definite failure frees the request; a running or unknown job keeps it, so a retry never pays twice.
@@ -57,7 +59,7 @@ export default function TrainingLogDraft({ horseId, fill }) {
         else setMessage("The draft is still being made. Try again in a moment to check it; no second draft is made.");
         return;
       }
-      if (data.draft?.horse_id !== horse) throw new Error("Draft mismatch");
+      if (data.draft?.horse_id !== horse) throw refused();
       pending.current = null;
       const values = Object.fromEntries(FIELDS.filter(key => data.draft[key]).map(key => [key, data.draft[key]]));
       fill(values);
@@ -66,6 +68,7 @@ export default function TrainingLogDraft({ horseId, fill }) {
         : "Nothing could be drafted from those words. Fill in the form by hand.");
     } catch (error) {
       if (!current()) return;
+      if (error?.refused) { pending.current = null; setMessage("No draft was made. Fill in the form by hand."); return; }
       const status = error?.response?.status;
       const code = error?.response?.data?.detail?.code;
       // An unknown provider outcome (502) or a receipt still being reconciled (503) keeps the request id,
@@ -73,7 +76,7 @@ export default function TrainingLogDraft({ horseId, fill }) {
       const keep = !status || (status === 502 && code !== "extraction_failed")
         || (status === 503 && code !== "ai_provider_not_configured" && code !== "training_log_draft_unavailable");
       setMessage(status === 503 && !keep ? "AI drafting is not configured here. Fill in the form by hand."
-        : keep && status ? "The result is not known yet. Try again to check it; no second draft is made."
+        : keep ? "The result is not known yet. Try again to check it; no second draft is made."
         : status === 409 ? "That draft request changed. Edit your words and try again."
         : "No draft was made. Fill in the form by hand.");
       if (!keep) pending.current = null;
