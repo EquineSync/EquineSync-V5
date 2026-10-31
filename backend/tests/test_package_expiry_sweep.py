@@ -216,5 +216,7 @@ def test_a_notice_owed_on_a_purchase_whose_expiry_was_reset_shows_as_a_failure(_
             # No notice owed: selected (its offset text sorts before now) but not due, so not counted.
             _purchase("tpp_offset", expires_at=(NOW + timedelta(hours=1)).astimezone(timezone(timedelta(hours=-5))).isoformat())])
         counts = await S.sweep(db, now=NOW)
-        assert _owed(counts) == (3, 2) and counts.get(X.NOT_DUE, 0) >= 1 and S.failed(counts)
+        assert _owed(counts) == (3, 2) and "error" not in counts and S.failed(counts)
+        offset = await _row(db, "tpp_offset")  # not due: handed over, nothing moved, nothing recorded
+        assert offset["lesson_credits_remaining"] == 3 and "expiry_applied_key" not in offset
     _scenario(run)
