@@ -14,7 +14,7 @@ Approved by the founder on 27 Oct 2026. This is the contract each use case is bu
 | T4 Lesson schedule | `lesson_schedule_proposal` | `assistant_lesson_schedule` | Built, dormant (`core/schedule_change_proposals.py` apply and options, `core/lesson_conflicts.py`, Lessons page `ScheduleChangeProposalPanel`) |
 | B4 Feed and turnout changes | `shift_changes_summary` | `assistant_shift_changes` | Built, dormant (`core/ai_shift_changes.py`, Today page card). Barn managers and admins. Lists only recorded changes since the start of yesterday (care-plan versions, profile edits, meal switches, turnout and stall plan changes); a fixed notice names the edits that keep no history. |
 | B3 Incident report draft | `incident_report_draft` | `assistant_incident_draft` | Built, dormant (`core/ai_incident_draft.py`, `routes/ai_incident_draft.py`, Incidents page `IncidentDraft`) |
-| T2, T3, B2, O2 | | | Not built |
+| B2, O2 | | | Not built |
 
 Every summary kind runs on the shared cited-summary module (`core/ai_cited_summaries.py`):
 - Source type `cited_summary`; routes `/api/ai/summaries/{kind}/...`.
