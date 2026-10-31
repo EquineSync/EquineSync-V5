@@ -192,41 +192,54 @@ async def _finish(db, person: Dict[str, Any], barn_id: str, actor: Dict[str, Any
     return {"grants": grants, "ended_membership_ids": ids}
 
 
-async def end_barn_staff_membership(db, *, person: Dict[str, Any], barn_id: str, actor: Dict[str, Any],
-                                    reason: str, request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
+async def check_barn_staff_end(db, *, person: Dict[str, Any], barn_id: str, actor: Dict[str, Any],
+                               reason: Optional[str] = None) -> Dict[str, Any]:
+    """Read-only: every guard ``end_barn_staff_membership`` applies, with the
+    same errors, and no write. A caller that moves the person's work first
+    (Facilities' offboarding) checks here before it does. Returns the stored
+    account and how it would be ended: ``membership_here`` (``home_barn``,
+    ``second_barn``, or None when there is nothing to end) and ``resuming``.
+    ``reason`` is checked only when given."""
     if not enabled():
         raise BarnStaffEndDisabled("Ending a barn staff membership is not switched on")
     if not barn_scope.is_barn_management(actor) or resolve_barn_id(actor) != barn_id:
         raise PermissionError("Only this barn's management may end a staff membership here")
-    reason = (reason or "").strip()
-    if not reason:
+    if reason is not None and not reason.strip():
         raise ValueError("A reason is required")
     # The stored account, not the caller's copy: a request-resolved user carries
     # "primary" for a legacy row with no barn_id and an active-barn overlay.
-    person = await db.users.find_one({"id": (person or {}).get("id")}, {"_id": 0, "password_hash": 0}) if (person or {}).get("id") else None
-    if not person:
+    stored = await db.users.find_one({"id": (person or {}).get("id")}, {"_id": 0, "password_hash": 0}) if (person or {}).get("id") else None
+    if not stored:
         raise LookupError("No such account")
-    if person["id"] == actor.get("id"):
+    if stored["id"] == actor.get("id"):
         raise PermissionError("Ending your own staff membership is not done here")
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1, "created_by": 1}) or {}
-    if person["id"] in {barn.get("owner_user_id"), barn.get("created_by")}:
+    if stored["id"] in {barn.get("owner_user_id"), barn.get("created_by")}:
         raise PermissionError("The barn's owner cannot be ended as staff")
-
-    stamp = (now or datetime.now(timezone.utc)).isoformat()
-    ended_by = {"user_id": actor.get("id"), "role": _role(actor)}
     from core.barn_joining import in_private_workspace
-    resuming = (in_private_workspace(person) and person.get("staff_ended_from_barn_id") == barn_id
-                and await _unfinished(db, person, barn_id))
-    here = HOME_BARN if resuming else await membership_here(db, person, barn_id)
+    resuming = (in_private_workspace(stored) and stored.get("staff_ended_from_barn_id") == barn_id
+                and await _unfinished(db, stored, barn_id))
+    here = HOME_BARN if resuming else await membership_here(db, stored, barn_id)
+    if here:
+        # The roles they hold in this barn decide, not their home role in another one.
+        held = await _roles_here(db, stored, barn_id, here)
+        if "barn_owner" in held:
+            raise PermissionError("The barn's owner cannot be ended as staff")
+        if not resuming and held & barn_scope.BARN_MANAGEMENT_ROLES and await _is_last_management(db, stored, barn_id):
+            raise PermissionError("The barn's last management account cannot be ended")
+    return {"person": stored, "membership_here": here, "resuming": resuming}
+
+
+async def end_barn_staff_membership(db, *, person: Dict[str, Any], barn_id: str, actor: Dict[str, Any],
+                                    reason: str, request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    reason = (reason or "").strip()
+    checked = await check_barn_staff_end(db, person=person, barn_id=barn_id, actor=actor, reason=reason)
+    person, here, resuming = checked["person"], checked["membership_here"], checked["resuming"]
     if not here:
         return {"outcome": NOT_A_MEMBER, "membership_here": None, "ended_membership_ids": [],
                 "moved_to_private_workspace": False, "grants": {}, "sessions_ended": False}
-    # The roles they hold in this barn decide, not their home role in another one.
-    held = await _roles_here(db, person, barn_id, here)
-    if "barn_owner" in held:
-        raise PermissionError("The barn's owner cannot be ended as staff")
-    if not resuming and held & barn_scope.BARN_MANAGEMENT_ROLES and await _is_last_management(db, person, barn_id):
-        raise PermissionError("The barn's last management account cannot be ended")
+    stamp = (now or datetime.now(timezone.utc)).isoformat()
+    ended_by = {"user_id": actor.get("id"), "role": _role(actor)}
 
     moved = sessions_ended = False
     if here == HOME_BARN:

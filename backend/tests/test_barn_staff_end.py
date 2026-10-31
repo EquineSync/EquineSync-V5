@@ -293,3 +293,19 @@ def test_a_resume_revokes_only_tokens_from_before_the_move(db, monkeypatch):
     assert db.refresh_tokens.find_one({"token_hash": "x"})["revoked"] is True
     assert db.refresh_tokens.find_one({"token_hash": "fresh"})["revoked"] is False
     assert real is bse.backfill_account_memberships_from_users
+
+
+def test_the_read_only_check_raises_the_same_refusals_and_writes_nothing(db):
+    def check(person_id, actor=MGR, barn=BARN, reason=None):
+        return asyncio.run(bse.check_barn_staff_end(_motor(db), person={"id": person_id}, barn_id=barn,
+                                                    actor=actor, reason=reason))
+    before = list(db.account_memberships.find({}, {"_id": 0}))
+    assert check("groom-h")["membership_here"] == "home_barn"
+    assert check("trainer-2")["membership_here"] == "second_barn"
+    for person_id, error in (("owner-e", PermissionError), ("mgr-e", PermissionError), ("nobody-here", LookupError)):
+        with pytest.raises(error):
+            check(person_id)
+    with pytest.raises(ValueError):
+        check("groom-h", reason=" ")
+    assert list(db.account_memberships.find({}, {"_id": 0})) == before
+    assert db.users.find_one({"id": "groom-h"})["workspace"] == "barn"
