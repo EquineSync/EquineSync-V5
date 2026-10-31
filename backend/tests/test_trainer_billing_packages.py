@@ -1616,3 +1616,76 @@ def test_resync_refusals(monkeypatch):
     assert admin_client.post("/api/admin/billing/trainer-package-purchases/tpp-active/resync").status_code == 409
     assert admin_client.post("/api/admin/billing/trainer-package-purchases/tpp-nosession/resync").status_code == 409
     assert admin_client.post("/api/admin/billing/trainer-package-purchases/tpp-missing/resync").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# FF-14-R006: confirming a refund held at expiry (core.trainer_package_expiry), as cash
+# ---------------------------------------------------------------------------
+
+def _held(entries, **over):
+    """A purchase whose expired credits are held as refund due (remaining 0)."""
+    due = sum(e["credits"] for e in entries if e.get("state", "due") == "due")
+    return _paid_purchase(status="depleted", lesson_credits_remaining=0, refund_due_credits=due,
+                          refund_due=[{"state": "due", "refund_form": "cash", **e} for e in entries], **over)
+
+
+def test_confirming_a_whole_unused_expired_package_refunds_in_full_with_the_fee(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_held([{"id": "due-1", "credits": 10}]))
+    client, _ = _client(_trainer(), db)
+    preview = client.get("/api/trainer/package-purchases/tpp-r/refund-preview?refund_due_entry_id=due-1").json()
+    assert preview["full_unused_package"] is True and preview["refund_cents"] == 16050 and preview["source"] == "refund_due"
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund",
+                    json={"reason": "Credits expired; refunded per my terms", "refund_due_entry_id": "due-1", "lesson_credits": 1})
+    assert r.status_code == 200, r.text
+    assert calls[0]["params"]["amount"] == 16050 and calls[0]["params"]["reverse_transfer"] is True  # the entry's credits, not lesson_credits
+    row = db.trainer_package_purchases.rows[0]
+    assert (row["lesson_credits_remaining"], row["refund_due_credits"], row["refunded_credits"]) == (0, 0, 10)
+    assert row["status"] == "refunded" and row["platform_fee_refunded_cents"] == 1050
+    assert row["refund_due"][0]["state"] == "refunded" and row["refund_due"][0]["stripe_refund_id"] == "re_test_1"
+    assert row["refunds"][0]["refund_due_entry_id"] == "due-1"
+    again = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "again", "refund_due_entry_id": "due-1"})
+    assert again.status_code == 409
+
+
+def test_confirming_after_used_credits_keeps_the_fee_and_reverses_the_proceeds(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_held([{"id": "due-7", "credits": 7}]))  # 3 of 10 used before expiry
+    client, _ = _client(_trainer(), db)
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Expired", "refund_due_entry_id": "due-7"})
+    assert r.status_code == 200, r.text
+    assert [c["kind"] for c in calls] == ["refund", "payment_intent_retrieve", "transfer_reversal"]
+    assert calls[0]["params"]["amount"] == 10500 and calls[0]["params"]["refund_application_fee"] is False
+    row = db.trainer_package_purchases.rows[0]
+    assert row["refund_due_credits"] == 0 and row["platform_fee_retained_cents"] == 1050 and row["status"] == "refunded"
+
+
+def test_held_refunds_are_confirmed_one_entry_at_a_time(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_held([{"id": "due-a", "credits": 6}, {"id": "due-b", "credits": 1}]))
+    client, _ = _client(_trainer(), db)
+    assert client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "a", "refund_due_entry_id": "due-a"}).status_code == 200
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "depleted" and row["refund_due_credits"] == 1  # due-b still held: not "refunded"
+    assert client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "b", "refund_due_entry_id": "due-b"}).status_code == 200
+    assert row["status"] == "refunded" and row["refund_due_credits"] == 0 and row["refunded_credits"] == 7
+
+
+def test_confirmation_refusals():
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_held([{"id": "due-credit", "credits": 2, "refund_form": "account_credit"}]))
+    client, _ = _client(_trainer(), db)
+    for entry_id in ("due-credit", "no-such-entry"):
+        r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "x", "refund_due_entry_id": entry_id})
+        assert r.status_code == 409, r.text
+    # An ordinary refund still needs remaining credits; held ones are not reachable without the entry.
+    assert client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "x"}).status_code == 409

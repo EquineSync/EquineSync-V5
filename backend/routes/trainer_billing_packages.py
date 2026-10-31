@@ -196,6 +196,9 @@ class PurchaseRefundIn(BaseModel):
     defaults to every remaining credit."""
     lesson_credits: Optional[int] = Field(None, gt=0)
     reason: str = Field(..., min_length=1, max_length=500)
+    # FF-14-R006: confirm a refund held at expiry (core.trainer_package_expiry) as cash.
+    # Its credits come from the entry, never from `lesson_credits`.
+    refund_due_entry_id: Optional[str] = Field(None, min_length=1, max_length=64)
 
 
 def _safe_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -549,30 +552,47 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
 
-    async def _own_refundable_purchase(user, purchase_id: str) -> Dict[str, Any]:
+    async def _own_refundable_purchase(user, purchase_id: str, refund_due_entry_id: Optional[str] = None) -> Dict[str, Any]:
         purchase = await db.trainer_package_purchases.find_one(
             {"id": purchase_id, "trainer_user_id": user["id"]}, {"_id": 0})
         if not purchase:
             raise HTTPException(404, "Purchase not found")
         if purchase.get("status") not in ("active", "depleted"):
             raise HTTPException(409, f"A {purchase.get('status')} purchase cannot be refunded.")
-        if int(purchase.get("lesson_credits_remaining") or 0) <= 0:
+        if refund_due_entry_id:
+            entry = _refund_due_entry(purchase, refund_due_entry_id)
+            if entry is None or entry.get("state") != "due":
+                raise HTTPException(409, "That expired-credit refund is not waiting for confirmation.")
+            if entry.get("refund_form") != "cash":
+                raise HTTPException(409, "Account-credit refunds can't be confirmed yet.")
+        elif int(purchase.get("lesson_credits_remaining") or 0) <= 0:
             raise HTTPException(409, "No unused lesson credits remain to refund.")
         if not purchase.get("stripe_payment_intent_id"):
             raise HTTPException(409, "This purchase has no recorded payment to refund.")
         return purchase
 
+    def _refund_due_entry(purchase: Dict[str, Any], entry_id: str) -> Optional[Dict[str, Any]]:
+        return next((e for e in purchase.get("refund_due") or [] if e.get("id") == entry_id), None)
+
+    def _refund_request(purchase: Dict[str, Any], lesson_credits: Optional[int], refund_due_entry_id: Optional[str]):
+        """The credits and plan source for a refund: an expired-credit refund takes the
+        held entry's credits; an ordinary one takes the request or every remaining credit."""
+        if refund_due_entry_id:
+            return int(_refund_due_entry(purchase, refund_due_entry_id)["credits"]), "refund_due"
+        return lesson_credits or int(purchase.get("lesson_credits_remaining") or 0), "remaining"
+
     @router.get("/trainer/package-purchases/{purchase_id}/refund-preview")
     async def refund_preview(purchase_id: str, lesson_credits: Optional[int] = None,
+                             refund_due_entry_id: Optional[str] = None,
                              user=Depends(get_current_user)):
         """What a refund would do before the trainer commits: the buyer's
         refund, the fee refunded or retained, and the disclosure the buyer
         will read (terms 4.2, Option C)."""
         _require_trainer(user)
-        purchase = await _own_refundable_purchase(user, purchase_id)
-        credits = lesson_credits or int(purchase.get("lesson_credits_remaining") or 0)
+        purchase = await _own_refundable_purchase(user, purchase_id, refund_due_entry_id)
+        credits, source = _refund_request(purchase, lesson_credits, refund_due_entry_id)
         try:
-            plan = refund_plan(purchase, credits)
+            plan = refund_plan(purchase, credits, source=source)
         except ValueError as ex:
             raise HTTPException(422, str(ex))
         plan["disclosure"] = refund_disclosure(plan, purchase.get("package_name") or "the package")
@@ -582,10 +602,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def refund_purchase(purchase_id: str, body: PurchaseRefundIn, request: Request,
                               user=Depends(get_current_user)):
         _require_trainer(user)
-        purchase = await _own_refundable_purchase(user, purchase_id)
-        credits = body.lesson_credits or int(purchase.get("lesson_credits_remaining") or 0)
+        purchase = await _own_refundable_purchase(user, purchase_id, body.refund_due_entry_id)
+        credits, source = _refund_request(purchase, body.lesson_credits, body.refund_due_entry_id)
         try:
-            plan = refund_plan(purchase, credits)
+            plan = refund_plan(purchase, credits, source=source)
         except ValueError as ex:
             raise HTTPException(422, str(ex))
         if plan["refund_cents"] <= 0:
@@ -609,6 +629,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "fee_refunded_cents": plan["fee_refunded_cents"],
             "fee_retained_cents": plan["fee_retained_cents"],
             "full_unused_package": plan["full_unused_package"],
+            "refund_due_entry_id": body.refund_due_entry_id,
             "reverse_transfer": plan["full_unused_package"],
             "refund_application_fee": plan["full_unused_package"],
         }
@@ -701,7 +722,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "last_refund_disclosure": disclosure,
             "refunds": list(purchase.get("refunds") or []) + [entry],
         }
-        if remaining_after == 0:
+        if body.refund_due_entry_id:
+            # The held entry is settled; the claim pinned refund_due, so this read is current.
+            updates["refund_due_credits"] = int(purchase.get("refund_due_credits") or 0) - plan["credits_to_refund"]
+            updates["refund_due"] = [
+                {**e, "state": "refunded", "refunded_at": ts, "refund_entry_id": entry["id"],
+                 "stripe_refund_id": entry["stripe_refund_id"]} if e.get("id") == body.refund_due_entry_id else e
+                for e in purchase.get("refund_due") or []]
+            entry["refund_due_entry_id"] = body.refund_due_entry_id
+        if remaining_after == 0 and int(updates.get("refund_due_credits", purchase.get("refund_due_credits") or 0)) == 0:
             updates["status"] = "refunded"
             updates["refunded_at"] = ts
         await effects.complete(db.trainer_package_purchases, purchase, effect, updates, provider_id=refund_obj["id"])
