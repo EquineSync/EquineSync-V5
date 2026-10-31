@@ -4,8 +4,8 @@ import { useAuth } from "../context/AuthContext";
 import { Logo } from "../components/Logo";
 import { Check, ArrowRight, ShieldCheck, Sparkles, Users, Calendar, FileText } from "lucide-react";
 import {
-  CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents, priceCentsForCycle,
-  sortPlans,
+  BILLING_CYCLES, CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents,
+  planOffersCycle, priceCentsForCycle, sortPlans,
 } from "../lib/subscriptionBilling";
 import { api } from "../lib/api";
 import LeadForm from "../components/LeadForm";
@@ -104,7 +104,7 @@ const LANDING_BULLETS_BY_TIER = {
   service_provider_free: [
     "Granted horses, appointments and certificate uploads",
     "Visit invoices paid through EquineSync",
-    "Free when a barn or owner invites you",
+    "Included when a barn or owner invites you",
   ],
   service_provider_premium: [
     "Everything in invited access",
@@ -175,11 +175,17 @@ const LANDING_ROLE_SIGNUP_PATHS = {
 const buildLandingLimitBullet = (plan) => {
   const limits = plan.feature_limits || {};
   const parts = [];
+  // FF-45-R002: the Provider plan's line is the catalogue's own prices, for
+  // exactly the periods it offers (USD), never a static figure; invited access
+  // keeps its own first bullet.
   if (plan.tier_code === "service_provider_free") {
-    return "Free service-provider signup";
+    return null;
   }
   if (plan.tier_code === "service_provider_premium") {
-    return "$15/month premium provider subscription";
+    const priced = BILLING_CYCLES.filter((c) => planOffersCycle(plan, c));
+    return priced.length
+      ? `${priced.map((c) => `${formatCents(priceCentsForCycle(plan, c))} ${CYCLE_SUFFIX[c]}`).join(" or ")} (USD)`
+      : null;
   }
   if (limits.horses != null) {
     parts.push(`Up to ${limits.horses} horse${limits.horses === 1 ? "" : "s"}`);
@@ -506,8 +512,10 @@ export default function Landing() {
                 Pricing that respects your time.
               </h2>
               <p className="mt-4 text-white/65 text-[15px] leading-relaxed">
-                Start free as an invited owner or service provider. Upgrade when you need more. Paid plans include a
-                <span className="text-equine-lavenderSoft font-medium"> 14-day free trial</span>. Cancel anytime.
+                Invited owners and service providers join through the barn or owner who invites them, at no charge.
+                Your first paid subscription includes a
+                <span className="text-equine-lavenderSoft font-medium"> 14-day free trial</span>; a provider who joined
+                through an invite upgrades without one. Cancel anytime.
               </p>
             </div>
             {/* Monthly / Annual toggle */}
