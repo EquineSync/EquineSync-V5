@@ -40,12 +40,16 @@ def lanes_for(role, *, extractor=None, env=ON, usage_env=None):
 def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "lesson_schedule_proposal", "horse_week_summary",
-                          "agreement_explanation", "equipment_comparison", "shift_changes_summary", "owner_message_draft"}
+                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "training_log_draft", "owner_update_draft", "lesson_schedule_proposal",
+                          "horse_week_summary", "agreement_explanation", "equipment_comparison", "shift_changes_summary", "incident_report_draft", "owner_message_draft"}
     assert set(by_id["shift_changes_summary"]["roles"]) == {"admin", "barn_manager"}  # B4: barn managers
+    # B3: barn staff, the official-save roles
+    assert set(by_id["incident_report_draft"]["roles"]) == {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}
     assert set(by_id["horse_week_summary"]["roles"]) == {"horse_owner"}  # O1: owners with paid coverage (B26c)
     assert set(by_id["owner_message_draft"]["roles"]) == {"horse_owner"}  # O2: owners with O1's paid coverage (FD 31 Oct 13:40Z)
     assert set(by_id["lesson_prep_summary"]["roles"]) == {"trainer"}  # T1: the lesson's own trainer only
+    assert set(by_id["training_log_draft"]["roles"]) == {"trainer"}  # T2: trainers, for horses they may read
+    assert set(by_id["owner_update_draft"]["roles"]) == {"trainer"}  # T3: trainers who write owner updates
     assert set(by_id["lesson_schedule_proposal"]["roles"]) == {"trainer"}  # T4: the lesson's own trainer applies
     # FF-38-R011 B1 (founder B23): barn owners and managers, and grooms for their own tasks.
     assert set(by_id["day_plan_summary"]["roles"]) == {"admin", "barn_owner", "barn_manager", "groom"}
@@ -84,10 +88,11 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
         assert family in names
     assert registry["role_experiences"] == {
         # A trainer may ask about an agreement they are party to (founder 28 Oct 2026).
-        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "lesson_schedule_proposal",
-                    "agreement_explanation", "equipment_comparison"],
+        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "training_log_draft", "owner_update_draft",
+                    "lesson_schedule_proposal", "incident_report_draft", "agreement_explanation", "equipment_comparison"],
         "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                 "shift_briefing", "day_plan_summary", "shift_changes_summary", "agreement_explanation", "equipment_comparison"],
+                 "shift_briefing", "day_plan_summary", "shift_changes_summary", "incident_report_draft", "agreement_explanation",
+                 "equipment_comparison"],
         "rider": [], "document": [],
     }
 
@@ -113,10 +118,12 @@ def test_each_role_sees_only_its_eligible_lanes_with_truthful_states():
     assert states == {"draft_extraction": "available", "inventory_supply": "available", "work_task_repair": "available",
                       "billing_invoice_preparation": "not_activated", "care_checklist": "available",
                       "shift_briefing": "not_activated", "day_plan_summary": "not_activated", "agreement_explanation": "not_activated",
-                      "equipment_comparison": "not_activated", "shift_changes_summary": "not_activated"}
+                      "equipment_comparison": "not_activated", "shift_changes_summary": "not_activated",
+                      "incident_report_draft": "not_activated"}
     groom = {lane["id"] for lane in lanes_for("groom").json()["lanes"]}
     # Agreement explanations follow AI-drafting admission for any party (founder 28 Oct 2026).
-    assert groom == {"draft_extraction", "inventory_supply", "work_task_repair", "day_plan_summary", "agreement_explanation"}
+    assert groom == {"draft_extraction", "inventory_supply", "work_task_repair", "day_plan_summary", "agreement_explanation",
+                     "incident_report_draft"}  # B3: grooms file incidents too
     on = {lane["id"]: lane["state"] for lane in lanes_for("groom", env={**ON, "AI_FEATURES": "lane_registry,assistant_day_plan"}).json()["lanes"]}
     assert on["day_plan_summary"] == "available"
     owner = {lane["id"] for lane in lanes_for("horse_owner").json()["lanes"]}

@@ -233,12 +233,17 @@ ACTIONS: Tuple[Action, ...] = (
            switched_routes=_r("GET /api/care-help/settings", "PUT /api/care-help/settings",
                               "POST /api/care-help/requests", "GET /api/care-help/requests",
                               "POST /api/care-help/requests/{request_id}/acknowledge",
+                              "POST /api/care-help/requests/{request_id}/take",
+                              "POST /api/care-help/requests/{request_id}/close",
                               "POST /api/care-help/contacts"),
            switched_authority="settings: barn management saves, barn leads read; requests: barn staff create, "
-                              "barn leads list; contacts: barn staff; acknowledge: a named recipient only; "
-                              "providers refused",
+                              "barn leads list; contacts: barn staff; acknowledge and take: a named recipient "
+                              "only; close: the person who asked, the person who took it, or "
+                              "barn_scope.is_barn_management; providers refused",
            switched_writers=("care_help_settings", "care_help_requests", "care_direct_contacts", "notifications"),
-           on_note="Each barn keeps Need help off until a barn manager turns it on and names its recipients."),
+           on_note="Each barn keeps Need help off until a barn manager turns it on and names its recipients. "
+                   "Delivery attempts, acknowledgment, responsibility and closure are kept as separate facts "
+                   "(FF-41-R003); an urgent request nobody has taken lists who to call."),
     Action("legacy_detailed_checklists", "FF-09", ("FF-09-R011",),
            "Use the legacy detailed barn checklists", HELD,
            reason="Held. These checklist details come from an older design that the adopted Care design does "
@@ -325,19 +330,40 @@ ACTIONS: Tuple[Action, ...] = (
            on_note="All three views list the same occurrences from one read (also FF-21-R010's views). A horse's "
                    "location is its stall or active turnout; a planned turnout is shown as a plan, and no stall is "
                    "made up."),
-    Action("typed_owner_requests", "FF-11", ("FF-11-R002",),
+    Action("typed_owner_requests", "FF-11", ("FF-11-R002", "FF-11-R007", "FF-11-R008"),
            "Ask the barn for a care change, a service or a visibility change", HELD,
            reason="Off here. Owners send a simple care request from the horse's care page.",
            prerequisites=("environment_switch",), switch="core.care_owner_requests",
            switched_routes=_r("POST /api/horses/{horse_id}/care-requests", "GET /api/horses/{horse_id}/care-requests",
                               "GET /api/horses/{horse_id}/care-requests/services",
-                              "GET /api/horses/{horse_id}/care-requests/receipts/{request_id}"),
-           switched_authority="submit and receipts: the horse's owner, linked owner record or a minor owner's "
-                              "verified guardian (never the minor); read: that owner side's own requests, or "
-                              "barn_scope.is_barn_lead",
-           switched_writers=("care_owner_requests",),
+                              "GET /api/horses/{horse_id}/care-requests/receipts/{request_id}",
+                              "POST /api/horses/{horse_id}/care-requests/{rid}/withdraw",
+                              "POST /api/horses/{horse_id}/care-requests/{rid}/cancel",
+                              "GET /api/horses/{horse_id}/care-requests/{rid}/messages",
+                              "GET /api/horses/{horse_id}/care-requests/{rid}/messages/draft",
+                              "POST /api/horses/{horse_id}/care-requests/{rid}/messages"),
+           switched_authority="submit, receipts and withdraw: the horse's owner, linked owner record or a minor "
+                              "owner's verified guardian (never the minor), on their own requests; read: that "
+                              "owner side's own requests, barn_scope.is_barn_management, or the horse's "
+                              "assigned trainer (leasee_grants.is_assigned_trainer); cancel and messages: "
+                              "management or the assigned trainer (the owner side starting a message is held)",
+           switched_writers=("care_owner_requests", "notifications", "messages"),
            on_note="A request records what was asked and nothing else: no plan change, booking or charge. "
-                   "A custom service is shown as not quoted."),
+                   "A custom service is shown as not quoted. State notices are in-app only. The barn writes to "
+                   "the requester through the shared message path; the owner side starting a message waits "
+                   "on Communications."),
+    Action("owner_wellness_pulse", "FF-11", ("FF-11-R006",),
+           "A dated account of what was recorded about a horse over recent days", HELD,
+           reason="Off here. Owners read their horse's recorded care activity on its care page.",
+           prerequisites=("environment_switch",), switch="core.care_wellness_pulse",
+           switched_routes=_r("GET /api/horses/{horse_id}/wellness-pulse"),
+           switched_authority="barn_scope.is_barn_management, the horse's assigned trainer "
+                              "(leasee_grants.is_assigned_trainer), or the owner timeline's owner view "
+                              "(barn_scope.own_horse_ids: owner, co-owner, guardian, rider or lessee)",
+           switched_writers=(),
+           on_note="Counts of recorded care, daily checks (by check and recorded status) and provider visits by "
+                   "barn day, with the window, the dates and coverage. Never a score, a conclusion from missing "
+                   "records, or a record's text."),
     Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
            "Care instructions from a recommended supplement, medication or feed", HELD,
            reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "

@@ -1323,6 +1323,60 @@ def test_reopen_without_a_spent_credit_only_reopens(ctx):
     assert db.lessons.find_one({'id':lesson['id']})['completed'] is False and db.trainer_package_purchases.count_documents({})==0
 
 
+def test_reopen_after_expiry_returns_the_credit_to_the_forfeit_not_the_balance(ctx):
+    """FF-14-R006: a lesson undone after its package's credits expired gives back an
+    expired credit, which follows the at-expiry terms instead of rejoining the balance."""
+    import asyncio, motor.motor_asyncio
+    from datetime import datetime, timedelta, timezone
+    from core import trainer_package_expiry as package_expiry
+    db=ctx['db'];pid=ctx['purchase']
+    db.trainer_package_purchases.update_one({'id':pid},{'$set':{'lesson_credits_total':2,'lesson_credits_remaining':2}})
+    lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
+    assert ctx['call']('POST',path+'/complete',{}).status_code==200
+    expired=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat()
+    db.trainer_package_purchases.update_one({'id':pid},{'$set':{'credit_expires_at':expired,'credit_expiry':{
+        'expires':True,'expires_after_days':30,'at_expiry':'forfeit','refund_form':None,'terms_version':1}}})
+
+    async def sweep():
+        client=motor.motor_asyncio.AsyncIOMotorClient(os.environ['MONGO_URL'])
+        try:return await package_expiry.apply_expiry(client[db.name],pid)
+        finally:client.close()
+    assert asyncio.run(sweep())['outcome']=='forfeited'
+    response=ctx['call']('POST',path+'/reopen',{'reason':'wrong rider'});assert response.status_code==200,response.text
+    purchase=db.trainer_package_purchases.find_one({'id':pid})
+    assert (purchase['lesson_credits_remaining'],purchase['forfeited_credits'])==(0,2)
+    assert [e.get('actor') for e in purchase['credit_forfeits']]==['expiry','lesson_reopened']
+    assert purchase['credit_forfeits'][1]['lesson_id']==lesson['id']
+
+
+def test_reopen_before_expiry_returns_the_credit_and_the_later_expiry_takes_it(ctx):
+    """Training's case: undo while the credit is still unexpired behaves exactly as
+    today; when the purchase later expires, that credit goes with the rest."""
+    import asyncio, motor.motor_asyncio
+    from datetime import datetime, timedelta, timezone
+    from core import trainer_package_expiry as package_expiry
+    db=ctx['db'];pid=ctx['purchase']
+    future=(datetime.now(timezone.utc)+timedelta(days=30)).isoformat()
+    db.trainer_package_purchases.update_one({'id':pid},{'$set':{'lesson_credits_total':1,'lesson_credits_remaining':1,
+        'credit_expires_at':future,'credit_expiry':{'expires':True,'expires_after_days':30,'at_expiry':'forfeit','refund_form':None,'terms_version':1}}})
+    lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
+    assert ctx['call']('POST',path+'/complete',{}).status_code==200
+    assert db.trainer_package_purchases.find_one({'id':pid})['status']=='depleted'
+    assert ctx['call']('POST',path+'/reopen',{'reason':'wrong rider'}).status_code==200
+    purchase=db.trainer_package_purchases.find_one({'id':pid})
+    assert (purchase['status'],purchase['lesson_credits_remaining'],purchase.get('forfeited_credits'))==('active',1,None)
+
+    async def sweep(now):
+        client=motor.motor_asyncio.AsyncIOMotorClient(os.environ['MONGO_URL'])
+        try:return await package_expiry.apply_expiry(client[db.name],pid,now=now)
+        finally:client.close()
+    assert asyncio.run(sweep(datetime.now(timezone.utc)))['outcome']=='not_due'
+    result=asyncio.run(sweep(datetime.now(timezone.utc)+timedelta(days=31)))
+    assert (result['outcome'],result['credits'])==('forfeited',1)
+    purchase=db.trainer_package_purchases.find_one({'id':pid})
+    assert (purchase['lesson_credits_remaining'],purchase['forfeited_credits'],purchase['status'])==(0,1,'depleted')
+
+
 # ---------------------------------------------------------------------------
 # Refunds, Option C (FD-2026-09-27-37 decision 4; terms 4.1, 4.2, 4.2.1)
 # ---------------------------------------------------------------------------
@@ -1562,3 +1616,99 @@ def test_resync_refusals(monkeypatch):
     assert admin_client.post("/api/admin/billing/trainer-package-purchases/tpp-active/resync").status_code == 409
     assert admin_client.post("/api/admin/billing/trainer-package-purchases/tpp-nosession/resync").status_code == 409
     assert admin_client.post("/api/admin/billing/trainer-package-purchases/tpp-missing/resync").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# FF-14-R006: confirming a refund held at expiry (core.trainer_package_expiry), as cash
+# ---------------------------------------------------------------------------
+
+def _held(entries, **over):
+    """A purchase whose expired credits are held as refund due (remaining 0)."""
+    due = sum(e["credits"] for e in entries if e.get("state", "due") == "due")
+    return _paid_purchase(status="depleted", lesson_credits_remaining=0, refund_due_credits=due,
+                          refund_due=[{"state": "due", "refund_form": "cash", **e} for e in entries], **over)
+
+
+def test_confirming_a_whole_unused_expired_package_refunds_in_full_with_the_fee(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_held([{"id": "due-1", "credits": 10}]))
+    client, _ = _client(_trainer(), db)
+    preview = client.get("/api/trainer/package-purchases/tpp-r/refund-preview?refund_due_entry_id=due-1").json()
+    assert preview["full_unused_package"] is True and preview["refund_cents"] == 16050 and preview["source"] == "refund_due"
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund",
+                    json={"reason": "Credits expired; refunded per my terms", "refund_due_entry_id": "due-1", "lesson_credits": 1})
+    assert r.status_code == 200, r.text
+    assert calls[0]["params"]["amount"] == 16050 and calls[0]["params"]["reverse_transfer"] is True  # the entry's credits, not lesson_credits
+    row = db.trainer_package_purchases.rows[0]
+    assert (row["lesson_credits_remaining"], row["refund_due_credits"], row["refunded_credits"]) == (0, 0, 10)
+    assert row["status"] == "refunded" and row["platform_fee_refunded_cents"] == 1050
+    assert row["refund_due"][0]["state"] == "refunded" and row["refund_due"][0]["stripe_refund_id"] == "re_test_1"
+    assert row["refunds"][0]["refund_due_entry_ids"] == ["due-1"]
+    again = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "again", "refund_due_entry_id": "due-1"})
+    assert again.status_code == 409
+
+
+def test_confirming_after_used_credits_keeps_the_fee_and_reverses_the_proceeds(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_held([{"id": "due-7", "credits": 7}]))  # 3 of 10 used before expiry
+    client, _ = _client(_trainer(), db)
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Expired", "refund_due_entry_id": "due-7"})
+    assert r.status_code == 200, r.text
+    assert [c["kind"] for c in calls] == ["refund", "payment_intent_retrieve", "transfer_reversal"]
+    assert calls[0]["params"]["amount"] == 10500 and calls[0]["params"]["refund_application_fee"] is False
+    row = db.trainer_package_purchases.rows[0]
+    assert row["refund_due_credits"] == 0 and row["platform_fee_retained_cents"] == 1050 and row["status"] == "refunded"
+
+
+def test_held_cash_refunds_are_confirmed_together_so_option_c_sees_the_whole_package(monkeypatch):
+    """Review: 9 credits held at expiry, then 1 returned by a lesson undo (a second entry).
+    Nothing was used, so confirming refunds the whole package with the fee, in one refund."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_held([{"id": "due-a", "credits": 9}, {"id": "due-b", "credits": 1}]))
+    client, _ = _client(_trainer(), db)
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Expired", "refund_due_entry_id": "due-b"})
+    assert r.status_code == 200, r.text
+    assert [c["kind"] for c in calls] == ["refund"]
+    assert calls[0]["params"]["amount"] == 16050 and calls[0]["params"]["refund_application_fee"] is True
+    row = db.trainer_package_purchases.rows[0]
+    assert row["status"] == "refunded" and row["refund_due_credits"] == 0 and row["refunded_credits"] == 10
+    assert [e["state"] for e in row["refund_due"]] == ["refunded", "refunded"]
+    assert row["refunds"][0]["refund_due_entry_ids"] == ["due-a", "due-b"]
+
+
+def test_a_claim_fails_if_held_credits_changed_after_the_read():
+    """The effect claim pins refund_due / refund_due_credits / forfeited_credits: a credit
+    returned (or an expiry applied) between the route's read and its claim is a 409."""
+    import asyncio
+    from fastapi import HTTPException as _HTTPException
+    from core import financial_effect_claims as effects
+    db = _FakeDB()
+    row = _held([{"id": "due-a", "credits": 9}])
+    db.trainer_package_purchases.rows.append(row)
+    stale = {**row, "refund_due": [dict(e) for e in row["refund_due"]]}
+    row["refund_due_credits"] = 10  # a lesson undo returned one more credit
+    row["refund_due"] = row["refund_due"] + [{"id": "due-b", "credits": 1, "state": "due", "refund_form": "cash"}]
+    with pytest.raises(_HTTPException) as caught:
+        asyncio.run(effects.claim(db.trainer_package_purchases, stale, user={"id": "trainer-1"}, kind="refund"))
+    assert caught.value.status_code == 409 and not row.get("financial_effect")
+
+
+def test_confirmation_refusals():
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_held([{"id": "due-credit", "credits": 2, "refund_form": "account_credit"}]))
+    client, _ = _client(_trainer(), db)
+    for entry_id in ("due-credit", "no-such-entry"):
+        r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "x", "refund_due_entry_id": entry_id})
+        assert r.status_code == 409, r.text
+        assert client.get(f"/api/trainer/package-purchases/tpp-r/refund-preview?refund_due_entry_id={entry_id}").status_code == 409
+    # An ordinary refund still needs remaining credits; held ones are not reachable without the entry.
+    assert client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "x"}).status_code == 409

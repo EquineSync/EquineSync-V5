@@ -7,7 +7,9 @@ from fastapi import HTTPException
 FIELDS = ('status', 'total', 'currency', 'owner_id', 'purchased_by_user_id', 'provider_user_id', 'trainer_user_id',
           'stripe_payment_intent_id', 'stripe_checkout_session_id', 'stripe_destination_account_id',
           'payee_id', 'payee_kind', 'payee_connect_account_id', 'lesson_credit_events', 'amount_charged_cents', 'amount_cents', 'lesson_credits_remaining', 'refunded_credits',
-          'refunded_amount_cents', 'refunds', 'settlement_status', 'financial_effect')
+          'refunded_amount_cents', 'refunds', 'settlement_status', 'financial_effect',
+          # Trainer-package expiry (FF-14-R006): a claim fails if these change after the read.
+          'forfeited_credits', 'refund_due_credits', 'refund_due')
 
 
 async def claim(collection, row, *, user, kind, request_id=None):

@@ -113,9 +113,18 @@ def test_care_plan_change_keeps_prior_values_tells_the_owner_and_projects_owner_
     mine = client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=owner)
     assert mine.status_code == 200 and mine.json()["owner_view"] is True
     row = mine.json()["changes"][0]
-    assert row["fields"] == {"feeding": ["grain_feed_type"]} and "previous" not in row and "sections" not in row and row["reason"].startswith("Vet advised")
+    # Founder, 31 Oct 2026 15:21Z: the owner sees every field a change touched; values wait for the notes release.
+    assert row["fields"] == {"feeding": ["grain_feed_type", "staff_only_warnings"]} and "previous" not in row and "sections" not in row and row["reason"].startswith("Vet advised")
+    assert "slow bowl" not in mine.text and "bolts feed" not in mine.text
     assert client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=other).status_code == 404
-    # a change touching only staff-only keys is not shown to the owner at all
+    # a change to a section owners never saw values for is shown too, by field name only
     client.post("/api/horse-ledger/h_comet/care-plan-changes", headers=admin, json={"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "New stall", "notify_owner": False})
-    assert len(client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=owner).json()["changes"]) == 1
-    assert len(client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=admin).json()["changes"]) == 2
+    seen = client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=owner)
+    newest = seen.json()["changes"][0]
+    assert newest["fields"] == {"stall_bedding": ["stall_safety_notes"]} and "kicks the wall" not in seen.text
+    assert newest["reason"] is None and "New stall" not in seen.text  # a reason the owner was never shown stays held
+    told = client.post("/api/horse-ledger/h_comet/care-plan-changes", headers=admin, json={"sections": {"stall_bedding": {"stall_safety_notes": "twitch"}}, "reason": "R" * 600, "notify_owner": True})
+    assert told.status_code == 200
+    told_row = client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=owner).json()["changes"][0]
+    assert told_row["reason"] == "R" * 400  # what the owner update already carried, no more
+    assert len(client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=admin).json()["changes"]) == 3

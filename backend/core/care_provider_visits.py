@@ -7,9 +7,16 @@ automatically. Providers authorizes the provider and the completion and calls
 its provenance (source ``provider_visit``, source id the visit, author the
 provider), and the ledger history shows it as ``provider_visit``.
 
-Only the owner-visible facts are accepted: category, services, the per-horse
-result and follow-up, and the provider's name. There is no notes field, so a
-provider's internal notes cannot be recorded here. One entry per (barn, visit,
+Only structured facts are accepted: the visit's category (one of Providers'
+fixed categories), a follow-up date, and the provider's name. There is no
+service catalogue yet, so ``services`` must be empty: a typed service label
+or what was performed is the provider's own words too. The provider's free-text
+notes stay with the visit (founder, 31 Oct 2026 13:10Z, superseding an earlier
+"include": "it should stay guarded and only be shared at owner's approval"),
+because barn staff and vets read the ledger but not the visit. A free-text
+``result`` or ``follow_up`` is refused, and the history never shows one an
+older entry may hold. Sharing notes with the owner's approval is Providers'
+FF-46-R008-F1; Care adds a field for approved notes when that exists. One entry per (barn, visit,
 horse), following the provider's result version: the same version again is a
 replay (or refused if its facts differ); a newer version supersedes it and
 keeps the earlier facts; a result corrected to one no longer complete is
@@ -22,12 +29,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+import re
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
 COLLECTION = "horse_provider_visit_entries"
+# Providers' visit categories (core/provider_visits.CATEGORIES; a test keeps the two equal).
+CATEGORIES = ("vet", "farrier", "body_worker", "rehab", "other")
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _bad(message: str) -> HTTPException:
@@ -73,41 +84,88 @@ def _key(barn_id: str, visit_id: str, horse_id: str) -> str:
     return "cpv_" + hashlib.sha256(json.dumps(["provider_visit", barn_id, visit_id, horse_id]).encode()).hexdigest()[:32]
 
 
+def _follow_up(value: Any) -> Optional[Dict[str, Any]]:
+    """A follow-up is a date, never free text. ``services`` is accepted only empty (no catalogue yet)."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or set(value) - {"due_date", "services"}:
+        raise _bad("follow_up is a due_date, not free text.")
+    if value.get("services") not in (None, []):
+        raise _bad("follow_up.services must be empty: there is no service catalogue to name from.")
+    due = value.get("due_date")
+    if due is None:
+        return None
+    try:
+        if not isinstance(due, str) or not _DAY.match(due):
+            raise ValueError
+        parsed = date.fromisoformat(due)
+    except ValueError:
+        raise _bad("follow_up.due_date must be a date (YYYY-MM-DD).")
+    if not EARLIEST.year <= parsed.year < LATEST.year:
+        raise _bad("follow_up.due_date must be between 2000 and 2099.")
+    return {"due_date": parsed.isoformat(), "services": []}
+
+
+def public_follow_up(value: Any) -> Optional[Dict[str, Any]]:
+    """The follow-up as the ledger shows it: its date only. Free text an older entry may hold is
+    never shown."""
+    if not isinstance(value, dict) or not isinstance(value.get("due_date"), str) or not _DAY.match(value["due_date"]):
+        return None
+    return {"due_date": value["due_date"], "services": []}
+
+
+def _earlier(row: Dict[str, Any]) -> Dict[str, Any]:
+    """One earlier version as kept in previous_versions: structured facts only."""
+    return {**{k: row.get(k) for k in ("result_version", "completed_at", "retracted")}, **public_facts(row)}
+
+
 def view(row: Dict[str, Any]) -> Dict[str, Any]:
-    keep = ("id", "horse_id", "visit_id", "result_version", "category", "services", "result", "follow_up",
-            "provider_name", "completed_at", "retracted", "source")
-    return {k: row.get(k) for k in keep}
+    keep = ("id", "horse_id", "visit_id", "result_version", "provider_name", "completed_at", "retracted", "source")
+    return {**{k: row.get(k) for k in keep}, **public_facts(row)}
+
+
+def public_facts(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The visit facts any ledger reader sees: a known category, no services, the follow-up date.
+    Text an older entry may hold is never shown."""
+    return {"category": row.get("category") if row.get("category") in CATEGORIES else "other",
+            "services": [], "follow_up": public_follow_up(row.get("follow_up"))}
 
 
 async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: str, result_version: int,
-                                 provider: Dict[str, Any], completed_at: str, category: str, services: List[str],
-                                 result: Optional[str] = None, follow_up: Optional[str] = None) -> Dict[str, Any]:
+                                 provider: Dict[str, Any], completed_at: str, category: str,
+                                 services: Optional[List[str]] = None,
+                                 result: Optional[str] = None,
+                                 follow_up: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Record (or bring up to date) one horse's completed visit. Pass the visit's own barn: a horse no
     longer in that barn is 404 and nothing is written (another barn's staff never see the visit).
     ``result_version`` is the provider's result version: the same version again is a replay (or 409 if
     its facts differ); a newer one supersedes the entry, keeping the earlier facts in its history; an
-    older one is a stale retry and changes nothing."""
+    older one is a stale retry and changes nothing. ``result`` must be None: the provider's free-text
+    notes stay with the visit."""
+    if result is not None:
+        raise HTTPException(422, {"code": "provider_visit_notes_guarded",
+                                  "message": "A provider's notes stay with the visit; they are shared only with the "
+                                             "owner's approval. Send result=None."})
     barn_id, horse_id = _id(barn_id, "barn_id"), _id(horse_id, "horse_id")
     visit_id = _id(visit_id, "visit_id")
     if not isinstance(result_version, int) or isinstance(result_version, bool) or result_version < 1:
         raise _bad("result_version must be a whole number from 1.")
     if not isinstance(provider, dict) or not provider.get("user_id"):
         raise _bad("provider names the provider's user_id and name.")
-    if not isinstance(services, list) or len(services) > 20:
-        raise _bad("services is a list of at most 20.")
-    facts = {"category": _text(category, "category", 60, required=True),
-             "services": [_text(s, "services[]", 120, required=True) for s in services],
-             "result": _text(result, "result", 1000, required=False),
-             "follow_up": _text(follow_up, "follow_up", 1000, required=False),
+    if services not in (None, []):
+        raise _bad("services must be empty: there is no service catalogue to name from.")
+    if category not in CATEGORIES:
+        raise _bad(f"category must be one of: {', '.join(CATEGORIES)}.")
+    facts = {"category": category, "services": [],
+             "follow_up": _follow_up(follow_up),
              "completed_at": _instant(completed_at)}
     name = _text(provider.get("name") or "Provider", "provider.name", 160, required=True)
     horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
     if not horse:
         raise HTTPException(404, "Horse not found")
     key = _key(barn_id, visit_id, horse_id)
-    # A provider renaming their profile, or the services in another order, is the same entry.
-    fingerprint = hashlib.sha256(json.dumps({**facts, "services": sorted(facts["services"])},
-                                            sort_keys=True).encode()).hexdigest()
+    # A provider renaming their profile is the same entry.
+    fingerprint = hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
     now = datetime.now(timezone.utc).isoformat()
     for _ in range(3):
         prior = await db[COLLECTION].find_one({"_id": key})
@@ -134,16 +192,16 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
                 raise HTTPException(409, {"code": "provider_visit_entry_changed",
                                           "message": "This result version was recorded with different details."})
             return {"entry": view(prior), "replayed": True}
-        earlier = {k: prior.get(k) for k in ("result_version", "category", "services", "result", "follow_up",
-                                             "completed_at", "retracted")}
+        earlier = _earlier(prior)  # no free text carried forward, from this version or any before it
         moved = await db[COLLECTION].update_one(
             {"_id": key, "result_version": version},
             {"$set": {**facts, "result_version": result_version, "provider_name": name, "fingerprint": fingerprint,
                       "provider_user_id": str(provider["user_id"]),
                       "source": {"system": "provider_visit", "source_id": visit_id,
                                  "author_user_id": str(provider["user_id"])},
-                      "retracted": False, "updated_at": now,
-                      "previous_versions": [*(prior.get("previous_versions") or []), earlier]}})
+                      "retracted": False, "updated_at": now, "result": None,
+                      "previous_versions": [*(_earlier(v) for v in prior.get("previous_versions") or []
+                                              if isinstance(v, dict)), earlier]}})
         if moved.matched_count:
             return {"entry": view(await db[COLLECTION].find_one({"_id": key})), "replayed": False, "superseded": True}
     raise HTTPException(409, {"code": "provider_visit_entry_busy", "message": "This visit's entry is changing; retry."})

@@ -46,10 +46,10 @@ def _admitted() -> List[Dict[str, Any]]:
     from core import billing_responsibility as br
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
-    from core import ai_day_plan, ai_horse_week, ai_lesson_prep, ai_shift_changes
-    from core import ai_equipment_comparison, ai_owner_message
+    from core import ai_day_plan, ai_horse_week, ai_lesson_prep, ai_owner_update_draft, ai_shift_changes
+    from core import ai_equipment_comparison, ai_incident_draft, ai_owner_message, ai_training_log
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "owner_message"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"})
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -110,6 +110,20 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the trainer who asked, privately", "roles": sorted(ai_lesson_prep.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_lesson_prep.FEATURE,
          "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-38-R011, Trainer package T2 (founder B20, 27 Oct 2026).
+        {"id": "training_log_draft", "label": "Training log from your words",
+         "task": "Turn the trainer's typed or dictated words about one session into the training form's text fields (date, discipline, exercises, notes, homework). A young rider's name is withheld. Never a rating, safety stop, suitability or owner sharing.",
+         "source_types": ["training_log"], "tools": [], "output_schema": "training form text fields",
+         "reviewer": "the trainer, who saves the form", "roles": sorted(ai_training_log.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "form_prefill_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_training_log.FEATURE,
+         "manual_path": "/training", "entry": "/training"},
+        # FF-38-R011, Trainer package T3 (founder B20, 27 Oct 2026).
+        {"id": "owner_update_draft", "label": "Owner update draft",
+         "task": "Draft a plain-language owner update from the trainer's owner-visible training this week for one horse, each point citing its logs, using only what the owner already sees. A young rider's name is withheld.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
+         "reviewer": "the trainer, who saves a draft in the owner update composer", "roles": sorted(ai_owner_update_draft.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_owner_update_draft.FEATURE,
+         "manual_path": "/horses", "entry": "/horses"},
         # FF-38-R007, Trainer package T4 (founder A23, lead 31 Oct 2026): the AI proposes, the lesson's own trainer applies.
         {"id": "lesson_schedule_proposal", "label": "Lesson schedule proposal",
          "task": "Turn a schedule note into a proposed new time for one lesson, offer up to three other clear times from the trainer's own openings, and let the lesson's own trainer apply one after a full guardian, arena and participant recheck. Nothing is sent.",
@@ -117,6 +131,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the lesson's own trainer, who applies with one confirmation", "roles": ["trainer"],
          "effect": "proposal_applied_by_trainer_after_recheck", "reaches_reserved": ["schedule_change"], "release_stage": "staging",
          "activation": "AI_FEATURES=assistant_lesson_schedule", "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-38-R011, Barn Operations package B3 (founder B20, 27 Oct 2026).
+        {"id": "incident_report_draft", "label": "Incident report from your description",
+         "task": "Turn the person's description of an incident into the incident form (type, title, when, and what happened, where and who). A young rider's name is withheld. Never severity, blame, follow-up or escalation.",
+         "source_types": ["incident_report"], "tools": [], "output_schema": "incident form fields",
+         "reviewer": "the person filing, who submits the form", "roles": sorted(policy.AI_OFFICIAL_SAVE_ALLOWED_ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "form_prefill_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_incident_draft.FEATURE,
+         "manual_path": "/incidents", "entry": "/incidents"},
         # FF-38-R011, Owner package O1 (founder B20/B25/B26c, 27 Oct 2026).
         {"id": "horse_week_summary", "label": "Your horse's week",
          "task": "Summarize the last seven days of what the owner already sees about their horse (shared training, published updates, owner-safe health sections, document titles) into short points, each citing its records, with a not-medical-advice notice.",
@@ -169,8 +190,8 @@ NOT_ADMITTED = (
     # FF-38-R011: the Trainer, Barn Operations and Owner packages are approved
     # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
     # becomes its own lane above as it is built; the family itself never does.
-    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T2 and T3 (T1 is lesson_prep_summary, T4 is lesson_schedule_proposal)"),
-    _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 and B3 (B1 is day_plan_summary, B4 is shift_changes_summary)"),
+    _family("trainer_assistant", "Trainer Assistant", "every approved use case is built (T1 is lesson_prep_summary, T2 is training_log_draft, T3 is owner_update_draft, T4 is lesson_schedule_proposal)"),
+    _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 (B1 is day_plan_summary, B3 is incident_report_draft, B4 is shift_changes_summary)"),
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
             "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
     _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
@@ -322,6 +343,14 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_features, ai_lesson_prep
             if not ai_features.enabled(ai_lesson_prep.FEATURE):
                 state, reason = "not_activated", "This optional lane is off here. The lesson list remains available."
+        if lane["id"] == "training_log_draft":
+            from core import ai_training_log
+            if not ai_training_log.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The training form remains available."
+        if lane["id"] == "owner_update_draft":
+            from core import ai_features, ai_owner_update_draft
+            if not ai_features.enabled(ai_owner_update_draft.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. The owner update composer remains available."
         if lane["id"] == "lesson_schedule_proposal":
             from core import schedule_change_proposals
             if not schedule_change_proposals.apply_enabled():
@@ -330,6 +359,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_features, ai_shift_changes
             if not ai_features.enabled(ai_shift_changes.FEATURE):
                 state, reason = "not_activated", "This optional lane is off here. The horse care pages remain available."
+        if lane["id"] == "incident_report_draft":
+            from core import ai_incident_draft
+            if not ai_incident_draft.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The incident form remains available."
         if lane["id"] == "owner_message_draft":
             from core import ai_owner_message
             if not ai_owner_message.enabled():

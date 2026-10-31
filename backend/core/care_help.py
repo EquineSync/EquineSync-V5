@@ -21,6 +21,19 @@ separately and never claims more than happened:
 No SMS or email is sent, no task is changed and nothing is assumed answered.
 The routes mount only when ``CARE_NEED_HELP_ENABLED`` is true for the
 environment.
+
+Delivery, acknowledgment and resolution (FF-41-R003) are kept as separate
+facts, none standing in for another:
+
+* who was targeted (``recipients``) and, for each, every attempt on each
+  channel with its transport result (``delivery_attempts``: written,
+  already_written, failed, or not_confirmed when a send stopped before it
+  could say);
+* who acknowledged (seen), who took responsibility (``responsibility``:
+  "I'm handling it"), and the closure (``closure``: resolved or no longer
+  needed, by whom, when, with its outcome). An unanswered notice is not proof
+  that anyone took responsibility, so until someone does, an urgent request
+  answers with ``call_now``: the people to call or find in person.
 """
 from __future__ import annotations
 
@@ -94,6 +107,16 @@ class HelpRequestIn(_Subject):
     @field_validator("message")
     @classmethod
     def _message(cls, value: str) -> str:
+        return _text(value, 1000)
+
+
+class CloseIn(_In):
+    kind: Literal["resolved", "no_longer_needed"]
+    outcome: str
+
+    @field_validator("outcome")
+    @classmethod
+    def _outcome(cls, value: str) -> str:
         return _text(value, 1000)
 
 
@@ -254,7 +277,8 @@ async def request_help(db, *, user, barn_id: str, body: HelpRequestIn, now: Opti
            "operation_id": body.operation_id, "urgency": body.urgency, "message": body.message,
            "requested_by": _actor(user), "requested_at": stamp, "recipients": recipients,
            "state": "no_recipient" if not recipients else "pending_send", "sent_at": None,
-           "acknowledged_at": None, "acknowledged_by": None, "fingerprint": fingerprint}
+           "acknowledged_at": None, "acknowledged_by": None, "delivery_attempts": [],
+           "responsibility": None, "closure": None, "fingerprint": fingerprint}
     try:
         await db[REQUESTS].insert_one(dict(doc))
     except DuplicateKeyError:  # a concurrent retry of this operation wrote first
@@ -271,22 +295,48 @@ async def _resume(db, existing: Dict[str, Any], fingerprint: str, now: datetime,
 
 
 async def _deliver(db, doc: Dict[str, Any], now: datetime, notify, *, replayed: bool) -> Dict[str, Any]:
-    if doc["state"] in ("pending_send", "delivery_failed") and doc.get("recipients"):
+    if doc["state"] in ("pending_send", "delivery_failed") and doc.get("recipients") and not doc.get("closure"):
         try:
             await (notify or _notify)(db, doc, now)
             update = {"state": "sent", "sent_at": now.isoformat()}
         except Exception:  # the request stays; the person is told to call
             update = {"state": "delivery_failed"}
+            try:
+                await _unconfirmed_attempts(db, doc, now)
+            except Exception:  # recording the evidence never blocks telling the person who to call
+                pass
         # Only from an unconfirmed state: an acknowledgement that landed while
         # the notices were being written is never overwritten.
         await db[REQUESTS].update_one({"_id": doc["_id"], "state": {"$in": ["pending_send", "delivery_failed"]}},
                                       {"$set": update})
         doc = await db[REQUESTS].find_one({"_id": doc["_id"]})
+    return _answer(doc, replayed)
+
+
+def _answer(doc: Dict[str, Any], replayed: bool) -> Dict[str, Any]:
     out = {"record": _public(doc), "replayed": replayed}
-    if doc["state"] in ("pending_send", "no_recipient", "delivery_failed"):
+    if doc["state"] in ("pending_send", "no_recipient", "delivery_failed") and not doc.get("closure"):
         # Who to reach directly; the request itself reached nobody for sure.
         out["direct_contact"] = list(doc.get("recipients") or [])
+    if doc.get("urgency") == "urgent" and not doc.get("responsibility") and not doc.get("closure"):
+        # Nobody has taken it yet, whatever was delivered or seen: call or find them.
+        out["call_now"] = list(doc.get("recipients") or [])
     return out
+
+
+async def _attempt(db, request_id: str, user_id: str, at: str, result: str) -> None:
+    await db[REQUESTS].update_one({"_id": request_id}, {"$push": {"delivery_attempts": {
+        "user_id": user_id, "channel": "in_app", "at": at, "result": result}}})
+
+
+async def _unconfirmed_attempts(db, doc: Dict[str, Any], now: datetime) -> None:
+    """A send that stopped before saying what happened to a recipient leaves that attempt not_confirmed."""
+    stamp = now.isoformat()
+    row = await db[REQUESTS].find_one({"_id": doc["_id"]}, {"delivery_attempts": 1}) or {}
+    said = {a.get("user_id") for a in row.get("delivery_attempts") or [] if a.get("at") == stamp}
+    for recipient in doc.get("recipients") or []:
+        if recipient["user_id"] not in said:
+            await _attempt(db, doc["_id"], recipient["user_id"], stamp, "not_confirmed")
 
 
 def notification_id(request_id: str, user_id: str) -> str:
@@ -295,9 +345,12 @@ def notification_id(request_id: str, user_id: str) -> str:
 
 
 async def _notify(db, doc: Dict[str, Any], now: datetime) -> None:
+    """One inbox notice per recipient, each attempt recorded with its result. Every recipient is tried even when
+    one fails; any failure then fails the send, so it is retried."""
     ts = now.isoformat()
     urgent = doc["urgency"] == "urgent"
     who = doc["requested_by"].get("name") or "A team member"
+    failed = False
     for recipient in doc["recipients"]:
         nid = notification_id(doc["id"], recipient["user_id"])
         try:
@@ -309,8 +362,21 @@ async def _notify(db, doc: Dict[str, Any], now: datetime) -> None:
                 "subject_horse_ids": [doc["horse_id"]] if doc["horse_id"] else [],
                 "occurred_at": ts, "read_at": None, "created_at": ts,
             })
-        except DuplicateKeyError:
-            continue  # this recipient was already told on an earlier attempt
+        except DuplicateKeyError:  # this recipient was already told on an earlier attempt
+            await _attempt(db, doc["id"], recipient["user_id"], ts, "already_written")
+            continue
+        except Exception:
+            failed = True
+            await _attempt(db, doc["id"], recipient["user_id"], ts, "failed")
+            continue
+        await _attempt(db, doc["id"], recipient["user_id"], ts, "written")
+    if failed:
+        raise RuntimeError("an inbox notice could not be written")
+
+
+def _closed(row: Dict[str, Any]) -> HTTPException:
+    return HTTPException(409, {"code": "care_help_closed", "message": "This help request is closed.",
+                               "closure": row.get("closure")})
 
 
 async def acknowledge(db, *, user, barn_id: str, request_id: str, now: Optional[datetime] = None):
@@ -322,6 +388,8 @@ async def acknowledge(db, *, user, barn_id: str, request_id: str, now: Optional[
         raise HTTPException(403, "Only a recipient of this request can acknowledge it")
     if row.get("acknowledged_at"):
         return {"record": _public(row), "replayed": True}
+    if row.get("closure"):
+        raise _closed(row)
     stamp = now.isoformat()
     updated = await db[REQUESTS].find_one_and_update(
         {"_id": request_id, "acknowledged_at": None},
@@ -331,6 +399,71 @@ async def acknowledge(db, *, user, barn_id: str, request_id: str, now: Optional[
         updated = await db[REQUESTS].find_one({"_id": request_id})
         return {"record": _public(updated), "replayed": True}
     return {"record": _public(updated), "replayed": False}
+
+
+async def take(db, *, user, barn_id: str, request_id: str, now: Optional[datetime] = None):
+    """A recipient takes responsibility: "I'm handling it". It says they have it too, if nobody had said so."""
+    now = now or datetime.now(timezone.utc)
+    row = await db[REQUESTS].find_one({"_id": request_id, "barn_id": barn_id})
+    if row is None:
+        raise HTTPException(404, "Help request not found")
+    if user["id"] not in {r["user_id"] for r in row.get("recipients") or []}:
+        raise HTTPException(403, "Only a recipient of this request can take it")
+    if row.get("responsibility"):
+        return _already_taken(row, user)
+    if row.get("closure"):
+        raise _closed(row)
+    stamp = now.isoformat()
+    actor = _actor(user)
+    updated = await db[REQUESTS].find_one_and_update(
+        {"_id": request_id, "responsibility": None, "closure": None},
+        {"$set": {"responsibility": {"by": actor, "at": stamp}}}, return_document=True)
+    if updated is None:  # someone else took or closed it first
+        latest = await db[REQUESTS].find_one({"_id": request_id})
+        if not latest.get("responsibility"):
+            raise _closed(latest)
+        return _already_taken(latest, user)
+    if not updated.get("acknowledged_at"):  # taking it says they have it, unless someone already said so
+        await db[REQUESTS].update_one({"_id": request_id, "acknowledged_at": None},
+                                      {"$set": {"state": "acknowledged", "acknowledged_at": stamp,
+                                                "acknowledged_by": actor}})
+        updated = await db[REQUESTS].find_one({"_id": request_id})
+    return _answer(updated, False)
+
+
+def _already_taken(row: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    out = _answer(row, True)
+    if row["responsibility"]["by"]["user_id"] != user["id"]:
+        out["taken_by_someone_else"] = True  # the first to take it keeps it; this person is told who
+    return out
+
+
+async def close(db, *, user, barn_id: str, request_id: str, body: CloseIn, now: Optional[datetime] = None):
+    """The person who asked, the person who took it, or barn management closes it with what happened."""
+    from core import barn_scope
+    now = now or datetime.now(timezone.utc)
+    row = await db[REQUESTS].find_one({"_id": request_id, "barn_id": barn_id})
+    if row is None:
+        raise HTTPException(404, "Help request not found")
+    allowed = {row["requested_by"]["user_id"], ((row.get("responsibility") or {}).get("by") or {}).get("user_id")}
+    if user["id"] not in allowed and not barn_scope.is_barn_management(user):
+        raise HTTPException(403, "The person who asked, the person handling it, or barn management closes it")
+    if row.get("closure"):
+        return _closed_again(row, user, body)
+    closure = {"kind": body.kind, "outcome": body.outcome, "by": _actor(user), "at": now.isoformat()}
+    updated = await db[REQUESTS].find_one_and_update({"_id": request_id, "closure": None},
+                                                     {"$set": {"closure": closure}}, return_document=True)
+    if updated is None:  # a close landed first, perhaps this same one sent twice
+        return _closed_again(await db[REQUESTS].find_one({"_id": request_id}), user, body)
+    return _answer(updated, False)
+
+
+def _closed_again(row: Dict[str, Any], user: Dict[str, Any], body: CloseIn) -> Dict[str, Any]:
+    """The same close again is a replay; any other is refused with the closure that stands."""
+    done = row["closure"]
+    if done["by"]["user_id"] == user["id"] and done["kind"] == body.kind and done["outcome"] == body.outcome:
+        return _answer(row, True)
+    raise _closed(row)
 
 
 async def record_contact(db, *, user, barn_id: str, body: DirectContactIn, now: Optional[datetime] = None):

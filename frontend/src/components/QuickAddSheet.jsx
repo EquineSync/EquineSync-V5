@@ -274,7 +274,8 @@ function QuickAddEditor({
           <fieldset disabled={saving || scope.locked || !recovery.ready || Boolean(submission)}>
           {/* Optional content rendered above the form fields (e.g. soft
               usage indicators surfaced inside the create flow). */}
-          {typeof renderTop === "function" && renderTop(form, { prefix })}
+          {/* fill(values) merges reviewed values into the form, as the person's own edit (they still save). */}
+          {typeof renderTop === "function" && renderTop(form, { prefix, fill: values => { setForm(f => ({ ...f, ...values })); setEdited(true); } })}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {fields.map((f) => {
               // G1 WS-E: a field may depend on the rest of the form (incident facts by type).

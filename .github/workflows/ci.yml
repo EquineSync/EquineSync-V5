@@ -111,6 +111,15 @@ jobs:
           set -o pipefail
           python -m pytest backend/tests --collect-only -q 2>&1 | tee /tmp/collect.log
 
+      # The gate's other two inventories, collected here so the sharded test
+      # jobs do not each repeat them (31 Oct 2026).
+      - name: Collect the live and non-live inventories
+        if: steps.collect.outcome == 'success'
+        run: |
+          set -o pipefail
+          python -m pytest backend/tests -m live --collect-only -q 2>&1 | tee /tmp/live-collect.txt
+          python -m pytest backend/tests -m "not live" --collect-only -q 2>&1 | tee /tmp/not-live-collect.txt
+
       - name: Summarize
         if: always()
         run: |
@@ -136,25 +145,34 @@ jobs:
         if: always()
         with:
           name: backend-collect-log
-          path: /tmp/collect.log
+          path: |
+            /tmp/collect.log
+            /tmp/live-collect.txt
+            /tmp/not-live-collect.txt
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
-  # Required-check candidate: full non-live suite with known-failure ratchet.
+  # The non-live suite, split by file across four runners (31 Oct 2026). On one
+  # runner it took ~42 minutes and the whole gate ~47. Each shard has its own
+  # MongoDB replica set (tests share DB_NAME and session-scoped app fixtures,
+  # so workers in one job would collide). backend/scripts/ci_shards.py
+  # balances whole files by measured time (backend/tests/ci_shard_durations.json)
+  # and puts every test file in exactly one shard; whole files keep each
+  # shard's pytest counts additive, so the gate below sees exactly what a
+  # single run would report.
   # ---------------------------------------------------------------------------
-  backend-tests:
-    name: Backend known-failure non-regression gate
-    # Skipped on draft pull requests (28 Oct 2026, to cut Actions minutes):
-    # sessions open PRs as drafts during review rounds and mark them ready
-    # once review passes, which runs this gate. GitHub never merges a draft.
+  backend-shards:
+    name: Backend tests (shard ${{ matrix.shard }} of 4)
+    # Skipped on draft pull requests (28 Oct 2026, to cut Actions minutes).
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    # The full non-live suite takes 20-28 minutes; 30 cancelled slow runners
-    # before the gate could read the JUnit report. By 28 Oct 2026 the test
-    # step alone took ~40 minutes and whole jobs 44-45 minutes, so 45 cancelled
-    # finished gates (#733, #737; #736 finished at 44m03s); 60 restores the
-    # headroom.
-    timeout-minutes: 60
+    # A shard is planned at ~11 minutes of tests; 30 leaves room for a slow
+    # runner without hiding a hang.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
 
     env:
       MONGO_URL: mongodb://localhost:27017
@@ -188,18 +206,24 @@ jobs:
       - name: Install backend dependencies
         run: pip install -r backend/requirements-dev.txt
 
+      - name: Choose this shard's test files
+        id: split
+        run: |
+          python backend/scripts/ci_shards.py split --shards 4 --index ${{ matrix.shard }} \
+            --out shard-files.txt --github-output "$GITHUB_OUTPUT"
+
       # RF16 (native shell readiness) grades the frontend production build as
-      # one of its build rows, and test_rf16_pwa_native_app_store_readiness.py
-      # expects that row to be ready. The frontend-build job proves the bundle
-      # builds; this step gives the backend suite the same bundle so the RF16
-      # rows are measured, not assumed. Same install flag as frontend-build.
+      # one of its build rows; the files that read it share one shard, so only
+      # that shard builds the bundle. Same install flag as frontend-build.
       - uses: actions/setup-node@v7
+        if: steps.split.outputs.needs_frontend_build == 'true'
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Build the frontend for the RF16 build rows
+        if: steps.split.outputs.needs_frontend_build == 'true'
         working-directory: frontend
         run: |
           npm ci --legacy-peer-deps
@@ -208,36 +232,90 @@ jobs:
       - name: Verify MongoDB primary and a committed transaction
         run: python backend/scripts/ci_mongo_replica.py
 
-      - name: Collect explicit marker inventory
-        run: |
-          set -o pipefail
-          python -m pytest backend/tests --collect-only -q 2>&1 | tee collect.log
-          python -m pytest backend/tests -m live --collect-only -q 2>&1 | tee live-collect.txt
-          python -m pytest backend/tests -m "not live" --collect-only -q 2>&1 | tee not-live-collect.txt
-
-      # THE MEASUREMENT STEP.
+      # THE MEASUREMENT STEP, for this shard's files.
       #
       # Deliberately captures the raw pytest exit code instead of allowing that
-      # code alone to decide the job. The following gate step parses JUnit and
+      # code alone to decide the job. The gate job parses the merged JUnit and
       # fails only on new regressions or inventory-control failures.
       #
       # `-m "not live"` excludes only explicitly allowlisted live tests that
       # require a separately deployed, seeded HTTP API, which CI does not stand
       # up. Those tests are still collected and still runnable; they are
       # deselected, never skipped or deleted.
-      - name: Run CI-runnable tests
+      - name: Run this shard's CI-runnable tests
         id: pytest
         shell: bash
         run: |
           set +e
-          python -m pytest backend/tests \
+          mapfile -t files < shard-files.txt
+          python -m pytest "${files[@]}" \
             -m "not live" \
-            --junitxml=junit-backend.xml \
-            -rf -q 2>&1 | tee pytest-output.txt
+            --junitxml=junit-shard.xml \
+            -rf -q 2>&1 | tee pytest-output-shard.txt
           pytest_exit=${PIPESTATUS[0]}
           set -e
           echo "$pytest_exit" > pytest-exit-code.txt
-          echo "pytest exited with ${pytest_exit}; the known-failure gate decides the job result."
+          echo "pytest exited with ${pytest_exit}; the known-failure gate decides the result."
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: backend-shard-${{ matrix.shard }}
+          path: |
+            shard-files.txt
+            junit-shard.xml
+            pytest-output-shard.txt
+            pytest-exit-code.txt
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # Required check: the known-failure ratchet over the merged shard reports.
+  # The name is the branch-protection check; do not rename it.
+  # ---------------------------------------------------------------------------
+  backend-tests:
+    name: Backend known-failure non-regression gate
+    needs: [backend-collect, backend-shards]
+    # Runs whenever its inputs exist or should exist: a failed or cancelled
+    # shard leaves its report missing, and the merge then fails this gate.
+    # Skipped on draft pull requests (28 Oct 2026, to cut Actions minutes):
+    # sessions open PRs as drafts during review rounds and mark them ready
+    # once review passes, which runs this gate. GitHub never merges a draft.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: backend-collect-log
+          path: .
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: backend-shard-*
+          path: shards
+
+      - name: Lay out the shard reports
+        run: |
+          for index in 1 2 3 4; do
+            if [ -d "shards/backend-shard-${index}" ]; then
+              mv "shards/backend-shard-${index}" "shards/shard-${index}"
+            fi
+          done
+
+      # Refuses a missing shard, a test file in two shards or in none; then
+      # writes the same three files a single run wrote.
+      - name: Merge the shard reports
+        run: |
+          python backend/scripts/ci_shards.py merge --shards 4 --dir shards \
+            --junit junit-backend.xml --output pytest-output.txt \
+            --exit-code pytest-exit-code.txt
 
       - name: Run known-failure non-regression gate
         if: always()

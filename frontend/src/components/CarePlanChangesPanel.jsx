@@ -120,7 +120,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
           ) : Object.entries(c.sections || {}).map(([s, body]) => Object.entries(body).map(([k, v]) => (
             <div key={`${s}.${k}`} className="text-equine-ivory text-[13.5px]"><span className="text-equine-platinum/55">{SECTIONS[s] || humanize(s)} · {humanize(k)}:</span> <span className="line-through text-equine-platinum/50">{show(c.previous?.[s]?.[k])}</span> → {show(v)}</div>
           )))}
-          <div className="text-[12.5px] text-equine-platinum/60 mt-0.5">From {fmtDate(c.effective_date)} · {c.reason}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{!ownerView && c.owner_update_id ? " · owner told" : ""}</div>
+          <div className="text-[12.5px] text-equine-platinum/60 mt-0.5">From {fmtDate(c.effective_date)}{c.reason ? ` · ${c.reason}` : ""}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{!ownerView && c.owner_update_id ? " · owner told" : ""}</div>
         </div>
       ))}
     </Card>

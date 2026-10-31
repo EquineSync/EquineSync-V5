@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from core import audit, hlc_features
 from core import horse_transfer_continuity as continuity
+from core import transfer_grant_review  # FF-07-R004 gap 3
 from core.tenancy import barn_filter, resolve_barn_id
 from routes.admin_portal._helpers import _redact_stripe_in_string
 from routes.horse_ledger import build_owner_safe_transfer_care_summary
@@ -530,6 +531,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         transfer = await _load_transfer(transfer_id)
         if hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
             return await _accept_staged(transfer, body, user)
+        await _finish_grant_hold(transfer, user)  # a retry after an accepted transfer finishes its hold
         if transfer.get("requires_barn_approval") and transfer.get("status") != "barn_approved":
             raise HTTPException(409, "Barn approval is required before new-owner acceptance.")
         if transfer.get("status") not in {"pending_acceptance", "barn_approved"}:
@@ -602,14 +604,34 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             },
             _db=db,
         )
+        # FF-07-R004 gap 3: the previous owner's grants wait for the new owner (switch-gated).
+        # Last, after the equipment and the audit row; a retry finishes it if it fails.
+        await transfer_grant_review.hold_prior_owner_grants(
+            db, horse=horse, transfer_id=transfer_id, new_owner_id=user["id"], issued_before=now)
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
         return _transfer_projection(updated)
+
+    async def _finish_grant_hold(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
+        """FF-07-R004 gap 3: an accepted transfer's new owner coming back (a
+        retry) finishes the hold of the previous owner's grants, which is safe
+        to repeat and only reaches grants issued before the acceptance."""
+        if transfer.get("status") != "accepted" or user.get("id") != transfer.get("to_owner_user_id"):
+            return
+        horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0})
+        # Only while this transfer is still the horse's latest: a later transfer's
+        # new owner reviews from then on.
+        if horse and horse.get("ownership_transfer_last_id") == transfer["id"]:
+            await transfer_grant_review.hold_prior_owner_grants(
+                db, horse=horse, transfer_id=transfer["id"], new_owner_id=user["id"],
+                issued_before=transfer.get("accepted_at"))
 
     async def _accept_staged(transfer: Dict[str, Any], body: TransferAccept, user: Dict[str, Any]):
         request_id = continuity.request_id_of(body.request_id)
         accepted = ((transfer.get("continuity") or {}).get("stages") or {}).get("acceptance") or {}
         if user.get("id") == transfer.get("to_owner_user_id") and accepted.get("request_id") == request_id:
+            await _finish_grant_hold(transfer, user)  # FF-07-R004 gap 3: finish a hold that failed
             return _view(user, transfer)  # the same attempt, already recorded
+        await _finish_grant_hold(transfer, user)  # a different attempt after acceptance: finish, then 409 below
         if transfer.get("requires_barn_approval") and transfer.get("status") != "barn_approved":
             raise HTTPException(409, "Barn approval is required before new-owner acceptance.")
         if transfer.get("status") not in {"pending_acceptance", "barn_approved"}:
@@ -623,6 +645,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         updated = await continuity.accept(
             db, user, transfer, horse, request_id=request_id, reviewed_version=body.review_version,
             reason=body.reason, snapshot=snapshot, policy_version=TRANSFER_POLICY_VERSION)
+        # FF-07-R004 gap 3: the previous owner's grants wait for the new owner (switch-gated).
+        await transfer_grant_review.hold_prior_owner_grants(
+            db, horse=horse, transfer_id=transfer["id"], new_owner_id=user["id"],
+            issued_before=updated.get("accepted_at"))
         await audit.record(
             action="horse_transfer.accepted",
             user=user,
