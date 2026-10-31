@@ -13,9 +13,19 @@ update emits one dispatcher event addressed to exactly the people who can
 read that update in the app (never more), and the dispatcher emails a
 recipient only when their cadence is "each" now and has been since before
 the update was published, so switching to "each" never replays earlier
-updates. "Daily" (the default) is served by the owner daily digest; "off"
-sends neither. The daily cutoff is the digest's existing hour (founder
-pending: QR-029 leaves the exact cutoff and time zone open).
+updates. "Daily" (the default) is served by the owner daily digest's
+"Owner updates" section (``digest_updates``, part b); "off" sends neither.
+The daily cutoff is the digest's existing hour (founder pending: QR-029
+leaves the exact cutoff and time zone open).
+
+Each update lands in at most one email: the dispatcher notes on the event
+whom it chose to email one by one (``EACH_EMAILED``), and the digest leaves
+those out. An update published while "daily" and switched to "each" before
+the digest still lands in the digest; one published while "each" and
+switched to "daily" before dispatch lands in the digest instead; "off" at
+digest time sends nothing pending. An update published while "off" is
+never sent later, and neither is one older than the last two choices (no
+replay when the moment cannot be shown).
 """
 from __future__ import annotations
 
@@ -46,9 +56,11 @@ EMAIL_TEMPLATE = "owner_update_notice"
 # Kept apart from the task engine's tenant so the staff horse timeline and
 # staff activity (which read the default tenant) do not list these events.
 TENANT = "owner_update_email"
-# Part (a): the daily digest section comes with part (b); until then "daily"
-# sends no individual email and the setting must stay switched off.
-DAILY_DIGEST_AVAILABLE = False
+# Part (b): the owner daily digest carries the "Owner updates" section.
+DAILY_DIGEST_AVAILABLE = True
+# On the dispatcher event: the readers the dispatcher chose to email one by one.
+EACH_EMAILED = "each_email_user_ids"
+DIGEST_LOOKBACK_DAYS = 7
 
 
 def enabled() -> bool:
@@ -68,6 +80,28 @@ def _instant(value) -> Optional[datetime]:
     except (TypeError, ValueError):
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def cadence_at(prefs: Optional[Dict[str, Any]], when) -> Optional[str]:
+    """The cadence in force at ``when``: the current choice since it was made,
+    the one before it since that was made, the default when no choice was ever
+    recorded; None when the moment is older than both (cannot be shown)."""
+    current = choice(prefs)
+    moment = _instant(when)
+    if moment is None:
+        return None
+    changed = _instant(current["changed_at"])
+    if current["changed_at"] is None or (changed is not None and changed <= moment):
+        return current["cadence"]
+    previous = (prefs or {}).get("owner_update_email_previous")
+    previous = previous if previous in CADENCES else (DEFAULT if previous is None else None)
+    since = (prefs or {}).get("owner_update_email_previous_since")
+    if previous is None:
+        return None
+    if since is None:
+        return previous
+    since_at = _instant(since)
+    return previous if since_at is not None and since_at <= moment else None
 
 
 def wants_each_email(prefs: Optional[Dict[str, Any]], event: Dict[str, Any]) -> bool:
@@ -139,6 +173,40 @@ async def current_audience(db, event: Dict[str, Any]) -> List[str]:
     update_id = (event.get("payload_snapshot") or {}).get("owner_update_id")
     doc = await db.owner_updates.find_one({"id": update_id, "barn_id": event.get("barn_id")}, {"_id": 0}) if update_id else None
     return await care_update_audience(db, doc) if doc else []
+
+
+async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], since, until) -> List[Dict[str, Any]]:
+    """The care updates for this reader's daily digest, published in
+    (since, until]: still readable by them now, published while their cadence
+    was "daily" (or "each" and switched to "daily" before it was emailed),
+    and not emailed one by one. Nothing while "off". Read at send time."""
+    current = choice(prefs)
+    if current["cadence"] == OFF:
+        return []
+    named = {"$or": [{field: user_id} for field in OWNER_FIELDS]}
+    horses = await db.horses.find(named, {"_id": 0, "id": 1}).to_list(200)
+    leased = await db.horse_access_grants.find(
+        {"grantee_user_id": user_id, "grant_type": "lessee", "status": "active"}, {"_id": 0, "horse_id": 1}).to_list(200)
+    horse_ids = sorted({h["id"] for h in horses} | {g["horse_id"] for g in leased if g.get("horse_id")})
+    if not horse_ids:
+        return []
+    docs = await db.owner_updates.find(
+        {"horse_id": {"$in": horse_ids}, "status": "published", "visibility": "owner_facing",
+         "published_at": {"$gt": since, "$lte": until}}, {"_id": 0}).sort("published_at", 1).to_list(200)
+    out: List[Dict[str, Any]] = []
+    for doc in docs:
+        at = cadence_at(prefs, doc.get("published_at"))
+        if at is None or at == OFF or (at == EACH and current["cadence"] != DAILY):
+            continue
+        event = await db.task_events.find_one({"id": event_id(doc["id"])}, {"_id": 0, EACH_EMAILED: 1}) or {}
+        if user_id in (event.get(EACH_EMAILED) or []):
+            continue
+        if user_id not in await care_update_audience(db, doc):
+            continue
+        horse = await db.horses.find_one({"id": doc.get("horse_id")}, {"_id": 0, "name": 1}) or {}
+        out.append({"owner_update_id": doc["id"], "horse_id": doc.get("horse_id"),
+                    "horse_name": horse.get("name") or "your horse", "published_at": doc.get("published_at")})
+    return out
 
 
 def event_id(update_id: str) -> str:

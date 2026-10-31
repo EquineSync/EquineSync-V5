@@ -715,6 +715,9 @@ async def _dispatch_event(db, event: dict, mailer):
             # FF-29-R009: the owner's cadence decides, not the category rules.
             from core import owner_update_email as oue
             email_ok = bool(prefs.get("email_enabled")) and oue.enabled() and oue.wants_each_email(prefs, event)
+            if email_ok:
+                # Noted before sending, so the daily digest never repeats it.
+                await db.task_events.update_one({"id": event["id"]}, {"$addToSet": {oue.EACH_EMAILED: uid}})
         if inbox_ok and not event.get("inbox_delivered_at"):
             await _deliver_inbox(db, uid, event)
             channels_used.append("inbox")
@@ -1138,11 +1141,14 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             raise HTTPException(404, "Not found")
         current = oue.choice(await _get_user_prefs(db, user["id"]))
         if body.cadence != current["cadence"] or current["changed_at"] is None:
-            # The moment of the change is what keeps "each" from replaying earlier updates.
+            # The moment of the change is what keeps "each" from replaying earlier updates;
+            # the choice before it tells the daily digest what applied until then.
+            change = {"owner_update_email": body.cadence, "owner_update_email_changed_at": _iso(_now())}
+            if body.cadence != current["cadence"]:
+                change.update({"owner_update_email_previous": current["cadence"],
+                               "owner_update_email_previous_since": current["changed_at"]})
             await db.notification_preferences.update_one(
-                {"user_id": user["id"]},
-                {"$set": {"owner_update_email": body.cadence, "owner_update_email_changed_at": _iso(_now())},
-                 "$setOnInsert": {"user_id": user["id"]}}, upsert=True)
+                {"user_id": user["id"]}, {"$set": change, "$setOnInsert": {"user_id": user["id"]}}, upsert=True)
         return {**oue.choice(await _get_user_prefs(db, user["id"])), "options": list(oue.CADENCES),
                 "daily_digest_available": oue.DAILY_DIGEST_AVAILABLE}
 

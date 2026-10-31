@@ -13,6 +13,7 @@ notes or titles) beside the existing lines.
 """
 from __future__ import annotations
 
+import html as _html
 import logging
 import inspect
 import os
@@ -258,6 +259,26 @@ def compose_horse_section(horse: dict, events_24h: List[dict],
 # Composition with DB context
 # ---------------------------------------------------------------------------
 
+async def _owner_updates_for(db, owner_user_id: str, now: datetime) -> List[dict]:
+    """FF-29-R009 part (b), COMMS_FEATURES=owner_update_email: the published
+    care updates this reader takes by daily email, since their last digest
+    (at most DIGEST_LOOKBACK_DAYS back) or the last 24 hours. Read at send
+    time, so a choice made before the digest goes out decides."""
+    from core import owner_update_email as oue
+    if not oue.enabled():
+        return []
+    floor = now - timedelta(days=oue.DIGEST_LOOKBACK_DAYS)
+    last = await db.notification_digest_log.find_one(
+        {"owner_user_id": owner_user_id}, {"_id": 0, "sent_at": 1}, sort=[("sent_at", -1)])
+    since = now - timedelta(hours=24)
+    if last and last.get("sent_at"):
+        last_at = _parse(last["sent_at"])
+        if floor <= last_at < now:
+            since = last_at
+    prefs = await db.notification_preferences.find_one({"user_id": owner_user_id}, {"_id": 0}) or {}
+    return await oue.digest_updates(db, owner_user_id, prefs, _iso(since), _iso(now))
+
+
 async def build_digest_for_owner(db, owner_user_id: str,
                                   now: Optional[datetime] = None) -> Optional[dict]:
     """Build the full digest payload. Returns None if owner has no horses or
@@ -273,7 +294,12 @@ async def build_digest_for_owner(db, owner_user_id: str,
         {"owner_id": owner_user_id}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1},
     ).to_list(50)
     if not horses:
-        return None
+        # A co-owner or lessee owns no horse here but may read published updates.
+        owner_updates = await _owner_updates_for(db, owner_user_id, now)
+        if not owner_updates:
+            return None
+        return {"owner_user_id": owner_user_id, "generated_at": _iso(now), "for_date": now.date().isoformat(),
+                "sections": [], "horse_count": 0, "owner_updates": owner_updates, "updates_count": len(owner_updates)}
     horse_ids = [h["id"] for h in horses]
     owner_barn = horses[0].get("barn_id", "primary")
 
@@ -354,17 +380,26 @@ async def build_digest_for_owner(db, owner_user_id: str,
         if sec:
             sections.append(sec)
 
-    if not sections:
+    owner_updates = await _owner_updates_for(db, owner_user_id, now)
+    if not sections and not owner_updates:
         return None  # caller should skip sending an empty digest
 
-    return {
+    payload = {
         "owner_user_id": owner_user_id,
         "generated_at": _iso(now),
         "for_date": now.date().isoformat(),
         "sections": sections,
         "horse_count": len(horses),
-        "updates_count": sum(len(s["lines"]) for s in sections),
+        "updates_count": sum(len(s["lines"]) for s in sections) + len(owner_updates),
     }
+    if owner_updates:
+        payload["owner_updates"] = owner_updates
+    return payload
+
+
+def _owner_update_line(item: dict) -> str:
+    when = _fmt_short(_parse(item.get("published_at"))) if item.get("published_at") else ""
+    return f"New update about {item.get('horse_name') or 'your horse'}" + (f" · {when}" if when else "")
 
 
 # ---------------------------------------------------------------------------
@@ -420,6 +455,13 @@ def render_digest_html(payload: dict, app_base_url: str = "") -> str:
         for line in sec["lines"]:
             parts.append(f'<p>{line}</p>')
         parts.append('</div>')
+    if payload.get("owner_updates"):
+        # FF-29-R009: titles only, as in the one-by-one email; the text is read in the app.
+        updates_url = (app_base_url.rstrip("/") + "/my-horses") if app_base_url else "/my-horses"
+        parts.append('<div class="horse"><div class="horse-name">Owner updates</div>')
+        for item in payload["owner_updates"]:
+            parts.append(f'<p>{_html.escape(_owner_update_line(item))}</p>')
+        parts.append(f'<p><a class="prefs" href="{updates_url}">Read them in EquineSync</a></p></div>')
     settings_url = (app_base_url.rstrip("/") + "/settings") if app_base_url else "/settings"
     parts.append(
         f'<div class="footer">'
@@ -438,6 +480,12 @@ def render_digest_text(payload: dict) -> str:
         out.append(sec["horse_name"].upper())
         for line in sec["lines"]:
             out.append(f"  {line}")
+        out.append("")
+    if payload.get("owner_updates"):
+        out.append("OWNER UPDATES")
+        for item in payload["owner_updates"]:
+            out.append(f"  {_owner_update_line(item)}")
+        out.append("  Read them in EquineSync.")
         out.append("")
     out.append("Manage preferences in Settings → Notifications.")
     return "\n".join(out)
@@ -485,7 +533,10 @@ async def send_digest_to_owner(db, mailer, owner_user_id: str,
     text = render_digest_text(payload)
     if dry_run:
         return {"sent": False, "reason": "dry_run", "preview": {"html": html, "text": text, "payload": payload}}
-    subject = f"EquineSync · Today's update on {'your horses' if payload['horse_count'] > 1 else payload['sections'][0]['horse_name']}"
+    if not payload["sections"]:
+        subject = "EquineSync · New updates about your horses"
+    else:
+        subject = f"EquineSync · Today's update on {'your horses' if payload['horse_count'] > 1 else payload['sections'][0]['horse_name']}"
     resolution = await _resolve_owner_email(db, owner_user_id, "owner_digest")
     if not resolution["deliveries"]:
         return {"sent": False, "reason": (resolution["held"] or [{"reason": "held_no_address"}])[0]["reason"],
