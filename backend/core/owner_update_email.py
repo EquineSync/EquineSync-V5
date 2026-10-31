@@ -19,13 +19,16 @@ The daily cutoff is the digest's existing hour (founder pending: QR-029
 leaves the exact cutoff and time zone open).
 
 Each update lands in at most one email: the dispatcher notes on the event
-whom it chose to email one by one (``EACH_EMAILED``), and the digest leaves
-those out. An update published while "daily" and switched to "each" before
-the digest still lands in the digest; one published while "each" and
-switched to "daily" before dispatch lands in the digest instead; "off" at
-digest time sends nothing pending. An update published while "off" is
-never sent later, and neither is one older than the last two choices (no
-replay when the moment cannot be shown).
+whom it will email one by one (``EACH_EMAILED``) and takes the note back if
+a later pass (after a quiet-hours hold) no longer emails them; the digest
+leaves out whoever is noted. The choice at sending decides among updates
+published under a choice that sends: an update published while "daily" and
+switched to "each" before the digest still lands in the digest; one
+published while "each" and switched to "daily" before it was emailed lands
+in the digest instead; "off" at digest time sends nothing pending. An update
+published while "off" is never sent later, and neither is one older than the
+recorded history of choices (``HISTORY``: no replay when the moment cannot
+be shown).
 """
 from __future__ import annotations
 
@@ -58,9 +61,12 @@ EMAIL_TEMPLATE = "owner_update_notice"
 TENANT = "owner_update_email"
 # Part (b): the owner daily digest carries the "Owner updates" section.
 DAILY_DIGEST_AVAILABLE = True
-# On the dispatcher event: the readers the dispatcher chose to email one by one.
+# On the dispatcher event: the readers the dispatcher will email one by one.
 EACH_EMAILED = "each_email_user_ids"
 DIGEST_LOOKBACK_DAYS = 7
+# Earlier choices, oldest first: {"cadence", "since"} (since None = always).
+HISTORY = "owner_update_email_history"
+HISTORY_KEPT = 20
 
 
 def enabled() -> bool:
@@ -84,8 +90,9 @@ def _instant(value) -> Optional[datetime]:
 
 def cadence_at(prefs: Optional[Dict[str, Any]], when) -> Optional[str]:
     """The cadence in force at ``when``: the current choice since it was made,
-    the one before it since that was made, the default when no choice was ever
-    recorded; None when the moment is older than both (cannot be shown)."""
+    else the latest earlier choice made at or before ``when``, the default
+    when no change was ever recorded; None when the moment is older than the
+    recorded history (cannot be shown)."""
     current = choice(prefs)
     moment = _instant(when)
     if moment is None:
@@ -93,15 +100,15 @@ def cadence_at(prefs: Optional[Dict[str, Any]], when) -> Optional[str]:
     changed = _instant(current["changed_at"])
     if current["changed_at"] is None or (changed is not None and changed <= moment):
         return current["cadence"]
-    previous = (prefs or {}).get("owner_update_email_previous")
-    previous = previous if previous in CADENCES else (DEFAULT if previous is None else None)
-    since = (prefs or {}).get("owner_update_email_previous_since")
-    if previous is None:
-        return None
-    if since is None:
-        return previous
-    since_at = _instant(since)
-    return previous if since_at is not None and since_at <= moment else None
+    history = (prefs or {}).get(HISTORY) or []
+    if not history:
+        return DEFAULT  # only stamped, never changed: the default applied before
+    for entry in reversed(history):
+        since = (entry or {}).get("since")
+        since_at = _instant(since) if since is not None else None
+        if since is None or (since_at is not None and since_at <= moment):
+            return entry.get("cadence") if entry.get("cadence") in CADENCES else None
+    return None
 
 
 def wants_each_email(prefs: Optional[Dict[str, Any]], event: Dict[str, Any]) -> bool:

@@ -87,21 +87,124 @@ def test_off_at_digest_time_sends_nothing_and_nothing_published_while_off_is_rep
         assert await _digest_ids(db, "own1") == []          # daily, then off before the digest: suppressed
         while_off = await _publish(as_)
         await _choose(as_, "own1", "daily")
-        # Published while off: never sent. The earlier one was published under a
-        # choice older than the last two kept (daily, off, daily): not sent either.
-        assert await _digest_ids(db, "own1") == [] and while_off != update
+        # The choice at sending decides among updates published under a choice that sends.
+        assert await _digest_ids(db, "own1") == [update] and while_off != update
     _scenario(check)
 
 
-def test_a_choice_older_than_the_last_two_never_replays(monkeypatch):
+def test_published_while_off_is_never_sent_whatever_came_after(monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", ON)
 
     async def check(db, as_, sent):
         await _choose(as_, "own1", "off")
         update = await _publish(as_)
         await _choose(as_, "own1", "each")
-        await _choose(as_, "own1", "daily")                 # off is no longer one of the last two choices
-        assert await _digest_ids(db, "own1") == []
+        await _choose(as_, "own1", "daily")
+        assert await _digest_ids(db, "own1") == [] and update
+    _scenario(check)
+
+
+def test_daily_each_daily_before_the_digest_keeps_a_pending_update(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        update = await _publish(as_)
+        await _choose(as_, "own1", "each")
+        await _choose(as_, "own1", "daily")
+        await N.drain_once(db)
+        assert sent == [] and await _digest_ids(db, "own1") == [update]
+    _scenario(check)
+
+
+def test_the_weekly_recap_does_not_move_the_daily_window(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        update = await _publish(as_)
+        later = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+        await db.notification_digest_log.insert_one({"id": "w1", "owner_user_id": "lease1", "sent_at": later,
+                                                     "for_week": "2026-W44", "kind": "weekly"})
+        payload = await D.build_digest_for_owner(db, "lease1", now=datetime.now(timezone.utc) + timedelta(minutes=10))
+        assert [i["owner_update_id"] for i in payload["owner_updates"]] == [update]
+    _scenario(check)
+
+
+def test_an_update_published_while_the_last_digest_was_sending_comes_next_time(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        window_end = datetime.now(timezone.utc).isoformat()
+        update = await _publish(as_)                         # after the window closed, before the row was written
+        logged = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
+        await db.notification_digest_log.insert_one({"id": "d1", "owner_user_id": "lease1", "sent_at": logged,
+                                                     "for_date": "2026-10-31", "window_until": window_end})
+        payload = await D.build_digest_for_owner(db, "lease1", now=datetime.now(timezone.utc) + timedelta(minutes=1))
+        assert [i["owner_update_id"] for i in payload["owner_updates"]] == [update]
+    _scenario(check)
+
+
+def test_held_for_quiet_hours_then_switched_to_daily_lands_in_the_digest(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        await _choose(as_, "own1", "each")
+        update = await _publish(as_)
+
+        async def hold(_db, _event):
+            return (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
+        monkeypatch.setattr(N, "_quiet_hold", hold)
+        await N.drain_once(db)
+        event = await db.task_events.find_one({"id": oue.event_id(update)}, {"_id": 0})
+        assert sent == [] and event[oue.EACH_EMAILED] == ["own1"] and event.get("hold_until")
+        await _choose(as_, "own1", "daily")                 # before the hold ends
+
+        async def no_hold(_db, _event):
+            return None
+        monkeypatch.setattr(N, "_quiet_hold", no_hold)
+        await db.task_events.update_one({"id": event["id"]}, {"$set": {"hold_until": datetime.now(timezone.utc).isoformat()}})
+        await N.drain_once(db)
+        event = await db.task_events.find_one({"id": event["id"]}, {"_id": 0})
+        assert sent == [] and event.get(oue.EACH_EMAILED) == []
+        assert await _digest_ids(db, "own1") == [update]
+    _scenario(check)
+
+
+def test_a_note_is_never_taken_back_once_the_update_was_emailed(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        await _choose(as_, "own1", "each")
+        update = await _publish(as_)
+        await N.drain_once(db)
+        assert sent == [("own1", update)]
+        await _choose(as_, "own1", "daily")
+        event = await db.task_events.find_one({"id": oue.event_id(update)}, {"_id": 0})
+        await N._dispatch_event(db, event, None)             # a later pass over the same event
+        event = await db.task_events.find_one({"id": event["id"]}, {"_id": 0})
+        assert event[oue.EACH_EMAILED] == ["own1"] and await _digest_ids(db, "own1") == []
+    _scenario(check)
+
+
+def test_an_owner_by_barn_membership_gets_the_owner_updates_only(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        await db.users.insert_one({"id": "multi1", "barn_id": "barn-b", "email": "multi1@example.com",
+                                   "full_name": "Multi", "role": "trainer"})
+        await db.account_memberships.insert_one({"user_id": "multi1", "barn_id": "barn-a", "account_type": "facility",
+                                                 "role": "horse_owner", "membership_status": "active", "source": "invite"})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["multi1"]}})
+        await db.horses.insert_one({"id": "h9", "barn_id": "barn-b", "name": "Own Horse", "owner_id": "multi1"})
+        update = await _publish(as_)
+        mails = []
+
+        async def send(**kw):
+            mails.append(kw)
+            return {"id": "m"}
+        await D.run_daily_digest_pass(db, {"send": send})
+        mine = [m for m in mails if m["to"] == "multi1@example.com"]
+        assert len(mine) == 1 and mine[0]["subject"] == "EquineSync · New updates about your horses"
+        assert "New update about Halo" in mine[0]["text"] and "OWN HORSE" not in mine[0]["text"]
         assert update
     _scenario(check)
 
@@ -160,17 +263,16 @@ def test_switched_off_the_digest_is_exactly_as_before(monkeypatch):
     _scenario(check)
 
 
-def test_a_change_of_choice_keeps_the_one_before_it(monkeypatch):
+def test_a_change_of_choice_keeps_the_earlier_ones(monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", ON)
 
     async def check(db, as_, sent):
+        stamped = await _choose(as_, "own1", "daily")       # saving the default only stamps the moment
         each = await _choose(as_, "own1", "each")
-        prefs = await db.notification_preferences.find_one({"user_id": "own1"}, {"_id": 0})
-        assert prefs["owner_update_email_previous"] == "daily" and prefs["owner_update_email_previous_since"] is None
         await _choose(as_, "own1", "off")
         prefs = await db.notification_preferences.find_one({"user_id": "own1"}, {"_id": 0})
-        assert prefs["owner_update_email_previous"] == "each"
-        assert prefs["owner_update_email_previous_since"] == each["changed_at"]
+        assert prefs[oue.HISTORY] == [{"cadence": "daily", "since": None}, {"cadence": "each", "since": each["changed_at"]}]
+        assert stamped["changed_at"]
     _scenario(check)
 
 
@@ -178,7 +280,9 @@ def test_the_cadence_in_force_at_a_moment():
     t = lambda h: (datetime(2026, 10, 31, tzinfo=timezone.utc) + timedelta(hours=h)).isoformat()
     assert oue.cadence_at({}, t(1)) == "daily"
     prefs = {"owner_update_email": "each", "owner_update_email_changed_at": t(5)}
-    assert oue.cadence_at(prefs, t(6)) == "each" and oue.cadence_at(prefs, t(4)) == "daily"
-    prefs.update({"owner_update_email_previous": "off", "owner_update_email_previous_since": t(2)})
-    assert oue.cadence_at(prefs, t(3)) == "off" and oue.cadence_at(prefs, t(1)) is None
+    assert oue.cadence_at(prefs, t(6)) == "each" and oue.cadence_at(prefs, t(4)) == "daily"   # only stamped before
+    prefs[oue.HISTORY] = [{"cadence": "daily", "since": None}, {"cadence": "off", "since": t(2)}]
+    assert oue.cadence_at(prefs, t(3)) == "off" and oue.cadence_at(prefs, t(1)) == "daily"
+    prefs[oue.HISTORY] = [{"cadence": "off", "since": t(2)}]                                   # history trimmed
+    assert oue.cadence_at(prefs, t(1)) is None
     assert oue.cadence_at(prefs, "not a time") is None
