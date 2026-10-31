@@ -75,7 +75,7 @@ def test_a_temporary_care_change_needs_its_full_terms(on):
     assert r.status_code == 200, r.text
     req = r.json()["request"]
     assert req["category"] == "care_change" and req["temporary"] == good and req["status"] == "submitted"
-    assert db.written <= {cor.COLLECTION}  # no plan, task, booking or charge was touched
+    assert db.written <= {cor.COLLECTION, "notifications"}  # no plan, task, booking or charge was touched
 
 
 def test_each_kind_takes_only_its_own_terms(on):
@@ -103,7 +103,7 @@ def test_an_offered_service_shows_its_listed_price_and_a_custom_one_is_not_quote
         assert r.status_code == 422 and r.json()["detail"]["code"] == "care_request_unknown_service", item
     assert _post(db, request_id="req-000003", category="service", details="x",
                  service={"catalog_item_id": "svc-clip", "custom": "both"}).status_code == 422
-    assert db.written <= {cor.COLLECTION}
+    assert db.written <= {cor.COLLECTION, "notifications"}
 
 
 def test_a_visibility_request_says_what_and_with_whom(on):
@@ -173,6 +173,8 @@ def test_reads_the_owner_sees_their_own_and_leads_see_all(on):
                               "requested_by": {"user_id": "co-owner"}, "created_at": "2026-01-01"}])
     assert [i["details"] for i in _client(db, OWNER).get(URL).json()["items"]] == ["Owner ask"]
     assert len(_client(db, MANAGER).get(URL).json()["items"]) == 2
+    assert _client(db, TRAINER).get(URL).status_code == 404  # not Bella's trainer (founder: only horses they train)
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["trainer_id"] = "trainer-1"
     assert len(_client(db, TRAINER).get(URL).json()["items"]) == 2
     assert _client(db, GROOM).get(URL).status_code == 404
     assert _client(db, _user("manager-b2", "barn_manager", barn_id="barn-2")).get(URL).status_code == 404

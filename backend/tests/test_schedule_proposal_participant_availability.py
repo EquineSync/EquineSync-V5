@@ -317,3 +317,29 @@ def test_same_day_session_added_after_review_rejects_confirmation(client, isolat
     view = context(client)
     isolated_app_database.training.insert_one(session(horse_id="horse"))
     assert confirm(client, view).json()["state"] == "rejected"
+
+
+
+def test_a_trainers_older_lesson_named_only_by_trainer_user_id_still_conflicts(client, isolated_app_database):
+    """Older lessons carry the trainer only as trainer_user_id; the lesson routes treat that as the trainer."""
+    seed(isolated_app_database)
+    row = other(trainer_user_id="trainer_pa")
+    row.pop("trainer_id")
+    isolated_app_database.lessons.insert_one(row)
+    view = context(client)
+    assert view["participants"]["subjects"]["trainer"] == {"state": pa.CONFLICT, "conflict_count": 1}
+
+
+def test_a_lesson_moved_that_names_its_trainer_only_by_trainer_user_id_is_checked_for_that_trainer(client, isolated_app_database):
+    seed(isolated_app_database, lesson={"trainer_id": None, "trainer_user_id": "trainer_pa"})
+    isolated_app_database.lessons.update_one({"id": "lesson"}, {"$unset": {"trainer_id": ""}})
+    isolated_app_database.lessons.insert_one(other(trainer_id="trainer_pa"))
+    view = context(client)
+    assert view["participants"]["subjects"]["trainer"] == {"state": pa.CONFLICT, "conflict_count": 1}
+
+
+def test_effective_participants_prefers_substitute_then_trainer_id_then_trainer_user_id():
+    assert pa.effective_participants({"trainer_user_id": "legacy"})["trainer"] == "legacy"
+    assert pa.effective_participants({"trainer_id": "t", "trainer_user_id": "legacy"})["trainer"] == "t"
+    assert pa.effective_participants({"substitute_trainer_id": "s", "trainer_id": "t"})["trainer"] == "s"
+    assert pa.effective_participants({"horse_id": "h"})["horse"] == "h"

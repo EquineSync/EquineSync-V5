@@ -22,7 +22,7 @@ export function useSummaryOffered(kind, enabled = true) {
   return offered;
 }
 
-export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", describe, onUnavailable }) {
+export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", describe, onUnavailable, onUse, useLabel = "Use this text" }) {
   const root = `/ai/summaries/${kind}`;
   const [context, setContext] = useState(null);
   const [view, setView] = useState(null);
@@ -55,8 +55,28 @@ export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", 
       return;
     }
     attempt.current = { key: "", id: "" };
-    setView(data);
+    setView({ ...data, requestId });
     setMessage("");
+  };
+
+  // Handing points to someone else's message: only while every cited record is still as it was (a session
+  // unshared or cancelled since must not travel on), checked again at the moment of use.
+  const use = async () => {
+    if (!view?.source_current) return;
+    setBusy(true);
+    try {
+      const { data } = await api.get(`${root}/create-receipts/${encodeURIComponent(view.requestId)}`);
+      if (!data?.source_current || !ready(data.job)) {
+        setView({ ...data, requestId: view.requestId });
+        setMessage("The records changed after this was prepared. Prepare it again before using it.");
+        return;
+      }
+      onUse(data.summary.points.map((p) => p.text).join("\n\n"));
+    } catch (err) {
+      setMessage(refusalText(err, "This summary is unavailable. Prepare it again."));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const prepare = async () => {
@@ -110,6 +130,11 @@ export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", 
             </div>
           ))}
           {view.summary.points.length === 0 && <div className="text-[12.5px] text-equine-inkMuted">No point could be tied to a record.</div>}
+          {/* Optional: hand the cited points to a composer the person saves themselves (T3). */}
+          {onUse && view.source_current && view.summary.points.length > 0 && (
+            <button type="button" className="btn-secondary text-[12px] !py-2 !px-3" data-testid={`summary-${kind}-use`}
+              disabled={busy} onClick={use}>{useLabel}</button>
+          )}
           {view.summary.dropped_uncited_points > 0 && (
             <div className="text-[12px] text-equine-inkMuted">{view.summary.dropped_uncited_points} point(s) left out because they named no record.</div>
           )}

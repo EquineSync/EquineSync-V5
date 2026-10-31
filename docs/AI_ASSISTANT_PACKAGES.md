@@ -9,6 +9,8 @@ Approved by the founder on 27 Oct 2026. This is the contract each use case is bu
 | B1 Day plan | `day_plan_summary` | `assistant_day_plan` | Built, dormant (`core/ai_day_plan.py`, `routes/ai_summaries.py`, Today page card) |
 | T1 Lesson prep | `lesson_prep_summary` | `assistant_lesson_prep` | Built, dormant (`core/ai_lesson_prep.py`, Lessons page `LessonPrep`) |
 | O1 Horse week | `horse_week_summary` | `assistant_horse_week` | Built, dormant (`core/ai_horse_week.py`, owner care page `HorseWeek`). Gate per founder B26c/B26d (correct B26): any paid coverage, either the owner's paid owner plan (`OWNER_TIERS`) or a paid barn or trainer plan at the horse's barn (`HOST_TIERS`; provider plans excluded). Since #708 a trainer plan bills the trainer's private workspace, so it covers owners the trainer hosts there and not an owner a paying trainer invited into a free facility; founder B26e (28 Oct) keeps it that way: "Only owners hosted in the trainer's own workspace are covered." Before switching O1 on in production, run `backend/scripts/billing_pointer_inventory.py`: a pre-#708 facility pointer left on a trainer plan would cover that facility's owners. |
+| T2 Training log | `training_log_draft` | `assistant_training_log` | Built, dormant (`core/ai_training_log.py`, `routes/ai_training_log.py`, Training page `TrainingLogDraft`) |
+| T3 Owner update draft | `owner_update_draft` | `assistant_owner_update` | Built, dormant (`core/ai_owner_update_draft.py`, horse Updates composer `HorseOwnerUpdates`) |
 | T4 Lesson schedule | `lesson_schedule_proposal` | `assistant_lesson_schedule` | Built, dormant (`core/schedule_change_proposals.py` apply and options, `core/lesson_conflicts.py`, Lessons page `ScheduleChangeProposalPanel`) |
 | B4 Feed and turnout changes | `shift_changes_summary` | `assistant_shift_changes` | Built, dormant (`core/ai_shift_changes.py`, Today page card). Barn managers and admins. Lists only recorded changes since the start of yesterday (care-plan versions, profile edits, meal switches, turnout and stall plan changes); a fixed notice names the edits that keep no history. |
 | B3 Incident report draft | `incident_report_draft` | `assistant_incident_draft` | Built, dormant (`core/ai_incident_draft.py`, `routes/ai_incident_draft.py`, Incidents page `IncidentDraft`) |
@@ -34,6 +36,17 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
 - No name of any rider in the barn who is not known to be an adult (`training_event_guardians.adult_rider_ids`) is sent: whole names and their parts (split on spaces, hyphens, apostrophes and dots, matched case- and accent-insensitively, including letters such as ł and ø) become "the rider" in every text value and label, before any text is shortened. This is founder B21 applied barn-wide, so a name in another rider's note, a stall-rest reason or a task title cannot slip through. A rider called Will or May can turn an ordinary word into "the rider"; the prompt tells the model so.
 - The trainer's earlier lessons with the rider (focus and notes) serve as progress notes.
 - The horse's lessons with other riders show only the date and focus.
+
+**T2 notes:**
+- Only a trainer who may write training records, for a horse they may read (the `POST /training` horse filter), may ask. The horse is the one the trainer chose; the model never picks it.
+- What is sent: the trainer's words (typed, or marked as on-device dictation) and the horse's name, with the name of every rider in the barn not known to be an adult replaced by "the rider" (as T1). The stored original is the redacted text.
+- What comes back fills only date, discipline, exercises, notes and homework. A date is kept only if it is a real date in the last 60 days up to the barn's today. `owner_visible`, rating, safety stop and suitability are never drafted; the trainer saves the form with the existing button.
+- One request id per set of words: a lost answer is retried with the same id and returns the same draft; a reused id with other words is refused. The generic draft route cannot create one.
+
+**T3 notes:**
+- Only a trainer who may author owner updates (`owner_update:create`), for a horse they may read, may ask. Sources are their own and covered sessions for that horse (the T1 rule), marked owner-visible, from the last seven barn-local days up to today, with only the fields the owner already sees on the shared ledger (`owner_training_summary`: date, discipline, exercises, homework, trainer). Private notes, ratings, safety stops and suitability are never read.
+- Lessons carry no owner-visible mark, so none are read (the package's "nothing not marked owner-visible" rule). A young rider's name becomes "the rider".
+- Nothing is written by the summary. "Use as the update text" puts the cited points in the composer; the trainer edits and saves a draft with the existing button. Sensitive updates still need a second approver, unchanged.
 
 **T4 notes:**
 - It builds on the reviewed schedule proposal (FF-15-R009): the model's schedule candidate is evidence, and the trainer's reviewed date, time, length, arena and reason are what is held.

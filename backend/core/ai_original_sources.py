@@ -90,7 +90,7 @@ def _open(source, job_id):
 
 
 def _job_identity(job):
-    return {key: job.get(key) for key in ("id", "user_id", "barn_id", "source_id", "source_sha256", "source_type", "care_checklist_context", "shift_briefing_context", "cited_summary_context", "agreement_explanation_context", "equipment_comparison_context", "incident_report_context")}
+    return {key: job.get(key) for key in ("id", "user_id", "barn_id", "source_id", "source_sha256", "source_type", "care_checklist_context", "shift_briefing_context", "cited_summary_context", "agreement_explanation_context", "equipment_comparison_context", "training_log_context", "incident_report_context")}
 
 
 def _removed(row):
@@ -148,6 +148,10 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
         from core.ai_equipment_comparison import current_comparison_actor
         compared = (job.get("equipment_comparison_context") or {}).get("horse_id")
         await current_comparison_actor(db, actor, compared)
+    if job.get("source_type") == "training_log":
+        from core.ai_training_log import current_training_log_actor
+        logged = (job.get("training_log_context") or {}).get("horse_id")
+        await current_training_log_actor(db, actor, logged)
     if job.get("source_type") == "incident_report":
         from core.ai_incident_draft import current_incident_actor
         reported = (job.get("incident_report_context") or {}).get("horse_id")
@@ -180,6 +184,8 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
         await current_explanation_actor(db, actor, explained)
     if job.get("source_type") == "equipment_comparison":
         await current_comparison_actor(db, actor, compared)
+    if job.get("source_type") == "training_log":
+        await current_training_log_actor(db, actor, logged)
     if job.get("source_type") == "incident_report":
         await current_incident_actor(db, actor, reported)
     if job.get("source_type") == "care_checklist":

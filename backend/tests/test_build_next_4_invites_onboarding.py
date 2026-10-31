@@ -90,8 +90,8 @@ def test_upsert_invite_membership_is_idempotent_by_user_barn_and_role():
         {
             "$set": {k: v for k, v in doc.items() if k != "id"},
             "$setOnInsert": {"id": doc["id"], "created_at": "2026-06-22T00:00:00+00:00"},
-            # an invite accepted again reactivates a row ended by a horse move
-            "$unset": {"ended_at": "", "ended_reason": "", "ended_by_move_id": ""},
+            # an invite accepted again reactivates a row ended by a horse move or by a barn (barn_staff_end)
+            "$unset": {"ended_at": "", "ended_reason": "", "ended_by_move_id": "", "ended_by": ""},
         },
         True,
     )]

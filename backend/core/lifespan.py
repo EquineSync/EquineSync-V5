@@ -607,6 +607,27 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_BREAK_GLASS", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_break_glass_loop())
 
+        # FF-14-R006: expired lesson package credits are forfeit or held as refund due,
+        # per each purchase's terms (Finance's apply_expiry); a no-op unless
+        # TRAINING_FEATURES names packages.
+        async def _package_credit_expiry_loop():
+            await asyncio.sleep(10 * 60)
+            while True:
+                try:
+                    from core.package_expiry_sweep import sweep as package_expiry_sweep
+                    expiry_counts = await package_expiry_sweep(db)
+                    if any(expiry_counts.values()):
+                        logger.info("Package credit expiry sweep: %s", expiry_counts)
+                    if expiry_counts.get("error"):  # a purchase that raised shows on readiness too
+                        runtime_state.mark_job_failure("package_credit_expiry")
+                except Exception:
+                    logger.exception("Package credit expiry sweep failed")
+                    runtime_state.mark_job_failure("package_credit_expiry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_package_credit_expiry_loop())
+
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):
             # Belt-and-suspenders alongside start_dispatcher's own

@@ -310,6 +310,57 @@ def build_router(*, db, get_current_user) -> APIRouter:
             items.append({**hlg.view(row), "horse": horse})
         return {"items": items, "count": len(items)}
 
+    # ---- grants held after a transfer (FF-07-R004 gap 3) ---------------------------------------
+
+    async def _held_for_owner(horse_id: str, grant_id: Optional[str], user: Dict[str, Any]):
+        from core import transfer_grant_review as tgr
+        horse = await _load_horse_for_grantor(horse_id, user)
+        if not hlg.is_owner_of(user, horse):
+            raise HTTPException(403, "Only the horse's owner reviews access held after a transfer.")
+        # The transfer's own new owner only: a previous owner still named in a
+        # legacy owner field is not the one who reviews.
+        rows = await db[hlg.COLLECTION].find({"horse_id": horse_id, "status": tgr.STATUS_HELD}, {"_id": 0}).to_list(500)
+        transfers = {}
+        mine = []
+        for row in rows:
+            tid = row.get("held_by_transfer_id")
+            if tid not in transfers:
+                found = await db.horse_transfer_requests.find_one({"id": tid}, {"_id": 0, "to_owner_user_id": 1})
+                transfers[tid] = (found or {}).get("to_owner_user_id")
+            if transfers[tid] == user.get("id"):
+                mine.append(row)
+        if grant_id is None:
+            return tgr, horse, mine
+        row = next((r for r in mine if r.get("id") == grant_id), None)
+        if not row:
+            raise HTTPException(404, "Held grant not found")
+        return tgr, horse, row
+
+    @router.get("/horses/{horse_id}/held-grants")
+    async def list_held_grants(horse_id: str, user=Depends(get_current_user)):
+        tgr, _horse, rows = await _held_for_owner(horse_id, None, user)
+        items = [tgr.view(r) for r in rows]
+        for item in items:
+            item["grantee"] = await _named(item.get("grantee_user_id"))
+        return {"horse_id": horse_id, "items": items, "count": len(items)}
+
+    @router.post("/horses/{horse_id}/held-grants/{grant_id}/keep")
+    async def keep_held_grant(horse_id: str, grant_id: str, request: Request, user=Depends(get_current_user)):
+        tgr, _horse, row = await _held_for_owner(horse_id, grant_id, user)
+        try:
+            kept = await tgr.confirm(db, row=row, actor=user, request=request)
+        except tgr.ReviewRefused as exc:
+            raise HTTPException(409, str(exc))
+        if not kept:
+            raise HTTPException(409, "This grant changed while you were reviewing it. Review it again.")
+        return {"ok": True, "grant": tgr.view(kept)}
+
+    @router.post("/horses/{horse_id}/held-grants/{grant_id}/end")
+    async def end_held_grant(horse_id: str, grant_id: str, request: Request, user=Depends(get_current_user)):
+        tgr, _horse, row = await _held_for_owner(horse_id, grant_id, user)
+        ended = await tgr.end(db, row=row, actor=user, request=request)
+        return {"ok": True, "grant": tgr.view(ended)}
+
     # ---- custodian removal -----------------------------------------------------------------------
 
     async def _load_removal(horse_id: str, removal_id: str) -> Dict[str, Any]:

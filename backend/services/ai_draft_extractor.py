@@ -34,6 +34,7 @@ AI_SOURCE_TYPES = {
     "cited_summary",
     "agreement_explanation",
     "equipment_comparison",
+    "training_log",
     "incident_report",
     "invoice",
     "service_invoice",
@@ -292,6 +293,12 @@ def output_schema_hint(source_type: str) -> str:
                 "questions": ["Anything unclear that the reader should check"]}],
             "missing_information": [], "tasks_changed": False, "assignments_changed": False, "message_sent": False},
             "instructions": "Each point cites the selected source IDs it summarizes. Keep open items open; never say work was done unless a source says so. Do not assign, change tasks or send anything."})
+    if source_type == "training_log":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "official_record_save", "owner_share", "rating", "safety_stop", "suitability_decision"], "training_log": {
+            "date": "YYYY-MM-DD only if the trainer's words give the day, else null", "discipline": None, "exercises": None,
+            "notes": "What happened, in the trainer's words, including the session length", "homework": None,
+            "missing_information": []},
+            "instructions": "Fill only from the trainer's words. Leave a field null rather than guess. Never rate the session, judge the horse fit or unfit, raise a safety stop or decide owner sharing."})
     if source_type == "incident_report":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "official_record_save", "severity_decision", "blame", "notification", "escalation"], "incident_report": {
             "type": "One of the given types, or null", "title": "A short factual title", "occurred_at": "YYYY-MM-DDTHH:MM on the same clock as now_local (the device's local time), only if the words give it, else null",
@@ -612,6 +619,17 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
             "missing_information": texts(raw.get("missing_information"), 10, 300),
             "tasks_changed": False, "assignments_changed": False, "message_sent": False}
         for action in ("task_change", "assignment", "notification", "message_send"):
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
+    if source_type == "training_log":
+        # FF-38-R011 T2: the training form's text fields only; never a rating, safety stop, suitability or owner sharing.
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        limits = {"date": 10, "discipline": 100, "exercises": 2000, "notes": 4000, "homework": 1000}
+        parsed[source_type] = {**{key: raw[key][:size] if isinstance(raw.get(key), str) and raw[key].strip() else None
+                                  for key, size in limits.items()},
+                               "missing_information": [v[:300] for v in raw.get("missing_information") or [] if isinstance(v, str)][:10]
+                               if isinstance(raw.get("missing_information"), list) else []}
+        for action in ("official_record_save", "owner_share", "rating", "safety_stop", "suitability_decision"):
             if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
     if source_type == "incident_report":
         # FF-38-R011 B3: the incident form's what, where, when and who only; never severity, blame, follow-up or escalation.

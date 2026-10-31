@@ -14,6 +14,9 @@ ENV_VAR = "HLC_FEATURES"
 STAGED_TRANSFERS = "staged_transfers"
 # FF-05-R009: optional Gmail inbox import (docs/INBOX_GMAIL_IMPORT.md).
 INBOX_GMAIL = "inbox_gmail"
+# FF-07-R004 gap 3: a transfer holds the previous owner's grants for the new
+# owner's review (core/transfer_grant_review.py).
+TRANSFER_GRANT_REVIEW = "transfer_grant_review"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
