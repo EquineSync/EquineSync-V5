@@ -18,6 +18,7 @@ LESSONS = "lessons"  # FF-15 lesson scheduling additions
 RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
 PROGRAMS = "programs"  # FF-13 training programs and enrollment
 PACKAGES = "packages"  # FF-14 lesson package terms (credit expiry)
+ASSESSMENTS = "assessments"  # FF-16-R008 rider assessment rubric
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
