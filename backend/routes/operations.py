@@ -1243,7 +1243,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # logged so a recurring failure is visible (the trainer sees only the warning).
         read = (result.get("version_material") or {}).get("participants") or {}
         if read.get("read") == "unavailable" or read.get("truncated"):
-            logger.warning("lesson reschedule %s: participant availability %s; the move was checked with a warning",
+            logger.warning("lesson reschedule %s: participant availability %s; the reschedule check continued",
                            existing["id"], "could not be read" if read.get("read") == "unavailable" else "was truncated")
         blocking = [b for b in result["blockers"] if UNKNOWN_BLOCKS or b != PARTICIPANT_UNKNOWN]
         if blocking:
