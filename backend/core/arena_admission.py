@@ -74,6 +74,8 @@ async def classify(db, barn_id, data, session, *, exclude_record_id=None, source
     from core import arena_requests, arena_resources
     if arena_requests.enabled():
         data = await arena_requests.link_lesson(db, barn_id, data, session, previous=previous)  # FF-19-R005
+    else:
+        data = arena_requests.strip_derived(data)  # the lesson start is never the client's, even with the switch off
     if arena_resources.enabled():
         # FF-19-R001/R007: the arena's record sets mode and limit for this
         # booking and the rows it is compared with; local times must exist.

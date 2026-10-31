@@ -111,3 +111,40 @@ def test_a_stale_schedule_edit_is_refused_before_its_receipt_and_the_review_show
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected"
     review = client.get("/api/editor-sources/workspace_module", params={"subject_id": "arena-schedule", "review": True}, headers=h()).json()
     assert any(row["values"].get("title") == "Changed meanwhile" for row in review["review"])
+
+
+# ---- the lesson start on a booking is derived, and renewed when staff move the booking (Training, 31 Oct) ----
+
+def test_moving_the_booking_renews_its_link_to_a_rescheduled_lesson(client, db, on):
+    made = client.post(BLOCKS, headers=h(), json={"data": booking(lesson_id="lesson_1")}).json()
+    db.lessons.update_one({"id": "lesson_1"}, {"$set": {"start_time": "2026-11-12T14:00:00+00:00"}})  # rescheduled
+    retitled = client.patch(f"{BLOCKS}/{made['id']}", headers=h(), json={"data": {"title": "Renamed"}})
+    assert retitled.status_code == 200
+    # An unrelated edit never claims the booking was moved to the lesson's new time.
+    assert retitled.json()["data"]["lesson_start"] == "2026-11-10T10:00:00+00:00"
+    moved = client.patch(f"{BLOCKS}/{made['id']}", headers=h(),
+                         json={"data": {"date": "2026-11-12", "start_time": "14:00", "end_time": "15:00"}})
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["data"]["lesson_start"] == "2026-11-12T14:00:00+00:00"  # renewed by the move
+    # Moved again after the lesson was cancelled: the link stays as it was and never locks the booking.
+    db.lessons.update_one({"id": "lesson_1"}, {"$set": {"status": "cancelled", "cancelled": True}})
+    again = client.patch(f"{BLOCKS}/{made['id']}", headers=h(), json={"data": {"start_time": "15:00", "end_time": "16:00"}})
+    assert again.status_code == 200 and again.json()["data"]["lesson_start"] == "2026-11-12T14:00:00+00:00"
+
+
+def test_a_client_never_sets_the_lesson_start(client, db, on):
+    forged = "2030-01-01T00:00:00+00:00"
+    made = client.post(BLOCKS, headers=h(), json={"data": booking(lesson_id="lesson_1", lesson_start=forged)})
+    assert made.status_code == 200 and made.json()["data"]["lesson_start"] == "2026-11-10T10:00:00+00:00"
+    kept = client.patch(f"{BLOCKS}/{made.json()['id']}", headers=h(), json={"data": {"lesson_start": forged}})
+    assert kept.status_code == 200 and kept.json()["data"]["lesson_start"] == "2026-11-10T10:00:00+00:00"
+    # A link stored unchecked (before the switch) never keeps a client start when edited with the switch on.
+    db.arena_schedule_blocks.update_one({"id": made.json()["id"]}, {"$unset": {"data.lesson_start": ""}})
+    edited = client.patch(f"{BLOCKS}/{made.json()['id']}", headers=h(), json={"data": {"lesson_start": forged, "title": "x"}})
+    assert edited.status_code == 200 and "lesson_start" not in edited.json()["data"]
+    assert any(ix.get("name") == "arena_block_lesson" for ix in db.arena_schedule_blocks.list_indexes())
+
+
+def test_without_the_switch_the_lesson_start_is_not_stored(client, db):
+    made = client.post(BLOCKS, headers=h(), json={"data": booking(lesson_id="lesson_1", lesson_start="2030-01-01T00:00:00+00:00")})
+    assert made.status_code == 200 and "lesson_start" not in made.json()["data"]
