@@ -75,7 +75,7 @@ def test_a_temporary_care_change_needs_its_full_terms(on):
     assert r.status_code == 200, r.text
     req = r.json()["request"]
     assert req["category"] == "care_change" and req["temporary"] == good and req["status"] == "submitted"
-    assert db.written <= {cor.COLLECTION}  # no plan, task, booking or charge was touched
+    assert db.written <= {cor.COLLECTION, "notifications"}  # no plan, task, booking or charge was touched
 
 
 def test_each_kind_takes_only_its_own_terms(on):
@@ -103,7 +103,7 @@ def test_an_offered_service_shows_its_listed_price_and_a_custom_one_is_not_quote
         assert r.status_code == 422 and r.json()["detail"]["code"] == "care_request_unknown_service", item
     assert _post(db, request_id="req-000003", category="service", details="x",
                  service={"catalog_item_id": "svc-clip", "custom": "both"}).status_code == 422
-    assert db.written <= {cor.COLLECTION}
+    assert db.written <= {cor.COLLECTION, "notifications"}
 
 
 def test_a_visibility_request_says_what_and_with_whom(on):
