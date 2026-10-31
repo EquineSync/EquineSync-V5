@@ -22,6 +22,20 @@ Only allowlisted, shape-checked fields are printed: HTTP codes, the readiness
 ``status`` and ``database`` words, ``started_at``, and counts. Response bodies
 are never echoed. Standard library only, so CI needs no install step.
 
+Frontend (FF-44-R001, 31 Oct 2026): from 30 Oct 19:40Z to 31 Oct 10:00Z Vercel's
+production branch was ``main`` and www served unpromoted main builds; nothing noticed,
+because every check read only the backend. Each frontend build now publishes its
+commit at ``/version.json`` (frontend/scripts/write-version.js). With ``--frontend``
+the probe also fails when:
+
+* www serves the same build as the git-main preview (``--preview``): a main build is
+  live, which would have caught 30 Oct on the first run;
+* www's commit is not ``EXPECT_COMMIT`` (release/production's head, read by the
+  workflow) more than 20 minutes after that commit (``EXPECT_COMMIT_AT``), which
+  leaves Vercel time to build a promotion;
+* www publishes no commit at all, but only when ``FRONTEND_COMMIT_REQUIRED`` is true
+  (builds before this change have no version.json, so it starts as a warning).
+
 Usage::
 
     python backend/scripts/readiness_probe.py --url https://api.example.com
@@ -37,6 +51,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 LIVE_PATH = "/api/health/live"
@@ -51,6 +66,11 @@ DEFAULT_GAP = 60
 _KNOWN_WORDS = {"ok", "degraded", "connected", "unreachable"}
 _ISO_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(\+00:00|Z)")
 _BASE_RE = re.compile(r"https://[A-Za-z0-9.-]+(:\d+)?")
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+FRONTEND_TIMEOUT = 20
+FRONTEND_GRACE = timedelta(minutes=20)
+HINT_FRONTEND = ("www is not serving the promoted build: check that Vercel's production branch is"
+                 " release/production, then redeploy or promote release/production's latest build")
 
 Fetch = Callable[[str, float], Tuple[Optional[int], Optional[Dict[str, Any]]]]
 
@@ -142,6 +162,41 @@ def probe(base: str, *, attempts: int = DEFAULT_ATTEMPTS, gap: float = DEFAULT_G
     return verdict, hints
 
 
+def frontend_commit(base: str, fetch: Fetch = fetch, timeout: float = FRONTEND_TIMEOUT) -> Optional[str]:
+    """The commit a frontend publishes at /version.json, or None (missing, not JSON, or unrecognised).
+    A missing file is answered by the single-page app's index.html, so only a JSON body counts."""
+    status, body = fetch(base + "/version.json", timeout)
+    commit = body.get("commit") if status == 200 and isinstance(body, dict) else None
+    return commit if isinstance(commit, str) and _SHA_RE.fullmatch(commit) else None
+
+
+def _parse_time(value: Optional[str]) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def check_frontend(www: Optional[str], preview: Optional[str], expected: Optional[str],
+                   expected_at: Optional[datetime], now: datetime, required: bool) -> Tuple[bool, str]:
+    """(passes, message) for what www serves."""
+    if www and preview and www == preview:
+        return False, f"www serves the git-main preview's build ({www}), a main build, not a promotion"
+    if www and expected and www != expected:
+        if expected_at is not None and now - expected_at < FRONTEND_GRACE:
+            minutes = int((now - expected_at).total_seconds() // 60)
+            return True, f"pending: release/production moved {minutes} min ago; www still serves {www}"
+        return False, f"www serves {www}, but release/production is {expected}"
+    if not www:
+        if required:
+            return False, "www publishes no recognisable commit at /version.json"
+        return True, "WARN: www publishes no commit yet (builds before version.json); not failing"
+    if not expected:
+        return True, f"WARN: www serves {www}; release/production's head is unknown, so not compared"
+    return True, f"www serves release/production ({www})"
+
+
 def _bases(cli: Sequence[str], env: Dict[str, str]) -> List[str]:
     raw = list(cli) or (env.get("PROBE_URLS") or "").split()
     bases = []
@@ -162,6 +217,8 @@ def main(argv: Optional[Sequence[str]] = None, env: Optional[Dict[str, str]] = N
     parser.add_argument("--attempts", type=int, default=DEFAULT_ATTEMPTS)
     parser.add_argument("--gap", type=float, default=DEFAULT_GAP, help="seconds between attempts")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+    parser.add_argument("--frontend", help="frontend origin whose /version.json must be release/production's")
+    parser.add_argument("--preview", help="the git-main preview origin, which www must never match")
     args = parser.parse_args(argv)
     if args.attempts < 1:
         raise SystemExit("--attempts must be at least 1")
@@ -173,6 +230,23 @@ def main(argv: Optional[Sequence[str]] = None, env: Optional[Dict[str, str]] = N
         if verdict != "ready":
             label = "" if verdict == "stuck" else "earlier attempt: "
             failed.append(f"{base}: {verdict}" + "".join(f" ({label}{hint})" for hint in hints))
+    frontend = args.frontend or env.get("FRONTEND_URL")
+    if frontend:
+        preview = args.preview or env.get("PREVIEW_URL")
+        for origin in [frontend] + ([preview] if preview else []):
+            if not _BASE_RE.fullmatch(origin.rstrip("/")):
+                raise SystemExit("refusing: each URL must be an https:// origin with no path or query")
+        expected = (env.get("EXPECT_COMMIT") or "").strip().lower()
+        ok, message = check_frontend(
+            frontend_commit(frontend.rstrip("/"), fetch),
+            frontend_commit(preview.rstrip("/"), fetch) if preview else None,
+            expected if _SHA_RE.fullmatch(expected) else None,
+            _parse_time(env.get("EXPECT_COMMIT_AT")),
+            datetime.now(timezone.utc),
+            (env.get("FRONTEND_COMMIT_REQUIRED") or "").lower() in ("1", "true", "yes"))
+        out(f"{frontend.rstrip('/')}: {message}")
+        if not ok:
+            failed.append(f"{frontend.rstrip('/')}: {message} ({HINT_FRONTEND})")
     if failed:
         out("NOT READY: " + "; ".join(failed))
         return 1

@@ -239,5 +239,134 @@ def test_workflow_timeout_covers_the_worst_case():
     minutes = int(_re.search(r"timeout-minutes: (\d+)", workflow).group(1))
     per_url = (probe_mod.DEFAULT_ATTEMPTS * 2 * probe_mod.DEFAULT_TIMEOUT
                + (probe_mod.DEFAULT_ATTEMPTS - 1) * probe_mod.DEFAULT_GAP)
-    setup = 90  # checkout + setup-python, generously
-    assert len(urls) * per_url + setup < minutes * 60
+    frontend = 2 * probe_mod.FRONTEND_TIMEOUT          # www and the git-main preview
+    setup = 90  # checkout + setup-python + the release/production read, generously
+    assert len(urls) * per_url + frontend + setup < minutes * 60
+
+
+# ── frontend release identity (FF-44-R001, 31 Oct 2026) ──────────────────
+
+from datetime import datetime, timedelta, timezone
+
+WWW, PREVIEW, RELEASE = "1" * 40, "2" * 40, "3" * 40
+NOW = datetime(2026, 10, 31, 12, 0, tzinfo=timezone.utc)
+LONG_AGO = NOW - timedelta(hours=3)
+
+
+def test_www_serving_the_preview_build_fails_even_if_it_matches_nothing_else():
+    ok, message = probe_mod.check_frontend(PREVIEW, PREVIEW, RELEASE, LONG_AGO, NOW, False)
+    assert not ok and "git-main preview" in message
+    ok, _ = probe_mod.check_frontend(PREVIEW, PREVIEW, None, None, NOW, False)   # no release known
+    assert not ok
+
+
+def test_www_on_another_commit_fails_after_the_grace():
+    ok, message = probe_mod.check_frontend(WWW, PREVIEW, RELEASE, LONG_AGO, NOW, False)
+    assert not ok and WWW in message and RELEASE in message
+
+
+def test_a_fresh_promotion_gets_twenty_minutes_to_build():
+    ok, message = probe_mod.check_frontend(WWW, PREVIEW, RELEASE, NOW - timedelta(minutes=19), NOW, False)
+    assert ok and message.startswith("pending")
+    ok, _ = probe_mod.check_frontend(WWW, PREVIEW, RELEASE, NOW - timedelta(minutes=20), NOW, False)
+    assert not ok
+
+
+def test_www_on_release_passes():
+    ok, message = probe_mod.check_frontend(RELEASE, PREVIEW, RELEASE, LONG_AGO, NOW, True)
+    assert ok and "serves release/production" in message
+
+
+def test_no_published_commit_warns_until_required():
+    ok, message = probe_mod.check_frontend(None, PREVIEW, RELEASE, LONG_AGO, NOW, False)
+    assert ok and message.startswith("WARN")
+    ok, _ = probe_mod.check_frontend(None, PREVIEW, RELEASE, LONG_AGO, NOW, True)
+    assert not ok
+
+
+def test_unknown_release_head_only_warns():
+    ok, message = probe_mod.check_frontend(WWW, None, None, None, NOW, True)
+    assert ok and message.startswith("WARN")
+
+
+@pytest.mark.parametrize("status,body,expected", [
+    (200, {"commit": RELEASE}, RELEASE),
+    (200, None, None),                         # the SPA's index.html for a missing file
+    (200, {"commit": "abc"}, None),
+    (200, {"commit": None}, None),
+    (404, {"commit": RELEASE}, None),
+    (None, None, None),
+])
+def test_frontend_commit_reads_only_a_json_commit(status, body, expected):
+    calls = []
+
+    def fetch(url, timeout):
+        calls.append(url)
+        return status, body
+    assert probe_mod.frontend_commit("https://www.example.test", fetch) == expected
+    assert calls == ["https://www.example.test/version.json"]
+
+
+def _site_fetch(www, preview):
+    def fetch(url, timeout):
+        if url.endswith(probe_mod.LIVE_PATH):
+            return 200, {"status": "alive"}
+        if url.endswith(probe_mod.READY_PATH):
+            return 200, READY
+        if url.startswith("https://www.example.test"):
+            return 200, {"commit": www} if www else None
+        if url.startswith("https://preview.example.test"):
+            return 200, {"commit": preview} if preview else None
+        raise AssertionError(url)
+    return fetch
+
+
+def _run_frontend(fetch, env_extra=None):
+    lines = []
+    env = {"EXPECT_COMMIT": RELEASE, "EXPECT_COMMIT_AT": "2026-10-01T00:00:00Z", **(env_extra or {})}
+    code = probe_mod.main(["--url", BASE, "--frontend", "https://www.example.test",
+                           "--preview", "https://preview.example.test"],
+                          env=env, fetch=fetch, sleep=lambda s: None, out=lines.append)
+    return code, lines
+
+
+def test_main_fails_when_www_serves_main():
+    code, lines = _run_frontend(_site_fetch(PREVIEW, PREVIEW))
+    assert code == 1 and "git-main preview" in lines[-1] and probe_mod.HINT_FRONTEND in lines[-1]
+
+
+def test_main_passes_when_www_serves_release():
+    code, lines = _run_frontend(_site_fetch(RELEASE, PREVIEW))
+    assert code == 0 and lines[-1] == "all ready"
+
+
+def test_main_reads_the_frontend_from_the_environment():
+    lines = []
+    code = probe_mod.main(["--url", BASE], env={"FRONTEND_URL": "https://www.example.test",
+                                                "PREVIEW_URL": "https://preview.example.test",
+                                                "EXPECT_COMMIT": RELEASE, "EXPECT_COMMIT_AT": "2026-10-01T00:00:00Z"},
+                          fetch=_site_fetch(WWW, PREVIEW), sleep=lambda s: None, out=lines.append)
+    assert code == 1 and f"www serves {WWW}" in lines[-1]
+
+
+def test_frontend_origins_are_validated():
+    with pytest.raises(SystemExit):
+        probe_mod.main(["--url", BASE, "--frontend", "https://www.example.test/version.json"],
+                       env={}, fetch=_site_fetch(RELEASE, PREVIEW), sleep=lambda s: None, out=lambda s: None)
+
+
+def test_workflow_compares_www_with_release_and_the_preview():
+    workflow = _workflow()
+    assert "FRONTEND_URL: https://www.equine-sync.com\n" in workflow
+    assert "PREVIEW_URL: https://equine-sync-v5-git-main-equine-sync.vercel.app\n" in workflow
+    assert "FRONTEND_COMMIT_REQUIRED: 'false'" in workflow
+    assert 'gh api "repos/${GITHUB_REPOSITORY}/commits/release/production"' in workflow
+    assert "GH_TOKEN: ${{ github.token }}" in workflow
+    assert workflow.index("EXPECT_COMMIT=") < workflow.index("python backend/scripts/readiness_probe.py")
+
+
+def test_build_publishes_version_json():
+    package = (ROOT / "frontend/package.json").read_text(encoding="utf-8")
+    assert '"postbuild": "node scripts/write-version.js"' in package
+    writer = (ROOT / "frontend/scripts/write-version.js").read_text(encoding="utf-8")
+    assert "VERCEL_GIT_COMMIT_SHA" in writer and '"version.json"' in writer
