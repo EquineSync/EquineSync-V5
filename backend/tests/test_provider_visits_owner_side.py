@@ -110,3 +110,30 @@ def test_a_manager_linked_as_an_owner_gets_the_owner_view(client, isolated_app_d
     out = read(client, MANAGER, "os-h1")
     assert out.status_code == 200, out.text
     assert sorted(v["id"] for v in out.json()["items"]) == ["pv-elsewhere", "pv-here"]
+
+
+def test_a_guardian_sees_the_providers_notes_exactly_as_the_direct_owner_does(client, isolated_app_database, on):
+    # Lead decision, 31 Oct 2026: the owner side keeps the provider's notes (the 13:10Z rule guards them from
+    # people other than the owner until the owner approves; the owner side is the approver).
+    db = seed(isolated_app_database)
+    db.horses.insert_one({"id": "os-h4", "barn_id": BARN, "name": "Dot", "owner_id": KID})     # the minor directly
+    db.provider_visits.insert_one(visit("pv-dot", "os-h4", BARN))
+    owner, guardian = read(client, KID, "os-h4"), read(client, GUARD, "os-h4")
+    assert owner.status_code == 200 and guardian.status_code == 200, (owner.text, guardian.text)
+    assert owner.json()["items"][0]["result"]["notes"] == "Fine"
+    assert guardian.json()["items"] == owner.json()["items"]
+
+
+def test_a_reader_off_the_owner_side_gets_no_notes(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.users.insert_one({"id": "os-vet2", "barn_id": BARN, "role": "veterinarian", "full_name": "Os-Vet2",
+                         "email": "os-vet2@example.invalid", "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+    ROLES["os-vet2"] = "veterinarian"
+    try:
+        for uid in ("os-vet2", STRANGER, PAYER):                  # a vet with no part in the horse, a stranger, a payer
+            out = read(client, uid, "os-h2")
+            assert out.status_code in (403, 404), (uid, out.text)
+            assert "Fine" not in out.text
+    finally:
+        ROLES.pop("os-vet2", None)
