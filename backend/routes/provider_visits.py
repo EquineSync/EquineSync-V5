@@ -149,6 +149,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not horse or horse.get("barn_id") != resolve_barn_id(user) or is_removed_custodian(user, horse):
                 raise HTTPException(404, "Horse not found")
             require_permission(user, HEALTH_READ)
-        return {"items": await pv.for_horse(db, horse, owner=owner)}
+        # The provider's notes are for the owner side and an active leasee (founder Q2, 31 Oct 2026): barn
+        # management reads the rest of each result, not the notes (13:10Z; lead decision 31 Oct).
+        return {"items": await pv.for_horse(db, horse, owner=owner, notes=owner or lessee)}
 
     return router

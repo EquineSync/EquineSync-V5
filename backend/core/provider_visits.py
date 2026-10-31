@@ -29,7 +29,7 @@ Premium capability is the same one visit notes use (``client_notes``). The
 horse's owner and the barn's staff with ``health:read`` read the visits on
 that horse (``/horses/{id}/provider-visits``), including unresolved work,
 whether or not the provider still holds a grant: a provider leaving does not
-hide what remains to be done.
+hide what remains to be done. Barn staff do not see the provider's notes.
 
 A client ``operation_id`` makes a create or a result write safe to retry: the
 same id returns the record already written.
@@ -316,13 +316,19 @@ async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [await view(db, r, now=now, zones=zones) for r in rows]
 
 
-async def for_horse(db, horse: Dict[str, Any], *, owner: bool) -> List[Dict[str, Any]]:
+async def for_horse(db, horse: Dict[str, Any], *, owner: bool, notes: bool) -> List[Dict[str, Any]]:
     """This horse's part of each visit, and nothing about any other horse on
     a group visit: no group counts, no revision, no reasons, and a state from
     this horse's own result and the timing only.
 
     The owner sees every visit the horse has been on, in any barn, so a move
     does not hide open work. Barn staff see the visits made in their barn.
+
+    ``notes`` is whether the reader sees the provider's notes: the owner side
+    and an active leasee do; barn management reads the rest of each result
+    (what was done, what remains, the follow-up date) but not the notes, which
+    stay guarded until the owner shares them (founder 31 Oct 2026 13:10Z; lead
+    decision 31 Oct, FF-46-R008-F1 is the owner's sharing).
     """
     hid = horse.get("id")
     query: Dict[str, Any] = {"horse_ids": hid}
@@ -333,6 +339,8 @@ async def for_horse(db, horse: Dict[str, Any], *, owner: bool) -> List[Dict[str,
     out = []
     for row in rows:
         mine = sorted((r for r in row.get("results") or [] if r["horse_id"] == hid), key=lambda r: r["version"])
+        if not notes:
+            mine = [{k: v for k, v in r.items() if k != "notes"} for r in mine]
         own = mine[-1] if mine else None
         if row.get("status") == "cancelled":
             state = "cancelled"

@@ -139,3 +139,34 @@ def test_a_refused_reader_off_the_owner_side_sees_no_visit_or_notes(client, isol
             assert "Fine" not in out.text
     finally:
         ROLES.pop("os-vet2", None)
+
+
+def test_management_reads_each_result_without_the_providers_notes(client, isolated_app_database, on):
+    # Lead decision, 31 Oct 2026 (13:10Z rule): barn management reads what was done, what remains and the
+    # follow-up date, never the provider's notes, until the owner shares them (FF-46-R008-F1).
+    seed(isolated_app_database)
+    out = read(client, MANAGER, "os-h1")
+    assert out.status_code == 200, out.text
+    item = out.json()["items"][0]
+    assert item["result"]["service_performed"] == "Check" and item["result"]["outcome"] == "completed"
+    assert "notes" not in item["result"] and all("notes" not in r for r in item["result_history"])
+    assert "Fine" not in out.text
+
+
+def test_the_owner_side_keeps_the_notes_management_does_not_see(client, isolated_app_database, on):
+    seed(isolated_app_database)
+    for uid, horse in ((REC, "os-h1"), (GUARD, "os-h2"), (KID, "os-h2")):
+        out = read(client, uid, horse)
+        assert out.status_code == 200, out.text
+        assert all(v["result"]["notes"] == "Fine" for v in out.json()["items"]), uid
+
+
+def test_the_provider_who_wrote_the_notes_still_reads_them(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.horse_provider_assignments.insert_one({"id": "os-hpa", "horse_id": "os-h1", "barn_id": BARN,
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    db.subscriptions.insert_one({"id": "os-sub", "owner_user_id": VET, "plan_tier_code": "service_provider_premium",
+                                 "status": "active"})
+    out = client.get("/api/service-provider/visits", headers=h(VET))
+    assert out.status_code == 200, out.text
+    assert "Fine" in out.text
