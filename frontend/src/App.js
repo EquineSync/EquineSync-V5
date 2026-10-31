@@ -200,7 +200,7 @@ const SetupProtected = ({ children }) => {
 // FF-01-R002: where each in-app page was opened from, for the app-wide Back.
 const OriginTracker = () => {
   const { user } = useAuth();
-  return <NavigationOriginTracker user={user?.id || null} />;
+  return <NavigationOriginTracker identity={user?.id ? `${user.id}:${user.role || ""}` : null} />;
 };
 
 // Route templates only (record ids become ":id"; query strings are dropped).

@@ -12,18 +12,20 @@ function Go() {
     <button onClick={() => navigate(-1)}>browser back</button>
     <button onClick={() => navigate(1)}>browser forward</button>
     <button onClick={() => navigate("/arena-schedule?day=2", { replace: true })}>replace</button>
+    <button onClick={() => navigate("/arena-schedule?day=3")}>push query</button>
   </>;
 }
 function Page({ children }) { return <div><BackLink />{children}</div>; }
 
-function App({ initial = ["/owner-portal"], user = "user-1" }) {
+function App({ initial = ["/owner-portal"], identity = "user-1:manager" }) {
   return (
     <MemoryRouter initialEntries={initial}>
-      <NavigationOriginTracker user={user} />
+      <NavigationOriginTracker identity={identity} />
       <Routes>
         <Route path="/owner-portal" element={<Page><Link to="/arena-schedule">Arena availability</Link></Page>} />
         <Route path="/lessons" element={<Page><Link to="/arena-schedule">Lesson location</Link></Page>} />
         <Route path="/arena-schedule" element={<PageHeader title="Arena Schedule" />} />
+        <Route path="/maintenance" element={<Page>Maintenance home</Page>} />
         <Route path="/maintenance/issues/:id" element={<Page />} />
         <Route path="/terms" element={<Page><Link to="/arena-schedule">Arena</Link></Page>} />
       </Routes>
@@ -77,12 +79,50 @@ test("Back never leads to a page outside the signed-in app", () => {
   expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
 });
 
-test("an origin from another signed-in user is forgotten", () => {
+test("an origin from another signed-in user or role is forgotten", () => {
   const { rerender } = render(<App />);
   fireEvent.click(screen.getByText("Arena availability"));
   expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
-  act(() => rerender(<App user="user-2" />));
+  act(() => rerender(<App identity={null} />));
+  act(() => rerender(<App identity="user-2:owner" />));
   expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
+});
+
+test("the session re-read on browser back/forward (no user for a moment) keeps the origins", () => {
+  const { rerender } = render(<App />);
+  fireEvent.click(screen.getByText("Arena availability"));
+  act(() => rerender(<App identity={null} />));
+  act(() => rerender(<App identity="user-1:manager" />));
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
+});
+
+test("Back to the page opened from goes back through history, adding no entry", () => {
+  render(<App />);
+  fireEvent.click(screen.getByText("Arena availability"));
+  fireEvent.click(screen.getByTestId("app-back"));
+  expect(screen.getByTestId("where")).toHaveTextContent("/owner-portal");
+  // The home offers no way "back" to the page just left; forward still holds it.
+  expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("browser forward"));
+  expect(screen.getByTestId("where")).toHaveTextContent("/arena-schedule");
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
+});
+
+test("Back to a feature home records no origin there", () => {
+  render(<App initial={["/maintenance/issues/fmi_1"]} />);
+  fireEvent.click(screen.getByTestId("app-back"));
+  expect(screen.getByTestId("where")).toHaveTextContent("/maintenance");
+  expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
+});
+
+test("a new query on the same page keeps where the page came from", () => {
+  render(<App />);
+  fireEvent.click(screen.getByText("Arena availability"));
+  fireEvent.click(screen.getByText("push query"));
+  expect(screen.getByTestId("where")).toHaveTextContent("/arena-schedule?day=3");
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
+  fireEvent.click(screen.getByTestId("app-back"));
+  expect(screen.getByTestId("where")).toHaveTextContent("/owner-portal");
 });
 
 test("only a local feature page other than this one is a return target", () => {
@@ -96,9 +136,9 @@ test("only a local feature page other than this one is a return target", () => {
 
 test("an explicit origin in the link state wins over the recorded one, once checked", () => {
   expect(returnTargetFor({ pathname: "/maintenance/issues/fmi_1", state: { from: "/equipment" }, key: "k" }))
-    .toEqual({ to: "/equipment", origin: true });
+    .toEqual({ to: "/equipment", origin: true, steps: null });
   expect(returnTargetFor({ pathname: "/maintenance/issues/fmi_1", state: { from: "https://example.com" }, key: "k" }))
-    .toEqual({ to: "/maintenance", origin: false });
+    .toEqual({ to: "/maintenance", origin: false, steps: null });
 });
 
 test("outside a router the page header renders without a Back", () => {
