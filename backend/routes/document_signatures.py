@@ -13,6 +13,7 @@ from __future__ import annotations
 import uuid
 import os
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -30,6 +31,7 @@ from core.document_signing import (
     document_signature_strategy_snapshot,
     docusign_account_id_matches,
     docusign_connect_configuration_matches,
+    docusign_hmac_failure,
     docusign_sandbox_ready,
     docusign_webhook_envelope_id,
     docusign_webhook_ready,
@@ -71,6 +73,8 @@ from core.minor_safety import (
 )
 from core.permissions import require_capability, require_permission
 from core.tenancy import barn_filter, resolve_barn_id
+
+logger = logging.getLogger(__name__)
 
 
 DOCUMENT_MANAGER_ROLES = {"admin", "barn_manager"}
@@ -694,6 +698,8 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
 
         body = await request.body()
         if not verify_docusign_hmac(body, request.headers):
+            # Why it failed (reason and which signature headers came), never a value.
+            logger.warning("docusign webhook signature refused: %s", docusign_hmac_failure(body, request.headers))
             raise HTTPException(status_code=401, detail="Invalid DocuSign webhook signature")
         try:
             payload = json.loads(body.decode("utf-8") or "{}")
