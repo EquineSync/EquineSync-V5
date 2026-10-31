@@ -85,3 +85,28 @@ def test_management_access_is_unchanged(client, isolated_app_database, on):
     out = read(client, MANAGER, "os-h1")
     assert out.status_code == 200, out.text
     assert [v["id"] for v in out.json()["items"]] == ["pv-here"]          # barn-scoped, as before
+
+
+def test_a_guardian_and_the_minor_see_every_barns_visits(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.provider_visits.insert_one(visit("pv-pip-away", "os-h2", OTHER))
+    for uid in (GUARD, KID):                                              # the minor reads their own horse too
+        out = read(client, uid, "os-h2")
+        assert out.status_code == 200, out.text
+        assert sorted(v["id"] for v in out.json()["items"]) == ["pv-pip", "pv-pip-away"]
+
+
+def test_an_account_holder_on_an_adults_record_reads_as_the_owner(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.owners.update_one({"id": "own-rec"}, {"$set": {"account_user_id": STRANGER}})
+    out = read(client, STRANGER, "os-h1")
+    assert out.status_code == 200, out.text
+    assert sorted(v["id"] for v in out.json()["items"]) == ["pv-elsewhere", "pv-here"]
+
+
+def test_a_manager_linked_as_an_owner_gets_the_owner_view(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.owners.update_one({"id": "own-rec"}, {"$set": {"user_ids": [MANAGER]}})
+    out = read(client, MANAGER, "os-h1")
+    assert out.status_code == 200, out.text
+    assert sorted(v["id"] for v in out.json()["items"]) == ["pv-elsewhere", "pv-here"]
