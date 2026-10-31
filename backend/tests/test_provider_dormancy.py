@@ -447,14 +447,30 @@ def test_an_adults_account_holder_decides_beside_the_records_own_person(client, 
     assert db.horse_provider_assignments.find_one({"id": "do-a2"})["status"] == "active"   # Duke is OWNER's alone
 
 
-def test_an_owner_record_in_another_barn_counts_for_nothing(client, isolated_app_database, enabled):
+def test_an_owner_record_left_in_the_barn_the_horse_moved_from_still_names_its_owner(client, isolated_app_database,
+                                                                                    enabled):
+    # Horse moves do not re-home owner records: the record the horse names counts wherever it was written
+    # (as Care's speaks_for_horse, #812), so a minor owning that way is still decided for by their guardian.
     db = seed(isolated_app_database)
     guardianship(db)
-    db.owners.insert_one({"id": "own-kid", "barn_id": "do-other-barn", "name": "Elsewhere", "user_id": KID})
+    db.owners.insert_one({"id": "own-kid", "barn_id": "do-other-barn", "name": "Before the move", "user_id": KID})
     db.horses.update_one({"id": "do-h3"}, {"$set": {"owner_id": "own-kid"}})
     run(client)
     told = {n["user_id"] for n in db.notifications.find({"event_type": "provider_dormancy.owner_notice"})}
-    assert told == {OWNER}                       # not the guardian, the minor, or the record id itself
+    assert told == {OWNER, GUARD}                # not the minor or the record id itself
+    out = client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).json()
+    assert out["on_behalf_of"] == {"do-h3": KID}
+
+
+def test_an_owner_record_the_horse_does_not_name_counts_for_nothing(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    guardianship(db)
+    # A record linking the minor, in another barn, that no horse here names: no say over do-h3.
+    db.owners.insert_one({"id": "own-elsewhere", "barn_id": "do-other-barn", "name": "Elsewhere", "user_id": KID})
+    db.horses.update_one({"id": "do-h3"}, {"$set": {"owner_id": "own-gone"}})
+    run(client)
+    told = {n["user_id"] for n in db.notifications.find({"event_type": "provider_dormancy.owner_notice"})}
+    assert told == {OWNER}
     assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404
 
 

@@ -182,12 +182,13 @@ def _record_own(rec: Dict[str, Any]) -> set:
 
 async def _owner_people(db, horse: Dict[str, Any]) -> List[str]:
     """The user ids who own the horse. A horse's owner fields hold user ids or ids of owner records
-    (``owners`` in the horse's barn); a record stands for its own people, as Care's _minor_owners
-    (core/care_item_instructions.py) reads it, and an adult's record also for its account holder."""
+    (``owners``, wherever the record was written: a horse that moved keeps its records in the barn they
+    were made in, as Care's _minor_owners in core/care_item_instructions.py reads them); a record stands
+    for its own people, and an adult's record also for its account holder."""
     named = _owner_ids(horse)
     if not named:
         return []
-    records = await db.owners.find({"barn_id": horse.get("barn_id"), "id": {"$in": named}},
+    records = await db.owners.find({"id": {"$in": named}},
                                    {"_id": 0, "id": 1, "user_ids": 1, "account_user_id": 1,
                                     **{f: 1 for f in OWNER_RECORD_PEOPLE}}).to_list(50)
     people = set(named) - {r.get("id") for r in records}
@@ -204,8 +205,7 @@ async def _owner_people(db, horse: Dict[str, Any]) -> List[str]:
         # neither do their guardians: Care's speaks_for_horse and _require_owner_side refuse both.
         if not (own & minors) and isinstance(account, str) and account and account not in minors:
             people.add(account)
-    # Only accounts decide: an id that names neither a found record nor a user (a record in another barn, a horse
-    # that moved) is nobody's to be told.
+    # Only accounts decide: an id that names neither an owner record nor a user is nobody's to be told.
     return sorted(await db.users.distinct("id", {"id": {"$in": sorted(people)}})) if people else []
 
 
