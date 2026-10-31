@@ -566,7 +566,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, "That expired-credit refund is not waiting for confirmation.")
             if entry.get("refund_form") != "cash":
                 raise HTTPException(409, "Account-credit refunds can't be confirmed yet.")
-            if any(type(e.get("credits")) is not int or e["credits"] < 1 for e in _held_cash(purchase)):
+            if any(type(e.get("credits")) is not int or e["credits"] < 1 or not isinstance(e.get("id"), str) or not e["id"]
+                   for e in _held_cash(purchase)):  # checked before Stripe is called
                 raise HTTPException(409, "This purchase's held refund needs review before it can be confirmed.")
         elif int(purchase.get("lesson_credits_remaining") or 0) <= 0:
             raise HTTPException(409, "No unused lesson credits remain to refund.")
@@ -638,6 +639,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "fee_retained_cents": plan["fee_retained_cents"],
             "full_unused_package": plan["full_unused_package"],
             "refund_due_entry_id": body.refund_due_entry_id,
+            # Every held cash entry this confirmation settles, recorded before the refund.
+            "refund_due_entry_ids": sorted(e["id"] for e in _held_cash(purchase)) if body.refund_due_entry_id else None,
             "reverse_transfer": plan["full_unused_package"],
             "refund_application_fee": plan["full_unused_package"],
         }
