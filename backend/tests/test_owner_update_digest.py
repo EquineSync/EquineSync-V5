@@ -169,6 +169,59 @@ def test_held_for_quiet_hours_then_switched_to_daily_lands_in_the_digest(monkeyp
     _scenario(check)
 
 
+def test_a_digest_sent_during_the_hold_takes_the_update_over_and_the_release_sends_nothing(monkeypatch):
+    """The default digest hour (07:00 UTC) falls inside the default quiet hours in US time zones."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        await _choose(as_, "own1", "each")
+        update = await _publish(as_)
+
+        async def hold(_db, _event):
+            return (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat()
+        monkeypatch.setattr(N, "_quiet_hold", hold)
+        await N.drain_once(db)
+        await _choose(as_, "own1", "daily")
+        mails = []
+
+        async def send(**kw):
+            mails.append(kw)
+            return {"id": "m"}
+        result = await D.send_digest_to_owner(db, {"send": send}, "own1")
+        assert result["sent"] is True and "New update about Halo" in mails[0]["text"]
+        event = await db.task_events.find_one({"id": oue.event_id(update)}, {"_id": 0})
+        assert event.get(oue.EACH_EMAILED) == [] and event[oue.DIGEST_CLAIMED] == ["own1"]
+        await _choose(as_, "own1", "each")                  # even back on "each" before the release
+
+        async def no_hold(_db, _event):
+            return None
+        monkeypatch.setattr(N, "_quiet_hold", no_hold)
+        await db.task_events.update_one({"id": event["id"]}, {"$set": {"hold_until": datetime.now(timezone.utc).isoformat()}})
+        await N.drain_once(db)
+        assert sent == []
+    _scenario(check)
+
+
+def test_an_email_taken_in_the_ledger_is_never_taken_over_or_taken_back(monkeypatch):
+    """A pass that sent and then stopped before recording the dispatch."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        await _choose(as_, "own1", "each")
+        update = await _publish(as_)
+        eid = oue.event_id(update)
+        await db.task_events.update_one({"id": eid}, {"$set": {oue.EACH_EMAILED: ["own1"]}})
+        await db[oue.DELIVERY_LEDGER].insert_one({"_id": "k1", "event_id": eid, "user_id": "own1", "channel": "email",
+                                                  "state": "accepted"})
+        await _choose(as_, "own1", "daily")
+        assert await _digest_ids(db, "own1") == []
+        event = await db.task_events.find_one({"id": eid}, {"_id": 0})
+        await N._dispatch_event(db, event, None)
+        event = await db.task_events.find_one({"id": eid}, {"_id": 0})
+        assert event[oue.EACH_EMAILED] == ["own1"] and await _digest_ids(db, "own1") == []
+    _scenario(check)
+
+
 def test_a_note_is_never_taken_back_once_the_update_was_emailed(monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", ON)
 
@@ -271,8 +324,8 @@ def test_a_change_of_choice_keeps_the_earlier_ones(monkeypatch):
         each = await _choose(as_, "own1", "each")
         await _choose(as_, "own1", "off")
         prefs = await db.notification_preferences.find_one({"user_id": "own1"}, {"_id": 0})
-        assert prefs[oue.HISTORY] == [{"cadence": "daily", "since": None}, {"cadence": "each", "since": each["changed_at"]}]
-        assert stamped["changed_at"]
+        assert prefs[oue.HISTORY] == [{"cadence": "daily", "since": None}, {"cadence": "daily", "since": stamped["changed_at"]},
+                                      {"cadence": "each", "since": each["changed_at"]}]
     _scenario(check)
 
 

@@ -19,9 +19,14 @@ The daily cutoff is the digest's existing hour (founder pending: QR-029
 leaves the exact cutoff and time zone open).
 
 Each update lands in at most one email: the dispatcher notes on the event
-whom it will email one by one (``EACH_EMAILED``) and takes the note back if
-a later pass (after a quiet-hours hold) no longer emails them; the digest
-leaves out whoever is noted. The choice at sending decides among updates
+whom it will email one by one (``EACH_EMAILED``), and the digest leaves out
+whoever is noted. While the event is not yet dispatched (held for quiet hours
+or deferred), a noted reader who has since chosen "daily" and has no email
+taken in the delivery ledger is claimed by the digest (moved to
+``DIGEST_CLAIMED`` in one write), and the dispatcher never emails a claimed
+reader. A later pass that no longer emails a noted reader takes the note
+back only when the ledger shows no email taken for them. The choice at
+sending decides among updates
 published under a choice that sends: an update published while "daily" and
 switched to "each" before the digest still lands in the digest; one
 published while "each" and switched to "daily" before it was emailed lands
@@ -61,8 +66,14 @@ EMAIL_TEMPLATE = "owner_update_notice"
 TENANT = "owner_update_email"
 # Part (b): the owner daily digest carries the "Owner updates" section.
 DAILY_DIGEST_AVAILABLE = True
-# On the dispatcher event: the readers the dispatcher will email one by one.
+# On the dispatcher event: the readers the dispatcher will email one by one,
+# and the readers the daily digest took over while the event was held.
 EACH_EMAILED = "each_email_user_ids"
+DIGEST_CLAIMED = "digest_user_ids"
+# notifications.DELIVERY_COLLECTION and the states in which an email was taken
+# (named here to avoid importing notifications).
+DELIVERY_LEDGER = "notification_deliveries"
+EMAIL_TAKEN = ("accepted", "sending", "outcome_unknown")
 DIGEST_LOOKBACK_DAYS = 7
 # Earlier choices, oldest first: {"cadence", "since"} (since None = always).
 HISTORY = "owner_update_email_history"
@@ -182,6 +193,12 @@ async def current_audience(db, event: Dict[str, Any]) -> List[str]:
     return await care_update_audience(db, doc) if doc else []
 
 
+async def each_email_taken(db, event_id: str, user_id: str) -> bool:
+    """Whether the ledger shows this reader's own email of the update as taken."""
+    return bool(await db[DELIVERY_LEDGER].find_one(
+        {"event_id": event_id, "user_id": user_id, "channel": "email", "state": {"$in": list(EMAIL_TAKEN)}}, {"_id": 1}))
+
+
 async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], since, until) -> List[Dict[str, Any]]:
     """The care updates for this reader's daily digest, published in
     (since, until]: still readable by them now, published while their cadence
@@ -205,11 +222,20 @@ async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], sinc
         at = cadence_at(prefs, doc.get("published_at"))
         if at is None or at == OFF or (at == EACH and current["cadence"] != DAILY):
             continue
-        event = await db.task_events.find_one({"id": event_id(doc["id"])}, {"_id": 0, EACH_EMAILED: 1}) or {}
-        if user_id in (event.get(EACH_EMAILED) or []):
-            continue
         if user_id not in await care_update_audience(db, doc):
             continue
+        eid = event_id(doc["id"])
+        event = await db.task_events.find_one({"id": eid}, {"_id": 0, EACH_EMAILED: 1, "dispatched_at": 1}) or {}
+        if user_id in (event.get(EACH_EMAILED) or []):
+            # Noted for an email of its own. Taken over only while the email has not
+            # gone (event still held), the reader is on "daily" and none was taken.
+            if event.get("dispatched_at") or current["cadence"] != DAILY or await each_email_taken(db, eid, user_id):
+                continue
+            claimed = await db.task_events.update_one(
+                {"id": eid, "dispatched_at": {"$exists": False}, EACH_EMAILED: user_id},
+                {"$pull": {EACH_EMAILED: user_id}, "$addToSet": {DIGEST_CLAIMED: user_id}})
+            if not claimed.modified_count:
+                continue
         horse = await db.horses.find_one({"id": doc.get("horse_id")}, {"_id": 0, "name": 1}) or {}
         out.append({"owner_update_id": doc["id"], "horse_id": doc.get("horse_id"),
                     "horse_name": horse.get("name") or "your horse", "published_at": doc.get("published_at")})
