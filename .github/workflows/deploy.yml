@@ -185,8 +185,9 @@ jobs:
     name: Deploy production
     if: github.event_name == 'workflow_dispatch' && inputs.target == 'production'
     runs-on: ubuntu-latest
-    # Backend wait (10 min) + health (3 min) + www (10 min), with room to spare.
-    timeout-minutes: 30
+    # Lookups (1 min) + backend wait (10 min) + health (3 min) + www (40 x (10 s + 15 s)
+    # = 17 min), with room for the failure message.
+    timeout-minutes: 35
     environment:
       name: production
     env:
@@ -356,20 +357,30 @@ jobs:
           set -euo pipefail
           # FF-44-R001 (31 Oct 2026): the step above proves the backend's commit;
           # this proves www's. Vercel builds release/production on its own, so
-          # wait for www's /version.json to report GITHUB_SHA. A build from any
-          # other branch fails at once (30-31 Oct: Vercel's production branch was main).
+          # wait for www's /version.json to report GITHUB_SHA. A build from another
+          # branch (30-31 Oct: Vercel's production branch was main) fails after
+          # eight answers in a row, about 2 minutes, so a promoted preview that is
+          # about to be replaced does not fail a good release.
+          frontend="${FRONTEND_URL%/}"
+          wrong_branch=0
           for attempt in $(seq 1 40); do
-            body="$(curl --silent --show-error --max-time 20 "${FRONTEND_URL}/version.json" || true)"
+            body="$(curl --silent --show-error --location --max-redirs 3 --max-time 10 \
+              "${frontend}/version.json" || true)"
             code=0
             python3 backend/scripts/render_deploy.py check-frontend <<<"${body}" || code=$?
             case "${code}" in
               0) exit 0 ;;
-              2) exit 1 ;;
+              2) wrong_branch=$((wrong_branch + 1)) ;;
+              *) wrong_branch=0 ;;
             esac
+            if [ "${wrong_branch}" -ge 8 ]; then
+              echo "The backend is live on ${GITHUB_SHA}, but www serves a build from another branch; check Vercel's production branch (release/production)." >&2
+              exit 1
+            fi
             echo "Attempt ${attempt}: waiting for www to serve ${GITHUB_SHA}."
             if [ "${attempt}" != "40" ]; then
               sleep 15
             fi
           done
-          echo "Timed out: www never served ${GITHUB_SHA}; check Vercel's build of release/production." >&2
+          echo "Timed out: the backend is live on ${GITHUB_SHA}, but www never served it; check Vercel's build of release/production." >&2
           exit 1
