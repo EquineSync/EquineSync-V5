@@ -106,3 +106,19 @@ test("a pending bank-transfer purchase is labelled as awaiting the transfer", as
   expect(await screen.findByTestId("shop-purchase-tpp_1")).toHaveTextContent("awaiting bank transfer");
   expect(screen.getByTestId("shop-purchase-tpp_2")).toHaveTextContent("payment returned");
 });
+
+test("the buyer reads a package's expiry terms before buying, and each purchase's expiry", async () => {
+  const expiring = { ...pkg, id: "tpkg_x", credit_expiry: { expires: true, expires_after_days: 60, at_expiry: "refund", refund_form: "cash", terms_version: 1 } };
+  const bought = { id: "tpp_x", package_name: "Ten lessons", price: 481.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 4, activated_at: "2025-11-02T12:00:00+00:00",
+    credit_expiry: expiring.credit_expiry, credit_expires_at: "2026-01-01T12:00:00+00:00" };
+  api.get.mockImplementation((url) => {
+    if (url === "/trainer-packages") return Promise.resolve({ data: [pkg, expiring] });
+    if (url === "/trainer-package-purchases") return Promise.resolve({ data: [bought] });
+    if (url === "/trainer-packages/buyable-riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley Rider" }] });
+    return Promise.resolve({ data: [] });
+  });
+  render(<TrainerPackagesShop />);
+  expect(await screen.findByTestId("shop-package-terms-tpkg_x")).toHaveTextContent("Credits expire 60 days after they are issued. Unused credits are then refunded as cash, once the trainer confirms.");
+  expect(screen.queryByTestId("shop-package-terms-tpkg_1")).not.toBeInTheDocument();  // never-expiring packages read as before
+  expect(await screen.findByTestId("shop-purchase-expiry-tpp_x")).toHaveTextContent(/^Expired /);
+});
