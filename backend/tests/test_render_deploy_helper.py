@@ -141,8 +141,18 @@ def test_both_jobs_look_up_a_queued_deploy_the_same_way_and_never_post_twice():
 def test_both_health_gates_check_the_release_commit_before_passing():
     for job in _jobs():
         ok = job[job.index('if [ "${last_code}" = "200" ]; then'):]
-        ok = ok[:ok.index("exit 0")]
-        assert "python3 backend/scripts/render_deploy.py check-commit <<<\"${last_body}\"" in ok
+        ok = ok[:ok.index("\n              fi\n")]                 # the 200 block's own closing line
+        gate = 'if python3 backend/scripts/render_deploy.py check-commit <<<"${last_body}"; then'
+        assert gate in ok and ok.index(gate) < ok.index("exit 0")
+        # A post-trigger 200 on another commit is "not ours yet": keep polling, never pass or fail here.
+        mismatch = ok[ok.index("exit 0"):]
+        assert "continue" in mismatch and "exit" not in mismatch.replace("exit 0", "", 1)
+
+
+def test_a_failed_lookup_request_does_not_abort_the_step():
+    for job in _jobs():
+        lookup = job[job.index('listed="$('):job.index("select-deploy")]
+        assert ')" || { echo "Deploy lookup ${attempt} failed; retrying." >&2; listed=""; }' in lookup
 
 
 def test_the_helper_makes_no_network_calls():

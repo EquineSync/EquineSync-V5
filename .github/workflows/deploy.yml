@@ -72,13 +72,14 @@ jobs:
             # never POST again.
             echo "Render's reply carried no deploy id; looking the deploy up by commit." >&2
             for attempt in $(seq 1 6); do
+              # A failed lookup (429, 5xx) is retried, never fatal on its own.
               listed="$(
                 curl --fail-with-body --silent --show-error \
                   --request GET \
                   --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys?limit=20" \
                   --header "accept: application/json" \
                   --header "authorization: Bearer ${RENDER_API_KEY}"
-              )"
+              )" || { echo "Deploy lookup ${attempt} failed; retrying." >&2; listed=""; }
               if deploy_id="$(DEPLOY_STARTED_AT="${deploy_started_at}" python3 backend/scripts/render_deploy.py select-deploy <<<"${listed}")"; then
                 break
               fi
@@ -150,11 +151,18 @@ jobs:
             fi
             if [ "${started_epoch}" -gt "${deploy_started_epoch}" ]; then
               if [ "${last_code}" = "200" ]; then
-                echo "Readiness 200 from the new instance (started_at=${started_at})."
-                echo "${last_body}" | jq .
                 # FF-44-R001: and it must run the commit this workflow shipped.
-                python3 backend/scripts/render_deploy.py check-commit <<<"${last_body}"
-                exit 0
+                # Another commit's instance (a deploy queued ahead of ours) can
+                # still answer during the swap: that is "not ours yet", so keep
+                # polling; only a matching commit passes.
+                if python3 backend/scripts/render_deploy.py check-commit <<<"${last_body}"; then
+                  echo "Readiness 200 from the new instance (started_at=${started_at})."
+                  echo "${last_body}" | jq .
+                  exit 0
+                fi
+                echo "Attempt ${attempt}: a new instance (started_at=${started_at}) answered 200 on another commit; waiting for ours."
+                sleep 10
+                continue
               fi
               echo "The new instance (started_at=${started_at}) answered HTTP ${last_code}; failing the deploy." >&2
               echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
@@ -230,13 +238,14 @@ jobs:
             # never POST again.
             echo "Render's reply carried no deploy id; looking the deploy up by commit." >&2
             for attempt in $(seq 1 6); do
+              # A failed lookup (429, 5xx) is retried, never fatal on its own.
               listed="$(
                 curl --fail-with-body --silent --show-error \
                   --request GET \
                   --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys?limit=20" \
                   --header "accept: application/json" \
                   --header "authorization: Bearer ${RENDER_API_KEY}"
-              )"
+              )" || { echo "Deploy lookup ${attempt} failed; retrying." >&2; listed=""; }
               if deploy_id="$(DEPLOY_STARTED_AT="${deploy_started_at}" python3 backend/scripts/render_deploy.py select-deploy <<<"${listed}")"; then
                 break
               fi
@@ -303,11 +312,18 @@ jobs:
             fi
             if [ "${started_epoch}" -gt "${deploy_started_epoch}" ]; then
               if [ "${last_code}" = "200" ]; then
-                echo "Readiness 200 from the new instance (started_at=${started_at})."
-                echo "${last_body}" | jq .
                 # FF-44-R001: and it must run the commit this workflow shipped.
-                python3 backend/scripts/render_deploy.py check-commit <<<"${last_body}"
-                exit 0
+                # Another commit's instance (a deploy queued ahead of ours) can
+                # still answer during the swap: that is "not ours yet", so keep
+                # polling; only a matching commit passes.
+                if python3 backend/scripts/render_deploy.py check-commit <<<"${last_body}"; then
+                  echo "Readiness 200 from the new instance (started_at=${started_at})."
+                  echo "${last_body}" | jq .
+                  exit 0
+                fi
+                echo "Attempt ${attempt}: a new instance (started_at=${started_at}) answered 200 on another commit; waiting for ours."
+                sleep 10
+                continue
               fi
               echo "The new instance (started_at=${started_at}) answered HTTP ${last_code}; failing the deploy." >&2
               echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2

@@ -294,7 +294,9 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertEqual(len(f.calls("sleep")), 5)
         self.assertNotIn("deploy_id=", f.output.read_text())
 
-    def test_new_instance_on_another_commit_fails_the_gate(self):
+    def test_new_instance_on_another_commit_never_passes(self):
+        # Another commit's instance can answer during the swap (a deploy queued
+        # ahead of ours): not ours yet, so the gate keeps polling, then fails.
         for release in ({"commit": "b" * 40}, {"commit": None, "source": None}, None):
             with self.subTest(release=release):
                 body = {"started_at": NEW}
@@ -303,7 +305,17 @@ class ProductionReadinessTests(unittest.TestCase):
                 f = self.fixture(response={"health": {"body": body, "code": "200"}})
                 result = f.run(HEALTH)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(len(f.calls("curl")), 1)    # decided on the new instance, no retry loop
+                self.assertEqual(len(f.calls("curl")), 18)
+                self.assertIn("another commit; waiting for ours", result.stdout)
+
+    def test_a_failing_lookup_is_retried_not_fatal(self):
+        f = self.fixture(response={"post": {"body": {}, "exit": 0}, "list": {"body": "busy", "exit": 22}})
+        result = f.run(TRIGGER)
+        self.assertNotEqual(result.returncode, 0)
+        methods = [c["args"][c["args"].index("--request") + 1] for c in f.calls("curl")]
+        self.assertEqual(methods, ["POST"] + ["GET"] * 6)    # six lookups despite failures, one POST
+        self.assertIn("Deploy lookup 1 failed; retrying.", result.stderr)
+        self.assertNotIn("deploy_id=", f.output.read_text())
 
     def test_health_step_is_required_and_guard_precedes_dispatch(self):
         steps = production_steps()

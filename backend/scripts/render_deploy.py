@@ -85,8 +85,8 @@ def main(argv: Optional[List[str]] = None, env: Optional[Mapping[str, str]] = No
     argv = sys.argv[1:] if argv is None else argv
     env = os.environ if env is None else env
     stdin = sys.stdin if stdin is None else stdin
-    sha = env.get("GITHUB_SHA") or ""
-    if not _SHA.fullmatch(sha.lower()):
+    sha = (env.get("GITHUB_SHA") or "").lower()
+    if not _SHA.fullmatch(sha):
         raise SystemExit("GITHUB_SHA must be a full commit hash.")
     if argv == ["select-deploy"]:
         started_at = _parse_time(env.get("DEPLOY_STARTED_AT"))
