@@ -398,3 +398,24 @@ def test_options_are_one_per_time_and_only_for_a_held_proposal(on):
     assert len(times) == len(set(times)) and {o["opening_id"] for o in options} == {"o-a"}  # the twin never repeats a time
     db.lesson_change_proposals.rows[0]["state"] = "rejected"
     assert client.get(f"{ROOT}/{pid}/options").status_code == 409
+
+
+def test_a_changed_ai_output_shows_as_a_blocker_not_a_loop(on):
+    db, _, client = setup()
+    pid = held(client)
+    db.ai_draft_jobs.rows[0]["draft_result"]["draft_schedule_candidates"][0]["start_time"] = "12:00"  # the output changed
+    view = client.get(f"{ROOT}/{pid}/apply").json()
+    assert view["can_apply"] is False and "current_review_required" in view["blockers"]
+    refused = client.post(f"{ROOT}/{pid}/apply", json={"context_version": view["context_version"], "confirm_apply": True})
+    assert refused.status_code == 409 and "current_review_required" in refused.json()["detail"]["blockers"]
+
+
+def test_a_twin_opening_is_tried_when_the_first_at_that_time_is_held(on):
+    db, _, client = setup()
+    pid = held(client)
+    day = TODAY + _td(days=2)
+    db.lesson_openings.rows = [_opening("o-a", day, "15:00"), _opening("o-b", day, "15:00")]
+    db.lesson_standing_commitments.rows = [{"id": "c", "barn_id": "barn", "opening_id": "o-a", "rider_id": "other-rider",
+                                            "starts_on": TODAY.isoformat(), "ends_on": None, "status": "active"}]
+    offered = {(o["opening_id"], o["selection"]["proposed_date"]) for o in client.get(f"{ROOT}/{pid}/options").json()["options"]}
+    assert ("o-b", day.isoformat()) in offered

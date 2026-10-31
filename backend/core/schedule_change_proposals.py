@@ -320,6 +320,8 @@ class Proposals:
             return {'proposal_id': row['id'], 'state': 'applied', 'applied_start_time': row.get('applied_start_time'),
                     'blockers': [], 'can_apply': False, 'arena_booking_moved': False}
         view, blockers = await self._current(user, row)
+        if view['output_version'] != row['reviewed_context'].get('output_version'):
+            blockers = blockers + ['current_review_required']  # the AI output changed: a fresh proposal is needed
         if (await self._proposed_start(actor, view['selection'])) <= datetime.now(timezone.utc):
             blockers = blockers + [PASSED]
         return {'proposal_id': row['id'], 'state': row['state'], 'context_version': view['context_version'],
@@ -339,8 +341,10 @@ class Proposals:
         if body.confirm_apply is not True:
             fail('Confirm the exact change before applying it.', 422)
         view, blockers = await self._current(user, row)
-        if view['context_version'] != body.context_version or view['output_version'] != row['reviewed_context'].get('output_version'):
+        if view['context_version'] != body.context_version:
             fail('The lesson, schedule or agreement state changed. Review the current proposal before applying.')
+        if view['output_version'] != row['reviewed_context'].get('output_version'):
+            blockers = blockers + ['current_review_required']
         selection = view['selection']
         start = await self._proposed_start(actor, selection)
         if start <= datetime.now(timezone.utc):
@@ -401,7 +405,6 @@ class Proposals:
                 break
             if (day.isoformat(), opening['start']) in seen:
                 continue  # one option per time, however many openings share it
-            seen.add((day.isoformat(), opening['start']))
             read += 1
             slot = await lesson_openings.occurrence(self.db, opening, day.isoformat())
             if (not slot['runs'] or slot['blackout'] or slot['holders'] or slot['trainer_busy']
@@ -416,6 +419,7 @@ class Proposals:
             domain = await self.domain_context(actor, lesson, arena)
             if domain['blockers']:
                 continue
+            seen.add((day.isoformat(), opening['start']))  # taken only once offered, so a twin opening still gets its turn
             found.append({'selection': choice.model_dump(), 'opening_id': opening['id'],
                           'start_time': slot['start'].astimezone(zone).isoformat(), 'guardian': domain['guardian'],
                           'arena': domain['arena']})
