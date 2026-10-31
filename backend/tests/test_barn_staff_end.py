@@ -295,17 +295,36 @@ def test_a_resume_revokes_only_tokens_from_before_the_move(db, monkeypatch):
     assert real is bse.backfill_account_memberships_from_users
 
 
+# Every collection end_barn_staff_membership writes (memberships, the account and its session version,
+# refresh tokens, the three grant kinds, the audit trail). The read-only check must change none of them.
+WRITTEN_BY_END = ("account_memberships", "users", "refresh_tokens", "barn_privilege_grants",
+                  "trainer_billing_action_grants", "delegations", "audit_log")
+
+
+def _snapshot(db):
+    return {name: sorted((repr(sorted(doc.items())) for doc in db[name].find({}, {"_id": 0})))
+            for name in WRITTEN_BY_END}
+
+
 def test_the_read_only_check_raises_the_same_refusals_and_writes_nothing(db):
     def check(person_id, actor=MGR, barn=BARN, reason=None):
         return asyncio.run(bse.check_barn_staff_end(_motor(db), person={"id": person_id}, barn_id=barn,
                                                     actor=actor, reason=reason))
-    before = list(db.account_memberships.find({}, {"_id": 0}))
+    # Something in every collection the end would touch, so a stray write anywhere shows.
+    db.barn_privilege_grants.insert_one({"id": "g-1", "barn_id": BARN, "kind": "invoice_authority",
+                                         "grantee_user_id": "groom-h", "status": "active"})
+    db.trainer_billing_action_grants.insert_one({"id": "b-1", "barn_id": BARN, "grantor_user_id": "groom-h",
+                                                 "status": "active"})
+    db.delegations.insert_one({"id": "d-1", "barn_id": BARN, "from_user_id": "groom-h", "to_user_id": "z",
+                               "status": "active"})
+    before = _snapshot(db)
     assert check("groom-h")["membership_here"] == "home_barn"
     assert check("trainer-2")["membership_here"] == "second_barn"
+    assert check("mgr-2")["membership_here"] == "home_barn"  # a manager runs the last-management reads too
     for person_id, error in (("owner-e", PermissionError), ("mgr-e", PermissionError), ("nobody-here", LookupError)):
         with pytest.raises(error):
             check(person_id)
     with pytest.raises(ValueError):
         check("groom-h", reason=" ")
-    assert list(db.account_memberships.find({}, {"_id": 0})) == before
-    assert db.users.find_one({"id": "groom-h"})["workspace"] == "barn"
+    assert _snapshot(db) == before
+    assert any(before[name] for name in WRITTEN_BY_END if name != "audit_log")  # the snapshot is not vacuous
