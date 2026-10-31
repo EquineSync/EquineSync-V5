@@ -1,0 +1,117 @@
+"""FF-16-R008 slice 3: what a rider's family reads of their assessments (founder 2026-10-31T10:23Z, rubric v2).
+
+An adult rider reads their own full record; a minor's verified guardian reads the minor's full record; a
+minor's own login reads the levels achieved only; the account that pays for an adult rider reads nothing.
+
+Real app and MongoDB.
+"""
+from __future__ import annotations
+
+import pytest
+
+from core.auth import create_token
+from test_rider_assessments import BARN, ROLES, _dates_now, db, ok, rate, record  # noqa: F401  (shared fixtures)
+import test_rider_assessments as base
+
+FAMILY = {"payer_ra": "parent", "minor_ra": "rider", "stranger_ra": "parent"}
+
+
+def fh(user):
+    role = FAMILY.get(user) or ROLES[user]
+    return {"Authorization": f"Bearer {create_token(user, role, BARN)}", "Content-Type": "application/json"}
+
+
+@pytest.fixture
+def family(db):  # noqa: F811
+    for uid, role in FAMILY.items():
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active",
+                             "minor_status": "minor_13_to_17" if uid == "minor_ra" else "adult"})
+    # The adult rider's own login is their student profile's; the account that pays is someone else.
+    db.riders.update_one({"id": "r_adult"}, {"$set": {"account_user_id": "payer_ra"}})
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"linked_user_id": "minor_ra"}})
+    return db
+
+
+def read(client, user, rider):
+    return client.get(f"/api/my-assessments/{rider}", headers=fh(user))
+
+
+def _two_days(client, rider, user, discipline="jumping", level=2, **extra):
+    for rid, day in ((f"fam-{rider}-{discipline}-1", base.EARLIER), (f"fam-{rider}-{discipline}-2", base.YESTERDAY)):
+        ok(record(client, rid, rider=rider, user=user, discipline=discipline, level=level, day=day, **extra))
+
+
+def test_without_the_switch_nothing_answers(client, family, monkeypatch):
+    monkeypatch.delenv("TRAINING_FEATURES")
+    assert read(client, "rider_ra", "r_adult").status_code == 404
+
+
+def test_an_adult_rider_reads_their_full_record_and_their_payer_reads_nothing(client, family):
+    _two_days(client, "r_adult", "trainer_ra")
+    ok(record(client, "fam-notyet", rider="r_adult", discipline="flatwork", level=1,
+              ratings=rate(4, "developing", **{"2": "Circles drift"})))
+    mine = ok(read(client, "rider_ra", "r_adult"))
+    assert mine["reader"] == "rider" and len(mine["assessments"]) == 3
+    assert {(s["discipline"], s["level"], s["achieved"]) for s in mine["standing"]} == {("jumping", 2, True), ("flatwork", 1, False)}
+    assert any(c.get("note") == "Circles drift" for a in mine["assessments"] for c in a["criteria"])
+    assert mine["assessments"][0]["assessor_name"] == "trainer_ra"
+    payer = read(client, "payer_ra", "r_adult")  # not even a level (founder, 31 Oct)
+    assert payer.status_code == 404 and "jumping" not in payer.text
+    assert read(client, "stranger_ra", "r_adult").status_code == 404
+
+
+def test_a_minors_guardian_reads_the_full_record_and_the_minor_reads_levels_achieved_only(client, family):
+    _two_days(client, "r_minor", "manager_ra")
+    ok(record(client, "fam-min-notyet", rider="r_minor", user="manager_ra", discipline="dressage", level=2,
+              ratings=rate(5, "not_shown", **{"0": "Not ready for a test"})))
+    guardian = ok(read(client, "guardian_ra", "r_minor"))
+    assert guardian["reader"] == "guardian" and len(guardian["assessments"]) == 3
+    assert ("dressage", 2, False) in {(s["discipline"], s["level"], s["achieved"]) for s in guardian["standing"]}
+    own = ok(read(client, "minor_ra", "r_minor"))
+    assert own == {"rider_id": "r_minor", "reader": "rider",
+                   "levels_achieved": [{"discipline": "jumping", "discipline_label": "Jumping", "level": 2,
+                                        "achieved_on": base.YESTERDAY}],
+                   "note": own["note"]}
+    assert "not the certifications of any riding body" in own["note"]
+    text = read(client, "minor_ra", "r_minor").text
+    assert "dressage" not in text and "Not ready" not in text and "secure" not in text  # no ratings, notes or not-yet
+
+
+def test_a_guardian_reads_only_while_their_link_is_verified(client, family):
+    _two_days(client, "r_minor", "manager_ra")
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"consent_status": "pending"}})
+    assert read(client, "guardian_ra", "r_minor").status_code == 404
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"consent_status": "granted", "status": "revoked"}})
+    assert read(client, "guardian_ra", "r_minor").status_code == 404
+
+
+def test_a_minor_whose_record_says_adult_is_still_read_as_a_minor(client, family):
+    """Every recorded fact must say adult (rider_access): a mislabelled rider row fails closed."""
+    _two_days(client, "r_minor", "manager_ra")
+    ok(record(client, "fam-mis-notyet", rider="r_minor", user="manager_ra", discipline="dressage", level=2, ratings=rate(5, "developing")))
+    family.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult"}})
+    own = ok(read(client, "minor_ra", "r_minor"))
+    assert "assessments" not in own and [lv["discipline"] for lv in own["levels_achieved"]] == ["jumping"]
+
+
+def test_staff_do_not_read_through_the_family_route(client, family):
+    _two_days(client, "r_adult", "trainer_ra")
+    assert read(client, "trainer_ra", "r_adult").status_code in (403, 404)
+    staff = ok(client.get("/api/riders/r_adult/assessments", headers=fh("trainer_ra")))
+    assert staff["reader"] == "staff" and staff["assessments"][0]["assessor_name"] == "trainer_ra"
+
+
+def test_reaching_a_minor_is_not_enough_to_read_them(client, family, monkeypatch):
+    """Defence in depth: if the lesson workspace ever let someone reach a minor who is neither the minor nor
+    their verified guardian (a payer, a stale link), the assessments still answer 404."""
+    from core import own_lessons
+    _two_days(client, "r_minor", "manager_ra")
+    minor = family.riders.find_one({"id": "r_minor"}, {"_id": 0})
+
+    async def too_generous(db_, user):
+        return [minor]
+    monkeypatch.setattr(own_lessons, "visible_riders", too_generous)
+    assert read(client, "stranger_ra", "r_minor").status_code == 404
+    assert read(client, "payer_ra", "r_minor").status_code == 404
+    assert ok(read(client, "guardian_ra", "r_minor"))["reader"] == "guardian"

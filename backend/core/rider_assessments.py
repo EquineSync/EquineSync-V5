@@ -28,7 +28,11 @@ reads its ratings.
   different days, by the same or different assessors, on any horses. Eventing level N also
   needs Dressage, Jumping and Cross-country each achieved at N or above.
 
-What families see, and the guardian's notice when a minor's assessment is signed, are slice 3.
+* **Who reads (slice 3).** Barn staff who may assess the rider see everything. Of the family:
+  an adult rider's own login sees their full record; a minor's verified guardian sees the
+  minor's full record; a minor's own login sees the levels achieved only (discipline, level,
+  day), never ratings, notes, counts or not-yet outcomes; and the account that pays for an
+  adult rider sees nothing, not even a level (founder, 31 Oct). Anyone else is answered 404.
 """
 from __future__ import annotations
 
@@ -356,10 +360,14 @@ def standing(current: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-async def staff_view(db, user, rider_id: str) -> Dict[str, Any]:
-    """The rider's assessments for those who may assess them: current records, earlier versions, and standing."""
-    rider = await _pa()._rider(db, user, rider_id)
-    await _basis(db, user, rider)
+async def _assessor_names(db, rows: List[Dict[str, Any]]) -> Dict[str, str]:
+    ids = sorted({r.get("assessor_user_id") for r in rows if r.get("assessor_user_id")})
+    users = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "name": 1}).to_list(len(ids) or 1)
+    return {u["id"]: u.get("full_name") or u.get("name") or "" for u in users}
+
+
+async def _full(db, rider: Dict[str, Any]) -> Dict[str, Any]:
+    """Current records, earlier versions and standing: what staff, an adult rider and a minor's guardian read."""
     # Newest signature first: a later version is always signed after the one it corrects, so a cap
     # never keeps an earlier version of a record without its later one.
     rows = await db[ASSESSMENTS].find({"barn_id": rider["barn_id"], "rider_id": rider["id"]}, {"_id": 0}
@@ -368,8 +376,53 @@ async def staff_view(db, user, rider_id: str) -> Dict[str, Any]:
     for row in rows:
         top[row["lineage_id"]] = max(top.get(row["lineage_id"], 0), row["version"])
     current = [r for r in rows if r["version"] == top[r["lineage_id"]]]
+    names = await _assessor_names(db, rows)
     return {"rider_id": rider["id"], "rubric_version": rr.RUBRIC_VERSION,
-            "assessments": [view(r, current=r["version"] == top[r["lineage_id"]]) for r in rows],
+            "assessments": [{**view(r, current=r["version"] == top[r["lineage_id"]]),
+                             "assessor_name": names.get(r.get("assessor_user_id"), "")} for r in rows],
             "standing": standing(current),
             "capped": len(rows) >= LIMIT,
             "note": "An assessment records what a trainer saw on a day. It is not a riding clearance or a safety certificate."}
+
+
+async def staff_view(db, user, rider_id: str) -> Dict[str, Any]:
+    """The rider's assessments for those who may assess them: current records, earlier versions, and standing."""
+    rider = await _pa()._rider(db, user, rider_id)
+    await _basis(db, user, rider)
+    return {**await _full(db, rider), "reader": "staff"}
+
+
+async def _own_login(db, user, rider: Dict[str, Any]) -> bool:
+    """The rider's own login: their student profile is linked to this person (never the paying-account link)."""
+    sid, me = rider.get("student_profile_id"), user.get("id")
+    if not sid or not me:
+        return False
+    if str(user.get("student_profile_id") or "") == str(sid):
+        return True
+    return bool(await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"],
+                                                    "$or": [{"linked_user_id": me}, {"user_id": me}]}, {"_id": 0, "id": 1}))
+
+
+async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
+    """What the rider's family reads: see "Who reads" above. A reader who may not read is answered 404."""
+    from core.own_lessons import visible_riders
+    pa = _pa()
+    wanted = _te()._id(rider_id, "rider_id")
+    rider = next((r for r in await visible_riders(db, user) if r.get("id") == wanted), None)
+    if not rider:
+        raise HTTPException(404, "Rider not found")
+    minor = await pa._is_minor(db, user, rider)
+    if await _own_login(db, user, rider):
+        if not minor:
+            return {**await _full(db, rider), "reader": "rider"}
+        full = await _full(db, rider)
+        labels = {d["key"]: d["label"] for d in rr.DISCIPLINES}
+        achieved = [{"discipline": s["discipline"], "discipline_label": labels[s["discipline"]], "level": s["level"],
+                     "achieved_on": s["achieved_on"]} for s in full["standing"] if s["achieved"]]
+        return {"rider_id": rider["id"], "reader": "rider", "levels_achieved": achieved,
+                "note": "Levels achieved in EquineSync's own rubric. They are not the certifications of any riding body."}
+    if minor and await pa.verified_guardian(db, user, rider):
+        return {**await _full(db, rider), "reader": "guardian"}
+    # The account that pays for an adult rider, or anyone else the lesson workspace lets see the rider.
+    raise HTTPException(404, "Rider not found")
+

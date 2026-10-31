@@ -41,6 +41,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rr.require_enabled()
         return await ra.staff_view(db, user, rider_id)
 
+    @router.get("/my-assessments/{rider_id}")
+    async def family_assessments(rider_id: str, user=Depends(get_current_user)):
+        rr.require_enabled()
+        return await ra.family_view(db, user, rider_id)
+
     @router.post("/riders/{rider_id}/assessments")
     async def record_assessment(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         rr.require_enabled()
