@@ -52,6 +52,7 @@ from core.minor_safety import (
 from core.permissions import require, require_capability
 from core.horse_scope import horse_read_filter
 from core.leasee_grants import is_owner_of
+from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
 from core import audit, barn_grants, barn_scope
 from core import minor_block_notice as block_notice
@@ -1181,36 +1182,46 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if existing.get("completed"):
             raise HTTPException(409, "Completed lessons cannot be rescheduled; undo the completion first")
         try:
-            new_start = datetime.fromisoformat(body.start_time.replace("Z", "+00:00"))
+            datetime.fromisoformat(body.start_time.replace("Z", "+00:00"))
         except (TypeError, ValueError):
             raise HTTPException(422, "start_time must be an ISO-8601 date and time")
+        if body.duration_min is not None and (body.duration_min <= 0 or body.duration_min > 480):
+            raise HTTPException(422, "duration_min must be between 1 and 480")
+        return await _move_lesson(scope, existing, start_time=body.start_time, duration_min=body.duration_min,
+                                  reason=body.reason, user=user, request=request)
+
+    async def _move_lesson(scope, existing, *, start_time, duration_min, reason, user, request, provenance=None):
+        """The one lesson move: compare-and-set on the lesson as read, the time kept in
+        reschedule_history, the lesson event and the audit row. ``provenance`` (the
+        AI-proposed, trainer-applied path, FF-38-R007) is recorded on all three."""
+        lesson_id = existing["id"]
         now = _iso(_now_utc())
         entry = {
-            "from": existing.get("start_time"), "to": body.start_time,
-            "at": now, "by_user_id": user["id"], "reason": (body.reason or "")[:500] or None,
+            "from": existing.get("start_time"), "to": start_time,
+            "at": now, "by_user_id": user["id"], "reason": (reason or "")[:500] or None,
+            **({"provenance": provenance} if provenance else {}),
         }
         updates: Dict[str, Any] = {
-            "start_time": body.start_time,
+            "start_time": start_time,
             "updated_at": now,
             "reschedule_history": [*(existing.get("reschedule_history") or []), entry],
             "rescheduled_at": now,
         }
-        if body.duration_min is not None:
-            if body.duration_min <= 0 or body.duration_min > 480:
-                raise HTTPException(422, "duration_min must be between 1 and 480")
-            updates["duration_min"] = body.duration_min
+        if duration_min is not None:
+            updates["duration_min"] = duration_min
         changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
             "lessons", lesson_id, "lesson.rescheduled", user,
-            {"from": existing.get("start_time"), "to": body.start_time, "reason": entry["reason"]},
+            {"from": existing.get("start_time"), "to": start_time, "reason": entry["reason"],
+             **({"provenance": provenance} if provenance else {})},
         )
-        _ = new_start
         await audit.record(
             action="lesson.rescheduled", user=user, request=request,
             resource_type="lesson", resource_id=lesson_id, outcome="success", status_code=200,
-            metadata={"from": existing.get("start_time"), "to": body.start_time},
+            metadata={"from": existing.get("start_time"), "to": start_time,
+                      **({"basis": provenance.get("basis")} if provenance else {})},
         )
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
 
@@ -1657,7 +1668,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 is_owner_of(user, horse)
                 or horse.get("guardian_user_id") == uid
                 or uid in (horse.get("guardian_user_ids") or [])
-                or uid in (horse.get("lessee_user_ids") or [])
+                or await is_active_lessee(db, user, horse)  # FF-07-R004: the lease decides
                 or horse.get("rider_user_id") == uid
                 or uid in (horse.get("rider_user_ids") or [])
             )
@@ -2064,30 +2075,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             students = [{"id": "unresolved-lesson-participant", "barn_id": resolve_barn_id(actor), "minor_status": MINOR_STATUS_UNKNOWN}]
         scope = _guarded_scope_reference(WORKFLOW_LESSON_READY, students, lesson.get("guardian_guard_scope_reference"), f"lesson:{lesson['id']}")
         policy = lesson.get("guardian_guard_policy_version") or "lesson-ready-v1"
-        links, consents = await load_guardian_minor_authority_rows(db, barn_id=resolve_barn_id(actor),
-            student_profile_ids=[s.get("id") for s in students], workflow=WORKFLOW_LESSON_READY)
-        gate = guardian_minor_workflow_gate(workflow=WORKFLOW_LESSON_READY, students=students,
-            guardian_links=links, workflow_consents=consents, barn_id=resolve_barn_id(actor),
-            scope_reference=scope, policy_version=policy, action="lesson.change_proposal")
-        rows = await db.arena_schedule_blocks.find(barn_filter(actor), {"_id": 0}).sort("id", 1).limit(1001).to_list(1001)
-        if len(rows) > 1000:
-            raise HTTPException(409, "Arena review exceeds its safe bound. Review the arena schedule manually.")
-        arena = _classify_arena_conflicts(arena_data, rows)
-        # FF-15-R009: recorded trainer/horse/rider conflicts; unknown stays unknown.
-        from core import schedule_participant_availability as participant_availability
-        participants = await participant_availability.assess(db, actor, lesson, arena_data)
-        blocked = []
-        if gate["decision"] != DECISION_ALLOW: blocked.append("guardian_agreement_required")
-        if arena["requires_review"]: blocked.append("arena_agreement_required")
-        blocked.extend(participants["view"]["blockers"])
-        return {"version_material": {"rider": rider, "students": students,
-                "links": sorted(links, key=lambda r: str(r.get("id"))), "consents": sorted(consents, key=lambda r: str(r.get("id"))), "arena_rows": rows,
-                "participants": participants["version_material"]},
-            "guardian": {"decision": gate["decision"], "public_code": gate.get("public_code"), "change_agreement_approved": False},
-            "arena": {"state": arena["state"], "conflict_count": len(arena["overlaps"]), "requires_review": arena["requires_review"]},
-            "participants": participants["view"],
-            "blockers": blocked}
+        # One recheck for the proposal context, the AI apply path and (when adopted) /reschedule.
+        from core import lesson_conflicts
+        result = await lesson_conflicts.recheck(db, actor, lesson, arena_data, students=students, scope_reference=scope,
+                                                policy_version=policy, action="lesson.change_proposal")
+        result["version_material"] = {"rider": rider, **result["version_material"]}
+        return result
 
     from routes.schedule_change_proposals import build_router as schedule_proposals_router
-    router.include_router(schedule_proposals_router(db=db, get_current_user=get_current_user, domain_context=schedule_change_context))
+    async def apply_proposed_move(actor, lesson, *, start_time, duration_min, reason, request, provenance):
+        # The same scoped compare-and-set write as /lessons/{id}/reschedule.
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("lessons", lesson)
+        scope = await _session_scope(actor, lesson["id"])
+        return await _move_lesson(scope, lesson, start_time=start_time, duration_min=duration_min, reason=reason,
+                                  user=actor, request=request, provenance=provenance)
+
+    router.include_router(schedule_proposals_router(db=db, get_current_user=get_current_user, domain_context=schedule_change_context,
+                                                    apply_move=apply_proposed_move))
     return router

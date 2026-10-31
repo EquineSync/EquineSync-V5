@@ -132,6 +132,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for row in await _grants_for_horse(horse_id):
             item = hlg.view(row, now)
             item["grantee"] = await _named(row.get("grantee_user_id"))
+            # FF-07-R004: an active prospective grant the listing no longer admits gives nothing.
+            item["in_effect"] = hlg.in_effect(row, horse, now)
             items.append(item)
         removals = []
         for row in await _removals_for_horse(horse_id):
@@ -157,7 +159,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "no_hide_rule": hlg.NO_HIDE_RULE,
             "items": items,
             "count": len(items),
-            "active_viewer_user_ids": list(horse.get(hlg.HORSE_FIELD) or []),
+            # FF-07-R004: only viewers whose grant is in effect now, not lapsed ones the horse still lists.
+            "active_viewer_user_ids": sorted({i["grantee_user_id"] for i in items
+                                              if i.get("in_effect") and i.get("grantee_user_id")}
+                                             & set(horse.get(hlg.HORSE_FIELD) or [])),
             "removed_custodian_user_ids": list(horse.get(hlg.REMOVED_FIELD) or []),
             "custodian_removals": removals,
             "owner_controls": hlg.is_owner_of(user, horse),
@@ -282,10 +287,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             is_grantee = row.get("grantee_user_id") == user.get("id")
             if not is_grantee and not hlg.may_view(user, horse):
                 raise HTTPException(404, "Horse not found")
-            if is_grantee and hlg.effective_status(row, _now()) != hlg.STATUS_ACTIVE:
+            if is_grantee and not hlg.in_effect(row, horse, _now()):  # FF-07-R004: the listing too
                 raise HTTPException(404, "Horse not found")
             return {**(await hlg.compose_granted_view(db, horse, row)), "preview": not is_grantee}
-        rows = await hlg.active_grants_for_user(db, user, _now(), horse_id=horse_id)
+        rows = [r for r in await hlg.active_grants_for_user(db, user, _now(), horse_id=horse_id)
+                if hlg.in_effect(r, horse, _now())]  # FF-07-R004: a withdrawn listing ends prospective access
         if not rows:
             raise HTTPException(404, "Horse not found")
         # Several active grants on one horse: the least-redacted view wins.
@@ -296,7 +302,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def my_ledger_access(user=Depends(get_current_user)):
         items = []
         for row in await hlg.active_grants_for_user(db, user, _now()):
-            horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})
+            horse = await db.horses.find_one({"id": row["horse_id"]},
+                                             {"_id": 0, "id": 1, "name": 1, "barn_id": 1, hlg.LISTING_FIELD: 1})
+            if not horse or not hlg.in_effect(row, horse, _now()):  # FF-07-R004
+                continue
+            horse.pop(hlg.LISTING_FIELD, None)
             items.append({**hlg.view(row), "horse": horse})
         return {"items": items, "count": len(items)}
 

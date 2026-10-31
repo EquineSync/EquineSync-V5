@@ -40,12 +40,13 @@ def lanes_for(role, *, extractor=None, env=ON, usage_env=None):
 def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "owner_update_draft", "horse_week_summary", "agreement_explanation",
-                          "equipment_comparison", "shift_changes_summary"}
+                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "owner_update_draft", "lesson_schedule_proposal",
+                          "horse_week_summary", "agreement_explanation", "equipment_comparison", "shift_changes_summary"}
     assert set(by_id["shift_changes_summary"]["roles"]) == {"admin", "barn_manager"}  # B4: barn managers
     assert set(by_id["horse_week_summary"]["roles"]) == {"horse_owner"}  # O1: owners with paid coverage (B26c)
     assert set(by_id["lesson_prep_summary"]["roles"]) == {"trainer"}  # T1: the lesson's own trainer only
     assert set(by_id["owner_update_draft"]["roles"]) == {"trainer"}  # T3: trainers who write owner updates
+    assert set(by_id["lesson_schedule_proposal"]["roles"]) == {"trainer"}  # T4: the lesson's own trainer applies
     # FF-38-R011 B1 (founder B23): barn owners and managers, and grooms for their own tasks.
     assert set(by_id["day_plan_summary"]["roles"]) == {"admin", "barn_owner", "barn_manager", "groom"}
     for lane in ("inventory_supply", "work_task_repair"):
@@ -83,8 +84,8 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
         assert family in names
     assert registry["role_experiences"] == {
         # A trainer may ask about an agreement they are party to (founder 28 Oct 2026).
-        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "owner_update_draft", "agreement_explanation",
-                    "equipment_comparison"],
+        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "owner_update_draft",
+                    "lesson_schedule_proposal", "agreement_explanation", "equipment_comparison"],
         "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
                  "shift_briefing", "day_plan_summary", "shift_changes_summary", "agreement_explanation", "equipment_comparison"],
         "rider": [], "document": [],
@@ -229,3 +230,32 @@ def test_exhausted_token_or_byte_allowance_is_reported_like_the_server_refuses()
         lanes = {l["id"]: l["state"] for l in client.get("/api/ai/lanes").json()["lanes"]}
     # Nothing was used, so the token allowance is not "spent"; it is simply too small.
     assert lanes["draft_extraction"] == "available"
+
+
+def test_the_lesson_schedule_lane_follows_its_switch_for_trainers_only():
+    def state(role, env):
+        lanes = {l["id"]: l["state"] for l in lanes_for(role, env=env).json()["lanes"]}
+        return lanes.get("lesson_schedule_proposal")
+    assert state("trainer", ON) == "not_activated"
+    assert state("trainer", {**ON, "AI_FEATURES": "lane_registry,assistant_lesson_schedule"}) == "available"
+    assert state("barn_manager", {**ON, "AI_FEATURES": "lane_registry,assistant_lesson_schedule"}) is None
+
+
+
+def test_only_the_lesson_schedule_lane_may_reach_a_reserved_decision_and_only_a_schedule_change():
+    """A schedule change is reserved (FF-38-R009). The one exception is T4: the lesson's own trainer
+    applies an AI proposal with confirm_apply after the full recheck (founder A23). Widening this
+    table, or any lane declaring a reserved decision outside it, fails here."""
+    registry = ai_lanes.registry()
+    reserved = set(registry["reserved_decisions"])
+    assert "schedule_change" in reserved
+    assert {lane: set(rules) for lane, rules in registry["reserved_exceptions"].items()} == {
+        "lesson_schedule_proposal": {"schedule_change"}}
+    assert "confirm_apply" in registry["reserved_exceptions"]["lesson_schedule_proposal"]["schedule_change"]
+    for lane in registry["lanes"]:
+        reaches = set(lane["reaches_reserved"])
+        assert reaches <= reserved, lane["id"]
+        assert reaches == set(registry["reserved_exceptions"].get(lane["id"], {})), lane["id"]
+    by_id = {lane["id"]: lane for lane in registry["lanes"]}
+    assert by_id["lesson_schedule_proposal"]["reaches_reserved"] == ["schedule_change"]
+    assert by_id["lesson_schedule_proposal"]["roles"] == ["trainer"]

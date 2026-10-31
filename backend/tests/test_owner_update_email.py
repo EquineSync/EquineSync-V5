@@ -38,6 +38,9 @@ def _scenario(callback):
             {"id": "h1", "barn_id": barn, "name": "Halo", "owner_id": "own1", "lessee_user_ids": ["lease1"]},
             {"id": "h2", "barn_id": barn, "name": "Mercury", "owner_id": "own2"},
         ])
+        # FF-07-R004: a listed lessee holds an active lease; the audience reads the lease.
+        await db.horse_access_grants.insert_one({"id": "lease-h1", "horse_id": "h1", "barn_id": barn, "grant_type": "lessee",
+                                                 "grantee_user_id": "lease1", "status": "active", "ends_at": None})
         sent = []
 
         async def fake_email(_db, uid, event, _mailer, to_email=None):

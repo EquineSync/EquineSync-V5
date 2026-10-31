@@ -146,7 +146,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 item["grantee"] = {"full_name": (who or {}).get("full_name"), "role": (who or {}).get("role")}
             items.append(item)
         return {"horse_id": horse_id, "items": items, "count": len(items),
-                "active_lessee_user_ids": list(horse.get(grants.HORSE_FIELD) or []),
+                # FF-07-R004: the lease decides, so a lapsed lessee is not shown as current.
+                "active_lessee_user_ids": await grants.active_lessee_ids(db, horse, now),
                 "viewer_role": grants.grantor_role(user, horse)}
 
     @router.post("/horses/{horse_id}/leasee-grants/{grant_id}/revoke")

@@ -1,0 +1,237 @@
+"""The rider assessment rubric and each barn's rubric settings (FF-16-R008, slice 1).
+
+Founder 2026-10-31T10:23Z (lead session): "rubric v2 approved". The approved spec is
+TRAINING_RIDER_RUBRIC_DRAFT_2026-10-31_v2.md; the criteria below are its wording, one
+list item per criterion. Levels and criteria are EquineSync's own. The frameworks named
+in the spec are orientation only, and nothing here claims a level from those bodies.
+
+* Seven disciplines, Levels 1 to 5. Eventing has no criteria grid of its own: Eventing
+  level N needs Dressage, Jumping and Cross-country each achieved at N or above, plus the
+  event-craft criteria.
+* A barn may switch a discipline off (Eventing goes off with any of its phases), and may
+  set its own jump and fence heights. Defaults 45/70/85/100 cm. The settings are versioned
+  with their history, so an assessment can record the heights in force that day.
+
+Behind ``TRAINING_FEATURES=assessments``. Recording assessments and who reads them are
+later slices; nothing here scores a rider.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from typing import Any, Dict, List
+
+from fastapi import HTTPException
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
+from core.permissions import require_permission
+from core.tenancy import resolve_barn_id
+
+RUBRIC_VERSION = "rider-rubric-2026-10-31-v2"
+SETTINGS = "rider_rubric_settings"
+LEVELS = (1, 2, 3, 4, 5)
+RATINGS = ("not_shown", "developing", "secure")
+HEIGHTED = ("jumping", "cross_country")
+DEFAULT_HEIGHTS = {2: 45, 3: 70, 4: 85, 5: 100}
+HEIGHT_RANGE = (20, 200)  # cm
+EVENTING_PHASES = ("dressage", "jumping", "cross_country")
+HISTORY = 50
+
+H = "{height} cm"  # filled from the barn's heights for this discipline and level
+
+DISCIPLINES: List[Dict[str, Any]] = [
+    {"key": "flatwork", "label": "Flatwork", "levels": {
+        1: ["Balanced position at walk", "Walk–halt–walk under control", "Steers simple figures",
+            "Brief rising trot in an enclosed arena"],
+        2: ["Mounts and dismounts unaided", "Correct diagonal on both reins", "20 m trot circles",
+            "Transitions at a marker", "Short canter on a named lead"],
+        3: ["Sitting trot", "Canter on both leads with correct transitions", "Changes of rein with change of diagonal",
+            "Lengthens and shortens trot"],
+        4: ["Leg-yield", "Simple changes", "Steady contact", "Rides an unfamiliar horse competently"],
+        5: ["Lateral work", "Counter-canter", "Flying changes where trained", "Improves a horse's way of going"],
+    }},
+    {"key": "jumping", "label": "Jumping", "levels": {
+        1: ["Two-point at walk and trot", "Trot poles straight", "Trot poles in rhythm"],
+        2: [f"Small grid and cross-poles ({H})", "Stays straight", "Lands and rides away in balance"],
+        3: [f"Small course in canter ({H})", "Keeps rhythm", "Correct leads", "Rides related distances"],
+        4: [f"Course of {H}", "Adjusts stride", "Turns and fillers", "Recovers from a poor approach safely"],
+        5: [f"Courses of {H} or more", "Jump-off turns", "Rides to improve a horse"],
+    }},
+    {"key": "horse_care", "label": "Horse care and handling", "levels": {
+        1: ["Leads a quiet horse with supervision", "Basic grooming", "Names the main tack parts"],
+        2: ["Tacks up and checks fit", "Picks out feet", "Ties up safely", "Reads a relaxed or worried horse"],
+        3: ["Boots or bandages", "Rugs a horse", "Basic feeding principles", "Spots and reports lameness or discomfort"],
+        4: ["Plans a daily routine", "Recognises and reports common health concerns", "Helps prepare for travel"],
+        5: ["Manages care for several horses", "Judges fitness and condition", "Supervises others safely"],
+    }},
+    {"key": "dressage", "label": "Dressage", "levels": {
+        1: ["Rides an Introductory-style walk–trot test from memory", "Halts square-ish at markers", "Round 20 m circles"],
+        2: ["Rides a Training-level-style test", "Working gaits", "Canter on both leads", "Free walk on a long rein",
+            "Consistent rhythm"],
+        3: ["Rides a First-level-style test", "Lengthenings in trot and canter", "Leg-yield", "15 m and 10 m figures",
+            "Steady contact"],
+        4: ["Rides a Second-level-style test", "Shoulder-in and travers", "Simple changes", "Collected and medium gaits",
+            "Counter-canter"],
+        5: ["Rides a Third-level-style test or above", "Flying changes", "Half-pass", "Extensions",
+            "A horse that is through and on the aids"],
+    }},
+    {"key": "cross_country", "label": "Cross-country", "levels": {
+        1: ["Rides in the open at walk and trot in balance", "Up and down gentle slopes", "Steps over logs and ditches at walk"],
+        2: [f"Trots and canters small logs and natural fences ({H})", "Water entry at walk and trot", "Keeps a safe pace"],
+        3: [f"Course at a steady canter ({H}, Starter-like)", "Steps up and down", "Small ditches", "Water at canter",
+            "Rides to a set speed"],
+        4: [f"Course of {H} (Beginner Novice-like)", "Combinations", "Banks", "Corners at a low level",
+            "Judged pace and reasonable time"],
+        5: [f"Course of {H} (Novice/Training-like)", "Skinnies", "Angled questions", "Accurate minute-markers",
+            "A horse kept confident"],
+    }},
+    {"key": "western", "label": "Western", "levels": {
+        1: ["Neck reins at walk", "Correct Western position", "Walk–jog transitions", "Halts and stands quietly"],
+        2: ["Jog and lope on both leads", "Simple lead change through the jog", "A basic horsemanship pattern",
+            "Opens and closes a gate from the saddle"],
+        3: ["Lope with a controlled speed change", "Backs straight", "Trail obstacles (bridge, back-through, side-pass)",
+            "90-degree turns on the haunches"],
+        4: ["Flying lead changes", "Beginner spins and rollbacks", "Balanced stops", "A reining pattern accurate at modest speed"],
+        5: ["Spins with cadence (a full reining pattern element)", "Sliding stops (a full reining pattern element)",
+            "Fast-to-slow circles (a full reining pattern element)", "Rundowns (a full reining pattern element)",
+            "Explains the aids"],
+    }},
+    {"key": "eventing", "label": "Eventing", "requires": EVENTING_PHASES, "levels": {
+        level: ["Walks and plans the course", "Warms up for each phase", "Checks tack and equipment between phases",
+                "Follows the competition's safety and conduct rules", "Cares for the horse between and after phases"]
+        for level in LEVELS
+    }},
+]
+KEYS = tuple(d["key"] for d in DISCIPLINES)
+
+
+def enabled() -> bool:
+    from core import training_features
+    return training_features.enabled(training_features.ASSESSMENTS)
+
+
+def require_enabled() -> None:
+    if not enabled():
+        raise HTTPException(404, "Not found")
+
+
+def _te():
+    from core import training_events
+    return training_events
+
+
+def default_settings(barn_id: str) -> Dict[str, Any]:
+    return {"barn_id": barn_id, "version": 0, "disciplines_off": [],
+            "heights": {key: {str(level): cm for level, cm in DEFAULT_HEIGHTS.items()} for key in HEIGHTED},
+            "history": []}
+
+
+async def settings(db, barn_id: str) -> Dict[str, Any]:
+    # One document per barn, keyed by the barn id itself: a racing first save collides.
+    row = await db[SETTINGS].find_one({"_id": barn_id}, {"_id": 0})
+    return row or default_settings(barn_id)
+
+
+def _settings_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: deepcopy(row.get(k)) for k in ("barn_id", "version", "disciplines_off", "heights", "history", "updated_at")}
+
+
+def rubric(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The rubric as this barn uses it: its disciplines, and criteria with its heights."""
+    off = set(row.get("disciplines_off") or [])
+    out = []
+    for discipline in DISCIPLINES:
+        if discipline["key"] in off:
+            continue
+        heights = (row.get("heights") or {}).get(discipline["key"]) or {}
+        levels = [{"level": level, "criteria": [{"index": i, "text": text.replace("{height}", str(heights.get(str(level), "")))}
+                                                 for i, text in enumerate(criteria)],
+                   **({"height_cm": heights[str(level)]} if str(level) in heights else {})}
+                  for level, criteria in discipline["levels"].items()]
+        out.append({"key": discipline["key"], "label": discipline["label"], "levels": levels,
+                    **({"requires_achieved": list(discipline["requires"])} if discipline.get("requires") else {})})
+    return {"rubric_version": RUBRIC_VERSION, "settings_version": row.get("version", 0), "ratings": list(RATINGS),
+            "achieved_rule": "Every criterion Secure in two assessments on different days.",
+            "eventing_rule": "Eventing level N needs Dressage, Jumping and Cross-country each achieved at level N or above, "
+                             "plus the event-craft criteria at level N.",
+            "orientation_only": "Levels are EquineSync's own and are not the certifications of any riding body.",
+            "disciplines": out}
+
+
+def _clean(body: Dict[str, Any], current: Dict[str, Any]) -> Dict[str, Any]:
+    unknown = set(body) - {"request_id", "version", "disciplines_off", "heights"}
+    if unknown:
+        raise HTTPException(422, f"Unknown rubric settings: {', '.join(sorted(unknown))}.")
+    off = body.get("disciplines_off", current.get("disciplines_off") or [])
+    if not isinstance(off, list) or any(k not in KEYS for k in off) or len(set(off)) != len(off):
+        raise HTTPException(422, f"disciplines_off lists disciplines from: {', '.join(KEYS)}.")
+    if "eventing" not in off and any(phase in off for phase in EVENTING_PHASES):
+        raise HTTPException(422, "Eventing needs Dressage, Jumping and Cross-country; switch Eventing off with them.")
+    heights = deepcopy(current.get("heights") or default_settings("")["heights"])
+    given = body.get("heights")
+    if given is not None:
+        if not isinstance(given, dict) or set(given) - set(HEIGHTED):
+            raise HTTPException(422, f"heights are set for {', '.join(HEIGHTED)} only.")
+        for key, levels in given.items():
+            if not isinstance(levels, dict) or set(levels) != {str(level) for level in DEFAULT_HEIGHTS}:
+                raise HTTPException(422, f"heights.{key} gives a height for levels 2 to 5.")
+            values = [levels[str(level)] for level in sorted(DEFAULT_HEIGHTS)]
+            if any(type(v) is not int or not HEIGHT_RANGE[0] <= v <= HEIGHT_RANGE[1] for v in values):
+                raise HTTPException(422, f"heights are whole centimetres from {HEIGHT_RANGE[0]} to {HEIGHT_RANGE[1]}.")
+            if any(b <= a for a, b in zip(values, values[1:])):
+                raise HTTPException(422, f"heights.{key} rise with each level.")
+            heights[key] = {str(level): levels[str(level)] for level in sorted(DEFAULT_HEIGHTS)}
+    return {"disciplines_off": sorted(off, key=KEYS.index), "heights": heights}
+
+
+async def update_settings(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Change a barn's disciplines or heights: barn management only, versioned, one request id once."""
+    te = _te()
+    require_permission(user, "barn:manage")
+    barn_id = resolve_barn_id(user)
+    request_id = te.request_id_of(body.get("request_id"))
+    version = te._version(body)
+    body_hash = te._digest(["settings", body])
+    current = await settings(db, barn_id)
+    if te._logged(current, request_id, body_hash):
+        return _settings_view(current)
+    if version != current.get("version", 0):
+        raise te._changed("rubric_settings_changed", "The rubric settings changed. Review the current settings.", _settings_view(current))
+    fields = _clean(body, current)
+    if fields == {"disciplines_off": current.get("disciplines_off") or [], "heights": current.get("heights")}:
+        raise te._changed("no_change", "Those are the current settings.")
+    now = te._now()
+    # The settings this save replaces, and who replaced them when (the last 50 are kept).
+    earlier = {"version": current.get("version", 0), "disciplines_off": current.get("disciplines_off") or [],
+               "heights": current.get("heights"), "until": now, "ended_by_user_id": user.get("id")}
+    change = {"$set": {**fields, "barn_id": barn_id, "updated_at": now, "updated_by_user_id": user.get("id")},
+              "$inc": {"version": 1},
+              "$push": {"history": {"$each": [earlier], "$slice": -HISTORY},
+                        **te._push_log(te._log_entry(request_id, "settings", user, body_hash))}}
+    key = {"_id": barn_id, "version": {"$exists": False}} if version == 0 else {"_id": barn_id, "version": version}
+    try:
+        updated = await db[SETTINGS].find_one_and_update(key, change, upsert=version == 0, projection={"_id": 0},
+                                                         return_document=ReturnDocument.AFTER)
+    except DuplicateKeyError:  # another first save won
+        updated = None
+    if not updated:
+        latest = await settings(db, barn_id)
+        if te._logged(latest, request_id, body_hash):  # the same request, applied by a retry that won
+            return _settings_view(latest)
+        raise te._changed("rubric_settings_changed", "The rubric settings changed. Review the current settings.")
+    return _settings_view(updated)
+
+
+async def read(db, user) -> Dict[str, Any]:
+    """The rubric for those who may assess or run the barn. Not training:read: parents and
+    owners hold that. What families see is a later slice."""
+    from core.permissions import can
+    if not (can(user, "training:write") or can(user, "barn:manage")):
+        raise HTTPException(403, "The rubric is for the barn's trainers and management.")
+    return rubric(await settings(db, resolve_barn_id(user)))
+
+
+async def read_settings(db, user) -> Dict[str, Any]:
+    require_permission(user, "barn:manage")
+    return _settings_view(await settings(db, resolve_barn_id(user)))
+
