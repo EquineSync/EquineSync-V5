@@ -397,6 +397,15 @@ def test_main_reads_the_frontend_from_the_environment():
     assert code == 1 and f"www serves {WWW}" in lines[-1]
 
 
+def test_required_from_the_environment_fails_a_www_without_a_commit():
+    lines = []
+    code = probe_mod.main(["--url", BASE, "--frontend", "https://www.example.test"],
+                          env={"FRONTEND_COMMIT_REQUIRED": "true", "EXPECT_COMMIT": RELEASE,
+                               "EXPECT_COMMIT_AT": "2026-10-01T00:00:00Z"},
+                          fetch=_site_fetch(None, None), sleep=lambda s: None, out=lines.append)
+    assert code == 1 and "no recognisable commit" in lines[-1]
+
+
 @pytest.mark.parametrize("flags", [["--frontend", "https://www.example.test/version.json"],
                                    ["--frontend", "https://www.example.test", "--preview", "http://preview.example.test"]])
 def test_frontend_origins_are_validated_before_any_request(flags):

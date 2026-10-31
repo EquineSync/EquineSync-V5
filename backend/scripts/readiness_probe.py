@@ -34,8 +34,9 @@ the probe also fails when:
 * www's commit is not ``EXPECT_COMMIT`` (release/production's head, read by the
   workflow) more than 20 minutes after that commit (``EXPECT_COMMIT_AT``), which
   leaves Vercel time to build a promotion;
-* www publishes no commit at all, but only when ``FRONTEND_COMMIT_REQUIRED`` is true
-  (builds before this change have no version.json, so it starts as a warning).
+* www publishes no commit at all, when ``FRONTEND_COMMIT_REQUIRED`` is true (the
+  workflow sets it since promotion 76; before that, builds had no version.json and a
+  missing one was only a warning).
 
 Usage::
 
