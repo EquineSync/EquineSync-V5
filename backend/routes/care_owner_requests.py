@@ -3,8 +3,9 @@
 Mounted only when ``CARE_OWNER_REQUESTS_ENABLED`` is true for the
 environment. The horse's owner side submits, checks and withdraws its
 requests; barn management and trainers read every request on the horse and
-cancel one with a reason. Either side drafts and sends messages about a
-request (FF-11-R007/R008).
+cancel one with a reason, and draft and send messages about a request to
+the person who asked (FF-11-R007/R008). The owner side starting a message
+is held (core/care_owner_requests.py).
 """
 from __future__ import annotations
 

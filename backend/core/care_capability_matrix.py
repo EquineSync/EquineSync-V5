@@ -338,13 +338,14 @@ ACTIONS: Tuple[Action, ...] = (
                               "GET /api/horses/{horse_id}/care-requests/{rid}/messages/draft",
                               "POST /api/horses/{horse_id}/care-requests/{rid}/messages"),
            switched_authority="submit, receipts and withdraw: the horse's owner, linked owner record or a minor "
-                              "owner's verified guardian (never the minor), on their own requests; read and "
-                              "messages: that owner side's own requests, or barn_scope.is_barn_lead; cancel: "
-                              "barn_scope.is_barn_lead",
+                              "owner's verified guardian (never the minor), on their own requests; read: that "
+                              "owner side's own requests, or barn_scope.is_barn_lead; cancel and messages: "
+                              "barn_scope.is_barn_lead (the owner side starting a message is held)",
            switched_writers=("care_owner_requests", "notifications", "messages"),
            on_note="A request records what was asked and nothing else: no plan change, booking or charge. "
-                   "A custom service is shown as not quoted. State notices are in-app only; messages about a "
-                   "request go through the shared message path."),
+                   "A custom service is shown as not quoted. State notices are in-app only. The barn writes to "
+                   "the requester through the shared message path; the owner side starting a message waits "
+                   "on Communications."),
     Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
            "Care instructions from a recommended supplement, medication or feed", HELD,
            reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "

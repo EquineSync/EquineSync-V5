@@ -27,11 +27,16 @@ nothing is queued to resend on its own (FF-11-R008).
 
 Messaging and state notices (FF-11-R007):
 
-- A message about a request is an ordinary horse-care message, drafted on
-  the client from ``message_draft`` and stored only on an explicit send,
-  through Communications' minor-safe path (send_message_once over
-  compose_message). It carries ``care_owner_request_id``, so the request's
-  conversation is the same messages the Inbox and Sent show.
+- Barn management or a trainer writes to the person who asked: an ordinary
+  horse-care message, drafted on the client from ``message_draft`` and
+  stored only on an explicit send, through Communications' minor-safe path
+  (send_message_once over compose_message). It carries
+  ``care_owner_request_id``, so the request's conversation is the same
+  messages the Inbox and Sent show. The owner side starting a message is
+  held: the shared path's care contacts are staff-only and owner-initiated
+  conversations wait on Communications (ordinary_initialization_authority_pending).
+  An owner's reply through the participant-reply adapter is not linked to
+  the request.
 - Each state change leaves an in-app notice, never an email or text: on
   submitted, withdrawn and cancelled, the requester (while they still speak
   for the horse) gets a receipt and barn management a notice, never the
@@ -326,6 +331,7 @@ async def _close(db, *, user, barn_id, horse_id, rid, status, reason=None, now=N
               "reason": reason}
     entry = {"status": status, "at": stamp, "by": user["id"], **({"reason": reason} if reason else {})}
     # The status is the lock: one change from submitted wins, so the history written with it is whole.
+    # (A later writer that adds history while the status stays submitted must $push instead.)
     won = await db[COLLECTION].update_one(
         {"_id": row["_id"], "status": "submitted"},
         {"$set": {"status": status, "closed": closed, "status_history": [*_history(row), entry], "updated_at": stamp}})
@@ -417,18 +423,25 @@ def _subject(row: Dict[str, Any], horse: Dict[str, Any]) -> str:
     return f"Care request ({LABELS.get(row.get('category'), 'care')}) for {horse.get('name') or 'your horse'}"[:160]
 
 
+def _held_for_owner_side(lead: bool) -> None:
+    if not lead:
+        raise HTTPException(403, {"code": "owner_request_messages_held",
+                                  "message": "Starting a message from the owner side is not available yet. The barn "
+                                             "can write to you about this request; nothing was sent."})
+
+
 async def message_draft(db, *, user, barn_id: str, horse_id: str, rid: str) -> Dict[str, Any]:
-    """What the client needs to open a private draft about a request: its subject, the horse's current
-    care contacts and their version, and who to suggest. Nothing is stored or sent."""
+    """What barn staff need to open a private draft to the person who asked: its subject, the horse's
+    current care contacts and their version, and the contact that reaches the requester (an owner, or
+    the minor owner whose verified guardian asked). Nothing is stored or sent."""
     from core.message_recipients import public_scope, recipient_scope
-    row, horse, _lead, mine = await _visible(db, user, barn_id, horse_id, rid)
+    row, horse, lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
+    _held_for_owner_side(lead)
     scope = await recipient_scope(db, user, horse_id)
     public = public_scope(scope)
     requester = (row.get("requested_by") or {}).get("user_id")
-    if mine:  # the owner side writes to the barn
-        suggested = [c["user_id"] for c in scope["contacts"] if c.get("relation") == "barn_management"]
-    else:  # the barn answers the person who asked
-        suggested = [c["user_id"] for c in scope["contacts"] if c["user_id"] == requester]
+    suggested = [c["user_id"] for c in scope["contacts"]
+                 if c["user_id"] == requester or requester in (c.get("recipient_ids") or [])]
     return {"care_owner_request_id": row["id"], "horse_id": horse_id, "subject": _subject(row, horse),
             "contacts": public.get("contacts"), "recipient_context_version": scope["context_version"],
             "suggested_recipient_ids": suggested}
@@ -447,7 +460,8 @@ async def send_message(db, *, user, barn_id: str, horse_id: str, rid: str, body:
         raise _bad("A message takes request_id, selected_recipient_ids, recipient_context_version and body.")
     if not isinstance(body.get("request_id"), str) or not re.match(r"^[A-Za-z0-9_-]{6,128}$", body["request_id"]):
         raise _bad("request_id must be 6 to 128 letters, digits, - or _")
-    row, horse, _lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
+    row, horse, lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
+    _held_for_owner_side(lead)
     text = _text(body.get("body"), "body", 2000)
     doc = {"horse_id": horse_id, "selected_recipient_ids": body.get("selected_recipient_ids"),
            "recipient_context_version": body.get("recipient_context_version"),
@@ -468,5 +482,5 @@ async def messages_for(db, *, user, barn_id: str, horse_id: str, rid: str) -> Li
     clause = barn_scope.message_visibility_clause(user)
     if clause:
         q = {"$and": [q, clause]}
-    rows = await db.messages.find(q, {"_id": 0}).sort("created_at", 1).to_list(200)
-    return [message_response_projection(r) for r in rows]
+    rows = await db.messages.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)  # the newest 200
+    return [message_response_projection(r) for r in reversed(rows)]

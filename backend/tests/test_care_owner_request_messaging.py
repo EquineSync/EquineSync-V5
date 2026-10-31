@@ -139,45 +139,59 @@ def test_a_request_from_before_the_history_starts_with_its_submission(on):
 
 # ---------------- messages about a request ----------------
 
-def _stub_message_path(monkeypatch):
-    calls = []
-
-    async def send_once(db, user, body, request, *, new_id, compose):
-        calls.append(("send_once", user["id"], dict(body)))
-        return await compose(db, user, {k: v for k, v in body.items() if k != "request_id"}, request, new_id=new_id)
-
-    async def prepare(db, user, doc):
-        calls.append(("prepare", doc["horse_id"]))
-        return {**doc, "participant_user_ids": doc["selected_recipient_ids"]}
-
-    async def compose(db, user, doc, request, *, new_id):
-        calls.append(("compose", doc.get("participant_user_ids")))
-        row = {**doc, "id": "msg-1", "from_user_id": user["id"]}
-        await db.messages.insert_one(row)
-        return row
-    monkeypatch.setattr("core.communication_commands.send_message_once", send_once)
-    monkeypatch.setattr("core.message_recipients.prepare_addressed_message", prepare)
-    monkeypatch.setattr("core.provider_messaging.compose_message", compose)
-    return calls
-
-
-def test_a_message_about_a_request_goes_through_the_shared_path_linked_to_it(on, monkeypatch):
-    calls = _stub_message_path(monkeypatch)
+def test_the_barn_writes_to_the_requester_through_the_shared_path_linked_to_the_request(on):
+    """The real recipient scope, revalidation and compose path (no stubs)."""
     db = _db()
     rid = _submit(db)
+    draft = _client(db, MANAGER).get(f"{URL}/{rid}/messages/draft")
+    assert draft.status_code == 200, draft.text
+    d = draft.json()
+    assert d["suggested_recipient_ids"] == ["owner-1"] and d["care_owner_request_id"] == rid
+    assert d["subject"] == "Care request (service) for Bella"
+    assert all("recipient_ids" not in c for c in d["contacts"])
+    assert db.written <= {cor.COLLECTION, "notifications"}  # a draft stores nothing
     path = f"{URL}/{rid}/messages"
-    send = {"request_id": "msg-req-01", "selected_recipient_ids": ["manager-1"], "recipient_context_version": "v1",
-            "body": "Can it be Friday?"}
+    send = {"request_id": "msg-req-01", "selected_recipient_ids": ["owner-1"],
+            "recipient_context_version": d["recipient_context_version"], "body": "Friday works for the plait."}
     for bad in ({**send, "request_id": "has:colon"}, {**send, "body": ""}, {**send, "subject": "Mine"}):
-        assert _client(db, OWNER).post(path, json=bad).status_code == 422, bad
+        assert _client(db, MANAGER).post(path, json=bad).status_code == 422, bad
     assert _client(db, GROOM).post(path, json=send).status_code == 404
-    r = _client(db, OWNER).post(path, json=send)
+    stale = _client(db, MANAGER).post(path, json={**send, "request_id": "msg-req-00", "recipient_context_version": "old"})
+    assert stale.status_code == 409  # the shared path revalidates the contacts at send time
+    r = _client(db, MANAGER).post(path, json=send)
     assert r.status_code == 200, r.text
-    (_, sender, body), prepared, composed = calls
-    assert sender == "owner-1" and prepared == ("prepare", "horse-2") and composed == ("compose", ["manager-1"])
-    assert body["care_owner_request_id"] == rid and body["horse_id"] == "horse-2" and body["request_id"] == "msg-req-01"
-    assert body["subject"] == "Care request (service) for Bella" and body["visibility"] == "owner_visible"
-    assert db.messages.rows[0]["care_owner_request_id"] == rid
+    linked = [m for m in db.messages.rows if m.get("care_owner_request_id") == rid]
+    assert len(linked) == 1 and linked[0]["from_user_id"] == "manager-1" and linked[0]["horse_id"] == "horse-2"
+    assert "owner-1" in (linked[0].get("participant_user_ids") or [linked[0].get("to_user_id")])
+    # A resend with the same request_id replays through send_message_once's unique claim (Communications'
+    # tests; this fake DB has no unique index).
+    assert [m["id"] for m in _client(db, OWNER).get(path).json()["items"]] == [linked[0]["id"]]
+
+
+def test_the_owner_side_starting_a_message_is_held(on):
+    """No stubs: the shared path's contacts are staff-only, so the owner side is told plainly, not 403'd by it."""
+    db = _db()
+    rid = _submit(db)
+    for r in (_client(db, OWNER).get(f"{URL}/{rid}/messages/draft"),
+              _client(db, OWNER).post(f"{URL}/{rid}/messages", json={
+                  "request_id": "msg-own-01", "selected_recipient_ids": ["manager-1"],
+                  "recipient_context_version": "v", "body": "Can it be Friday?"})):
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "owner_request_messages_held", r.text
+    assert db.messages.rows == [] and db.message_send_commands.rows == []  # nothing claimed or sent
+
+
+def test_the_draft_reaches_a_guardian_who_asked_through_the_minors_contact(on, monkeypatch):
+    db = _db()
+    db.seed(cor.COLLECTION, [{"_id": "g", "id": "g", "barn_id": "barn-1", "horse_id": "horse-2", "category": "service",
+                              "status": "submitted", "requested_by": {"user_id": "parent-1"}, "created_at": "2026-10-31"}])
+
+    async def scope(db_, user, horse_id):  # a minor owner's contact reaches the minor and their guardian
+        return {"horse": {"id": horse_id}, "context_version": "v1", "contacts": [
+            {"user_id": "minor-1", "name": "Minor", "relation": "owner", "recipient_ids": ["minor-1", "parent-1"]},
+            {"user_id": "manager-2", "name": "Other", "relation": "barn_management", "recipient_ids": ["manager-2"]}]}
+    monkeypatch.setattr("core.message_recipients.recipient_scope", scope)
+    d = _client(db, MANAGER).get(f"{URL}/g/messages/draft").json()
+    assert d["suggested_recipient_ids"] == ["minor-1"] and all("recipient_ids" not in c for c in d["contacts"])
 
 
 def test_the_conversation_is_the_linked_messages_the_reader_can_see(on):
@@ -197,23 +211,3 @@ def test_the_conversation_is_the_linked_messages_the_reader_can_see(on):
     assert [m["id"] for m in mine] == ["m1", "m2"] and "guardian_user_ids" not in mine[1]
     assert [m["id"] for m in _client(db, MANAGER).get(f"{URL}/{rid}/messages").json()["items"]] == ["m1", "m2", "m3"]
     assert _client(db, GROOM).get(f"{URL}/{rid}/messages").status_code == 404
-
-
-def test_a_draft_suggests_the_other_side_and_stores_nothing(on, monkeypatch):
-    db = _db()
-    rid = _submit(db)
-    db.written.clear()
-
-    async def scope(db_, user, horse_id):
-        contacts = [{"user_id": "manager-1", "name": "Manager 1", "relation": "barn_management", "recipient_ids": ["manager-1"]},
-                    {"user_id": "owner-1", "name": "Owner 1", "relation": "owner", "recipient_ids": ["owner-1"]}]
-        return {"horse": {"id": horse_id}, "contacts": [c for c in contacts if c["user_id"] != user["id"]],
-                "context_version": "v-" + user["id"]}
-    monkeypatch.setattr("core.message_recipients.recipient_scope", scope)
-    owner = _client(db, OWNER).get(f"{URL}/{rid}/messages/draft").json()
-    assert owner["suggested_recipient_ids"] == ["manager-1"] and owner["recipient_context_version"] == "v-owner-1"
-    assert owner["care_owner_request_id"] == rid and owner["subject"] == "Care request (service) for Bella"
-    assert all("recipient_ids" not in c for c in owner["contacts"])
-    staff = _client(db, MANAGER).get(f"{URL}/{rid}/messages/draft").json()
-    assert staff["suggested_recipient_ids"] == ["owner-1"]
-    assert db.written == set()  # a draft is the client's until an explicit send
