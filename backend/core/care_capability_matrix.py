@@ -233,12 +233,17 @@ ACTIONS: Tuple[Action, ...] = (
            switched_routes=_r("GET /api/care-help/settings", "PUT /api/care-help/settings",
                               "POST /api/care-help/requests", "GET /api/care-help/requests",
                               "POST /api/care-help/requests/{request_id}/acknowledge",
+                              "POST /api/care-help/requests/{request_id}/take",
+                              "POST /api/care-help/requests/{request_id}/close",
                               "POST /api/care-help/contacts"),
            switched_authority="settings: barn management saves, barn leads read; requests: barn staff create, "
-                              "barn leads list; contacts: barn staff; acknowledge: a named recipient only; "
-                              "providers refused",
+                              "barn leads list; contacts: barn staff; acknowledge and take: a named recipient "
+                              "only; close: the person who asked, the person who took it, or "
+                              "barn_scope.is_barn_management; providers refused",
            switched_writers=("care_help_settings", "care_help_requests", "care_direct_contacts", "notifications"),
-           on_note="Each barn keeps Need help off until a barn manager turns it on and names its recipients."),
+           on_note="Each barn keeps Need help off until a barn manager turns it on and names its recipients. "
+                   "Delivery attempts, acknowledgment, responsibility and closure are kept as separate facts "
+                   "(FF-41-R003); an urgent request nobody has taken lists who to call."),
     Action("legacy_detailed_checklists", "FF-09", ("FF-09-R011",),
            "Use the legacy detailed barn checklists", HELD,
            reason="Held. These checklist details come from an older design that the adopted Care design does "
