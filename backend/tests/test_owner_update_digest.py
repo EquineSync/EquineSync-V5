@@ -246,14 +246,45 @@ def test_a_minors_guardian_copy_counts_as_the_minors_email(monkeypatch):
         update = await _publish(as_)
         eid = oue.event_id(update)
         await db.task_events.update_one({"id": eid}, {"$set": {oue.EACH_EMAILED: ["own1"]}})
+        from core import minor_communication as mc
+
+        async def guardians_of(_db, *, barn_id, user_ids):
+            return [{"user_id": u, "guardian_user_ids": ["guardian-1"]} for u in user_ids if u == "own1"]
+        monkeypatch.setattr(mc, "resolve_minor_recipients", guardians_of)
         await db[oue.DELIVERY_LEDGER].insert_many([
             {"_id": "own", "event_id": eid, "user_id": "own1", "channel": "email", "state": "held"},
-            {"_id": "g1", "event_id": eid, "user_id": "guardian-1", "channel": "email", "state": "accepted"}])
-        assert await oue.each_email_taken(db, eid, "own1") is True
+            {"_id": "l1", "event_id": eid, "user_id": "lease1", "channel": "email", "state": "accepted"},
+            {"_id": "g1", "event_id": eid, "user_id": "guardian-1", "channel": "email", "state": "deferred"}])
+        # Another reader's email does not count; the guardian's is only deferred.
+        assert await oue.each_email_taken(db, eid, "own1", "barn-a") is False
+        await db[oue.DELIVERY_LEDGER].update_one({"_id": "g1"}, {"$set": {"state": "accepted"}})
+        assert await oue.each_email_taken(db, eid, "own1", "barn-a") is True
         await _choose(as_, "own1", "daily")
         assert await _digest_ids(db, "own1") == []
-        await db[oue.DELIVERY_LEDGER].delete_one({"_id": "g1"})
-        assert await oue.each_email_taken(db, eid, "own1") is False   # held and nothing went: not taken
+    _scenario(check)
+
+
+def test_a_held_minor_whose_guardian_has_not_had_it_is_taken_over_by_the_digest(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def check(db, as_, sent):
+        await _choose(as_, "own1", "each")
+        update = await _publish(as_)
+        eid = oue.event_id(update)
+        from core import minor_communication as mc
+
+        async def guardians_of(_db, *, barn_id, user_ids):
+            return [{"user_id": u, "guardian_user_ids": ["guardian-1"]} for u in user_ids if u == "own1"]
+        monkeypatch.setattr(mc, "resolve_minor_recipients", guardians_of)
+        await db.task_events.update_one({"id": eid}, {"$set": {oue.EACH_EMAILED: ["own1"]}})
+        await db[oue.DELIVERY_LEDGER].insert_many([
+            {"_id": "own", "event_id": eid, "user_id": "own1", "channel": "email", "state": "held"},
+            {"_id": "l1", "event_id": eid, "user_id": "lease1", "channel": "email", "state": "accepted"},
+            {"_id": "g1", "event_id": eid, "user_id": "guardian-1", "channel": "email", "state": "deferred"}])
+        await _choose(as_, "own1", "daily")
+        assert await _digest_ids(db, "own1") == [update]
+        event = await db.task_events.find_one({"id": eid}, {"_id": 0})
+        assert event[oue.DIGEST_CLAIMED] == ["own1"]
     _scenario(check)
 
 

@@ -721,7 +721,8 @@ async def _dispatch_event(db, event: dict, mailer):
                 noted = await db.task_events.update_one({"id": event["id"], oue.DIGEST_CLAIMED: {"$ne": uid}},
                                                         {"$addToSet": {oue.EACH_EMAILED: uid}})
                 email_ok = bool(noted.matched_count)
-            elif uid in (event.get(oue.EACH_EMAILED) or []) and not await oue.each_email_taken(db, event["id"], uid):
+            elif uid in (event.get(oue.EACH_EMAILED) or []) and \
+                    not await oue.each_email_taken(db, event["id"], uid, event.get("barn_id")):
                 # A later pass (after a hold) no longer emails this reader and none was taken.
                 await db.task_events.update_one({"id": event["id"]}, {"$pull": {oue.EACH_EMAILED: uid}})
         if inbox_ok and not event.get("inbox_delivered_at"):
