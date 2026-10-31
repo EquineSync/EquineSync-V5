@@ -163,3 +163,14 @@ def test_the_first_linked_booking_builds_the_lesson_index_outside_its_transactio
     assert made.status_code == 200, made.text
     assert time.monotonic() - started < 15  # a stall behind the transaction lasts until its 60 s limit
     assert any(ix.get("name") == "arena_block_lesson" for ix in db.arena_schedule_blocks.list_indexes())
+
+
+def test_a_failed_lesson_index_build_never_blocks_a_booking(client, db, on, monkeypatch):
+    from pymongo.errors import OperationFailure
+    from core import arena_requests
+
+    async def boom(_db):
+        raise OperationFailure("index build failed")
+    monkeypatch.setattr(arena_requests, "ensure_indexes", boom)
+    made = client.post(BLOCKS, headers=h(), json={"data": booking(lesson_id="lesson_1", start_time="14:00", end_time="15:00")})
+    assert made.status_code == 200, made.text  # the index only speeds up reads

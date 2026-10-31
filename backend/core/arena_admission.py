@@ -3,6 +3,7 @@
 The fence and current reservations are read/written in one Mongo transaction.
 Callbacks contain database effects only; retries cannot send notices/providers.
 """
+import logging
 from copy import deepcopy
 
 from fastapi import HTTPException
@@ -37,7 +38,11 @@ async def transaction(db, barn_id, callback):
         # an index build waits for a transaction holding the collection, and that transaction would be waiting on it.
         from core import arena_requests
         if arena_requests.enabled():
-            await arena_requests.ensure_indexes(db)
+            try:
+                await arena_requests.ensure_indexes(db)
+            except PyMongoError:
+                # The index only speeds up lesson views; a failed build never blocks a booking (retried next time).
+                logging.getLogger(__name__).warning("arena lesson index not built yet; retried on the next admission")
 
         async def apply(session):
             touched = await db[FENCES].update_one({'_id': barn_id}, {'$inc': {'revision': 1}}, session=session)
