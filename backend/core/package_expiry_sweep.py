@@ -14,8 +14,9 @@ every terminal outcome, so a finished purchase is never selected again unless it
 notice is pending. Any writer that later changes a purchase's credit_expires_at or terms_version
 must unset expiry_applied_key, or this sweep will not reconsider it.
 
-A notice still owed after apply_expiry returns (notice_pending in its result) is counted under
-NOTICE_PENDING and, like a purchase that raised, makes the pass a failure (failed()).
+A notice still owed after apply_expiry returns (notice_pending in its result, or a pending notice
+on a purchase apply_expiry found not due) is counted under NOTICE_PENDING and, like a purchase that
+raised, makes the pass a failure (failed()).
 
 A "conflict" is retried on the next pass: a lesson used a credit between the read and the write,
 or a refund is still held for receipt review (financial_effect set), which can last. A pass reads
@@ -59,14 +60,16 @@ async def sweep(db, *, now: Optional[datetime] = None, page: int = PAGE, limit: 
             {"expiry_notice_pending": True},
         ],
     }
-    cursor = db.trainer_package_purchases.find(query, {"_id": 0, "id": 1}).sort(
+    cursor = db.trainer_package_purchases.find(query, {"_id": 0, "id": 1, "expiry_notice_pending": 1}).sort(
         [("credit_expires_at", 1), ("id", 1)]).batch_size(page).limit(limit)
     counts: Counter = Counter()
     async for row in cursor:
         try:
             result = await expiry.apply_expiry(db, row["id"], now=now)
             counts[result["outcome"]] += 1
-            if result.get("notice_pending"):  # the trainer's refund-due notice is still owed
+            # The trainer's refund-due notice is still owed: apply_expiry could not write it, or found
+            # the purchase not due (its expiry was reset after the notice was lost) and so never tried.
+            if result.get("notice_pending") or (row.get("expiry_notice_pending") and result["outcome"] == expiry.NOT_DUE):
                 counts[NOTICE_PENDING] += 1
             if result["outcome"] == expiry.NOT_DUE:  # the selection should never pick one
                 logger.warning("package expiry sweep selected %s but apply_expiry found it not due", row["id"])

@@ -176,3 +176,35 @@ def test_a_notice_still_owed_is_counted_and_fails_the_pass(_require_mongo, on, m
         assert S.failed(counts) and sorted(seen) == ["tpp_owed", "tpp_sent"]
     _scenario(run)
     assert S.failed({"error": 1}) and not S.failed({X.FORFEITED: 3, X.CONFLICT: 1}) and not S.failed({})
+
+
+def test_a_lost_notice_is_resent_once_after_the_refund_moved_the_purchase_on(_require_mongo, on):
+    """End to end with Finance's apply_expiry (#806): no stand-in."""
+    async def run(db):
+        await db.trainer_package_purchases.insert_one(_purchase("tpp_due", at_expiry="refund", refund_form="cash"))
+        assert await S.sweep(db, now=NOW) == {X.REFUND_DUE: 1}
+        await db.notifications.delete_many({})  # the notice was lost, and the refund was confirmed before anyone noticed
+        await db.trainer_package_purchases.update_one(
+            {"id": "tpp_due"}, {"$set": {"expiry_notice_pending": True, "status": "refunded"}})
+        assert await S.sweep(db, now=NOW) == {X.ALREADY_APPLIED: 1}
+        notes = await db.notifications.find({"event_type": "trainer_package.expiry_refund_due"}).to_list(5)
+        assert len(notes) == 1 and (await _row(db, "tpp_due"))["expiry_notice_pending"] is False
+        assert await S.sweep(db, now=NOW) == {}
+        # A notice whose refund-due entry cannot be found stays owed: counted, and the pass fails.
+        await db.trainer_package_purchases.update_one(
+            {"id": "tpp_due"}, {"$set": {"expiry_notice_pending": True, "expiry_applied_entry_id": "gone"}})
+        counts = await S.sweep(db, now=NOW)
+        assert counts == {X.ALREADY_APPLIED: 1, S.NOTICE_PENDING: 1} and S.failed(counts)
+    _scenario(run)
+
+
+def test_a_notice_owed_on_a_purchase_whose_expiry_was_reset_shows_as_a_failure(_require_mongo, on):
+    """Review finding: a writer that changes the terms unsets expiry_applied_key; a notice lost
+    before that can no longer be resent, and must not pass silently every hour."""
+    async def run(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_reset", status="refunded", expiry_notice_pending=True),        # key unset by a terms change
+            _purchase("tpp_moved", expires_at=FUTURE, expiry_notice_pending=True)])       # expiry moved into the future
+        counts = await S.sweep(db, now=NOW)
+        assert counts == {X.NOT_DUE: 2, S.NOTICE_PENDING: 2} and S.failed(counts)
+    _scenario(run)
