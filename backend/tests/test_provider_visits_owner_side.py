@@ -1,6 +1,7 @@
 """GET /horses/{id}/provider-visits reads as an owner for the whole owner side (founder 31 Oct 2026 15:21Z):
 a direct owner, an owner named through a linked owner record, or a minor owner's verified guardian, using
-Care's speaks_for_horse. Management access is unchanged. PROVIDER_FEATURES=provider_visits. Real app, test DB."""
+Care's speaks_for_horse; management keeps its barn-scoped access but not the provider's notes (lead, 31 Oct).
+PROVIDER_FEATURES=provider_visits. Real app, test DB."""
 import pytest
 
 from core.auth import create_token
@@ -80,7 +81,7 @@ def test_a_payer_on_a_minors_record_and_a_stranger_are_refused(client, isolated_
         assert read(client, uid, horse).status_code in (403, 404)
 
 
-def test_management_access_is_unchanged(client, isolated_app_database, on):
+def test_management_access_stays_barn_scoped(client, isolated_app_database, on):
     seed(isolated_app_database)
     out = read(client, MANAGER, "os-h1")
     assert out.status_code == 200, out.text
@@ -125,8 +126,8 @@ def test_a_guardian_sees_the_providers_notes_exactly_as_the_direct_owner_does(cl
 
 
 def test_a_refused_reader_off_the_owner_side_sees_no_visit_or_notes(client, isolated_app_database, on):
-    # Management and an active leasee are unchanged by this rule and still read this route (see
-    # test_management_access_is_unchanged); these are readers with no way in at all.
+    # Management (barn-scoped, no notes) and an active leasee still read this route; these are readers with no
+    # way in at all.
     db = seed(isolated_app_database)
     db.users.insert_one({"id": "os-vet2", "barn_id": BARN, "role": "veterinarian", "full_name": "Os-Vet2",
                          "email": "os-vet2@example.invalid", "email_verified": True,
@@ -158,7 +159,8 @@ def test_the_owner_side_keeps_the_notes_management_does_not_see(client, isolated
     for uid, horse in ((REC, "os-h1"), (GUARD, "os-h2"), (KID, "os-h2")):
         out = read(client, uid, horse)
         assert out.status_code == 200, out.text
-        assert all(v["result"]["notes"] == "Fine" for v in out.json()["items"]), uid
+        items = out.json()["items"]
+        assert items and all(v["result"]["notes"] == "Fine" for v in items), uid
 
 
 def test_the_provider_who_wrote_the_notes_still_reads_them(client, isolated_app_database, on):
