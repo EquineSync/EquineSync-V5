@@ -47,9 +47,9 @@ def _admitted() -> List[Dict[str, Any]]:
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
     from core import ai_day_plan, ai_horse_week, ai_lesson_prep, ai_owner_update_draft, ai_shift_changes
-    from core import ai_equipment_comparison, ai_training_log
+    from core import ai_equipment_comparison, ai_incident_draft, ai_training_log
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report"})
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -131,6 +131,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the lesson's own trainer, who applies with one confirmation", "roles": ["trainer"],
          "effect": "proposal_applied_by_trainer_after_recheck", "reaches_reserved": ["schedule_change"], "release_stage": "staging",
          "activation": "AI_FEATURES=assistant_lesson_schedule", "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-38-R011, Barn Operations package B3 (founder B20, 27 Oct 2026).
+        {"id": "incident_report_draft", "label": "Incident report from your description",
+         "task": "Turn the person's description of an incident into the incident form (type, title, when, and what happened, where and who). A young rider's name is withheld. Never severity, blame, follow-up or escalation.",
+         "source_types": ["incident_report"], "tools": [], "output_schema": "incident form fields",
+         "reviewer": "the person filing, who submits the form", "roles": sorted(policy.AI_OFFICIAL_SAVE_ALLOWED_ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "form_prefill_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_incident_draft.FEATURE,
+         "manual_path": "/incidents", "entry": "/incidents"},
         # FF-38-R011, Owner package O1 (founder B20/B25/B26c, 27 Oct 2026).
         {"id": "horse_week_summary", "label": "Your horse's week",
          "task": "Summarize the last seven days of what the owner already sees about their horse (shared training, published updates, owner-safe health sections, document titles) into short points, each citing its records, with a not-medical-advice notice.",
@@ -177,7 +184,7 @@ NOT_ADMITTED = (
     # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
     # becomes its own lane above as it is built; the family itself never does.
     _family("trainer_assistant", "Trainer Assistant", "every approved use case is built (T1 is lesson_prep_summary, T2 is training_log_draft, T3 is owner_update_draft, T4 is lesson_schedule_proposal)"),
-    _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 and B3 (B1 is day_plan_summary, B4 is shift_changes_summary)"),
+    _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 (B1 is day_plan_summary, B3 is incident_report_draft, B4 is shift_changes_summary)"),
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
             "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
     _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
@@ -345,6 +352,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_features, ai_shift_changes
             if not ai_features.enabled(ai_shift_changes.FEATURE):
                 state, reason = "not_activated", "This optional lane is off here. The horse care pages remain available."
+        if lane["id"] == "incident_report_draft":
+            from core import ai_incident_draft
+            if not ai_incident_draft.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The incident form remains available."
         if lane["id"] == "day_plan_summary":
             from core import ai_day_plan, ai_features
             if not ai_features.enabled(ai_day_plan.FEATURE):

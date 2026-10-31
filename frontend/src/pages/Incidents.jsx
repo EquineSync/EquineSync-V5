@@ -4,6 +4,7 @@ import { Plus, AlertTriangle } from "lucide-react";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import IncidentDraft from "../components/IncidentDraft";
 import PendingWrites from "../components/PendingWrites";
 import { subscribe as subscribeWriteQueue } from "../lib/writeQueue";
 import SyncConflictsCard from "../components/SyncConflictsCard";
@@ -151,6 +152,7 @@ export default function Incidents() {
         queueMeta={{ label: "Incident report" }}
         initialValues={{ occurred_at: defaultOccurredAt(), severity: "moderate" }}
         transform={transform}
+        renderTop={(form, { fill }) => <IncidentDraft horseId={form.horse_id} fill={fill} />}
         submitLabel="Save report"
         testidPrefix="incidents-add"
         onCreated={load}

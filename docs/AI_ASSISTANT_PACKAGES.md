@@ -13,7 +13,8 @@ Approved by the founder on 27 Oct 2026. This is the contract each use case is bu
 | T3 Owner update draft | `owner_update_draft` | `assistant_owner_update` | Built, dormant (`core/ai_owner_update_draft.py`, horse Updates composer `HorseOwnerUpdates`) |
 | T4 Lesson schedule | `lesson_schedule_proposal` | `assistant_lesson_schedule` | Built, dormant (`core/schedule_change_proposals.py` apply and options, `core/lesson_conflicts.py`, Lessons page `ScheduleChangeProposalPanel`) |
 | B4 Feed and turnout changes | `shift_changes_summary` | `assistant_shift_changes` | Built, dormant (`core/ai_shift_changes.py`, Today page card). Barn managers and admins. Lists only recorded changes since the start of yesterday (care-plan versions, profile edits, meal switches, turnout and stall plan changes); a fixed notice names the edits that keep no history. |
-| B2, B3, O2 | | | Not built |
+| B3 Incident report draft | `incident_report_draft` | `assistant_incident_draft` | Built, dormant (`core/ai_incident_draft.py`, `routes/ai_incident_draft.py`, Incidents page `IncidentDraft`) |
+| B2, O2 | | | Not built |
 
 Every summary kind runs on the shared cited-summary module (`core/ai_cited_summaries.py`):
 - Source type `cited_summary`; routes `/api/ai/summaries/{kind}/...`.
@@ -57,6 +58,12 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
 - The arena recheck leaves out the lesson's own booking at its current time (`data.lesson_id` and `data.lesson_start`, the link `core/lesson_arena` reads), so a lesson never conflicts with itself; a booking linked at another start still counts.
 - The move is the scheduling route's own compare-and-set write (`_move_lesson`, shared with `/lessons/{id}/reschedule`). The reschedule history, the lesson event and the audit entry record the basis `ai_proposed_trainer_applied` with the proposal, job, output and context versions. The arena booking is not moved and nothing is sent.
 - **Other times** (`GET .../{id}/options`, founder B22): up to three, from the trainer's own published openings over the next two weeks (`core/lesson_openings.occurrence`: the date runs, no blackout, no standing commitment holds it, the trainer has no other lesson then, notice respected), each passed through the same recheck with no blocker. At most forty occurrences are read and twelve fully rechecked per request, one option per date and time, and only for a held proposal. An option is a ready selection the trainer confirms as a new proposal and then applies; choosing one never moves anything. A plain suggested message lists the times for the trainer to edit and send from Messages; this path sends nothing.
+
+**B3 notes:**
+- Only barn staff (the official-save roles: admin, barn owner, barn manager, trainer, groom, working student) may ask. A horse is optional; when chosen it must be one they may read, and the model never picks one.
+- What is sent: the person's description (typed, or marked as on-device dictation) and the chosen horse's name, with the name of every rider in the barn not known to be an adult replaced by "the rider" before sending or storing (founder's must-never). Only the redacted words are hashed.
+- What comes back fills only type (one of the form's types), title, when and a factual description of what, where and who. "When" is in the device's time zone, as the form's date-time field reads it: the device sends its local now (refused unless it is a real current wall clock somewhere), and only an exact time from the week before it, not after it, is kept. A medication error or loose horse is never filled as the type, because the server requires their own facts; it comes back as a suggestion and the message asks the person to choose the type and fill them in. Severity stays the person's own choice (the form keeps its default), and follow-up, escalation, and the medication-error and loose-horse facts are never drafted. Nothing is saved or sent until the person submits; escalation stays on the existing route.
+- Retries and replays follow T2: one request id per description, kept for a running or unknown outcome. The generic draft route cannot create one.
 
 **B1 notes:**
 - Missed care and stall rest are included only for the roles whose routes read them (`routes/care_lifecycle.py` `STAFF`), so a barn owner's day plan has tasks and handoffs only.
