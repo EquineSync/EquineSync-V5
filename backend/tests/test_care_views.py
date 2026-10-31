@@ -185,8 +185,9 @@ def test_an_active_turnout_past_its_end_time_today_is_stale(on, clock):
     assert "North field" not in g and "t-now" in g[cv.NO_LOCATION]
 
 
-def test_another_days_locations_say_they_are_todays_board(on):
-    assert _loc(_db())["location_basis"] == "current board, not this day's"
+def test_another_days_locations_say_they_are_todays_board(on, clock):
+    assert _loc(_db())["location_basis"] == "current board"  # the clock is on DAY
+    assert _loc(_db(), date="2026-11-09")["location_basis"] == "current board, not this day's"
 
 
 def test_stalls_with_one_number_in_two_areas_stay_apart(on):

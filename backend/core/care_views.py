@@ -184,7 +184,7 @@ async def _locations(db, barn_id: str, horses: Dict[str, Dict[str, Any]], *, tz)
 async def build(db, engine, *, user: Dict[str, Any], barn_id: str, tenant_id: str, view: str,
                 date: Optional[str]) -> Dict[str, Any]:
     from core.barn_clock import barn_zone, local_day_bounds
-    from task_engine import iso, now_utc
+    from task_engine import iso
     if view not in VIEWS:
         raise HTTPException(422, f"view must be one of: {', '.join(VIEWS)}")
     tz = await barn_zone(db, barn_id)
@@ -192,7 +192,7 @@ async def build(db, engine, *, user: Dict[str, Any], barn_id: str, tenant_id: st
     tasks = await db.tasks.find({"tenant_id": tenant_id, "barn_id": barn_id,
                                  "scheduled_at": {"$gte": iso(start), "$lt": iso(end)}},
                                 {"_id": 0}).sort("scheduled_at", 1).to_list(1000)
-    now = now_utc()
+    now = _now()
     for t in tasks:
         t["status"] = engine._derive_status(t, now)
     from core import recovery_turnout  # the task board's own filter: no turnout for a horse the reader cannot read
