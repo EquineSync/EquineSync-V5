@@ -187,3 +187,40 @@ def test_goal_links_keep_their_history_and_only_permitted_plans(client, done):
     cleared = ok(client.post(f"/api/training-work/{done['id']}/goals", headers=h("manager_pu"),
                              json={"request_id": "pu-goal-3", "version": both["version"], "goal_ids": []}))
     assert cleared["goal_links"] == [] and [e["goal_ids"] for e in cleared["goal_link_history"]] == [["plan_h1"], ["plan_h1", "plan_h1_other"], []]
+
+
+EMAIL_ON = "owner_update_email,dispatch_ledger"
+
+
+def test_with_owner_update_email_on_the_record_says_owners_are_told_as_they_chose(client, done, isolated_app_database, monkeypatch):
+    """QR-029 (2 Oct), lead ruling 31 Oct: while Communications' routine owner-update email is on, each owner is
+    told by email as they chose. The record never claims delivery."""
+    monkeypatch.setenv("COMMS_FEATURES", EMAIL_ON)
+    shown = ok(preview(client, done))
+    assert shown["will_send_notice"] is True and shown["notice"] == "per_reader_choice"
+    assert "told by email as they chose" in shown["note"] and "never the text" in shown["note"]
+    published = ok(publish(client, done, shown["preview_version"]))
+    assert published["delivery"]["notice"] == "per_reader_choice" and "delivered" not in str(published["delivery"]).lower()
+    assert published["delivery"]["note"] == "Readable in EquineSync. Owners are told by email as each chose; this does not record that anyone read it."
+    owners = ok(client.get("/api/horses/h1/training-updates", headers=h("owner_pu")))["items"]
+    assert owners[0]["delivery"]["notice"] == "per_reader_choice"
+    row = isolated_app_database.audit_log.find_one({"action": "training_owner_update.published"})
+    assert row["metadata"]["notice"] == "per_reader_choice"
+    # Fixed when published: switching email off later does not rewrite what the record said.
+    monkeypatch.setenv("COMMS_FEATURES", "")
+    assert ok(client.get("/api/horses/h1/training-updates", headers=h("owner_pu")))["items"][0]["delivery"]["notice"] == "per_reader_choice"
+
+
+def test_only_both_comms_switches_turn_notices_on(client, done, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "owner_update_email")  # without the dispatch ledger nothing is sent
+    assert ok(preview(client, done))["will_send_notice"] is False
+
+
+def test_a_switch_change_between_preview_and_publish_asks_for_a_new_preview(client, done, isolated_app_database, monkeypatch):
+    shown = ok(preview(client, done))  # "No notice is sent"
+    monkeypatch.setenv("COMMS_FEATURES", EMAIL_ON)
+    assert code(publish(client, done, shown["preview_version"])) == "preview_changed"
+    again = ok(preview(client, done))
+    assert again["preview_version"] != shown["preview_version"] and again["will_send_notice"] is True
+    assert ok(publish(client, done, again["preview_version"]))["delivery"]["notice"] == "per_reader_choice"
+

@@ -147,7 +147,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _on()
         view = await updates.publish(db, user, work_id, body)
         await _audit("training_owner_update.published", user, request, "training_work", work_id,
-                     {"update_id": view["id"], "audience_count": len(view.get("audience_user_ids") or []), "notice": "not_sent"})
+                     {"update_id": view["id"], "audience_count": len(view.get("audience_user_ids") or []),
+                      "notice": view["delivery"]["notice"]})
         return view
 
     @router.get("/horses/{horse_id}/training-updates")
