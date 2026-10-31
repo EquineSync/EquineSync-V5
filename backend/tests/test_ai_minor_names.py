@@ -147,3 +147,17 @@ def test_kana_names_and_initials_do_not_break_ordinary_text(riders, words):
 def test_a_halfwidth_voiced_kana_is_one_letter():
     """ﾀﾞ is one letter as matched, so it is a whole-word piece, never a free one-letter piece."""
     assert redactor([{"full_name": "ﾀﾞ"}])("タ ダ came", None) == f"{THE_RIDER} {THE_RIDER} came"
+
+
+# Third review (31 Oct): a mixed Han and kana given name, and ordinary spaced Korean.
+def test_a_given_name_mixing_kana_and_han_is_withheld_whole():
+    assert redactor([{"full_name": "山田まり子"}])("まり子さん まり子", None) == f"{THE_RIDER}さん {THE_RIDER}"
+
+
+@pytest.mark.parametrize("riders,words,expected", [
+    ([{"full_name": "김지수"}], "말을 탈 수 있다 지수가", f"말을 탈 수 있다 {THE_RIDER}가"),
+    ([{"full_name": "이수진"}], "이 말은 조용하다 수진이", f"이 말은 조용하다 {THE_RIDER}이"),
+    ([{"full_name": "한우진"}], "한 시간 탔다 우진아", f"한 시간 탔다 {THE_RIDER}아"),
+])
+def test_an_unspaced_korean_name_never_makes_one_syllable_everyday_words_pieces(riders, words, expected):
+    assert redactor(riders)(words, None) == expected

@@ -65,12 +65,17 @@ def _name_pieces(name: str):
     for whole in (name, unicodedata.normalize("NFC", plain(name))):
         for part in re.split(_SEPARATORS, whole):
             pieces.add(part)
-            pieces.update(m.group(0) for m in _RUNS.finditer(part))
+            runs = [m.group(0) for m in _RUNS.finditer(part)]
+            # Each run, and the runs joined from each end (山田まり子: まり子 as well as 山田, まり, 子).
+            pieces.update("".join(runs[i:j]) for i in range(len(runs)) for j in range(i + 1, len(runs) + 1)
+                          if i == 0 or j == len(runs) or j == i + 1)
     for part in list(pieces):
         if 3 <= len(part) <= 6 and all(_SYLLABIC.match(c) for c in part):
             for k in (1, 2, 3):
                 if k < len(part):
-                    pieces.update((part[:k], part[k:]))
+                    # A one-syllable Hangul half (김, 수 from 김지수) is an everyday word in spaced Korean
+                    # text ("할 수 있다"), so it is not a piece; a one-character Han half stays.
+                    pieces.update(h for h in (part[:k], part[k:]) if len(h) >= 2 or not "\uac00" <= h <= "\ud7af")
     # A one-letter part is kept only in a no-space script, where it is a whole-word piece (김, 花);
     # a one-letter part in a spaced script (an initial) would take every such letter.
     return {p for p in pieces if p and (p == name or _letters(p) >= 2 or NO_SPACE.search(plain(p)))}
