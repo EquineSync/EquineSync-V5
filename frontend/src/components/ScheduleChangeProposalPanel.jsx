@@ -10,17 +10,17 @@ const empty = () => ({ form: { job_id: '', lesson_id: '', candidate_index: '', p
 const selection = form => ({ ...form, candidate_index: Number(form.candidate_index), duration_min: Number(form.duration_min), arena_name: form.arena_name.trim(), reason: form.reason.trim() });
 const equal = (a, b) => JSON.stringify(Object.entries(a || {}).sort()) === JSON.stringify(Object.entries(b || {}).sort());
 const newId = () => globalThis.crypto?.randomUUID?.() || `schedule-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-const BLOCKERS = { current_review_required: 'The source changed; a fresh review is required.', scheduling_agreement_required: 'Scheduling approval is still required.', guardian_agreement_required: 'Current guardian readiness or agreement requires review.', arena_agreement_required: 'The proposed arena time conflicts and requires arena agreement.', participant_conflict_review_required: 'The trainer, horse or rider already has a recorded lesson or session at this time.', participant_availability_unknown: 'A participant or a recorded schedule could not be checked, so availability is unknown, not clear.' };
+const BLOCKERS = { current_review_required: 'The source changed; a fresh review is required.', scheduling_agreement_required: 'Scheduling approval is still required.', guardian_agreement_required: 'Current guardian readiness or agreement requires review.', arena_agreement_required: 'The proposed arena time conflicts and requires arena agreement.', participant_conflict_review_required: 'The trainer, horse or rider already has a recorded lesson or session at this time.', participant_availability_unknown: 'A participant or a recorded schedule could not be checked, so availability is unknown, not clear.', proposed_time_passed: 'The proposed time has already passed. Make a new proposal.' };
 const PARTICIPANT = { no_recorded_conflict: 'no recorded conflict', recorded_conflict: 'recorded conflict', unknown: 'unknown', not_applicable: 'not applicable' };
 
-export default function ScheduleChangeProposalPanel({ lessons = [] }) {
+export default function ScheduleChangeProposalPanel({ lessons = [], onLessonsChanged }) {
   const { user } = useAuth() || {};
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
   if (!user?.id || !barn || !['admin', 'barn_manager', 'trainer'].includes(user.role)) return null;
-  return <Workspace key={JSON.stringify([user.id, barn, user.role])} barn={barn} lessons={lessons} user={user} />;
+  return <Workspace key={JSON.stringify([user.id, barn, user.role])} barn={barn} lessons={lessons} user={user} onLessonsChanged={onLessonsChanged} />;
 }
 
-function Workspace({ barn, lessons, user }) {
+function Workspace({ barn, lessons, user, onLessonsChanged }) {
   const [open, setOpen] = useState(false);
   const [raw, setRaw] = useState(empty); const value = useRef(raw); value.current = raw;
   const [jobs, setJobs] = useState([]), [history, setHistory] = useState([]);
@@ -106,11 +106,11 @@ function Workspace({ barn, lessons, user }) {
       </div>}
       {raw.pendingConfirmation && <button type="button" disabled={busy || !recovery.ready} onClick={receipt}>Check original proposal receipt</button>}
       {history.length > 0 && <div><h3>Retained scheduling proposals</h3>{history.map(row => <article key={row.id} className="border rounded p-3 my-2"><p>{row.state === 'rejected' ? 'Rejected; fresh review required' : row.state === 'applied' ? 'Applied' : 'Held for agreement'} — {row.reviewed_context.selection.proposed_date} {row.reviewed_context.selection.proposed_time} in {row.reviewed_context.selection.arena_name}.</p>
-        {row.source_current === false && <p>The source or agreement state changed. This historical proposal is not current approval.</p>}
+        {row.state !== 'applied' && <>{row.source_current === false && <p>The source or agreement state changed. This historical proposal is not current approval.</p>}
         {(row.current_context || row.reviewed_context).blockers.map(code => <p key={code}>{BLOCKERS[code] || 'Scheduling review required.'}</p>)}
-        <p>Next: resolve required guardian and arena agreement with their authorized owners. Then use the ordinary lesson Reschedule action only after its current requirements are satisfied. Communication recipients and content require a separate review. This retained proposal grants no scheduling or sending authority.</p>
+        <p>Next: resolve required guardian and arena agreement with their authorized owners. Then use the ordinary lesson Reschedule action only after its current requirements are satisfied. Communication recipients and content require a separate review. This retained proposal grants no scheduling or sending authority.</p></>}
         {user.role === 'trainer' && row.state === 'held_for_agreement' && <ApplyControls row={row} run={run} scope={scope} busy={busy} setMessage={setMessage}
-          onApplied={data => setHistory(old => old.map(item => item.id === row.id ? { ...item, ...data.proposal } : item))}
+          onApplied={data => { setHistory(old => old.map(item => item.id === row.id ? { ...item, ...data.proposal, current_context: null } : item)); onLessonsChanged?.(); }}
           onUse={choice => { put({ ...value.current, form: Object.fromEntries(Object.entries(choice).map(([k, v]) => [k, String(v)])) }); setView(null); setConfirmed(false); setMessage('Other time placed in the form. Check current source and agreements, then confirm it as a new proposal.'); }} />}
         {row.state === 'applied' && <p>Applied by the lesson's trainer. The arena booking was not moved and no message was sent.</p>}
       </article>)}</div>}
@@ -124,10 +124,12 @@ function ApplyControls({ row, run, scope, busy, setMessage, onApplied, onUse }) 
   const [check, setCheck] = useState(null), [agreed, setAgreed] = useState(false), [options, setOptions] = useState(null);
   const [off, setOff] = useState(false), [refused, setRefused] = useState(null);
   const path = `${ROOT}/${encodeURIComponent(row.id)}`;
+  // 404: switched off, or this lesson is not one you teach now (covered, or taken by a substitute).
   const absent = error => { if (error?.response?.status !== 404) throw error; setOff(true); setCheck(null); setOptions(null); };
   const review = () => run(async current => {
     try { const { data } = await api.get(`${path}/apply`, scope.requestConfig); if (!current()) return;
       if (data.proposal_id !== row.id || data.arena_booking_moved !== false) throw new Error('Apply view mismatch');
+      if (data.state === 'applied') { setCheck(null); onApplied({ proposal: { state: 'applied', applied_start_time: data.applied_start_time } }); setMessage('This proposal was already applied. The lesson list is refreshed.'); return; }
       setCheck(data); setAgreed(false); setRefused(null); setMessage('Current checks loaded for applying this proposal.');
     } catch (error) { absent(error); }
   });
@@ -140,7 +142,14 @@ function ApplyControls({ row, run, scope, busy, setMessage, onApplied, onUse }) 
       setCheck(null); setAgreed(false); onApplied(data);
       setMessage(`Lesson moved to ${data.lesson?.start_time || 'the reviewed time'}. The arena booking was not moved and no message was sent.`);
     } catch (error) {
-      if (error?.response?.status === 409) { setAgreed(false); setCheck(null); setRefused(error.response.data?.detail?.blockers || ['current_review_required']); setMessage('Not applied. The lesson is unchanged.'); return; }
+      if (error?.response?.status === 409) {
+        setAgreed(false); setCheck(null);
+        const detail = error.response.data?.detail;
+        // Only a conflict refusal is known to leave the lesson unchanged; anything else is checked again.
+        if (detail?.code === 'schedule_conflict_review_required') { setRefused(detail.blockers || ['current_review_required']); setMessage('Not applied. The lesson is unchanged.'); }
+        else { setRefused(null); setMessage('This proposal changed. Check it again before applying.'); }
+        return;
+      }
       absent(error);
     }
   });
@@ -150,7 +159,7 @@ function ApplyControls({ row, run, scope, busy, setMessage, onApplied, onUse }) 
       setOptions(data); setMessage(data.options.length ? 'Other clear times from your openings are listed. Nothing was moved or sent.' : 'No other clear time was found in your openings for the next two weeks.');
     } catch (error) { absent(error); }
   });
-  if (off) return <p>Applying from here is not turned on. Use the ordinary lesson Reschedule action.</p>;
+  if (off) return <p>Applying from here is not available for this proposal. Use the ordinary lesson Reschedule action.</p>;
   return <div aria-label="Apply this proposal">
     <button type="button" disabled={busy} onClick={review}>Check before applying</button>
     <button type="button" disabled={busy} onClick={others}>Find other clear times</button>

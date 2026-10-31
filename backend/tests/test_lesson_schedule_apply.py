@@ -4,6 +4,7 @@ Actual operations router (the scheduling route's own write), synthetic DB; behin
 AI_FEATURES=assistant_lesson_schedule.
 """
 from copy import deepcopy
+from datetime import date, datetime, timedelta, timezone
 import re
 
 import pytest
@@ -116,6 +117,7 @@ class DB(care_tests.DB):
         return dict.__getitem__(self, name)
 
 ROOT = "/api/lesson-change-proposals"
+DAY = (date.today() + timedelta(days=3)).isoformat()  # always ahead: a passed time is refused
 
 
 def setup(role="trainer", *, minor=False, trainer_id="trainer"):
@@ -124,7 +126,7 @@ def setup(role="trainer", *, minor=False, trainer_id="trainer"):
     db.users.rows = [deepcopy(actor)]
     db.barns.rows = [{"id": "barn", "status": "active", "timezone": "UTC"}]
     db.lessons.rows = [{"id": "lesson", "barn_id": "barn", "trainer_id": trainer_id, "rider_id": "rider", "horse_id": "horse",
-                        "start_time": "2026-11-02T10:00:00+00:00", "duration_min": 30, "status": "scheduled", "updated_at": "v1"}]
+                        "start_time": f"{DAY}T10:00:00+00:00", "duration_min": 30, "status": "scheduled", "updated_at": "v1"}]
     db.riders.rows = [{"id": "rider", "barn_id": "barn", "full_name": "Synthetic rider",
                        **({"birthdate": "2014-01-01", "minor_status": "under_13"} if minor else
                           {"birthdate": "1990-01-01", "minor_status": "adult"})}]
@@ -132,7 +134,7 @@ def setup(role="trainer", *, minor=False, trainer_id="trainer"):
                                  "sha256": "a" * 64, "status": "uploaded"}]
     db.ai_draft_jobs.rows = [{"id": "job", "user_id": "trainer", "barn_id": "barn", "source_type": "lesson_schedule", "source_id": "source",
                               "source_sha256": "a" * 64, "status": "draft_ready",
-                              "draft_result": {"draft_schedule_candidates": [{"date": "2026-11-02", "start_time": "11:15", "duration": 45}]}}]
+                              "draft_result": {"draft_schedule_candidates": [{"date": DAY, "start_time": "11:15", "duration": 45}]}}]
 
     async def current():
         return deepcopy(actor)
@@ -145,7 +147,7 @@ def setup(role="trainer", *, minor=False, trainer_id="trainer"):
     return db, actor, TestClient(app)
 
 
-SELECTION = {"job_id": "job", "lesson_id": "lesson", "candidate_index": 0, "proposed_date": "2026-11-02",
+SELECTION = {"job_id": "job", "lesson_id": "lesson", "candidate_index": 0, "proposed_date": DAY,
              "proposed_time": "11:15", "duration_min": 45, "arena_name": "Indoor", "reason": "Rider asked for later."}
 
 
@@ -177,11 +179,11 @@ def test_the_trainer_applies_once_through_the_scheduling_write_and_it_is_recorde
     applied = client.post(f"{ROOT}/{pid}/apply", json={"context_version": view["context_version"], "confirm_apply": True})
     assert applied.status_code == 200, applied.text
     body = applied.json()
-    assert body["lesson"]["start_time"] == "2026-11-02T11:15:00+00:00" and body["lesson"]["duration_min"] == 45
+    assert body["lesson"]["start_time"] == f"{DAY}T11:15:00+00:00" and body["lesson"]["duration_min"] == 45
     assert body["proposal"]["state"] == "applied" and body["messages_sent"] is False
     lesson = db.lessons.rows[0]
     entry = lesson["reschedule_history"][-1]
-    assert entry["from"] == "2026-11-02T10:00:00+00:00" and entry["provenance"]["basis"] == "ai_proposed_trainer_applied"
+    assert entry["from"] == f"{DAY}T10:00:00+00:00" and entry["provenance"]["basis"] == "ai_proposed_trainer_applied"
     assert entry["provenance"]["proposal_id"] == pid
     event = db.lesson_training_events.rows[-1]
     assert event["event_type"] == "lesson.rescheduled" and event["metadata"]["provenance"]["basis"] == "ai_proposed_trainer_applied"
@@ -204,7 +206,7 @@ def test_a_guardian_rule_blocks_the_move_with_no_override(on):
 
 def test_an_arena_conflict_blocks_the_move(on):
     db, _, client = setup()
-    db.arena_schedule_blocks.rows = [{"id": "block", "barn_id": "barn", "data": {"date": "2026-11-02", "arena_name": "Indoor",
+    db.arena_schedule_blocks.rows = [{"id": "block", "barn_id": "barn", "data": {"date": DAY, "arena_name": "Indoor",
                                       "start_time": "11:00", "end_time": "12:00", "status": "approved", "title": "Other"}}]
     pid = held(client)
     before = deepcopy(db.lessons.rows)
@@ -300,3 +302,99 @@ def test_options_are_hidden_while_the_switch_is_off_and_from_other_roles(monkeyp
     monkeypatch.setenv("AI_FEATURES", "assistant_lesson_schedule")
     _, _, manager = setup(role="barn_manager")
     assert manager.get(f"{ROOT}/{held(manager)}/options").status_code == 403
+
+
+
+# ---------------------------------------------------------------- interrupted applies, passed times, clock changes
+
+def test_a_failure_after_the_lesson_moved_never_reopens_the_proposal(on, monkeypatch):
+    db, _, client = setup()
+    pid = held(client)
+    view = client.get(f"{ROOT}/{pid}/apply").json()
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("event store unavailable")
+    monkeypatch.setattr(db.lesson_training_events, "insert_one", broken)
+    with pytest.raises(RuntimeError):
+        client.post(f"{ROOT}/{pid}/apply", json={"context_version": view["context_version"], "confirm_apply": True})
+    assert db.lessons.rows[0]["start_time"] == f"{DAY}T11:15:00+00:00"
+    assert client.get(f"{ROOT}/receipts/request-one").json()["state"] == "applied"
+    again = client.get(f"{ROOT}/{pid}/apply").json()
+    assert again["state"] == "applied" and again["can_apply"] is False
+    assert len(db.lessons.rows[0]["reschedule_history"]) == 1
+
+
+def test_an_interrupted_claim_is_finished_if_the_lesson_moved_and_released_if_stale(on):
+    db, _, client = setup()
+    pid = held(client)
+    row = db.lesson_change_proposals.rows[0]
+    row.update({"state": "applying", "applying_at": datetime.now(timezone.utc).isoformat()})
+    assert client.get(f"{ROOT}/{pid}/apply").json()["can_apply"] is False  # a fresh claim is left alone
+    row["applying_at"] = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    released = client.get(f"{ROOT}/{pid}/apply").json()
+    assert released["state"] == "held_for_agreement" and released["can_apply"] is True
+    row.update({"state": "applying", "applying_at": datetime.now(timezone.utc).isoformat(), "applying_context_version": "c" * 64})
+    db.lessons.rows[0]["reschedule_history"] = [{"from": "x", "to": "y", "provenance": {"proposal_id": pid}}]
+    finished = client.get(f"{ROOT}/{pid}/apply").json()
+    assert finished["state"] == "applied" and finished["can_apply"] is False
+
+
+def test_a_proposal_whose_time_has_passed_cannot_be_applied(on, monkeypatch):
+    db, _, client = setup()
+    pid = held(client)
+    view = client.get(f"{ROOT}/{pid}/apply").json()
+    import core.schedule_change_proposals as module
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(days=10)
+    monkeypatch.setattr(module, "datetime", Later)
+    late = client.get(f"{ROOT}/{pid}/apply").json()
+    assert late["can_apply"] is False and "proposed_time_passed" in late["blockers"]
+    refused = client.post(f"{ROOT}/{pid}/apply", json={"context_version": view["context_version"], "confirm_apply": True})
+    assert refused.status_code == 409 and "proposed_time_passed" in refused.json()["detail"]["blockers"]
+    assert db.lessons.rows[0]["start_time"] == f"{DAY}T10:00:00+00:00"
+
+
+def _spring_forward():
+    """The next US spring-forward Sunday (the second Sunday of March), when 02:30 does not exist."""
+    year = date.today().year + 1
+    first = date(year, 3, 1)
+    return (first + timedelta(days=(6 - first.weekday()) % 7 + 7)).isoformat()
+
+
+def test_a_local_time_that_does_not_exist_is_refused(on):
+    db, _, client = setup()
+    db.barns.rows[0]["timezone"] = "America/New_York"
+    gap = _spring_forward()
+    db.lessons.rows[0]["start_time"] = f"{gap}T12:00:00+00:00"
+    selection = {**SELECTION, "proposed_date": gap, "proposed_time": "02:30"}
+    view = client.post(ROOT + "/context", json=selection).json()
+    made = client.post(ROOT + "/confirm", json={**selection, "request_id": "request-gap", "confirm_review": True,
+                                                "expected_output_version": view["output_version"], "context_version": view["context_version"]})
+    assert made.status_code == 201, made.text
+    assert client.get(f"{ROOT}/{made.json()['id']}/apply").status_code == 422
+
+
+def test_the_barn_time_zone_converts_the_applied_time(on):
+    db, _, client = setup()
+    db.barns.rows[0]["timezone"] = "America/New_York"
+    pid = held(client)
+    view = client.get(f"{ROOT}/{pid}/apply").json()
+    applied = client.post(f"{ROOT}/{pid}/apply", json={"context_version": view["context_version"], "confirm_apply": True})
+    assert applied.status_code == 200, applied.text
+    local = datetime.fromisoformat(applied.json()["lesson"]["start_time"]).astimezone(__import__("zoneinfo").ZoneInfo("America/New_York"))
+    assert local.strftime("%Y-%m-%d %H:%M") == f"{DAY} 11:15"
+
+
+def test_options_are_one_per_time_and_only_for_a_held_proposal(on):
+    db, _, client = setup()
+    pid = held(client)
+    day = TODAY + _td(days=2)
+    db.lesson_openings.rows = [_opening("o-a", day, "15:00"), _opening("o-b", day, "15:00")]
+    options = client.get(f"{ROOT}/{pid}/options").json()["options"]
+    times = [(o["selection"]["proposed_date"], o["selection"]["proposed_time"]) for o in options]
+    assert len(times) == len(set(times)) and {o["opening_id"] for o in options} == {"o-a"}  # the twin never repeats a time
+    db.lesson_change_proposals.rows[0]["state"] = "rejected"
+    assert client.get(f"{ROOT}/{pid}/options").status_code == 409

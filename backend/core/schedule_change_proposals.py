@@ -84,7 +84,10 @@ class Apply(BaseModel):
 
 OPTIONS_MAX = 3
 OPTIONS_DAYS = 14
-OPTIONS_CHECKED = 12  # occurrences rechecked per request, so one request stays bounded
+OPTIONS_CHECKED = 12  # occurrences fully rechecked per request
+OPTIONS_READ = 40  # occurrences read at all per request, so one request stays bounded
+STALE_APPLYING = timedelta(minutes=5)  # a claim older than this, with no move recorded, is released
+PASSED = 'proposed_time_passed'
 AGREEMENT = 'scheduling_agreement_required'  # applying is that agreement, by the trainer
 APPLY_BASIS = 'ai_proposed_trainer_applied'
 
@@ -272,17 +275,61 @@ class Proposals:
         view = await self.context(user, Selection.model_validate(row['reviewed_context']['selection']))
         return view, [b for b in view['blockers'] if b != AGREEMENT]
 
+    async def _moved_by(self, row):
+        """Did this proposal move its lesson? The lesson's own history records the proposal id."""
+        lesson = await self.db.lessons.find_one({'id': row['lesson_id'], 'barn_id': row['barn_id']}, {'_id': 0, 'reschedule_history': 1})
+        for entry in reversed((lesson or {}).get('reschedule_history') or []):
+            if ((entry or {}).get('provenance') or {}).get('proposal_id') == row['id']:
+                return entry
+        return None
+
+    async def _finish(self, row, actor_id, context_version, start_time):
+        await self.db[COLLECTION].update_one({'_id': row['_id'], 'state': {'$in': ['applying', 'held_for_agreement']}}, {'$set': {
+            'state': 'applied', 'applied_at': datetime.now(timezone.utc).isoformat(), 'applied_by': actor_id,
+            'applied_context_version': context_version, 'applied_start_time': start_time,
+            'calendar_changed': True, 'basis': APPLY_BASIS}, '$unset': {'applying_at': ''}})
+
+    async def _settle(self, row):
+        """An interrupted apply: finish it if the lesson moved, release a stale claim if it did not."""
+        if row.get('state') != 'applying':
+            return row
+        moved = await self._moved_by(row)
+        if moved:
+            await self._finish(row, row.get('applying_by'), row.get('applying_context_version'), moved.get('to'))
+        elif datetime.fromisoformat(row.get('applying_at') or '1970-01-01T00:00:00+00:00') < datetime.now(timezone.utc) - STALE_APPLYING:
+            await self.db[COLLECTION].update_one({'_id': row['_id'], 'state': 'applying'},
+                                                 {'$set': {'state': 'held_for_agreement'}, '$unset': {'applying_at': ''}})
+        else:
+            return row
+        return await self.db[COLLECTION].find_one({'_id': row['_id']})
+
+    async def _proposed_start(self, actor, selection):
+        """The proposed barn-local time as UTC ISO, refused when it does not exist (a clock change) or has passed."""
+        from core.barn_clock import barn_zone
+        zone = await barn_zone(self.db, resolve_barn_id(actor))
+        wall = datetime.combine(date.fromisoformat(selection['proposed_date']), time.fromisoformat(selection['proposed_time']))
+        start = wall.replace(tzinfo=zone).astimezone(timezone.utc)
+        if start.astimezone(zone).replace(tzinfo=None) != wall:
+            fail('That local time does not exist on that day (the clocks change). Choose another time.', 422)
+        return start
+
     async def apply_view(self, user, proposal_id):
         actor, row, lesson = await self._applicable(user, proposal_id)
+        row = await self._settle(row)
+        if row['state'] == 'applied':
+            return {'proposal_id': row['id'], 'state': 'applied', 'applied_start_time': row.get('applied_start_time'),
+                    'blockers': [], 'can_apply': False, 'arena_booking_moved': False}
         view, blockers = await self._current(user, row)
+        if (await self._proposed_start(actor, view['selection'])) <= datetime.now(timezone.utc):
+            blockers = blockers + [PASSED]
         return {'proposal_id': row['id'], 'state': row['state'], 'context_version': view['context_version'],
                 'selection': view['selection'], 'lesson': view['lesson'], 'guardian': view['guardian'], 'arena': view['arena'],
                 'participants': view.get('participants'), 'blockers': blockers,
                 'can_apply': row['state'] == 'held_for_agreement' and not blockers, 'arena_booking_moved': False}
 
     async def apply(self, user, proposal_id, body, request):
-        from core.barn_clock import barn_zone
         actor, row, lesson = await self._applicable(user, proposal_id)
+        row = await self._settle(row)
         if row['state'] == 'applied':
             if row.get('applied_context_version') == body.context_version:
                 return {'proposal': await self.receipt(user, row['request_id']), 'replayed': True, 'arena_booking_moved': False}
@@ -292,20 +339,22 @@ class Proposals:
         if body.confirm_apply is not True:
             fail('Confirm the exact change before applying it.', 422)
         view, blockers = await self._current(user, row)
-        if view['context_version'] != body.context_version:
+        if view['context_version'] != body.context_version or view['output_version'] != row['reviewed_context'].get('output_version'):
             fail('The lesson, schedule or agreement state changed. Review the current proposal before applying.')
+        selection = view['selection']
+        start = await self._proposed_start(actor, selection)
+        if start <= datetime.now(timezone.utc):
+            blockers = blockers + [PASSED]
         if blockers:
             raise HTTPException(409, {'code': 'schedule_conflict_review_required', 'blockers': blockers,
                                       'guardian': view['guardian'], 'arena': view['arena'],
                                       'participants': view.get('participants'),
                                       'message': 'Resolve every conflict before applying. This path has no override.'}, headers=PRIVATE)
-        selection = view['selection']
-        zone = await barn_zone(self.db, resolve_barn_id(actor))
-        local = datetime.combine(date.fromisoformat(selection['proposed_date']), time.fromisoformat(selection['proposed_time']), zone)
-        start_time = local.astimezone(timezone.utc).isoformat()
+        start_time = start.isoformat()
         # Claim the proposal before the move, so a second press cannot move the lesson twice.
         claimed = await self.db[COLLECTION].update_one({'_id': row['_id'], 'state': 'held_for_agreement'},
-                                                       {'$set': {'state': 'applying', 'applying_at': datetime.now(timezone.utc).isoformat()}})
+                                                       {'$set': {'state': 'applying', 'applying_at': datetime.now(timezone.utc).isoformat(),
+                                                                 'applying_by': actor['id'], 'applying_context_version': view['context_version']}})
         if not claimed.matched_count:
             fail('This proposal changed. Review it before applying.')
         provenance = {'basis': APPLY_BASIS, 'proposal_id': row['id'], 'job_id': selection['job_id'],
@@ -314,13 +363,15 @@ class Proposals:
             moved = await self.apply_move(actor, lesson, start_time=start_time, duration_min=selection['duration_min'],
                                           reason=selection['reason'], request=request, provenance=provenance)
         except BaseException:
-            await self.db[COLLECTION].update_one({'_id': row['_id'], 'state': 'applying'},
-                                                 {'$set': {'state': 'held_for_agreement'}, '$unset': {'applying_at': ''}})
+            # Release the claim only if the lesson did not move; once it moved, this proposal is applied
+            # whatever failed after the write (an event or audit insert), so it can never apply twice.
+            if await self._moved_by(row):
+                await self._finish(row, actor['id'], view['context_version'], start_time)
+            else:
+                await self.db[COLLECTION].update_one({'_id': row['_id'], 'state': 'applying'},
+                                                     {'$set': {'state': 'held_for_agreement'}, '$unset': {'applying_at': ''}})
             raise
-        await self.db[COLLECTION].update_one({'_id': row['_id'], 'state': 'applying'}, {'$set': {
-            'state': 'applied', 'applied_at': datetime.now(timezone.utc).isoformat(), 'applied_by': actor['id'],
-            'applied_context_version': view['context_version'], 'applied_start_time': start_time,
-            'calendar_changed': True, 'basis': APPLY_BASIS}})
+        await self._finish(row, actor['id'], view['context_version'], start_time)
         return {'proposal': await self.receipt(user, row['request_id']), 'lesson': {k: moved.get(k) for k in ('id', 'start_time', 'duration_min')},
                 'arena_booking_moved': False, 'messages_sent': False}
 
@@ -328,6 +379,8 @@ class Proposals:
         from core import lesson_openings
         from core.barn_clock import barn_zone
         actor, row, lesson = await self._applicable(user, proposal_id)
+        if row['state'] != 'held_for_agreement':
+            fail('Other times are offered only for a held proposal.')
         selection = row['reviewed_context']['selection']
         barn_id = resolve_barn_id(actor)
         zone = await barn_zone(self.db, barn_id)
@@ -342,12 +395,14 @@ class Proposals:
             dates += [(first + timedelta(days=7 * week), opening) for week in range(OPTIONS_DAYS // 7 + 1)
                       if first + timedelta(days=7 * week) <= today + timedelta(days=OPTIONS_DAYS)]
         dates.sort(key=lambda pair: (pair[0], pair[1]['start'], pair[1]['id']))
-        found, checked = [], 0
+        found, checked, read, seen = [], 0, 0, {(selection['proposed_date'], selection['proposed_time'])}  # never the proposal itself
         for day, opening in dates:
-            if len(found) >= OPTIONS_MAX or checked >= OPTIONS_CHECKED:
+            if len(found) >= OPTIONS_MAX or checked >= OPTIONS_CHECKED or read >= OPTIONS_READ:
                 break
-            if opening['start'] == selection['proposed_time'] and day.isoformat() == selection['proposed_date']:
-                continue  # the proposal itself
+            if (day.isoformat(), opening['start']) in seen:
+                continue  # one option per time, however many openings share it
+            seen.add((day.isoformat(), opening['start']))
+            read += 1
             slot = await lesson_openings.occurrence(self.db, opening, day.isoformat())
             if (not slot['runs'] or slot['blackout'] or slot['holders'] or slot['trainer_busy']
                     or slot['start'] < now + timedelta(hours=opening.get('notice_hours') or 0)):

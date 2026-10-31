@@ -205,7 +205,7 @@ test('a blocked proposal offers no apply button',async()=>{
 
 test('with the switch off the trainer is told to use Reschedule',async()=>{
  withHistory();await openHistory();fireEvent.click(screen.getByText('Check before applying'));
- await screen.findByText(/Applying from here is not turned on/);expect(api.post).not.toHaveBeenCalled();
+ await screen.findByText(/Applying from here is not available/);expect(api.post).not.toHaveBeenCalled();
 });
 
 test('another clear time fills the form for a fresh review and nothing is sent',async()=>{
@@ -223,4 +223,23 @@ test('managers see held proposals without apply controls',async()=>{
  mockUser={...mockUser,role:'barn_manager'};withHistory();mount();
  fireEvent.click(screen.getByText('Open schedule proposal review'));fireEvent.click(screen.getByText('Load sources and retained proposals'));
  await screen.findByText(/Held for agreement/);expect(screen.queryByText('Check before applying')).not.toBeInTheDocument();
+});
+
+test('an already-applied proposal reports so and refreshes the lessons', async () => {
+ const refresh = jest.fn();
+ withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:{proposal_id:'proposal',state:'applied',applied_start_time:'x',blockers:[],can_apply:false,arena_booking_moved:false}})});
+ render(<ScheduleChangeProposalPanel lessons={[lesson]} onLessonsChanged={refresh} />);
+ fireEvent.click(screen.getByText('Open schedule proposal review'));fireEvent.click(screen.getByText('Load sources and retained proposals'));
+ fireEvent.click(await screen.findByText('Check before applying'));
+ await screen.findByText(/already applied/);expect(refresh).toHaveBeenCalled();
+ expect(screen.getByText(/Applied by the lesson's trainer/)).toBeInTheDocument();
+ expect(screen.queryByText(/ordinary lesson Reschedule action only after/)).not.toBeInTheDocument();
+});
+
+test('a refusal that is not a conflict never claims the lesson is unchanged', async () => {
+ withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:applyView})});
+ api.post.mockRejectedValue({response:{status:409,data:{detail:{code:'schedule_change_unavailable',message:'This proposal was already applied.'}}}});
+ await openHistory();fireEvent.click(screen.getByText('Check before applying'));await screen.findByText(/There is no override/);
+ fireEvent.click(screen.getByLabelText(/I teach this lesson/));fireEvent.click(screen.getByText('Apply change'));
+ await screen.findByText(/Check it again before applying/);expect(screen.queryByText(/lesson is unchanged/)).not.toBeInTheDocument();
 });
