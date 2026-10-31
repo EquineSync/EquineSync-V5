@@ -38,18 +38,27 @@ _ISO_DAY = r"^\d{4}-\d{2}-\d{2}"
 # Collection -> the field holding its recorded time.
 TIME_FIELD = {"lessons": "start_time", "training": "date"}
 _ROW_FIELDS = ("id", "start_time", "date", "duration_min", "status", "cancelled", "completed", "updated_at",
-               "trainer_id", "horse_id", "rider_id",
+               "trainer_id", "trainer_user_id", "horse_id", "rider_id",
                "substitute_trainer_id", "substitute_horse_id", "substitute_rider_id")
 PROJECTION = {"_id": 0, **{key: 1 for key in _ROW_FIELDS}}
 
 Window = Tuple[datetime, datetime]
 
 
+# Older lessons name their trainer only as trainer_user_id; the lesson routes (_session_scope)
+# still treat that as the trainer, so the checks here do too.
+LEGACY = {"trainer": "trainer_user_id"}
+
+
+def _keys(subject: str) -> Tuple[str, ...]:
+    return (f"substitute_{subject}_id", f"{subject}_id") + ((LEGACY[subject],) if subject in LEGACY else ())
+
+
 def effective_participants(record: Dict[str, Any]) -> Dict[str, Optional[str]]:
     """The trainer, horse and rider a lesson or session currently uses."""
     out = {}
     for subject in SUBJECTS:
-        value = record.get(f"substitute_{subject}_id") or record.get(f"{subject}_id")
+        value = next((record.get(key) for key in _keys(subject) if record.get(key)), None)
         out[subject] = value if isinstance(value, str) and value else None
     return out
 
@@ -131,7 +140,7 @@ def malformed_participants(record: Dict[str, Any]) -> set:
     """Subjects whose stored id is present but not a usable string."""
     out = set()
     for subject in SUBJECTS:
-        for key in (f"substitute_{subject}_id", f"{subject}_id"):
+        for key in _keys(subject):
             value = record.get(key)
             if value is not None and value != "" and not isinstance(value, str):
                 out.add(subject)
@@ -206,8 +215,7 @@ async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: 
         # Stored times are ISO strings, so a lexical range covers the local day
         # in any zone; rows whose time is not ISO-shaped are read separately.
         low, high = (day - timedelta(days=1)).isoformat(), (day + timedelta(days=2)).isoformat()
-        ors = [{key: value} for subject, value in participants.items() if value
-               for key in (f"{subject}_id", f"substitute_{subject}_id")]
+        ors = [{key: value} for subject, value in participants.items() if value for key in _keys(subject)]
         rows: List[Tuple[str, Dict[str, Any]]] = []
         truncated = False
         for collection, field in TIME_FIELD.items():
