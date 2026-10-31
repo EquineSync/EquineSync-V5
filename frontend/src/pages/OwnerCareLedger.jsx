@@ -32,6 +32,7 @@ import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
 import LifeEventsPanel from "../components/LifeEventsPanel";
 import HorseWeek from "../components/HorseWeek";
 import OwnerWellnessPulse from "../components/OwnerWellnessPulse";
+import OwnerCareRecords from "../components/OwnerCareRecords";
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "Care overview", message: "Review current instructions and recorded care activity below." },
@@ -253,6 +254,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <Link to={`${location.pathname}${location.search}#care-history`} className="inline-flex items-center min-h-11 underline">View recent care activity</Link>
       <OwnerCareDetails sections={data.visible_sections} />
       <OwnerWellnessPulse horseId={horseId} />
+      <OwnerCareRecords horseId={horseId} />
       <section id="care-history" aria-labelledby="care-history-title" className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-3">
         <h2 id="care-history-title" className="font-display text-3xl">Recent care activity</h2>
         <p>{data.visible_sections?.identity?.name || "Selected horse"}</p>
