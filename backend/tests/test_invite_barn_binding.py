@@ -254,3 +254,18 @@ def test_an_existing_rider_with_no_age_is_asked_only_after_the_password_checks(c
     assert _accept(client, sent).status_code == 422
     assert _accept(client, sent, birthdate="1984-02-03").status_code == 200
     assert db.users.find_one({"id": uid})["minor_status"] == "adult"
+
+
+def test_an_existing_rider_the_barn_records_keeps_the_barn_record_not_a_claimed_age(client, isolated_app_database, monkeypatch):
+    from core import barn_joining
+    db = isolated_app_database
+    uid = f"u_{uuid.uuid4().hex[:10]}"
+    email = f"{uid}@example.com"
+    db.users.insert_one({"id": uid, "email": email, "full_name": "Solo", "role": "rider",
+                         "password_hash": hash_pwd("securepass1"), "email_verified": True,
+                         **barn_joining.signup_workspace_fields({"id": uid})})
+    db.student_profiles.insert_one({"id": f"sp-{uid}", "barn_id": "elsewhere", "linked_user_id": uid, "minor_status": "unknown"})
+    sent, _ = _rider_invite(client, db, monkeypatch, email=email)
+    assert _accept(client, sent, birthdate="1980-01-01").status_code == 200
+    user = db.users.find_one({"id": uid})
+    assert "birthdate" not in user and "minor_status" not in user

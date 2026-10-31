@@ -323,6 +323,10 @@ def build_router(
                     not account or barn_joining.in_private_workspace(account) or account.get("role") == "rider")
                 if not becomes_rider or (account or {}).get("minor_status") or (account or {}).get("birthdate"):
                     return None
+                if account:  # where a barn record speaks for the age, the barn corrects it, not the account
+                    from core.minor_communication import barn_records_age_for
+                    if await barn_records_age_for(db, account):
+                        return None
                 if not body.birthdate:
                     raise HTTPException(422, "Enter your date of birth to accept a rider invitation.")
                 rider_minor_status = minor_status_from_birthdate(body.birthdate)
