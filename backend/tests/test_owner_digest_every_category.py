@@ -112,6 +112,8 @@ def test_the_daily_build_counts_turnout_and_drops_a_voided_record():
     out = asyncio.run(build_digest_for_owner(db, "owner-1", now=now))
     lines = out["sections"][0]["lines"]
     assert lines[-1] == "Also recorded today: turnout (1)."
-    daily = db.task_events.queries[0]
-    assert {"turnout_out", "turnout_in", "stall_clean", "custom", "feed"} <= set(daily["category"]["$in"])
-    assert "task.voided" in daily["event_type"]["$in"]
+    curated, recorded = db.task_events.queries[0], db.task_events.queries[1]
+    assert set(curated["category"]["$in"]) == {"medication", "farrier", "vet", "rehab", "feed"}  # unchanged
+    assert "task.voided" not in curated["event_type"]["$in"]
+    assert set(recorded["category"]["$in"]) == {"turnout_out", "turnout_in", "stall_clean", "custom", "feed"}
+    assert "task.voided" in recorded["event_type"]["$in"]

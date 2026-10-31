@@ -1058,16 +1058,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return {"owner_view": False, "changes": rows}
         # Founder, 31 Oct 2026 15:21Z: the owner sees every care-plan change and every field it touched.
         # The values (and what they replaced) wait for the reviewed notes release.
+        # The reason is staff's typed text: it reaches the owner only where it did before (a change touching a
+        # field owners already saw, or one the owner was told about, as that update carried it).
         projected = []
         for r in rows:
             fields = {}
+            shown_before = False
             for section, section_body in (r.get("sections") or {}).items():
                 keys = [k for k in (section_body or {}) if isinstance(k, str) and not k.startswith("_")]
                 if keys:
                     fields[section] = keys
+                shown_before = shown_before or any(k in (_OWNER_SAFE_KEYS.get(section) or ()) for k in keys)
             if not fields:
                 continue
-            projected.append({"id": r["id"], "effective_date": r.get("effective_date"), "reason": r.get("reason"),
+            reason = r.get("reason") if shown_before else ((r.get("reason") or "")[:400] or None) if r.get("notify_owner") else None
+            projected.append({"id": r["id"], "effective_date": r.get("effective_date"), "reason": reason,
                               "created_at": r.get("created_at"), "created_by_name": r.get("created_by_name"), "fields": fields})
         return {"owner_view": True, "changes": projected}
 

@@ -198,7 +198,8 @@ def _recorded_care_phrase(events: List[dict]) -> Optional[str]:
 def compose_horse_section(horse: dict, events_24h: List[dict],
                           events_7d_meds: List[dict],
                           upcoming_7d: List[dict],
-                          events_7d_all: Optional[List[dict]] = None) -> Optional[dict]:
+                          events_7d_all: Optional[List[dict]] = None,
+                          recorded_24h: Optional[List[dict]] = None) -> Optional[dict]:
     """Returns {horse_name, lines: [string], muted: bool} or None if nothing meaningful.
 
     If `events_7d_all` is provided, an optional calm 7-day pulse line may
@@ -234,7 +235,7 @@ def compose_horse_section(horse: dict, events_24h: List[dict],
         return None
 
     # The rest of the day's recorded care, counted. It joins a section; it does not make one.
-    recorded = _recorded_care_phrase(events_24h)
+    recorded = _recorded_care_phrase(events_24h if recorded_24h is None else recorded_24h)
     if recorded:
         lines.append(recorded)
 
@@ -276,18 +277,32 @@ async def build_digest_for_owner(db, owner_user_id: str,
     horse_ids = [h["id"] for h in horses]
     owner_barn = horses[0].get("barn_id", "primary")
 
-    # 2. Events in last 24h for those horses (every task category; voids so a withdrawn record is not counted)
+    # 2. Events in last 24h for those horses (curated categories only)
     events_24h_cursor = db.task_events.find(
         {
             "barn_id": owner_barn,
             "subject_horse_ids": {"$in": horse_ids},
-            "category": {"$in": sorted(OWNER_DIGEST_CATEGORIES | set(RECORDED_CARE_LABELS))},
-            "event_type": {"$in": ["task.completed", "task.skipped", "task.voided"]},
+            "category": {"$in": list(OWNER_DIGEST_CATEGORIES)},
+            "event_type": {"$in": ["task.completed", "task.skipped"]},
             "occurred_at": {"$gte": _iso(since_24h)},
         },
         {"_id": 0},
     ).sort("occurred_at", -1)
     events_24h = await events_24h_cursor.to_list(500)
+
+    # 2b. The rest of the day's recorded care, counted in its own read so it never crowds out the lines above;
+    # voids too, so a withdrawn record is not counted. Small projection: no titles or notes are read.
+    recorded_24h = await db.task_events.find(
+        {
+            "barn_id": owner_barn,
+            "subject_horse_ids": {"$in": horse_ids},
+            "category": {"$in": sorted(RECORDED_CARE_LABELS)},
+            "event_type": {"$in": ["task.completed", "task.skipped", "task.voided"]},
+            "occurred_at": {"$gte": _iso(since_24h)},
+        },
+        {"_id": 0, "category": 1, "event_type": 1, "subject_horse_ids": 1,
+         "payload_snapshot.completion_id": 1, "payload_snapshot.voided_completion_id": 1},
+    ).to_list(5000)
 
     # 3. Medication events over the last 7d for the "completed all this week" line
     events_7d_meds = await db.task_events.find(
@@ -334,7 +349,8 @@ async def build_digest_for_owner(db, owner_user_id: str,
         e7 = [e for e in events_7d_meds if h["id"] in (e.get("subject_horse_ids") or [])]
         e7_all = [e for e in events_7d_all if h["id"] in (e.get("subject_horse_ids") or [])]
         up = [t for t in upcoming if h["id"] in (t.get("linked_horse_ids") or [])]
-        sec = compose_horse_section(h, e24, e7, up, events_7d_all=e7_all)
+        rec = [e for e in recorded_24h if h["id"] in (e.get("subject_horse_ids") or [])]
+        sec = compose_horse_section(h, e24, e7, up, events_7d_all=e7_all, recorded_24h=rec)
         if sec:
             sections.append(sec)
 
