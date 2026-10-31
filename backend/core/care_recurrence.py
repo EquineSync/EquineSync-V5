@@ -31,6 +31,10 @@ With the lane on:
 - What is already recorded is honoured whether or not the switch is on, so
   turning it off never brings a moved occurrence's slot back.
 
+Daylight-saving notes: occurrences are counted once per real instant (a spring-forward day's skipped 02:30 is the
+03:30 occurrence itself). A dtstart on the repeated 01:30 of a fall-back day makes its first occurrence at the first
+01:30, an hour before it (how dateutil reads an ambiguous start); left as is.
+
 Off unless ``CARE_RECURRENCE_ENABLED`` is true for the environment.
 """
 from __future__ import annotations
@@ -140,7 +144,7 @@ async def plan(engine, db, template: Dict[str, Any], *, tenant_id: str, barn_id:
     number of occurrences: a time change keeps one task a day, and a rule that
     adds or drops a time of day never lets an old slot swallow a different dose."""
     from task_engine import iso
-    occurrences = [o.astimezone(timezone.utc) for o in engine._expand_rrule(template, horizon, tz)]
+    occurrences = _distinct([o.astimezone(timezone.utc) for o in engine._expand_rrule(template, horizon, tz)])
     times, slots = taken(rows)
     use_slots = enabled() or bool(slots)
     occ_slots = slots_for(template, occurrences, tz) if use_slots else [None] * len(occurrences)
@@ -198,7 +202,18 @@ def _expand_from(template: Dict[str, Any], start: datetime, horizon: datetime, t
         found = rrulestr(rule if rule.upper().startswith("RRULE") else f"RRULE:{rule}", dtstart=dtstart)
     except Exception:
         return []
-    return [o.astimezone(timezone.utc) for o in found.between(start, horizon, inc=True)][:2000]
+    return _distinct([o.astimezone(timezone.utc) for o in found.between(start, horizon, inc=True)])[:2000]
+
+
+def _distinct(occurrences: List[datetime]) -> List[datetime]:
+    """One occurrence per real instant. On a spring-forward day a rule's skipped clock time (02:30) is the same instant
+    as the hour after it (03:30), so a rule naming both, or an hourly one, would otherwise make two tasks at once."""
+    seen, out = set(), []
+    for occ in occurrences:
+        if occ not in seen:
+            seen.add(occ)
+            out.append(occ)
+    return out
 
 
 def _within_each_days_count(added, wanted, rows, tz):
