@@ -1983,7 +1983,8 @@ function HistorySection({ horseId }) {
                   : it.entry_type === "alert"
                   ? `${ALERT_TYPE_LABELS[it.alert_type] || it.alert_type} · ${SEVERITY_LABELS[it.severity] || it.severity} · ${it.status}`
                   : it.entry_type === "provider_visit"
-                  ? [it.provider_name, it.category, (it.services || []).join(", "), it.result].filter(Boolean).join(" · ")
+                  ? [it.provider_name, it.category, (it.services || []).join(", "),
+                     it.follow_up?.due_date ? `Follow up by ${it.follow_up.due_date}` : ""].filter(Boolean).join(" · ")
                   : `${it.section}.${it.action}`}
               </span>
               <span className="ml-auto text-[11.5px] text-equine-platinum/55 shrink-0">
