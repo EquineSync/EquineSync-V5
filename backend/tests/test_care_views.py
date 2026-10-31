@@ -43,8 +43,12 @@ def _db():
     ])
     db.seed("task_completions", [
         {"id": "c1", "tenant_id": "default", "barn_id": "barn-1", "task_id": "t-done", "outcome": "partial",
-         "completed_at": "2026-11-05T15:10:00+00:00", "voided": False},
-        {"id": "c2", "tenant_id": "default", "barn_id": "barn-1", "task_id": "t-done", "outcome": "done",
+         "completed_at": "2026-11-05T15:10:00+00:00", "server_received_at": "2026-11-05T15:10:01+00:00",
+         "voided": False, "progress_record": True},
+        {"id": "c3", "tenant_id": "default", "barn_id": "barn-1", "task_id": "t-done", "outcome": "done",
+         "completed_at": "2026-11-05T14:00:00+00:00", "server_received_at": "2026-11-05T16:00:00+00:00",
+         "voided": False},  # an offline "done", stamped earlier, synced later: it closed the task
+        {"id": "c2", "tenant_id": "default", "barn_id": "barn-1", "task_id": "t-done", "outcome": "skipped",
          "completed_at": "2026-11-05T15:20:00+00:00", "voided": True},  # voided: does not stand
     ])
     db.seed("horses", [{"id": "horse-4", "barn_id": "barn-1", "name": "Ghost"}])  # no stall, no turnout
@@ -74,7 +78,7 @@ def test_every_view_names_the_same_occurrences_with_the_same_outcomes(on):
     assert ids == {("t-done", "t-feed", "t-ghost", "t-plain", "t-turn")}  # this barn, this day only
     assert len({str(sorted(b["occurrences"].items())) for b in bodies}) == 1
     occ = bodies[0]["occurrences"]
-    assert occ["t-done"]["outcome"] == "partial" and occ["t-done"]["status"] == "completed"
+    assert occ["t-done"]["outcome"] == "done" and occ["t-done"]["status"] == "completed"  # the closing completion
     for b in bodies:
         grouped = {oid for g in b["groups"] for oid in g["occurrence_ids"]}
         assert grouped == set(b["occurrence_ids"])  # every occurrence appears; none is invented
@@ -129,3 +133,80 @@ def test_the_last_view_is_remembered_per_person_and_grants_nothing(on):
     assert c.put("/api/care/views/preference", json={"view": "everything"}).status_code == 422
     assert _client(db, OWNER).put("/api/care/views/preference", json={"view": "horse"}).status_code == 403
     assert db.written <= {cv.PREFERENCES}  # reading writes nothing; the preference is the only write
+
+
+
+def _loc(db, user=MANAGER, date=DAY):
+    r = _client(db, user).get("/api/care/views", params={"view": "location", "date": date})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_shared_name_is_never_given_another_horses_stall(on):
+    db = _db()
+    db.seed("horses", [{"id": "horse-5", "barn_id": "barn-1", "name": "Comet", "barn_name": "Junior"}])
+    db.seed("tasks", [{**_task("t-junior", "custom", ["horse-5"]), "scheduled_at": AT}])
+    body = _loc(db)
+    g = _groups(body)
+    assert "t-junior" in g[cv.NO_LOCATION] and "t-junior" not in g.get("A4", [])
+    assert "t-feed" not in g.get("A4", [])  # Comet is now ambiguous too: neither horse takes the shared stall
+    unknown = next(x for x in body["groups"] if x["label"] == cv.NO_LOCATION)
+    assert {"horse-1", "horse-5"} <= set(unknown["ambiguous_name_horse_ids"])
+
+
+def test_an_active_turnout_under_a_nickname_wins_over_a_stall_under_the_name(on):
+    db = _db()
+    db.seed("horses", [{"id": "horse-6", "barn_id": "barn-1", "name": "Thunder", "barn_name": "T"}])
+    db.seed("tasks", [{**_task("t-thunder", "custom", ["horse-6"]), "scheduled_at": AT}])
+    db.seed("stall_assignments", [{"id": "s6", "barn_id": "barn-1", "data": {"horse_name": "Thunder", "stall_id": "A1"}}])
+    db.seed("pasture_schedules", [{"id": "p6", "barn_id": "barn-1",
+                                   "data": {"pasture": "East field", "horse_names": "T", "status": "active"}}])
+    g = _groups(_loc(db))
+    assert g["East field"] == ["t-thunder"] and "t-thunder" not in g.get("A1", [])
+
+
+def test_a_stall_not_occupied_is_stale_not_a_place(on):
+    db = _db()
+    db.stall_assignments.rows[0]["data"]["status"] = "maintenance"
+    body = _loc(db)
+    g = _groups(body)
+    assert "A4" not in g and "t-done" in g[cv.NO_LOCATION]
+    unknown = next(x for x in body["groups"] if x["label"] == cv.NO_LOCATION)
+    assert unknown["stale_for_horse"]["horse-1"]["status"] == "maintenance"
+
+
+def test_an_active_turnout_past_its_end_time_today_is_stale(on):
+    from datetime import datetime, timezone
+    db = _db()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    db.seed("tasks", [{**_task("t-now", "custom", ["horse-3"]), "scheduled_at": now.isoformat()}])
+    db.pasture_schedules.rows[0]["data"]["end_time"] = "00:00"  # North field turnout ended at midnight
+    body = _loc(db, date=None)
+    g = _groups(body)
+    assert "North field" not in g and "t-now" in g[cv.NO_LOCATION]
+    assert body["location_basis"] == "current board"
+
+
+def test_another_days_locations_say_they_are_todays_board(on):
+    assert _loc(_db())["location_basis"] == "current board, not this day's"
+
+
+def test_stalls_with_one_number_in_two_areas_stay_apart(on):
+    db = _db()
+    db.stall_assignments.rows[0]["data"].update(stall_id="1", barn_area="Main")
+    db.seed("stall_assignments", [{"id": "s2", "barn_id": "barn-1",
+                                   "data": {"horse_name": "Bella", "stall_id": "1", "barn_area": "Annex"}}])
+    g = _groups(_loc(db))
+    assert g["Main · 1"] == ["t-feed", "t-done"] and g["Annex · 1"] == ["t-feed"]
+
+
+def test_a_removed_custodian_or_archived_horse_is_not_named(on):
+    db = _db()
+    next(h for h in db.horses.rows if h["id"] == "horse-3")["removed_custodian_user_ids"] = ["manager-1"]
+    db.seed("tasks", [{**_task("t-duke-brush", "custom", ["horse-3"]), "scheduled_at": AT}])
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["archived_at"] = "2026-10-01T00:00:00+00:00"
+    body = _get(db, "horse")
+    g = _groups(body)
+    assert "Duke" not in g and "Bella" not in g
+    assert "t-turn" not in body["occurrence_ids"]  # the board's own turnout filter: no turnout for a fenced horse
+    assert "t-duke-brush" in g[cv.NO_HORSE]  # the task stays on the board, as on /api/tasks; the horse is not named

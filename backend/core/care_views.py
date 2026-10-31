@@ -7,10 +7,15 @@ single read, so all three name the same occurrence ids with the same status and
 outcome; only the grouping differs.
 
 Location follows the barn's location board (routes/backlog.py,
-FF-18-R003): a stall assignment, or a turnout marked active, is where the horse
-is. A planned or weather-held turnout is a plan: it is shown beside the horse,
-never as its location. A horse with no recorded place is grouped under
-"Location not recorded"; nothing here makes up a stall. A task names horses of
+FF-18-R003): an occupied stall, or a turnout marked active, is where the horse
+is. A planned or weather-held turnout is a plan, shown beside the horse; a
+stall no longer occupied, or an active turnout whose end time has passed, is
+shown as stale; neither is its location. A horse with no recorded place, or
+whose only board name another horse of the barn shares, is grouped under
+"Location not recorded"; nothing here makes up a stall. Stalls are told apart
+by barn area. Locations are the board now: another day's view says so. The
+reader sees only horses they may read (removed custodians excluded) and the
+task board's own turnout filter. A task names horses of
 this barn only (the active barn's view), so a horse kept at another barn or
 living out is grouped by its own board entry here or not at all.
 
@@ -60,42 +65,82 @@ def _occurrence(task: Dict[str, Any], completion: Optional[Dict[str, Any]]) -> D
     return out
 
 
-async def _locations(db, barn_id: str, horses: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Each horse's actual place from the barn's location board, and any planned turnout beside it."""
+def _hhmm_passed(value: Any, now_local: datetime) -> bool:
+    try:
+        hh, mm = str(value).split(":")[:2]
+        return (now_local.hour, now_local.minute) > (int(hh), int(mm))
+    except (ValueError, TypeError):
+        return False
+
+
+async def _locations(db, barn_id: str, horses: Dict[str, Dict[str, Any]], *, is_today: bool, tz) -> Dict[str, Dict[str, Any]]:
+    """Each horse's actual place from the barn's location board, any planned turnout beside it, and
+    any recorded place that no longer holds (stale). A name another horse of the barn shares is
+    never used: such a horse is "not recorded" rather than put in someone else's stall."""
+    from core.facility_locations import OCCUPYING
     from routes.backlog import _location_board_payload
     q = {"barn_id": barn_id, "archived_at": {"$exists": False}}
     stalls = await db.stall_assignments.find(q, {"_id": 0}).to_list(500)
     pastures = await db.pasture_schedules.find(q, {"_id": 0}).to_list(500)
     board = _location_board_payload(share={"enabled": True}, stalls=stalls, pastures=pastures, owner_view=False)
-    by_name = {}
+    by_name: Dict[str, Dict[str, Any]] = {}
     for row in board.get("horse_locations") or []:
         key = str(row.get("horse_name") or "").strip().lower()
         if key:
             by_name[key] = row
+
+    def keys(h):
+        return {str(v).strip().lower() for v in (h.get("name"), h.get("barn_name")) if v and str(v).strip()}
+
+    everyone = await db.horses.find({"barn_id": barn_id, "archived_at": {"$exists": False}},
+                                    {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(5000)
+    seen: Dict[str, set] = {}
+    for h in everyone:
+        for k in keys(h):
+            seen.setdefault(k, set()).add(h["id"])
+    shared = {k for k, ids in seen.items() if len(ids) > 1}
+    now_local = datetime.now(timezone.utc).astimezone(tz)
+
     out: Dict[str, Dict[str, Any]] = {}
     for hid, horse in horses.items():
-        names = {str(v).strip().lower() for v in (horse.get("name"), horse.get("barn_name")) if v and str(v).strip()}
-        row = next((by_name[n] for n in names if n in by_name), None)
-        if row is None:
-            out[hid] = {"key": "none", "label": NO_LOCATION, "kind": "unknown", "planned": None}
+        own = keys(horse)
+        rows = [by_name[k] for k in sorted(own - shared) if k in by_name]
+        unknown = {"key": "none", "label": NO_LOCATION, "kind": "unknown", "planned": None, "stale": None}
+        if not rows:
+            out[hid] = {**unknown, "ambiguous_name": bool(own & shared & set(by_name))}
             continue
-        planned = row.get("planned_turnout")
-        if row.get("location_type") == "pasture" and row.get("planned"):
-            # Only a planned turnout and no stall: a plan, not a place.
-            out[hid] = {"key": "none", "label": NO_LOCATION, "kind": "unknown",
-                        "planned": {"pasture": row.get("pasture"), "status": row.get("status")}}
-            continue
-        if row.get("location_type") == "stall":
-            label = row.get("stall_id") or row.get("barn_area") or NO_LOCATION
-            out[hid] = {"key": f"stall:{label}", "label": label, "kind": "stall",
-                        "planned": {"pasture": planned.get("pasture"), "status": planned.get("status")} if planned else None}
+        planned = next(({"pasture": r["planned_turnout"].get("pasture"), "status": r["planned_turnout"].get("status")}
+                        for r in rows if r.get("planned_turnout")), None) or next(
+            ({"pasture": r.get("pasture"), "status": r.get("status")} for r in rows
+             if r.get("location_type") == "pasture" and r.get("planned")), None)
+        active = [r for r in rows if r.get("location_type") == "pasture" and not r.get("planned")]
+        stalls_here = [r for r in rows if r.get("location_type") == "stall"]
+        stale = None
+        for r in active:  # FF-18-R003: an active turnout is where the horse is, unless its end time has passed
+            if is_today and r.get("end_time") and _hhmm_passed(r["end_time"], now_local):
+                stale = {"pasture": r.get("pasture"), "reason": "turnout end time has passed"}
+                continue
+            label = r.get("pasture") or NO_LOCATION
+            out[hid] = {"key": f"pasture:{label}", "label": label, "kind": "pasture", "planned": None, "stale": None}
+            break
         else:
-            label = row.get("pasture") or NO_LOCATION
-            out[hid] = {"key": f"pasture:{label}", "label": label, "kind": "pasture", "planned": None}
+            occupying = [r for r in stalls_here if (r.get("status") or "occupied") in OCCUPYING]
+            if occupying:
+                r = occupying[0]
+                area, stall = r.get("barn_area") or "", r.get("stall_id") or ""
+                label = " · ".join(v for v in (area, stall) if v) or NO_LOCATION
+                out[hid] = {"key": f"stall:{area}|{stall}", "label": label, "kind": "stall", "planned": planned,
+                            "stale": stale}
+            else:
+                if stalls_here and stale is None:
+                    r = stalls_here[0]
+                    stale = {"stall": r.get("stall_id"), "status": r.get("status"), "reason": "stall is not occupied"}
+                out[hid] = {**unknown, "planned": planned, "stale": stale}
     return out
 
 
-async def build(db, engine, *, barn_id: str, tenant_id: str, view: str, date: Optional[str]) -> Dict[str, Any]:
+async def build(db, engine, *, user: Dict[str, Any], barn_id: str, tenant_id: str, view: str,
+                date: Optional[str]) -> Dict[str, Any]:
     from core.barn_clock import barn_zone, local_day_bounds
     from task_engine import iso, now_utc
     if view not in VIEWS:
@@ -108,16 +153,26 @@ async def build(db, engine, *, barn_id: str, tenant_id: str, view: str, date: Op
     now = now_utc()
     for t in tasks:
         t["status"] = engine._derive_status(t, now)
-    latest: Dict[str, Dict[str, Any]] = {}
+    from core import recovery_turnout  # the task board's own filter: no turnout for a horse the reader cannot read
+    tasks = await recovery_turnout.decorate(db, {**user, "barn_id": barn_id}, tasks)
+    from core import care_task_outcomes
+    standing: Dict[str, Dict[str, Any]] = {}
     for c in await db.task_completions.find({"tenant_id": tenant_id, "barn_id": barn_id,
                                              "task_id": {"$in": [t["id"] for t in tasks]}, "voided": {"$ne": True}},
-                                            {"_id": 0, "task_id": 1, "outcome": 1, "completed_at": 1}).to_list(5000):
-        if c["task_id"] not in latest or (c.get("completed_at") or "") > (latest[c["task_id"]].get("completed_at") or ""):
-            latest[c["task_id"]] = c
-    occurrences = {t["id"]: _occurrence(t, latest.get(t["id"])) for t in tasks}
+                                            {"_id": 0}).to_list(5000):
+        # The completion that closed the task wins; otherwise the latest progress record, by server time.
+        closes = care_task_outcomes.PROGRESS_FIELD not in c or not c.get(care_task_outcomes.PROGRESS_FIELD)
+        rank = (closes, c.get("server_received_at") or "")
+        prior = standing.get(c["task_id"])
+        if prior is None or rank > prior[0]:
+            standing[c["task_id"]] = (rank, c)
+    occurrences = {t["id"]: _occurrence(t, (standing.get(t["id"]) or (None, None))[1]) for t in tasks}
     horse_ids = sorted({h for t in tasks for h in (t.get("linked_horse_ids") or [])})
+    from core.horse_scope import horse_read_filter
     horses = {h["id"]: h for h in await db.horses.find(
-        {"id": {"$in": horse_ids}, "barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(1000)}
+        horse_read_filter({**user, "barn_id": barn_id}, {"id": {"$in": horse_ids}}),
+        {"_id": 0, "id": 1, "name": 1, "barn_name": 1, "status": 1, "deleted_at": 1, "archived_at": 1}).to_list(1000)
+        if not h.get("deleted_at") and not h.get("archived_at") and h.get("status") not in {"deleted", "inactive", "archived"}}
 
     groups: Dict[str, Dict[str, Any]] = {}
 
@@ -135,7 +190,8 @@ async def build(db, engine, *, barn_id: str, tenant_id: str, view: str, date: Op
                 h = horses[hid]
                 add(f"horse:{hid}", h.get("barn_name") or h.get("name") or "Horse", "horse", t["id"], horse_id=hid)
     elif view == "location":
-        places = await _locations(db, barn_id, horses)
+        is_today = start <= now < end
+        places = await _locations(db, barn_id, horses, is_today=is_today, tz=tz)
         for t in tasks:
             mine = [h for h in (t.get("linked_horse_ids") or []) if h in horses]
             if not mine:
@@ -144,9 +200,12 @@ async def build(db, engine, *, barn_id: str, tenant_id: str, view: str, date: Op
                 p = places[hid]
                 g_key = f"location:{p['key']}"
                 add(g_key, p["label"], p["kind"], t["id"])
-                planned = groups[g_key].setdefault("planned_for_horse", {})
                 if p.get("planned"):
-                    planned[hid] = p["planned"]
+                    groups[g_key].setdefault("planned_for_horse", {})[hid] = p["planned"]
+                if p.get("stale"):
+                    groups[g_key].setdefault("stale_for_horse", {})[hid] = p["stale"]
+                if p.get("ambiguous_name"):
+                    groups[g_key].setdefault("ambiguous_name_horse_ids", []).append(hid)
     else:
         user_ids = sorted({t["assignee_user_id"] for t in tasks if t.get("assignee_user_id")})
         names = {u["id"]: u.get("full_name") or "Staff member" for u in await db.users.find(
@@ -161,7 +220,11 @@ async def build(db, engine, *, barn_id: str, tenant_id: str, view: str, date: Op
             else:
                 add("unassigned", UNASSIGNED, "none", t["id"])
 
-    return {"view": view, "date": start.astimezone(tz).date().isoformat(), "timezone": str(getattr(tz, "key", tz)),
+    extra = {}
+    if view == "location":
+        # Locations are the board as it stands now; another day's work is grouped by today's places.
+        extra = {"location_basis": "current board" if start <= now < end else "current board, not this day's"}
+    return {**extra, "view": view, "date": start.astimezone(tz).date().isoformat(), "timezone": str(getattr(tz, "key", tz)),
             "occurrence_ids": sorted(occurrences), "occurrences": occurrences,
             "groups": sorted(groups.values(), key=lambda g: (g["kind"] in ("none", "unknown"), g["label"].lower()))}
 

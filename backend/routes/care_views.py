@@ -26,7 +26,8 @@ def build_router(*, db, get_current_user, engine=None) -> APIRouter:
         from task_engine import DEFAULT_TENANT_ID
         barn_id = resolve_barn_id(user)
         chosen = view or await views.preference(db, user_id=user["id"], barn_id=barn_id) or "horse"
-        return await views.build(db, engine, barn_id=barn_id, tenant_id=DEFAULT_TENANT_ID, view=chosen, date=date)
+        return await views.build(db, engine, user=user, barn_id=barn_id, tenant_id=DEFAULT_TENANT_ID, view=chosen,
+                                 date=date)
 
     @router.put("/care/views/preference")
     async def remember_view(body: dict = Body(...), user=Depends(get_current_user)):
