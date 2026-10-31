@@ -38,6 +38,9 @@ const termsForm = (t) => ({
   proposed_end_on: t?.proposed_end_on || "",
 });
 const fmtDay = (day) => (day ? fmtDate(`${day}T12:00:00`) : "");
+// The server refuses the same; checking here keeps the mistake out of a saved attempt.
+const termsProblem = (t) => (t?.starts_on && t?.proposed_end_on && t.proposed_end_on < t.starts_on
+  ? "The proposed end cannot be before the lease starts." : null);
 
 export function LeaseTermsSummary({ terms, options = [], className = "" }) {
   if (!terms) return null;
@@ -144,6 +147,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     e.preventDefault(); if (editor.disabled) return;
     const target = form.target.trim();
     if (!target) { toast.error("Enter the lessee's email or user id."); return; }
+    if (termsProblem(form.terms)) { toast.error(termsProblem(form.terms)); return; }
     setSaving(true);
     try {
       const body = { note: form.note || null, ends_at: endOfDayIso(form.ends_at), terms: termsBody(form.terms) };
@@ -180,6 +184,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
 
   const submitTerms = async (grant) => {
     if (termsFor?.id !== grant.id) return;
+    if (termsProblem(termsDraft)) { toast.error(termsProblem(termsDraft)); return; }
     setSaving(true);
     try {
       // The version the editor opened with, so terms recorded meanwhile are never overwritten.

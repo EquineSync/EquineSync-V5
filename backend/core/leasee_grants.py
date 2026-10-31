@@ -361,6 +361,26 @@ class TermsConflict(ValueError):
     """The grant changed (status or terms) since the editor read it."""
 
 
+def check_terms_writable(grant_row: Dict[str, Any], expected_version: Optional[int] = None,
+                         now: Optional[datetime] = None) -> None:
+    """Terms are recorded only on a pending or current grant, and only over
+    the version the editor opened. Raises TermsConflict otherwise."""
+    if expected_version is not None and expected_version != (grant_row.get("lease_terms_version") or 0):
+        raise TermsConflict("These lease terms changed since you opened them. Reload and try again.")
+    if grant_row.get("status") not in (STATUS_PENDING, STATUS_ACTIVE) or \
+            effective_status(grant_row, now) not in (STATUS_PENDING, STATUS_ACTIVE):
+        raise TermsConflict("Lease terms can be recorded only on a pending or current grant.")
+
+
+def lessee_view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The lessee's own view: the terms as they stand now, without earlier or
+    cleared versions from the history (FF-07-R002)."""
+    out = view(grant, now)
+    out["history"] = [{k: v for k, v in h.items() if k not in ("lease_terms", "previous_lease_terms")}
+                      for h in (out.get("history") or [])]
+    return out
+
+
 async def record_terms(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], terms: Optional[Dict[str, Any]],
                        expected_version: Optional[int] = None, request=None,
                        now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -370,11 +390,7 @@ async def record_terms(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], 
     never overwrites terms someone recorded meanwhile."""
     current = now or now_utc()
     version = grant_row.get("lease_terms_version") or 0
-    if expected_version is not None and expected_version != version:
-        raise TermsConflict("These lease terms changed since you opened them. Reload and try again.")
-    if grant_row.get("status") not in (STATUS_PENDING, STATUS_ACTIVE) or \
-            effective_status(grant_row, current) not in (STATUS_PENDING, STATUS_ACTIVE):
-        raise TermsConflict("Lease terms can be recorded only on a pending or current grant.")
+    check_terms_writable(grant_row, expected_version, current)
     stamped = _stamped_terms(terms, actor.get("id"), current)
     history = list(grant_row.get("history") or []) + [
         _history("terms_recorded", actor.get("id"), current, lease_terms=stamped,

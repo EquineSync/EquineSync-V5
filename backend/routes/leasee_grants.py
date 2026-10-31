@@ -245,7 +245,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         items = []
         for row in rows:
             horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})
-            items.append({**grants.view(row), "horse": horse})
+            items.append({**grants.lessee_view(row), "horse": horse})
         return {"items": items, "count": len(items), **_terms_context()}
 
     @router.post("/leasee-grants/expire-run")

@@ -78,3 +78,15 @@ test("the lessee's card shows the recorded terms and the notice", async () => {
   expect(await screen.findByTestId("lease-terms-summary")).toHaveTextContent("Agreement: Paper lease, barn office");
   expect(screen.getByTestId("my-leasee-record-only-notice")).toHaveTextContent(NOTICE);
 });
+
+test("an end before the start is caught here, so it never becomes a held attempt", async () => {
+  const { toast } = require("sonner");
+  render(<LeaseeGrantsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("leasee-grant-terms-hag_1"));
+  const end = screen.getByTestId("leasee-terms-proposed-end");
+  await userEvent.clear(end);
+  await userEvent.type(end, "2026-10-01");
+  await userEvent.click(screen.getByTestId("leasee-terms-save"));
+  expect(mockExecute).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledWith("The proposed end cannot be before the lease starts.");
+});

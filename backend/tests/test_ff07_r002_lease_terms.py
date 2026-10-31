@@ -213,9 +213,68 @@ def test_the_terms_command_records_through_the_editor_path_with_a_safe_receipt(_
             row = await db.horse_access_grants.find_one({"id": grant["id"]})
             assert row["lease_terms"]["uses_note"] == "Synthetic private uses note"
             assert row["lease_terms_version"] == 1 and row["status"] == "active"
+            # Mistakes and stale versions are rejected before the receipt is
+            # claimed, so nothing is left held pending (review finding 2).
             _, _, stale = await command(
                 "terms", "lease-terms-stale", {"grant_id": grant["id"], "terms": None, "expected_version": 0})
             assert stale.status_code == 409 and "changed since you opened" in stale.text, stale.text
+            backwards = {"starts_on": "2026-12-01", "proposed_end_on": "2026-11-01"}
+            _, _, bad = await command(
+                "terms", "lease-terms-backwards", {"grant_id": grant["id"], "terms": backwards, "expected_version": 1})
+            assert bad.status_code == 422, bad.text
+            _, _, bad_create = await command("create", "lease-create-backwards",
+                                             {"email": "later@example.test", "terms": backwards})
+            assert bad_create.status_code == 422, bad_create.text
+            for rid in ("lease-terms-stale", "lease-terms-backwards", "lease-create-backwards"):
+                assert not await db.registered_editor_command_receipts.find_one(
+                    {"request_id": rid, "state": "pending"}), rid
             assert (await db.horse_access_grants.find_one({"id": grant["id"]}))["lease_terms_version"] == 1
+            assert not await db.horse_access_grants.find_one({"grantee_email": "later@example.test"})
+            # A terms action whose inbox notice did not land can be repaired like create and revoke.
+            paths = {getattr(r, "path", "") for r in access_app(db, user).routes}
+            assert f"/editor-commands/{adapter}/terms/{{request_id}}/local-notices" in paths
 
     run_db(check)
+
+
+
+@pytest.mark.requires_mongo
+def test_a_lease_draft_with_terms_is_kept_in_the_account_copy(_require_mongo):
+    """The panel's draft now carries the terms editor (termsFor, termsDraft) and
+    the grant form's nested terms; the account copy accepts that shape."""
+    import httpx
+    from test_access_editor_recovery import access_app, access_seed, run_db
+    from test_input_recovery import config, encrypted  # noqa: F401  (config: autouse recovery settings)
+    from core.recovery_care_editors import SOURCE_VERSION
+
+    async def check(db):
+        await access_seed(db)
+        user = {"id": "owner", "barn_id": "barn", "role": "horse_owner"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(db, user)),
+                                     base_url="http://test") as client:
+            ctx = {"adapter": "care_editor_access_lease", "subject_id": "horse", "record_id": None,
+                   "source_version": SOURCE_VERSION}
+            opened = await client.post("/recovery-drafts/open", json=ctx)
+            assert opened.status_code == 200, opened.text
+            form = {"grant": {"target": "rider", "ends_at": "", "note": "", "terms": {**TERMS, "permitted_uses": ["riding"]}},
+                    "revokeFor": None, "revokeReason": "", "termsFor": {"id": "hag_1", "version": 2},
+                    "termsDraft": {**TERMS}}
+            saved = await client.put("/recovery-drafts/" + opened.json()["draft_id"],
+                                     json=encrypted(opened.json(), {"form": form, "baseVersion": "old",
+                                                                    "pendingCreate": None}))
+            assert saved.status_code == 200, saved.text
+
+    run_db(check)
+
+
+def test_the_lessee_view_shows_the_terms_now_not_earlier_or_cleared_ones():
+    db = fd08t._db()
+    gid = fd08t._grant(db, fd08t.OWNER, user_id="lessee-1", terms=TERMS).json()["grant"]["id"]
+    assert _terms(db, fd08t.OWNER, gid, terms={"permitted_uses": ["riding"]}, expected_version=1).status_code == 200
+    mine = fd08t._client(db, fd08t.LESSEE).get("/api/me/leasee-grants").json()["items"][0]
+    assert mine["lease_terms"]["permitted_uses"] == ["riding"] and mine["lease_terms"]["uses_note"] is None
+    assert [h["event"] for h in mine["history"]] == ["granted", "terms_recorded"]
+    assert "Weekends only" not in str(mine["history"]) and "barn office" not in str(mine["history"])
+    # The grantor keeps the full record.
+    theirs = fd08t._client(db, fd08t.OWNER).get("/api/horses/h-bella/leasee-grants").json()["items"][0]
+    assert theirs["history"][-1]["previous_lease_terms"]["uses_note"] == "Weekends only"
