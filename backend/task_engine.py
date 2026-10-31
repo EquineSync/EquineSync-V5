@@ -55,6 +55,26 @@ OWNER_VISIBLE_CATEGORIES = {"medication", "farrier", "vet", "rehab", "feed"}
 OWNER_VISIBLE_EVENT_TYPES = {
     "task.completed",  # filtered further by category at query time
 }
+# Founder, 31 Oct 2026 15:21Z: owners see every care item and task on their horse. The owner timeline shows
+# every task category and these events. Notes and reasons stay only where they already reached owners
+# (completions in OWNER_VISIBLE_CATEGORIES) until the reviewed notes release; a custom task's free-text title
+# on a newly visible event is withheld the same way (it was written when owners never saw it).
+OWNER_TIMELINE_EVENT_TYPES = {
+    "task.created", "task.completed", "task.skipped", "task.partial_recorded", "task.voided",
+    "task.outcome_corrected", "task.reassigned",
+}
+_HELD_SNAPSHOT_TEXT = ("notes", "reason", "voided_reason", "correction_reason")
+
+
+def owner_timeline_view(event: Dict[str, Any]) -> Dict[str, Any]:
+    """One task event as the owner side sees it."""
+    already = event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES
+    if already:
+        return event
+    snap = {k: v for k, v in (event.get("payload_snapshot") or {}).items() if k not in _HELD_SNAPSHOT_TEXT}
+    if event.get("category") == "custom":
+        snap["title"] = None
+    return {**event, "payload_snapshot": snap}
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1462,11 +1482,12 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             if horse_id not in await barn_scope.own_horse_ids(db, user, barn_id):
                 raise HTTPException(404, "Horse not found")
             owner_view = True
-        if owner_view or user.get("role") == "horse_owner":
-            q["event_type"] = {"$in": list(OWNER_VISIBLE_EVENT_TYPES)}
-            q["category"] = {"$in": list(OWNER_VISIBLE_CATEGORIES)}
+        owner = owner_view or user.get("role") == "horse_owner"
+        if owner:
+            q["event_type"] = {"$in": sorted(OWNER_TIMELINE_EVENT_TYPES)}
+            q["category"] = {"$in": list(CATEGORIES)}  # task categories only, never an internal stream
         items = await db.task_events.find(q, {"_id": 0}).sort("occurred_at", -1).to_list(min(limit, 500))
-        return {"items": items}
+        return {"items": [owner_timeline_view(e) for e in items] if owner else items}
 
     @router.get("/staff/{user_id}/activity")
     async def staff_activity(user_id: str, user=Depends(get_current_user),

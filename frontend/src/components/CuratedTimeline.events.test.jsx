@@ -1,0 +1,26 @@
+// Founder, 31 Oct 2026 15:21Z: owners see every care task, so each kind of event says what happened.
+import React from 'react';
+import {render,screen} from '@testing-library/react';
+let mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
+jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));
+jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn()},activeBarn:{get:()=>mockActor.barn_id}}));
+import {api} from '../lib/api';
+import CuratedTimeline from './CuratedTimeline';
+const ev=(id,event_type,category,snap)=>({id,subject_horse_ids:['horse'],event_type,category,occurred_at:'2026-10-31T12:00:00Z',payload_snapshot:snap});
+
+test('every event kind reads as what happened, and a withheld title falls back to its category',async()=>{
+  api.get.mockResolvedValue({data:{items:[
+    ev('a','task.created','turnout_out',{title:'AM turnout'}),
+    ev('b','task.skipped','stall_clean',{title:'Stall clean'}),
+    ev('c','task.voided','medication',{title:'Bute'}),
+    ev('d','task.outcome_corrected','medication',{title:'Bute pm',after:'refused'}),
+    ev('e','task.partial_recorded','rehab',{title:'Hand walk'}),
+    ev('f','task.reassigned','feed',{title:'PM feed'}),
+    ev('g','task.created','custom',{title:null}),
+    ev('h','task.completed','feed',{title:'AM feed',outcome:'done'}),
+  ]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  for(const text of ['AM turnout scheduled','Stall clean skipped','Bute completion withdrawn by the barn','Bute pm corrected to refused',
+    'Hand walk partially completed','PM feed reassigned','Task scheduled','AM feed completed'])
+    expect(await screen.findByText(text)).toBeInTheDocument();
+});

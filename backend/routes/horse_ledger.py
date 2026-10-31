@@ -942,6 +942,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return True
         return uid in (horse.get("secondary_owner_ids") or [])
 
+    async def _owner_side_reader(user, horse) -> Optional[str]:
+        """Founder, 31 Oct 2026 15:21Z: the owner side reads every care item on the horse.
+        Returns "owner" (the direct owner, who has read notes since FD-28), "owner_side" (a linked
+        owner record or a minor owner's verified guardian: notes held until the reviewed notes
+        release), or None for barn staff, who keep their own gate. Anyone else is refused."""
+        role = (user.get("role") or "").strip().lower()
+        if role in _STAFF_CREATE_ROLES:
+            _require_check_creator(user, horse)
+            return None
+        if _owner_of(user, horse):
+            return "owner"
+        from core.care_item_instructions import speaks_for_horse
+        if await speaks_for_horse(db, user, horse, horse["barn_id"]):
+            return "owner_side"
+        if role == "horse_owner":
+            raise HTTPException(404, "Horse not found")
+        _require_check_creator(user, horse)  # 403, as before, for other roles
+        return None
+
+    _HELD_CHECK_FIELDS = ("notes", "payload")
+    _HELD_ALERT_FIELDS = ("resolution_note",)
+
     # ---------------- PATCH care-profile (section-scoped) ----------------
     def _validate_care_profile_body(body: Any):
         """Shared by the section PATCH and the reasoned care-plan change
@@ -2021,13 +2043,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                 check_type: Optional[str] = None,
                                 user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
-        # FD-28: the horse's owner reads daily checks; staff need an in-barn role.
-        role = (user.get("role") or "").strip().lower()
-        if role == "horse_owner":
-            if not _owner_of(user, horse):
-                raise HTTPException(404, "Horse not found")
-        else:
-            _require_check_creator(user, horse)  # any in-barn staff role
+        # FD-28 and the founder's 31 Oct ruling: the owner side reads daily checks; staff need an in-barn role.
+        reader = await _owner_side_reader(user, horse)
         q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": horse["barn_id"]}
         if check_type is not None:
             if check_type not in _CHECK_TYPES:
@@ -2036,6 +2053,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         limit = max(1, min(int(limit or 20), 100))
         rows = await db.horse_daily_check_logs.find(q, _CHECK_READ_PROJECTION) \
             .sort("checked_at", -1).to_list(limit)
+        if reader == "owner_side":  # notes held until the reviewed notes release
+            rows = [{k: v for k, v in r.items() if k not in _HELD_CHECK_FIELDS} for r in rows]
         return _scrub_strings({"items": rows})
 
     @router.patch("/horse-ledger/{horse_id}/daily-checks/{check_id}")
@@ -2158,19 +2177,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           limit: int = 20,
                           user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
-        # FD-28: the horse's owner reads alerts; staff need an in-barn role.
-        role = (user.get("role") or "").strip().lower()
-        if role == "horse_owner":
-            if not _owner_of(user, horse):
-                raise HTTPException(404, "Horse not found")
-        else:
-            _require_check_creator(user, horse)  # any in-barn staff role
+        # FD-28 and the founder's 31 Oct ruling: the owner side reads alerts; staff need an in-barn role.
+        reader = await _owner_side_reader(user, horse)
         if status is not None and status not in _ALERT_STATUS_FILTERS:
             raise HTTPException(422, "status filter invalid.")
         q = {"horse_id": horse_id, "barn_id": horse["barn_id"], **_alert_status_q(status)}
         limit = max(1, min(int(limit or 20), 100))
         rows = await db.horse_ledger_alerts.find(q, {"_id": 0}) \
             .sort([("severity_rank", -1), ("last_seen_at", -1)]).to_list(limit)
+        if reader == "owner_side":  # notes held until the reviewed notes release
+            rows = [{k: v for k, v in r.items() if k not in _HELD_ALERT_FIELDS} for r in rows]
         return _scrub_strings({"items": rows})
 
     @router.patch("/horse-ledger/{horse_id}/alerts/{alert_id}")
@@ -2279,12 +2295,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           before: Optional[str] = None,
                           user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
-        role = (user.get("role") or "").strip().lower()
-        if role == "horse_owner":
-            if not _owner_of(user, horse):
-                raise HTTPException(404, "Horse not found")
-        else:
-            _require_check_creator(user, horse)
+        await _owner_side_reader(user, horse)  # the history carries no notes for anyone
         limit = max(1, min(int(limit or 50), 200))
         cap = limit * 3  # over-fetch each source so the merged window covers `limit`.
         barn_id = horse["barn_id"]

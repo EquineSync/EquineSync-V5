@@ -36,11 +36,23 @@ const fmtFollowUp = (raw) => {
   } catch { return null; }
 };
 
+// Founder, 31 Oct 2026 15:21Z: owners see every care task, so each kind of event says what happened.
+const EVENT_PHRASING = {
+  "task.created":           () => "scheduled",
+  "task.skipped":           () => "skipped",
+  "task.partial_recorded":  () => "partially completed",
+  "task.voided":            () => "completion withdrawn by the barn",
+  "task.reassigned":        () => "reassigned",
+  "task.outcome_corrected": (snap) => `corrected to ${OUTCOME_PHRASING[snap.after] || "a new outcome"}`,
+};
+
 const phrase = (ev) => {
   const cat = CATEGORY_META[ev.category];
   if (!cat) return ev.payload_snapshot?.title || "Care update";
   const snap = ev.payload_snapshot || {};
   const title = snap.title || cat.label;
+  const byEvent = EVENT_PHRASING[ev.event_type];
+  if (byEvent) return `${title} ${byEvent(snap)}`;
   const outcome = snap.outcome;
   const verb = outcome ? OUTCOME_PHRASING[outcome] || "completed" : "completed";
   return `${title} ${verb}`;
@@ -71,9 +83,10 @@ const groupByDay = (items) => {
 };
 
 /**
- * Curated owner-visible timeline. When current user is `horse_owner`,
- * the backend already filters to {medication, farrier, vet, rehab, feed}
- * completed events only. Pass `owner_view=true` for explicit signal.
+ * Owner-visible timeline. For the owner view the backend returns every task
+ * category and event (founder, 31 Oct 2026), holding notes and custom titles on
+ * events owners never saw before (task_engine.owner_timeline_view). Pass
+ * `owner_view=true` for explicit signal.
  */
 export default function CuratedTimeline({ horseId, limit = 40, ownerView = true }) {
   const { user } = useAuth() || {};
