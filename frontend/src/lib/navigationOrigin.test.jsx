@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import BackLink from "../components/BackLink";
 import { PageHeader } from "../components/Primitives";
-import { NavigationOriginTracker, resetNavigationOrigins, returnTargetFor, safeReturnTarget } from "./navigationOrigin";
+import { NavigationOriginTracker, originIdentity, resetNavigationOrigins, returnTargetFor, safeReturnTarget } from "./navigationOrigin";
 
 function Where() { const l = useLocation(); return <output data-testid="where">{l.pathname}{l.search}</output>; }
 function Go() {
@@ -88,12 +88,28 @@ test("an origin from another signed-in user or role is forgotten", () => {
   expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
 });
 
-test("the session re-read on browser back/forward (no user for a moment) keeps the origins", () => {
+test("the session re-read on browser back/forward (identity unknown for a moment) keeps the origins", () => {
+  const { rerender } = render(<App />);
+  fireEvent.click(screen.getByText("Arena availability"));
+  act(() => rerender(<App identity={undefined} />));
+  act(() => rerender(<App identity="user-1:manager" />));
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
+});
+
+test("signing out forgets the origins, even when the same person signs back in", () => {
   const { rerender } = render(<App />);
   fireEvent.click(screen.getByText("Arena availability"));
   act(() => rerender(<App identity={null} />));
   act(() => rerender(<App identity="user-1:manager" />));
-  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
+  expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
+});
+
+test("the identity is unknown while the session is read, and names the user, role and barn", () => {
+  const user = { id: "u1", role: "barn_owner", barn_id: "barn-x" };
+  expect(originIdentity({ user, loading: true })).toBeUndefined();
+  expect(originIdentity({ user: null, loading: false })).toBeNull();
+  expect(originIdentity({ user, loading: false })).toBe("u1:barn_owner:barn-x");
+  expect(originIdentity({ user, loading: false, barnId: "barn-y" })).toBe("u1:barn_owner:barn-y");
 });
 
 test("Back to the page opened from goes back through history, adding no entry", () => {

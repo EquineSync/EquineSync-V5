@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { BrowserRouter, Link, Route, Routes, useNavigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "../context/AuthContext";
 import { api, sessionIdentity, tokens } from "./api";
-import { NavigationOriginTracker, resetNavigationOrigins } from "./navigationOrigin";
+import { NavigationOriginTracker, originIdentity, resetNavigationOrigins } from "./navigationOrigin";
 import BackLink from "../components/BackLink";
 
 // The real session provider re-reads the session on every browser back and
@@ -14,7 +14,7 @@ jest.mock("../native/storeBilling", () => ({ configureStoreBilling: jest.fn(), l
 jest.mock("./analytics", () => ({ EVENTS: {}, resetAnalytics: jest.fn(), setRoleContext: jest.fn(), track: jest.fn() }));
 
 const owner = { id: "a", full_name: "Bailey", role: "barn_owner", barn_id: "barn-a" };
-function Tracker() { const { user } = useAuth(); return <NavigationOriginTracker identity={user?.id ? `${user.id}:${user.role}` : null} />; }
+function Tracker() { const { user, loading } = useAuth(); return <NavigationOriginTracker identity={originIdentity({ user, loading })} />; }
 function Gate({ children }) { const { user, loading } = useAuth(); if (loading) return <p>Confirming</p>; return user ? children : <p>Sign in</p>; }
 function BrowserBack() { const navigate = useNavigate(); return <button onClick={() => navigate(-1)}>browser back</button>; }
 

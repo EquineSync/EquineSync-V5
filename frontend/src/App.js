@@ -97,7 +97,8 @@ import RoleIntake from "./pages/RoleIntake";
 import { resolvePostLoginPath, SETUP_ROUTE } from "./lib/roleLanding";
 import { api } from "./lib/api";
 import { EVENTS, track, trackPage } from "./lib/analytics";
-import { NavigationOriginTracker } from "./lib/navigationOrigin";
+import { activeBarn } from "./lib/api";
+import { NavigationOriginTracker, originIdentity } from "./lib/navigationOrigin";
 import DashboardResolver from "./features/dashboards/DashboardResolver";
 import FacilityDashboard from "./features/dashboards/FacilityDashboard";
 import ManagerDashboard from "./features/dashboards/ManagerDashboard";
@@ -199,8 +200,8 @@ const SetupProtected = ({ children }) => {
 
 // FF-01-R002: where each in-app page was opened from, for the app-wide Back.
 const OriginTracker = () => {
-  const { user } = useAuth();
-  return <NavigationOriginTracker identity={user?.id ? `${user.id}:${user.role || ""}` : null} />;
+  const { user, loading } = useAuth();
+  return <NavigationOriginTracker identity={originIdentity({ user, loading, barnId: activeBarn.get() })} />;
 };
 
 // Route templates only (record ids become ":id"; query strings are dropped).

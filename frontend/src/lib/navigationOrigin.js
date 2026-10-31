@@ -7,25 +7,26 @@ import { safeLoginReturnPath } from "./loginReturn";
 // the feature's home; never to an outside page or one this user cannot open.
 // Origins live only in memory, keyed by React Router's history key, so the
 // browser's own back and forward keep each entry's origin. A reload or a barn
-// switch (a full page load) clears them; so does another signed-in identity.
-// Each origin also records how many history entries back it is, so Back
-// returns through history (the entry comes back as it was) instead of adding one.
+// switch (a full page load) clears them; so do signing out and any change of
+// signed-in user, role or barn. Each origin also records how many history
+// entries back it is, so Back returns through history (the same address and
+// link state; the page reloads its data) instead of adding an entry. Two
+// navigations in one handler are counted as one step (rare, stays in the app).
 const MAX_ORIGINS = 200;
 const origins = new Map();
 let last = null;
-let lastIdentity = null;
+let lastIdentity;
 
 const pathOnly = (path) => String(path || "").split(/[?#]/)[0].replace(/\/$/, "") || "/";
 
-// `identity` is the signed-in user and role, or null while signed out or while
-// the session is re-read (the app re-reads it on every browser back/forward):
-// only a different signed-in identity clears the origins.
+// `identity` is the signed-in user, role and barn, null when signed out, and
+// undefined while the session is being read (the app re-reads it on every
+// browser back/forward): an unknown identity changes nothing, any other change
+// (signing out included) clears the origins.
 export const recordNavigation = ({ key, path, type, identity, state }) => {
-  if (identity && identity !== lastIdentity) {
-    if (lastIdentity) {
-      origins.clear();
-      last = null;
-    }
+  if (identity !== undefined && identity !== lastIdentity) {
+    origins.clear();
+    last = null;
     lastIdentity = identity;
   }
   if (last && last.key !== key) {
@@ -43,12 +44,16 @@ export const recordNavigation = ({ key, path, type, identity, state }) => {
   last = { key, path };
 };
 
+// The identity the tracker is given: unknown while the session is read.
+export const originIdentity = ({ user, loading, barnId }) => (loading ? undefined
+  : user?.id ? `${user.id}:${user.role || ""}:${barnId || user.barn_id || ""}` : null);
+
 export const originFor = (key) => origins.get(key) || null;
 
 export const resetNavigationOrigins = () => {
   origins.clear();
   last = null;
-  lastIdentity = null;
+  lastIdentity = undefined;
 };
 
 // A return target is a local application page (the sign-in return rules) that
