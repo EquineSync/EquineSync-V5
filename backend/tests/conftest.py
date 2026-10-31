@@ -113,11 +113,14 @@ TEST_ENV_DEFAULTS = {
     # dependent failures; tests that exercise it enable it explicitly.
     "RATE_LIMIT_ENABLED": "false",
     # The session TestClient outlives per-test audit-store monkeypatches, so a
-    # loop that writes a ``job.*`` audit row (``audit.job_pass``) would land it
-    # in whichever test's fake store is patched in at that moment. Both such
-    # loops are opt-in; direct/manual dunning and email-pass tests still run.
+    # loop that writes an audit row would land it in whichever test's fake
+    # store is patched in at that moment. Every such loop is opt-in; direct
+    # and manual tests of each pass still run. test_ci_environment_defaults.py
+    # keeps this list complete.
     "DISABLE_DUNNING_TICK": "true",
     "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER": "true",
+    "DISABLE_RETENTION_JOB": "true",
+    "DISABLE_COMMUNITY_HELP_ESCALATION": "true",
     # Inline AI originals now require explicit encrypted custody before dispatch.
     # Synthetic fixtures only: never a generated or production fallback key.
     "INPUT_RECOVERY_ENABLED": "true",
