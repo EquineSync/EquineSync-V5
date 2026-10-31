@@ -419,3 +419,16 @@ def test_a_twin_opening_is_tried_when_the_first_at_that_time_is_held(on):
                                             "starts_on": TODAY.isoformat(), "ends_on": None, "status": "active"}]
     offered = {(o["opening_id"], o["selection"]["proposed_date"]) for o in client.get(f"{ROOT}/{pid}/options").json()["options"]}
     assert ("o-b", day.isoformat()) in offered
+
+
+def test_the_lessons_own_booking_never_conflicts_with_its_move_but_a_stale_link_does(on):
+    db, _, client = setup()
+    own = {"id": "own", "barn_id": "barn", "data": {"date": DAY, "arena_name": "Indoor", "start_time": "11:00", "end_time": "12:00",
+                                                    "status": "lesson", "title": "This lesson", "lesson_id": "lesson",
+                                                    "lesson_start": f"{DAY}T10:00:00+00:00"}}
+    db.arena_schedule_blocks.rows = [own]
+    pid = held(client)
+    view = client.get(f"{ROOT}/{pid}/apply").json()
+    assert view["can_apply"] is True and "arena_agreement_required" not in view["blockers"]
+    own["data"]["lesson_start"] = f"{DAY}T09:00:00+00:00"  # linked at another start: no longer provably this lesson's
+    assert "arena_agreement_required" in client.get(f"{ROOT}/{pid}/apply").json()["blockers"]

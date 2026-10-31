@@ -238,3 +238,23 @@ def test_the_lesson_schedule_lane_follows_its_switch_for_trainers_only():
     assert state("trainer", ON) == "not_activated"
     assert state("trainer", {**ON, "AI_FEATURES": "lane_registry,assistant_lesson_schedule"}) == "available"
     assert state("barn_manager", {**ON, "AI_FEATURES": "lane_registry,assistant_lesson_schedule"}) is None
+
+
+
+def test_only_the_lesson_schedule_lane_may_reach_a_reserved_decision_and_only_a_schedule_change():
+    """A schedule change is reserved (FF-38-R009). The one exception is T4: the lesson's own trainer
+    applies an AI proposal with confirm_apply after the full recheck (founder A23). Widening this
+    table, or any lane declaring a reserved decision outside it, fails here."""
+    registry = ai_lanes.registry()
+    reserved = set(registry["reserved_decisions"])
+    assert "schedule_change" in reserved
+    assert {lane: set(rules) for lane, rules in registry["reserved_exceptions"].items()} == {
+        "lesson_schedule_proposal": {"schedule_change"}}
+    assert "confirm_apply" in registry["reserved_exceptions"]["lesson_schedule_proposal"]["schedule_change"]
+    for lane in registry["lanes"]:
+        reaches = set(lane["reaches_reserved"])
+        assert reaches <= reserved, lane["id"]
+        assert reaches == set(registry["reserved_exceptions"].get(lane["id"], {})), lane["id"]
+    by_id = {lane["id"]: lane for lane in registry["lanes"]}
+    assert by_id["lesson_schedule_proposal"]["reaches_reserved"] == ["schedule_change"]
+    assert by_id["lesson_schedule_proposal"]["roles"] == ["trainer"]

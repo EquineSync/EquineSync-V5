@@ -25,6 +25,16 @@ RESERVED_DECISIONS = (
     "payment_or_debt_decision", "message_send", "access_control_change",
     "schedule_change", "health_score",
 )
+# The only lanes that may reach a reserved decision, and how. Each lane declares what it
+# reaches in "reaches_reserved"; tests pin this table exactly, so widening it is a reviewed
+# change here, never a new effect name that happens not to match.
+RESERVED_EXCEPTIONS = {
+    "lesson_schedule_proposal": {
+        "schedule_change": ("Only through the lesson's own teaching trainer's one confirmation (confirm_apply) after the full "
+                            "guardian, arena and participant recheck, with no override; the move is the scheduling route's "
+                            "own write, recorded as AI-proposed and trainer-applied (founder A23, 27 Oct 2026; FF-38-R007)."),
+    },
+}
 
 PROVIDER = "openai"
 SHARED_DAILY_BUDGET = "ai_usage_daily (per barn): jobs, estimated tokens, source bytes"
@@ -105,7 +115,7 @@ def _admitted() -> List[Dict[str, Any]]:
          "task": "Turn a schedule note into a proposed new time for one lesson, offer up to three other clear times from the trainer's own openings, and let the lesson's own trainer apply one after a full guardian, arena and participant recheck. Nothing is sent.",
          "source_types": ["lesson_schedule"], "tools": [], "output_schema": "schedule candidates; options as reviewed selections",
          "reviewer": "the lesson's own trainer, who applies with one confirmation", "roles": ["trainer"],
-         "effect": "proposal_applied_by_trainer_after_recheck", "release_stage": "staging",
+         "effect": "proposal_applied_by_trainer_after_recheck", "reaches_reserved": ["schedule_change"], "release_stage": "staging",
          "activation": "AI_FEATURES=assistant_lesson_schedule", "manual_path": "/lessons", "entry": "/lessons"},
         # FF-38-R011, Owner package O1 (founder B20/B25/B26c, 27 Oct 2026).
         {"id": "horse_week_summary", "label": "Your horse's week",
@@ -267,8 +277,11 @@ def role_experiences() -> Dict[str, List[str]]:
 
 
 def registry() -> Dict[str, Any]:
-    return {"lanes": _admitted(), "not_admitted": [dict(row) for row in NOT_ADMITTED],
-            "reserved_decisions": list(RESERVED_DECISIONS), "role_experiences": role_experiences(),
+    lanes = [{"reaches_reserved": [], **lane} for lane in _admitted()]
+    return {"lanes": lanes, "not_admitted": [dict(row) for row in NOT_ADMITTED],
+            "reserved_decisions": list(RESERVED_DECISIONS),
+            "reserved_exceptions": {lane: dict(rules) for lane, rules in RESERVED_EXCEPTIONS.items()},
+            "role_experiences": role_experiences(),
             "device_capabilities": [dict(row) for row in DEVICE_CAPABILITIES]}
 
 

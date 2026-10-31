@@ -7,7 +7,10 @@ AI dependencies and writes nothing.
 
 * Guardian rules: the lesson's students (resolved by the caller, who knows the
   rider and student-profile rules) through the lesson-ready workflow gate.
-* Arena: the proposed booking against the barn's arena schedule blocks.
+* Arena: the proposed booking against the barn's arena schedule blocks, leaving out the
+  lesson's own booking at its current time (a block whose ``data.lesson_id`` is this lesson
+  and whose ``data.lesson_start`` is its current start, the link core/lesson_arena reads),
+  so a lesson never conflicts with itself. A booking linked at another start still counts.
 * Participants: recorded trainer, horse and rider conflicts
   (core/schedule_participant_availability; unknown is never clear).
 
@@ -28,6 +31,12 @@ GUARDIAN = "guardian_agreement_required"
 ARENA = "arena_agreement_required"
 
 
+def _own_booking(row: Dict[str, Any], lesson: Dict[str, Any]) -> bool:
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    return (isinstance(data.get("lesson_id"), str) and data["lesson_id"] == lesson.get("id")
+            and bool(data.get("lesson_start")) and data.get("lesson_start") == lesson.get("start_time"))
+
+
 async def recheck(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: Dict[str, Any], *,
                   students: List[Dict[str, Any]], scope_reference: str, policy_version: str, action: str) -> Dict[str, Any]:
     from core import schedule_participant_availability as participant_availability
@@ -44,7 +53,7 @@ async def recheck(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data:
     rows = await db.arena_schedule_blocks.find(barn_filter(actor), {"_id": 0}).sort("id", 1).limit(ARENA_ROW_LIMIT + 1).to_list(ARENA_ROW_LIMIT + 1)
     if len(rows) > ARENA_ROW_LIMIT:
         raise HTTPException(409, "Arena review exceeds its safe bound. Review the arena schedule manually.")
-    arena = _classify_arena_conflicts(arena_data, rows)
+    arena = _classify_arena_conflicts(arena_data, [row for row in rows if not _own_booking(row, lesson)])
     participants = await participant_availability.assess(db, actor, lesson, arena_data)
     blocked = []
     if gate["decision"] != DECISION_ALLOW:
