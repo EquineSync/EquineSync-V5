@@ -74,7 +74,7 @@ export default function ArenaSchedule() {
 
   const [note, setNote] = useState("");
   const [baseVersion, setBaseVersion] = useState("");
-  const editor = useOperationalRecovery({adapter:"onboarding_operations",subjectId:"arena-share",action:"arena-share",form:{note,title:board?.share?.title || "Arena Schedule"},setForm:value=>setNote(value.note || ""),emptyForm:{note:"",title:"Arena Schedule"},baseVersion,setBaseVersion,enabled:canPublish,label:"Arena Schedule sharing note",
+  const editor = useOperationalRecovery({adapter:"onboarding_operations",subjectId:"arena-share",action:"arena-share",form:{note,title:board?.share?.title || "Arena Schedule"},setForm:value=>setNote(value.note || ""),emptyForm:{note:"",title:"Arena Schedule"},baseVersion,setBaseVersion,enabled:canPublish && Boolean(baseVersion) && Boolean(board),label:"Arena Schedule sharing note",
     onLock:()=>{setBoard(null);setNote("");},onSuccess:async result=>{setBaseVersion(result.source_version || "");toast.success("Sharing settings saved");await load();} });
   const sharing = editor.busy;
   const editorRef=useRef(editor);editorRef.current=editor;
@@ -103,11 +103,14 @@ export default function ArenaSchedule() {
   }, [canManage, capture, requestConfig]);
 
   useEffect(() => { load(); }, [load]);
+  // Load the current source before recovery starts (it is enabled only once baseVersion and the board are
+  // here), so the loaded note and title are its baseline, not an unsaved edit. A retained draft is restored
+  // over them when recovery starts.
   useEffect(() => {
-    if (!canPublish || !editor.recovery.ready || baseVersion) return;
+    if (!canPublish || baseVersion) return;
     const active=editorRef.current,current=active.capture();
-    api.get("/onboarding/sources/arena-share",active.requestConfig).then(r=>{if(current()){setBaseVersion(r.data.source_version);if(!editorRef.current.recovery.restored && !editorRef.current.recovery.dirty)setNote(r.data.data?.note || "");}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Retain your note and refresh before publishing.");});
-  },[canPublish,editor.recovery.ready,baseVersion]);
+    api.get("/onboarding/sources/arena-share",active.requestConfig).then(r=>{if(current()){setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Retain your note and refresh before publishing.");});
+  },[canPublish,baseVersion]);
 
 
   const rows = useMemo(() => {
@@ -199,7 +202,7 @@ export default function ArenaSchedule() {
             <div className="flex-1">
               <div className="label-eyebrow-muted mb-1.5">Owner note</div>
               <textarea
-                disabled={editor.disabled}
+                disabled={editor.disabled || !baseVersion}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
