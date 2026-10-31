@@ -1,0 +1,167 @@
+"""A barn ends one person's staff membership there (FF-22-R008 offboarding; Identity).
+
+Founder decision, 2026-10-31T10:24Z: ending a staff member whose home barn is
+this barn moves them to a private workspace of their own. They keep their
+login and history, can be invited back or join another barn, and nothing is
+deleted. A member whose home is elsewhere loses only this barn.
+
+What ``end_barn_staff_membership`` does, for one person in one barn:
+
+- Their staff membership rows here end (kept, with ``ended_at``,
+  ``ended_reason``, ``ended_by``). A later invite reactivates the same row
+  (``account_memberships.upsert_invite_membership`` unsets the ending). Rows of
+  other kinds here (rider, parent, owner) stay.
+- Home barn: the account moves to its FD-44 private workspace
+  (``barn_joining.signup_workspace_fields``) with ``previous_workspace_id``, the
+  membership mirror follows it, and its sessions end (refresh tokens revoked,
+  ``session_version`` bumped) so the next sign-in lands in the workspace. Its
+  role is kept.
+- Grants in this barn, under the 25 Oct 2026 grantor rule for an ended
+  grantor (core/account_lifecycle._staff_grant_queries, barn-scoped): every
+  staff grant they received here; lesson cover and trainer billing-program
+  grants they gave here; delegations given or received here. Invoice authority
+  and draft preparation they gave follow the grantee and stay. Owner horse
+  grants (leases, ledger viewers) are not staff grants and are not touched.
+- A second barn needs nothing for sessions: every request re-checks the
+  membership (core/active_barn), so the barn drops out on the next one.
+
+Behind ``IDENTITY_FEATURES=barn_staff_end``. Barn management of the barn only;
+nobody ends themselves or the barn's recorded owner. Safe to repeat: a second
+call finds no membership and changes nothing.
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Mapping, Optional
+
+from core import audit, barn_scope
+from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATUS_ENDED, SOURCE_USERS_MIRROR,
+                                      backfill_account_memberships_from_users)
+from core.tenancy import resolve_barn_id
+
+ENV_VAR = "IDENTITY_FEATURES"
+FEATURE = "barn_staff_end"
+ENDED_REASON = "staff_ended_by_barn"
+HOME_BARN = "home_barn"
+SECOND_BARN = "second_barn"
+ENDED = "ended"
+NOT_A_MEMBER = "not_a_member"
+STAFF_ROLES = sorted(barn_scope.BARN_STAFF_ROLES)
+
+
+class BarnStaffEndDisabled(RuntimeError):
+    """The switch is off."""
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def _in_barn(barn_id: str) -> Dict[str, Any]:
+    """A membership row of this barn (as core/horse_moves): account_id only
+    counts when the row has no barn_id."""
+    return {"$or": [{"barn_id": barn_id}, {"barn_id": None, "account_id": barn_id}]}
+
+
+def _role(user: Dict[str, Any]) -> str:
+    return str((user or {}).get("role") or "").strip().lower()
+
+
+def _is_home_staff(person: Dict[str, Any], barn_id: str) -> bool:
+    from core.barn_joining import in_private_workspace
+    return (not in_private_workspace(person) and resolve_barn_id(person) == barn_id
+            and _role(person) in barn_scope.BARN_STAFF_ROLES)
+
+
+async def _staff_rows_here(db, person: Dict[str, Any], barn_id: str) -> List[str]:
+    rows = await db.account_memberships.find(
+        {"user_id": person["id"], "membership_status": MEMBERSHIP_STATUS_ACTIVE, "role": {"$in": STAFF_ROLES},
+         "source": {"$ne": SOURCE_USERS_MIRROR}, **_in_barn(barn_id)}, {"_id": 0, "id": 1}).to_list(50)
+    return [r["id"] for r in rows if r.get("id")]
+
+
+async def membership_here(db, person: Dict[str, Any], barn_id: str) -> Optional[str]:
+    """``home_barn``, ``second_barn``, or None when they are not staff here."""
+    if _is_home_staff(person, barn_id):
+        return HOME_BARN
+    return SECOND_BARN if await _staff_rows_here(db, person, barn_id) else None
+
+
+async def _end_grants_here(db, uid: str, barn_id: str, actor: Dict[str, Any], now: str) -> Dict[str, int]:
+    from core import barn_grants, delegation, trainer_billing_authority as billing_authority
+
+    who = actor.get("full_name") or "Barn management"
+    privileges = await db[barn_grants.COLLECTION].update_many(
+        {"barn_id": barn_id, "status": {"$in": list(barn_grants._OPEN)},
+         "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid, "kind": barn_grants.LESSON_COVER}]},
+        {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": actor.get("id"),
+                  "revoked_by_name": who, "revoke_reason": ENDED_REASON}})
+    billing = await db[billing_authority.GRANTS].update_many(
+        {"barn_id": barn_id, "status": "active", "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid}]},
+        {"$set": {"status": "revoked", "revoked_by": actor.get("id"), "revoked_at": now,
+                  "revocation_reason": ENDED_REASON}, "$inc": {"version": 1}})
+    delegations = await db[delegation.COLLECTION].update_many(
+        {"barn_id": barn_id, "status": "active", "$or": [{"from_user_id": uid}, {"to_user_id": uid}]},
+        {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": actor.get("id"),
+                  "revoked_by_name": who, "revoke_reason": ENDED_REASON}})
+    count = lambda r: int(getattr(r, "modified_count", 0) or 0)  # noqa: E731
+    return {"staff_grants": count(privileges), "billing_program_grants": count(billing),
+            "delegations": count(delegations)}
+
+
+async def end_barn_staff_membership(db, *, person: Dict[str, Any], barn_id: str, actor: Dict[str, Any],
+                                    reason: str, request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    if not enabled():
+        raise BarnStaffEndDisabled("Ending a barn staff membership is not switched on")
+    if not barn_scope.is_barn_management(actor) or resolve_barn_id(actor) != barn_id:
+        raise PermissionError("Only this barn's management may end a staff membership here")
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("A reason is required")
+    if not person or not person.get("id") or person["id"] == actor.get("id"):
+        raise PermissionError("Ending your own staff membership is not done here")
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1}) or {}
+    if barn.get("owner_user_id") and barn["owner_user_id"] == person["id"]:
+        raise PermissionError("The barn's owner cannot be ended as staff")
+
+    here = await membership_here(db, person, barn_id)
+    if not here:
+        return {"outcome": NOT_A_MEMBER, "membership_here": None, "ended_membership_ids": [],
+                "moved_to_private_workspace": False, "grants": {}, "sessions_ended": False}
+
+    stamp = (now or datetime.now(timezone.utc)).isoformat()
+    ended_by = {"user_id": actor.get("id"), "role": _role(actor)}
+    ids = await _staff_rows_here(db, person, barn_id)
+    if ids:
+        await db.account_memberships.update_many(
+            {"id": {"$in": ids}, "membership_status": MEMBERSHIP_STATUS_ACTIVE},
+            {"$set": {"membership_status": MEMBERSHIP_STATUS_ENDED, "ended_at": stamp, "ended_reason": ENDED_REASON,
+                      "ended_by": ended_by, "ended_note": reason[:500], "updated_at": stamp}})
+
+    moved = sessions_ended = False
+    if here == HOME_BARN:
+        from auth_security import revoke_all_user_refresh_tokens
+        from core.barn_joining import signup_workspace_fields
+        fields = {**signup_workspace_fields(person), "previous_workspace_id": barn_id,
+                  "staff_ended_at": stamp, "staff_ended_from_barn_id": barn_id, "staff_ended_by": ended_by}
+        # Only while they are still this barn's home staff: a concurrent move wins.
+        moved_row = await db.users.update_one(
+            {"id": person["id"], "barn_id": person.get("barn_id"), "workspace": {"$ne": "private"}},
+            {"$set": fields, "$inc": {"session_version": 1}})
+        moved = bool(getattr(moved_row, "modified_count", 0))
+        if moved:
+            await backfill_account_memberships_from_users(db, users=[{**person, **fields}])
+            await revoke_all_user_refresh_tokens(db, person["id"])
+            sessions_ended = True
+
+    grants = await _end_grants_here(db, person["id"], barn_id, actor, stamp)
+    await audit.record(
+        action="membership.staff_ended", user=actor, request=request, barn_id=barn_id,
+        resource_type="user", resource_id=person["id"],
+        metadata={"membership_here": here, "ended_membership_ids": ids, "moved_to_private_workspace": moved,
+                  "grants": grants, "sessions_ended": sessions_ended, "reason": reason[:500]},
+    )
+    return {"outcome": ENDED, "membership_here": here, "ended_membership_ids": ids,
+            "moved_to_private_workspace": moved, "grants": grants, "sessions_ended": sessions_ended}
