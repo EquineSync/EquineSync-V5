@@ -9,7 +9,8 @@ Approved by the founder on 27 Oct 2026. This is the contract each use case is bu
 | B1 Day plan | `day_plan_summary` | `assistant_day_plan` | Built, dormant (`core/ai_day_plan.py`, `routes/ai_summaries.py`, Today page card) |
 | T1 Lesson prep | `lesson_prep_summary` | `assistant_lesson_prep` | Built, dormant (`core/ai_lesson_prep.py`, Lessons page `LessonPrep`) |
 | O1 Horse week | `horse_week_summary` | `assistant_horse_week` | Built, dormant (`core/ai_horse_week.py`, owner care page `HorseWeek`). Gate per founder B26c/B26d (correct B26): any paid coverage, either the owner's paid owner plan (`OWNER_TIERS`) or a paid barn or trainer plan at the horse's barn (`HOST_TIERS`; provider plans excluded). Since #708 a trainer plan bills the trainer's private workspace, so it covers owners the trainer hosts there and not an owner a paying trainer invited into a free facility; founder B26e (28 Oct) keeps it that way: "Only owners hosted in the trainer's own workspace are covered." Before switching O1 on in production, run `backend/scripts/billing_pointer_inventory.py`: a pre-#708 facility pointer left on a trainer plan would cover that facility's owners. |
-| T2–T4, B2–B4, O2 | | | Not built |
+| B4 Feed and turnout changes | `shift_changes_summary` | `assistant_shift_changes` | Built, dormant (`core/ai_shift_changes.py`, Today page card). Barn managers and admins. Lists only recorded changes since the start of yesterday (care-plan versions, profile edits, meal switches, turnout and stall plan changes); a fixed notice names the edits that keep no history. |
+| T2–T4, B2, B3, O2 | | | Not built |
 
 Every summary kind runs on the shared cited-summary module (`core/ai_cited_summaries.py`):
 - Source type `cited_summary`; routes `/api/ai/summaries/{kind}/...`.
