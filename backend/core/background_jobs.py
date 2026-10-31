@@ -99,6 +99,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Closes emergency access grants at 60 minutes, tells the barn, flags overdue reviews; "
             "no-op unless IDENTITY_FEATURES names break_glass.",
             "Identity owner", (DATA_WRITE,), "every 5 minutes after a 2 min warm-up"),
+    JobSpec("package_credit_expiry", "_package_credit_expiry_loop", "DISABLE_PACKAGE_CREDIT_EXPIRY", True,
+            "Hands lesson package purchases whose credits have expired to Finance's apply_expiry (forfeit, or "
+            "held as refund due for the trainer to confirm); no-op unless TRAINING_FEATURES names packages.",
+            "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 10 min warm-up"),
     JobSpec("provider_succession_handover", "_provider_succession_handover_loop",
             "DISABLE_PROVIDER_SUCCESSION_HANDOVER", True,
             "Ends each departing provider's own grants once their handover date has come (FF-46-R009 C.4); "
