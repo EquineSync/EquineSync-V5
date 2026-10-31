@@ -3,7 +3,9 @@
 No name of any rider in the barn who is not known to be an adult
 (``training_event_guardians.adult_rider_ids``) is sent to the AI provider: whole
 names and their parts become "the rider", matched case- and accent-insensitively,
-before any text is shortened. Used by every summary that may read text naming riders.
+before any text is shortened. The names are found in an accent-folded copy but replaced in
+the original, so the rest of the text keeps its accents and scripts. Used by every summary and
+draft that may read text naming riders.
 """
 from __future__ import annotations
 
@@ -25,6 +27,20 @@ def plain(value: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", value.translate(_FOLD)) if not unicodedata.combining(c))
 
 
+def _folded(value: str):
+    """``plain(value)`` and, for each of its characters, the index of the original character it came from.
+
+    Folding is per character (a letter's own accents and compatibility forms), so a match found in the
+    folded text maps back to an exact span of the original."""
+    chars, owners = [], []
+    for i, c in enumerate(value):
+        for ch in unicodedata.normalize("NFKD", c.translate(_FOLD)):
+            if not unicodedata.combining(ch):
+                chars.append(ch)
+                owners.append(i)
+    return "".join(chars), owners
+
+
 def redactor(riders):
     """Replaces the names of riders not known to be adults in free text.
 
@@ -44,9 +60,23 @@ def redactor(riders):
                          re.IGNORECASE)
 
     def clean(value, limit=1000):
+        """Names are found in the folded text but replaced in the original, so everything else keeps its
+        accents and scripts (an owner's "leçon" or a Japanese note is sent as written)."""
         if not isinstance(value, str):
             return text(value, limit)
-        return text(pattern.sub(THE_RIDER, plain(value)), limit)
+        folded, owners = _folded(value)
+        out, at = [], 0
+        for match in pattern.finditer(folded):
+            start, end = owners[match.start()], owners[match.end() - 1] + 1
+            while end < len(value) and unicodedata.combining(value[end]):
+                end += 1  # an accent written as its own character belongs to the name it follows
+            if start < at:
+                continue  # one original character folded into two matched letters: already replaced
+            out.append(value[at:start])
+            out.append(THE_RIDER)
+            at = end
+        out.append(value[at:])
+        return text("".join(out), limit)
     return clean
 
 
