@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from core import automation_visibility as automation_access
 from core import minor_communication as minor_comms
+from core import leasee_grants as fd08
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_ROLES, can, require_capability, require_permission
 from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
@@ -1541,7 +1542,7 @@ async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> L
             {"guardian_user_ids": user_id},
             {"rider_user_id": user_id},
             {"rider_user_ids": user_id},
-            {"lessee_user_ids": user_id},  # FD-08 leasee grants
+            fd08.lessee_ids_clause(await fd08.leased_horse_ids(db, user)),  # FD-08, through the lease (FF-07-R004)
         ])
     horse_docs = await db.horses.find(
         {"barn_id": barn_id, "$or": clauses},
