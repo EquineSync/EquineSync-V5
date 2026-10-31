@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import RiderAssessments from "./RiderAssessments";
 import { api } from "../lib/api";
@@ -85,4 +85,56 @@ test("a correction names the version it corrects and needs a reason", async () =
   expect(api.post.mock.calls[0][0]).toBe("/rider-assessments/a1/corrections");
   expect(api.post.mock.calls[0][1]).toMatchObject({ version: 1, reason: "Recheck",
     ratings: [{ index: 0, rating: "secure" }, { index: 1, rating: "developing", note: "Drifts" }] });
+});
+
+test("switching riders mid-load never shows the earlier rider", async () => {
+  let releaseFirst;
+  serve();
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => {
+    if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Ada" }, { id: "r2", full_name: "Bea" }] });
+    if (url === "/riders/r1/assessments") return new Promise((resolve) => { releaseFirst = () => resolve({ data: VIEW }); });
+    if (url === "/riders/r2/assessments") return Promise.resolve({ data: { ...VIEW, rider_id: "r2", standing: [], assessments: [] } });
+    return base(url);
+  });
+  render(<RiderAssessments />);
+  const pick = await screen.findByTestId("assessment-rider");
+  await userEvent.selectOptions(pick, "r1");
+  await userEvent.selectOptions(pick, "r2");
+  expect(await screen.findByText("Nothing assessed yet.")).toBeInTheDocument();
+  await act(async () => { releaseFirst(); });
+  expect(screen.queryByTestId("standing-jumping-2")).not.toBeInTheDocument();  // r1's late answer is dropped
+  expect(screen.getByText("Nothing assessed yet.")).toBeInTheDocument();
+});
+
+test("the sign and correction forms keep their own ratings, and Signed. survives the reload", async () => {
+  let reloads = 0, releaseReload;
+  serve();
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => {
+    if (url === "/riders/r1/assessments" && reloads++ > 0) return new Promise((resolve) => { releaseReload = () => resolve({ data: VIEW }); });
+    return base(url);
+  });
+  api.post.mockResolvedValue({ data: { id: "a2" } });
+  render(<RiderAssessments />);
+  await userEvent.selectOptions(await screen.findByTestId("assessment-rider"), "r1");
+  await screen.findByTestId("standing-jumping-2");
+  await userEvent.selectOptions(screen.getByTestId("assessment-discipline"), "jumping");
+  await userEvent.selectOptions(screen.getByTestId("assessment-level"), "2");
+  for (const radio of screen.getAllByRole("radio", { name: "Secure" })) await userEvent.click(radio);  // both criteria Secure
+  await userEvent.click(screen.getByRole("button", { name: "Correct" }));
+  const secure = screen.getAllByRole("radio", { name: "Secure" }), developing = screen.getAllByRole("radio", { name: "Developing" });
+  expect(secure[1]).toBeChecked();  // the sign form's second criterion stays Secure
+  expect(developing[developing.length - 1]).toBeChecked();  // while the correction shows its record's Developing for the same criterion
+  // A browser groups same-named radios outside a <form> (jsdom does not), so the two forms must never share a name.
+  const names = (radios) => new Set(radios.map((r) => r.getAttribute("name")));
+  const signNames = names(secure.slice(0, 2)), correctionNames = names(secure.slice(2));
+  expect([...signNames].filter((n) => correctionNames.has(n))).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await userEvent.selectOptions(screen.getByTestId("assessment-horse"), "h1");
+  await userEvent.click(screen.getByRole("button", { name: "Sign assessment" }));
+  expect(await screen.findByText("Signed.")).toBeInTheDocument();
+  expect(screen.getByTestId("standing-jumping-2")).toBeInTheDocument();  // the reload is still out, and the view stays
+  await act(async () => { releaseReload(); });
+  expect(screen.getByText("Signed.")).toBeInTheDocument();
 });

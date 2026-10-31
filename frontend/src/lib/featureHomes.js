@@ -29,7 +29,6 @@ export const featureHomeForPath = (pathname) => {
   if (path === "/account/private-drafts") return "/account";
   if (/^\/billing\/(invoices|provider-invoices)\/[^/]+$/.test(path)) return "/my-bills";
   if (/^\/horses\/[^/]+$/.test(path)) return "/horses";
-  if (/^\/my-assessments\/[^/]+$/.test(path)) return "/my-lessons";
   if (/^\/horse-stays\/[^/]+$/.test(path)) return "/horse-stays";
   if (/^\/maintenance\/issues\/[^/]+$/.test(path)) return "/maintenance";
   if (path === "/my-horses/care") return "/my-horses/care";

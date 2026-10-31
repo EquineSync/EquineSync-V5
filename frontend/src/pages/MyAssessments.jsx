@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { RATING_LABELS, disciplineLabel, dayLabel } from "../lib/riderAssessments";
@@ -7,8 +8,11 @@ import { RATING_LABELS, disciplineLabel, dayLabel } from "../lib/riderAssessment
 // FF-16-R008: what a rider's family reads. The server decides who reads what: an adult rider and a
 // minor's verified guardian get the full record, a minor's own login the levels achieved only, and
 // anyone else (an adult rider's payer included) a 404. This page shows exactly what it is given.
+const FAMILY_ROLES = new Set(["parent", "rider", "horse_owner"]);
+
 export default function MyAssessments() {
   const { riderId } = useParams();
+  const { user } = useAuth();
   const [data, setData] = useState(null);
   const [state, setState] = useState("loading");
   const { capture, requestConfig, locked } = useOperationalContext(() => setData(null));
@@ -30,7 +34,8 @@ export default function MyAssessments() {
     <header className="mb-6">
       <h1 className="font-display text-4xl text-equine-ink">Assessments</h1>
       <p className="mt-3 text-equine-inkMuted">What the rider&apos;s trainer recorded. An assessment is not a riding clearance or a safety certificate.</p>
-      <Link className="btn-secondary mt-4 inline-block" to="/my-lessons">Back to my lessons</Link>
+      {/* Staff who are family read here too; My lessons is for the family roles only. */}
+      {FAMILY_ROLES.has(user?.role) && <Link className="btn-secondary mt-4 inline-block" to="/my-lessons">Back to my lessons</Link>}
     </header>
     {state === "loading" ? <p role="status">Loading assessments…</p>
       : state === "none" ? <p role="status">No assessments are available for this rider.</p>

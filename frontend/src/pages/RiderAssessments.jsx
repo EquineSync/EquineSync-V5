@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { Card, PageHeader } from "../components/Primitives";
@@ -18,6 +18,9 @@ export default function RiderAssessments() {
   const [riderId, setRiderId] = useState("");
   const [view, setView] = useState(null);
   const [viewError, setViewError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const latest = useRef(0);
   const { capture, requestConfig, locked } = useOperationalContext(() => { setView(null); setRubric(null); });
 
   useEffect(() => {
@@ -25,22 +28,34 @@ export default function RiderAssessments() {
     const context = capture();
     const current = () => mounted && context();
     if (locked || !current()) return undefined;
+    setLoadError("");
     api.get("/rider-rubric", requestConfig).then(({ data }) => { if (current()) setRubric(data); })
-      .catch(() => { if (current()) setUnavailable(true); });
-    api.get("/riders", requestConfig).then(({ data }) => { if (current()) setRiders(Array.isArray(data) ? data : []); }).catch(() => {});
-    api.get("/horses", requestConfig).then(({ data }) => { if (current()) setHorses(Array.isArray(data) ? data : []); }).catch(() => {});
+      .catch((err) => { if (!current()) return; if ([403, 404].includes(err?.response?.status)) setUnavailable(true); else setLoadError("The rubric could not be loaded."); });
+    api.get("/riders", requestConfig).then(({ data }) => { if (current()) setRiders(Array.isArray(data) ? data : []); })
+      .catch(() => { if (current()) setLoadError("Riders could not be loaded."); });
+    api.get("/horses", requestConfig).then(({ data }) => { if (current()) setHorses(Array.isArray(data) ? data : []); })
+      .catch(() => { if (current()) setLoadError("Horses could not be loaded."); });
     return () => { mounted = false; };
-  }, [capture, requestConfig, locked]);
+  }, [capture, requestConfig, locked, attempt]);
 
-  const load = useCallback((id) => {
-    setView(null); setViewError("");
+  // Only the latest request lands: switching riders mid-load never shows the earlier rider. A reload of the
+  // same rider keeps the current view on screen, so a confirmation or an open draft is not wiped.
+  const load = useCallback((id, { reload = false } = {}) => {
+    const seq = ++latest.current;
+    if (!reload) setView(null);
+    setViewError("");
     if (!id) return Promise.resolve();
-    return api.get(`/riders/${encodeURIComponent(id)}/assessments`, requestConfig).then(({ data }) => setView(data))
-      .catch((err) => setViewError(err?.response?.status === 403 ? "You do not assess this rider." : errorText(err, "This rider's assessments could not be loaded.")));
+    return api.get(`/riders/${encodeURIComponent(id)}/assessments`, requestConfig).then(({ data }) => { if (seq === latest.current) setView(data); })
+      .catch((err) => {
+        if (seq !== latest.current) return;
+        setView(null);
+        setViewError(err?.response?.status === 403 ? "You do not assess this rider." : errorText(err, "This rider's assessments could not be loaded."));
+      });
   }, [requestConfig]);
 
   if (locked) return <p role="status">Assessments are locked. Reopen after signing in.</p>;
   if (unavailable) return <p role="status" data-testid="rider-assessments-unavailable">Rider assessments are not available.</p>;
+  if (loadError && !rubric) return <div role="alert">{loadError} <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</button></div>;
   return <div data-testid="rider-assessments-page">
     <PageHeader eyebrow="Program" title="Rider assessments"
       subtitle="Sign what a rider showed against the barn's rubric. A record is never edited: a correction is a new version with a reason." />
@@ -51,8 +66,9 @@ export default function RiderAssessments() {
           {riders.map((r) => <option key={r.id} value={r.id}>{r.full_name}</option>)}
         </select>
       </label>
+      {loadError && <p role="alert">{loadError} <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</button></p>}
       {viewError && <p role="alert">{viewError}</p>}
-      {view && <RiderView rubric={rubric} view={view} horses={horses} riderId={riderId} reload={() => load(riderId)} requestConfig={requestConfig} />}
+      {view && <RiderView rubric={rubric} view={view} horses={horses} riderId={riderId} reload={() => load(riderId, { reload: true })} requestConfig={requestConfig} />}
     </>}
   </div>;
 }
@@ -75,7 +91,7 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
       {current.length === 0 ? <p className="mt-2 text-[13px]">No assessments yet.</p> : <ul className="mt-2 space-y-4">
         {current.map((a) => <li key={a.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`assessment-${a.id}`}>
           <p className="text-equine-ivory">{disciplineLabel(a.discipline)} level {a.level}, {dayLabel(a.date)}{a.height_cm ? ` · ${a.height_cm} cm` : ""}</p>
-          <p className="text-[12px] text-equine-platinum/60">{a.assessor_name || a.assessor_user_id}{a.version > 1 ? ` · version ${a.version}: ${a.correction_reason}` : ""}</p>
+          <p className="text-[12px] text-equine-platinum/60">{a.assessor_name || "Assessor"}{a.version > 1 ? ` · version ${a.version}: ${a.correction_reason}` : ""}</p>
           <ul className="mt-1 text-[13px]">{a.criteria.map((c) => <li key={c.index}>{c.text}: {RATING_LABELS[c.rating]}{c.note ? `. ${c.note}` : ""}</li>)}</ul>
           {correcting === a.id
             ? <CorrectForm record={a} onDone={() => { setCorrecting(null); reload(); }} onCancel={() => setCorrecting(null)} requestConfig={requestConfig} />
@@ -89,19 +105,20 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
 }
 
 function Ratings({ criteria, ratings, setRatings }) {
-  return <fieldset className="space-y-3">
-    {criteria.map((c, i) => <div key={c.index ?? i}>
+  const form = useId();  // each form's radios are their own groups, even with two forms open
+  return <div className="space-y-3">
+    {criteria.map((c, i) => <fieldset key={c.index ?? i}>
       <legend className="text-[13px] text-equine-ivory">{c.text}</legend>
       <div className="flex flex-wrap gap-3 mt-1">
         {RATINGS.map((r) => <label key={r} className="text-[12.5px] inline-flex items-center gap-1">
-          <input type="radio" name={`criterion-${i}`} checked={ratings[i]?.rating === r}
+          <input type="radio" name={`${form}-criterion-${i}`} checked={ratings[i]?.rating === r}
             onChange={() => setRatings(ratings.map((x, j) => (j === i ? { ...x, rating: r } : x)))} /> {RATING_LABELS[r]}
         </label>)}
       </div>
       <input className={input} maxLength={280} placeholder="What was seen (optional)" aria-label={`Note for ${c.text}`}
         value={ratings[i]?.note || ""} onChange={(e) => setRatings(ratings.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)))} />
-    </div>)}
-  </fieldset>;
+    </fieldset>)}
+  </div>;
 }
 
 const body = (ratings) => ratings.map((r, index) => ({ index, rating: r.rating, ...(r.note ? { note: r.note } : {}) }));
@@ -117,7 +134,7 @@ function RecordForm({ rubric, horses, riderId, onSaved, requestConfig }) {
   const [busy, setBusy] = useState(false);
   const levelRow = rubric.disciplines.find((d) => d.key === discipline)?.levels.find((l) => l.level === Number(level));
   useEffect(() => { setRatings((levelRow?.criteria || []).map(() => ({ rating: null, note: "" }))); }, [discipline, level]); // eslint-disable-line react-hooks/exhaustive-deps
-  const ready = levelRow && horseId && date && ratings.length && ratings.every((r) => r.rating);
+  const ready = levelRow && horseId && date && ratings.length === levelRow.criteria.length && ratings.every((r) => r.rating);
   const save = async () => {
     setBusy(true); setMessage("");
     try {
@@ -159,7 +176,10 @@ function CorrectForm({ record, onDone, onCancel, requestConfig }) {
       await api.post(`/rider-assessments/${encodeURIComponent(record.id)}/corrections`,
         { request_id: ids.idFor([record.id, payload]), ...payload }, requestConfig);
       onDone();
-    } catch (err) { setMessage(errorText(err, "The correction was not saved.")); }
+    } catch (err) {
+      if (err?.response?.data?.detail?.code === "assessment_changed") { onDone(); return; }  // corrected meanwhile: show the current record
+      setMessage(errorText(err, "The correction was not saved."));
+    }
     finally { setBusy(false); }
   };
   return <div className="mt-3 border-t border-equine-graphite/60 pt-3">
