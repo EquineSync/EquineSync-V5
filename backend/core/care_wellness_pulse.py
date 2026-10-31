@@ -174,9 +174,10 @@ async def pulse(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, days: 
         rows = await db.task_events.find(
             {**base_q, "event_type": {"$in": sorted(OWNER_VISIBLE_EVENT_TYPES)},
              "category": {"$in": sorted(OWNER_VISIBLE_CATEGORIES)}},
-            {"_id": 0, "category": 1, "occurred_at": 1, "payload_snapshot.outcome": 1,
+            {"_id": 0, "task_id": 1, "category": 1, "occurred_at": 1, "payload_snapshot.outcome": 1,
              "payload_snapshot.completion_id": 1}).sort("occurred_at", -1).to_list(2000)
         ids = sorted({(r.get("payload_snapshot") or {}).get("completion_id") for r in rows} - {None})
+        task_ids = sorted({r.get("task_id") for r in rows} - {None})
         # A voided completion is not a record of care; a corrected one counts with its corrected outcome.
         voided = {(e.get("payload_snapshot") or {}).get("voided_completion_id") for e in await db.task_events.find(
             {**base_q, "event_type": "task.voided"}, {"_id": 0, "payload_snapshot.voided_completion_id": 1}).to_list(2000)}
@@ -188,8 +189,10 @@ async def pulse(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, days: 
             snap = e.get("payload_snapshot") or {}
             if snap.get("completion_id") and snap.get("after"):
                 corrected[snap["completion_id"]] = snap["after"]  # oldest first, so the latest wins
+        # Led by task_id so the (task_id, client_completion_id) index serves it, not a collection scan.
         completions = {c["id"]: c for c in await db.task_completions.find(
-            {"id": {"$in": ids}}, {"_id": 0, "id": 1, "completed_at": 1, "voided": 1}).to_list(len(ids) or 1)} if ids else {}
+            {"task_id": {"$in": task_ids}, "id": {"$in": ids}},
+            {"_id": 0, "id": 1, "completed_at": 1, "voided": 1}).to_list(len(ids) or 1)} if ids else {}
         kept = []
         for r in rows:
             snap = r.get("payload_snapshot") or {}

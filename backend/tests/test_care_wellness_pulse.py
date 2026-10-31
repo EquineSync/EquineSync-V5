@@ -205,8 +205,9 @@ def test_daily_checks_count_by_check_and_recorded_status_without_their_notes():
 
 def _completion(cid, category, at, outcome="done", completed_at=None, voided=False):
     ev = _event(f"ev-{cid}", category, at)
+    ev["task_id"] = f"task-{cid}"  # a completion event always names its task (task_engine.emit_event)
     ev["payload_snapshot"] = {"outcome": outcome, "completion_id": cid, "notes": "PRIVATE completion note"}
-    row = {"id": cid, "completed_at": completed_at or at, **({"voided": True} if voided else {})}
+    row = {"id": cid, "task_id": f"task-{cid}", "completed_at": completed_at or at, **({"voided": True} if voided else {})}
     return ev, row
 
 
@@ -235,6 +236,14 @@ def test_recorded_care_is_dated_by_when_the_care_was_done():
     db = _db([ev])
     db.seed("task_completions", [row])
     assert _get(db).json()["sources"][0]["dates"] == ["2026-11-06"]  # completed offline on the 6th, synced on the 10th
+
+
+def test_the_completion_lookup_is_led_by_the_events_task_ids():
+    """The (task_id, client_completion_id) index serves the lookup, so a row is read through its task."""
+    ev, row = _completion("c9", "feed", "2026-11-10T12:00:00+00:00", completed_at="2026-11-06T12:00:00+00:00")
+    db = _db([ev])
+    db.seed("task_completions", [{**row, "task_id": "another-task"}])  # same id, not this event's task
+    assert _get(db).json()["sources"][0]["dates"] == ["2026-11-10"]  # not found through its task: dated as received
 
 
 def test_a_rider_sees_recorded_care_but_not_checks_or_visits():
