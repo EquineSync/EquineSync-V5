@@ -1,0 +1,108 @@
+import React from "react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import BackLink from "../components/BackLink";
+import { PageHeader } from "../components/Primitives";
+import { NavigationOriginTracker, resetNavigationOrigins, returnTargetFor, safeReturnTarget } from "./navigationOrigin";
+
+function Where() { const l = useLocation(); return <output data-testid="where">{l.pathname}{l.search}</output>; }
+function Go() {
+  const navigate = useNavigate();
+  return <>
+    <button onClick={() => navigate(-1)}>browser back</button>
+    <button onClick={() => navigate(1)}>browser forward</button>
+    <button onClick={() => navigate("/arena-schedule?day=2", { replace: true })}>replace</button>
+  </>;
+}
+function Page({ children }) { return <div><BackLink />{children}</div>; }
+
+function App({ initial = ["/owner-portal"], user = "user-1" }) {
+  return (
+    <MemoryRouter initialEntries={initial}>
+      <NavigationOriginTracker user={user} />
+      <Routes>
+        <Route path="/owner-portal" element={<Page><Link to="/arena-schedule">Arena availability</Link></Page>} />
+        <Route path="/lessons" element={<Page><Link to="/arena-schedule">Lesson location</Link></Page>} />
+        <Route path="/arena-schedule" element={<PageHeader title="Arena Schedule" />} />
+        <Route path="/maintenance/issues/:id" element={<Page />} />
+        <Route path="/terms" element={<Page><Link to="/arena-schedule">Arena</Link></Page>} />
+      </Routes>
+      <Where /><Go />
+    </MemoryRouter>
+  );
+}
+
+beforeEach(() => resetNavigationOrigins());
+
+test("Back returns to the page the user came from, through browser back and forward", () => {
+  render(<App />);
+  fireEvent.click(screen.getByText("Arena availability"));
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
+  expect(screen.getByTestId("app-back")).toHaveAttribute("data-origin", "page");
+  fireEvent.click(screen.getByText("browser back"));
+  fireEvent.click(screen.getByText("browser forward"));
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
+  fireEvent.click(screen.getByTestId("app-back"));
+  expect(screen.getByTestId("where")).toHaveTextContent("/owner-portal");
+});
+
+test("each origin stays with its own history entry", () => {
+  render(<App initial={["/lessons"]} />);
+  fireEvent.click(screen.getByText("Lesson location"));
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/lessons");
+});
+
+test("a replaced location keeps the page it was opened from", () => {
+  render(<App />);
+  fireEvent.click(screen.getByText("Arena availability"));
+  fireEvent.click(screen.getByText("replace"));
+  expect(screen.getByTestId("where")).toHaveTextContent("/arena-schedule?day=2");
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
+});
+
+test("a page opened directly falls back to its feature's home", () => {
+  render(<App initial={["/maintenance/issues/fmi_1"]} />);
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/maintenance");
+  expect(screen.getByTestId("app-back")).toHaveAttribute("data-origin", "home");
+});
+
+test("a feature home opened directly shows no Back", () => {
+  render(<App initial={["/arena-schedule"]} />);
+  expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
+});
+
+test("Back never leads to a page outside the signed-in app", () => {
+  render(<App initial={["/terms"]} />);
+  fireEvent.click(screen.getByText("Arena"));
+  expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
+});
+
+test("an origin from another signed-in user is forgotten", () => {
+  const { rerender } = render(<App />);
+  fireEvent.click(screen.getByText("Arena availability"));
+  expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
+  act(() => rerender(<App user="user-2" />));
+  expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
+});
+
+test("only a local feature page other than this one is a return target", () => {
+  const here = "/arena-schedule";
+  expect(safeReturnTarget("/owner-portal?tab=availability#arena", here)).toBe("/owner-portal?tab=availability#arena");
+  for (const unsafe of ["https://example.com/owner-portal", "//example.com/owner-portal", "/\\example.com", "/%2F%2Fexample.com",
+                        "/login", "/api/horses", "/admin/portal/dashboard", "/terms", "/unknown/page", "/arena-schedule?day=3", null, 42]) {
+    expect(safeReturnTarget(unsafe, here)).toBeNull();
+  }
+});
+
+test("an explicit origin in the link state wins over the recorded one, once checked", () => {
+  expect(returnTargetFor({ pathname: "/maintenance/issues/fmi_1", state: { from: "/equipment" }, key: "k" }))
+    .toEqual({ to: "/equipment", origin: true });
+  expect(returnTargetFor({ pathname: "/maintenance/issues/fmi_1", state: { from: "https://example.com" }, key: "k" }))
+    .toEqual({ to: "/maintenance", origin: false });
+});
+
+test("outside a router the page header renders without a Back", () => {
+  render(<PageHeader title="Public title" />);
+  expect(screen.getByText("Public title")).toBeInTheDocument();
+  expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
+});
