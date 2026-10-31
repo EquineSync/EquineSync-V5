@@ -29,7 +29,7 @@ CARE_MODULES = {"routes.care", "routes.horse_ledger", "routes.horse_feed", "task
                 # Switched lanes: their writers count whenever they are mounted.
                 "routes.care_preparations", "routes.care_help", "routes.specialist_incidents",
                 "routes.care_task_corrections", "routes.care_recurrence",
-                "routes.care_item_instructions"}
+                "routes.care_item_instructions", "routes.care_views"}
 CARE_OPERATION_PREFIXES = ("/api/incidents", "/api/safety-stops", "/api/lessons/{lesson_id}/safety-stop",
                            "/api/service-requests")
 # Every editor-command adapter is either Care (its routes are matrix rows) or
@@ -138,7 +138,8 @@ SWITCHED = {"record_preparation": ("CARE_PREPARATION_ENABLED", "routes.care_prep
             "specialist_incident_reports": ("CARE_SPECIALIST_INCIDENTS_ENABLED", "routes.specialist_incidents"),
             "correct_task_outcome": ("CARE_TASK_OUTCOMES_ENABLED", "routes.care_task_corrections"),
             "preview_recurrence": ("CARE_RECURRENCE_ENABLED", "routes.care_recurrence"),
-            "recommended_item_instructions": ("CARE_ITEM_INSTRUCTIONS_ENABLED", "routes.care_item_instructions")}
+            "recommended_item_instructions": ("CARE_ITEM_INSTRUCTIONS_ENABLED", "routes.care_item_instructions"),
+            "care_views": ("CARE_VIEWS_ENABLED", "routes.care_views")}
 
 
 @pytest.mark.parametrize("row_id", sorted(SWITCHED))
@@ -227,7 +228,7 @@ def test_held_lanes_have_no_reachable_route(mounted):
     paths = " ".join(path for _, path in mounted)
     for fragment in ("care-preparation", "care-assignment", "need-help", "care-help", "specialist-incident",
                      "biosecurity", "quarantine", "evacuation", "outcome-corrections",
-                     "care-item-instructions"):
+                     "care-item-instructions", "care/views"):
         assert fragment not in paths
 
 
