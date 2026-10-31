@@ -10,9 +10,12 @@ happened and gets a draft of the incident form.
 * What the model sees: the person's description and, if chosen, the horse's name. Names of
   riders in the barn not known to be adults become "the rider" before anything is sent or
   stored (core/ai_minor_names, as T1 and T2).
-* What comes back: type (one of the form's types), title, when it happened (a barn-local
-  time from the last seven days, not in the future) and a factual description of what,
-  where and who. The horse is the one the person chose, never the model's.
+* What comes back: type (one of the form's types), title, when it happened (the device's
+  local time, which the form reads, from the last seven days and not ahead of the device's
+  now) and a factual description of what, where and who. The horse is the one the person
+  chose, never the model's. A medication error or loose horse is never pre-filled as the
+  type: those need facts the server requires (what was given, where the horse was seen), so
+  the type comes back only as a suggestion and the person chooses it and fills them in.
 * Never drafted: severity, blame, escalation or notification, follow-up, or the
   medication-error and loose-horse facts. The person reviews the pre-filled form and
   submits it with the existing button; escalation stays on the existing route.
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
@@ -37,6 +41,10 @@ CONTEXT_KEY = "incident_report_context"
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"}
 # The incident form's types (frontend/src/pages/Incidents.jsx).
 TYPES = ("injury", "loose_horse", "medication_error", "kick", "fall", "trailer", "fence", "facility", "other")
+# Types whose own facts the server requires (routes/operations._validate_incident_facts): suggested, never filled.
+FACT_TYPES = ("medication_error", "loose_horse")
+LOCAL = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
+MAX_OFFSET = timedelta(hours=14, minutes=30)  # the widest real UTC offset, plus a little clock drift
 FIELDS = {"title": 120, "description": 4000}
 NEVER_DRAFTED = ("severity", "follow_up", "escalations", "medication_error", "loose_horse")
 WINDOW = timedelta(days=7)
@@ -62,6 +70,9 @@ class Prepare(BaseModel):
     request_id: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
     horse_id: str | None = Field(default=None, min_length=1, max_length=128)
     words: str = Field(min_length=3, max_length=6000)
+    # The device's local now ("YYYY-MM-DDTHH:MM"): the form's datetime-local field is read in the
+    # device's time zone, so "20 minutes ago" is drafted in that zone, not the barn's.
+    now_local: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")
     dictated: bool = False  # provenance only: the words came from on-device dictation
 
 
@@ -79,18 +90,27 @@ async def current_incident_actor(db, user, horse_id):
     return actor
 
 
-async def _now_local(db, barn_id) -> datetime:
-    from core.barn_clock import barn_zone
-    return datetime.now(timezone.utc).astimezone(await barn_zone(db, barn_id)).replace(tzinfo=None)
+def _device_now(value: str) -> datetime:
+    """The device's local now, refused unless it is a real wall clock somewhere on Earth right now."""
+    try:
+        at = datetime.strptime(value, "%Y-%m-%dT%H:%M")
+    except ValueError:
+        fail("now_local must be the device's local time (YYYY-MM-DDTHH:MM).", 422)
+    utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    if not utc - MAX_OFFSET <= at <= utc + MAX_OFFSET:
+        fail("now_local is not a current local time. Check the device clock.", 422)
+    return at
 
 
 def _when(value, now: datetime):
-    """A barn-local "YYYY-MM-DDTHH:MM" (the form's datetime-local) from the last week, not ahead of now."""
+    """An exact "YYYY-MM-DDTHH:MM" (the form's datetime-local, device time) from the last week, not ahead of now."""
+    if not isinstance(value, str) or not LOCAL.fullmatch(value):
+        return None
     try:
-        at = datetime.strptime(value, "%Y-%m-%dT%H:%M") if isinstance(value, str) else None
+        at = datetime.strptime(value, "%Y-%m-%dT%H:%M")
     except ValueError:
         return None
-    return value if at and now - WINDOW <= at <= now else None
+    return value if now - WINDOW <= at <= now else None
 
 
 def _private_projection(job: dict) -> dict:
@@ -109,6 +129,7 @@ class Drafts:
         from core.ai_minor_names import barn_minor_names, redactor
         from routes.ai_assistant import DraftJobCreateIn
         actor = await current_incident_actor(self.db, user, body.horse_id)
+        now = _device_now(body.now_local)
         clean = redactor(await barn_minor_names(self.db, actor))
         # Redacted in full, never cut: "the rider" is longer than most names it replaces.
         words = clean(body.words, len(body.words) * 5)
@@ -124,12 +145,11 @@ class Drafts:
         barn_id = resolve_barn_id(actor)
         horse = await self.db.horses.find_one({"id": body.horse_id, "barn_id": barn_id}, {"_id": 0, "name": 1, "barn_name": 1}) \
             if body.horse_id else None
-        now = await _now_local(self.db, barn_id)
         original = {"schema": SCHEMA, "horse": clean((horse or {}).get("barn_name") or (horse or {}).get("name"), 120) if horse else None,
-                    "now_local": now.strftime("%Y-%m-%dT%H:%M"), "types": list(TYPES), "words": words,
+                    "now_local": body.now_local, "types": list(TYPES), "words": words,
                     "words_author": "The person filing; unverified" + (" (on-device dictation)" if body.dictated else "")}
         metadata = {"request_id": body.request_id, "horse_id": body.horse_id, "words_sha256": digest(words),
-                    "dictated": body.dictated, "schema": SCHEMA}
+                    "now_local": body.now_local, "dictated": body.dictated, "schema": SCHEMA}
         await self.create_job(DraftJobCreateIn(
             idempotency_key=body.request_id, source_type=SOURCE_TYPE, requested_output=OUTPUT,
             source_text=json.dumps(original, sort_keys=True, ensure_ascii=False),
@@ -155,14 +175,18 @@ class Drafts:
         actor = await current_incident_actor(self.db, user, ctx.get("horse_id"))
         raw = (job.get("draft_result") or {}).get(SOURCE_TYPE)
         raw = raw if isinstance(raw, dict) else {}
-        now = await _now_local(self.db, resolve_barn_id(actor))
-        draft = None
+        # The window is the one the draft was asked in: the device's now when the person asked.
+        now = datetime.strptime(ctx["now_local"], "%Y-%m-%dT%H:%M") if LOCAL.fullmatch(str(ctx.get("now_local") or "")) else None
+        kind = raw.get("type") if raw.get("type") in TYPES else None
+        draft, suggested = None, None
         if job.get("status") in {"draft_ready", "draft_needs_manual_review"}:
-            draft = {"horse_id": ctx.get("horse_id"), "type": raw.get("type") if raw.get("type") in TYPES else None,
-                     "occurred_at": _when(raw.get("occurred_at"), now),
+            suggested = kind if kind in FACT_TYPES else None
+            draft = {"horse_id": ctx.get("horse_id"), "type": None if suggested else kind,
+                     "occurred_at": _when(raw.get("occurred_at"), now) if now else None,
                      **{key: raw[key][:limit] if isinstance(raw.get(key), str) and raw[key].strip() else None
                         for key, limit in FIELDS.items()}}
         return {"job": _private_projection(_job_projection(job)), "request_id": ctx.get("request_id"), "draft": draft,
+                "suggested_type": suggested,
                 "missing_information": [v[:300] for v in (raw.get("missing_information") or []) if isinstance(v, str)][:10],
                 **BOUNDARY, "effect": "form_prefill_only"}
 

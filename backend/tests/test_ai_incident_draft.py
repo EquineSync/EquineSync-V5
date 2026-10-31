@@ -59,7 +59,7 @@ WORDS = "Mia was leading June through the north paddock gate and June kicked out
 
 
 def prepare(client, request_id="incident-request-1", horse_id="h1", words=WORDS):
-    return client.post(ROOT + "/prepare", json={"request_id": request_id, "horse_id": horse_id, "words": words})
+    return client.post(ROOT + "/prepare", json={"request_id": request_id, "horse_id": horse_id, "words": words, "now_local": local()})
 
 
 def test_switch_off_is_not_found():
@@ -99,12 +99,14 @@ def test_the_draft_fills_only_what_where_when_and_who_and_saves_or_notifies_noth
 
 def test_a_draft_without_a_horse_names_none(on):
     _, extractor, client = setup()
-    made = client.post(ROOT + "/prepare", json={"request_id": "incident-request-2", "words": "The arena fence rail is down by the gate."})
+    made = client.post(ROOT + "/prepare", json={"request_id": "incident-request-2", "words": "The arena fence rail is down by the gate.",
+                                                    "now_local": local()})
     assert made.status_code == 201, made.text
     assert made.json()["draft"]["horse_id"] is None and json.loads(extractor.calls[0]["text"])["horse"] is None
 
 
-@pytest.mark.parametrize("given", [local(hours=-2), local(days=8), "2026-02-30T10:00", "yesterday", local(hours=1)[:10]])
+@pytest.mark.parametrize("given", [local(hours=-2), local(days=8), "2026-02-30T10:00", "yesterday", local(hours=1)[:10],
+                                   local(hours=1)[:11] + "9:05", local(hours=1)[:14] + "5"])
 def test_a_time_outside_the_week_in_the_future_or_malformed_is_left_empty(on, given):
     _, _, client = setup(extractor=Extractor({"type": "fall", "occurred_at": given, "description": "Rider fell at the oxer."}))
     draft = prepare(client).json()["draft"]
@@ -142,3 +144,29 @@ def test_the_generic_draft_route_cannot_create_one(on):
     made = client.post("/api/ai/draft-jobs", json={"source_type": "incident_report", "requested_output": "incident_report_draft",
                                                    "source_text": WORDS})
     assert made.status_code == 403 and extractor.calls == []
+
+
+@pytest.mark.parametrize("kind", ["medication_error", "loose_horse"])
+def test_a_type_that_needs_its_own_facts_is_suggested_never_filled(on, kind):
+    _, _, client = setup(extractor=Extractor({"type": kind, "description": "Something about it."}))
+    body = prepare(client).json()
+    assert body["draft"]["type"] is None and body["suggested_type"] == kind
+
+
+def test_the_window_is_the_devices_clock_not_the_barns(on):
+    """A device three hours behind UTC (and the barn): "20 minutes ago" there is kept, and that device's
+    now is the upper bound, so a time later than the device's clock is dropped."""
+    device = local(hours=3)
+    _, _, client = setup(extractor=Extractor({"type": "fall", "occurred_at": local(hours=3, minutes=20), "description": "Fall."}))
+    made = client.post(ROOT + "/prepare", json={"request_id": "incident-request-3", "horse_id": "h1", "words": WORDS, "now_local": device})
+    assert made.json()["draft"]["occurred_at"] == local(hours=3, minutes=20)
+    _, _, ahead = setup(extractor=Extractor({"type": "fall", "occurred_at": local(hours=1), "description": "Fall."}))
+    late = ahead.post(ROOT + "/prepare", json={"request_id": "incident-request-4", "horse_id": "h1", "words": WORDS, "now_local": device})
+    assert late.json()["draft"]["occurred_at"] is None
+
+
+@pytest.mark.parametrize("now_local", ["2020-01-01T00:00", "tomorrow"])
+def test_a_device_clock_that_is_not_now_anywhere_is_refused(on, now_local):
+    _, extractor, client = setup()
+    made = client.post(ROOT + "/prepare", json={"request_id": "incident-request-5", "horse_id": "h1", "words": WORDS, "now_local": now_local})
+    assert made.status_code == 422 and extractor.calls == []

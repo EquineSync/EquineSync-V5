@@ -58,7 +58,7 @@ test.each([['a lost answer', new Error('network')], ['an unknown provider outcom
     api.post.mockRejectedValueOnce(error).mockResolvedValueOnce({ data: ok });
     render(<IncidentDraft horseId="h1" fill={jest.fn()} />);
     await type();
-    await screen.findByText(/No draft was made|not known yet/);
+    await screen.findByText(/not known yet/);
     fireEvent.click(screen.getByText('Draft the form'));
     await screen.findByText(/Check every field/);
     expect(api.post.mock.calls[0][1].request_id).toBe(api.post.mock.calls[1][1].request_id);
@@ -88,4 +88,25 @@ test('nothing shows for a horse owner and nothing is asked', () => {
   render(<IncidentDraft horseId="h1" fill={jest.fn()} />);
   expect(screen.queryByLabelText(/in your own words/)).not.toBeInTheDocument();
   expect(api.get).not.toHaveBeenCalled();
+});
+
+test('sends the device clock and reuses it on a retry', async () => {
+  api.post.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({ data: ok });
+  render(<IncidentDraft horseId="h1" fill={jest.fn()} />);
+  await type();
+  await screen.findByText(/not known yet/);
+  fireEvent.click(screen.getByText('Draft the form'));
+  await screen.findByText(/Check every field/);
+  const [first, second] = api.post.mock.calls.map(c => c[1]);
+  expect(first.now_local).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+  expect(second.now_local).toBe(first.now_local);
+});
+
+test('a medication error is suggested, never filled', async () => {
+  const fill = jest.fn();
+  api.post.mockResolvedValue({ data: { ...ok, draft: { ...draft, type: null }, suggested_type: 'medication_error' } });
+  render(<IncidentDraft horseId="h1" fill={fill} />);
+  await type('Gave two scoops of bute instead of one');
+  await screen.findByText(/choose that type and fill in what was given/);
+  expect(fill.mock.calls[0][0].type).toBeUndefined();
 });
