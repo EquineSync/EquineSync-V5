@@ -478,13 +478,16 @@ class Coordinator:
         body = Command.model_validate(body).model_dump()
         action, payload = body["action"], body["payload"]
         if action == "generate" and isinstance(payload.get("source_text"), str):
-            # FF-38-R011 B2: walk notes are redacted before the command is hashed or stored, so no young
+            # FF-38-R011 B2: walk notes and instructions are redacted before the command is hashed or stored, so no young
             # rider's name is kept in the receipt or its draft body (the draft job redacts again; both agree).
             w = await self.load(workflow_id, user)
             slot = next((s for s in w["sources"] if s["id"] == payload.get("source_slot_id")), None)
             if slot and slot["source_type"] == "barn_walk":
                 from core.ai_barn_walk import current_walk_actor, redact
-                payload["source_text"] = await redact(self.db, await current_walk_actor(self.db, user), payload["source_text"])
+                walker = await current_walk_actor(self.db, user)
+                payload["source_text"] = await redact(self.db, walker, payload["source_text"])
+                if isinstance(payload.get("prompt"), str) and payload["prompt"]:
+                    payload["prompt"] = await redact(self.db, walker, payload["prompt"])  # the person's instructions too
 
         def keys(allowed):
             if set(payload) - set(allowed):

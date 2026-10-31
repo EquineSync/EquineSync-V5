@@ -376,7 +376,8 @@ def test_a_workflow_walk_keeps_only_the_redacted_notes_in_its_command(on):
                 slot = workflow["sources"][0]
                 ran = await http.post(f"/api/ai/workflows/{workflow['id']}/commands", json={
                     "request_id": "walk_generate_1", "action": "generate",
-                    "payload": {"source_slot_id": slot["id"], "expected_source_version": slot["version"], "source_text": NOTES}})
+                    "payload": {"source_slot_id": slot["id"], "expected_source_version": slot["version"], "source_text": NOTES,
+                                "prompt": "Mia Lowe asked me to log the gate"}})
                 assert ran.status_code == 200, ran.text
             assert extractor.calls and "Mia" not in extractor.calls[0]["text"]
             for collection in ("ai_workflow_commands", "ai_workflows", "ai_draft_jobs", "ai_draft_sources"):
@@ -384,6 +385,7 @@ def test_a_workflow_walk_keeps_only_the_redacted_notes_in_its_command(on):
                 assert rows and "Mia" not in str(rows), collection
             command = await db.ai_workflow_commands.find_one({"action": "generate"})
             assert "the rider left the arena gate open" in command["draft_body"]["source_text"]
+            assert command["draft_body"]["prompt"] == "the rider asked me to log the gate"
         finally:
             await mongo.drop_database(db.name)
             mongo.close()
@@ -396,3 +398,68 @@ def test_a_workflow_cannot_open_a_walk_for_someone_who_is_not_barn_staff(on):
     made = client.post("/api/ai/workflows", json={"request_id": "walk_workflow_2", "title": "Walk",
                                                    "sources": [{"client_id": "walk", "label": "Walk", "source_type": "barn_walk"}]})
     assert made.status_code == 403 and not db.ai_workflows.rows
+
+
+
+# ---------------- review of c490d585 ----------------
+
+def test_the_persons_instructions_are_redacted_too(on):
+    db, extractor, who, client = setup()
+    made = client.post("/api/ai/draft-jobs", json={"source_type": "barn_walk", "source_text": NOTES, "idempotency_key": "walk-prompt-1",
+                                                   "prompt": "Mia Lowe asked me to log the gate"})
+    assert made.status_code == 201, made.text
+    assert "Mia" not in str(extractor.calls) and "Mia" not in str(db.ai_draft_jobs.rows)
+    assert "the rider asked me to log the gate" in str(extractor.calls[0])
+
+
+@pytest.mark.parametrize("switched", [False, True])
+def test_a_walk_is_never_a_stored_file(monkeypatch, switched):
+    if switched:
+        monkeypatch.setenv("AI_FEATURES", "assistant_barn_walk")
+    db, extractor, who, client = setup()
+    made = client.post("/api/ai/draft-jobs/upload-intents", json={"source_type": "barn_walk", "filename": "walk.txt",
+                                                                  "mime_type": "text/plain", "byte_size": 120, "prompt_hint": "Mia's gate"})
+    assert made.status_code == 422 and "typed or dictated" in made.text
+    assert not db.ai_draft_sources.rows and not db.ai_upload_intents.rows
+
+
+def test_the_model_never_chooses_who_does_a_job(on):
+    result = normalize_draft_payload({"draft_work_ticket_candidates": [
+        {"title": "Fix fence", "assigned_role": "groom", "assigned_user_id": "u-9", "assignee": "Sam"}]}, source_type="barn_walk")
+    ticket = result["draft_work_ticket_candidates"][0]
+    assert ticket["assigned_role"] is None and "assigned_user_id" not in ticket and "assignee" not in ticket
+
+
+def test_an_editor_removed_from_the_horse_neither_sees_nor_dismisses_its_proposal(on):
+    db, extractor, who, client = setup()
+    propose(client, observed(client, walk_job(client)))
+    proposal = db[walk.PROPOSALS].rows[0]
+    next(h for h in db.horses.rows if h["id"] == "h1")[REMOVED_FIELD] = ["editor"]
+    act_as(who, EDITOR)
+    assert pending(client) == []
+    body = {"expected_version": proposal["version"], "reason": "Not ours to judge"}
+    assert client.post(f"/api/ai/barn-walk/proposals/{proposal['id']}/dismiss", json=body).status_code == 404
+    record = {"expected_version": proposal["version"], "status": "ok", "confirm_exact_item": True}
+    assert client.post(f"/api/ai/barn-walk/proposals/{proposal['id']}/record", json=record).status_code == 404
+    assert db[walk.PROPOSALS].rows[0]["status"] == "pending" and not care_written(db)
+
+
+def test_removed_walk_notes_hide_their_proposals_from_everyone(on):
+    db, extractor, who, client = setup()
+    propose(client, observed(client, walk_job(client)))
+    proposal = db[walk.PROPOSALS].rows[0]
+    db.ai_draft_jobs.rows[0]["deleted_at"] = "2026-10-31T00:00:00+00:00"
+    assert pending(client) == []  # the walker
+    act_as(who, EDITOR)
+    assert pending(client) == []
+    body = {"expected_version": proposal["version"], "reason": "Not needed now"}
+    assert client.post(f"/api/ai/barn-walk/proposals/{proposal['id']}/dismiss", json=body).status_code == 409
+
+
+def test_capabilities_read_the_current_role_not_the_session(on):
+    db, extractor, who, client = setup()
+    act_as(who, EDITOR)
+    assert client.get("/api/ai/barn-walk/capabilities").json()["may_review_care"] is True
+    next(u for u in db.users.rows if u["id"] == "editor")["role"] = "groom"  # demoted since signing in
+    caps = client.get("/api/ai/barn-walk/capabilities").json()
+    assert caps["may_review_care"] is False and caps["may_walk"] is True

@@ -617,6 +617,8 @@ function AiWorkspace({ recoveryUser }) {
   const onSourceTypeChange = (nextType) => {
     setSourceType(nextType);
     setPrompt(defaultPromptFor(nextType));
+    // A barn walk (B2) is typed or dictated text only: a file chosen earlier is dropped, never uploaded.
+    if (nextType === "barn_walk") { setFile(null); setAttachment(null); }
   };
 
   // FF-38-R013: an enforced, fully used job allowance is a known refusal.
@@ -1215,7 +1217,7 @@ function AiWorkspace({ recoveryUser }) {
               />
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div>
+              {sourceType !== "barn_walk" && <div>
                 <label className="block text-[12px] uppercase tracking-[0.18em] text-equine-inkMuted mb-2">Private file source</label>
                 <input
                   className="block w-full text-[13px] text-equine-ink"
@@ -1225,7 +1227,7 @@ function AiWorkspace({ recoveryUser }) {
                   type="file"
                 />
                 {file && <div className="mt-2 text-[12px] text-equine-inkMuted">{file.name} · {Math.round(file.size / 1024)} KB</div>}
-              </div>
+              </div>}
               <div>
                 <label className="block text-[12px] uppercase tracking-[0.18em] text-equine-inkMuted mb-2">Inline source text</label>
                 <textarea

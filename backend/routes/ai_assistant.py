@@ -768,6 +768,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         _require_ai_draft_role(user)
         if body.source_type in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}:
             raise HTTPException(403, "Use the owning preparation workspace")
+        if body.source_type == "barn_walk":
+            # FF-38-R011 B2: a walk is typed or dictated text, redacted before it is kept; never a stored file.
+            raise HTTPException(422, "Barn walk notes are typed or dictated text")
         try:
             mime_type = validate_ai_source(
                 source_type=body.source_type,
@@ -984,7 +987,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             if body.source_id or not body.source_text:
                 raise HTTPException(422, "Barn walk notes are typed or dictated text")
             user = await current_walk_actor(db, user)
-            body = body.model_copy(update={"source_text": await redact_walk(db, user, body.source_text)})
+            body = body.model_copy(update={"source_text": await redact_walk(db, user, body.source_text),
+                                           "prompt": await redact_walk(db, user, body.prompt) if body.prompt else body.prompt})
         if body.capture_origin:
             from core import ai_features
             if not ai_features.enabled(ai_features.VOICE_CAPTURE) or body.source_type not in {"voice_transcript", "barn_walk"} or body.source_id:

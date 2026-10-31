@@ -841,8 +841,10 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         for key in ("draft_work_ticket_candidates", "review_questions"):
             if not isinstance(parsed.get(key), list):
                 parsed[key] = []
-        parsed["draft_work_ticket_candidates"] = [{**value, "review_status": "needs_review"} for value in parsed["draft_work_ticket_candidates"]
-                                                  if isinstance(value, dict)][:25]
+        # The model never chooses who does a job: an assignee is the reviewer's to set.
+        parsed["draft_work_ticket_candidates"] = [{**{k: v for k, v in value.items() if k not in ("assigned_user_id", "assignee", "assigned_to")},
+                                                   "assigned_role": None, "review_status": "needs_review"}
+                                                  for value in parsed["draft_work_ticket_candidates"] if isinstance(value, dict)][:25]
         for key in ("draft_tasks", "draft_care_candidates", "draft_records", "draft_training_note"):
             parsed.pop(key, None)  # only the walk's own candidate lists reach review
         for action in ("task_completion", "care_plan_change", "medication_change", "incident_report",

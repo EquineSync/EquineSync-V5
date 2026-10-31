@@ -155,13 +155,30 @@ def register(router, *, db, get_current_user, load_horse, require_creator, exper
     from core.ai_care_handoffs import SessionStore
     from routes import ai_assistant as policy
 
+    async def notes_kept(store, row, *, session=None):
+        """FF-38-R014: a proposal is read or acted on only while the walk notes behind it are kept."""
+        from core.ai_original_sources import output_removed
+        job = await store[policy.AI_JOB_COLLECTION].find_one({"id": row["source_job_id"], "barn_id": row["barn_id"]}, {"_id": 0})
+        return bool(job and not job.get("deleted_at") and not job.get("discarded_at")
+                    and not await output_removed(db, job, session=session))
+
+    async def horse_for(store, actor, row):
+        """The horse ledger's own gate: this barn, and not a custodian the owner removed."""
+        try:
+            return await load_horse(row["horse_id"], actor, store=store)
+        except HTTPException:
+            return None
+
     @router.get("/ai/barn-walk/capabilities")
     async def capabilities(response: Response, user=Depends(get_current_user)):
         response.headers.update(PRIVATE)
         on = enabled()
-        role = str((user or {}).get("role") or "").lower()
-        staff = on and role in policy.AI_OFFICIAL_SAVE_ALLOWED_ROLES
-        return {"enabled": on, "may_walk": staff, "may_review_care": bool(staff and role in editors()),
+        try:
+            actor = await current_walk_actor(db, user) if on else None  # fresh role in the active barn
+        except HTTPException:
+            actor = None
+        role = str((actor or {}).get("role") or "").lower()
+        return {"enabled": on, "may_walk": actor is not None, "may_review_care": bool(actor and role in editors()),
                 "effect": "care_proposal_only" if on else None}
 
     @router.get("/ai/barn-walk/jobs/{job_id}/observations")
@@ -233,7 +250,13 @@ def register(router, *, db, get_current_user, load_horse, require_creator, exper
             query["proposer_user_id"] = actor["id"]  # staff see only what they sent
         rows = await db[PROPOSALS].find(query, {"_id": 0}).to_list(200)
         rows.sort(key=lambda row: row.get("created_at") or "", reverse=True)
-        return {"status": status, "proposals": [public(row) for row in rows[:100]]}
+        shown = []
+        for row in rows:
+            if len(shown) == 100:
+                break
+            if await horse_for(db, actor, row) and await notes_kept(db, row):
+                shown.append(public(row))
+        return {"status": status, "proposals": shown}
 
     async def decide(pid, user, body, apply):
         async def transaction(session):
@@ -272,9 +295,7 @@ def register(router, *, db, get_current_user, load_horse, require_creator, exper
             horse = await load_horse(row["horse_id"], actor, store=store)
             require_creator(actor, horse)
             await experience_gate(actor, horse, "general", store=store)
-            job = await store[policy.AI_JOB_COLLECTION].find_one({"id": row["source_job_id"], "barn_id": row["barn_id"]}, {"_id": 0})
-            from core.ai_original_sources import output_removed
-            if not job or job.get("deleted_at") or job.get("discarded_at") or await output_removed(db, job, session=session):
+            if not await notes_kept(store, row, session=session):
                 fail("The walk notes behind this observation were removed.")
             check_id = "hdcl_bw_" + ai_workflows.digest({"proposal": row["id"]})[:32]
             daily = {"check_type": "general", "status": body.status, "notes": row["source_quote"],
@@ -301,6 +322,10 @@ def register(router, *, db, get_current_user, load_horse, require_creator, exper
                 fail("This care observation was already recorded.")
             if row["version"] != body.expected_version:
                 fail("This care observation changed. Review it again.")
+            if not await horse_for(store, actor, row):
+                fail("Horse not found.", 404)
+            if not await notes_kept(store, row, session=session):
+                fail("The walk notes behind this observation were removed.")
             await settle(store, row, "dismissed", {"by_user_id": actor["id"], "reason": body.reason.strip()})
             return {"ok": True, "duplicate": False}
         return await decide(proposal, user, body, apply)
