@@ -115,6 +115,7 @@ from routes.student_guardians import build_router as build_student_guardians_rou
 from routes.adulthood import build_me_router as build_adulthood_me_router, build_router as build_adulthood_router
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
+from routes.document_signatures import build_webhook_router as build_docusign_webhook_router
 from routes.paperwork_review import build_router as build_paperwork_review_router
 from routes.agreement_texts import build_router as build_agreement_texts_router
 from routes.docusign_sending import build_router as build_docusign_sending_router
@@ -1242,9 +1243,14 @@ api_router.include_router(build_report_exports_router(
 # Connector status only: no provider API calls, no envelopes, no signed document
 # storage, and no participation gates.
 api_router.include_router(
-    build_document_signatures_router(get_current_user=get_current_user),
+    build_document_signatures_router(get_current_user=get_current_user, include_webhook=False),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
+# FF-30-R010 — the DocuSign Connect webhook. Anonymous like the Stripe webhooks
+# (same optional-auth variant): DocuSign never signs in, so the signed-in gate
+# above refused every call with 401 before the route ran. The route verifies
+# the HMAC signature, Connect configuration and account itself.
+api_router.include_router(build_docusign_webhook_router(), dependencies=PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH)
 
 # FF-30-R012 — paperwork matches and gaps for one member: a read-only review
 # aid. It decides and writes nothing.

@@ -365,6 +365,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         return {
             "ok": True,
             "phase": "BN16B",
+            # FF-05-R004: the checklist says when its counts were read.
+            "generated_at": _iso(_now_utc()),
             "barn_id": barn_id,
             "user_id": user["id"],
             "actor_role": actor_role,

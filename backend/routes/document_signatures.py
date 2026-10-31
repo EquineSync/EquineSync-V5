@@ -271,7 +271,7 @@ def _required_signer_ids(
     return list(dict.fromkeys(signer_ids))
 
 
-def build_router(*, get_current_user, db=None) -> APIRouter:
+def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> APIRouter:
     database = db if db is not None else default_db
     from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
     router = APIRouter(tags=["document-signatures"], route_class=QuickAddRoute)
@@ -629,6 +629,19 @@ def build_router(*, get_current_user, db=None) -> APIRouter:
         projected = _projection(doc)
         projected["sandbox_envelope_created"] = True
         return projected
+
+    if include_webhook:
+        router.include_router(build_webhook_router(db=database))
+    return router
+
+
+def build_webhook_router(*, db=None) -> APIRouter:
+    """The DocuSign Connect webhook on its own router. DocuSign never signs in,
+    so server.py mounts this without the signed-in facility gate (which
+    answers an anonymous call with 401 before the route runs); the HMAC,
+    configuration and account checks are its authentication."""
+    database = db if db is not None else default_db
+    router = APIRouter(tags=["document-signatures"])
 
     async def _gated_webhook_update(request: Request, doc: Dict[str, Any], match_filter: Dict[str, Any],
                                     payload: Dict[str, Any], provider_status: str, local_status: str):
