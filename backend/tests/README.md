@@ -14,6 +14,34 @@ fake-success wrappers to hide failures. The backend gate captures the raw pytest
 exit code and JUnit output, then lets the reviewed known-failure ratchet decide
 the job result.
 
+## Sharding in CI
+
+Since 31 Oct 2026 the non-live suite runs as four jobs, "Backend tests (shard K of
+4)", each on its own runner with its own MongoDB replica set. The single job took
+about 42 minutes of tests. `backend/scripts/ci_shards.py split` assigns whole test
+files to shards, longest first by the measured times in `ci_shard_durations.json`;
+a file it has no time for weighs the median. Every test file lands in exactly one
+shard. The files that grade the frontend build (`FRONTEND_BUILD_FILES`) stay
+together, so only one shard builds the bundle.
+
+The required job "Backend known-failure non-regression gate" waits for all four.
+It merges their reports with `ci_shards.py merge`, which refuses a missing shard
+or a file in two shards or in none, and runs `ci_known_failure_gate.py` unchanged
+on the merged JUnit and pytest summary. "Backend suite is collectable" now also
+writes the live and non-live inventories that the gate reads. Whole-file shards
+keep the counts additive, so the gate sees exactly what a single run would report.
+
+To refresh the timings from a green gate's `backend-test-report` artifact:
+
+```bash
+python backend/scripts/ci_shards.py durations --junit junit-backend.xml > backend/tests/ci_shard_durations.json
+python backend/scripts/ci_shards.py plan --shards 4
+```
+
+A test that only fails under sharding depends on another file's leftover
+state. Fix it with fixtures that seed what it needs, and never add it to the
+baseline.
+
 ## Known-Failure Ratchet
 
 `backend/tests/ci_known_failure_baseline.json` is the single source of truth
