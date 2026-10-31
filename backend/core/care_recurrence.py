@@ -165,9 +165,14 @@ RULE_DAY_COUNT = "rule_day_count"
 
 
 def day_counts(template: Dict[str, Any], start: datetime, horizon: datetime, tz) -> Dict[Any, int]:
-    """The rule's number of occurrences on each barn-local day from ``start``."""
+    """The rule's number of occurrences on each barn-local day from ``start``, each day counted in full: the horizon's
+    own day runs to its local midnight, so a day half past the horizon is never counted short."""
+    from datetime import time as _time
+    last = (horizon.astimezone(tz) if tz else horizon).date() + timedelta(days=1)
+    end = datetime.combine(last, _time.min, tzinfo=tz).astimezone(timezone.utc) if tz else \
+        datetime.combine(last, _time.min, tzinfo=timezone.utc)
     counts: Dict[Any, int] = {}
-    for occ in _expand_from(template, start, horizon, tz):
+    for occ in _expand_from(template, start, end, tz):
         d = occ.astimezone(tz).date() if tz else occ.date()
         counts[d] = counts.get(d, 0) + 1
     return counts

@@ -176,3 +176,23 @@ def test_tasks_made_before_counts_were_recorded_keep_exact_times(clock, monkeypa
     clock["now"] = datetime(2026, 10, 21, 23, 30, tzinfo=timezone.utc)
     assert c.patch(f"/api/task-templates/{tpl['id']}", json={**BODY, "dtstart": "2026-10-20T23:00:00+00:00"}).status_code == 200
     assert _on(db, tpl["id"], "2026-10-21") == ["2026-10-21T22:00", "2026-10-21T23:00"]  # main's behaviour, unchanged
+
+
+
+def test_a_day_entering_the_horizon_is_stamped_with_its_full_count(clock, monkeypatch):
+    """The hourly run meets a day's 08:00 fourteen days ahead while its 18:00 is still past the horizon: the 08:00 must
+    still say two a day, or dropping a time of day later would lose the evening dose."""
+    from datetime import timedelta
+    monkeypatch.setenv("CARE_RECURRENCE_ENABLED", "")
+    clock["now"] = datetime(2026, 10, 7, 16, 0, tzinfo=timezone.utc)  # 12:00 EDT on 7 Oct
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    two = {**BODY, "rrule": "FREQ=DAILY;BYHOUR=8,18", "dtstart": "2026-10-07T12:00:00+00:00"}
+    tpl = c.post("/api/task-templates", json=two).json()["template"]
+    while clock["now"] < datetime(2026, 10, 21, 16, 0, tzinfo=timezone.utc):  # the hourly run for fourteen days
+        clock["now"] += timedelta(hours=1)
+        assert c.post("/api/tasks/materialize").status_code == 200
+    stamps = {t["scheduled_at"][:16]: t.get("rule_day_count") for t in db.tasks.rows if t.get("template_id") == tpl["id"]}
+    assert stamps["2026-10-21T12:00"] == 2 and stamps["2026-10-21T22:00"] == 2
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json={**two, "rrule": "FREQ=DAILY;BYHOUR=18"}).status_code == 200
+    assert _on(db, tpl["id"], "2026-10-21") == ["2026-10-21T12:00", "2026-10-21T22:00"]  # the evening dose stays
