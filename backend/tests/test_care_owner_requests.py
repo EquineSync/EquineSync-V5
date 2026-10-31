@@ -119,10 +119,18 @@ def test_attachments_are_only_this_horses_documents_the_requester_uploaded(on):
 
 def test_only_the_owner_side_submits(on):
     db = _db()
-    db.seed("horses", [{"id": "horse-g", "barn_id": "barn-1", "guardian_user_ids": ["parent-1"]}])
+    db.seed("horses", [{"id": "horse-g", "barn_id": "barn-1", "guardian_user_ids": ["parent-1"], "rider_id": "rider-1"}])
     for who in (MANAGER, TRAINER, GROOM, RIDER, _user("owner-9", "horse_owner")):
         assert _post(db, who, category="care_change", details="x").status_code == 403, who["id"]
     assert _post(db, OWNER, category="care_change", details="x").status_code == 200
+    g = _client(db, PARENT).post("/api/horses/horse-g/care-requests",
+                                 json={"request_id": "req-guard1", "category": "care_change", "details": "x"})
+    assert g.status_code == 403  # a guardian named on the horse record alone is not a verified link (B7-5)
+    r = _client(db, RIDER).post("/api/horses/horse-g/care-requests",
+                                json={"request_id": "req-ride01", "category": "care_change", "details": "x"})
+    assert r.status_code == 403  # the horse's rider is not its owner side
+    other = _user("owner-b2", "horse_owner", barn_id="barn-2")
+    assert _post(db, other, category="care_change", details="x").status_code == 404  # another barn's horse
 
 
 def test_a_minor_owner_is_answered_for_by_their_verified_guardian(on, monkeypatch):
@@ -162,3 +170,43 @@ def test_reads_the_owner_sees_their_own_and_leads_see_all(on):
     assert len(_client(db, TRAINER).get(URL).json()["items"]) == 2
     assert _client(db, GROOM).get(URL).status_code == 404
     assert _client(db, _user("manager-b2", "barn_manager", barn_id="barn-2")).get(URL).status_code == 404
+
+
+
+def test_a_removed_custodian_cannot_see_or_ask_about_the_horse(on):
+    db = _db()
+    _post(db, OWNER, category="visibility", details="Stop sharing",
+          visibility={"what": "Everything", "with_whom": "Not the barn manager"})
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["removed_custodian_user_ids"] = ["manager-1", "trainer-1", "owner-1"]
+    for who in (MANAGER, TRAINER):
+        assert _client(db, who).get(URL).status_code == 404, who["id"]
+    assert _client(db, OWNER).get(URL).status_code == 404
+    assert _post(db, OWNER, request_id="req-000009", category="care_change", details="x").status_code == 404
+    assert _client(db, OWNER).get("/api/horses/horse-2/care-requests/receipts/req-000001").status_code == 404
+
+
+def test_a_resend_stays_a_replay_after_the_service_is_retired(on):
+    db = _db()
+    body = {"category": "service", "details": "Before the show", "service": {"catalog_item_id": "svc-clip"}}
+    first = _post(db, **body).json()
+    next(r for r in db.invoice_quick_items.rows if r["id"] == "svc-clip")["active"] = False
+    again = _post(db, **body)
+    assert again.status_code == 200 and again.json()["replayed"] is True
+    assert again.json()["request"]["id"] == first["request"]["id"]
+
+
+def test_a_request_id_is_per_horse(on):
+    db = _db()
+    db.seed("horses", [{"id": "horse-7", "barn_id": "barn-1", "owner_id": "owner-1", "name": "Pip"}])
+    a = _post(db, category="care_change", details="x").json()["request"]["id"]
+    b = _client(db, OWNER).post("/api/horses/horse-7/care-requests",
+                                json={"request_id": "req-000001", "category": "care_change", "details": "y"})
+    assert b.status_code == 200 and b.json()["request"]["id"] != a
+
+
+def test_an_owner_sees_the_offered_services_with_listed_prices(on):
+    db = _db()
+    items = _client(db, OWNER).get("/api/horses/horse-2/care-requests/services").json()["items"]
+    assert items == [{"catalog_item_id": "svc-clip", "description": "Body clip", "listed_amount": 85.0}]
+    assert _client(db, GROOM).get("/api/horses/horse-2/care-requests/services").status_code == 403
+    assert _client(db, RIDER).get("/api/horses/horse-2/care-requests/services").status_code == 403

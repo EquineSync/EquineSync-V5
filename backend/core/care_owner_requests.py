@@ -11,7 +11,11 @@ one of three things, each kept as its own kind:
   listed price, or a custom service, shown as "not quoted".
 - ``visibility``: a change to who sees the horse's information.
 
-A request may name up to five of the horse's documents the requester uploaded.
+A request may name up to five of the horse's documents the requester uploaded
+(today the horse documents module holds compliance documents only: Coggins,
+CVI and vaccination certificates); the details text carries anything else.
+An owner sees the barn's offered services, name and listed price only, to
+choose from.
 
 Submitting records the request and nothing else: it never changes a care
 plan, books a service, creates a charge or sends anything. Review and its
@@ -85,9 +89,13 @@ async def _owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: 
         raise HTTPException(403, "A minor's request is made by their guardian")
 
 
-async def horse_for(db, barn_id: str, horse_id: str) -> Dict[str, Any]:
-    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id, "archived_at": {"$exists": False}},
-                                     {"_id": 0})
+async def horse_for(db, user: Dict[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:
+    """The horse as this reader may see it: this barn, not archived, and never to a custodian the
+    owner removed (FD-27: the same 404 as another barn's horse)."""
+    from core.horse_scope import horse_read_filter
+    horse = await db.horses.find_one(
+        horse_read_filter({**user, "barn_id": barn_id}, {"id": horse_id, "archived_at": {"$exists": False}}),
+        {"_id": 0})
     if not horse:
         raise HTTPException(404, "Horse not found")
     return horse
@@ -169,8 +177,8 @@ async def _clean(db, user, horse, barn_id, body: Dict[str, Any]) -> Dict[str, An
     return out
 
 
-def _key(barn_id: str, user_id: str, request_id: str) -> str:
-    raw = json.dumps(["care_owner_request", barn_id, user_id, request_id])
+def _key(barn_id: str, user_id: str, horse_id: str, request_id: str) -> str:
+    raw = json.dumps(["care_owner_request", barn_id, user_id, horse_id, request_id])
     return "cor_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
@@ -181,18 +189,18 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
     request_id = body.get("request_id")
     if not isinstance(request_id, str) or not _REQUEST_ID.match(request_id):
         raise _bad("request_id must be 6 to 128 letters, digits or . _ : -")
-    horse = await horse_for(db, barn_id, horse_id)
+    horse = await horse_for(db, user, barn_id, horse_id)
     await _owner_side(db, user, horse, barn_id)
-    clean = await _clean(db, user, horse, barn_id, body)
     fingerprint = hashlib.sha256(json.dumps([horse_id, {k: v for k, v in body.items() if k != "request_id"}],
                                             sort_keys=True, default=str).encode()).hexdigest()
-    key = _key(barn_id, user["id"], request_id)
+    key = _key(barn_id, user["id"], horse_id, request_id)
     prior = await db[COLLECTION].find_one({"_id": key})
-    if prior is not None:
+    if prior is not None:  # answered before validating again: a recorded request stays recorded
         if prior.get("fingerprint") != fingerprint:
             raise HTTPException(409, {"code": "care_request_id_reused",
                                       "message": "That request id was already used for a different request."})
         return {"request": view(prior), "replayed": True}
+    clean = await _clean(db, user, horse, barn_id, body)
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     row = {"_id": key, "id": key, "barn_id": barn_id, "horse_id": horse_id, **clean, "status": "submitted",
            "requested_by": {"user_id": user["id"], "name": user.get("full_name") or user.get("email")},
@@ -207,17 +215,17 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
 
 async def receipt(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, request_id: str) -> Dict[str, Any]:
     """Whether a request with this id was recorded: an uncertain save is checked before retrying."""
-    horse = await horse_for(db, barn_id, horse_id)
+    horse = await horse_for(db, user, barn_id, horse_id)
     await _owner_side(db, user, horse, barn_id)
     if not isinstance(request_id, str) or not _REQUEST_ID.match(request_id):
         raise _bad("request_id must be 6 to 128 letters, digits or . _ : -")
-    row = await db[COLLECTION].find_one({"_id": _key(barn_id, user["id"], request_id), "horse_id": horse_id})
+    row = await db[COLLECTION].find_one({"_id": _key(barn_id, user["id"], horse_id, request_id)})
     return {"state": "recorded", "request": view(row)} if row else {"state": "unknown", "request": None}
 
 
 async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> List[Dict[str, Any]]:
     from core import barn_scope
-    horse = await horse_for(db, barn_id, horse_id)
+    horse = await horse_for(db, user, barn_id, horse_id)
     q: Dict[str, Any] = {"barn_id": barn_id, "horse_id": horse_id}
     if barn_scope.is_barn_lead(user) and user.get("barn_id") == barn_id:
         pass  # barn management and trainers see every request on the horse
@@ -228,3 +236,14 @@ async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> 
         q["requested_by.user_id"] = user["id"]  # the owner side sees their own requests
     rows = await db[COLLECTION].find(q, {"_id": 0}).sort("created_at", -1).to_list(100)
     return [view(r) for r in rows]
+
+
+async def offered_services(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> List[Dict[str, Any]]:
+    """The barn's offered services an owner can ask for: name and listed price only (not a quote)."""
+    from routes.billing import CATALOG_COLLECTION, catalog_view
+    horse = await horse_for(db, user, barn_id, horse_id)
+    await _owner_side(db, user, horse, barn_id)
+    rows = await db[CATALOG_COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
+    items = [catalog_view(r) for r in rows]
+    return sorted(({"catalog_item_id": i["id"], "description": i["description"], "listed_amount": i["unit_amount"]}
+                   for i in items if i.get("active")), key=lambda i: str(i["description"] or "").lower())

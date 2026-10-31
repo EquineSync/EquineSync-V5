@@ -330,6 +330,7 @@ ACTIONS: Tuple[Action, ...] = (
            reason="Off here. Owners send a simple care request from the horse's care page.",
            prerequisites=("environment_switch",), switch="core.care_owner_requests",
            switched_routes=_r("POST /api/horses/{horse_id}/care-requests", "GET /api/horses/{horse_id}/care-requests",
+                              "GET /api/horses/{horse_id}/care-requests/services",
                               "GET /api/horses/{horse_id}/care-requests/receipts/{request_id}"),
            switched_authority="submit and receipts: the horse's owner, linked owner record or a minor owner's "
                               "verified guardian (never the minor); read: that owner side's own requests, or "
