@@ -111,9 +111,14 @@ async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     for minor in guarded:
         if uid in (minor.get("guardian_user_ids") or []):
             return True
-    from routes.backlog import _owner_link_ids_for_user  # the owner portal's own resolution
-    linked = set(await _owner_link_ids_for_user(db, user, barn_id))
     named = {horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])}
+    named.discard(None)
+    # The owner records this horse names that link this user, in whichever barn they were made: a horse
+    # that moved keeps its owner records where they were written (horse moves do not re-home them).
+    linked = {uid} | {r.get("id") for r in await db.owners.find(
+        {"id": {"$in": sorted(n for n in named if isinstance(n, str) and n)},
+         "$or": [{"user_id": uid}, {"owner_user_id": uid}, {"account_user_id": uid}, {"linked_user_id": uid},
+                 {"user_ids": uid}]}, {"_id": 0, "id": 1}).to_list(50)}
     # A minor's owner record speaks for the horse only for the people on it
     # (the minor reads; _require_owner_side keeps them from acting) and through
     # the minor's verified guardians (above), never a payer or account linked to it.
@@ -126,8 +131,10 @@ async def _minor_owners(db, horse: Dict[str, Any], barn_id: str
     """The horse's current minor owners, each with their verified guardians,
     the ids of the owner records whose own person is a minor, and each owner
     record's own people. An owner
-    named by an owner record (``owners`` in this barn) is that record's own
-    person; an account link on the record is not the owner (founder B7-5)."""
+    named by an owner record (``owners``, wherever the record was written: a
+    horse that moved keeps its records in the barn they were made in) is that
+    record's own person; an account link on the record is not the owner
+    (founder B7-5)."""
     from core import leasee_grants as owners
     from core.account_memberships import without_terminated_principals
     from core.minor_communication import resolve_minor_recipients
@@ -137,7 +144,7 @@ async def _minor_owners(db, horse: Dict[str, Any], barn_id: str
         return [], set(), {}
     people = set(named)
     person_of: Dict[str, Set[str]] = {}
-    for rec in await db.owners.find({"barn_id": barn_id, "id": {"$in": sorted(named)}},
+    for rec in await db.owners.find({"id": {"$in": sorted(named)}},
                                     {"_id": 0, "id": 1, "user_id": 1, "owner_user_id": 1, "linked_user_id": 1,
                                      "user_ids": 1}).to_list(50):
         own = {v for v in (rec.get("user_id"), rec.get("owner_user_id"), rec.get("linked_user_id"),
