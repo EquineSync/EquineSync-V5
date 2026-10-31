@@ -169,8 +169,11 @@ def test_a_minors_guardian_is_told_once_per_signed_version_with_none_of_the_asse
     notes = _notices(family)
     assert len(notes) == 2 and {n["event_id"] for n in notes} == {row["id"], fixed["id"]}
     assert any(n["title"] == "An assessment of Tia was corrected" for n in notes)
+    # An adult's family is not told, even through a guardian link the adult's profile still has.
+    family.guardian_links.insert_one({"id": "gl_adult", "barn_id": BARN, "guardian_user_id": "stranger_ra", "student_profile_id": "s_adult",
+                                      "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
     ok(record(client, "fam-n-3", rider="r_adult"))
-    assert not list(family.notifications.find({"event_id": {"$nin": [row["id"], fixed["id"]]}}))  # an adult's family is not told
+    assert not list(family.notifications.find({"event_id": {"$nin": [row["id"], fixed["id"]]}}))
 
 
 def test_a_guardian_whose_link_forbids_contact_is_skipped_and_the_skip_audited(client, family):
@@ -198,3 +201,81 @@ def test_a_notice_that_cannot_be_written_never_undoes_the_signature_and_a_replay
     family.notifications.drop_index("test_block_notice")
     ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))  # the client retries
     assert [n["event_id"] for n in _notices(family)] == ["ras_blocked"]
+
+
+GUARDIAN_LINK = {"barn_id": BARN, "student_profile_id": "s_minor", "status": "active", "consent_status": "granted",
+                 "authority_scopes": ["LESSON_PARTICIPATION"]}
+
+
+def test_staff_keep_their_family_rights_and_only_as_family(client, family):
+    """Lead, 31 Oct (b): the relation proven directly, whatever the barn role; never the staff view."""
+    family.guardian_links.insert_one({**GUARDIAN_LINK, "id": "gl_mgr", "guardian_user_id": "manager_ra"})
+    family.student_profiles.insert_one({"id": "s_tf", "barn_id": BARN, "minor_status": "adult", "linked_user_id": "trainer_free"})
+    family.riders.insert_one({"id": "r_tf", "barn_id": BARN, "full_name": "Tess", "student_profile_id": "s_tf", "minor_status": "adult",
+                              "trainer_id": "trainer_ra"})
+    family.guardian_links.insert_one({**GUARDIAN_LINK, "id": "gl_teach", "guardian_user_id": "trainer_teach", "status": "pending"})
+    row = ok(record(client, "fam-s-1", rider="r_minor", user="owner_ra", ratings=rate(3, "developing", **{"1": "Rushed"})))
+    ok(record(client, "fam-s-2", rider="r_tf", user="trainer_ra"))
+    # 1. A manager who is a verified guardian reads the full family record, and is told of the signature.
+    mine = ok(read(client, "manager_ra", "r_minor"))
+    assert mine["reader"] == "guardian" and mine["assessments"][0]["criteria"][1]["note"] == "Rushed"
+    assert [n["event_id"] for n in _notices(family, "manager_ra")] == [row["id"]]  # the notice and the record agree
+    # 2. A staff trainer who rides reads their own view.
+    assert ok(read(client, "trainer_free", "r_tf"))["reader"] == "rider"
+    # 3. A pending guardian link reads nothing, and is told nothing.
+    assert read(client, "trainer_teach", "r_minor").status_code == 404 and _notices(family, "trainer_teach") == []
+    # 4. The staff route still refuses family by identity: no staff view, no assessing their own child.
+    assert client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")).status_code == 403
+    assert record(client, "fam-s-3", rider="r_minor", user="manager_ra").status_code == 403
+    assert client.get("/api/riders/r_tf/assessments", headers=fh("trainer_free")).status_code == 403
+    # Staff with no family relation read nothing here.
+    assert read(client, "groom_ra", "r_minor").status_code == 404
+
+
+def test_a_guardian_who_could_not_open_the_record_is_not_told(client, family):
+    family.users.update_many({"id": {"$in": ["stranger_ra", "payer_ra"]}}, {"$set": {"account_status": "active"}})
+    family.guardian_links.insert_many([
+        {**GUARDIAN_LINK, "id": "gl_off", "guardian_user_id": "payer_ra"},
+        {**GUARDIAN_LINK, "id": "gl_quiet", "guardian_user_id": "stranger_ra", "restricted_workflows": ["messaging"]},
+        {**GUARDIAN_LINK, "id": "gl_ghost", "guardian_user_id": "nobody_ra"}])
+    family.users.update_one({"id": "payer_ra"}, {"$set": {"account_status": "disabled"}})
+    row = ok(record(client, "fam-c-1", rider="r_minor", user="manager_ra"))
+    ok(record(client, "fam-c-1", rider="r_minor", user="manager_ra"))  # a replay audits no skip again
+    assert [n["user_id"] for n in family.notifications.find({"event_id": row["id"]})] == ["guardian_ra"]
+    skips = {a["metadata"]["guardian_user_id"]: a["metadata"]["reason"]
+             for a in family.audit_log.find({"action": "rider_assessment.guardian_notice_skipped", "resource_id": row["id"]})}
+    assert skips == {"payer_ra": "account_unavailable", "stranger_ra": "communication_restricted", "nobody_ra": "account_unavailable"}
+    assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_skipped", "resource_id": row["id"]}) == 3
+
+
+def test_with_two_links_for_one_guardian_the_notice_follows_the_read(client, family):
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"suspended_at": "2026-10-30T00:00:00Z"}})
+    family.guardian_links.insert_one({**GUARDIAN_LINK, "id": "gl_second", "guardian_user_id": "guardian_ra"})
+    row = ok(record(client, "fam-d-1", rider="r_minor", user="manager_ra"))
+    told = bool(list(family.notifications.find({"event_id": row["id"], "user_id": "guardian_ra"})))
+    assert told == (read(client, "guardian_ra", "r_minor").status_code == 200)
+
+
+def test_a_notice_step_that_fails_keeps_the_signatures_audit(client, family, monkeypatch):
+    """Review finding: the signing audit is written first, and the notice step never raises."""
+    from core import rider_assessments as ra
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("database away")
+    monkeypatch.setattr(ra, "_notify", broken)
+    row = ok(record(client, "fam-x-1", rider="r_minor", user="manager_ra"))
+    assert family.audit_log.count_documents({"action": "rider_assessment.signed", "resource_id": row["id"]}) == 1
+    failed = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_failed", "resource_id": row["id"]})
+    assert failed and failed["metadata"]["stage"] == "recipients"
+
+
+
+def test_the_staff_family_path_keeps_the_workspaces_own_limits(client, family):
+    family.guardian_links.insert_one({**GUARDIAN_LINK, "id": "gl_mgr", "guardian_user_id": "manager_ra"})
+    ok(record(client, "fam-l-1", rider="r_minor", user="owner_ra"))
+    assert ok(read(client, "manager_ra", "r_minor"))["reader"] == "guardian"
+    family.riders.update_one({"id": "r_minor"}, {"$set": {"status": "archived"}})
+    assert read(client, "manager_ra", "r_minor").status_code == 404
+    family.riders.update_one({"id": "r_minor"}, {"$unset": {"status": ""}})
+    family.barns.update_one({"id": BARN}, {"$set": {"status": "disabled"}})
+    assert read(client, "manager_ra", "r_minor").status_code == 403

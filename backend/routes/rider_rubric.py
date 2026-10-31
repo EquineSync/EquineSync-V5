@@ -50,13 +50,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def record_assessment(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         rr.require_enabled()
         view, signed = await ra.record(db, user, rider_id, body)
-        await ra.notify_guardians(db, user, view, request=request)  # once per version: a replay retries a lost notice
-        if not signed:  # a replay: the signature is already recorded
-            return view
-        await audit.record(action="rider_assessment.signed", user=user, request=request, resource_type="rider_assessment",
-                           resource_id=view["id"], outcome="success", status_code=200,
-                           metadata={"rider_id": view["rider_id"], "discipline": view["discipline"], "level": view["level"],
-                                     "version": view["version"]}, _db=db)
+        if signed:  # a replay's signature is already recorded
+            await audit.record(action="rider_assessment.signed", user=user, request=request, resource_type="rider_assessment",
+                               resource_id=view["id"], outcome="success", status_code=200,
+                               metadata={"rider_id": view["rider_id"], "discipline": view["discipline"], "level": view["level"],
+                                         "version": view["version"]}, _db=db)
+        # After the audit, and never raising: once per version, and a retried request writes a lost notice.
+        await ra.notify_guardians(db, user, view, fresh=signed, request=request)
         return view
 
     @router.post("/rider-assessments/{assessment_id}/corrections")
@@ -64,13 +64,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                  user=Depends(get_current_user)):
         rr.require_enabled()
         view, signed = await ra.correct(db, user, assessment_id, body)
-        await ra.notify_guardians(db, user, view, request=request)
-        if not signed:
-            return view
-        await audit.record(action="rider_assessment.corrected", user=user, request=request, resource_type="rider_assessment",
-                           resource_id=view["id"], outcome="success", status_code=200,
-                           metadata={"rider_id": view["rider_id"], "corrects_id": view["corrects_id"], "version": view["version"]},
-                           _db=db)
+        if signed:
+            await audit.record(action="rider_assessment.corrected", user=user, request=request, resource_type="rider_assessment",
+                               resource_id=view["id"], outcome="success", status_code=200,
+                               metadata={"rider_id": view["rider_id"], "corrects_id": view["corrects_id"],
+                                         "version": view["version"]}, _db=db)
+        await ra.notify_guardians(db, user, view, fresh=signed, request=request)
         return view
 
     return router

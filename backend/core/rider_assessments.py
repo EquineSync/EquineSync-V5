@@ -425,11 +425,20 @@ def _login_says_minor(user: Dict[str, Any]) -> bool:
 
 
 async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
-    """What the rider's family reads: see "Who reads" above. A reader who may not read is answered 404."""
-    from core.own_lessons import visible_riders
+    """What the rider's family reads: see "Who reads" above. A reader who may not read is answered 404.
+    Barn staff who are also family (a manager whose child rides) read exactly this view as family."""
+    from core.own_lessons import ROLES as WORKSPACE_ROLES, _available, visible_riders
+    from core.tenancy import barn_filter
     pa = _pa()
     wanted = _te()._id(rider_id, "rider_id")
-    rider = next((r for r in await visible_riders(db, user) if r.get("id") == wanted), None)
+    if (user.get("role") or "").strip().lower() in WORKSPACE_ROLES:
+        rider = next((r for r in await visible_riders(db, user) if r.get("id") == wanted), None)
+    else:
+        # Being staff costs no one their family rights (lead, 31 Oct): only the lesson workspace's role gate
+        # is passed by; the relation is proven directly below, and this is never the staff view. (A disabled
+        # barn is refused for every route on this router by tenancy's facility guard.)
+        rider = await db.riders.find_one(barn_filter(user, {"id": wanted}), {"_id": 0})
+        rider = rider if _available(rider) else None
     if not rider:
         raise HTTPException(404, "Rider not found")
     minor = await pa._is_minor(db, user, rider)
@@ -451,16 +460,40 @@ async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
 NOTICE_PREFIX = "rider-assessment-signed"
 
 
-async def notify_guardians(db, user, signed: Dict[str, Any], *, request=None) -> Dict[str, List[str]]:
+async def notify_guardians(db, user, signed: Dict[str, Any], *, fresh: bool, request=None) -> Dict[str, List[str]]:
     """Tell each verified guardian of a minor that an assessment was signed or corrected (lead, 31 Oct: an
     in-app notice until a Messages guardian-thread send path exists). The notice names the minor and links
-    to the record; it carries none of the assessment. One notice per signed version and guardian, keyed on
-    _id, so a replay or a retry never tells anyone twice and a lost write is made good by the next replay.
-    A guardian whose link forbids it (suspended, disputed, expired, restricted, consent not granted) is
-    skipped, and the skip audited. A notice that cannot be written never undoes the signature."""
+    to the record; it carries none of the assessment.
+
+    * A guardian is told only when they could open the record: their account is usable and they pass the
+      same verified-guardian rule the family read uses. A link that restricts communication or messaging,
+      or fails that rule (suspended, disputed, expired, restricted, consent not granted), is skipped, and
+      the skip audited once, on the call that signed.
+    * One notice per signed version and guardian, keyed on _id, so a replay or a retry tells no one twice.
+      A write that fails is logged and audited; it is made good only if the client retries the request.
+    * Nothing here raises: the signature stands whatever happens to the notice."""
     from core import audit
-    pa = _pa()
+    try:
+        return await _notify(db, user, signed, fresh=fresh, request=request)
+    except Exception:
+        logger.exception("rider assessment %s: guardian notices not sent", signed.get("id"))
+        await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
+                           resource_type="rider_assessment", resource_id=signed.get("id"), outcome="failed",
+                           metadata={"stage": "recipients"}, _db=db)
+        return {"notified": [], "skipped": [], "failed": ["*"]}
+
+
+def _restricts_communication(link: Dict[str, Any]) -> bool:
+    from core.minor_safety import AUTHORITY_SCOPE_COMMUNICATION, WORKFLOW_MESSAGING
+    scopes = {str(x).strip().upper() for x in (link.get("restricted_scopes") or [])}
+    workflows = {str(x).strip().lower() for x in (link.get("restricted_workflows") or [])}
+    return AUTHORITY_SCOPE_COMMUNICATION in scopes or WORKFLOW_MESSAGING in workflows
+
+
+async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None) -> Dict[str, List[str]]:
+    from core import audit
     from core.tenancy import barn_filter
+    pa = _pa()
     rider = await db.riders.find_one(barn_filter(user, {"id": signed["rider_id"]}), {"_id": 0}) or {}
     out: Dict[str, List[str]] = {"notified": [], "skipped": [], "failed": []}
     if not rider or not await pa._is_minor(db, user, rider):  # an early exit: an adult's profile has no guardian links here
@@ -468,15 +501,26 @@ async def notify_guardians(db, user, signed: Dict[str, Any], *, request=None) ->
     corrected = (signed.get("version") or 1) > 1
     name = (rider.get("full_name") or "your rider").strip()
     now = _te()._now()
+    by_guardian: Dict[str, List[Tuple[Dict[str, Any], Optional[str]]]] = {}
     for link, reason in await _guardian_links(db, rider):
-        guardian = str(link.get("guardian_user_id") or "")
-        if not guardian:
-            continue
+        if link.get("guardian_user_id"):
+            by_guardian.setdefault(str(link["guardian_user_id"]), []).append((link, reason))
+    for guardian, links in by_guardian.items():
+        account = await db.users.find_one({"id": guardian}, {"_id": 0})
+        if not account or str(account.get("account_status") or "active").lower() in {"disabled", "deleted", "suspended"}:
+            reason = "account_unavailable"
+        elif any(_restricts_communication(link) for link, _ in links):
+            reason = "communication_restricted"
+        elif not await pa.verified_guardian(db, {**account, "barn_id": rider["barn_id"]}, rider):
+            reason = next((r for _, r in links if r), None) or "not_verified"
+        else:
+            reason = None
         if reason is not None:
             out["skipped"].append(guardian)
-            await audit.record(action="rider_assessment.guardian_notice_skipped", user=user, request=request,
-                               resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
-                               metadata={"guardian_user_id": guardian, "reason": reason}, _db=db)
+            if fresh:
+                await audit.record(action="rider_assessment.guardian_notice_skipped", user=user, request=request,
+                                   resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
+                                   metadata={"guardian_user_id": guardian, "reason": reason}, _db=db)
             continue
         notice = {
             "id": f"{NOTICE_PREFIX}-{signed['id']}-{guardian}",
@@ -500,10 +544,9 @@ async def notify_guardians(db, user, signed: Dict[str, Any], *, request=None) ->
             await db.notifications.update_one({"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
             out["notified"].append(guardian)
         except Exception:
-            logger.exception("rider assessment %s: guardian notice not written; a replay retries it", signed["id"])
+            logger.exception("rider assessment %s: guardian notice not written; a retried request writes it", signed["id"])
             out["failed"].append(guardian)
             await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
                                resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
                                metadata={"guardian_user_id": guardian}, _db=db)
     return out
-
