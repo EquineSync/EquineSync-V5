@@ -196,8 +196,9 @@ class PurchaseRefundIn(BaseModel):
     defaults to every remaining credit."""
     lesson_credits: Optional[int] = Field(None, gt=0)
     reason: str = Field(..., min_length=1, max_length=500)
-    # FF-14-R006: confirm a refund held at expiry (core.trainer_package_expiry) as cash.
-    # Its credits come from the entry, never from `lesson_credits`.
+    # FF-14-R006: confirm the refund held at expiry (core.trainer_package_expiry) as cash,
+    # naming any one held cash entry; all of the purchase's held cash entries are refunded
+    # together, from refund_due_credits, never from `lesson_credits`.
     refund_due_entry_id: Optional[str] = Field(None, min_length=1, max_length=64)
 
 
@@ -565,6 +566,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, "That expired-credit refund is not waiting for confirmation.")
             if entry.get("refund_form") != "cash":
                 raise HTTPException(409, "Account-credit refunds can't be confirmed yet.")
+            if any(type(e.get("credits")) is not int or e["credits"] < 1 for e in _held_cash(purchase)):
+                raise HTTPException(409, "This purchase's held refund needs review before it can be confirmed.")
         elif int(purchase.get("lesson_credits_remaining") or 0) <= 0:
             raise HTTPException(409, "No unused lesson credits remain to refund.")
         if not purchase.get("stripe_payment_intent_id"):
@@ -574,11 +577,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     def _refund_due_entry(purchase: Dict[str, Any], entry_id: str) -> Optional[Dict[str, Any]]:
         return next((e for e in purchase.get("refund_due") or [] if e.get("id") == entry_id), None)
 
+    def _held_cash(purchase: Dict[str, Any]) -> list:
+        """Every cash refund still held on the purchase. They are confirmed together, so
+        Option C sees the whole package (an expiry entry plus one from a later undo)."""
+        return [e for e in purchase.get("refund_due") or [] if e.get("state") == "due" and e.get("refund_form") == "cash"]
+
     def _refund_request(purchase: Dict[str, Any], lesson_credits: Optional[int], refund_due_entry_id: Optional[str]):
         """The credits and plan source for a refund: an expired-credit refund takes the
         held entry's credits; an ordinary one takes the request or every remaining credit."""
         if refund_due_entry_id:
-            return int(_refund_due_entry(purchase, refund_due_entry_id)["credits"]), "refund_due"
+            return sum(e["credits"] for e in _held_cash(purchase)), "refund_due"
         return lesson_credits or int(purchase.get("lesson_credits_remaining") or 0), "remaining"
 
     @router.get("/trainer/package-purchases/{purchase_id}/refund-preview")
@@ -725,11 +733,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if body.refund_due_entry_id:
             # The held entry is settled; the claim pinned refund_due, so this read is current.
             updates["refund_due_credits"] = int(purchase.get("refund_due_credits") or 0) - plan["credits_to_refund"]
+            settled = {e["id"] for e in _held_cash(purchase)}
             updates["refund_due"] = [
                 {**e, "state": "refunded", "refunded_at": ts, "refund_entry_id": entry["id"],
-                 "stripe_refund_id": entry["stripe_refund_id"]} if e.get("id") == body.refund_due_entry_id else e
+                 "stripe_refund_id": entry["stripe_refund_id"]} if e.get("id") in settled else e
                 for e in purchase.get("refund_due") or []]
-            entry["refund_due_entry_id"] = body.refund_due_entry_id
+            entry["refund_due_entry_ids"] = sorted(settled)
         if remaining_after == 0 and int(updates.get("refund_due_credits", purchase.get("refund_due_credits") or 0)) == 0:
             updates["status"] = "refunded"
             updates["refunded_at"] = ts

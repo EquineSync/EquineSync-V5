@@ -1646,7 +1646,7 @@ def test_confirming_a_whole_unused_expired_package_refunds_in_full_with_the_fee(
     assert (row["lesson_credits_remaining"], row["refund_due_credits"], row["refunded_credits"]) == (0, 0, 10)
     assert row["status"] == "refunded" and row["platform_fee_refunded_cents"] == 1050
     assert row["refund_due"][0]["state"] == "refunded" and row["refund_due"][0]["stripe_refund_id"] == "re_test_1"
-    assert row["refunds"][0]["refund_due_entry_id"] == "due-1"
+    assert row["refunds"][0]["refund_due_entry_ids"] == ["due-1"]
     again = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "again", "refund_due_entry_id": "due-1"})
     assert again.status_code == 409
 
@@ -1666,18 +1666,40 @@ def test_confirming_after_used_credits_keeps_the_fee_and_reverses_the_proceeds(m
     assert row["refund_due_credits"] == 0 and row["platform_fee_retained_cents"] == 1050 and row["status"] == "refunded"
 
 
-def test_held_refunds_are_confirmed_one_entry_at_a_time(monkeypatch):
+def test_held_cash_refunds_are_confirmed_together_so_option_c_sees_the_whole_package(monkeypatch):
+    """Review: 9 credits held at expiry, then 1 returned by a lesson undo (a second entry).
+    Nothing was used, so confirming refunds the whole package with the fee, in one refund."""
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
     calls: List[Dict[str, Any]] = []
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
     db = _FakeDB()
-    db.trainer_package_purchases.rows.append(_held([{"id": "due-a", "credits": 6}, {"id": "due-b", "credits": 1}]))
+    db.trainer_package_purchases.rows.append(_held([{"id": "due-a", "credits": 9}, {"id": "due-b", "credits": 1}]))
     client, _ = _client(_trainer(), db)
-    assert client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "a", "refund_due_entry_id": "due-a"}).status_code == 200
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Expired", "refund_due_entry_id": "due-b"})
+    assert r.status_code == 200, r.text
+    assert [c["kind"] for c in calls] == ["refund"]
+    assert calls[0]["params"]["amount"] == 16050 and calls[0]["params"]["refund_application_fee"] is True
     row = db.trainer_package_purchases.rows[0]
-    assert row["status"] == "depleted" and row["refund_due_credits"] == 1  # due-b still held: not "refunded"
-    assert client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "b", "refund_due_entry_id": "due-b"}).status_code == 200
-    assert row["status"] == "refunded" and row["refund_due_credits"] == 0 and row["refunded_credits"] == 7
+    assert row["status"] == "refunded" and row["refund_due_credits"] == 0 and row["refunded_credits"] == 10
+    assert [e["state"] for e in row["refund_due"]] == ["refunded", "refunded"]
+    assert row["refunds"][0]["refund_due_entry_ids"] == ["due-a", "due-b"]
+
+
+def test_a_claim_fails_if_held_credits_changed_after_the_read():
+    """The effect claim pins refund_due / refund_due_credits / forfeited_credits: a credit
+    returned (or an expiry applied) between the route's read and its claim is a 409."""
+    import asyncio
+    from fastapi import HTTPException as _HTTPException
+    from core import financial_effect_claims as effects
+    db = _FakeDB()
+    row = _held([{"id": "due-a", "credits": 9}])
+    db.trainer_package_purchases.rows.append(row)
+    stale = {**row, "refund_due": [dict(e) for e in row["refund_due"]]}
+    row["refund_due_credits"] = 10  # a lesson undo returned one more credit
+    row["refund_due"] = row["refund_due"] + [{"id": "due-b", "credits": 1, "state": "due", "refund_form": "cash"}]
+    with pytest.raises(_HTTPException) as caught:
+        asyncio.run(effects.claim(db.trainer_package_purchases, stale, user={"id": "trainer-1"}, kind="refund"))
+    assert caught.value.status_code == 409 and not row.get("financial_effect")
 
 
 def test_confirmation_refusals():
@@ -1687,5 +1709,6 @@ def test_confirmation_refusals():
     for entry_id in ("due-credit", "no-such-entry"):
         r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "x", "refund_due_entry_id": entry_id})
         assert r.status_code == 409, r.text
+        assert client.get(f"/api/trainer/package-purchases/tpp-r/refund-preview?refund_due_entry_id={entry_id}").status_code == 409
     # An ordinary refund still needs remaining credits; held ones are not reachable without the entry.
     assert client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "x"}).status_code == 409
