@@ -230,3 +230,29 @@ def test_past_the_read_limit_the_newest_records_are_shown_and_the_cut_is_named(c
     body = client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": "ws_o"}).json()
     assert [s["id"] for s in body["scheduled"]] == ["next"]
     assert body["truncated"] == ["staff_shifts"]
+
+
+def test_an_active_staff_membership_here_wins_over_an_ended_one_and_non_staff_rows_do_not_count(client, db, on):
+    db.account_memberships.insert_many([
+        {"id": "am_g", "user_id": "far_o", "barn_id": BARN, "account_type": "facility", "source": "invite",
+         "role": "groom", "membership_status": "ended"},
+        {"id": "am_t", "user_id": "far_o", "barn_id": BARN, "account_type": "facility", "source": "invite",
+         "role": "trainer", "membership_status": "active"},
+        {"id": "am_o", "user_id": "far_o", "barn_id": BARN, "account_type": "facility", "source": "invite",
+         "role": "horse_owner", "membership_status": "active"},
+    ])
+    person = client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": "far_o"}).json()["person"]
+    assert (person["role"], person["membership_status"], person["current"]) == ("trainer", "active", True)
+
+
+def test_event_duties_are_matched_by_an_open_item_of_the_person(client, db, on):
+    db.training_event_duties.insert_many([
+        # This person's item is done; an open item is someone else's: nothing to list.
+        {"event_id": "ev2", "barn_id": BARN, "sections": [{"key": "arrival", "items": [
+            {"id": "dty_d", "label": "Done", "assignee": {"user_id": "ws_o"}, "status": "done"},
+            {"id": "dty_e", "label": "Theirs", "assignee": {"user_id": "trainer_o"}, "status": "open"}]}]},
+        {"event_id": "ev3", "barn_id": BARN, "sections": [{"key": "a", "items": []}, {"key": "b", "items": [
+            {"id": "dty_f", "label": "Load tack", "assignee": {"user_id": "ws_o"}, "status": "open"}]}]},
+    ])
+    work = client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": "ws_o"}).json()["open_work"]
+    assert [(w["kind"], w["id"], w["event_id"]) for w in work] == [("event_duty", "dty_f", "ev3")]
