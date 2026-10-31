@@ -1378,13 +1378,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         changed: Dict[str, Any] = {}
         if body.description is not None and body.description.strip() != existing.get("description"):
             update["description"] = body.description.strip(); changed["description"] = update["description"]
+        if body.billing_kind is not None or body.category is not None:
+            # Judge the item as it will be after this change, whichever of the
+            # two fields the request carries: recurring charges key on the
+            # category, so a board level that stops being monthly would still
+            # be billed as board.
+            kind = body.billing_kind if body.billing_kind is not None else (existing.get("billing_kind") or "per_occurrence")
+            category = (None if body.category == "none" else body.category) if body.category is not None \
+                else (existing.get("category") or None)
+            if category == "board" and kind != "recurring":
+                raise HTTPException(422, "A board level is a monthly item")
         if body.billing_kind is not None and body.billing_kind != (existing.get("billing_kind") or "per_occurrence"):
             update["billing_kind"] = body.billing_kind; changed["billing_kind"] = body.billing_kind
         if body.category is not None:
             category = None if body.category == "none" else body.category
-            kind = update.get("billing_kind") or existing.get("billing_kind") or "per_occurrence"
-            if category == "board" and kind != "recurring":
-                raise HTTPException(422, "A board level is a monthly item")
             if category != (existing.get("category") or None):
                 update["category"] = category; changed["category"] = category
         if body.active is not None and body.active != (existing.get("active", True) is not False):
