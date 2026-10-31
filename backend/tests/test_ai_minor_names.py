@@ -38,3 +38,19 @@ def test_a_cut_happens_after_replacement_and_no_limit_keeps_everything():
 
 def test_no_riders_leaves_text_untouched():
     assert redactor([])("Déplacer la leçon", None) == "Déplacer la leçon"
+
+
+
+@pytest.mark.parametrize("riders,words,kept", [
+    ([{"full_name": "Rosa"}, {"full_name": "Mary Smith"}], "Ros㏟ary Smith rode", " rode"),
+    ([{"full_name": "Marc"}, {"full_name": "Olivia Brown"}], "Mar℅livia Brown rode", " rode"),
+    ([{"full_name": "Tom"}, {"full_name": "Sarah Jones"}], "To㎧arah Jones", ""),
+    ([{"full_name": "Sam"}], "SA㎧am", ""),
+])
+def test_matches_sharing_one_original_character_leave_no_fragment(riders, words, kept):
+    """A compatibility character can fold to letters on both sides of a separator, so one match can end
+    and the next begin inside it; the second must widen the replacement, never be dropped."""
+    out = redactor(riders)(words, None)
+    assert out == THE_RIDER + kept
+    for fragment in ("ary", "Smith", "livia", "Brown", "arah", "Jones", "am"):
+        assert fragment not in out.replace(THE_RIDER, "")

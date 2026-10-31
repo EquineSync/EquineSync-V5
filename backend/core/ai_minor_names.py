@@ -61,7 +61,7 @@ def redactor(riders):
 
     def clean(value, limit=1000):
         """Names are found in the folded text but replaced in the original, so everything else keeps its
-        accents and scripts (an owner's "leçon" or a Japanese note is sent as written)."""
+        accents and scripts (an owner's "leçon" is sent as written, not "lecon")."""
         if not isinstance(value, str):
             return text(value, limit)
         folded, owners = _folded(value)
@@ -71,7 +71,10 @@ def redactor(riders):
             while end < len(value) and unicodedata.combining(value[end]):
                 end += 1  # an accent written as its own character belongs to the name it follows
             if start < at:
-                continue  # one original character folded into two matched letters: already replaced
+                # This match begins inside a character the previous one already replaced (℅ folds to
+                # "c/o", ㏟ to "A∕m"): widen that replacement over this match too, so nothing of it survives.
+                at = max(at, end)
+                continue
             out.append(value[at:start])
             out.append(THE_RIDER)
             at = end
