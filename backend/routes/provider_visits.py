@@ -125,6 +125,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if created:
             await _audit("result_recorded", user, request, row, horse_id=body.horse_id, outcome=body.outcome,
                          correction=body.corrects_version is not None)
+        # FF-46-R008 (PROVIDER_FEATURES=service_closure): a completion goes into the care ledger; a replay
+        # repeats it safely, so a retried write heals a ledger write that did not happen.
+        from core import provider_service_closure
+        await provider_service_closure.sync_ledger(db, row, body.horse_id, user=user, request=request)
         return await pv.view(db, row)
 
     @router.get("/horses/{horse_id}/provider-visits", dependencies=gated)
