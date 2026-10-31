@@ -1056,16 +1056,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.care_plan_changes.find({"horse_id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
         if not owner_view:
             return {"owner_view": False, "changes": rows}
+        # Founder, 31 Oct 2026 15:21Z: the owner sees every care-plan change and every field it touched.
+        # The values (and what they replaced) wait for the reviewed notes release.
         projected = []
         for r in rows:
             fields = {}
             for section, section_body in (r.get("sections") or {}).items():
-                safe = _OWNER_SAFE_KEYS.get(section) or frozenset()
-                keys = [k for k in section_body if k in safe]
+                keys = [k for k in (section_body or {}) if isinstance(k, str) and not k.startswith("_")]
                 if keys:
                     fields[section] = keys
             if not fields:
-                continue  # nothing the owner may see changed
+                continue
             projected.append({"id": r["id"], "effective_date": r.get("effective_date"), "reason": r.get("reason"),
                               "created_at": r.get("created_at"), "created_by_name": r.get("created_by_name"), "fields": fields})
         return {"owner_view": True, "changes": projected}

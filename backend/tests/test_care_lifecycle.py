@@ -113,9 +113,12 @@ def test_care_plan_change_keeps_prior_values_tells_the_owner_and_projects_owner_
     mine = client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=owner)
     assert mine.status_code == 200 and mine.json()["owner_view"] is True
     row = mine.json()["changes"][0]
-    assert row["fields"] == {"feeding": ["grain_feed_type"]} and "previous" not in row and "sections" not in row and row["reason"].startswith("Vet advised")
+    # Founder, 31 Oct 2026 15:21Z: the owner sees every field a change touched; values wait for the notes release.
+    assert row["fields"] == {"feeding": ["grain_feed_type", "staff_only_warnings"]} and "previous" not in row and "sections" not in row and row["reason"].startswith("Vet advised")
+    assert "slow bowl" not in mine.text and "bolts feed" not in mine.text
     assert client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=other).status_code == 404
-    # a change touching only staff-only keys is not shown to the owner at all
+    # a change to a section owners never saw values for is shown too, by field name only
     client.post("/api/horse-ledger/h_comet/care-plan-changes", headers=admin, json={"sections": {"stall_bedding": {"stall_safety_notes": "kicks the wall"}}, "reason": "New stall", "notify_owner": False})
-    assert len(client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=owner).json()["changes"]) == 1
+    seen = client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=owner)
+    assert [c["fields"] for c in seen.json()["changes"]][0] == {"stall_bedding": ["stall_safety_notes"]} and "kicks the wall" not in seen.text
     assert len(client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=admin).json()["changes"]) == 2
