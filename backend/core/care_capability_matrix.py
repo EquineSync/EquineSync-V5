@@ -347,6 +347,18 @@ ACTIONS: Tuple[Action, ...] = (
                    "A custom service is shown as not quoted. State notices are in-app only. The barn writes to "
                    "the requester through the shared message path; the owner side starting a message waits "
                    "on Communications."),
+    Action("owner_wellness_pulse", "FF-11", ("FF-11-R006",),
+           "A dated account of what was recorded about a horse over recent days", HELD,
+           reason="Off here. Owners read their horse's recorded care activity on its care page.",
+           prerequisites=("environment_switch",), switch="core.care_wellness_pulse",
+           switched_routes=_r("GET /api/horses/{horse_id}/wellness-pulse"),
+           switched_authority="barn_scope.is_barn_management, the horse's assigned trainer "
+                              "(leasee_grants.is_assigned_trainer), or the owner timeline's owner view "
+                              "(barn_scope.own_horse_ids: owner, co-owner, guardian, rider or lessee)",
+           switched_writers=(),
+           on_note="Counts of recorded care, daily checks (by check and recorded status) and provider visits by "
+                   "barn day, with the window, the dates and coverage. Never a score, a conclusion from missing "
+                   "records, or a record's text."),
     Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
            "Care instructions from a recommended supplement, medication or feed", HELD,
            reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "

@@ -29,7 +29,8 @@ CARE_MODULES = {"routes.care", "routes.horse_ledger", "routes.horse_feed", "task
                 # Switched lanes: their writers count whenever they are mounted.
                 "routes.care_preparations", "routes.care_help", "routes.specialist_incidents",
                 "routes.care_task_corrections", "routes.care_recurrence",
-                "routes.care_item_instructions", "routes.care_views", "routes.care_owner_requests"}
+                "routes.care_item_instructions", "routes.care_views", "routes.care_owner_requests",
+                "routes.care_wellness_pulse"}
 CARE_OPERATION_PREFIXES = ("/api/incidents", "/api/safety-stops", "/api/lessons/{lesson_id}/safety-stop",
                            "/api/service-requests")
 # Every editor-command adapter is either Care (its routes are matrix rows) or
@@ -140,7 +141,8 @@ SWITCHED = {"record_preparation": ("CARE_PREPARATION_ENABLED", "routes.care_prep
             "preview_recurrence": ("CARE_RECURRENCE_ENABLED", "routes.care_recurrence"),
             "recommended_item_instructions": ("CARE_ITEM_INSTRUCTIONS_ENABLED", "routes.care_item_instructions"),
             "care_views": ("CARE_VIEWS_ENABLED", "routes.care_views"),
-            "typed_owner_requests": ("CARE_OWNER_REQUESTS_ENABLED", "routes.care_owner_requests")}
+            "typed_owner_requests": ("CARE_OWNER_REQUESTS_ENABLED", "routes.care_owner_requests"),
+            "owner_wellness_pulse": ("CARE_WELLNESS_PULSE_ENABLED", "routes.care_wellness_pulse")}
 
 
 @pytest.mark.parametrize("row_id", sorted(SWITCHED))
@@ -214,7 +216,9 @@ def test_rows_are_complete_and_held_rows_have_no_routes():
             assert all(p in matrix.PREREQUISITES for p in row.prerequisites)
         if row.switch:
             assert row.state == matrix.HELD and "environment_switch" in row.prerequisites
-            assert row.switched_routes and row.switched_authority and row.switched_writers
+            assert row.switched_routes and row.switched_authority
+            # A lane names what it writes; only a lane of reads alone writes nothing.
+            assert row.switched_writers or all(method == "GET" for method, _path in row.switched_routes), row.id
         else:
             assert not (row.switched_routes or row.switched_authority or row.switched_writers)
 

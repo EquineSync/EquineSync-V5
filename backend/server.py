@@ -919,6 +919,16 @@ if _care_views.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-11-R006 observational Wellness Pulse (routes/care_wellness_pulse.py):
+# mounts only when CARE_WELLNESS_PULSE_ENABLED is true for this environment.
+from core import care_wellness_pulse as _care_wellness_pulse  # noqa: E402
+if _care_wellness_pulse.enabled():
+    from routes.care_wellness_pulse import build_router as build_care_wellness_pulse_router  # noqa: E402
+    api_router.include_router(build_care_wellness_pulse_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-11-R002 typed owner care requests (routes/care_owner_requests.py):
 # mounts only when CARE_OWNER_REQUESTS_ENABLED is true for this environment.
 from core import care_owner_requests as _care_owner_requests  # noqa: E402

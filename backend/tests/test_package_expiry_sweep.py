@@ -4,7 +4,7 @@ Real Mongo, a private database per test (Finance's harness); nothing pays anyone
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 import pytest
 
@@ -137,3 +137,86 @@ def test_an_applied_purchase_whose_notice_is_pending_is_handed_back_and_moves_no
         assert await S.sweep(db, now=NOW) == {}
     _scenario(run)
 
+
+
+def _handed(monkeypatch, *, owed=()):
+    """Stand in for apply_expiry: record what the sweep hands over; ids in `owed` report their
+    notice still pending. Keeps these tests about the sweep, not Finance's resend."""
+    seen = []
+    async def fake(db, purchase_id, *, now=None):
+        seen.append(purchase_id)
+        return {"outcome": X.ALREADY_APPLIED, "purchase_id": purchase_id, "credits": 0, "entry_id": None,
+                "notice_pending": purchase_id in owed}
+    monkeypatch.setattr(X, "apply_expiry", fake)
+    return seen
+
+
+def test_a_pending_notice_is_handed_back_whatever_the_status(_require_mongo, on, monkeypatch):
+    seen = _handed(monkeypatch)
+    async def run(db):
+        applied = {"expiry_applied_key": "1:x", "expiry_outcome": X.REFUND_DUE}
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_refunded_owed", status="refunded", expiry_notice_pending=True, **applied),  # refund confirmed first
+            _purchase("tpp_depleted_owed", status="depleted", expiry_notice_pending=True, **applied),
+            _purchase("tpp_refunded_done", status="refunded", expiry_notice_pending=False, **applied),
+            _purchase("tpp_refunded_unapplied", status="refunded")])  # never applied: refunds are not swept
+        assert await S.sweep(db, now=NOW) == {X.ALREADY_APPLIED: 2}
+        assert sorted(seen) == ["tpp_depleted_owed", "tpp_refunded_owed"]
+    _scenario(run)
+
+
+def test_a_notice_still_owed_is_counted_and_fails_the_pass(_require_mongo, on, monkeypatch):
+    seen = _handed(monkeypatch, owed={"tpp_owed"})
+    async def run(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_owed", expiry_applied_key="1:x", expiry_notice_pending=True),
+            _purchase("tpp_sent", expiry_applied_key="1:x", expiry_notice_pending=True)])
+        counts = await S.sweep(db, now=NOW)
+        assert counts == {X.ALREADY_APPLIED: 2, S.NOTICE_PENDING: 1}
+        assert S.failed(counts) and sorted(seen) == ["tpp_owed", "tpp_sent"]
+    _scenario(run)
+    assert S.failed({"error": 1}) and not S.failed({X.FORFEITED: 3, X.CONFLICT: 1}) and not S.failed({})
+
+
+def _owed(counts):
+    """(purchases handed over, notices still owed): the sweep's own contract, whatever outcome
+    names apply_expiry gives (a later Finance change reports an owed notice as a conflict)."""
+    return sum(n for k, n in counts.items() if k != S.NOTICE_PENDING), counts.get(S.NOTICE_PENDING, 0)
+
+
+def test_a_lost_notice_is_resent_once_after_the_refund_moved_the_purchase_on(_require_mongo, on):
+    """End to end with Finance's apply_expiry (#806): no stand-in."""
+    async def run(db):
+        await db.trainer_package_purchases.insert_one(_purchase("tpp_due", at_expiry="refund", refund_form="cash"))
+        assert await S.sweep(db, now=NOW) == {X.REFUND_DUE: 1}
+        await db.notifications.delete_many({})  # the notice was lost, and the refund was confirmed before anyone noticed
+        await db.trainer_package_purchases.update_one(
+            {"id": "tpp_due"}, {"$set": {"expiry_notice_pending": True, "status": "refunded"}})
+        assert await S.sweep(db, now=NOW) == {X.ALREADY_APPLIED: 1}
+        notes = await db.notifications.find({"event_type": "trainer_package.expiry_refund_due"}).to_list(5)
+        assert len(notes) == 1 and (await _row(db, "tpp_due"))["expiry_notice_pending"] is False
+        assert await S.sweep(db, now=NOW) == {}
+        # A notice whose refund-due entry cannot be found stays owed: counted, and the pass fails.
+        # (Which outcome apply_expiry reports alongside is Finance's to choose, so it is not pinned.)
+        await db.trainer_package_purchases.update_one(
+            {"id": "tpp_due"}, {"$set": {"expiry_notice_pending": True, "expiry_applied_entry_id": "gone",
+                                         "expiry_notice_entry_id": "gone"}})
+        counts = await S.sweep(db, now=NOW)
+        assert _owed(counts) == (1, 1) and S.failed(counts)
+    _scenario(run)
+
+
+def test_a_notice_owed_on_a_purchase_whose_expiry_was_reset_shows_as_a_failure(_require_mongo, on):
+    """Review finding: a writer that changes the terms unsets expiry_applied_key; a notice lost
+    before that can no longer be resent, and must not pass silently every hour."""
+    async def run(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_reset", status="refunded", expiry_notice_pending=True),        # key unset by a terms change
+            _purchase("tpp_moved", expires_at=FUTURE, expiry_notice_pending=True),       # expiry moved into the future
+            # No notice owed: selected (its offset text sorts before now) but not due, so not counted.
+            _purchase("tpp_offset", expires_at=(NOW + timedelta(hours=1)).astimezone(timezone(timedelta(hours=-5))).isoformat())])
+        counts = await S.sweep(db, now=NOW)
+        assert _owed(counts) == (3, 2) and "error" not in counts and S.failed(counts)
+        offset = await _row(db, "tpp_offset")  # not due: handed over, nothing moved, nothing recorded
+        assert offset["lesson_credits_remaining"] == 3 and "expiry_applied_key" not in offset
+    _scenario(run)

@@ -27,6 +27,60 @@ def plain(value: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", value.translate(_FOLD)) if not unicodedata.combining(c))
 
 
+# Scripts written without spaces between words (Thai, Lao, Myanmar, Hangul, Khmer, Kana and halfwidth
+# Kana, Han with 々〆〇 and the supplementary planes): a name there runs straight into a particle
+# ("花子さん", "지수가"), so it has no word boundary to match on.
+_NO_SPACE_RANGES = ("\u0e00-\u0eff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u3005-\u3007\u3040-\u30ff"
+                    "\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff"
+                    "\uff66-\uff9f\U00020000-\U0002fa1f")
+NO_SPACE = re.compile(f"[{_NO_SPACE_RANGES}]")
+# Han and Hangul syllables: a family name and a given name written together are split by character.
+# Kana is not (most kana names are a given name alone, and their halves are ordinary words).
+_SYLLABIC = re.compile("[\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0002fa1f]")
+# Runs of one kind inside a part: Han (with 々〆〇), kana, other no-space scripts, and spaced scripts.
+_RUNS = re.compile("[\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]+"
+                   "|[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]+"
+                   f"|[{_NO_SPACE_RANGES}]+|[^{_NO_SPACE_RANGES}]+")
+# Between the parts of a name: spaces, hyphens, apostrophes, dots, commas, brackets, quotes and the
+# interpuncts (・ ･ · ‧ 、 「」『』). Split before and after folding, so a look-alike (´, ＇, －) separates too.
+_SEPARATORS = r"[\s\-'\u2019.,()\[\]\"\u201c\u201d\u00b7\u2027\u30fb\uff65\u3001\u300c-\u300f]+"
+# The edge a spaced-script name needs: a word character of a spaced script. Text in a no-space script is
+# not such an edge, so "Miaさん" or "Lowe先生" still withholds the name.
+_EDGE = f"[^\\W{_NO_SPACE_RANGES}]"
+
+
+def _letters(piece: str) -> int:
+    """Letters as matched: folded (a halfwidth ﾀﾞ is one letter) and recomposed (a Hangul syllable is one
+    letter, not its jamo), without combining marks (a Thai vowel or tone mark does not lengthen a name)."""
+    return sum(1 for c in unicodedata.normalize("NFC", plain(piece)) if not unicodedata.combining(c))
+
+
+def _name_pieces(name: str):
+    """The whole name; its parts (between separators, and each run of one script within a part, as in
+    "花子Smith"); and, for a part of three to six Han, Kana or Hangul syllables with no separator
+    (김지수, 王小明, 長谷川花子), each split into a family and a given name of one to three syllables.
+    Only pieces of two or more letters, besides the whole name."""
+    name = unicodedata.normalize("NFC", name)
+    pieces = {name}
+    for whole in (name, unicodedata.normalize("NFC", plain(name))):
+        for part in re.split(_SEPARATORS, whole):
+            pieces.add(part)
+            runs = [m.group(0) for m in _RUNS.finditer(part)]
+            # Each run, and the runs joined from each end (山田まり子: まり子 as well as 山田, まり, 子).
+            pieces.update("".join(runs[i:j]) for i in range(len(runs)) for j in range(i + 1, len(runs) + 1)
+                          if i == 0 or j == len(runs) or j == i + 1)
+    for part in list(pieces):
+        if 3 <= len(part) <= 6 and all(_SYLLABIC.match(c) for c in part):
+            for k in (1, 2, 3):
+                if k < len(part):
+                    # A one-syllable Hangul half (김, 수 from 김지수) is an everyday word in spaced Korean
+                    # text ("할 수 있다"), so it is not a piece; a one-character Han half stays.
+                    pieces.update(h for h in (part[:k], part[k:]) if len(h) >= 2 or not "\uac00" <= h <= "\ud7af")
+    # A one-letter part is kept only in a no-space script, where it is a whole-word piece (김, 花);
+    # a one-letter part in a spaced script (an initial) would take every such letter.
+    return {p for p in pieces if p and (p == name or _letters(p) >= 2 or NO_SPACE.search(plain(p)))}
+
+
 def _folded(value: str):
     """``plain(value)`` and, for each of its characters, the index of the original character it came from.
 
@@ -41,23 +95,48 @@ def _folded(value: str):
     return "".join(chars), owners
 
 
+def _alternatives(pieces):
+    """The pieces, longest first, behind a check of their first letters: a position that cannot start
+    any of them fails at once instead of trying thousands of names (a large barn's text in another script)."""
+    firsts = {c for p in pieces for c in (p[0], p[0].lower(), p[0].upper(), p[0].casefold())}
+    head = "[" + "".join(re.escape(c) for c in sorted(firsts)) + "]"
+    return f"(?={head})(?:" + "|".join(re.escape(p) for p in sorted(pieces, key=len, reverse=True)) + ")"
+
+
 def redactor(riders):
     """Replaces the names of riders not known to be adults in free text.
 
-    Whole names and each part (split on spaces, hyphens, apostrophes and dots)
-    are matched case- and accent-insensitively; text is redacted before it is
-    shortened, so a cut name cannot leave a fragment behind."""
-    parts = set()
+    Whole names and their parts are matched case- and accent-insensitively. A piece in a script written
+    without spaces matches inside a word (its particle follows directly); any other piece, and a
+    one-letter piece (a given name like 花 would otherwise take every 花), needs a word edge. Every
+    match at every position is withheld, so an overlapping name never shields another. Text is redacted
+    before it is shortened, so a cut name cannot leave a fragment behind."""
+    bounded, single, free = set(), set(), set()
     for rider in riders:
         for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name")):
             if isinstance(name, str) and name.strip():
-                whole = plain(name.strip())
-                parts.add(whole)
-                parts.update(p for p in re.split(r"[\s\-'\u2019.]+", whole) if len(p) >= 2)
-    if not parts:
+                for piece in _name_pieces(name.strip()):
+                    folded = plain(piece)
+                    if not folded:
+                        continue
+                    if not NO_SPACE.search(folded):
+                        bounded.add(folded)
+                    elif _letters(piece) >= 2:
+                        free.add(folded)
+                    else:
+                        single.add(folded)  # one letter of a no-space script: a whole word only (花, not 花火)
+    bounded -= free
+    single -= free
+    if not bounded and not single and not free:
         return lambda value, limit=1000: text(value, limit)
-    pattern = re.compile(r"(?<!\w)(" + "|".join(re.escape(p) for p in sorted(parts, key=len, reverse=True)) + r")(?!\w)",
-                         re.IGNORECASE)
+    # Each a zero-width lookahead, so every start position is tried and overlapping matches all count.
+    patterns = []
+    if bounded:
+        patterns.append(re.compile(f"(?<!{_EDGE})(?=((?:{_alternatives(bounded)})(?!{_EDGE})))", re.IGNORECASE))
+    if single:
+        patterns.append(re.compile(f"(?<!\\w)(?=((?:{_alternatives(single)})(?!\\w)))", re.IGNORECASE))
+    if free:
+        patterns.append(re.compile(f"(?=({_alternatives(free)}))", re.IGNORECASE))
 
     def clean(value, limit=1000):
         """Names are found in the folded text but replaced in the original, so everything else keeps its
@@ -65,14 +144,19 @@ def redactor(riders):
         if not isinstance(value, str):
             return text(value, limit)
         folded, owners = _folded(value)
+        spans = []
+        for pattern in patterns:
+            for match in pattern.finditer(folded):
+                if match.end(1) > match.start(1):
+                    start, end = owners[match.start(1)], owners[match.end(1) - 1] + 1
+                    while end < len(value) and unicodedata.combining(value[end]):
+                        end += 1  # an accent written as its own character belongs to the name it follows
+                    spans.append((start, end))
         out, at = [], 0
-        for match in pattern.finditer(folded):
-            start, end = owners[match.start()], owners[match.end() - 1] + 1
-            while end < len(value) and unicodedata.combining(value[end]):
-                end += 1  # an accent written as its own character belongs to the name it follows
+        for start, end in sorted(spans):
             if start < at:
-                # This match begins inside a character the previous one already replaced (℅ folds to
-                # "c/o", ㏟ to "A∕m"): widen that replacement over this match too, so nothing of it survives.
+                # Overlapping matches (two names sharing letters, or one character folding to letters of
+                # both, as ℅ to "c/o"): the replacement widens over both, so nothing of either survives.
                 at = max(at, end)
                 continue
             out.append(value[at:start])
