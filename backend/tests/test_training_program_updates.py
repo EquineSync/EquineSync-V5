@@ -45,6 +45,7 @@ def code(response):
 def done(client, isolated_app_database, monkeypatch):
     """A completed session with an accepted brief update and private notes."""
     monkeypatch.setenv("TRAINING_FEATURES", "programs")
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)  # owner-update email off unless a test turns it on
     d = isolated_app_database
     d.barns.insert_many([{"id": BARN, "name": "PU", "status": "active", "timezone": "UTC"},
                          {"id": "barn_pu_other", "name": "O", "status": "active", "timezone": "UTC"}])
@@ -192,7 +193,14 @@ def test_goal_links_keep_their_history_and_only_permitted_plans(client, done):
 EMAIL_ON = "owner_update_email,dispatch_ledger"
 
 
-def test_with_owner_update_email_on_the_record_says_owners_are_told_as_they_chose(client, done, isolated_app_database, monkeypatch):
+@pytest.fixture
+def sends(monkeypatch):
+    """Communications sends training owner updates (its own capability, set when its sender ships)."""
+    from core import owner_update_email
+    monkeypatch.setattr(owner_update_email, "TRAINING_UPDATES_AVAILABLE", True, raising=False)
+
+
+def test_with_owner_update_email_on_the_record_says_owners_are_told_as_they_chose(client, done, sends, isolated_app_database, monkeypatch):
     """QR-029 (2 Oct), lead ruling 31 Oct: while Communications' routine owner-update email is on, each owner is
     told by email as they chose. The record never claims delivery."""
     monkeypatch.setenv("COMMS_FEATURES", EMAIL_ON)
@@ -211,16 +219,39 @@ def test_with_owner_update_email_on_the_record_says_owners_are_told_as_they_chos
     assert ok(client.get("/api/horses/h1/training-updates", headers=h("owner_pu")))["items"][0]["delivery"]["notice"] == "per_reader_choice"
 
 
-def test_only_both_comms_switches_turn_notices_on(client, done, monkeypatch):
-    monkeypatch.setenv("COMMS_FEATURES", "owner_update_email")  # without the dispatch ledger nothing is sent
+def test_the_switches_alone_never_say_owners_are_told_until_communications_sends(client, done, monkeypatch):
+    """Review finding: with the email switches on but no training sender yet, the record says no notice."""
+    monkeypatch.setenv("COMMS_FEATURES", EMAIL_ON)
+    shown = ok(preview(client, done))
+    assert shown["will_send_notice"] is False and "notice" not in shown and "No notice is sent" in shown["note"]
+    assert ok(publish(client, done, shown["preview_version"]))["delivery"]["notice"] == "not_sent"
+
+
+@pytest.mark.parametrize("features", ["owner_update_email", "dispatch_ledger"])
+def test_only_both_comms_switches_turn_notices_on(client, done, sends, monkeypatch, features):
+    monkeypatch.setenv("COMMS_FEATURES", features)
     assert ok(preview(client, done))["will_send_notice"] is False
 
 
-def test_a_switch_change_between_preview_and_publish_asks_for_a_new_preview(client, done, isolated_app_database, monkeypatch):
-    shown = ok(preview(client, done))  # "No notice is sent"
-    monkeypatch.setenv("COMMS_FEATURES", EMAIL_ON)
+@pytest.mark.parametrize("before,after", [("", EMAIL_ON), (EMAIL_ON, "")])
+def test_a_switch_change_between_preview_and_publish_asks_for_a_new_preview(client, done, sends, monkeypatch, before, after):
+    monkeypatch.setenv("COMMS_FEATURES", before)
+    shown = ok(preview(client, done))
+    monkeypatch.setenv("COMMS_FEATURES", after)
     assert code(publish(client, done, shown["preview_version"])) == "preview_changed"
     again = ok(preview(client, done))
-    assert again["preview_version"] != shown["preview_version"] and again["will_send_notice"] is True
-    assert ok(publish(client, done, again["preview_version"]))["delivery"]["notice"] == "per_reader_choice"
+    assert again["preview_version"] != shown["preview_version"]
+    want = "per_reader_choice" if after else "not_sent"
+    assert ok(publish(client, done, again["preview_version"]))["delivery"]["notice"] == want
 
+
+def test_each_revision_keeps_the_notice_in_force_when_it_was_published(client, done, sends, isolated_app_database, monkeypatch):
+    first = ok(publish(client, done, ok(preview(client, done))["preview_version"]))
+    assert first["delivery"]["notice"] == "not_sent"
+    isolated_app_database.training_program_work.update_one(
+        {"id": done["id"]}, {"$set": {"completion.brief_update.decided_at": "2026-10-31T23:00:00+00:00"}})  # decided again
+    monkeypatch.setenv("COMMS_FEATURES", EMAIL_ON)
+    second = ok(publish(client, done, ok(preview(client, done))["preview_version"], rid="pu-pub-rev2"))
+    assert second["revision"] == 2 and second["delivery"]["notice"] == "per_reader_choice"
+    stored = {r["revision"]: r["delivery"]["notice"] for r in isolated_app_database.training_owner_updates.find({})}
+    assert stored == {1: "not_sent", 2: "per_reader_choice"}

@@ -47,9 +47,13 @@ def _te():
 
 def _notice_mode() -> str:
     """How owners are told of a published update: by email as each chose while Communications'
-    routine owner-update email is on (QR-029, 2 Oct; lead ruling 31 Oct), otherwise not at all."""
+    routine owner-update email is on (QR-029, 2 Oct; lead ruling 31 Oct), otherwise not at all.
+
+    Both must hold: the switch, and Communications' own TRAINING_UPDATES_AVAILABLE, which it sets when
+    it sends training updates. Until then the record never says owners are told (review, 31 Oct)."""
     from core import owner_update_email
-    return NOTICE_PER_CHOICE if owner_update_email.enabled() else NOTICE_NONE
+    sends = bool(getattr(owner_update_email, "TRAINING_UPDATES_AVAILABLE", False))
+    return NOTICE_PER_CHOICE if sends and owner_update_email.enabled() else NOTICE_NONE
 
 
 def _work():
@@ -104,7 +108,7 @@ async def preview(db, user, work_id: str) -> Dict[str, Any]:
     return {"work_id": row["id"], "text": brief["text"], "date": row["date"], "audience": audience,
             "preview_version": te._digest(content), "replaces_update_id": (current or {}).get("id"),
             "cadence": enrollment["terms"]["update_cadence"],
-            "will_send_notice": notice == NOTICE_PER_CHOICE, "notice": notice,
+            "will_send_notice": notice == NOTICE_PER_CHOICE, **({"notice": notice} if notice != NOTICE_NONE else {}),
             "note": ("Publishing makes this text readable to these owners in EquineSync. Each owner is also told by email as they "
                      "chose (each update, a daily digest, or none); the email names the horse, never the text. "
                      "Internal notes are never included." if notice == NOTICE_PER_CHOICE else
@@ -137,7 +141,8 @@ async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any
            "replaces_update_id": replaced, "superseded_by": None, "brief_decided_at": brief.get("decided_at"),
            "audience_user_ids": [a["user_id"] for a in shown["audience"]], "preview_version": shown["preview_version"],
            "cadence": shown["cadence"], "published_at": te._now(), "published_by_user_id": user.get("id"),
-           "delivery": {"state": "published", "visible_in_app": True, "notice": shown["notice"]}, "request_id": request_id}
+           "delivery": {"state": "published", "visible_in_app": True, "notice": shown.get("notice", NOTICE_NONE)},
+           "request_id": request_id}
     try:
         await db[UPDATES].insert_one(dict(doc))
     except DuplicateKeyError:
