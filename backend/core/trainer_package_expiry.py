@@ -92,10 +92,9 @@ async def apply_expiry(db, purchase_id: str, *, now: Optional[datetime] = None) 
     terms = purchase.get("credit_expiry")
     if not (isinstance(terms, dict) and terms.get("expires")) and not purchase.get("credit_expiry_unreadable"):
         return _result(NOT_DUE, purchase_id)
-    if purchase.get("status") not in APPLICABLE_STATUSES:
-        return _result(NOT_DUE, purchase_id)
     key = expiry_key(purchase)
     if purchase.get("expiry_applied_key") == key:
+        # Resent whatever the purchase's status is now (a later refund may have moved it on).
         if purchase.get("expiry_notice_pending") and purchase.get("expiry_outcome") == REFUND_DUE:
             entry = next((e for e in purchase.get("refund_due") or []
                           if e.get("id") == purchase.get("expiry_applied_entry_id")), None)
@@ -103,6 +102,8 @@ async def apply_expiry(db, purchase_id: str, *, now: Optional[datetime] = None) 
                 await _notify_refund_due(db, purchase, entry, at=at)  # an earlier notice was lost
         return _result(ALREADY_APPLIED, purchase_id, purchase.get("expiry_applied_credits") or 0,
                        purchase.get("expiry_applied_entry_id"))
+    if purchase.get("status") not in APPLICABLE_STATUSES:
+        return _result(NOT_DUE, purchase_id)
 
     reason = _unreadable_reason(purchase) if isinstance(terms, dict) or purchase.get("credit_expiry_unreadable") else None
     if reason:
@@ -196,7 +197,9 @@ async def _notify_refund_due(db, purchase: Dict[str, Any], entry: Dict[str, Any]
         "created_at": at,
     }
     try:
-        await db.notifications.update_one({"id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+        # Keyed on _id (unique by definition), so two racing resends insert one notice;
+        # readers drop _id and use `id`.
+        await db.notifications.update_one({"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
     except Exception:
         logger.exception("trainer package %s: refund-due notice not written; it is retried", purchase["id"])
         return

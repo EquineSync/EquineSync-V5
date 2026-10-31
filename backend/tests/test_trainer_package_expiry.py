@@ -242,3 +242,19 @@ def test_a_lost_refund_due_notice_is_resent_once_by_the_next_call(_require_mongo
         assert (await X.apply_expiry(db, "tpp_nobody", now=NOW))["outcome"] == X.REFUND_DUE
         assert (await _row(db, "tpp_nobody"))["expiry_notice_pending"] is False
     _scenario(check)
+
+
+def test_racing_resends_and_a_moved_on_purchase_still_give_exactly_one_notice(_require_mongo):
+    """Review: the notice is keyed on _id, so concurrent resends insert one; and a
+    pending notice is resent even after the purchase's status has moved on."""
+    async def check(db):
+        await db.trainer_package_purchases.insert_one(
+            _purchase("tpp_race", remaining=2, at_expiry="refund", refund_form="cash"))
+        flaky = _NoticeWriteFails(db)
+        assert (await X.apply_expiry(flaky, "tpp_race", now=NOW))["outcome"] == X.REFUND_DUE
+        await db.trainer_package_purchases.update_one({"id": "tpp_race"}, {"$set": {"status": "refunded"}})
+        results = await asyncio.gather(*[X.apply_expiry(db, "tpp_race", now=NOW) for _ in range(6)])
+        assert {r["outcome"] for r in results} == {X.ALREADY_APPLIED}
+        assert await db.notifications.count_documents({"event_type": "trainer_package.expiry_refund_due"}) == 1
+        assert (await _row(db, "tpp_race"))["expiry_notice_pending"] is False
+    _scenario(check)
