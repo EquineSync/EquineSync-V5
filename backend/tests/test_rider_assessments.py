@@ -1,0 +1,254 @@
+"""FF-16-R008 slice 2: recording rider assessments against the approved rubric (founder 2026-10-31T10:23Z).
+
+Real app and MongoDB.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core.auth import create_token
+
+BARN = "barn_ra"
+ROLES = {"trainer_ra": "trainer", "trainer_teach": "trainer", "trainer_free": "trainer", "manager_ra": "barn_manager",
+         "owner_ra": "barn_owner", "guardian_ra": "parent", "rider_ra": "rider", "groom_ra": "groom",
+         "platform_ra": "barn_manager", "other_bm": "barn_manager"}
+TODAY = YESTERDAY = EARLIER = ""
+
+
+@pytest.fixture(autouse=True)
+def _dates_now():
+    """Read when each test starts, in UTC like the test barn."""
+    global TODAY, YESTERDAY, EARLIER
+    today = datetime.now(timezone.utc).date()
+    TODAY, YESTERDAY, EARLIER = (today - timedelta(days=n) for n in (0, 1, 2))
+    TODAY, YESTERDAY, EARLIER = TODAY.isoformat(), YESTERDAY.isoformat(), EARLIER.isoformat()
+
+
+def h(user="trainer_ra"):
+    barn = "barn_ra_other" if user == "other_bm" else BARN
+    return {"Authorization": f"Bearer {create_token(user, ROLES[user], barn)}", "Content-Type": "application/json"}
+
+
+def ok(response, status=200):
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def code(response):
+    return response.json()["detail"]["code"]
+
+
+@pytest.fixture
+def db(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "assessments")
+    d = isolated_app_database
+    d.barns.insert_many([{"id": BARN, "name": "RA", "status": "active", "timezone": "UTC"},
+                         {"id": "barn_ra_other", "name": "O", "status": "active", "timezone": "UTC"}])
+    for uid, role in ROLES.items():
+        d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role,
+                            "barn_id": "barn_ra_other" if uid == "other_bm" else BARN, "email_verified": True,
+                            "account_status": "active", "role_status": "active", "minor_status": "adult",
+                            **({"platform_role": "super_admin"} if uid == "platform_ra" else {})})
+    d.student_profiles.insert_many([
+        {"id": "s_adult", "barn_id": BARN, "minor_status": "adult", "linked_user_id": "rider_ra"},
+        {"id": "s_minor", "barn_id": BARN, "minor_status": "minor_13_to_17"}])
+    d.riders.insert_many([
+        {"id": "r_adult", "barn_id": BARN, "full_name": "Ada", "student_profile_id": "s_adult", "minor_status": "adult",
+         "trainer_id": "trainer_ra", "account_user_id": "rider_ra"},
+        {"id": "r_minor", "barn_id": BARN, "full_name": "Tia", "student_profile_id": "s_minor", "minor_status": "minor_13_to_17"},
+        {"id": "r_unlinked", "barn_id": BARN, "full_name": "Uma", "minor_status": "minor_13_to_17", "trainer_id": "trainer_ra"},
+        {"id": "r_self", "barn_id": BARN, "full_name": "Tra", "minor_status": "adult", "trainer_id": "trainer_ra",
+         "account_user_id": "trainer_ra"}])
+    d.guardian_links.insert_one({"id": "gl", "barn_id": BARN, "guardian_user_id": "guardian_ra", "student_profile_id": "s_minor",
+                                 "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    d.horses.insert_many([{"id": "h_one", "barn_id": BARN, "name": "Bay"}, {"id": "h_two", "barn_id": BARN, "name": "Grey"},
+                          {"id": "h_away", "barn_id": "barn_ra_other", "name": "Away"}])
+    d.lessons.insert_many([
+        {"id": "l_minor", "barn_id": BARN, "rider_id": "r_minor", "trainer_id": "trainer_teach", "start_time": f"{YESTERDAY}T10:00:00Z"},
+        {"id": "l_adult", "barn_id": BARN, "rider_id": "r_adult", "trainer_id": "trainer_ra", "start_time": f"{YESTERDAY}T10:00:00Z"}])
+    return d
+
+
+def rate(n, rating="secure", **notes):
+    return [{"index": i, "rating": rating, **({"note": notes[str(i)]} if str(i) in notes else {})} for i in range(n)]
+
+
+SIZES = {("jumping", 2): 3, ("dressage", 2): 5, ("cross_country", 2): 3, ("eventing", 2): 5, ("dressage", 3): 5,
+         ("flatwork", 1): 4}
+
+
+def record(client, rid, rider="r_adult", user="trainer_ra", discipline="jumping", level=2, day=None, horse="h_one", ratings=None,
+           **extra):
+    body = {"request_id": rid, "discipline": discipline, "level": level, "date": day or TODAY, "horse_id": horse,
+            "ratings": ratings if ratings is not None else rate(SIZES.get((discipline, level), 3)), **extra}
+    return client.post(f"/api/riders/{rider}/assessments", headers=h(user), json=body)
+
+
+def correct(client, row, rid, user="trainer_ra", **body):
+    return client.post(f"/api/rider-assessments/{row['id']}/corrections", headers=h(user),
+                       json={"request_id": rid, "version": row["version"], **body})
+
+
+def standing(client, rider="r_adult", user="manager_ra"):
+    return {(s["discipline"], s["level"]): s for s in ok(client.get(f"/api/riders/{rider}/assessments", headers=h(user)))["standing"]}
+
+
+def test_without_the_switch_nothing_answers(client, db, monkeypatch):
+    monkeypatch.delenv("TRAINING_FEATURES")
+    assert record(client, "ra-off-1").status_code == 404
+    assert client.get("/api/riders/r_adult/assessments", headers=h()).status_code == 404
+    assert client.post("/api/rider-assessments/x/corrections", headers=h(), json={}).status_code == 404
+
+
+def test_a_signed_record_keeps_the_rubric_and_heights_of_its_day_and_replays_once(client, db):
+    row = ok(record(client, "ra-rec-1", ratings=rate(3, "developing", **{"1": "Drifted left"}), lesson_id="l_adult", day=YESTERDAY))
+    assert row["version"] == 1 and row["lineage_id"] == row["id"] and row["corrects_id"] is None and row["current"]
+    assert row["rubric_version"] == "rider-rubric-2026-10-31-v2" and row["settings_version"] == 0 and row["height_cm"] == 45
+    assert row["criteria"][0] == {"index": 0, "text": "Small grid and cross-poles (45 cm)", "rating": "developing", "note": None}
+    assert row["criteria"][1]["note"] == "Drifted left" and row["all_secure"] is False
+    assert row["assessor_user_id"] == "trainer_ra" and row["assessor_basis"] == "trainer_of_record" and row["signed_at"]
+    assert ok(record(client, "ra-rec-1", ratings=rate(3, "developing", **{"1": "Drifted left"}), lesson_id="l_adult",
+                     day=YESTERDAY))["id"] == row["id"]
+    assert code(record(client, "ra-rec-1")) == "request_id_reused"
+    assert db.rider_assessments.count_documents({}) == 1
+    # A later height change leaves the signed record as it was.
+    ok(client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                  json={"request_id": "ra-set-1", "version": 0, "heights": {"jumping": {"2": 50, "3": 75, "4": 90, "5": 105}}}))
+    later = ok(record(client, "ra-rec-2"))
+    assert later["height_cm"] == 50 and later["settings_version"] == 1 and "50 cm" in later["criteria"][0]["text"]
+    kept = ok(client.get("/api/riders/r_adult/assessments", headers=h()))["assessments"]
+    assert next(a for a in kept if a["id"] == row["id"])["criteria"][0]["text"] == "Small grid and cross-poles (45 cm)"
+
+
+def test_achieved_needs_every_criterion_secure_on_two_different_days(client, db):
+    ok(record(client, "ra-two-1", day=EARLIER))
+    ok(record(client, "ra-two-2", day=EARLIER, user="manager_ra", horse="h_two"))  # same day, another assessor and horse
+    assert standing(client)[("jumping", 2)]["achieved"] is False
+    ok(record(client, "ra-two-3", day=YESTERDAY, ratings=rate(3, "secure")[:2] + [{"index": 2, "rating": "developing"}]))
+    assert standing(client)[("jumping", 2)]["achieved"] is False  # a day with one criterion short does not count
+    ok(record(client, "ra-two-4", day=TODAY, user="manager_ra"))
+    s = standing(client)[("jumping", 2)]
+    assert s["achieved"] is True and s["achieved_on"] == TODAY and s["secure_days"] == [EARLIER, TODAY] and s["assessments"] == 4
+    ok(record(client, "ra-two-5", ratings=rate(3, "not_shown")))
+    assert standing(client)[("jumping", 2)]["achieved"] is True  # a later not-yet day takes nothing away
+    assert ("jumping", 3) not in standing(client)  # no levels are inferred
+
+
+@pytest.mark.parametrize("change", [
+    {"ratings": rate(2)}, {"ratings": rate(4)}, {"ratings": [{"index": 0, "rating": "secure"}] * 3},
+    {"ratings": [{"index": 0, "rating": "secure"}, {"index": 1, "rating": "great"}, {"index": 2, "rating": "secure"}]},
+    {"ratings": [{"index": 0, "rating": "secure", "score": 3}, {"index": 1, "rating": "secure"}, {"index": 2, "rating": "secure"}]},
+    {"ratings": rate(3, **{"0": "x" * 281})}, {"discipline": "polo"}, {"level": 6}, {"level": "2"},
+    {"day": "2999-01-01"}, {"day": "31/10/2026"}, {"horse": "h_away"}, {"horse": "h_none"},
+    {"lesson_id": "l_minor"},  # another rider's lesson
+    {"lesson_id": "l_adult"},  # the right lesson on the wrong day (it was yesterday)
+    {"colour": "blue"},
+])
+def test_an_assessment_that_does_not_say_one_thing_is_refused(client, db, change):
+    assert record(client, "ra-bad-1", **change).status_code == 422
+    assert db.rider_assessments.count_documents({}) == 0
+
+
+def test_a_discipline_the_barn_switched_off_is_not_assessed(client, db):
+    ok(client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                  json={"request_id": "ra-off-2", "version": 0, "disciplines_off": ["jumping", "eventing"]}))
+    assert code(record(client, "ra-off-3")) == "discipline_off"
+
+
+@pytest.mark.parametrize("user,status", [("guardian_ra", 403), ("rider_ra", 403), ("groom_ra", 403), ("trainer_free", 403),
+                                         ("platform_ra", 403), ("other_bm", 404)])
+def test_only_assessors_assess_or_read(client, db, user, status):
+    assert record(client, "ra-who-1", user=user).status_code == status
+    assert client.get("/api/riders/r_adult/assessments", headers=h(user)).status_code == status
+    assert db.rider_assessments.count_documents({}) == 0
+
+
+def test_management_and_the_trainer_of_record_assess_but_not_themselves(client, db):
+    assert ok(record(client, "ra-mgr-1", user="owner_ra"))["assessor_basis"] == "management"
+    assert ok(record(client, "ra-mgr-2", user="manager_ra"))["assessor_basis"] == "management"
+    assert record(client, "ra-self-1", rider="r_self").status_code == 403  # a trainer's own rider record
+
+
+def test_a_named_staff_trainer_assesses_adults_and_only_trainers_are_named(client, db):
+    assert record(client, "ra-nm-1", user="trainer_free").status_code == 403
+    for bad in (["groom_ra"], ["guardian_ra"], ["other_bm"], ["nobody"], ["trainer_free", "trainer_free"], "trainer_free"):
+        assert client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                          json={"request_id": "ra-nm-bad", "version": 0, "assessor_user_ids": bad}).status_code == 422
+    named = ok(client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                          json={"request_id": "ra-nm-2", "version": 0, "assessor_user_ids": ["trainer_free"]}))
+    assert named["assessor_user_ids"] == ["trainer_free"] and named["history"][0]["assessor_user_ids"] == []
+    assert ok(record(client, "ra-nm-3", user="trainer_free"))["assessor_basis"] == "named_assessor"
+    assert record(client, "ra-nm-4", user="trainer_free", rider="r_minor", lesson_id=None).status_code == 403  # not their minor
+    # A named trainer who has since left blocks nothing else, and assesses no one.
+    db.users.update_one({"id": "trainer_free"}, {"$set": {"role": "groom"}})
+    ok(client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                  json={"request_id": "ra-nm-5", "version": 1, "disciplines_off": ["western"]}))
+    assert record(client, "ra-nm-6", user="trainer_free").status_code == 403
+
+
+def test_a_minor_is_assessed_by_their_trainer_only_while_a_guardian_link_stands(client, db):
+    row = ok(record(client, "ra-min-1", rider="r_minor", user="trainer_teach", day=YESTERDAY, lesson_id="l_minor"))
+    assert row["assessor_basis"] == "trainer_of_record"
+    assert ok(record(client, "ra-min-2", rider="r_minor", user="manager_ra"))["assessor_basis"] == "management"
+    assert record(client, "ra-min-3", rider="r_minor", user="trainer_ra").status_code == 403  # does not teach this minor
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked"}})
+    assert code(record(client, "ra-min-4", rider="r_minor", user="trainer_teach")) == "guardian_link_required"
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active", "authority_scopes": ["EVENT_SIGNUP"]}})
+    assert code(record(client, "ra-min-5", rider="r_minor", user="manager_ra")) == "guardian_link_required"
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"authority_scopes": ["LESSON_PARTICIPATION"], "consent_status": "pending"}})
+    assert code(record(client, "ra-min-7", rider="r_minor", user="manager_ra")) == "guardian_link_required"
+    assert code(record(client, "ra-min-6", rider="r_unlinked")) == "guardian_link_required"  # no student profile at all
+
+
+def test_a_correction_is_a_new_version_with_a_reason_and_the_earlier_one_is_kept(client, db):
+    first = ok(record(client, "ra-cor-1", day=EARLIER))
+    ok(record(client, "ra-cor-2", day=YESTERDAY))
+    assert standing(client)[("jumping", 2)]["achieved"] is True
+    assert correct(client, first, "ra-cor-3", ratings=rate(3)).status_code == 422  # a reason is required
+    assert code(correct(client, first, "ra-cor-4", reason="Typo", ratings=rate(3))) == "no_change"
+    ok(client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                  json={"request_id": "ra-cor-name", "version": 0, "assessor_user_ids": ["trainer_free"]}))
+    # A trainer who may assess this rider still corrects only their own record.
+    assert correct(client, first, "ra-cor-5", user="trainer_free", reason="x", ratings=rate(3, "developing")).status_code == 403
+    fixed = ok(correct(client, first, "ra-cor-6", reason="Third fence was refused, not jumped",
+                       ratings=rate(3)[:2] + [{"index": 2, "rating": "developing", "note": "Refusal at 3"}]))
+    assert fixed["version"] == 2 and fixed["lineage_id"] == first["id"] and fixed["corrects_id"] == first["id"]
+    assert fixed["correction_reason"] == "Third fence was refused, not jumped" and fixed["all_secure"] is False
+    assert fixed["criteria"][0]["text"] == first["criteria"][0]["text"] and fixed["date"] == EARLIER
+    assert ok(correct(client, first, "ra-cor-6", reason="Third fence was refused, not jumped",
+                      ratings=rate(3)[:2] + [{"index": 2, "rating": "developing", "note": "Refusal at 3"}]))["id"] == fixed["id"]
+    assert code(correct(client, first, "ra-cor-7", reason="Again", ratings=rate(3, "not_shown"))) == "assessment_changed"
+    stale = correct(client, {**fixed, "version": 1}, "ra-cor-7b", reason="Read before the correction", ratings=rate(3, "not_shown"))
+    assert code(stale) == "assessment_changed"  # the current record, but the version this screen last read is older
+    rows = ok(client.get("/api/riders/r_adult/assessments", headers=h()))["assessments"]
+    assert {(a["version"], a["current"]) for a in rows if a["lineage_id"] == first["id"]} == {(1, False), (2, True)}
+    assert standing(client)[("jumping", 2)]["achieved"] is False  # derived from current records only
+    again = ok(correct(client, fixed, "ra-cor-8", user="manager_ra", reason="Video review: it was jumped", ratings=rate(3)))
+    assert again["version"] == 3 and again["assessor_basis"] == "management"
+    assert standing(client)[("jumping", 2)]["achieved"] is True
+    assert db.rider_assessments.find_one({"id": first["id"]})["superseded_by_id"] == fixed["id"]
+
+
+def test_two_corrections_of_one_version_leave_one_new_version(client, db):
+    first = ok(record(client, "ra-race-0"))
+    bodies = [("ra-race-a", "developing"), ("ra-race-b", "not_shown")]
+    with ThreadPoolExecutor(2) as pool:
+        codes = sorted(pool.map(lambda b: correct(client, first, b[0], reason="Race", ratings=rate(3, b[1])).status_code, bodies))
+    assert codes == [200, 409]
+    assert sorted(r["version"] for r in db.rider_assessments.find({"lineage_id": first["id"]})) == [1, 2]
+
+
+def test_eventing_needs_its_three_phases_achieved_at_that_level_or_above(client, db):
+    for rid, day in (("ra-ev-1", EARLIER), ("ra-ev-2", TODAY)):
+        ok(record(client, rid, discipline="eventing", day=day))
+    ev = standing(client)[("eventing", 2)]
+    assert ev["achieved"] is False and ev["phases_not_yet_achieved"] == ["dressage", "jumping", "cross_country"]
+    for discipline, level in (("dressage", 3), ("jumping", 2), ("cross_country", 2)):  # dressage above the level counts
+        for n, day in enumerate((EARLIER, YESTERDAY)):
+            ok(record(client, f"ra-ev-{discipline}-{n}", discipline=discipline, level=level, day=day))
+    ev = standing(client)[("eventing", 2)]
+    assert ev["achieved"] is True and ev["phases_not_yet_achieved"] == [] and ev["achieved_on"] == TODAY
+    assert ("dressage", 2) not in standing(client)  # holding level 3 records nothing at level 2
