@@ -189,8 +189,10 @@ def docusign_signature_headers(headers: Mapping[str, str]) -> list[tuple[int, st
     found = []
     for key, value in (headers or {}).items():
         name = key.lower()
-        if name.startswith("x-docusign-signature-") and name[len("x-docusign-signature-"):].isdigit():
-            found.append((int(name[len("x-docusign-signature-"):]), (value or "").strip()))
+        number = name[len("x-docusign-signature-"):]
+        # ASCII digits only: str.isdigit() also accepts superscripts that int() refuses.
+        if name.startswith("x-docusign-signature-") and number and number.isascii() and number.isdecimal():
+            found.append((int(number), (value or "").strip()))
     return sorted(found)
 
 
@@ -209,9 +211,10 @@ def docusign_hmac_failure(
         return {"reason": "secret_not_set", "signature_headers": numbers}
     if not any(value for _, value in supplied):
         return {"reason": "no_signature_header", "signature_headers": numbers}
-    expected = docusign_hmac_signature(body, secret)
-    # Every header is compared, so the time taken does not say which one matched.
-    matched = [hmac.compare_digest(value, expected) for _, value in supplied if value]
+    expected = docusign_hmac_signature(body, secret).encode("ascii")
+    # Compared as bytes (a header value may hold non-ASCII bytes, which compare_digest
+    # refuses as str), and every header is compared, so the time taken does not say which one matched.
+    matched = [hmac.compare_digest(value.encode("latin-1", "replace"), expected) for _, value in supplied if value]
     if any(matched):
         return None
     return {"reason": "no_signature_matched", "signature_headers": numbers}

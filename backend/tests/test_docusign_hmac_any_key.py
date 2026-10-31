@@ -36,6 +36,13 @@ def test_no_matching_header_is_refused():
     assert verify_docusign_hmac(BODY, {"X-DocuSign-Signature-1": ""}, ENV) is False
 
 
+def test_odd_headers_are_refused_not_errors():
+    # A superscript digit passes str.isdigit() but not int(); a non-ASCII value breaks a str compare_digest.
+    assert verify_docusign_hmac(BODY, {"X-DocuSign-Signature-\u00b2": OURS}, ENV) is False
+    assert verify_docusign_hmac(BODY, {"X-DocuSign-Signature-1": "sig\u00e9"}, ENV) is False
+    assert verify_docusign_hmac(BODY, {"X-DocuSign-Signature-1": "sig\u00e9", "X-DocuSign-Signature-2": OURS}, ENV) is True
+
+
 def test_failure_says_why_without_values():
     assert docusign_hmac_failure(BODY, {"X-DocuSign-Signature-2": OURS}, ENV) is None
     assert docusign_hmac_failure(BODY, {"X-DocuSign-Signature-1": OURS}, {**ENV, "DOCUSIGN_WEBHOOK_SECRET": " "}) == {
@@ -44,7 +51,7 @@ def test_failure_says_why_without_values():
         "reason": "no_signature_header", "signature_headers": []}
     failure = docusign_hmac_failure(BODY, {"X-DocuSign-Signature-2": OTHER, "X-DocuSign-Signature-1": OTHER}, ENV)
     assert failure == {"reason": "no_signature_matched", "signature_headers": [1, 2]}
-    assert OTHER not in repr(failure) and "our-key" not in repr(failure)
+    assert OTHER not in repr(failure) and OURS not in repr(failure) and "our-key" not in repr(failure)
 
 
 def _client(monkeypatch):
@@ -63,4 +70,4 @@ def test_route_refusal_logs_the_reason_and_header_numbers_only(monkeypatch, capl
     assert response.status_code == 401
     logged = [r.getMessage() for r in caplog.records if r.name == "routes.document_signatures"]
     assert logged and "no_signature_matched" in logged[0] and "[1]" in logged[0]
-    assert OTHER not in " ".join(logged) and "our-key" not in " ".join(logged)
+    assert OTHER not in " ".join(logged) and OURS not in " ".join(logged) and "our-key" not in " ".join(logged)
