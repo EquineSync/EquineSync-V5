@@ -197,3 +197,61 @@ def test_someone_who_is_not_staff_here_is_reported_not_ended(client, db, on):
     version = preview(client, "far_a")["preview_version"]
     result = ok(apply(client, version, who="far_a", to=None))
     assert result["outcome"] == "not_staff_here" and result["moved"] == []
+
+
+def test_work_past_the_read_limit_is_all_moved_before_the_end(client, db, on):
+    db.tasks.insert_many([{"id": f"tl{n}", "tenant_id": "default", "barn_id": BARN, "title": f"Old {n}",
+                           "assignee_user_id": "groom_a", "assignee_role": None, "status": "overdue"} for n in range(205)])
+    body = preview(client)
+    assert body["truncated"] == ["tasks"]
+    result = ok(apply(client, body["preview_version"]))
+    assert result["outcome"] == "ended" and len([m for m in result["moved"] if m["kind"] == "task"]) == 205
+    assert db.tasks.count_documents({"assignee_user_id": "groom_a"}) == 0
+
+
+@pytest.mark.parametrize("actor,to,code", [("owner_a", "ws_a", "duties_need_training_write"),
+                                           ("mgr_a", "far_b", "duties_need_home_staff")])
+def test_event_duties_that_cannot_move_are_refused_before_anything_moves(client, db, on, actor, to, code):
+    issue_id, event_id, item_id = work_for_groom(client, db)
+    # far_b is current staff here through a second-barn membership: a candidate, but not for event duties.
+    db.users.insert_one({"id": "far_b", "email": "far_b@example.test", "full_name": "far_b", "role": "groom",
+                         "barn_id": "elsewhere", "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": "am_far_b", "user_id": "far_b", "barn_id": BARN, "account_id": BARN,
+                                       "account_type": "facility", "source": "invite", "role": "groom",
+                                       "membership_status": "active"})
+    version = preview(client)["preview_version"]
+    r = client.post(f"{ROOT}/apply", headers=h(actor), json={"staff_user_id": "groom_a", "replacement_user_id": to,
+                                                             "reason": "Left the barn", "request_id": f"offa-{code}",
+                                                             "preview_version": version})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == code
+    assert db.tasks.find_one({"id": "t1"})["assignee_user_id"] == "groom_a"
+    assert db.maintenance_issues.find_one({"id": issue_id})["assignee"]["user_id"] == "groom_a"
+    assert db.users.find_one({"id": "groom_a"})["barn_id"] == BARN
+
+
+def test_a_resume_rechecks_the_preview_the_reason_and_the_replacement(client, db, on, monkeypatch):
+    db.tasks.insert_one({"id": "t1", "tenant_id": "default", "barn_id": BARN, "title": "Night check",
+                         "assignee_user_id": "groom_a", "assignee_role": None, "status": "scheduled"})
+    version = preview(client)["preview_version"]
+    from core import care_task_reassignment
+
+    async def refuse(*_args, **_kwargs):
+        from fastapi import HTTPException
+        raise HTTPException(409, {"code": "care_reassign_stale", "message": "changed"})
+    monkeypatch.setattr(care_task_reassignment, "reassign", refuse)
+    assert ok(apply(client, version))["outcome"] == "work_refused"
+    # Work assigned since: the reviewed version no longer matches.
+    db.task_templates.insert_one({"id": "tt9", "barn_id": BARN, "title": "Later", "default_assignee_user_id": "groom_a",
+                                  "active": True})
+    r = apply(client, version, end_even_if_refused=True)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "preview_changed"
+    version = r.json()["detail"]["preview"]["preview_version"]
+    # The same request id with another reason is another request.
+    r = client.post(f"{ROOT}/apply", headers=h("mgr_a"), json={"staff_user_id": "groom_a", "replacement_user_id": "ws_a",
+                                                               "reason": "Something else", "request_id": "offa-run-1",
+                                                               "preview_version": version})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "request_id_reused"
+    # The replacement has left since: nothing more moves to them.
+    db.users.update_one({"id": "ws_a"}, {"$set": {"account_status": "suspended"}})
+    assert apply(client, version, end_even_if_refused=True).status_code == 422
+    assert db.task_templates.find_one({"id": "tt9"})["default_assignee_user_id"] == "groom_a"

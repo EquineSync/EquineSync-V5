@@ -38,6 +38,8 @@ from core import staff_offboarding as so
 
 RUNS = "staff_offboarding_runs"
 MOVABLE = {"task_template", "task", "maintenance_issue", "event_duty"}
+MOVABLE_COLLECTIONS = {"task_templates", "tasks", "maintenance_issues", "training_event_duties"}
+MAX_PASSES = 20
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
 LEFT_HOW = {
     "staff_task": "Edit the task assignment on Staff Tasks.",
@@ -88,6 +90,24 @@ async def _move_routines(db, barn_id, uid, replacement, run_id, actor, moved) ->
                                resource_type="task_template", resource_id=t["id"], _db=db,
                                metadata={"from": uid, "to": replacement, "staff_offboarding_run": run_id})
         moved.append({"kind": "task_template", "id": t["id"], "label": t.get("title") or "Routine"})
+
+
+async def _duties_movable(db, actor, barn_id, replacement) -> None:
+    """Event duties move through training_event_duties.assign, which needs training:write and a replacement whose
+    home barn is this one: say so before anything moves, rather than stop half way."""
+    from core import training_features
+    from core.permissions import require_permission
+    if not training_features.enabled(training_features.EVENTS):
+        return
+    try:
+        require_permission(actor, "training:write")
+    except HTTPException:
+        raise HTTPException(422, {"code": "duties_need_training_write", "message": "This person has event duties, which "
+                                  "a barn manager or trainer moves. Ask one to run this, or move the duties first."}) from None
+    home = await db.users.find_one({"id": replacement}, {"_id": 0, "barn_id": 1})
+    if (home or {}).get("barn_id") != barn_id:
+        raise HTTPException(422, {"code": "duties_need_home_staff", "message": "Event duties can only go to staff whose "
+                                  "home barn is this one. Choose another replacement, or move the duties first."})
 
 
 async def _move_tasks(db, barn_id, uid, replacement, reason, run_id, actor, work, moved, refused, left) -> None:
@@ -181,7 +201,8 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
         raise HTTPException(422, "Give a reason of up to 500 characters.")
     run_key = f"{barn_id}:{request_id}"
     run = await db[RUNS].find_one({"_id": run_key})
-    if run and (run.get("staff_user_id") != staff_id or run.get("replacement_user_id") != replacement):
+    if run and (run.get("staff_user_id") != staff_id or run.get("replacement_user_id") != replacement
+                or run.get("reason") != reason):
         raise HTTPException(409, {"code": "request_id_reused", "message": "This request id was used for another offboarding."})
     if run and run.get("state") == "completed":
         return {**run["result"], "replayed": True}
@@ -189,34 +210,55 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
         checked = await bse.check_barn_staff_end(db, person={"id": staff_id}, barn_id=barn_id, actor=user, reason=reason)
     except (bse.BarnStaffEndDisabled, PermissionError, LookupError, ValueError) as error:
         raise _identity_error(error) from None
+    if checked["membership_here"] is None:
+        if run:  # Identity's end landed on an earlier call that did not record it
+            result = {**(run.get("result") or {}), "outcome": "ended_previously", "request_id": request_id}
+            await db[RUNS].update_one({"_id": run_key},
+                                      {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
+            return result
+        return {"outcome": "not_staff_here", "moved": [], "refused": [], "left": [], "request_id": request_id}
+    # Fresh or resumed, management confirms what is assigned now, and the replacement is current staff now.
+    current = await so.preview(db, user, barn_id, staff_id)
+    if body.get("preview_version") != current["preview_version"]:
+        raise HTTPException(409, {"code": "preview_changed", "message": "This person's access or work changed. "
+                                  "Review the current preview.", "preview": current})
+    movable = (any(w["kind"] in MOVABLE for w in current["open_work"])
+               or bool(set(current["truncated"]) & MOVABLE_COLLECTIONS))
+    candidates = {p["id"]: p for p in current["replacement_candidates"]}
+    if (movable or replacement) and replacement not in candidates:
+        raise HTTPException(422, "Choose a current staff member of this barn to take the work over.")
+    if movable and any(w["kind"] == "event_duty" for w in current["open_work"]):
+        await _duties_movable(db, user, barn_id, replacement)
     if not run:
-        current = await so.preview(db, user, barn_id, staff_id)
-        if body.get("preview_version") != current["preview_version"]:
-            raise HTTPException(409, {"code": "preview_changed", "message": "This person's access or work changed. "
-                                      "Review the current preview.", "preview": current})
-        if checked["membership_here"] is None:
-            return {"outcome": "not_staff_here", "person": current["person"], "moved": [], "refused": [], "left": []}
-        movable = any(w["kind"] in MOVABLE for w in current["open_work"])
-        candidates = {p["id"] for p in current["replacement_candidates"]}
-        if (movable or replacement) and replacement not in candidates:
-            raise HTTPException(422, "Choose a current staff member of this barn to take the work over.")
         run = {"_id": run_key, "barn_id": barn_id, "request_id": request_id, "staff_user_id": staff_id,
-               "replacement_user_id": replacement, "preview_version": current["preview_version"],
-               "state": "running", "started_at": _now(), "started_by": user.get("id")}
+               "replacement_user_id": replacement, "reason": reason, "state": "running", "started_at": _now(),
+               "started_by": user.get("id")}
         await db[RUNS].insert_one(run)
-    # A resume reads what is still assigned, so what already moved is not listed again.
-    cut: set = set()
-    work = await so._work(db, barn_id, staff_id, cut)
-    scheduled = await so._schedule(db, barn_id, staff_id, cut)
-    access = await so._access(db, barn_id, staff_id, cut)
     moved: List[Dict[str, Any]] = []
     refused: List[Dict[str, Any]] = []
     left: List[Dict[str, Any]] = []
     if replacement:
-        await _move_routines(db, barn_id, staff_id, replacement, request_id, user, moved)
-        await _move_tasks(db, barn_id, staff_id, replacement, reason, request_id, user, work, moved, refused, left)
-        await _move_issues(db, barn_id, staff_id, replacement, request_id, user, work, moved, refused, left)
-        await _move_duties(db, barn_id, staff_id, replacement, request_id, user, work, moved, refused, left)
+        # Reads stop at so.LIMIT per kind, newest first: move in passes until nothing movable is left or a pass
+        # moves nothing (what a governed path refused is not tried again in this call).
+        for _ in range(MAX_PASSES):
+            cut: set = set()
+            tried = {(r["kind"], r["id"]) for r in refused}
+            work = [w for w in await so._work(db, barn_id, staff_id, cut) if (w["kind"], w["id"]) not in tried]
+            before = len(moved)
+            await _move_routines(db, barn_id, staff_id, replacement, request_id, user, moved)
+            await _move_tasks(db, barn_id, staff_id, replacement, reason, request_id, user, work, moved, refused, left)
+            await _move_issues(db, barn_id, staff_id, replacement, request_id, user, work, moved, refused, left)
+            await _move_duties(db, barn_id, staff_id, replacement, request_id, user, work, moved, refused, left)
+            if not (cut & MOVABLE_COLLECTIONS) or len(moved) == before:
+                break
+    cut = set()
+    work = await so._work(db, barn_id, staff_id, cut)
+    scheduled = await so._schedule(db, barn_id, staff_id, cut)
+    access = await so._access(db, barn_id, staff_id, cut)
+    if replacement and cut & MOVABLE_COLLECTIONS:
+        refused.append({"kind": "more", "id": None, "label": "More work than one run reads",
+                        "code": "more_than_limit", "message": "Run again with the same request id to move the rest."})
+    left = list({(i["kind"], i["id"]): i for i in left}.values())  # a switched-off module's items, once
     left.extend({**w, "how": LEFT_HOW[w["kind"]]} for w in work + scheduled if w["kind"] in LEFT_HOW)
     left.extend({**g, "how": LEFT_HOW["provider_assignment"]} for g in access["received"]
                 if g["kind"] == "provider_assignment")
