@@ -72,6 +72,7 @@ def test_removed_output_is_not_readable_or_saveable_through_the_workflow():
             await _remove(h, "ai_draft_jobs", {"id": job_id})
             await h.refresh()
             assert h.w["sources"][0]["output_removed"] is True
+            assert (await h.http.get("/api/ai/draft-jobs/" + job_id)).status_code == 404  # nor through the job read
             _check_hidden(h)
             refused = await h.cmd("confirm", body, "confirm_after_removal")
             assert refused["command"]["state"] == "rejected"
@@ -91,6 +92,7 @@ def test_removed_source_document_hides_values_and_refuses_save():
             await _remove(h, "ai_draft_sources", {"id": job["source_id"]})
             await h.refresh()
             _check_hidden(h)
+            assert (await h.http.get("/api/ai/draft-jobs/" + job["id"])).status_code == 404  # nor through the job read
             assert h.w["sources"][0]["output_removed"] is True
             # A crafted review cannot rewrite a removed unit either.
             unit = h.w["units"][0]

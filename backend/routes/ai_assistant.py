@@ -497,7 +497,9 @@ def _official_record_projection(doc: Dict[str, Any], lane: str) -> Dict[str, Any
     else:
         row.update({"title": doc.get("title"), "type": doc.get("type"), "details": doc.get("details"),
                     "priority": doc.get("priority"), "due_date": doc.get("due_date"),
-                    "assigned_role": doc.get("assigned_role"), "assigned_user_id": doc.get("assigned_user_id")})
+                    "assigned_role": doc.get("assigned_role"), "assigned_user_id": doc.get("assigned_user_id"),
+                    # FF-38-R006: a captured work item is planned work, never a record that it was done.
+                    "work_timing": doc.get("work_timing"), "performance_recorded": doc.get("performance_recorded")})
     return row
 
 
@@ -1352,8 +1354,21 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         # Lane-private jobs are read past and dropped, so they do not use up the list's slots.
         cursor = db[AI_JOB_COLLECTION].find(query, {"_id": 0, "prompt": 0}).sort("created_at", -1).limit(limit * 4)
         jobs = [job for job in await cursor.to_list(length=limit * 4)
-                if job.get("source_type") not in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}][:limit]
+                if job.get("source_type") not in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}]
+        jobs = [job for job in jobs if not await _output_removed(job)][:limit]
         return {"jobs": [await _with_source(job) for job in jobs]}
+
+    async def _output_removed(job: Dict[str, Any]) -> bool:
+        from core.ai_original_sources import _removed
+        if _removed(job):
+            return True
+        if job.get("source_id"):
+            source = await db[AI_SOURCE_COLLECTION].find_one(
+                {"id": job["source_id"], "barn_id": job["barn_id"], "user_id": job["user_id"]},
+                {"_id": 0, "deleted_at": 1, "discarded_at": 1, "status": 1},
+            )
+            return source is None or bool(_removed(source))
+        return False
 
     async def _with_source(job: Dict[str, Any]) -> Dict[str, Any]:
         """G1 A15 (V5F-137): the job carries its source's provenance (type,
@@ -1410,6 +1425,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             {"_id": 0, "prompt": 0},
         )
         if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+            raise HTTPException(404, "AI draft job not found")
+        if await _output_removed(job):
+            # FF-38-R014: a removed job, or one whose source document was removed, is
+            # not readable here either (the workflow and original-source reads refuse too).
             raise HTTPException(404, "AI draft job not found")
         return {"job": await _with_source(job)}
 
