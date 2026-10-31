@@ -44,3 +44,4 @@ def test_the_webhook_still_refuses_a_bad_signature_itself(app_client, monkeypatc
 def test_the_rest_of_the_router_still_needs_a_sign_in(app_client):
     assert app_client.get("/api/document-signatures/providers").status_code == 401
     assert app_client.get("/api/document-signatures/requests").status_code == 401
+    assert app_client.post("/api/document-signatures/requests", json={}).status_code == 401
