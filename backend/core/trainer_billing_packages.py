@@ -180,7 +180,10 @@ def refund_plan(purchase: dict, credits_to_refund: int) -> dict:
         raise ValueError(f"credits to refund must be between 1 and {remaining}")
     money = purchase_money(purchase)
     already_refunded_cents = int(purchase.get("refunded_amount_cents") or 0)
-    full_unused = consumed == 0 and already_refunded_credits == 0 and credits_to_refund == remaining
+    # A package with credits taken out at expiry is never "full unused": the fee
+    # is refunded only when every credit the buyer paid for comes back (Option C).
+    full_unused = (consumed == 0 and already_refunded_credits == 0 and expired_out == 0
+                   and credits_to_refund == remaining)
     if full_unused:
         proceeds_refunded = money["proceeds_cents"]
         fee_refunded = money["fee_cents"]

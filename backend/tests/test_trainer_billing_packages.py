@@ -1349,6 +1349,34 @@ def test_reopen_after_expiry_returns_the_credit_to_the_forfeit_not_the_balance(c
     assert purchase['credit_forfeits'][1]['lesson_id']==lesson['id']
 
 
+def test_reopen_before_expiry_returns_the_credit_and_the_later_expiry_takes_it(ctx):
+    """Training's case: undo while the credit is still unexpired behaves exactly as
+    today; when the purchase later expires, that credit goes with the rest."""
+    import asyncio, motor.motor_asyncio
+    from datetime import datetime, timedelta, timezone
+    from core import trainer_package_expiry as package_expiry
+    db=ctx['db'];pid=ctx['purchase']
+    future=(datetime.now(timezone.utc)+timedelta(days=30)).isoformat()
+    db.trainer_package_purchases.update_one({'id':pid},{'$set':{'lesson_credits_total':1,'lesson_credits_remaining':1,
+        'credit_expires_at':future,'credit_expiry':{'expires':True,'expires_after_days':30,'at_expiry':'forfeit','refund_form':None,'terms_version':1}}})
+    lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
+    assert ctx['call']('POST',path+'/complete',{}).status_code==200
+    assert db.trainer_package_purchases.find_one({'id':pid})['status']=='depleted'
+    assert ctx['call']('POST',path+'/reopen',{'reason':'wrong rider'}).status_code==200
+    purchase=db.trainer_package_purchases.find_one({'id':pid})
+    assert (purchase['status'],purchase['lesson_credits_remaining'],purchase.get('forfeited_credits'))==('active',1,None)
+
+    async def sweep(now):
+        client=motor.motor_asyncio.AsyncIOMotorClient(os.environ['MONGO_URL'])
+        try:return await package_expiry.apply_expiry(client[db.name],pid,now=now)
+        finally:client.close()
+    assert asyncio.run(sweep(datetime.now(timezone.utc)))['outcome']=='not_due'
+    result=asyncio.run(sweep(datetime.now(timezone.utc)+timedelta(days=31)))
+    assert (result['outcome'],result['credits'])==('forfeited',1)
+    purchase=db.trainer_package_purchases.find_one({'id':pid})
+    assert (purchase['lesson_credits_remaining'],purchase['forfeited_credits'],purchase['status'])==(0,1,'depleted')
+
+
 # ---------------------------------------------------------------------------
 # Refunds, Option C (FD-2026-09-27-37 decision 4; terms 4.1, 4.2, 4.2.1)
 # ---------------------------------------------------------------------------

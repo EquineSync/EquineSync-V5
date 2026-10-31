@@ -73,6 +73,11 @@ def _scope(purchase: Dict[str, Any], key: str) -> Dict[str, Any]:
             "$or": [{"financial_effect": None}, {"financial_effect": {"$exists": False}}]}
 
 
+def _depleted(purchase: Dict[str, Any], at: str) -> Dict[str, Any]:
+    """No usable credit is left, as when the last lesson spends one."""
+    return {} if purchase.get("status") == "depleted" else {"status": "depleted", "depleted_at": at}
+
+
 def _stamp(key: str, outcome: str, at: str, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     return {"expiry_applied_key": key, "expiry_outcome": outcome, "expiry_applied_at": at, "updated_at": at, **(extra or {})}
 
@@ -131,7 +136,7 @@ async def forfeit(db, purchase: Dict[str, Any], *, key: str, now: datetime) -> D
              "credit_expires_at": purchase.get("credit_expires_at")}
     changed = await db.trainer_package_purchases.update_one(
         _scope(purchase, key),
-        {"$set": {"lesson_credits_remaining": 0,
+        {"$set": {"lesson_credits_remaining": 0, **_depleted(purchase, at),
                   **_stamp(key, FORFEITED, at, {"expiry_applied_credits": credits, "expiry_applied_entry_id": entry["id"]})},
          "$inc": {"forfeited_credits": credits},
          "$push": {"credit_forfeits": entry}})
@@ -148,7 +153,7 @@ async def record_refund_due(db, purchase: Dict[str, Any], *, key: str, refund_fo
              "credit_expires_at": purchase.get("credit_expires_at")}
     changed = await db.trainer_package_purchases.update_one(
         _scope(purchase, key),
-        {"$set": {"lesson_credits_remaining": 0,
+        {"$set": {"lesson_credits_remaining": 0, **_depleted(purchase, at),
                   **_stamp(key, REFUND_DUE, at, {"expiry_applied_credits": credits, "expiry_applied_entry_id": entry["id"]})},
          "$inc": {"refund_due_credits": credits},
          "$push": {"refund_due": entry}})
@@ -186,8 +191,9 @@ def returned_credit(purchase: Dict[str, Any], *, lesson_id: str, at: str) -> Opt
     applied: it is an expired credit, so it follows the purchase's own at-expiry
     terms instead of rejoining the balance. Returns the extra update operators, or
     None when expiry has not been applied (the credit rejoins the balance)."""
-    if purchase.get("expiry_outcome") not in (FORFEITED, REFUND_DUE, NOTHING_LEFT):
-        return None
+    if (purchase.get("expiry_applied_key") != expiry_key(purchase)
+            or purchase.get("expiry_outcome") not in (FORFEITED, REFUND_DUE, NOTHING_LEFT)):
+        return None  # before this expiry was applied: the credit rejoins the balance, as always
     terms = purchase.get("credit_expiry") or {}
     entry = {"id": str(uuid.uuid4()), "at": at, "credits": 1, "lesson_id": lesson_id, "key": purchase.get("expiry_applied_key"),
              "terms_version": terms.get("terms_version"), "credit_expires_at": purchase.get("credit_expires_at")}

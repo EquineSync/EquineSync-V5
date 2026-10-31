@@ -55,6 +55,7 @@ def test_forfeit_moves_every_remaining_credit_out_once(_require_mongo):
         assert first["outcome"] == X.FORFEITED and first["credits"] == 3 and first["entry_id"]
         row = await _row(db)
         assert (row["lesson_credits_remaining"], row["forfeited_credits"]) == (0, 3)
+        assert row["status"] == "depleted" and row["depleted_at"] == NOW.isoformat()
         assert row["expiry_applied_key"] == f"1:{EXPIRED}" and row["expiry_outcome"] == X.FORFEITED
         assert [e["credits"] for e in row["credit_forfeits"]] == [3] and row["credit_forfeits"][0]["actor"] == "expiry"
         again = await X.apply_expiry(db, "tpp_1", now=NOW + timedelta(days=3))
@@ -87,7 +88,7 @@ def test_a_refund_at_expiry_holds_the_credits_and_tells_the_trainer_without_payi
         credit = await X.apply_expiry(db, "tpp_credit", now=NOW)
         assert (cash["outcome"], cash["credits"], credit["outcome"], credit["credits"]) == (X.REFUND_DUE, 2, X.REFUND_DUE, 1)
         row = await _row(db, "tpp_cash")
-        assert (row["lesson_credits_remaining"], row["refund_due_credits"]) == (0, 2)
+        assert (row["lesson_credits_remaining"], row["refund_due_credits"], row["status"]) == (0, 2, "depleted")
         assert row["refund_due"][0]["state"] == "due" and row["refund_due"][0]["refund_form"] == "cash"
         assert (await _row(db, "tpp_credit"))["refund_due"][0]["refund_form"] == "account_credit"
         notes = await db.notifications.find({"event_type": "trainer_package.expiry_refund_due"}, {"_id": 0}).to_list(10)
@@ -159,16 +160,35 @@ def test_expired_credits_never_count_as_consumed_or_balance_errors():
     assert billing_projection.project_package_purchase(broken)["hold"] == "Lesson credit balances need reconciliation."
 
 
+def _applied(**kw):
+    row = _purchase(**kw)
+    row["expiry_applied_key"] = X.expiry_key(row)
+    return row
+
+
 def test_a_credit_returned_after_expiry_follows_the_terms():
     """Undoing a lesson after expiry was applied (routes/operations.py reopen)."""
     at = NOW.isoformat()
     assert X.returned_credit(_purchase(), lesson_id="l1", at=at) is None  # expiry not applied: back to the balance
-    forfeited = X.returned_credit(_purchase(expiry_outcome=X.FORFEITED), lesson_id="l1", at=at)
+    forfeited = X.returned_credit(_applied(expiry_outcome=X.FORFEITED), lesson_id="l1", at=at)
     assert forfeited["$inc"] == {"forfeited_credits": 1} and forfeited["$push"]["credit_forfeits"]["lesson_id"] == "l1"
-    due = X.returned_credit(_purchase(at_expiry="refund", refund_form="cash", expiry_outcome=X.REFUND_DUE), lesson_id="l2", at=at)
+    due = X.returned_credit(_applied(at_expiry="refund", refund_form="cash", expiry_outcome=X.REFUND_DUE), lesson_id="l2", at=at)
     assert due["$inc"] == {"refund_due_credits": 1}
     assert (due["$push"]["refund_due"]["state"], due["$push"]["refund_due"]["refund_form"]) == ("due", "cash")
     # Every credit was used before expiry: a lesson undone afterwards still returns an expired credit.
-    late = X.returned_credit(_purchase(remaining=0, expiry_outcome=X.NOTHING_LEFT), lesson_id="l3", at=at)
+    late = X.returned_credit(_applied(remaining=0, expiry_outcome=X.NOTHING_LEFT), lesson_id="l3", at=at)
     assert late["$inc"] == {"forfeited_credits": 1}
-    assert X.returned_credit(_purchase(expiry_outcome=X.UNREADABLE), lesson_id="l4", at=at) is None
+    assert X.returned_credit(_applied(expiry_outcome=X.UNREADABLE), lesson_id="l4", at=at) is None
+    # Tied to this expiry: an outcome recorded under another key is not this expiry.
+    stale = _purchase(expiry_outcome=X.FORFEITED, expiry_applied_key="1:2026-01-01T00:00:00+00:00")
+    assert X.returned_credit(stale, lesson_id="l5", at=at) is None
+
+
+def test_credits_beside_expired_ones_never_refund_the_fee():
+    """Review finding: with expired credits out of `consumed`, remaining credits next
+    to forfeited ones must not read as a full unused package (Option C keeps the fee)."""
+    plan = tbp.refund_plan(_purchase(remaining=2, forfeited_credits=2), 2)
+    assert plan["full_unused_package"] is False
+    assert (plan["refund_cents"], plan["fee_refunded_cents"], plan["fee_retained_cents"]) == (500, 0, 200)
+    plan = tbp.refund_plan(_purchase(remaining=2, refund_due_credits=2), 2)
+    assert plan["full_unused_package"] is False and plan["fee_refunded_cents"] == 0
