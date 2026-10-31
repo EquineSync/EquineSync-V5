@@ -283,3 +283,30 @@ def test_notice_pending_reports_what_is_still_owed(_require_mongo):
             assert first["notice_pending"] is False
             assert (await X.apply_expiry(db, pid, now=NOW))["notice_pending"] is False
     _scenario(check)
+
+
+def test_a_notice_owed_survives_a_terms_reset_or_a_moved_expiry(_require_mongo):
+    """Training's #809 review: a terms change unsets expiry_applied_key; a notice lost before
+    it must still be resent, whatever the purchase's key, status or expiry says now."""
+    async def check(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_reset", remaining=2, at_expiry="refund", refund_form="cash"),
+            _purchase("tpp_moved", remaining=1, at_expiry="refund", refund_form="account_credit")])
+        flaky = _NoticeWriteFails(db)
+        assert (await X.apply_expiry(flaky, "tpp_reset", now=NOW))["notice_pending"] is True
+        flaky.failed = False
+        assert (await X.apply_expiry(flaky, "tpp_moved", now=NOW))["notice_pending"] is True
+        # Repair writers unset the key (never the pending flag); the purchases have moved on.
+        await db.trainer_package_purchases.update_one(
+            {"id": "tpp_reset"}, {"$unset": {"expiry_applied_key": ""}, "$set": {"status": "refunded"}})
+        await db.trainer_package_purchases.update_one(
+            {"id": "tpp_moved"}, {"$unset": {"expiry_applied_key": ""}, "$set": {"credit_expires_at": FUTURE}})
+        for pid in ("tpp_reset", "tpp_moved"):
+            result = await X.apply_expiry(db, pid, now=NOW)
+            assert (result["outcome"], result["notice_pending"]) == (X.NOT_DUE, False)
+            row = await _row(db, pid)
+            assert row["expiry_notice_pending"] is False and row["expiry_notice_entry_id"]
+        notes = await db.notifications.find({}, {"_id": 0, "event_id": 1}).to_list(10)
+        assert len(notes) == 2  # one each, never duplicated
+        assert (await _row(db, "tpp_reset"))["refund_due_credits"] == 2  # nothing moved again
+    _scenario(check)
