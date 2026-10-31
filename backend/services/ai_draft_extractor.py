@@ -34,6 +34,7 @@ AI_SOURCE_TYPES = {
     "cited_summary",
     "agreement_explanation",
     "equipment_comparison",
+    "owner_message",
     "invoice",
     "service_invoice",
     "ride_data",
@@ -291,6 +292,10 @@ def output_schema_hint(source_type: str) -> str:
                 "questions": ["Anything unclear that the reader should check"]}],
             "missing_information": [], "tasks_changed": False, "assignments_changed": False, "message_sent": False},
             "instructions": "Each point cites the selected source IDs it summarizes. Keep open items open; never say work was done unless a source says so. Do not assign, change tasks or send anything."})
+    if source_type == "owner_message":
+        return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "message_send", "recipient_choice", "payment_promise", "consent"], "owner_message": {
+            "subject": "A short subject line", "body": "The message in the owner's own voice, saying only what their words say", "missing_information": []},
+            "instructions": "Use only the owner's words. Never promise payment, agree to a charge or give consent for the owner, and never choose who the message goes to."})
     if source_type == "equipment_comparison":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "reservation", "purchase_order", "setup_change", "loan"], "equipment_comparison": {
             "points": [{"source_ids": ["Copy exact selected item source IDs"], "text": "How these items compare for the stated need, with reasons drawn only from their records",
@@ -606,6 +611,17 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
             "missing_information": texts(raw.get("missing_information"), 10, 300),
             "tasks_changed": False, "assignments_changed": False, "message_sent": False}
         for action in ("task_change", "assignment", "notification", "message_send"):
+            if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
+    if source_type == "owner_message":
+        # FF-38-R011 O2: a subject and a body only; never recipients, a send, a payment promise or consent.
+        raw = parsed.get(source_type)
+        raw = raw if isinstance(raw, dict) else {}
+        limits = {"subject": 150, "body": 4000}
+        parsed[source_type] = {**{key: raw[key][:size] if isinstance(raw.get(key), str) and raw[key].strip() else None
+                                  for key, size in limits.items()},
+                               "missing_information": [v[:300] for v in raw.get("missing_information") or [] if isinstance(v, str)][:10]
+                               if isinstance(raw.get("missing_information"), list) else []}
+        for action in ("message_send", "recipient_choice", "payment_promise", "consent"):
             if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)
     if source_type == "equipment_comparison":
         # FF-25-R007: points cite items; nothing here can reserve, order, lend or change a setup.

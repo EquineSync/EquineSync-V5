@@ -47,9 +47,9 @@ def _admitted() -> List[Dict[str, Any]]:
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
     from core import ai_day_plan, ai_horse_week, ai_lesson_prep, ai_shift_changes
-    from core import ai_equipment_comparison
+    from core import ai_equipment_comparison, ai_owner_message
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "owner_message"})
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -124,6 +124,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the owner who asked, privately", "roles": sorted(ai_horse_week.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_horse_week.FEATURE,
          "manual_path": "/owner", "entry": "owner horse care ledger"},
+        # FF-38-R011, Owner package O2 (founder B20, 27 Oct 2026); coverage = O1's (founder, 31 Oct 2026 13:40Z).
+        {"id": "owner_message_draft", "label": "Message draft from your words",
+         "task": "Turn the owner's own words into a message draft (subject and body) to their trainer or barn, in their voice. A young rider's name is withheld. Never recipients, a send, a payment promise or consent.",
+         "source_types": ["owner_message"], "tools": [], "output_schema": "message subject and body",
+         "reviewer": "the owner, who edits and sends from the compose box", "roles": sorted(ai_owner_message.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "form_prefill_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_owner_message.FEATURE,
+         "manual_path": "/messaging", "entry": "/messaging"},
         {"id": "agreement_explanation", "label": "Agreement explanation (a review aid, not legal advice)",
          "task": "Explain one stored agreement text version in plain language; every point cites its paragraphs and the version's id and hash.",
          "source_types": ["agreement_explanation"], "tools": [], "output_schema": "explanation points with paragraph IDs",
@@ -169,7 +176,7 @@ NOT_ADMITTED = (
     _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
     _family("document_intelligence_assistant", "Document Intelligence Assistant", _NO_PACKAGE),
     _family("horse_intelligence", "Horse Intelligence", _NO_PACKAGE),
-    _family("owner_assistant", "Owner Assistant", _APPROVED + "O2 (O1 is horse_week_summary); O3 stays out (G9)"),
+    _family("owner_assistant", "Owner Assistant", "every approved use case is built (O1 is horse_week_summary, O2 is owner_message_draft); O3 stays out (G9)"),
     _family("provider_assistant", "Provider Assistant", _NO_PACKAGE),
     _family("guardian_assistant", "Guardian Assistant", _NO_PACKAGE),
     _family("business_assistant", "Business Assistant", _NO_PACKAGE),
@@ -323,6 +330,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_features, ai_shift_changes
             if not ai_features.enabled(ai_shift_changes.FEATURE):
                 state, reason = "not_activated", "This optional lane is off here. The horse care pages remain available."
+        if lane["id"] == "owner_message_draft":
+            from core import ai_owner_message
+            if not ai_owner_message.enabled():
+                state, reason = "not_activated", "This optional lane is off here. Messaging remains available."
         if lane["id"] == "day_plan_summary":
             from core import ai_day_plan, ai_features
             if not ai_features.enabled(ai_day_plan.FEATURE):

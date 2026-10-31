@@ -41,9 +41,10 @@ def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
                           "shift_briefing", "day_plan_summary", "lesson_prep_summary", "lesson_schedule_proposal", "horse_week_summary",
-                          "agreement_explanation", "equipment_comparison", "shift_changes_summary"}
+                          "agreement_explanation", "equipment_comparison", "shift_changes_summary", "owner_message_draft"}
     assert set(by_id["shift_changes_summary"]["roles"]) == {"admin", "barn_manager"}  # B4: barn managers
     assert set(by_id["horse_week_summary"]["roles"]) == {"horse_owner"}  # O1: owners with paid coverage (B26c)
+    assert set(by_id["owner_message_draft"]["roles"]) == {"horse_owner"}  # O2: owners with O1's paid coverage (FD 31 Oct 13:40Z)
     assert set(by_id["lesson_prep_summary"]["roles"]) == {"trainer"}  # T1: the lesson's own trainer only
     assert set(by_id["lesson_schedule_proposal"]["roles"]) == {"trainer"}  # T4: the lesson's own trainer applies
     # FF-38-R011 B1 (founder B23): barn owners and managers, and grooms for their own tasks.
@@ -122,7 +123,8 @@ def test_each_role_sees_only_its_eligible_lanes_with_truthful_states():
     # The backend refuses official saves for horse owners. An owner may ask for an
     # agreement explanation only of a version a request of theirs carried.
     # FF-25-R007: an owner compares equipment for their own horse's setups.
-    assert owner == {"draft_extraction", "agreement_explanation", "horse_week_summary", "equipment_comparison"}
+    assert owner == {"draft_extraction", "agreement_explanation", "horse_week_summary", "equipment_comparison",
+                     "owner_message_draft"}
     assert lanes_for("rider").json()["lanes"] == []
     text = manager.text.lower()
     for historical in ("trainer assistant", "horse intelligence", "founder executive", "guardian assistant", "scheduling"):

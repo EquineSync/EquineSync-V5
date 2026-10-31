@@ -35,6 +35,7 @@ ASSISTANT_DAY_PLAN = "assistant_day_plan"  # B1, core/ai_day_plan.py
 ASSISTANT_SHIFT_CHANGES = "assistant_shift_changes"  # B4, core/ai_shift_changes.py
 ASSISTANT_LESSON_PREP = "assistant_lesson_prep"  # T1, core/ai_lesson_prep.py
 ASSISTANT_HORSE_WEEK = "assistant_horse_week"  # O1, core/ai_horse_week.py
+ASSISTANT_OWNER_MESSAGE = "assistant_owner_message"  # O2, core/ai_owner_message.py
 ASSISTANT_LESSON_SCHEDULE = "assistant_lesson_schedule"  # T4, core/schedule_change_proposals.py apply
 # FF-48-R002 (founder A21, 27 Oct 2026): iOS on-device dictation into typed
 # voice transcripts (routes/ai_voice_capture.py, Voice/DictationPlugin.swift).
