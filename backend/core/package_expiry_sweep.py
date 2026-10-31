@@ -68,9 +68,9 @@ async def sweep(db, *, now: Optional[datetime] = None, page: int = PAGE, limit: 
         try:
             result = await expiry.apply_expiry(db, row["id"], now=now)
             counts[result["outcome"]] += 1
-            if result.get("notice_pending"):  # apply_expiry could not write the trainer's refund-due notice
+            if result.get("notice_pending"):  # the refund-due notice could not be written, or its entry is missing
                 counts[NOTICE_PENDING] += 1
-            if result["outcome"] == expiry.NOT_DUE:  # a notice resent on a reset expiry, or a non-UTC date that sorts early
+            if result["outcome"] == expiry.NOT_DUE:  # e.g. a notice resent on a reset expiry, or a non-UTC date that sorts early
                 logger.warning("package expiry sweep selected %s but apply_expiry found it not due", row["id"])
         except Exception:
             counts["error"] += 1
