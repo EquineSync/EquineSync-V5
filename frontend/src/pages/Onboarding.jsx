@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { api, track, activeBarn } from "../lib/api";
+import { api, track, activeBarn, fmtDateTime } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
 import { BrandLoader } from "../components/BrandLoader";
@@ -222,6 +222,11 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                   ? "Facility setup completion is now checked by the server before launch."
                   : "Barn managers can inspect setup readiness, but only a facility admin or barn owner can launch the barn."}
               </p>
+              {readiness.generated_at && (
+                <p className="mt-1 text-[11.5px] text-equine-platinum/50" data-testid="setup-readiness-as-of">
+                  Checked {fmtDateTime(readiness.generated_at)} from saved records.
+                </p>
+              )}
             </div>
             <StatusPill tone={readiness.can_complete ? "success" : canFinalizeSetup ? "warning" : "neutral"}>
               {readiness.can_complete ? "ready" : canFinalizeSetup ? `${readinessBlockers.length} blocker${readinessBlockers.length === 1 ? "" : "s"}` : "view only"}
@@ -229,12 +234,23 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
           </div>
           {readinessBlockers.length > 0 && (
             <div className="mt-4 grid md:grid-cols-2 gap-2" data-testid="setup-readiness-blockers">
-              {readinessBlockers.slice(0, 6).map((item) => (
-                <div key={item.step_id} className="rounded-xl border border-equine-rose/25 bg-equine-rose/8 px-3 py-2">
-                  <div className="text-[11px] uppercase tracking-[0.16em] text-equine-rose/80">{item.step_id}</div>
-                  <div className="text-[13px] text-equine-platinum/75 mt-1">{item.message}</div>
-                </div>
-              ))}
+              {readinessBlockers.slice(0, 6).map((item) => {
+                // FF-05-R004: the server sends `reason`; each blocker opens its step.
+                const reachable = steps.some((s) => s.id === item.step_id);
+                return (
+                  <button
+                    type="button"
+                    key={item.step_id}
+                    onClick={() => reachable && leave(() => setCurrent(item.step_id))}
+                    disabled={!reachable || navigating}
+                    data-testid={`setup-blocker-${item.step_id}`}
+                    className="text-left rounded-xl border border-equine-rose/25 bg-equine-rose/8 px-3 py-2 enabled:hover:border-equine-rose/50 disabled:cursor-default"
+                  >
+                    <div className="text-[11px] uppercase tracking-[0.16em] text-equine-rose/80">{item.label || item.step_id}</div>
+                    <div className="text-[13px] text-equine-platinum/75 mt-1">{item.reason || item.message}</div>
+                  </button>
+                );
+              })}
             </div>
           )}
           {readinessWarnings.length > 0 && (

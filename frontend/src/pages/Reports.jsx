@@ -34,7 +34,8 @@ export default function Reports() {
     if (!candidates.length) { toast.info("No stalled users to nudge right now."); return; }
     setRunning(true);
     try {
-      const r = await api.post("/admin/send-nudges", { min_days: days, cooldown_hours: 24 });
+      // FF-05-R004: send to exactly the people previewed, not a list recomputed at send time.
+      const r = await api.post("/admin/send-nudges", { min_days: days, cooldown_hours: 24, user_ids: candidates.map((c) => c.user_id) });
       setLastRun(r.data);
       const noun = r.data.sent === 1 ? "reminder" : "reminders";
       if (r.data.sent > 0) toast.success(`Sent ${r.data.sent} ${noun}`);
@@ -128,6 +129,11 @@ export default function Reports() {
                     <div className="flex-1 min-w-0">
                       <div className="text-equine-silver text-[13px] truncate">{c.full_name || c.email}</div>
                       <div className="text-[11px] text-equine-platinum/60 truncate">Next: {c.next_step_label} · {c.percent_done}% done</div>
+                      <div className="text-[11px] text-equine-platinum/50 truncate" data-testid={`candidate-channel-${c.user_id}`}>
+                        {c.will_skip_reason === "cooldown"
+                          ? "Skipped this time: reminded within the last 24 hours"
+                          : `Email to ${c.email}`}
+                      </div>
                     </div>
                     {c.last_nudged_at && <Clock className="w-3.5 h-3.5 text-equine-platinum/40" title="Recently nudged" />}
                   </div>
