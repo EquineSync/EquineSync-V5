@@ -68,8 +68,8 @@ def test_a_completed_visit_goes_into_the_care_ledger(client, isolated_app_databa
     entries = ledger(client)
     assert len(entries) == 1, entries
     text = str(entries[0])
-    assert "Spring vaccines" in text and "EWT and rabies" in text and "Mild swelling" in text
-    assert "2026-11-20" in text
+    assert "Spring vaccines" in text and "EWT and rabies" in text and "2026-11-20" in text
+    assert "Mild swelling" not in text           # the provider's free-text notes stay on the visit
     assert db.audit_log.count_documents({"action": "provider_visit.ledger_refused"}) == 0
 
 
@@ -117,3 +117,44 @@ def test_a_visit_made_in_another_barn_is_refused_by_care_and_the_result_stands(c
     assert out["results"][0]["outcome"] == "completed"
     refused = db.audit_log.find_one({"action": "provider_visit.ledger_refused"})
     assert refused and refused["metadata"]["status"] == 404
+
+
+def test_the_ledger_date_is_the_day_the_work_was_done(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    result(client, plan(client), performed_on="2026-10-18")
+    row = db.horse_provider_visit_entries.find_one({"visit_id": {"$exists": True}})
+    assert row["completed_at"] == "2026-10-18T17:00:00+00:00"        # noon in the barn (Chicago, CDT), stored in UTC
+
+
+def test_the_follow_up_date_survives_a_long_description(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    result(client, plan(client), outcome="completed", remaining_work="x" * 1500, follow_up_due="2026-12-01")
+    row = db.horse_provider_visit_entries.find_one({})
+    assert row["follow_up"].startswith("Follow up by 2026-12-01.")
+
+
+def test_an_unresolved_first_result_leaves_no_placeholder(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    result(client, plan(client), outcome="deferred", remaining_work="Rabies next week")
+    assert db.horse_provider_visit_entries.count_documents({}) == 0
+
+
+def test_a_failed_ledger_write_keeps_the_result_and_a_replay_heals_it(client, isolated_app_database, on, monkeypatch):
+    from core import care_provider_visits as care
+    db = seed(isolated_app_database)
+    real = care.record_completed_visit
+    calls = {"n": 0}
+
+    async def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("database unreachable")
+        return await real(*a, **k)
+    monkeypatch.setattr(care, "record_completed_visit", flaky)
+    visit = plan(client)
+    first = result(client, visit, operation_id="vl-op-heal-01")          # 200: the result is saved
+    assert first["results"][0]["outcome"] == "completed"
+    assert ledger(client) == []
+    assert db.audit_log.count_documents({"action": "provider_visit.ledger_failed"}) == 1
+    result(client, visit, operation_id="vl-op-heal-01")                  # the replay repeats the ledger write
+    assert len(ledger(client)) == 1

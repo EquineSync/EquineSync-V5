@@ -9,7 +9,8 @@ raise a question related to visit, or raise concern if there is an inaccuracy or
   provider's latest result for that horse is ``completed`` (core/provider_visits.py). There is no owner
   confirm step. That completion goes into the horse's care ledger automatically (``sync_ledger``, through
   Care's writer core/care_provider_visits.py, with its provenance): the visit's service and category, what
-  was performed, the notes the owner already sees on the visit, and the follow-up. A correction to a result
+  was performed, the follow-up, and the day it was done. The provider's free-text notes are not sent (ledger
+  history reaches barn roles the visit's own reads do not). A correction to a result
   that is no longer complete takes the entry out of the history; a later completion brings it back. A
   refusal from Care (the same version with changed facts, or a horse no longer in the visit's barn) is
   audited and never undoes the provider's own result.
@@ -80,11 +81,27 @@ def _services(visit: Dict[str, Any], latest: Dict[str, Any]) -> list:
 
 
 def _follow_up(latest: Dict[str, Any]) -> Optional[str]:
-    parts = [(latest.get("remaining_work") or "").strip()]
-    if latest.get("follow_up_due"):
-        parts.append(f"Follow up by {latest['follow_up_due']}.")
+    # The date first, so a long description can never cut it off.
+    parts = [f"Follow up by {latest['follow_up_due']}." if latest.get("follow_up_due") else "",
+             (latest.get("remaining_work") or "").strip()]
     text = " ".join(p for p in parts if p)
     return text[:1000] or None
+
+
+async def _completed_at(db, visit: Dict[str, Any], mine: list, latest: Dict[str, Any]) -> str:
+    """When the work was done: the day it was performed, at noon in the visit's barn (a calendar day with no
+    invented hour that a zone shift could move to another day); else when the first result was recorded, so
+    a correction does not move the ledger's date."""
+    performed = latest.get("performed_on")
+    if isinstance(performed, str) and performed:
+        from datetime import date, datetime, time
+        from core.barn_clock import barn_zone
+        try:
+            return datetime.combine(date.fromisoformat(performed), time(12, 0),
+                                    await barn_zone(db, visit.get("barn_id"))).isoformat()
+        except ValueError:
+            pass
+    return mine[0].get("recorded_at") or latest.get("recorded_at")
 
 
 async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, request=None
@@ -94,6 +111,7 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
     idempotent per result version), so a retried result write heals a ledger write that did not happen."""
     if not enabled():
         return None
+    import logging
     from core import audit
     from core import care_provider_visits as care
     mine = sorted((r for r in visit.get("results") or [] if r.get("horse_id") == horse_id),
@@ -105,12 +123,14 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
              "result_version": latest.get("version")}
     try:
         if latest.get("outcome") == "completed":
+            # The provider's free-text notes are not sent: ledger history reaches barn roles that the visit's
+            # own reads do not (a founder/Care decision before they go in).
             out = await care.record_completed_visit(
                 db, **where,
                 provider={"user_id": visit.get("provider_user_id"), "name": visit.get("provider_name") or "Provider"},
-                completed_at=latest.get("recorded_at"), category=(visit.get("category") or "visit")[:60],
-                services=_services(visit, latest),
-                result=((latest.get("notes") or "").strip()[:1000] or None), follow_up=_follow_up(latest))
+                completed_at=await _completed_at(db, visit, mine, latest),
+                category=(visit.get("category") or "visit")[:60], services=_services(visit, latest),
+                result=None, follow_up=_follow_up(latest))
             return {"ledger": "recorded", "replayed": bool(out.get("replayed"))}
         if any(r.get("outcome") == "completed" for r in mine[:-1]):
             await care.retract_completed_visit(db, **where)
@@ -118,10 +138,16 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
         return None
     except HTTPException as exc:   # Care refused: the provider's result stands; the refusal is on record
         await audit.record(action="provider_visit.ledger_refused", user=user, request=request,
-                           resource_type="provider_visit", resource_id=visit.get("id"),
+                           barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
                            metadata={"horse_id": horse_id, "result_version": latest.get("version"),
                                      "status": exc.status_code})
         return {"ledger": "refused", "status": exc.status_code}
+    except Exception:   # the result is saved; the ledger write did not happen, and a replay of the write heals it
+        logging.getLogger(__name__).exception("Care ledger write failed for visit %s", visit.get("id"))
+        await audit.record(action="provider_visit.ledger_failed", user=user, request=request,
+                           barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
+                           metadata={"horse_id": horse_id, "result_version": latest.get("version")})
+        return {"ledger": "failed"}
 
 
 async def link_for_invoice(db, provider: Dict[str, Any], *, visit_id: str, horse_id: str) -> str:
