@@ -180,6 +180,7 @@ async def pulse(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, days: 
         # A voided completion is not a record of care; a corrected one counts with its corrected outcome.
         voided = {(e.get("payload_snapshot") or {}).get("voided_completion_id") for e in await db.task_events.find(
             {**base_q, "event_type": "task.voided"}, {"_id": 0, "payload_snapshot.voided_completion_id": 1}).to_list(2000)}
+        voided.discard(None)  # an older void event without its id must not drop every unlinked completion
         corrected: Dict[str, str] = {}
         for e in await db.task_events.find({**base_q, "event_type": CORRECTED_EVENT},
                                            {"_id": 0, "occurred_at": 1, "payload_snapshot": 1}
@@ -194,7 +195,7 @@ async def pulse(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, days: 
             snap = r.get("payload_snapshot") or {}
             cid = snap.get("completion_id")
             row = completions.get(cid) or {}
-            if cid in voided or row.get("voided"):
+            if (cid and cid in voided) or row.get("voided"):
                 continue
             # When the care was done (an offline completion syncs later), else when it was received.
             when = row.get("completed_at") if _parse(row.get("completed_at")) else r.get("occurred_at")

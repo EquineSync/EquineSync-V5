@@ -257,3 +257,11 @@ def test_the_window_counts_calendar_days_across_a_daylight_saving_change():
         body = asyncio.run(_orig_pulse(db, user=OWNER, barn_id="barn-1", horse_id="horse-2", days=str(days), now=spring))
         assert body["window"]["first_day"] == first and body["window"]["last_day"] == "2026-03-09", days
         assert body["window"]["start"] == ("2026-03-08T05:00:00+00:00" if days == 2 else "2026-03-03T05:00:00+00:00")
+
+
+def test_an_old_void_event_without_its_completion_id_drops_nothing_else():
+    old_void = _event("void-old", "feed", "2026-11-09T13:00:00+00:00", event_type="task.voided")
+    old_void["payload_snapshot"] = {}  # written before voided_completion_id was carried
+    unlinked = _event("e-unlinked", "feed", "2026-11-10T12:00:00+00:00")  # an older completion event with no id
+    care = _get(_db([old_void, unlinked])).json()["sources"][0]
+    assert care["state"] == "recorded" and care["dates"] == ["2026-11-10"]
