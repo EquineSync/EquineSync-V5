@@ -84,7 +84,10 @@ def slots_for(template: Dict[str, Any], occurrences: List[datetime], tz) -> List
             # A day runs from its midnight (included) to the next (excluded).
             next_day = day_start + timedelta(days=1)
             day = [o for o in rule.between(day_start, next_day, inc=True) if o < next_day]
-            ordinal = len([o for o in day if o < local])
+            # Ranked by real instant, not clock time: on a spring-forward day the rule's skipped 02:30 is the 03:30
+            # occurrence itself, never an earlier one (aware times sharing a zone compare by clock time in Python).
+            at = occ.astimezone(timezone.utc)
+            ordinal = len([o for o in day if o.astimezone(timezone.utc) < at])
             count = len(day) or 1
         out.append((f"{local.date().isoformat()}#{ordinal}", count))
     return out
