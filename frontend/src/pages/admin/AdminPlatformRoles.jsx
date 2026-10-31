@@ -19,7 +19,7 @@ export default function AdminPlatformRoles() {
     <div className="max-w-6xl mx-auto" data-testid="admin-platform-roles-page">
       <div className="mb-6">
         <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium"><span className="normal-case">EquineSync</span> Admin · Platform roles</div>
-        <h1 className="font-display text-3xl font-light text-equinesync-graphite mt-2">Platform role holders</h1>
+        <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Platform role holders</h1>
         <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
           Every account carrying a platform role. These are EquineSync personnel only, never a client. Roles are
           assigned and removed only by the Founder through the bootstrap script, which writes an audit entry; no page

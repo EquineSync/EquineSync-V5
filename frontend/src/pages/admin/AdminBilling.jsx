@@ -362,7 +362,7 @@ function StagePill({ label, value, tone }) {
       className={`rounded-lg border px-3 py-2 ${toneCls}`}
     >
       <div className="text-[9.5px] tracking-[0.22em] uppercase opacity-80">{label}</div>
-      <div className="mt-1 font-display text-xl font-light leading-tight">{value ?? "—"}</div>
+      <div className="mt-1 font-display text-xl font-medium leading-tight">{value ?? "—"}</div>
     </div>
   );
 }
@@ -623,7 +623,7 @@ export default function AdminBilling() {
         <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
           Admin Portal · Billing
         </div>
-        <h1 className="font-display text-3xl font-light text-equinesync-graphite mt-2">Billing control center</h1>
+        <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Billing control center</h1>
         <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
           Read-only payments, webhook health, nonpayment notices and payout readiness. Historical provider fee tiers are retired; current payment quotes use the approved fee schedule.
         </p>
