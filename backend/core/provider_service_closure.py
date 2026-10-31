@@ -7,7 +7,12 @@ raise a question related to visit, or raise concern if there is an inaccuracy or
 
 * **Service closes when the provider records it.** A horse's part of a visit is closed when the
   provider's latest result for that horse is ``completed`` (core/provider_visits.py). There is no owner
-  confirm step. (The care-ledger write on completion goes through Care's writer and is a separate slice.)
+  confirm step. That completion goes into the horse's care ledger automatically (``sync_ledger``, through
+  Care's writer core/care_provider_visits.py, with its provenance): the visit's service and category, what
+  was performed, the notes the owner already sees on the visit, and the follow-up. A correction to a result
+  that is no longer complete takes the entry out of the history; a later completion brings it back. A
+  refusal from Care (the same version with changed facts, or a horse no longer in the visit's barn) is
+  audited and never undoes the provider's own result.
 * **Money is its own record.** An invoice may name the visit it bills (``provider_visit_id``, stamped at
   issue when the provider names one of their own visits on that horse). The closure view shows the
   service state and the money state side by side and never derives one from the other: an unpaid
@@ -63,6 +68,60 @@ async def _decider_horse(db, user: Dict[str, Any], visit: Dict[str, Any], horse_
     if user.get("id") not in who or user.get("id") == visit.get("provider_user_id"):
         raise HTTPException(404, "Visit not found")
     return horse, who[user["id"]]
+
+
+def _services(visit: Dict[str, Any], latest: Dict[str, Any]) -> list:
+    out = []
+    for value in (visit.get("service"), latest.get("service_performed")):
+        text = (value or "").strip()[:120] if isinstance(value, str) else ""
+        if text and text not in out:    # Care takes non-empty strings only
+            out.append(text)
+    return out
+
+
+def _follow_up(latest: Dict[str, Any]) -> Optional[str]:
+    parts = [(latest.get("remaining_work") or "").strip()]
+    if latest.get("follow_up_due"):
+        parts.append(f"Follow up by {latest['follow_up_due']}.")
+    text = " ".join(p for p in parts if p)
+    return text[:1000] or None
+
+
+async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, request=None
+                      ) -> Optional[Dict[str, Any]]:
+    """After a provider writes a horse's result: the latest result, if completed, goes into the care ledger
+    through Care's writer; a correction away from completed takes it out. Safe to repeat (Care's writer is
+    idempotent per result version), so a retried result write heals a ledger write that did not happen."""
+    if not enabled():
+        return None
+    from core import audit
+    from core import care_provider_visits as care
+    mine = sorted((r for r in visit.get("results") or [] if r.get("horse_id") == horse_id),
+                  key=lambda r: r.get("version") or 0)
+    if not mine:
+        return None
+    latest = mine[-1]
+    where = {"barn_id": visit.get("barn_id"), "visit_id": visit.get("id"), "horse_id": horse_id,
+             "result_version": latest.get("version")}
+    try:
+        if latest.get("outcome") == "completed":
+            out = await care.record_completed_visit(
+                db, **where,
+                provider={"user_id": visit.get("provider_user_id"), "name": visit.get("provider_name") or "Provider"},
+                completed_at=latest.get("recorded_at"), category=(visit.get("category") or "visit")[:60],
+                services=_services(visit, latest),
+                result=((latest.get("notes") or "").strip()[:1000] or None), follow_up=_follow_up(latest))
+            return {"ledger": "recorded", "replayed": bool(out.get("replayed"))}
+        if any(r.get("outcome") == "completed" for r in mine[:-1]):
+            await care.retract_completed_visit(db, **where)
+            return {"ledger": "retracted"}
+        return None
+    except HTTPException as exc:   # Care refused: the provider's result stands; the refusal is on record
+        await audit.record(action="provider_visit.ledger_refused", user=user, request=request,
+                           resource_type="provider_visit", resource_id=visit.get("id"),
+                           metadata={"horse_id": horse_id, "result_version": latest.get("version"),
+                                     "status": exc.status_code})
+        return {"ledger": "refused", "status": exc.status_code}
 
 
 async def link_for_invoice(db, provider: Dict[str, Any], *, visit_id: str, horse_id: str) -> str:
