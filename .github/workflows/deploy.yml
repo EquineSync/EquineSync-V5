@@ -140,6 +140,7 @@ jobs:
           deploy_started_epoch="$(date -u -d "${deploy_started_at}" +%s)"
           last_body=""
           last_code=""
+          wrong_commit=""
           for attempt in $(seq 1 18); do
             raw="$(curl --silent --show-error --output - --write-out '\n%{http_code}' "${HEALTH_URL}" || true)"
             last_code="${raw##*$'\n'}"
@@ -161,6 +162,7 @@ jobs:
                   exit 0
                 fi
                 echo "Attempt ${attempt}: a new instance (started_at=${started_at}) answered 200 on another commit; waiting for ours."
+                wrong_commit="yes"
                 sleep 10
                 continue
               fi
@@ -171,7 +173,11 @@ jobs:
             echo "Attempt ${attempt}: HTTP ${last_code} from an instance started at '${started_at:-unknown}' (not after ${deploy_started_at}); waiting for the swap."
             sleep 10
           done
-          echo "Timed out waiting for a readiness response from the new instance." >&2
+          if [ -n "${wrong_commit}" ]; then
+            echo "Timed out: new instances answered, but never on ${GITHUB_SHA} (see the attempts above)." >&2
+          else
+            echo "Timed out waiting for a readiness response from the new instance." >&2
+          fi
           echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
           exit 1
 
@@ -301,6 +307,7 @@ jobs:
           deploy_started_epoch="$(date -u -d "${deploy_started_at}" +%s)"
           last_body=""
           last_code=""
+          wrong_commit=""
           for attempt in $(seq 1 18); do
             raw="$(curl --silent --show-error --output - --write-out '\n%{http_code}' "${HEALTH_URL}" || true)"
             last_code="${raw##*$'\n'}"
@@ -322,6 +329,7 @@ jobs:
                   exit 0
                 fi
                 echo "Attempt ${attempt}: a new instance (started_at=${started_at}) answered 200 on another commit; waiting for ours."
+                wrong_commit="yes"
                 sleep 10
                 continue
               fi
@@ -332,6 +340,10 @@ jobs:
             echo "Attempt ${attempt}: HTTP ${last_code} from an instance started at '${started_at:-unknown}' (not after ${deploy_started_at}); waiting for the swap."
             sleep 10
           done
-          echo "Timed out waiting for a readiness response from the new instance." >&2
+          if [ -n "${wrong_commit}" ]; then
+            echo "Timed out: new instances answered, but never on ${GITHUB_SHA} (see the attempts above)." >&2
+          else
+            echo "Timed out waiting for a readiness response from the new instance." >&2
+          fi
           echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
           exit 1

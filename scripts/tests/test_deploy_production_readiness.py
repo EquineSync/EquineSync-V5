@@ -105,6 +105,11 @@ elif command == "curl":
     else:
         result = config.get("health", {"body": {"started_at": "2026-10-24T00:00:01Z",
                                                 "release": {"commit": "a" * 40}}, "code": "200"})
+        sequence = config.get("health_sequence")
+        if sequence:   # one answer per health call, the last one repeating
+            seen = sum(1 for line in (root / "calls.jsonl").read_text().splitlines()
+                       if json.loads(line)["command"] == "curl" and "--request" not in json.loads(line)["args"])
+            result = sequence[min(seen - 1, len(sequence) - 1)]
         if result.get("exit", 0):
             sys.exit(result["exit"])
         body = result["body"]
@@ -307,6 +312,22 @@ class ProductionReadinessTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(len(f.calls("curl")), 18)
                 self.assertIn("another commit; waiting for ours", result.stdout)
+
+    def test_another_commit_then_ours_passes(self):
+        other = {"body": {"started_at": NEW, "release": {"commit": "b" * 40}}, "code": "200"}
+        ours = {"body": {"started_at": NEW, "release": {"commit": "a" * 40}}, "code": "200"}
+        f = self.fixture(response={"health_sequence": [other, other, ours]})
+        result = f.run(HEALTH)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(f.calls("curl")), 3)
+        self.assertEqual(len(f.calls("sleep")), 2)
+
+    def test_wrong_commit_timeout_says_so(self):
+        other = {"body": {"started_at": NEW, "release": {"commit": "b" * 40}}, "code": "200"}
+        f = self.fixture(response={"health": other})
+        result = f.run(HEALTH)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("never on " + "a" * 40, result.stderr)
 
     def test_a_failing_lookup_is_retried_not_fatal(self):
         f = self.fixture(response={"post": {"body": {}, "exit": 0}, "list": {"body": "busy", "exit": 22}})
