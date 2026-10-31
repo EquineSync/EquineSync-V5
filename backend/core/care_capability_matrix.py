@@ -325,6 +325,19 @@ ACTIONS: Tuple[Action, ...] = (
            on_note="All three views list the same occurrences from one read (also FF-21-R010's views). A horse's "
                    "location is its stall or active turnout; a planned turnout is shown as a plan, and no stall is "
                    "made up."),
+    Action("typed_owner_requests", "FF-11", ("FF-11-R002",),
+           "Ask the barn for a care change, a service or a visibility change", HELD,
+           reason="Off here. Owners send a simple care request from the horse's care page.",
+           prerequisites=("environment_switch",), switch="core.care_owner_requests",
+           switched_routes=_r("POST /api/horses/{horse_id}/care-requests", "GET /api/horses/{horse_id}/care-requests",
+                              "GET /api/horses/{horse_id}/care-requests/services",
+                              "GET /api/horses/{horse_id}/care-requests/receipts/{request_id}"),
+           switched_authority="submit and receipts: the horse's owner, linked owner record or a minor owner's "
+                              "verified guardian (never the minor); read: that owner side's own requests, or "
+                              "barn_scope.is_barn_lead",
+           switched_writers=("care_owner_requests",),
+           on_note="A request records what was asked and nothing else: no plan change, booking or charge. "
+                   "A custom service is shown as not quoted."),
     Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
            "Care instructions from a recommended supplement, medication or feed", HELD,
            reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "
