@@ -15,11 +15,15 @@ reads its ratings.
   may not. A rider is a minor unless every recorded fact says adult (rider_access).
 * **The record.** Discipline, level, the day, the horse, the lesson (if any), and every
   criterion of that level rated not_shown, developing or secure, with an optional note.
-  It keeps the rubric version, the barn's settings version, the height in force and the
-  criteria wording that day. Signed when recorded; never edited.
+  It keeps the rubric version, and the barn's settings version, height and criteria wording
+  in force on the day assessed. Signed when recorded; never edited. A replay answers only
+  the assessor who sent it.
+* **Never the assessor:** the rider's own login, their guardian, or the account that pays,
+  by identity, whatever staff role that person also holds in the barn.
 * **Corrections.** A correction is a new version of the record, with a reason; the earlier
   version is kept. Two corrections of the same version cannot both land: (lineage_id,
-  version) is unique, and a lineage's current record is its highest version.
+  version) is unique, and a lineage's current record is its highest version
+  (``superseded_by_id`` on the earlier one is informational, never what decides current).
 * **Achieved** is derived, never stored: every criterion secure in current records on two
   different days, by the same or different assessors, on any horses. Eventing level N also
   needs Dressage, Jumping and Cross-country each achieved at N or above.
@@ -64,8 +68,8 @@ async def _basis(db, user, rider: Dict[str, Any]) -> str:
     me = user.get("id")
     if is_platform_admin(user):
         raise HTTPException(403, "Platform admins do not assess riders.")
-    if me and me in {rider.get("account_user_id"), rider.get("user_id")}:
-        raise HTTPException(403, "A rider is not assessed by their own login.")
+    if await _is_family(db, user, rider):
+        raise HTTPException(403, "A rider is not assessed by their own login, their guardian or the account that pays.")
     if can(user, "barn:manage"):
         return MANAGEMENT
     if (user.get("role") or "").strip().lower() == "trainer" and can(user, "training:write"):
@@ -79,6 +83,26 @@ async def _basis(db, user, rider: Dict[str, Any]) -> str:
             return NAMED_ASSESSOR
     raise HTTPException(403, "Only barn management, the rider's trainer, or a trainer the barn names as an assessor "
                              "assess riders.")
+
+
+async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
+    """The rider's own login, a guardian (an active or pending link), or the account that pays: by identity,
+    whatever staff role the person also holds in the barn (a barn manager whose child rides there)."""
+    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_PENDING
+    me, sid = user.get("id"), rider.get("student_profile_id")
+    if not me:
+        return True
+    if me in {rider.get("account_user_id"), rider.get("user_id")}:
+        return True
+    if not sid:
+        return False
+    if str(user.get("student_profile_id") or "") == str(sid):
+        return True
+    if await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"], "linked_user_id": me}, {"_id": 0, "id": 1}):
+        return True
+    return bool(await db.guardian_links.find_one(
+        {"student_profile_id": sid, "guardian_user_id": me, "status": {"$in": [GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_PENDING]}},
+        {"_id": 0, "id": 1}))
 
 
 async def has_verified_guardian(db, rider: Dict[str, Any]) -> bool:
@@ -143,30 +167,56 @@ def _ratings(value: Any, criteria: List[Dict[str, Any]]) -> List[Dict[str, Any]]
     return [out[i] for i in range(len(criteria))]
 
 
-async def _evidence(db, user, rider: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
-    """The day, horse and lesson, checked against the barn's own records."""
+async def _evidence(db, user, rider: Dict[str, Any], body: Dict[str, Any],
+                    recorded: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The day, horse and lesson, checked against the barn's own records. For a correction (``recorded``),
+    only what the correction changes is checked: a horse or lesson changed since stays as recorded."""
     from core.tenancy import barn_filter
     te, pa = _te(), _pa()
-    day = te._date(body.get("date"), "date")
-    if not day:
-        raise HTTPException(422, "date is required.")
-    if day > await pa._barn_today(db, rider["barn_id"]):
-        raise HTTPException(422, "An assessment records a day that has happened.")
-    horse_id = te._id(body.get("horse_id"), "horse_id")
-    horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, "id": 1, "deleted_at": 1})
-    if not horse or horse.get("deleted_at"):
-        raise HTTPException(422, "horse_id is a horse in this barn.")
-    lesson_id = body.get("lesson_id")
-    if lesson_id is not None:
-        lesson_id = te._id(lesson_id, "lesson_id")
+    given = (lambda key: True) if recorded is None else (lambda key: key in body)
+    out = {k: recorded.get(k) for k in ("date", "horse_id", "lesson_id")} if recorded else {}
+    if given("date"):
+        day = te._date(body.get("date"), "date")
+        if not day:
+            raise HTTPException(422, "date is required.")
+        if day > await pa._barn_today(db, rider["barn_id"]):
+            raise HTTPException(422, "An assessment records a day that has happened.")
+        out["date"] = day
+    if given("horse_id"):
+        horse_id = te._id(body.get("horse_id"), "horse_id")
+        horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, "id": 1, "deleted_at": 1})
+        if not horse or horse.get("deleted_at"):
+            raise HTTPException(422, "horse_id is a horse in this barn.")
+        out["horse_id"] = horse_id
+    if given("lesson_id"):
+        out["lesson_id"] = None if body.get("lesson_id") is None else te._id(body.get("lesson_id"), "lesson_id")
+    if out["lesson_id"] and (given("lesson_id") or given("date")):
         lesson = await db.lessons.find_one(barn_filter(user, {
-            "id": lesson_id, "deleted_at": {"$exists": False}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"},
+            "id": out["lesson_id"], "deleted_at": {"$exists": False}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"},
             "$or": [{"rider_id": rider["id"]}, {"substitute_rider_id": rider["id"]}]}), {"_id": 0})
         if not lesson or (lesson.get("substitute_rider_id") or lesson.get("rider_id")) != rider["id"]:
             raise HTTPException(422, "lesson_id is a standing lesson this rider rode.")
-        if await pa._barn_day(db, rider["barn_id"], lesson.get("start_time")) != day:
+        if await pa._barn_day(db, rider["barn_id"], lesson.get("start_time")) != out["date"]:
             raise HTTPException(422, "date is the day of that lesson.")
-    return {"date": day, "horse_id": horse_id, "lesson_id": lesson_id}
+    return out
+
+
+async def _settings_on(db, barn_id: str, day: str) -> Dict[str, Any]:
+    """The barn's rubric settings in force at the end of that barn-local day (the heights the rider jumped).
+    A version is in force until the ``until`` its history entry records; the last 50 versions are kept."""
+    from datetime import date, datetime, time, timedelta, timezone
+    from core import barn_clock
+    current = await rr.settings(db, barn_id)
+    zone = await barn_clock.barn_zone(db, barn_id)
+    end = datetime.combine(date.fromisoformat(day) + timedelta(days=1), time(0), tzinfo=zone).astimezone(timezone.utc)
+    for entry in sorted(current.get("history") or [], key=lambda e: e.get("version", 0)):
+        try:
+            until = datetime.fromisoformat(str(entry.get("until")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if (until if until.tzinfo else until.replace(tzinfo=timezone.utc)) > end:
+            return {**current, "version": entry.get("version", 0), "heights": entry.get("heights") or current.get("heights")}
+    return current
 
 
 def view(row: Dict[str, Any], *, current: bool = True) -> Dict[str, Any]:
@@ -191,15 +241,16 @@ async def _insert(db, row: Dict[str, Any], body_hash: str) -> Dict[str, Any]:
     return row
 
 
-async def _replayed(db, barn_id: str, request_id: str, body_hash: str) -> Optional[Dict[str, Any]]:
+async def _replayed(db, user, barn_id: str, request_id: str, body_hash: str) -> Optional[Dict[str, Any]]:
+    """An earlier answer to this request, for the assessor who sent it (callers authorize first)."""
     prior = await db[ASSESSMENTS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
-    if prior and prior.get("create_body_hash") != body_hash:
+    if prior and (prior.get("create_body_hash") != body_hash or prior.get("assessor_user_id") != user.get("id")):
         raise _te()._changed("request_id_reused", "This request id was already used for a different assessment.")
     return prior
 
 
-async def record(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    """Sign one assessment of one rider at one discipline and level."""
+async def record(db, user, rider_id: str, body: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+    """Sign one assessment of one rider at one discipline and level: (the record, whether this call signed it)."""
     te, pa = _te(), _pa()
     rider = await pa._rider(db, user, rider_id)
     unknown = set(body) - {"request_id", "discipline", "level", "date", "horse_id", "lesson_id", "ratings"}
@@ -207,15 +258,17 @@ async def record(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, Any
         raise HTTPException(422, f"Unknown assessment fields: {', '.join(sorted(unknown))}.")
     request_id = te.request_id_of(body.get("request_id"))
     body_hash = te._digest(["record", rider["id"], body])
-    await _indexes(db)
-    prior = await _replayed(db, rider["barn_id"], request_id, body_hash)
-    if prior:
-        return view(prior)
     basis = await require_assessor(db, user, rider)
-    settings = await rr.settings(db, rider["barn_id"])
-    discipline, level, used = _level_criteria(settings, body.get("discipline"), body.get("level"))
-    criteria = _ratings(body.get("ratings"), used["criteria"])
+    await _indexes(db)
+    prior = await _replayed(db, user, rider["barn_id"], request_id, body_hash)
+    if prior:
+        return view(prior), False
     evidence = await _evidence(db, user, rider, body)
+    # A discipline switched off now takes no new assessments; the heights are those of the day assessed.
+    _level_criteria(await rr.settings(db, rider["barn_id"]), body.get("discipline"), body.get("level"))
+    settings = await _settings_on(db, rider["barn_id"], evidence["date"])
+    discipline, level, used = _level_criteria({**settings, "disciplines_off": []}, body.get("discipline"), body.get("level"))
+    criteria = _ratings(body.get("ratings"), used["criteria"])
     assessment_id = te._new("ras")
     now = te._now()
     row = {"id": assessment_id, "lineage_id": assessment_id, "version": 1, "barn_id": rider["barn_id"], "rider_id": rider["id"],
@@ -224,10 +277,11 @@ async def record(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, Any
            "all_secure": all(c["rating"] == "secure" for c in criteria), "assessor_user_id": user.get("id"),
            "assessor_basis": basis, "signed_at": now, "corrects_id": None, "correction_reason": None,
            "create_request_id": request_id, "create_body_hash": body_hash}
-    return view(await _insert(db, row, body_hash))
+    saved = await _insert(db, row, body_hash)
+    return view(saved), saved["id"] == assessment_id
 
 
-async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
     """A new version of a signed assessment, with a reason. Discipline and level stay as recorded:
     a record at the wrong level is corrected to all not_shown with that reason, and a new one recorded."""
     from core.tenancy import barn_filter
@@ -240,23 +294,21 @@ async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Dict[st
     if not earlier:
         raise HTTPException(404, "Assessment not found")
     body_hash = te._digest(["correct", earlier["id"], body])
-    await _indexes(db)
-    prior = await _replayed(db, earlier["barn_id"], request_id, body_hash)
-    if prior:
-        return view(prior)
     rider = await pa._rider(db, user, earlier["rider_id"])
     basis = await require_assessor(db, user, rider)
     if basis != MANAGEMENT and earlier.get("assessor_user_id") != user.get("id"):
         raise HTTPException(403, "An assessment is corrected by its assessor or by barn management.")
+    await _indexes(db)
+    prior = await _replayed(db, user, earlier["barn_id"], request_id, body_hash)
+    if prior:
+        return view(prior), False
     latest = await db[ASSESSMENTS].find({"lineage_id": earlier["lineage_id"]}, {"_id": 0}).sort("version", -1).limit(1).to_list(1)
     if te._version(body) != earlier["version"] or latest[0]["id"] != earlier["id"]:
         raise te._changed("assessment_changed", "This assessment was corrected meanwhile. Review it again.", view(latest[0]))
     reason = te._text(body.get("reason"), "reason", REASON_LIMIT, required=True)
     # The criteria as recorded that day, so a later rubric or height change never rewrites them.
     criteria = _ratings(body.get("ratings"), [{"text": c["text"]} for c in earlier["criteria"]])
-    evidence = await _evidence(db, user, rider, {"date": earlier["date"], "horse_id": earlier["horse_id"],
-                                                 "lesson_id": earlier.get("lesson_id"),
-                                                 **{k: body[k] for k in ("date", "horse_id", "lesson_id") if k in body}})
+    evidence = await _evidence(db, user, rider, body, recorded=earlier)
     if criteria == earlier["criteria"] and all(evidence[k] == earlier.get(k) for k in evidence):
         raise te._changed("no_change", "That is the assessment as recorded.")
     now = te._now()
@@ -267,9 +319,10 @@ async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Dict[st
            "assessor_basis": basis, "signed_at": now, "corrects_id": earlier["id"], "correction_reason": reason,
            "create_request_id": request_id, "create_body_hash": body_hash}
     saved = await _insert(db, row, body_hash)
+    # Informational only: a lineage's current record is its highest version, whether or not this lands.
     await db[ASSESSMENTS].update_one({"id": earlier["id"], "superseded_by_id": {"$exists": False}},
                                      {"$set": {"superseded_by_id": saved["id"], "superseded_at": saved["signed_at"]}})
-    return view(saved)
+    return view(saved), saved["id"] == row["id"]
 
 
 def standing(current: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -301,8 +354,10 @@ async def staff_view(db, user, rider_id: str) -> Dict[str, Any]:
     """The rider's assessments for those who may assess them: current records, earlier versions, and standing."""
     rider = await _pa()._rider(db, user, rider_id)
     await _basis(db, user, rider)
+    # Newest signature first: a later version is always signed after the one it corrects, so a cap
+    # never keeps an earlier version of a record without its later one.
     rows = await db[ASSESSMENTS].find({"barn_id": rider["barn_id"], "rider_id": rider["id"]}, {"_id": 0}
-                                      ).sort([("date", -1), ("lineage_id", 1), ("version", -1)]).to_list(LIMIT)
+                                      ).sort([("signed_at", -1), ("id", 1)]).to_list(LIMIT)
     top: Dict[str, int] = {}
     for row in rows:
         top[row["lineage_id"]] = max(top.get(row["lineage_id"], 0), row["version"])

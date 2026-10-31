@@ -252,3 +252,70 @@ def test_eventing_needs_its_three_phases_achieved_at_that_level_or_above(client,
     ev = standing(client)[("eventing", 2)]
     assert ev["achieved"] is True and ev["phases_not_yet_achieved"] == [] and ev["achieved_on"] == TODAY
     assert ("dressage", 2) not in standing(client)  # holding level 3 records nothing at level 2
+
+
+def test_family_never_assess_whatever_staff_role_they_also_hold(client, db):
+    """Review finding: the rule is by identity, not role (a barn manager whose child rides at the barn)."""
+    db.users.update_one({"id": "guardian_ra"}, {"$set": {"role": "barn_manager"}})
+    ROLES["guardian_ra"] = "barn_manager"
+    try:
+        assert record(client, "ra-fam-1", rider="r_minor", user="guardian_ra").status_code == 403
+        db.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "pending"}})  # a pending link is still family
+        assert record(client, "ra-fam-2", rider="r_minor", user="guardian_ra").status_code == 403
+    finally:
+        ROLES["guardian_ra"] = "parent"
+    db.student_profiles.update_one({"id": "s_adult"}, {"$set": {"linked_user_id": "manager_ra"}})
+    db.riders.update_one({"id": "r_adult"}, {"$unset": {"account_user_id": ""}})
+    assert record(client, "ra-fam-3", user="manager_ra").status_code == 403  # their own student profile
+    db.student_profiles.update_one({"id": "s_adult"}, {"$set": {"linked_user_id": "rider_ra"}})
+    db.users.update_one({"id": "owner_ra"}, {"$set": {"student_profile_id": "s_adult"}})
+    assert record(client, "ra-fam-4", user="owner_ra").status_code == 403
+    assert ok(record(client, "ra-fam-5", user="manager_ra"))["assessor_basis"] == "management"
+    assert db.rider_assessments.count_documents({}) == 1
+
+
+def test_a_replay_answers_only_its_assessor_and_is_audited_once(client, db):
+    row = ok(record(client, "ra-rep-1"))
+    assert ok(record(client, "ra-rep-1"))["id"] == row["id"]
+    assert record(client, "ra-rep-1", user="groom_ra").status_code == 403  # not an assessor: refused before any replay
+    assert code(record(client, "ra-rep-1", user="manager_ra")) == "request_id_reused"  # another assessor's request
+    assert db.audit_log.count_documents({"action": "rider_assessment.signed", "resource_id": row["id"]}) == 1
+    fixed = ok(correct(client, row, "ra-rep-2", reason="Note added", ratings=rate(3, **{"0": "Tidy"})))
+    assert ok(correct(client, row, "ra-rep-2", reason="Note added", ratings=rate(3, **{"0": "Tidy"})))["id"] == fixed["id"]
+    assert db.audit_log.count_documents({"action": "rider_assessment.corrected", "resource_id": fixed["id"]}) == 1
+
+
+def test_a_correction_checks_only_what_it_changes(client, db):
+    row = ok(record(client, "ra-chg-1", lesson_id="l_adult", day=YESTERDAY))
+    db.horses.update_one({"id": "h_one"}, {"$set": {"deleted_at": "2026-10-31T00:00:00Z"}})
+    db.lessons.update_one({"id": "l_adult"}, {"$set": {"status": "cancelled"}})
+    fixed = ok(correct(client, row, "ra-chg-2", reason="Rating slip", ratings=rate(3, "developing")))
+    assert fixed["horse_id"] == "h_one" and fixed["lesson_id"] == "l_adult" and fixed["date"] == YESTERDAY
+    assert correct(client, fixed, "ra-chg-3", reason="Wrong horse", horse_id="h_away", ratings=rate(3, "developing")).status_code == 422
+    assert correct(client, fixed, "ra-chg-4", reason="Wrong day", date=EARLIER, ratings=rate(3, "developing")).status_code == 422
+    moved = ok(correct(client, fixed, "ra-chg-5", reason="Not that lesson", lesson_id=None, date=EARLIER, horse_id="h_two",
+                       ratings=rate(3, "developing")))
+    assert (moved["date"], moved["horse_id"], moved["lesson_id"]) == (EARLIER, "h_two", None)
+
+
+def test_the_heights_are_those_in_force_on_the_day_assessed(client, db):
+    ok(client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                  json={"request_id": "ra-day-1", "version": 0, "heights": {"jumping": {"2": 50, "3": 75, "4": 90, "5": 105}}}))
+    before = ok(record(client, "ra-day-2", day=YESTERDAY))  # recorded today, jumped yesterday at the old height
+    assert before["height_cm"] == 45 and before["settings_version"] == 0 and "45 cm" in before["criteria"][0]["text"]
+    assert ok(record(client, "ra-day-3"))["height_cm"] == 50
+
+
+def test_two_corrections_landing_together_meet_the_one_version_rule(client, db, monkeypatch):
+    """Drives the unique (lineage_id, version) index itself: another v2 lands after this correction's checks."""
+    from core import rider_assessments as ra
+    first = ok(record(client, "ra-uix-0"))
+    real = ra._evidence
+
+    async def racing(*args, **kwargs):
+        db.rider_assessments.insert_one({"id": "ras_other", "lineage_id": first["id"], "version": 2, "barn_id": BARN,
+                                         "rider_id": "r_adult", "create_request_id": "ra-uix-other", "create_body_hash": "x"})
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(ra, "_evidence", racing)
+    assert code(correct(client, first, "ra-uix-1", reason="Late", ratings=rate(3, "developing"))) == "assessment_changed"
+    assert sorted(r["version"] for r in db.rider_assessments.find({"lineage_id": first["id"]})) == [1, 2]

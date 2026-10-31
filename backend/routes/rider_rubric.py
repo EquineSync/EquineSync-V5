@@ -44,7 +44,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/riders/{rider_id}/assessments")
     async def record_assessment(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         rr.require_enabled()
-        view = await ra.record(db, user, rider_id, body)
+        view, signed = await ra.record(db, user, rider_id, body)
+        if not signed:  # a replay: the signature is already recorded
+            return view
         await audit.record(action="rider_assessment.signed", user=user, request=request, resource_type="rider_assessment",
                            resource_id=view["id"], outcome="success", status_code=200,
                            metadata={"rider_id": view["rider_id"], "discipline": view["discipline"], "level": view["level"],
@@ -55,7 +57,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def correct_assessment(assessment_id: str, request: Request, body: Dict[str, Any] = Body(...),
                                  user=Depends(get_current_user)):
         rr.require_enabled()
-        view = await ra.correct(db, user, assessment_id, body)
+        view, signed = await ra.correct(db, user, assessment_id, body)
+        if not signed:
+            return view
         await audit.record(action="rider_assessment.corrected", user=user, request=request, resource_type="rider_assessment",
                            resource_id=view["id"], outcome="success", status_code=200,
                            metadata={"rider_id": view["rider_id"], "corrects_id": view["corrects_id"], "version": view["version"]},
