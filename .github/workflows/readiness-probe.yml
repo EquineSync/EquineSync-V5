@@ -30,12 +30,20 @@ permissions:
 env:
   PYTHON_VERSION: '3.11'
   PROBE_URLS: https://api.equine-sync.com
+  # FF-44-R001 (31 Oct 2026): what www serves must be release/production's build and
+  # never the git-main preview's. Builds before version.json publish no commit, so a
+  # missing one warns until FRONTEND_COMMIT_REQUIRED is set to 'true' after the next
+  # promotion.
+  FRONTEND_URL: https://www.equine-sync.com
+  PREVIEW_URL: https://equine-sync-v5-git-main-equine-sync.vercel.app
+  FRONTEND_COMMIT_REQUIRED: 'false'
 
 jobs:
   probe:
     name: Production readiness
     runs-on: ubuntu-latest
-    # Worst case per URL: 2 attempts x (live + ready, 45 s each) + 60 s gap = 240 s.
+    # Worst case per URL: 2 attempts x (live + ready, 45 s each) + 60 s gap = 240 s,
+    # plus the frontend check: 2 origins x (2 reads of 20 s + a 10 s gap) = 100 s.
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
@@ -45,5 +53,24 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Read release/production's head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Never fatal: a GitHub API problem must not stop the backend probe below.
+          # Only a well-formed answer is passed on; otherwise the probe warns that
+          # release/production's head is unknown.
+          out="$(gh api "repos/${GITHUB_REPOSITORY}/commits/release/production" \
+            --jq '.sha + " " + .commit.committer.date' 2>/dev/null)" || out=""
+          sha="${out%% *}"
+          at="${out#* }"
+          if [[ "${sha}" =~ ^[0-9a-f]{40}$ && "${at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]]; then
+            echo "EXPECT_COMMIT=${sha}" >> "${GITHUB_ENV}"
+            echo "EXPECT_COMMIT_AT=${at}" >> "${GITHUB_ENV}"
+            echo "release/production is ${sha} (${at})"
+          else
+            echo "Could not read release/production's head; the frontend comparison will be skipped this run."
+          fi
       - name: Probe live and ready
         run: python backend/scripts/readiness_probe.py
