@@ -456,3 +456,44 @@ def test_a_pending_share_withdrawn_is_audited_as_never_shown(client, isolated_ap
     assert withdraw(client, OWNER, visit).json()["was_shown"] is False
     row = db.audit_log.find_one({"action": "provider_visit.words_withdrawn"})
     assert row and row["metadata"]["was_shown"] is False
+
+
+def test_a_ledger_refusal_of_a_standing_share_is_on_record(client, isolated_app_database, on, monkeypatch):
+    from fastapi import HTTPException
+    from core import care_provider_visits as care
+    db = seed(isolated_app_database)
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,word_sharing")          # the ledger is off
+    visit = plan(client)
+    result(client, visit, operation_id="ws-op-refuse1")
+    assert share(client, OWNER, visit).json()["ledger"] == "off"
+
+    async def refuses(*a, **k):
+        raise HTTPException(409, {"code": "provider_visit_words_already_shared", "message": "x"})
+    monkeypatch.setattr(care, "share_approved_words", refuses)
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure,word_sharing")
+    result(client, visit, operation_id="ws-op-refuse1")                      # the entry is written; Care refuses
+    row = db.audit_log.find_one({"action": "provider_visit.words_ledger_refused"})
+    assert row and row["metadata"]["code"] == "provider_visit_words_already_shared"
+    assert db.audit_log.count_documents({"action": "provider_visit.ledger_refused"}) == 0   # the entry itself is in
+    assert len(ledger(client)) == 1
+
+
+def test_a_ledger_retry_that_fails_after_activation_leaves_the_share_standing(
+        client, isolated_app_database, on, monkeypatch):
+    from fastapi import HTTPException
+    from core import care_provider_visits as care
+    seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    calls = {"n": 0}
+
+    async def absent_then_broken(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise HTTPException(404, "This visit is not in the horse's care ledger")
+        raise RuntimeError("database unreachable")
+    monkeypatch.setattr(care, "share_approved_words", absent_then_broken)
+    out = share(client, OWNER, visit)
+    assert out.status_code == 200 and out.json()["ledger"] == "absent" and calls["n"] == 2
+    item, _ = managed(client, visit["id"])
+    assert item["result"]["notes"] == WORDS["notes"]

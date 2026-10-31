@@ -234,8 +234,12 @@ async def share(db, user: Dict[str, Any], *, visit_id: str, horse_id: str, resul
     await _tell_provider(db, moved, horse, shared=True)
     if ledger in ("absent", "behind"):
         # The ledger may have caught up while this share was pending (its heal skips pending shares): try again.
-        again = await ledger_share(db, await db[pv.COLLECTION].find_one({"id": visit_id}, {"_id": 0}) or {},
-                                   horse_id)
+        try:
+            again = await ledger_share(db, await db[pv.COLLECTION].find_one({"id": visit_id}, {"_id": 0}) or {},
+                                       horse_id)
+        except Exception:   # the share stands and the provider was told; the ledger's next write takes it
+            logging.getLogger(__name__).exception("Word share %s: ledger retry failed", moved.get("id"))
+            again = None
         ledger = "shared" if again == "shared" else ledger   # still behind or absent: its next write takes it
     return {"share": _view(moved), "ledger": ledger, "replayed": False}
 
