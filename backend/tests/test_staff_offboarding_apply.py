@@ -255,3 +255,49 @@ def test_a_resume_rechecks_the_preview_the_reason_and_the_replacement(client, db
     db.users.update_one({"id": "ws_a"}, {"$set": {"account_status": "suspended"}})
     assert apply(client, version, end_even_if_refused=True).status_code == 422
     assert db.task_templates.find_one({"id": "tt9"})["default_assignee_user_id"] == "groom_a"
+
+
+def test_a_resume_after_identity_moved_the_account_finishes_the_end(client, db, on, monkeypatch):
+    db.tasks.insert_one({"id": "t1", "tenant_id": "default", "barn_id": BARN, "title": "Night check",
+                         "assignee_user_id": "groom_a", "assignee_role": None, "status": "scheduled"})
+    # A grant here is what Identity still has to end after the home move.
+    db.barn_privilege_grants.insert_one({"id": "bg1", "barn_id": BARN, "kind": "invoice_draft_preparation",
+                                         "grantee_user_id": "groom_a", "grantor_user_id": "mgr_a", "status": "active"})
+    version = preview(client)["preview_version"]
+    from core import barn_staff_end
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("store unavailable")
+    real = barn_staff_end._finish
+    monkeypatch.setattr(barn_staff_end, "_finish", broken)
+    first = ok(apply(client, version))
+    assert first["outcome"] == "work_moved_not_ended"
+    assert db.users.find_one({"id": "groom_a"})["barn_id"] != BARN  # the home move landed
+    monkeypatch.setattr(barn_staff_end, "_finish", real)
+    second = ok(apply(client, version))  # no preview of a person who is no longer this barn's home staff
+    assert second["outcome"] == "ended" and second["identity"]["outcome"] == "ended"
+    assert db.barn_privilege_grants.find_one({"id": "bg1"})["status"] == "revoked"
+    assert ok(apply(client, version))["replayed"] is True
+
+
+def test_a_move_that_replays_but_did_not_stick_is_not_reported_moved(client, db, on, monkeypatch):
+    db.tasks.insert_many([{"id": t, "tenant_id": "default", "barn_id": BARN, "title": t, "assignee_user_id": "groom_a",
+                           "assignee_role": None, "status": "scheduled"} for t in ("t1", "t2")])
+    from core import care_task_reassignment
+    real = care_task_reassignment.reassign
+
+    async def only_t1(db_, engine, **kwargs):
+        if kwargs["scope"]["id"] == "t2":
+            from fastapi import HTTPException
+            raise HTTPException(409, {"code": "care_reassign_stale", "message": "changed"})
+        return await real(db_, engine, **kwargs)
+    monkeypatch.setattr(care_task_reassignment, "reassign", only_t1)
+    first = ok(apply(client, preview(client)["preview_version"]))
+    assert first["outcome"] == "work_refused" and ("task", "t1") in {(m["kind"], m["id"]) for m in first["moved"]}
+    # Someone gives t1 back; the same run replays its committed move, which changes nothing.
+    db.tasks.update_one({"id": "t1"}, {"$set": {"assignee_user_id": "groom_a"}})
+    again = ok(apply(client, preview(client)["preview_version"]))
+    assert again["outcome"] == "work_refused"
+    assert ("task", "t1") not in {(m["kind"], m["id"]) for m in again["moved"]}
+    assert {(r["id"], r["code"]) for r in again["refused"]} >= {("t1", "still_assigned")}
+    assert db.users.find_one({"id": "groom_a"})["barn_id"] == BARN

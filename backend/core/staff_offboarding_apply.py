@@ -189,6 +189,20 @@ async def _end_designations(db, barn_id, uid, run_id, actor) -> Dict[str, int]:
     return ended
 
 
+async def _end(db, bse, staff_id, barn_id, actor, reason, request) -> Dict[str, Any]:
+    try:
+        return await bse.end_barn_staff_membership(db, person={"id": staff_id}, barn_id=barn_id, actor=actor,
+                                                   reason=reason, request=request)
+    except (bse.BarnStaffEndDisabled, PermissionError, LookupError, ValueError) as error:
+        return {"outcome": "not_ended", **_refused(_identity_error(error))}
+    except Exception:  # noqa: BLE001 - Identity's end is safe to repeat: once more before reporting
+        try:
+            return await bse.end_barn_staff_membership(db, person={"id": staff_id}, barn_id=barn_id, actor=actor,
+                                                       reason=reason, request=request)
+        except Exception as error:  # noqa: BLE001
+            return {"outcome": "not_ended", "code": "identity_failed", "message": str(error)[:300]}
+
+
 async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], request=None) -> Dict[str, Any]:
     from core import barn_staff_end as bse
     barn_scope.require_barn_management(user, "Only barn management may offboard staff.")
@@ -210,6 +224,16 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
         checked = await bse.check_barn_staff_end(db, person={"id": staff_id}, barn_id=barn_id, actor=user, reason=reason)
     except (bse.BarnStaffEndDisabled, PermissionError, LookupError, ValueError) as error:
         raise _identity_error(error) from None
+    if checked["resuming"]:
+        # Identity's home move landed on an earlier call but its end did not finish: the person is no longer this
+        # barn's home staff (so there is no preview to read); only Identity's end, which is safe to repeat, remains.
+        ended = await _end(db, bse, staff_id, barn_id, user, reason, request)
+        outcome = "ended" if ended.get("outcome") in ("ended", "not_a_member") else "work_moved_not_ended"
+        result = {**((run or {}).get("result") or {}), "outcome": outcome, "identity": ended, "request_id": request_id}
+        if run and outcome == "ended":
+            await db[RUNS].update_one({"_id": run_key},
+                                      {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
+        return result
     if checked["membership_here"] is None:
         if run:  # Identity's end landed on an earlier call that did not record it
             result = {**(run.get("result") or {}), "outcome": "ended_previously", "request_id": request_id}
@@ -255,10 +279,20 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
     work = await so._work(db, barn_id, staff_id, cut)
     scheduled = await so._schedule(db, barn_id, staff_id, cut)
     access = await so._access(db, barn_id, staff_id, cut)
-    if replacement and cut & MOVABLE_COLLECTIONS:
-        refused.append({"kind": "more", "id": None, "label": "More work than one run reads",
-                        "code": "more_than_limit", "message": "Run again with the same request id to move the rest."})
     left = list({(i["kind"], i["id"]): i for i in left}.values())  # a switched-off module's items, once
+    moved = list({(i["kind"], i["id"]): i for i in moved}.values())  # a pass may replay an item
+    # What a module reported as moved (or replayed) is checked against what is still assigned: nothing movable
+    # may stay with someone who is about to leave unless it is listed as left or refused.
+    accounted = {(i["kind"], i["id"]) for i in refused + left}
+    for w in work:
+        if w["kind"] in MOVABLE and (w["kind"], w["id"]) not in accounted:
+            moved = [m for m in moved if (m["kind"], m["id"]) != (w["kind"], w["id"])]
+            refused.append({"kind": w["kind"], "id": w["id"], "label": w["label"], "code": "still_assigned",
+                            "message": "Still assigned to this person. Run again with the same request id, "
+                                       "or move it by hand."})
+    if cut & MOVABLE_COLLECTIONS and not refused and replacement:
+        refused.append({"kind": "more", "id": None, "label": "More work than one run reads", "code": "more_than_limit",
+                        "message": "Run again with the same request id to move the rest."})
     left.extend({**w, "how": LEFT_HOW[w["kind"]]} for w in work + scheduled if w["kind"] in LEFT_HOW)
     left.extend({**g, "how": LEFT_HOW["provider_assignment"]} for g in access["received"]
                 if g["kind"] == "provider_assignment")
@@ -273,17 +307,7 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
                                      "request_id": request_id})
         return result
     designations = await _end_designations(db, barn_id, staff_id, request_id, user)
-    try:
-        ended = await bse.end_barn_staff_membership(db, person={"id": staff_id}, barn_id=barn_id, actor=user,
-                                                    reason=reason, request=request)
-    except (bse.BarnStaffEndDisabled, PermissionError, LookupError, ValueError) as error:
-        ended = {"outcome": "not_ended", **_refused(_identity_error(error))}
-    except Exception:  # noqa: BLE001 - Identity's end is safe to repeat: once more before reporting
-        try:
-            ended = await bse.end_barn_staff_membership(db, person={"id": staff_id}, barn_id=barn_id, actor=user,
-                                                        reason=reason, request=request)
-        except Exception as error:  # noqa: BLE001
-            ended = {"outcome": "not_ended", "code": "identity_failed", "message": str(error)[:300]}
+    ended = await _end(db, bse, staff_id, barn_id, user, reason, request)
     outcome = {"ended": "ended", "not_a_member": "ended_previously"}.get(ended.get("outcome"), "work_moved_not_ended")
     result = {"outcome": outcome, "identity": ended, "moved": moved, "refused": refused, "left": left,
               "turnout_designations_ended": designations, "truncated": sorted(cut), "request_id": request_id}
