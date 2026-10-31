@@ -238,6 +238,8 @@ DOCUSIGN_ENVELOPE_EVENT_STATUS = {
     "envelope-completed": "completed",
     "envelope-declined": "declined",
     "envelope-voided": "voided",
+    # One recipient declining ends the whole envelope as declined.
+    "recipient-declined": "declined",
 }
 
 

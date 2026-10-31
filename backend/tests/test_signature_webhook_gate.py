@@ -358,6 +358,8 @@ def test_envelope_event_names_carry_the_status():
     assert docusign_webhook_status(named_event("envelope-completed")) == "completed"
     assert docusign_webhook_status(named_event("Envelope-Delivered")) == "delivered"
     assert docusign_webhook_status(named_event("envelope-voided")) == "voided"
+    # One recipient declining ends the envelope.
+    assert docusign_webhook_status(named_event("recipient-declined")) == "declined"
     # The summary, when present, still decides; an unknown name passes through as it is.
     assert docusign_webhook_status(event("sent", "2026-10-27T11:00:00Z", name="envelope-completed")) == "sent"
     assert docusign_webhook_status(named_event("envelope-purged")) == "envelope-purged"
@@ -375,12 +377,13 @@ def test_named_envelope_events_move_the_request_forward(on_mongo):
     on_mongo(scenario, rows=[request_row()])
 
 
-def test_one_signers_progress_changes_nothing_and_raises_no_flag(on_mongo):
+def test_events_that_leave_the_status_change_nothing_and_raise_no_flag(on_mongo):
     async def scenario(db, send, audits):
         before = await stored(db)
-        for name in ("recipient-sent", "recipient-delivered", "recipient-completed", "recipient-declined"):
+        for name in ("recipient-sent", "recipient-resent", "recipient-delivered", "recipient-completed",
+                     "envelope-resent", "envelope-corrected"):
             r = await send(named_event(name))
-            assert r.json()["outcome"] == "recipient_progress" and r.json()["status"] == "sent", name
+            assert r.json()["outcome"] == "no_status_change" and r.json()["status"] == "sent", name
         assert await stored(db) == before
         assert {a["action"] for a in audits} == {"document_request.provider_status_ignored"}
         # Any other unreadable event still flags attention.
@@ -394,8 +397,49 @@ def test_with_the_switch_off_named_events_complete_and_progress_is_ignored(on_mo
 
     async def scenario(db, send, audits):
         r = await send(named_event("recipient-completed"))
-        assert r.json()["outcome"] == "recipient_progress" and (await stored(db))["local_status"] == "sent"
+        assert r.json()["outcome"] == "no_status_change" and (await stored(db))["local_status"] == "sent"
         r = await send(named_event("envelope-completed"))
         assert r.json() == {"accepted": True, "matched": True, "status": "completed"}
         assert (await stored(db))["local_status"] == "completed"
     on_mongo(scenario, rows=[request_row()])
+
+
+def test_a_recipients_decline_declines_the_request(on_mongo):
+    async def scenario(db, send, audits):
+        r = await send(named_event("recipient-declined", "2026-10-27T11:00:00Z"))
+        assert r.json()["outcome"] == "applied" and r.json()["status"] == "declined"
+        # The envelope's own decline that follows is a duplicate.
+        r = await send(named_event("envelope-declined", "2026-10-27T11:00:05Z"))
+        assert r.json()["outcome"] == "duplicate"
+    on_mongo(scenario, rows=[request_row()])
+
+
+def test_a_late_named_event_never_reopens_or_regresses(on_mongo):
+    async def scenario(db, send, audits):
+        r = await send(named_event("envelope-sent", "2026-10-27T13:00:00Z"))
+        assert r.json()["outcome"] == "terminal_conflict" and (await stored(db))["local_status"] == "completed"
+    on_mongo(scenario, rows=[request_row("completed")])
+
+    async def viewed(db, send, audits):
+        r = await send(named_event("envelope-sent", "2026-10-27T13:00:00Z"))
+        assert r.json()["outcome"] == "regression" and (await stored(db))["local_status"] == "viewed"
+    on_mongo(viewed, rows=[request_row("viewed")])
+
+
+def test_a_named_completion_keeps_docusigns_event_time_for_ordering_only(on_mongo):
+    async def scenario(db, send, audits):
+        await send(named_event("envelope-completed", "2026-10-27T11:30:00Z"))
+        row = await stored(db)
+        assert row["provider_event_generated_at"] == "2026-10-27T11:30:00Z"
+        # Staleness still reads only the envelope's own status time, which this event did not carry.
+        assert row["provider_status_changed_at"] == "2026-10-27T10:00:00Z"
+    on_mongo(scenario, rows=[request_row()])
+
+
+def test_guardian_copies_order_by_docusigns_event_time_when_there_is_no_status_time():
+    from core.guardian_envelopes import _completion_key
+    signed_first = {"provider_event_generated_at": "2026-10-27T11:00:00Z", "updated_at": "2026-10-27T12:05:00Z",
+                    "provider_envelope_id": "env-b"}
+    received_first = {"provider_event_generated_at": "2026-10-27T11:10:00Z", "updated_at": "2026-10-27T11:11:00Z",
+                      "provider_envelope_id": "env-a"}
+    assert _completion_key(signed_first) < _completion_key(received_first)

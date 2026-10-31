@@ -659,6 +659,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
             if changed_at:  # with no status time the last recorded one stays the staleness bound
                 update.update({"provider_status_changed_at": changed_at,
                                "provider_status_changed_basis": webhook_gate.CHANGED_AT_BASIS})
+            elif webhook_gate.event_time(payload):
+                # No envelope summary: DocuSign's event time orders guardian copies (never staleness).
+                update["provider_event_generated_at"] = webhook_gate.event_time(payload)
             if local_status == "completed":
                 update["provider_completion_evidence"] = "callback_only"
             if local_status in ("viewed", "completed") and doc.get("delivery_state") == "autoresponded":
@@ -755,10 +758,10 @@ def build_webhook_router(*, db=None) -> APIRouter:
             await guardian_envelopes.settle_after_status(database, doc)
             return result
         if local_status == webhook_gate.ATTENTION and \
-                str(payload.get("event") or "").strip().lower() in webhook_gate.RECIPIENT_PROGRESS_EVENTS:
-            # One signer's progress is not the envelope's state (see signature_webhook_gate).
+                str(payload.get("event") or "").strip().lower() in webhook_gate.NO_STATUS_EVENTS:
+            # The event leaves the envelope's status as it is (see signature_webhook_gate).
             return {"accepted": True, "matched": True, "status": doc.get("local_status") or doc.get("status"),
-                    "outcome": webhook_gate.RECIPIENT_PROGRESS}
+                    "outcome": webhook_gate.NO_STATUS_CHANGE}
         now = _now_iso()
         update = {
             "provider_status": provider_status,
