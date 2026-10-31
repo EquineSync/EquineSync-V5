@@ -129,7 +129,8 @@ export default function ArenaSchedule() {
     const current=editor.capture();
     try {
       const r=await api.get("/onboarding/sources/arena-share",editor.requestConfig);
-      if(current()){setBaseVersion(r.data.source_version);editor.setError("");await load();}
+      // With no source loaded yet there is no note to keep: load it with its version, never publish over it blank.
+      if(current()){if(!baseVersion)setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);editor.setError("");await load();}
     } catch {if(current())editor.setError("The current source is unavailable. Your note is retained.");}
   };
 
