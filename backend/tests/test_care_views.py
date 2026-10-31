@@ -210,3 +210,58 @@ def test_a_removed_custodian_or_archived_horse_is_not_named(on):
     assert "Duke" not in g and "Bella" not in g
     assert "t-turn" not in body["occurrence_ids"]  # the board's own turnout filter: no turnout for a fenced horse
     assert "t-duke-brush" in g[cv.NO_HORSE]  # the task stays on the board, as on /api/tasks; the horse is not named
+
+
+
+def _thunder(db, stall_rows, turnout):
+    db.seed("horses", [{"id": "horse-6", "barn_id": "barn-1", "name": "Thunder"}])
+    db.seed("tasks", [{**_task("t-thunder", "custom", ["horse-6"]), "scheduled_at": AT}])
+    db.seed("stall_assignments", [{"id": f"st{i}", "barn_id": "barn-1", "data": {"horse_name": "Thunder", **r}}
+                                  for i, r in enumerate(stall_rows)])
+    if turnout:
+        db.seed("pasture_schedules", [{"id": "p-th", "barn_id": "barn-1",
+                                       "data": {"horse_names": "Thunder", "status": "active", **turnout}}])
+
+
+def _now_hhmm(delta_minutes):
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    t = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York")) + timedelta(minutes=delta_minutes)
+    return t.strftime("%H:%M")
+
+
+def test_a_stale_turnout_leaves_the_horse_in_its_stall(on):
+    db = _db()
+    _thunder(db, [{"stall_id": "A1"}], {"pasture": "North", "start_time": "00:00", "end_time": _now_hhmm(-5)})
+    body = _loc(db)
+    g = _groups(body)
+    assert g["A1"] == ["t-thunder"]
+    a1 = next(x for x in body["groups"] if x["label"] == "A1")
+    assert a1["stale_for_horse"]["horse-6"]["pasture"] == "North"
+
+
+def test_an_overnight_turnout_that_is_running_is_where_the_horse_is(on):
+    db = _db()
+    # A window that started an hour ago and ends five minutes before that start, tomorrow: it is running.
+    _thunder(db, [{"stall_id": "A1"}], {"pasture": "Night field", "start_time": _now_hhmm(-60),
+                                        "end_time": _now_hhmm(-65)})
+    assert _groups(_loc(db))["Night field"] == ["t-thunder"]
+
+
+def test_an_occupied_stall_wins_over_another_unoccupied_row(on):
+    db = _db()
+    _thunder(db, [{"stall_id": "B9", "status": "maintenance"}, {"stall_id": "A1", "status": "occupied"}], None)
+    assert _groups(_loc(db))["A1"] == ["t-thunder"]
+    db2 = _db()
+    _thunder(db2, [{"stall_id": "A1", "status": "occupied"}, {"stall_id": "B9", "status": "maintenance"}], None)
+    assert _groups(_loc(db2))["A1"] == ["t-thunder"]  # whatever order the rows are read in
+
+
+def test_the_same_board_gives_the_same_places_whatever_day_is_viewed(on):
+    db = _db()
+    _thunder(db, [{"stall_id": "A1"}], {"pasture": "North", "start_time": "00:00", "end_time": _now_hhmm(-5)})
+    from datetime import datetime, timezone
+    today = datetime.now(timezone.utc).astimezone(__import__("zoneinfo").ZoneInfo("America/New_York")).date().isoformat()
+    assert _groups(_loc(db))["A1"] == ["t-thunder"]
+    db.seed("tasks", [{**_task("t-thunder-today", "custom", ["horse-6"]), "scheduled_at": datetime.now(timezone.utc).isoformat()}])
+    assert "t-thunder-today" in _groups(_loc(db, date=today))["A1"]

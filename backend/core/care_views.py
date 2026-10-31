@@ -65,32 +65,44 @@ def _occurrence(task: Dict[str, Any], completion: Optional[Dict[str, Any]]) -> D
     return out
 
 
-def _hhmm_passed(value: Any, now_local: datetime) -> bool:
+def _minutes(value: Any) -> Optional[int]:
     try:
         hh, mm = str(value).split(":")[:2]
-        return (now_local.hour, now_local.minute) > (int(hh), int(mm))
+        return int(hh) * 60 + int(mm)
     except (ValueError, TypeError):
+        return None
+
+
+def _turnout_over(start: Any, end: Any, now_local: datetime) -> bool:
+    """Whether an active turnout's window has ended as of now (barn-local). A window that ends
+    before it starts runs overnight: it is over only between its end and its next start."""
+    stop = _minutes(end)
+    if stop is None:
         return False
+    now = now_local.hour * 60 + now_local.minute
+    begin = _minutes(start)
+    if begin is not None and stop < begin:  # overnight
+        return stop < now < begin
+    return now > stop
 
 
-async def _locations(db, barn_id: str, horses: Dict[str, Dict[str, Any]], *, is_today: bool, tz) -> Dict[str, Dict[str, Any]]:
-    """Each horse's actual place from the barn's location board, any planned turnout beside it, and
-    any recorded place that no longer holds (stale). A name another horse of the barn shares is
-    never used: such a horse is "not recorded" rather than put in someone else's stall."""
+async def _locations(db, barn_id: str, horses: Dict[str, Dict[str, Any]], *, tz) -> Dict[str, Dict[str, Any]]:
+    """Each horse's actual place, weighed from every stall and turnout row under its names (the
+    rules of the barn's location board, FF-18-R003): a running active turnout, then an occupied
+    stall; a plan is shown beside it and a place that no longer holds is shown as stale. A name
+    another horse of the barn shares is never used: that horse is "not recorded" rather than put in
+    someone else's stall. Judged against the board as it stands now, whatever day is viewed."""
     from core.facility_locations import OCCUPYING
-    from routes.backlog import _location_board_payload
+    from routes.backlog import _split_horse_names
     q = {"barn_id": barn_id, "archived_at": {"$exists": False}}
     stalls = await db.stall_assignments.find(q, {"_id": 0}).to_list(500)
     pastures = await db.pasture_schedules.find(q, {"_id": 0}).to_list(500)
-    board = _location_board_payload(share={"enabled": True}, stalls=stalls, pastures=pastures, owner_view=False)
-    by_name: Dict[str, Dict[str, Any]] = {}
-    for row in board.get("horse_locations") or []:
-        key = str(row.get("horse_name") or "").strip().lower()
-        if key:
-            by_name[key] = row
+
+    def norm(v):
+        return str(v or "").strip().lower()
 
     def keys(h):
-        return {str(v).strip().lower() for v in (h.get("name"), h.get("barn_name")) if v and str(v).strip()}
+        return {norm(v) for v in (h.get("name"), h.get("barn_name")) if norm(v)}
 
     everyone = await db.horses.find({"barn_id": barn_id, "archived_at": {"$exists": False}},
                                     {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(5000)
@@ -99,43 +111,50 @@ async def _locations(db, barn_id: str, horses: Dict[str, Dict[str, Any]], *, is_
         for k in keys(h):
             seen.setdefault(k, set()).add(h["id"])
     shared = {k for k, ids in seen.items() if len(ids) > 1}
+    on_board = {norm((s.get("data") or {}).get("horse_name")) for s in stalls} | {
+        norm(n) for p in pastures for n in _split_horse_names((p.get("data") or {}).get("horse_names"))}
     now_local = datetime.now(timezone.utc).astimezone(tz)
 
     out: Dict[str, Dict[str, Any]] = {}
     for hid, horse in horses.items():
         own = keys(horse)
-        rows = [by_name[k] for k in sorted(own - shared) if k in by_name]
+        names = own - shared
         unknown = {"key": "none", "label": NO_LOCATION, "kind": "unknown", "planned": None, "stale": None}
-        if not rows:
-            out[hid] = {**unknown, "ambiguous_name": bool(own & shared & set(by_name))}
+        my_stalls = sorted((s.get("data") or {} for s in stalls if norm((s.get("data") or {}).get("horse_name")) in names),
+                           key=lambda d: (str(d.get("barn_area") or ""), str(d.get("stall_id") or "")))
+        my_turnouts = sorted((p.get("data") or {} for p in pastures
+                              if names & {norm(n) for n in _split_horse_names((p.get("data") or {}).get("horse_names"))}),
+                             key=lambda d: (str(d.get("pasture") or ""), str(d.get("start_time") or "")))
+        if not my_stalls and not my_turnouts:
+            out[hid] = {**unknown, "ambiguous_name": bool(own & shared & on_board)}
             continue
-        planned = next(({"pasture": r["planned_turnout"].get("pasture"), "status": r["planned_turnout"].get("status")}
-                        for r in rows if r.get("planned_turnout")), None) or next(
-            ({"pasture": r.get("pasture"), "status": r.get("status")} for r in rows
-             if r.get("location_type") == "pasture" and r.get("planned")), None)
-        active = [r for r in rows if r.get("location_type") == "pasture" and not r.get("planned")]
-        stalls_here = [r for r in rows if r.get("location_type") == "stall"]
+        plans = [d for d in my_turnouts if (d.get("status") or "planned") in ("planned", "weather_hold")]
+        planned = {"pasture": plans[0].get("pasture"), "status": plans[0].get("status") or "planned"} if plans else None
         stale = None
-        for r in active:  # FF-18-R003: an active turnout is where the horse is, unless its end time has passed
-            if is_today and r.get("end_time") and _hhmm_passed(r["end_time"], now_local):
-                stale = {"pasture": r.get("pasture"), "reason": "turnout end time has passed"}
+        running = None
+        for d in my_turnouts:
+            if d.get("status") != "active":
                 continue
-            label = r.get("pasture") or NO_LOCATION
-            out[hid] = {"key": f"pasture:{label}", "label": label, "kind": "pasture", "planned": None, "stale": None}
-            break
-        else:
-            occupying = [r for r in stalls_here if (r.get("status") or "occupied") in OCCUPYING]
-            if occupying:
-                r = occupying[0]
-                area, stall = r.get("barn_area") or "", r.get("stall_id") or ""
-                label = " · ".join(v for v in (area, stall) if v) or NO_LOCATION
-                out[hid] = {"key": f"stall:{area}|{stall}", "label": label, "kind": "stall", "planned": planned,
-                            "stale": stale}
+            if _turnout_over(d.get("start_time"), d.get("end_time"), now_local):
+                stale = stale or {"pasture": d.get("pasture"), "reason": "turnout end time has passed"}
             else:
-                if stalls_here and stale is None:
-                    r = stalls_here[0]
-                    stale = {"stall": r.get("stall_id"), "status": r.get("status"), "reason": "stall is not occupied"}
-                out[hid] = {**unknown, "planned": planned, "stale": stale}
+                running = running or d
+        if running:
+            label = running.get("pasture") or NO_LOCATION
+            out[hid] = {"key": f"pasture:{label}", "label": label, "kind": "pasture", "planned": None, "stale": stale}
+            continue
+        occupying = [d for d in my_stalls if (d.get("status") or "occupied") in OCCUPYING]
+        if occupying:
+            d = occupying[0]
+            area, stall = d.get("barn_area") or "", d.get("stall_id") or ""
+            label = " · ".join(v for v in (area, stall) if v) or NO_LOCATION
+            out[hid] = {"key": f"stall:{area}|{stall}", "label": label, "kind": "stall", "planned": planned,
+                        "stale": stale}
+            continue
+        if my_stalls and stale is None:
+            d = my_stalls[0]
+            stale = {"stall": d.get("stall_id"), "status": d.get("status"), "reason": "stall is not occupied"}
+        out[hid] = {**unknown, "planned": planned, "stale": stale}
     return out
 
 
@@ -190,8 +209,7 @@ async def build(db, engine, *, user: Dict[str, Any], barn_id: str, tenant_id: st
                 h = horses[hid]
                 add(f"horse:{hid}", h.get("barn_name") or h.get("name") or "Horse", "horse", t["id"], horse_id=hid)
     elif view == "location":
-        is_today = start <= now < end
-        places = await _locations(db, barn_id, horses, is_today=is_today, tz=tz)
+        places = await _locations(db, barn_id, horses, tz=tz)
         for t in tasks:
             mine = [h for h in (t.get("linked_horse_ids") or []) if h in horses]
             if not mine:
