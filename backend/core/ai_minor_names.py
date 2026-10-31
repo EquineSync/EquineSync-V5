@@ -37,6 +37,8 @@ NO_SPACE = re.compile(f"[{_NO_SPACE_RANGES}]")
 # Han and Hangul syllables: a family name and a given name written together are split by character.
 # Kana is not (most kana names are a given name alone, and their halves are ordinary words).
 _SYLLABIC = re.compile("[\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0002fa1f]")
+# Han alone (with 々〆〇), for the honorific rule below.
+_HAN = re.compile("[\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]")
 # Runs of one kind inside a part: Han (with 々〆〇), kana, other no-space scripts, and spaced scripts.
 _RUNS = re.compile("[\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]+"
                    "|[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]+"
@@ -66,8 +68,9 @@ def _name_pieces(name: str):
     Only pieces of two or more letters, besides the whole name.
 
     Also returns the one-character parts that an honorific may follow: a whole part of one letter in a
-    no-space script (花, or 김 in "김 수"), and the family name of a three-syllable Han or Hangul name
-    written without a space (王 of 王小明, 김 of 김지수, though 김 alone is not a piece)."""
+    no-space script (花, or 김 in "김 수"); the first and last characters of a whole two- or three-character
+    Han name written without a space (王 of 王明, 花 of 山田花); and the family name of a three-syllable Hangul
+    name written without a space (김 of 김지수, though 김 alone is not a piece)."""
     name = unicodedata.normalize("NFC", name)
     pieces, titled = {name}, set()
     for whole in (name, unicodedata.normalize("NFC", plain(name))):
@@ -75,6 +78,11 @@ def _name_pieces(name: str):
             pieces.add(part)
             if _letters(part) == 1 and NO_SPACE.search(plain(part)):
                 titled.add(part)
+            elif part == whole and 2 <= len(part) <= 3 and all(_HAN.match(c) for c in part):
+                # A whole Han name written without a space: the family name first (王 of 王明 or 王小明) and
+                # a one-character given name last (花 of 山田花). Not 子, which ends many given names (花子)
+                # and is also the 子 of お子さん; and not the ends of a part split off at a space (山田).
+                titled.update(c for c in (part[0], part[-1]) if c != "子")
             elif len(part) == 3 and all(_SYLLABIC.match(c) for c in part):
                 titled.add(part[0])
             runs = [m.group(0) for m in _RUNS.finditer(part)]

@@ -111,7 +111,7 @@ class Drafts:
         actor = await current_training_log_actor(self.db, user, body.horse_id)
         clean = redactor(await barn_minor_names(self.db, actor))
         # Redacted in full, never cut: "the rider" is longer than most names it replaces.
-        words = clean(body.words, len(body.words) * 5)
+        words = clean(body.words, None)
         if len(words) > SENT_MAX:
             fail("These words are too long to draft from. Shorten them.", 422)
         # Only the redacted words are hashed and stored, so no young rider's name can be recovered from the job.
