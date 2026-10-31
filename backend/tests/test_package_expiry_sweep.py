@@ -178,6 +178,12 @@ def test_a_notice_still_owed_is_counted_and_fails_the_pass(_require_mongo, on, m
     assert S.failed({"error": 1}) and not S.failed({X.FORFEITED: 3, X.CONFLICT: 1}) and not S.failed({})
 
 
+def _owed(counts):
+    """(purchases handed over, notices still owed): the sweep's own contract, whatever outcome
+    names apply_expiry gives (a later Finance change reports an owed notice as a conflict)."""
+    return sum(n for k, n in counts.items() if k != S.NOTICE_PENDING), counts.get(S.NOTICE_PENDING, 0)
+
+
 def test_a_lost_notice_is_resent_once_after_the_refund_moved_the_purchase_on(_require_mongo, on):
     """End to end with Finance's apply_expiry (#806): no stand-in."""
     async def run(db):
@@ -191,10 +197,12 @@ def test_a_lost_notice_is_resent_once_after_the_refund_moved_the_purchase_on(_re
         assert len(notes) == 1 and (await _row(db, "tpp_due"))["expiry_notice_pending"] is False
         assert await S.sweep(db, now=NOW) == {}
         # A notice whose refund-due entry cannot be found stays owed: counted, and the pass fails.
+        # (Which outcome apply_expiry reports alongside is Finance's to choose, so it is not pinned.)
         await db.trainer_package_purchases.update_one(
-            {"id": "tpp_due"}, {"$set": {"expiry_notice_pending": True, "expiry_applied_entry_id": "gone"}})
+            {"id": "tpp_due"}, {"$set": {"expiry_notice_pending": True, "expiry_applied_entry_id": "gone",
+                                         "expiry_notice_entry_id": "gone"}})
         counts = await S.sweep(db, now=NOW)
-        assert counts == {X.ALREADY_APPLIED: 1, S.NOTICE_PENDING: 1} and S.failed(counts)
+        assert _owed(counts) == (1, 1) and S.failed(counts)
     _scenario(run)
 
 
@@ -208,5 +216,5 @@ def test_a_notice_owed_on_a_purchase_whose_expiry_was_reset_shows_as_a_failure(_
             # No notice owed: selected (its offset text sorts before now) but not due, so not counted.
             _purchase("tpp_offset", expires_at=(NOW + timedelta(hours=1)).astimezone(timezone(timedelta(hours=-5))).isoformat())])
         counts = await S.sweep(db, now=NOW)
-        assert counts == {X.NOT_DUE: 3, S.NOTICE_PENDING: 2} and S.failed(counts)
+        assert _owed(counts) == (3, 2) and counts.get(X.NOT_DUE, 0) >= 1 and S.failed(counts)
     _scenario(run)
