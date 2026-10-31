@@ -30,7 +30,9 @@ def db(isolated_app_database):
     for uid, role in {**USERS, "far_l": "rider"}.items():
         db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role,
                              "barn_id": "barn_far" if uid == "far_l" else BARN,
-                             "email_verified": True, "account_status": "active", "role_status": "active"})
+                             # Adults: since FF-04-R008 a rider with no age at all is held as unknown age.
+                             "email_verified": True, "account_status": "active", "role_status": "active",
+                             "minor_status": "adult"})
     db.equipment_items.insert_one({"id": "eq_bridle", "barn_id": BARN, "data": {"name": "Spare bridle", "condition": "good"}})
     db.equipment_items.insert_one({"id": "eq_saddle", "barn_id": BARN, "data": {"name": "Owner's saddle", "condition": "good"}})
     db.equipment_items.insert_one({"id": "eq_broken", "barn_id": BARN, "data": {"name": "Cracked tree", "condition": "repair"}})
