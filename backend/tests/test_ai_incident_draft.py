@@ -106,10 +106,15 @@ def test_a_draft_without_a_horse_names_none(on):
     assert made.json()["draft"]["horse_id"] is None and json.loads(extractor.calls[0]["text"])["horse"] is None
 
 
-@pytest.mark.parametrize("given", [local(hours=-2), local(days=8), "2026-02-30T10:00", "yesterday", local(hours=1)[:10],
-                                   local(hours=1)[:11] + "9:05", local(hours=1)[:14] + "5"])
+# Each time is made when the test runs, not when it is collected, so the test ids stay the same between
+# the CI gate's collection and its run (a clock in the id changed it from one minute to the next).
+@pytest.mark.parametrize("given", [lambda: local(hours=-2), lambda: local(days=8), lambda: "2026-02-30T10:00",
+                                   lambda: "yesterday", lambda: local(hours=1)[:10], lambda: local(hours=1)[:11] + "9:05",
+                                   lambda: local(hours=1)[:14] + "5"],
+                         ids=["future", "over-a-week-ago", "no-such-date", "words", "date-only", "one-digit-hour",
+                              "one-digit-minute"])
 def test_a_time_outside_the_week_in_the_future_or_malformed_is_left_empty(on, given):
-    _, _, client = setup(extractor=Extractor({"type": "fall", "occurred_at": given, "description": "Rider fell at the oxer."}))
+    _, _, client = setup(extractor=Extractor({"type": "fall", "occurred_at": given(), "description": "Rider fell at the oxer."}))
     draft = prepare(client).json()["draft"]
     assert draft["occurred_at"] is None and draft["description"] == "Rider fell at the oxer."
 
