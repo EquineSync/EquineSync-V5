@@ -1,9 +1,11 @@
 import React from "react";
 import FeatureHomeTitle from "./FeatureHomeTitle";
+import BackLink from "./BackLink";
 
 export const PageHeader = ({ eyebrow, title, subtitle, action }) => (
   <div className="flex items-end justify-between mb-10 gap-4 flex-wrap">
     <div className="max-w-2xl">
+      <BackLink />
       {eyebrow && <div className="label-eyebrow mb-3">{eyebrow}</div>}
       <h1 className="font-display text-4xl sm:text-5xl lg:text-[56px] text-equine-ivory leading-[1.05]"><FeatureHomeTitle>{title}</FeatureHomeTitle></h1>
       {subtitle && <p className="mt-4 text-equine-inkMuted text-[15.5px] leading-relaxed">{subtitle}</p>}
