@@ -40,6 +40,7 @@ ASSISTANT_OWNER_UPDATE = "assistant_owner_update"  # T3, core/ai_owner_update_dr
 ASSISTANT_INCIDENT_DRAFT = "assistant_incident_draft"  # B3, core/ai_incident_draft.py
 ASSISTANT_OWNER_MESSAGE = "assistant_owner_message"  # O2, core/ai_owner_message.py
 ASSISTANT_LESSON_SCHEDULE = "assistant_lesson_schedule"  # T4, core/schedule_change_proposals.py apply
+ASSISTANT_BARN_WALK = "assistant_barn_walk"  # B2, core/ai_barn_walk.py
 # FF-48-R002 (founder A21, 27 Oct 2026): iOS on-device dictation into typed
 # voice transcripts (routes/ai_voice_capture.py, Voice/DictationPlugin.swift).
 VOICE_CAPTURE = "voice_capture"

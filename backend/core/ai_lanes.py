@@ -47,9 +47,10 @@ def _admitted() -> List[Dict[str, Any]]:
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
     from core import ai_day_plan, ai_horse_week, ai_lesson_prep, ai_owner_update_draft, ai_shift_changes
-    from core import ai_equipment_comparison, ai_incident_draft, ai_owner_message, ai_training_log
+    from core import ai_barn_walk, ai_equipment_comparison, ai_incident_draft, ai_owner_message, ai_training_log
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}
+                         - (set() if ai_barn_walk.enabled() else {ai_barn_walk.SOURCE_TYPE}))  # B2 walk notes only while switched on
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -175,7 +176,6 @@ def _family(id_, label, missing, *, scope="historical_assistant_family"):
 
 
 _NO_PACKAGE = "named use-case package: task, data, tools, output, reviewer and effect contract"
-_APPROVED = "package approved 27 Oct 2026; use cases not yet built: "
 
 # FF-38-R007/R008/R009/R011: retained design, not lanes. Nothing here has a
 # route, a tool or an effect; a provider key or a shared chat surface enables
@@ -191,9 +191,9 @@ NOT_ADMITTED = (
     # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
     # becomes its own lane above as it is built; the family itself never does.
     _family("trainer_assistant", "Trainer Assistant", "every approved use case is built (T1 is lesson_prep_summary, T2 is training_log_draft, T3 is owner_update_draft, T4 is lesson_schedule_proposal)"),
-    _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 (B1 is day_plan_summary, B3 is incident_report_draft, B4 is shift_changes_summary)"),
+    _family("barn_operations_assistant", "Barn Operations Assistant", "every approved use case is built (B1 is day_plan_summary, B2 is barn_walk notes on draft_extraction, B3 is incident_report_draft, B4 is shift_changes_summary)"),
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
-            "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
+            "replaced by Barn Operations B2 (founder B24, 27 Oct 2026): barn_walk notes on draft_extraction, work_task_repair and inventory_supply, with care observations proposed to a care editor (core/ai_barn_walk.py); native voice capture (FF-48-R002)"),
     _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
     _family("document_intelligence_assistant", "Document Intelligence Assistant", _NO_PACKAGE),
     _family("horse_intelligence", "Horse Intelligence", _NO_PACKAGE),

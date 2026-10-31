@@ -16,6 +16,8 @@ import AiOriginalSource from "../components/AiOriginalSource";
 import AiHistoricalDraftReview from "../components/AiHistoricalDraftReview";
 import AiWorkflowPanel from "../components/AiWorkflowPanel";
 import CareHandoffPanel from "../components/CareHandoffPanel";
+import BarnWalkCarePanel from "../components/BarnWalkCarePanel";
+import CareObservationQueue from "../components/CareObservationQueue";
 import { FinancialObservationHandoff } from "../components/FinancialImportObservations";
 import AiProviderPersistence, { AiPersistenceDisclosure } from "../components/AiProviderPersistence";
 import InboxGmailEntry from "../components/InboxGmailEntry";
@@ -43,6 +45,7 @@ const SOURCE_TYPES = [
   ["lesson_schedule", "Lesson schedule"],
   ["training_note", "Training note"],
   ["voice_transcript", "Voice-note transcript"],
+  ["barn_walk", "Barn walk notes"],
   ["health_observation", "Health observation"],
 ];
 
@@ -117,6 +120,7 @@ const DESTINATION_BY_SOURCE_TYPE = {
   lesson_schedule: "Lesson calendar or training schedule",
   training_note: "Training plan or horse progress note",
   voice_transcript: "Tasks, notes, invoices, inventory, or schedule drafts",
+  barn_walk: "Work tickets, inventory notes, or care observations for a care editor",
   health_observation: "Health log or care follow-up",
 };
 
@@ -135,6 +139,9 @@ const defaultPromptFor = (sourceType) => {
   }
   if (sourceType === "voice_transcript") {
     return "Turn the voice note into draft tasks, inventory notes, lesson notes, invoice notes, or review questions.";
+  }
+  if (sourceType === "barn_walk") {
+    return "List one item per thing from the walk: a work ticket for each fix, an inventory note for each supply, and a care observation for each horse, in my own words.";
   }
   if (sourceType === "health_observation") {
     return "Organize draft health observations and a review-only health score candidate from user-provided details. Do not diagnose, recommend treatment, change medication, triage emergencies, notify participants, or save an official health record.";
@@ -620,7 +627,9 @@ function AiWorkspace({ recoveryUser }) {
   const laneById = laneRegistry ? Object.fromEntries(laneRegistry.map((lane) => [lane.id, lane])) : null;
   const draftLane = laneById?.draft_extraction || null;
   const draftLaneBlocked = Boolean(laneById && (!draftLane || draftLane.state !== "available"));
-  const offeredSourceTypes = laneById ? SOURCE_TYPES.filter(([key]) => draftLane?.source_types?.includes(key)) : SOURCE_TYPES;
+  // Barn walk notes (B2) are offered only while the registry lists them: the switch decides.
+  const offeredSourceTypes = laneById ? SOURCE_TYPES.filter(([key]) => draftLane?.source_types?.includes(key)) : SOURCE_TYPES.filter(([key]) => key !== "barn_walk");
+  const barnWalkOffered = Boolean(draftLane?.source_types?.includes("barn_walk"));
   const saveLaneOffered = (lane) => !laneById || Boolean(laneById[lane]);
   const createDraft = async () => {
     if (dictating) {
@@ -1044,7 +1053,8 @@ function AiWorkspace({ recoveryUser }) {
       />
       <InboxGmailEntry />
 
-      <AiWorkflowPanel enabled={Boolean(recoveryUser?.id)} onRecordsChanged={() => { setWorkflowRecordRevision((value) => value + 1); loadJobs(); }} />
+      {barnWalkOffered && <CareObservationQueue />}
+      <AiWorkflowPanel enabled={Boolean(recoveryUser?.id)} barnWalk={barnWalkOffered} onRecordsChanged={() => { setWorkflowRecordRevision((value) => value + 1); loadJobs(); }} />
 
       <Card hover={false} className="mb-6 border-equine-icy/30 bg-equine-icy/5">
         <div className="flex items-start gap-3">
@@ -1226,7 +1236,7 @@ function AiWorkspace({ recoveryUser }) {
                   placeholder="Paste a voice-note transcript, ride summary, lesson schedule, or short invoice text."
                   value={sourceText}
                 />
-                {sourceType === "voice_transcript" && (
+                {(sourceType === "voice_transcript" || sourceType === "barn_walk") && (
                   <DictationButton
                     disabled={creating || Boolean(pendingCreate)}
                     onActiveChange={setDictating}
@@ -1389,6 +1399,7 @@ function AiWorkspace({ recoveryUser }) {
                 </div>
               )}
               <CareHandoffPanel job={job} />
+              {job.source_type === "barn_walk" && ["draft_ready", "draft_needs_manual_review"].includes(job.status) && <BarnWalkCarePanel jobId={job.id} />}
               {isInvoiceSource(job.source_type) && (
                 <div
                   className="mb-4 rounded-lg border border-equine-icy/30 bg-equine-icy/5 p-3"

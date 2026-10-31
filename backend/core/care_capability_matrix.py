@@ -436,6 +436,21 @@ ACTIONS: Tuple[Action, ...] = (
            _r("POST /api/editor-commands/ai_care_handoff/record"),
            "ai_care_handoffs: the reviewing actor's current authority over the AI draft and horse",
            ("horse_daily_check_logs", "horse_ledger_audit", "horse_ledger_alerts", "horse_ledger_alert_events")),
+    Action("ai_barn_walk_care_observation", "FF-21", ("FF-21-R010",),
+           "Record or dismiss a care observation proposed from barn walk notes (FF-38-R011 B2)", HELD,
+           reason="Off here. Daily checks are recorded on the horse's care page as usual.",
+           prerequisites=("environment_switch",), switch="core.ai_barn_walk",
+           switched_routes=_r("GET /api/ai/barn-walk/capabilities", "GET /api/ai/barn-walk/jobs/{job_id}/observations",
+                              "POST /api/ai/barn-walk/proposals", "GET /api/ai/barn-walk/proposals",
+                              "POST /api/ai/barn-walk/proposals/{proposal}/record",
+                              "POST /api/ai/barn-walk/proposals/{proposal}/dismiss"),
+           switched_authority="ai_barn_walk: barn staff propose from their own walk notes for a horse they may read; "
+                              "only a care editor (recovery_care_editors.MANAGERS: admin or barn manager) records it, "
+                              "through the horse ledger's daily-check writer, or dismisses it with a reason",
+           switched_writers=("ai_barn_walk_care_proposals", "horse_daily_check_logs", "horse_ledger_audit",
+                             "horse_ledger_alerts", "horse_ledger_alert_events"),
+           on_note="A proposal is not a care record: no owner view, digest, alert or AI context sees it until a care "
+                   "editor records it. A dismissed proposal stays, for staff only, with who dismissed it and why."),
 
     # ---------------- FF-41 incidents ----------------
     Action("incident", "FF-41", ("FF-41-R001", "FF-41-R003", "FF-41-R006"),

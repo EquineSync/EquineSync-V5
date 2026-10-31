@@ -393,6 +393,9 @@ class Coordinator:
             fail("workflow_source_invalid", "Source identities must be distinct.", 422)
         for s in body["sources"]:
             s["source_type"] = policy().normalize_source_type(s["source_type"])
+        if any(s["source_type"] == "barn_walk" for s in body["sources"]):
+            from core.ai_barn_walk import current_walk_actor
+            await current_walk_actor(self.db, user)  # FF-38-R011 B2: barn staff, while its switch is on
         wid = create_id(user, body["request_id"])
         w = {
             "_id": wid,
@@ -474,6 +477,14 @@ class Coordinator:
     async def command(self, workflow_id, body, request, user):
         body = Command.model_validate(body).model_dump()
         action, payload = body["action"], body["payload"]
+        if action == "generate" and isinstance(payload.get("source_text"), str):
+            # FF-38-R011 B2: walk notes are redacted before the command is hashed or stored, so no young
+            # rider's name is kept in the receipt or its draft body (the draft job redacts again; both agree).
+            w = await self.load(workflow_id, user)
+            slot = next((s for s in w["sources"] if s["id"] == payload.get("source_slot_id")), None)
+            if slot and slot["source_type"] == "barn_walk":
+                from core.ai_barn_walk import current_walk_actor, redact
+                payload["source_text"] = await redact(self.db, await current_walk_actor(self.db, user), payload["source_text"])
 
         def keys(allowed):
             if set(payload) - set(allowed):

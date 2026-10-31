@@ -37,6 +37,7 @@ AI_SOURCE_TYPES = {
     "training_log",
     "incident_report",
     "owner_message",
+    "barn_walk",
     "invoice",
     "service_invoice",
     "ride_data",
@@ -468,6 +469,26 @@ def output_schema_hint(source_type: str) -> str:
             "review_questions": [],
             "blocked_actions": ["official_record_save", "medical_or_safety_decision"],
         })
+    if source_type == "barn_walk":
+        # FF-38-R011 B2: one candidate per item from a walk; never a care-plan, medication or incident change,
+        # and nothing marked done. A care observation is only a proposal for a care editor (core/ai_barn_walk).
+        return json.dumps({
+            "draft_only": True,
+            "review_required": True,
+            "source_category": "barn_walk",
+            **COMMON_REVIEW_FIELDS,
+            "draft_work_ticket_candidates": [{**WORK_TICKET_CANDIDATE_TEMPLATE, "details": "One fix or job per ticket, in the person's words"}],
+            "draft_inventory_candidates": [INVENTORY_CANDIDATE_TEMPLATE],
+            "draft_care_observations": [{"horse_name": None, "source_quote": "The exact words about one horse only, copied from the notes"}],
+            "review_questions": [],
+            "blocked_actions": [*AI_BLOCKED_ACTIONS, "task_completion", "care_plan_change", "medication_change",
+                                "incident_report", "care_record_write", "participant_notification"],
+            "instructions": ("Read the walk notes and list one candidate per item: a work ticket for each thing to fix or do, "
+                             "an inventory note for each supply that is low, missing or needed, and a care observation for each "
+                             "thing noticed about one horse, quoting the person's exact words. Leave a field null rather than guess. "
+                             "Never mark anything done, give a quantity the notes do not state, choose who does a job, or suggest a "
+                             "care-plan, medication or incident change."),
+        })
     if source_type == "voice_transcript":
         return json.dumps({
             "draft_only": True,
@@ -781,7 +802,7 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         ]:
             if action not in parsed["blocked_actions"]:
                 parsed["blocked_actions"].append(action)
-    if source_type in {"invoice", "service_invoice", "photo_inventory", "voice_transcript"}:
+    if source_type in {"invoice", "service_invoice", "photo_inventory", "voice_transcript", "barn_walk"}:
         _normalize_inventory_candidates(parsed)
         if "inventory_record_create" not in parsed["blocked_actions"]:
             parsed["blocked_actions"].append("inventory_record_create")
@@ -813,6 +834,21 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         parsed["draft_payment_review"] = payment_review
         if not isinstance(parsed.get("draft_reconciliation_questions"), list):
             parsed["draft_reconciliation_questions"] = []
+    if source_type == "barn_walk":
+        # FF-38-R011 B2: tickets and inventory go to their review lanes; care observations stay proposals.
+        from core.ai_barn_walk import observations
+        parsed["draft_care_observations"] = observations(parsed)
+        for key in ("draft_work_ticket_candidates", "review_questions"):
+            if not isinstance(parsed.get(key), list):
+                parsed[key] = []
+        parsed["draft_work_ticket_candidates"] = [{**value, "review_status": "needs_review"} for value in parsed["draft_work_ticket_candidates"]
+                                                  if isinstance(value, dict)][:25]
+        for key in ("draft_tasks", "draft_care_candidates", "draft_records", "draft_training_note"):
+            parsed.pop(key, None)  # only the walk's own candidate lists reach review
+        for action in ("task_completion", "care_plan_change", "medication_change", "incident_report",
+                       "care_record_write", "participant_notification"):
+            if action not in parsed["blocked_actions"]:
+                parsed["blocked_actions"].append(action)
     if source_type == "voice_transcript":
         from core.ai_care_handoffs import candidates as care_candidates
         parsed["draft_care_candidates"] = care_candidates(parsed)
