@@ -221,6 +221,8 @@ def test_with_owner_update_email_on_the_record_says_owners_are_told_as_they_chos
 
 def test_the_switches_alone_never_say_owners_are_told_until_communications_sends(client, done, monkeypatch):
     """Review finding: with the email switches on but no training sender yet, the record says no notice."""
+    from core import owner_update_email
+    monkeypatch.setattr(owner_update_email, "TRAINING_UPDATES_AVAILABLE", False, raising=False)  # holds after Communications ships
     monkeypatch.setenv("COMMS_FEATURES", EMAIL_ON)
     shown = ok(preview(client, done))
     assert shown["will_send_notice"] is False and "notice" not in shown and "No notice is sent" in shown["note"]
