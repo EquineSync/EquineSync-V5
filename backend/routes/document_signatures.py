@@ -659,9 +659,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
             if changed_at:  # with no status time the last recorded one stays the staleness bound
                 update.update({"provider_status_changed_at": changed_at,
                                "provider_status_changed_basis": webhook_gate.CHANGED_AT_BASIS})
-            elif webhook_gate.event_time(payload):
-                # No envelope summary: DocuSign's event time orders guardian copies (never staleness).
-                update["provider_event_generated_at"] = webhook_gate.event_time(payload)
+            # When this applied status happened, for ordering guardian copies (never staleness):
+            # the status time, else DocuSign's event time (no envelope summary), else receipt.
+            update["provider_event_at"] = changed_at or webhook_gate.event_time(payload) or now
             if local_status == "completed":
                 update["provider_completion_evidence"] = "callback_only"
             if local_status in ("viewed", "completed") and doc.get("delivery_state") == "autoresponded":
@@ -763,11 +763,13 @@ def build_webhook_router(*, db=None) -> APIRouter:
             return {"accepted": True, "matched": True, "status": doc.get("local_status") or doc.get("status"),
                     "outcome": webhook_gate.NO_STATUS_CHANGE}
         now = _now_iso()
+        changed_at = docusign_webhook_status_changed_at(payload)
         update = {
             "provider_status": provider_status,
             "status": local_status,
             "local_status": local_status,
-            "provider_status_changed_at": docusign_webhook_status_changed_at(payload),
+            "provider_status_changed_at": changed_at,
+            "provider_event_at": changed_at or now,
             "updated_at": now,
         }
         await database[DOCUMENT_REQUESTS_COLLECTION].update_one(

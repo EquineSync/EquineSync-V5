@@ -430,7 +430,7 @@ def test_a_named_completion_keeps_docusigns_event_time_for_ordering_only(on_mong
     async def scenario(db, send, audits):
         await send(named_event("envelope-completed", "2026-10-27T11:30:00Z"))
         row = await stored(db)
-        assert row["provider_event_generated_at"] == "2026-10-27T11:30:00Z"
+        assert row["provider_event_at"] == "2026-10-27T11:30:00Z"
         # Staleness still reads only the envelope's own status time, which this event did not carry.
         assert row["provider_status_changed_at"] == "2026-10-27T10:00:00Z"
     on_mongo(scenario, rows=[request_row()])
@@ -438,8 +438,42 @@ def test_a_named_completion_keeps_docusigns_event_time_for_ordering_only(on_mong
 
 def test_guardian_copies_order_by_docusigns_event_time_when_there_is_no_status_time():
     from core.guardian_envelopes import _completion_key
-    signed_first = {"provider_event_generated_at": "2026-10-27T11:00:00Z", "updated_at": "2026-10-27T12:05:00Z",
+    signed_first = {"provider_event_at": "2026-10-27T11:00:00Z", "updated_at": "2026-10-27T12:05:00Z",
                     "provider_envelope_id": "env-b"}
-    received_first = {"provider_event_generated_at": "2026-10-27T11:10:00Z", "updated_at": "2026-10-27T11:11:00Z",
+    received_first = {"provider_event_at": "2026-10-27T11:10:00Z", "updated_at": "2026-10-27T11:11:00Z",
                       "provider_envelope_id": "env-a"}
     assert _completion_key(signed_first) < _completion_key(received_first)
+
+
+def test_a_kept_send_time_never_orders_guardian_copies():
+    """Copies sent with the switch off keep their send times as status times; a
+    summary-less completion leaves those, so ordering must read the completion."""
+    from core.guardian_envelopes import _completion_key
+    sent_first_signed_last = {"provider_status_changed_at": "2026-10-27T10:00:00Z",
+                              "provider_event_at": "2026-10-27T12:00:00Z", "provider_envelope_id": "env-a"}
+    sent_last_signed_first = {"provider_status_changed_at": "2026-10-27T10:01:00Z",
+                              "provider_event_at": "2026-10-27T11:00:00Z", "provider_envelope_id": "env-b"}
+    assert _completion_key(sent_last_signed_first) < _completion_key(sent_first_signed_last)
+
+
+def test_a_summary_less_completion_after_a_status_time_records_when_it_completed(on_mongo):
+    async def scenario(db, send, audits):
+        # The row already carries a status time (10:00) from its send.
+        await send(named_event("envelope-completed", "2026-10-27T12:00:00Z"))
+        row = await stored(db)
+        assert row["provider_status_changed_at"] == "2026-10-27T10:00:00Z"
+        assert row["provider_event_at"] == "2026-10-27T12:00:00Z"
+    on_mongo(scenario, rows=[request_row()])
+
+
+def test_with_the_switch_off_the_applied_event_time_is_recorded_and_no_status_events_change_nothing(on_mongo, monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES")
+
+    async def scenario(db, send, audits):
+        for event in ("envelope-resent", "envelope-corrected"):
+            r = await send(named_event(event, "2026-10-27T10:30:00Z"))
+            assert r.json()["outcome"] == "no_status_change" and (await stored(db))["local_status"] == "sent"
+        r = await send(named_event("recipient-declined", "2026-10-27T11:00:00Z"))
+        assert r.json()["status"] == "declined"
+        assert (await stored(db))["provider_event_at"] == "2026-10-27T11:00:00Z"
+    on_mongo(scenario, rows=[request_row()])
