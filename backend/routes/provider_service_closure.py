@@ -86,7 +86,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await audit.record(action="provider_visit.words_withdrawn", user=user, request=request,
                                resource_type="provider_visit", resource_id=visit_id,
                                metadata={"horse_id": horse_id, "share_id": out["share"]["id"],
-                                         "result_version": out["share"]["result_version"]})
+                                         "result_version": out["share"]["result_version"],
+                                         "was_shown": out["was_shown"]})
         return out
 
     @router.get("/horses/{horse_id}/provider-visits/{visit_id}/closure", dependencies=gated)

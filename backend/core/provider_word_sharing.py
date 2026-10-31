@@ -232,6 +232,11 @@ async def share(db, user: Dict[str, Any], *, visit_id: str, horse_id: str, resul
             raise _conflict("provider_visit_approval_withdrawn", "This share was withdrawn. Share again.")
         return {"share": _view(again), "ledger": ledger, "replayed": True}
     await _tell_provider(db, moved, horse, shared=True)
+    if ledger in ("absent", "behind"):
+        # The ledger may have caught up while this share was pending (its heal skips pending shares): try again.
+        again = await ledger_share(db, await db[pv.COLLECTION].find_one({"id": visit_id}, {"_id": 0}) or {},
+                                   horse_id)
+        ledger = "shared" if again == "shared" else ledger   # still behind or absent: its next write takes it
     return {"share": _view(moved), "ledger": ledger, "replayed": False}
 
 
@@ -251,19 +256,23 @@ async def withdraw(db, user: Dict[str, Any], *, visit_id: str, horse_id: str) ->
             raise HTTPException(404, "Nothing is shared for this visit")
         await care.withdraw_approved_words(db, barn_id=last["barn_id"], visit_id=visit_id, horse_id=horse_id,
                                            approval_id=last["id"], withdrawn_by=last.get("withdrawn_by") or user["id"])
-        return {"share": _view(last), "withdrawn": False}   # already withdrawn: nothing changes here
+        return {"share": _view(last), "withdrawn": False, "was_shown": False}   # already withdrawn
     await care.withdraw_approved_words(db, barn_id=row["barn_id"], visit_id=visit_id, horse_id=horse_id,
                                        approval_id=row["id"], withdrawn_by=user["id"])
-    moved = await db[COLLECTION].find_one_and_update(
-        {"id": row["id"], "holds": True},
-        {"$set": {"status": WITHDRAWN, "withdrawn_by": user["id"], "withdrawn_at": _now()}, "$unset": {"holds": ""}},
-        projection={"_id": 0}, return_document=True)
-    if not moved:
+    change = {"status": WITHDRAWN, "withdrawn_by": user["id"], "withdrawn_at": _now()}
+    before = await db[COLLECTION].find_one_and_update(
+        {"id": row["id"], "holds": True}, {"$set": change, "$unset": {"holds": ""}},
+        projection={"_id": 0}, return_document=False)
+    if not before:
         again = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) or row
-        return {"share": _view(again), "withdrawn": False}   # another decider withdrew it first
-    if row.get("status") == ACTIVE:   # the provider was told of the share, so is told of its end
-        await _tell_provider(db, moved, horse, shared=False)
-    return {"share": _view(moved), "withdrawn": True}
+        return {"share": _view(again), "withdrawn": False, "was_shown": False}   # another decider withdrew it first
+    after = {**{k: v for k, v in before.items() if k != "holds"}, **change}
+    # As it stood when withdrawn (a retry may have activated it while Care answered): the provider told of the
+    # share is told of its end; a share that never stood was never announced.
+    was_shown = before.get("status") == ACTIVE
+    if was_shown:
+        await _tell_provider(db, after, horse, shared=False)
+    return {"share": _view(after), "withdrawn": True, "was_shown": was_shown}
 
 
 async def ledger_share(db, visit: Dict[str, Any], horse_id: str) -> Optional[str]:

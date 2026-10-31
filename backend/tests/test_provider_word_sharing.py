@@ -400,3 +400,59 @@ def test_on_a_group_visit_a_share_is_one_horses_words_only(client, isolated_app_
     assert bella["result"]["notes"] == WORDS["notes"]
     duke, text = managed(client, visit["id"], "ws-h3")
     assert "Duke's own note" not in text and "notes" not in duke["result"]
+
+
+# --- review round 2 -----------------------------------------------------------------------------------------------
+
+def test_a_share_that_activated_while_its_withdrawal_ran_still_gets_the_withdrawal_notice(
+        client, isolated_app_database, on, monkeypatch):
+    from core import care_provider_visits as care
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    _flaky(monkeypatch, "share_approved_words")
+    assert share(client, OWNER, visit, operation_id="ws-op-race-01").status_code == 409     # left pending
+    real = care.withdraw_approved_words
+
+    async def owner_retry_lands_meanwhile(mdb, **kw):
+        # The owner's retry activates the share (and announces it) while Care is answering the withdrawal.
+        await mdb.provider_visit_word_shares.update_one({"operation_id": "ws-op-race-01"},
+                                                        {"$set": {"status": "active"}})
+        await mdb.notifications.insert_one({"id": "ws-n-race", "user_id": VET,
+                                            "event_type": "provider_visit.words_shared"})
+        return await real(mdb, **kw)
+    monkeypatch.setattr(care, "withdraw_approved_words", owner_retry_lands_meanwhile)
+    out = withdraw(client, OWNER, visit)
+    assert out.status_code == 200 and out.json()["withdrawn"] is True and out.json()["was_shown"] is True
+    assert len(notices(db, "withdrawn")) == 1                            # told of the end, as of the start (lead L3)
+
+
+def test_a_share_that_activated_after_the_ledger_caught_up_reaches_the_ledger(
+        client, isolated_app_database, on, monkeypatch):
+    from fastapi import HTTPException
+    from core import care_provider_visits as care
+    seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    real, calls = care.share_approved_words, {"n": 0}
+
+    async def entry_not_there_yet(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise HTTPException(404, "This visit is not in the horse's care ledger")    # Care: no entry yet
+        return await real(*a, **k)
+    monkeypatch.setattr(care, "share_approved_words", entry_not_there_yet)
+    out = share(client, OWNER, visit)
+    assert out.status_code == 200 and out.json()["ledger"] == "shared" and calls["n"] == 2
+    assert WORDS["notes"] in str(ledger(client))
+
+
+def test_a_pending_share_withdrawn_is_audited_as_never_shown(client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    _flaky(monkeypatch, "share_approved_words")
+    assert share(client, OWNER, visit).status_code == 409
+    assert withdraw(client, OWNER, visit).json()["was_shown"] is False
+    row = db.audit_log.find_one({"action": "provider_visit.words_withdrawn"})
+    assert row and row["metadata"]["was_shown"] is False
