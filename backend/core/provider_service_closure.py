@@ -72,11 +72,11 @@ async def _decider_horse(db, user: Dict[str, Any], visit: Dict[str, Any], horse_
     return horse, who[user["id"]]
 
 
-def _follow_up(latest: Dict[str, Any]) -> Optional[str]:
+def _follow_up(latest: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     # Structured values only (founder, 31 Oct 2026 13:10Z: the provider's own words stay guarded and are shared
     # only at the owner's approval): the follow-up date, never the typed remaining-work text.
     due = latest.get("follow_up_due")
-    return f"Follow up by {due}." if isinstance(due, str) and due else None
+    return {"due_date": due, "services": []} if isinstance(due, str) and due else None
 
 
 async def _completed_at(db, visit: Dict[str, Any], mine: list, latest: Dict[str, Any]) -> str:
@@ -120,7 +120,7 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
                 completed_at=await _completed_at(db, visit, mine, latest),
                 # Structured values only: the visit's category (an enum) and the dates. The service label and
                 # what was performed are typed by the provider, so they stay guarded like the notes.
-                category=(visit.get("category") or "visit")[:60], services=[],
+                category=visit.get("category") if visit.get("category") in pv.CATEGORIES else "other", services=[],
                 result=None, follow_up=_follow_up(latest))
             return {"ledger": "recorded", "replayed": bool(out.get("replayed"))}
         if any(r.get("outcome") == "completed" for r in mine[:-1]):

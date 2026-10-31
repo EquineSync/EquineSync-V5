@@ -134,7 +134,7 @@ def test_the_follow_up_is_the_date_only_and_never_the_providers_own_words(client
     result(client, plan(client), outcome="completed", remaining_work="Recheck the left fore heel bulb",
            follow_up_due="2026-12-01")
     row = db.horse_provider_visit_entries.find_one({})
-    assert row["follow_up"] == "Follow up by 2026-12-01."
+    assert row["follow_up"] == {"due_date": "2026-12-01", "services": []}
     assert "heel bulb" not in str(row) and "heel bulb" not in str(ledger(client))
 
 
