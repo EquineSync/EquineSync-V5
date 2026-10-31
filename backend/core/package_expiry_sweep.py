@@ -71,7 +71,7 @@ async def sweep(db, *, now: Optional[datetime] = None, page: int = PAGE, limit: 
             # the purchase not due (its expiry was reset after the notice was lost) and so never tried.
             if result.get("notice_pending") or (row.get("expiry_notice_pending") and result["outcome"] == expiry.NOT_DUE):
                 counts[NOTICE_PENDING] += 1
-            if result["outcome"] == expiry.NOT_DUE:  # the selection should never pick one
+            if result["outcome"] == expiry.NOT_DUE:  # only a pending notice on a reset expiry should land here
                 logger.warning("package expiry sweep selected %s but apply_expiry found it not due", row["id"])
         except Exception:
             counts["error"] += 1

@@ -4,7 +4,7 @@ Real Mongo, a private database per test (Finance's harness); nothing pays anyone
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 import pytest
 
@@ -204,7 +204,9 @@ def test_a_notice_owed_on_a_purchase_whose_expiry_was_reset_shows_as_a_failure(_
     async def run(db):
         await db.trainer_package_purchases.insert_many([
             _purchase("tpp_reset", status="refunded", expiry_notice_pending=True),        # key unset by a terms change
-            _purchase("tpp_moved", expires_at=FUTURE, expiry_notice_pending=True)])       # expiry moved into the future
+            _purchase("tpp_moved", expires_at=FUTURE, expiry_notice_pending=True),       # expiry moved into the future
+            # No notice owed: selected (its offset text sorts before now) but not due, so not counted.
+            _purchase("tpp_offset", expires_at=(NOW + timedelta(hours=1)).astimezone(timezone(timedelta(hours=-5))).isoformat())])
         counts = await S.sweep(db, now=NOW)
-        assert counts == {X.NOT_DUE: 2, S.NOTICE_PENDING: 2} and S.failed(counts)
+        assert counts == {X.NOT_DUE: 3, S.NOTICE_PENDING: 2} and S.failed(counts)
     _scenario(run)
