@@ -135,7 +135,10 @@ def is_lessee_role(user: Dict[str, Any]) -> bool:
 
 
 def lessee_clause(user: Dict[str, Any]) -> Dict[str, Any]:
-    """The clause the owner-safe reads add to their ``$or`` lists."""
+    """Matches the horse's ``lessee_user_ids``, which keeps an expired lease
+    until the expiry pass runs. Not for deciding a read (FF-07-R004): use
+    ``leased_horse_ids`` / ``lessee_ids_clause``, or
+    ``provider_lessee_reads.is_active_lessee`` for one horse."""
     return {HORSE_FIELD: user.get("id")}
 
 
@@ -363,6 +366,10 @@ async def leased_horse_ids(db, user: Dict[str, Any], now: Optional[datetime] = N
     horses = await db.horses.find({HORSE_FIELD: uid}, {"_id": 0, "id": 1, "barn_id": 1}).to_list(500)
     if not horses:
         return []
+    # The same account rule as is_active_lessee: a suspended or ended account reads nothing.
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    if not principal_is_current(await db.users.find_one({"id": uid}, PRINCIPAL_STATUS_PROJECTION)):
+        return []
     issued = {(row.get("horse_id"), row.get("barn_id")) for row in await active_grants_for_user(db, user, now)}
     return sorted(h["id"] for h in horses if (h.get("id"), h.get("barn_id")) in issued)
 
@@ -381,8 +388,14 @@ async def active_lessee_ids(db, horse: Dict[str, Any], now: Optional[datetime] =
          "status": STATUS_ACTIVE}, {"_id": 0, "grantee_user_id": 1, "status": 1, "ends_at": 1}).to_list(200)
     current = now or now_utc()
     listed = set(horse.get(HORSE_FIELD) or [])
-    return sorted({r["grantee_user_id"] for r in rows
-                   if r.get("grantee_user_id") in listed and effective_status(r, current) == STATUS_ACTIVE})
+    ids = {r["grantee_user_id"] for r in rows
+           if r.get("grantee_user_id") in listed and effective_status(r, current) == STATUS_ACTIVE}
+    if not ids:
+        return []
+    # The same account rule as is_active_lessee: a lessee role on a current account.
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    people = await db.users.find({"id": {"$in": sorted(ids)}}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1}).to_list(len(ids))
+    return sorted(p["id"] for p in people if is_lessee_role(p) and principal_is_current(p))
 
 
 async def active_grants_for_user(db, user: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:

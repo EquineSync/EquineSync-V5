@@ -47,6 +47,8 @@ def test_an_expired_lease_stops_reading_at_its_end_without_the_expiry_pass(monke
     lessee, horse = fd08t.LESSEE, fd08t._horse(db)
     assert asyncio.run(lg.leased_horse_ids(db, lessee)) == ["h-bella"]
     assert asyncio.run(is_active_lessee(db, lessee, horse)) is True
+    before = fd08t._client(db, fd08t.OWNER).get("/api/horses/h-bella/leasee-grants").json()
+    assert before["active_lessee_user_ids"] == ["lessee-1"]
     monkeypatch.setattr("core.leasee_grants.now_utc", lambda: NOW + timedelta(days=4))
     assert fd08t._horse(db)["lessee_user_ids"] == ["lessee-1"]  # the expiry pass has not run
     assert asyncio.run(lg.leased_horse_ids(db, lessee)) == []
@@ -124,3 +126,33 @@ def test_the_granted_view_says_when_and_whether_a_section_was_cut_short():
     assert set(view["sections"]) >= {"medications", "vet_records", "injuries", "wellness", "farrier_history",
                                      "provider_visit_notes", "daily_checks", "alerts", "equipment",
                                      "service_providers"}
+
+
+def test_a_service_request_for_the_horse_ends_with_the_lease(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from core.service_editor_commands import authorize_horse
+    db = fd08t._db()
+    monkeypatch.setattr("core.leasee_grants.now_utc", lambda: NOW)
+    _leased(db, ends_at=NOW + timedelta(days=3))
+    lessee = {**fd08t.LESSEE}
+    assert asyncio.run(authorize_horse(db, lessee, "h-bella"))["id"] == "h-bella"
+    monkeypatch.setattr("core.leasee_grants.now_utc", lambda: NOW + timedelta(days=4))
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(authorize_horse(db, lessee, "h-bella"))
+    assert refused.value.status_code == 404
+
+
+def test_a_suspended_lessee_is_on_no_list_and_reads_nothing():
+    db = fd08t._db()
+    _leased(db)
+    next(u for u in db.users.rows if u["id"] == "lessee-1")["account_status"] = "suspended"
+    assert asyncio.run(lg.leased_horse_ids(db, fd08t.LESSEE)) == []
+    assert asyncio.run(lg.active_lessee_ids(db, fd08t._horse(db))) == []
+
+
+def test_the_owner_update_email_audience_reads_the_lease():
+    src = (BACKEND / "core" / "owner_update_email.py").read_text(encoding="utf-8")
+    fields = src.split("OWNER_FIELDS = (", 1)[1].split(")", 1)[0]
+    assert "lessee_user_ids" not in fields
+    assert "await fd08.active_lessee_ids(db, horse)" in src
