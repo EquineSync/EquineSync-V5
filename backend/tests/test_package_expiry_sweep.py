@@ -206,9 +206,28 @@ def test_a_lost_notice_is_resent_once_after_the_refund_moved_the_purchase_on(_re
     _scenario(run)
 
 
+def test_a_lost_notice_resent_on_a_reset_expiry_is_not_counted_as_owed(_require_mongo, on):
+    """A terms change after the notice was lost unsets the key and moves the expiry on, leaving
+    the notice pending. apply_expiry (#811) writes it first, then finds the purchase not due:
+    nothing is owed any more, so the pass does not fail."""
+    async def run(db):
+        await db.trainer_package_purchases.insert_one(_purchase("tpp_due", at_expiry="refund", refund_form="cash"))
+        assert await S.sweep(db, now=NOW) == {X.REFUND_DUE: 1}
+        await db.notifications.delete_many({})
+        await db.trainer_package_purchases.update_one(
+            {"id": "tpp_due"}, {"$set": {"expiry_notice_pending": True, "credit_expires_at": FUTURE},
+                                "$unset": {"expiry_applied_key": ""}})
+        counts = await S.sweep(db, now=NOW)
+        assert counts == {X.NOT_DUE: 1} and not S.failed(counts)
+        notes = await db.notifications.find({"event_type": "trainer_package.expiry_refund_due"}).to_list(5)
+        assert len(notes) == 1 and (await _row(db, "tpp_due"))["expiry_notice_pending"] is False
+        assert await S.sweep(db, now=NOW) == {}
+    _scenario(run)
+
+
 def test_a_notice_owed_on_a_purchase_whose_expiry_was_reset_shows_as_a_failure(_require_mongo, on):
-    """Review finding: a writer that changes the terms unsets expiry_applied_key; a notice lost
-    before that can no longer be resent, and must not pass silently every hour."""
+    """Review finding: a writer that changes the terms unsets expiry_applied_key; a pending notice
+    with no refund-due entry to write it from stays owed, and must not pass silently every hour."""
     async def run(db):
         await db.trainer_package_purchases.insert_many([
             _purchase("tpp_reset", status="refunded", expiry_notice_pending=True),        # key unset by a terms change
