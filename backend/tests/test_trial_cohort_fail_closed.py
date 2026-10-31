@@ -57,7 +57,7 @@ class _InviteLookupFails:
     def __getitem__(self, name): return getattr(self, name)
 
 
-def test_checkout_refuses_with_503_and_touches_no_stripe_when_the_invite_is_unreadable(monkeypatch):
+def test_checkout_refuses_with_503_and_touches_no_stripe_when_the_invite_is_unreadable(_require_mongo, monkeypatch):
     def no_stripe(*a, **k):
         raise AssertionError("no Stripe call may happen before the trial is decided")
     monkeypatch.setattr(S, "stripe_client", no_stripe)
