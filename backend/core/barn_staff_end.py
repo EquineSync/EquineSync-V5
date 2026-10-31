@@ -42,7 +42,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from core import audit, barn_scope
 from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATUS_ENDED, SOURCE_USERS_MIRROR,
                                       backfill_account_memberships_from_users)
-from core.tenancy import resolve_barn_id
+from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
 ENV_VAR = "IDENTITY_FEATURES"
 FEATURE = "barn_staff_end"
@@ -83,12 +83,24 @@ def _is_home_staff(person: Dict[str, Any], barn_id: str) -> bool:
 
 
 async def _staff_rows_here(db, person: Dict[str, Any], barn_id: str) -> List[str]:
+    return [r["id"] for r in await _staff_row_docs(db, person, barn_id) if r.get("id")]
+
+
+async def _staff_row_docs(db, person: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
     # Any staff row not already ended: a suspended or pending one too, so an
     # unsuspend later cannot bring staff access back.
-    rows = await db.account_memberships.find(
+    return await db.account_memberships.find(
         {"user_id": person["id"], "membership_status": {"$ne": MEMBERSHIP_STATUS_ENDED}, "role": {"$in": STAFF_ROLES},
-         "source": {"$ne": SOURCE_USERS_MIRROR}, **_in_barn(barn_id)}, {"_id": 0, "id": 1}).to_list(50)
-    return [r["id"] for r in rows if r.get("id")]
+         "source": {"$ne": SOURCE_USERS_MIRROR}, **_in_barn(barn_id)}, {"_id": 0, "id": 1, "role": 1}).to_list(50)
+
+
+async def _roles_here(db, person: Dict[str, Any], barn_id: str, here: str) -> set:
+    """The roles the person holds in this barn: the home role for home staff,
+    and their staff rows here (a co-owner or co-manager invited from elsewhere)."""
+    roles = {str(r.get("role") or "").strip().lower() for r in await _staff_row_docs(db, person, barn_id)}
+    if here == HOME_BARN:
+        roles.add(_role(person))
+    return roles
 
 
 async def membership_here(db, person: Dict[str, Any], barn_id: str) -> Optional[str]:
@@ -124,8 +136,10 @@ async def _is_last_management(db, person: Dict[str, Any], barn_id: str) -> bool:
     """Whether no other current management account would be left in the barn."""
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     roles = sorted(barn_scope.BARN_MANAGEMENT_ROLES)
+    # A legacy account with no barn_id belongs to the primary barn (resolve_barn_id).
+    in_barn = {"$or": [{"barn_id": barn_id}, {"barn_id": None}]} if barn_id == PRIMARY_BARN_ID else {"barn_id": barn_id}
     others = {u["id"] for u in await db.users.find(
-        {"barn_id": barn_id, "role": {"$in": roles}, "id": {"$ne": person["id"]},
+        {**in_barn, "role": {"$in": roles}, "id": {"$ne": person["id"]},
          "workspace": {"$ne": "private"}}, PRINCIPAL_STATUS_PROJECTION).to_list(100) if principal_is_current(u)}
     for row in await db.account_memberships.find(
             {"membership_status": MEMBERSHIP_STATUS_ACTIVE, "role": {"$in": roles}, "user_id": {"$ne": person["id"]},
@@ -190,10 +204,12 @@ async def end_barn_staff_membership(db, *, person: Dict[str, Any], barn_id: str,
     # The stored account, not the caller's copy: a request-resolved user carries
     # "primary" for a legacy row with no barn_id and an active-barn overlay.
     person = await db.users.find_one({"id": (person or {}).get("id")}, {"_id": 0, "password_hash": 0}) if (person or {}).get("id") else None
-    if not person or person["id"] == actor.get("id"):
+    if not person:
+        raise LookupError("No such account")
+    if person["id"] == actor.get("id"):
         raise PermissionError("Ending your own staff membership is not done here")
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1, "created_by": 1}) or {}
-    if _role(person) == "barn_owner" or person["id"] in {barn.get("owner_user_id"), barn.get("created_by")}:
+    if person["id"] in {barn.get("owner_user_id"), barn.get("created_by")}:
         raise PermissionError("The barn's owner cannot be ended as staff")
 
     stamp = (now or datetime.now(timezone.utc)).isoformat()
@@ -205,7 +221,11 @@ async def end_barn_staff_membership(db, *, person: Dict[str, Any], barn_id: str,
     if not here:
         return {"outcome": NOT_A_MEMBER, "membership_here": None, "ended_membership_ids": [],
                 "moved_to_private_workspace": False, "grants": {}, "sessions_ended": False}
-    if not resuming and _role(person) in barn_scope.BARN_MANAGEMENT_ROLES and await _is_last_management(db, person, barn_id):
+    # The roles they hold in this barn decide, not their home role in another one.
+    held = await _roles_here(db, person, barn_id, here)
+    if "barn_owner" in held:
+        raise PermissionError("The barn's owner cannot be ended as staff")
+    if not resuming and held & barn_scope.BARN_MANAGEMENT_ROLES and await _is_last_management(db, person, barn_id):
         raise PermissionError("The barn's last management account cannot be ended")
 
     moved = sessions_ended = False
@@ -231,6 +251,12 @@ async def end_barn_staff_membership(db, *, person: Dict[str, Any], barn_id: str,
             from auth_security import revoke_all_user_refresh_tokens
             await revoke_all_user_refresh_tokens(db, person["id"])
             sessions_ended = True
+        else:
+            # A resume after a revoke that failed: only tokens issued before the
+            # move's session_version bump; a sign-in since then is theirs.
+            await db.refresh_tokens.update_many(
+                {"user_id": person["id"], "revoked": False, "session_version": {"$lt": int(person.get("session_version") or 0)}},
+                {"$set": {"revoked": True}})
         await backfill_account_memberships_from_users(db, users=[person])
     done = await _finish(db, person, barn_id, actor, stamp, ended_by)
     await audit.record(

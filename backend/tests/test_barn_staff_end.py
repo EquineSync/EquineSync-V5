@@ -241,3 +241,55 @@ def test_grants_in_this_barn_follow_the_grantor_rule_and_owner_grants_stay(db):
     assert {g["id"]: g["status"] for g in db.delegations.find({})} == {
         "d-from": "revoked", "d-to": "revoked", "d-other": "active"}
     assert db.horse_access_grants.find_one({"id": "lease-1"})["status"] == "active"  # owner horse grants untouched
+
+
+def test_the_guards_read_the_roles_held_in_this_barn_not_the_home_role(db):
+    # A barn owner of another barn, invited here as a groom: ended here like any groom.
+    db.users.insert_one({"id": "owner-elsewhere", "role": "barn_owner", "barn_id": OTHER, "workspace": "barn",
+                         "email": "oe@example.test"})
+    db.account_memberships.insert_one(_staff_row("m-oe-groom", "owner-elsewhere", BARN, "groom"))
+    assert _end(db, "owner-elsewhere")["ended_membership_ids"] == ["m-oe-groom"]
+    # A co-owner invited from elsewhere holds barn_owner here: refused.
+    db.account_memberships.insert_one(_staff_row("m-co-owner", "trainer-2", BARN, "barn_owner"))
+    with pytest.raises(PermissionError):
+        _end(db, "trainer-2")
+
+
+def test_a_co_manager_from_elsewhere_counts_for_the_last_management_check(db):
+    db.account_memberships.insert_one(_staff_row("m-tr2-mgr", "trainer-2", BARN, "barn_manager"))
+    for uid in ("owner-e", "mgr-2"):
+        db.users.update_one({"id": uid}, {"$set": {"account_status": "suspended"}})
+    # mgr-e (home) and trainer-2 (invited manager) are the current management; ending one leaves the other.
+    assert _end(db, "trainer-2")["outcome"] == "ended"
+
+
+def test_a_legacy_primary_manager_can_be_ended_while_another_legacy_manager_stays(db):
+    db.users.insert_many([{"id": "lm-1", "role": "barn_manager", "email": "lm1@example.test"},
+                          {"id": "lm-2", "role": "admin", "email": "lm2@example.test"},
+                          {"id": "lm-3", "role": "barn_manager", "email": "lm3@example.test"}])
+    out = _end(db, "lm-1", actor={"id": "lm-2", "role": "admin", "barn_id": "primary"}, barn="primary")
+    assert (out["outcome"], out["moved_to_private_workspace"]) == ("ended", True)
+
+
+def test_an_unknown_account_is_not_found(db):
+    with pytest.raises(LookupError):
+        _end(db, "nobody-here")
+
+
+def test_a_resume_revokes_only_tokens_from_before_the_move(db, monkeypatch):
+    real = bse.backfill_account_memberships_from_users
+    import auth_security
+
+    async def revoke_fails(*a, **k):
+        raise RuntimeError("revoke down")
+    monkeypatch.setattr(auth_security, "revoke_all_user_refresh_tokens", revoke_fails)
+    with pytest.raises(RuntimeError):
+        _end(db, "groom-h")
+    monkeypatch.setattr(auth_security, "revoke_all_user_refresh_tokens", lambda *a, **k: None)
+    assert db.refresh_tokens.find_one({"token_hash": "x"})["revoked"] is False  # the revoke failed
+    db.refresh_tokens.update_one({"token_hash": "x"}, {"$set": {"session_version": 2}})
+    db.refresh_tokens.insert_one({"user_id": "groom-h", "revoked": False, "token_hash": "fresh", "session_version": 3})
+    assert _end(db, "groom-h")["outcome"] == "ended"
+    assert db.refresh_tokens.find_one({"token_hash": "x"})["revoked"] is True
+    assert db.refresh_tokens.find_one({"token_hash": "fresh"})["revoked"] is False
+    assert real is bse.backfill_account_memberships_from_users
