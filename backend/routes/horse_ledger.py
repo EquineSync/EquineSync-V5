@@ -1615,8 +1615,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     # Staff roles that may CREATE a daily check (hybrid gate). PATCH is
     # restricted further to the original author or admin/barn_manager.
-    _STAFF_CREATE_ROLES = {"admin", "barn_manager", "groom", "trainer",
-                           "vet", "staff"}
+    # The barn's staff record daily checks: every barn staff role (barn_scope.BARN_STAFF_ROLES, so a barn owner
+    # running their own barn and a working student too, as everywhere else in Care), plus the vet and staff roles
+    # this gate always admitted.
+    _STAFF_CREATE_ROLES = set(barn_scope.BARN_STAFF_ROLES) | {"vet", "staff"}
 
     def _require_check_creator(user, horse):
         role = (user.get("role") or "").strip().lower()

@@ -50,9 +50,9 @@ const SECTION_LABELS = {
 
 const MUTATOR_ROLES = new Set(["admin", "barn_manager"]);
 
-// Phase HorseOps-1C — any same-barn staff role may create a daily check.
-// PATCH is further restricted (author or manager) by the backend.
-const STAFF_ROLES = new Set(["admin", "barn_manager", "groom", "trainer",
+// Phase HorseOps-1C — any same-barn staff role may create a daily check (a barn owner and a working student too,
+// as the backend's barn staff set). PATCH is further restricted (author or manager) by the backend.
+const STAFF_ROLES = new Set(["admin", "barn_owner", "barn_manager", "groom", "trainer", "working_student",
                               "vet", "staff"]);
 
 const CHECK_TYPE_LABELS = {
