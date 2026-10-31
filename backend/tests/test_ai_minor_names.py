@@ -115,3 +115,35 @@ def test_review_cases_are_withheld_exactly(riders, words, expected):
 ])
 def test_names_are_never_split_into_marks_or_jamo(riders, words):
     assert redactor(riders)(words, None) == words
+
+
+# Second review (31 Oct): withheld on main and lost in the first redesign, or over-redacted by it.
+@pytest.mark.parametrize("riders,words,expected", [
+    ([{"full_name": "O´Neil"}], "Neil came", f"{THE_RIDER} came"),                    # ´ folds to a separator
+    ([{"full_name": "Mary－Jane Lowe"}], "Mary came, Jane came", f"{THE_RIDER} came, {THE_RIDER} came"),
+    ([{"full_name": "O＇Neil"}], "Neil came", f"{THE_RIDER} came"),
+    ([{"full_name": "김 지수"}], "김 코치 김 came", f"{THE_RIDER} 코치 {THE_RIDER} came"),  # one-syllable family name
+    ([{"full_name": "이 수"}], "수 came", f"{THE_RIDER} came"),
+    ([{"full_name": "Lowe, Mia"}], "Lowe came", f"{THE_RIDER} came"),                 # comma, quotes, brackets
+    ([{"full_name": 'Mia "Mimi" Lowe'}], "Mimi came", f"{THE_RIDER} came"),
+    ([{"full_name": "Mia (Mimi) Lowe"}], "Mimi came", f"{THE_RIDER} came"),
+    ([{"full_name": "山田さくら"}], "さくらさん 山田さん", f"{THE_RIDER}さん {THE_RIDER}さん"),  # Han and kana runs
+])
+def test_second_review_cases_are_withheld(riders, words, expected):
+    assert redactor(riders)(words, None) == expected
+
+
+@pytest.mark.parametrize("riders,words", [
+    ([{"full_name": "ひかり"}], "しっかり練習した ばかりです"),   # kana names are never halved
+    ([{"full_name": "あおい"}], "おいしいご飯"),
+    ([{"full_name": "さくら"}], "いくらですか"),
+    ([{"full_name": "エミリー"}], "リーダーが来た"),
+    ([{"full_name": "J. Smith"}], "Just a test, J came"),        # a Latin initial is never a piece
+])
+def test_kana_names_and_initials_do_not_break_ordinary_text(riders, words):
+    assert redactor(riders)(words, None) == words
+
+
+def test_a_halfwidth_voiced_kana_is_one_letter():
+    """ﾀﾞ is one letter as matched, so it is a whole-word piece, never a free one-letter piece."""
+    assert redactor([{"full_name": "ﾀﾞ"}])("タ ダ came", None) == f"{THE_RIDER} {THE_RIDER} came"

@@ -34,19 +34,25 @@ _NO_SPACE_RANGES = ("\u0e00-\u0eff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u3005-
                     "\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff"
                     "\uff66-\uff9f\U00020000-\U0002fa1f")
 NO_SPACE = re.compile(f"[{_NO_SPACE_RANGES}]")
-# One character per syllable (Han, Kana, Hangul syllables): only these names are split by character.
-_SYLLABIC = re.compile("[\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff"
-                       "\U00020000-\U0002fa1f]")
-# Between the parts of a name: spaces, hyphens, apostrophes, dots and the interpuncts (・ ･ · ‧).
-_SEPARATORS = r"[\s\-'\u2019.\u00b7\u2027\u30fb\uff65]+"
+# Han and Hangul syllables: a family name and a given name written together are split by character.
+# Kana is not (most kana names are a given name alone, and their halves are ordinary words).
+_SYLLABIC = re.compile("[\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0002fa1f]")
+# Runs of one kind inside a part: Han (with 々〆〇), kana, other no-space scripts, and spaced scripts.
+_RUNS = re.compile("[\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]+"
+                   "|[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]+"
+                   f"|[{_NO_SPACE_RANGES}]+|[^{_NO_SPACE_RANGES}]+")
+# Between the parts of a name: spaces, hyphens, apostrophes, dots, commas, brackets, quotes and the
+# interpuncts (・ ･ · ‧ 、 「」『』). Split before and after folding, so a look-alike (´, ＇, －) separates too.
+_SEPARATORS = r"[\s\-'\u2019.,()\[\]\"\u201c\u201d\u00b7\u2027\u30fb\uff65\u3001\u300c-\u300f]+"
 # The edge a spaced-script name needs: a word character of a spaced script. Text in a no-space script is
 # not such an edge, so "Miaさん" or "Lowe先生" still withholds the name.
 _EDGE = f"[^\\W{_NO_SPACE_RANGES}]"
 
 
 def _letters(piece: str) -> int:
-    """Characters that are not combining marks: a Thai vowel or tone mark does not make a name longer."""
-    return sum(1 for c in piece if not unicodedata.combining(c))
+    """Letters as matched: folded (a halfwidth ﾀﾞ is one letter) and recomposed (a Hangul syllable is one
+    letter, not its jamo), without combining marks (a Thai vowel or tone mark does not lengthen a name)."""
+    return sum(1 for c in unicodedata.normalize("NFC", plain(piece)) if not unicodedata.combining(c))
 
 
 def _name_pieces(name: str):
@@ -56,15 +62,18 @@ def _name_pieces(name: str):
     Only pieces of two or more letters, besides the whole name."""
     name = unicodedata.normalize("NFC", name)
     pieces = {name}
-    for part in re.split(_SEPARATORS, name):
-        pieces.add(part)
-        pieces.update(m.group(0) for m in re.finditer(f"[{_NO_SPACE_RANGES}]+|[^{_NO_SPACE_RANGES}]+", part))
+    for whole in (name, unicodedata.normalize("NFC", plain(name))):
+        for part in re.split(_SEPARATORS, whole):
+            pieces.add(part)
+            pieces.update(m.group(0) for m in _RUNS.finditer(part))
     for part in list(pieces):
         if 3 <= len(part) <= 6 and all(_SYLLABIC.match(c) for c in part):
             for k in (1, 2, 3):
                 if k < len(part):
                     pieces.update((part[:k], part[k:]))
-    return {p for p in pieces if p and (p == name or _letters(p) >= 2)}
+    # A one-letter part is kept only in a no-space script, where it is a whole-word piece (김, 花);
+    # a one-letter part in a spaced script (an initial) would take every such letter.
+    return {p for p in pieces if p and (p == name or _letters(p) >= 2 or NO_SPACE.search(plain(p)))}
 
 
 def _folded(value: str):
