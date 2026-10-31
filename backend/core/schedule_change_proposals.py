@@ -3,6 +3,14 @@
 The immutable, author-scoped proposal is an operational agreement record, not
 an applied schedule. Current authority is checked on every read. Draft inputs
 stay in the existing encrypted input-recovery store; no retention is invented.
+
+Apply (FF-38-R007, AI package T4, founder A23), behind
+``AI_FEATURES=assistant_lesson_schedule``: the lesson's own trainer applies a
+held proposal with one confirmation. The whole context is rechecked
+(core/lesson_conflicts via the domain context) and the move is refused while any
+guardian, arena or participant blocker stands; there is no override on this
+path. The move is the scheduling route's own write, recorded as AI-proposed and
+trainer-applied. Nothing is sent and the arena booking is not moved.
 """
 from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
@@ -61,6 +69,21 @@ class Selection(BaseModel):
         return value.strip()
 
 
+class Apply(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    context_version: str = Field(pattern=r'^[a-f0-9]{64}$')
+    confirm_apply: bool = Field(strict=True)
+
+
+AGREEMENT = 'scheduling_agreement_required'  # applying is that agreement, by the trainer
+APPLY_BASIS = 'ai_proposed_trainer_applied'
+
+
+def apply_enabled():
+    from core import ai_features
+    return ai_features.enabled(ai_features.ASSISTANT_LESSON_SCHEDULE)
+
+
 class Confirm(Selection):
     request_id: str = Field(min_length=8, max_length=100, pattern=r'^[A-Za-z0-9_-]+$')
     expected_output_version: str = Field(pattern=r'^[a-f0-9]{64}$')
@@ -96,8 +119,8 @@ def candidate_projection(candidate):
 
 
 class Proposals:
-    def __init__(self, db, domain_context):
-        self.db, self.domain_context = db, domain_context
+    def __init__(self, db, domain_context, apply_move=None):
+        self.db, self.domain_context, self.apply_move = db, domain_context, apply_move
 
     async def job(self, actor, job_id):
         from routes.ai_assistant import _output_version
@@ -217,3 +240,76 @@ class Proposals:
             result.append(row)
         await authorize(self.db, user)
         return {'proposals': result}
+
+    async def _applicable(self, user, proposal_id):
+        """The held proposal and its lesson, for the lesson's own (teaching) trainer only."""
+        from core.schedule_participant_availability import effective_participants
+        if not apply_enabled():
+            fail('Not found.', 404)
+        actor, _ = await authorize(self.db, user)
+        if actor.get('role') != 'trainer':
+            fail("Applying a proposal is for the lesson's own trainer.", 403)
+        row = await self.db[COLLECTION].find_one({'_id': proposal_id, 'actor_id': actor['id'], 'barn_id': resolve_barn_id(actor)})
+        if not row:
+            fail('This proposal is unavailable.', 404)
+        lesson = await self.db.lessons.find_one(barn_filter(actor, {'id': row['lesson_id']}), {'_id': 0})
+        # Never another trainer's lesson: not a covered trainer's, not one a substitute now teaches.
+        if not lesson or effective_participants(lesson).get('trainer') != actor['id']:
+            fail('This lesson is unavailable in your current scheduling scope.', 404)
+        return actor, row, lesson
+
+    async def _current(self, user, row):
+        view = await self.context(user, Selection.model_validate(row['reviewed_context']['selection']))
+        return view, [b for b in view['blockers'] if b != AGREEMENT]
+
+    async def apply_view(self, user, proposal_id):
+        actor, row, lesson = await self._applicable(user, proposal_id)
+        view, blockers = await self._current(user, row)
+        return {'proposal_id': row['id'], 'state': row['state'], 'context_version': view['context_version'],
+                'selection': view['selection'], 'lesson': view['lesson'], 'guardian': view['guardian'], 'arena': view['arena'],
+                'participants': view.get('participants'), 'blockers': blockers,
+                'can_apply': row['state'] == 'held_for_agreement' and not blockers, 'arena_booking_moved': False}
+
+    async def apply(self, user, proposal_id, body, request):
+        from core.barn_clock import barn_zone
+        actor, row, lesson = await self._applicable(user, proposal_id)
+        if row['state'] == 'applied':
+            if row.get('applied_context_version') == body.context_version:
+                return {'proposal': await self.receipt(user, row['request_id']), 'replayed': True, 'arena_booking_moved': False}
+            fail('This proposal was already applied.')
+        if row['state'] != 'held_for_agreement':
+            fail('Only a held proposal can be applied.')
+        if body.confirm_apply is not True:
+            fail('Confirm the exact change before applying it.', 422)
+        view, blockers = await self._current(user, row)
+        if view['context_version'] != body.context_version:
+            fail('The lesson, schedule or agreement state changed. Review the current proposal before applying.')
+        if blockers:
+            raise HTTPException(409, {'code': 'schedule_conflict_review_required', 'blockers': blockers,
+                                      'guardian': view['guardian'], 'arena': view['arena'],
+                                      'participants': view.get('participants'),
+                                      'message': 'Resolve every conflict before applying. This path has no override.'}, headers=PRIVATE)
+        selection = view['selection']
+        zone = await barn_zone(self.db, resolve_barn_id(actor))
+        local = datetime.combine(date.fromisoformat(selection['proposed_date']), time.fromisoformat(selection['proposed_time']), zone)
+        start_time = local.astimezone(timezone.utc).isoformat()
+        # Claim the proposal before the move, so a second press cannot move the lesson twice.
+        claimed = await self.db[COLLECTION].update_one({'_id': row['_id'], 'state': 'held_for_agreement'},
+                                                       {'$set': {'state': 'applying', 'applying_at': datetime.now(timezone.utc).isoformat()}})
+        if not claimed.matched_count:
+            fail('This proposal changed. Review it before applying.')
+        provenance = {'basis': APPLY_BASIS, 'proposal_id': row['id'], 'job_id': selection['job_id'],
+                      'output_version': view['output_version'], 'context_version': view['context_version']}
+        try:
+            moved = await self.apply_move(actor, lesson, start_time=start_time, duration_min=selection['duration_min'],
+                                          reason=selection['reason'], request=request, provenance=provenance)
+        except BaseException:
+            await self.db[COLLECTION].update_one({'_id': row['_id'], 'state': 'applying'},
+                                                 {'$set': {'state': 'held_for_agreement'}, '$unset': {'applying_at': ''}})
+            raise
+        await self.db[COLLECTION].update_one({'_id': row['_id'], 'state': 'applying'}, {'$set': {
+            'state': 'applied', 'applied_at': datetime.now(timezone.utc).isoformat(), 'applied_by': actor['id'],
+            'applied_context_version': view['context_version'], 'applied_start_time': start_time,
+            'calendar_changed': True, 'basis': APPLY_BASIS}})
+        return {'proposal': await self.receipt(user, row['request_id']), 'lesson': {k: moved.get(k) for k in ('id', 'start_time', 'duration_min')},
+                'arena_booking_moved': False, 'messages_sent': False}
