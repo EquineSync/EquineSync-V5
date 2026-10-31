@@ -121,6 +121,7 @@ def test_the_owner_and_a_guardian_can_ask_the_provider_a_question(client, isolat
     msg = db.messages.find_one({"id": out.json()["message_id"]})
     assert msg["to_user_id"] == VET and msg["from_user_id"] == OWNER and msg["provider_visit_id"] == VISIT
     assert msg["horse_id"] == "sc-h1" and msg["body"] == "Was the booster included?"
+    assert not msg.get("provider_message")          # not a provider-sent message (their sent review)
     g = client.post(f"/api/horses/sc-h2/provider-visits/{VISIT}/question", headers=h(GUARD),
                     json={"text": "When will Pip be seen?"})
     assert g.status_code == 200, g.text
@@ -196,3 +197,64 @@ def test_a_guardian_without_communication_authority_is_held_by_the_send_path(cli
                       json={"text": "When will Pip be seen?"})
     assert out.status_code == 403                    # the one send path's guardian gate applies
     assert db.messages.count_documents({"provider_visit_id": VISIT}) == 0
+
+
+@pytest.mark.parametrize("statuses,expected", [
+    (["open"], "open"), (["overdue"], "open"), (["paid"], "settled"), (["refunded"], "settled"),
+    (["void"], "not_invoiced"), (["void", "paid"], "settled"), (["paid", "open"], "open")])
+def test_the_money_state_follows_the_invoices(client, isolated_app_database, on, statuses, expected):
+    db = seed(isolated_app_database)
+    db.provider_invoices.delete_many({})
+    for n, st in enumerate(statuses):
+        db.provider_invoices.insert_one({"id": f"pinv_m{n}", "provider_user_id": VET, "horse_id": "sc-h1",
+                                         "owner_id": OWNER, "provider_visit_id": VISIT, "status": st, "total": 50.0,
+                                         "created_at": f"2026-10-2{n}T00:00:00+00:00"})
+    assert closure(client, OWNER).json()["money"]["state"] == expected
+
+
+def test_a_bank_payment_on_its_way_reads_processing(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.provider_invoices.update_one({"id": "pinv_sc1"}, {"$set": {"settlement_status": "processing"}})
+    assert closure(client, OWNER).json()["money"]["state"] == "processing"
+
+
+def test_a_later_owner_sees_no_earlier_owners_bills_or_concerns(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.dispute_cases.insert_one({"id": "dc_old", "kind": "service_complaint", "visit_id": VISIT, "horse_id": "sc-h1",
+                                 "opened_by": "sc-old-owner", "status": "submitted", "created_at": "2026-10-21"})
+    db.provider_invoices.update_one({"id": "pinv_sc1"}, {"$set": {"owner_id": "sc-old-owner"}})
+    body = closure(client, OWNER).json()
+    assert body["money"] == {"state": "not_invoiced", "invoices": []} and body["concerns"] == []
+
+
+def test_an_invoice_created_with_the_switch_on_names_the_visit(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    out = client.post("/api/service-provider/invoices", headers=h(VET),
+                      json={"horse_id": "sc-h1", "visit_id": VISIT,
+                            "items": [{"description": "Vaccines", "quantity": 1, "unit_amount": 80.0, "amount": 80.0}]})
+    assert out.status_code == 200, out.text
+    inv = db.provider_invoices.find_one({"id": out.json()["id"]})
+    assert inv["provider_visit_id"] == VISIT
+    assert out.json()["id"] in [i["id"] for i in closure(client, OWNER).json()["money"]["invoices"]]
+
+
+def test_a_concern_replays_and_a_guardian_or_minor_is_told_to_ask_instead(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    body = {"summary": "Two vaccines recorded, one given.", "operation_id": "sc-op-1"}
+    first = client.post(f"/api/horses/sc-h1/provider-visits/{VISIT}/concern", headers=h(OWNER), json=body)
+    again = client.post(f"/api/horses/sc-h1/provider-visits/{VISIT}/concern", headers=h(OWNER), json=body)
+    assert first.status_code in (200, 201) and again.json()["id"] == first.json()["id"]
+    assert db.dispute_cases.count_documents({"visit_id": VISIT}) == 1
+    assert client.post(f"/api/horses/sc-h2/provider-visits/{VISIT}/concern", headers=h(GUARD),
+                       json={"summary": "x"}).status_code == 409
+    assert client.post(f"/api/horses/sc-h2/provider-visits/{VISIT}/concern", headers=h(KID),
+                       json={"summary": "x"}).status_code == 404
+
+
+def test_an_owner_named_through_an_owner_record_is_told_to_ask_instead(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "own-sc", "barn_id": BARN, "user_id": OWNER})
+    db.horses.update_one({"id": "sc-h1"}, {"$set": {"owner_id": "own-sc"}})
+    assert closure(client, OWNER).status_code == 200
+    assert client.post(f"/api/horses/sc-h1/provider-visits/{VISIT}/concern", headers=h(OWNER),
+                       json={"summary": "x"}).status_code == 409

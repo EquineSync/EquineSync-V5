@@ -24,7 +24,7 @@ class QuestionIn(BaseModel):
 
 
 class ConcernIn(BaseModel):
-    summary: str = Field(..., min_length=1, max_length=4000)
+    summary: str = Field(..., min_length=1, max_length=2000)   # the dispute intake keeps 2000
     operation_id: Optional[str] = Field(None, max_length=120)
 
 

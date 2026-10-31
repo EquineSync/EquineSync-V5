@@ -33,8 +33,10 @@ from core import provider_visits as pv
 
 FEATURE = "service_closure"
 MAX_QUESTION = 4000
-SETTLED = ("paid", "refunded", "void")
-INVOICE_FIELDS = ("id", "status", "total", "due_date", "created_at", "paid_at", "voided_at", "refunded_amount")
+SETTLED = ("paid", "refunded")
+INVOICE_FIELDS = ("id", "status", "total", "due_date", "created_at", "paid_at", "voided_at",
+                  "refunded_amount_cents", "settlement_status")
+IN_FLIGHT = ("processing", "awaiting_authorization")   # a bank payment started and not yet settled
 
 
 def enabled(env=None) -> bool:
@@ -82,15 +84,23 @@ async def closure(db, user: Dict[str, Any], visit_id: str, horse_id: str) -> Dic
     own = next((v for v in await pv.for_horse(db, horse, owner=True) if v.get("id") == visit_id), None)
     if own is None:
         raise HTTPException(404, "Visit not found")
+    # Only the reader's own money and concerns: invoices billed to them (or to the minor they act for) or
+    # that they pay, and cases they filed. A later owner never sees an earlier owner's bills or cases.
+    billed_to = [i for i in (user.get("id"), acting_for) if i]
     invoices = await db.provider_invoices.find(
-        {"provider_visit_id": visit_id, "horse_id": horse_id}, {"_id": 0, **{f: 1 for f in INVOICE_FIELDS}}
-    ).sort("created_at", 1).to_list(50)
+        {"provider_visit_id": visit_id, "horse_id": horse_id,
+         "$or": [{"owner_id": {"$in": billed_to}}, {"payer_user_id": user.get("id")}]},
+        {"_id": 0, **{f: 1 for f in INVOICE_FIELDS}}).sort("created_at", 1).to_list(50)
     concerns = await db.dispute_cases.find(
-        {"visit_id": visit_id, "horse_id": horse_id}, {"_id": 0, "id": 1, "kind": 1, "status": 1, "created_at": 1}
-    ).sort("created_at", 1).to_list(50)
-    # Money from the invoices alone: open while any is unpaid; settled once each is paid, refunded or void.
-    money = "not_invoiced" if not invoices else (
-        "open" if any(i.get("status") not in SETTLED for i in invoices) else "settled")
+        {"visit_id": visit_id, "horse_id": horse_id, "opened_by": user.get("id")},
+        {"_id": 0, "id": 1, "kind": 1, "status": 1, "created_at": 1}).sort("created_at", 1).to_list(50)
+    # Money from the invoices alone (a void one bills nothing): open while any is unpaid, processing while a
+    # bank payment is on its way, settled once each is paid or refunded.
+    live = [i for i in invoices if i.get("status") != "void"]
+    unpaid = [i for i in live if i.get("status") not in SETTLED]
+    money = ("not_invoiced" if not live else
+             "settled" if not unpaid else
+             "processing" if all(i.get("settlement_status") in IN_FLIGHT for i in unpaid) else "open")
     return {"visit_id": visit_id, "horse_id": horse_id, "acting_for": acting_for,
             "service": {"state": own.get("state"), "closed": own.get("state") == "completed", "visit": own},
             "money": {"state": money, "invoices": invoices},
@@ -110,8 +120,8 @@ async def ask_question(db, user: Dict[str, Any], visit_id: str, horse_id: str, t
     subject = f"Question about the {visit.get('service') or 'visit'} for {horse.get('name') or 'your horse'}"
     doc = {"to_user_id": provider_id, "subject": subject[:200], "body": body, "visibility": "provider",
            "participant_user_ids": [provider_id, user["id"]], "horse_id": horse["id"],
-           "horse_name": horse.get("name"), "provider_user_id": provider_id, "provider_message": True,
-           "provider_visit_id": visit_id}
+           "horse_name": horse.get("name"), "provider_visit_id": visit_id}
+    # Not "provider_message": that marks a message the provider sent (their sent review and editor inventory).
     sent = await compose_message(db, user, doc, request, new_id=lambda: str(uuid.uuid4()),
                                  barn_id=horse.get("barn_id"))
     return {"message_id": sent.get("id"), "visit_id": visit_id, "horse_id": horse_id}
@@ -119,12 +129,18 @@ async def ask_question(db, user: Dict[str, Any], visit_id: str, horse_id: str, t
 
 async def raise_concern(db, user: Dict[str, Any], visit_id: str, horse_id: str, summary: Any,
                         operation_id: Optional[str] = None) -> Dict[str, Any]:
-    """A service complaint about this visit on the dispute intake, linked to it."""
+    """A service complaint about this visit on the dispute intake, linked to it. The intake decides who may
+    file: today an owner named on the horse itself. A guardian (the intake has no guardian path yet) or an
+    owner named only through an owner record is told so here, rather than meeting the intake's 404."""
     from core import dispute_cases
+    from core.leasee_grants import is_owner_of
     visit = await _visit(db, visit_id)
-    await _decider_horse(db, user, visit, horse_id)
+    horse, acting_for = await _decider_horse(db, user, visit, horse_id)
     if not dispute_cases.enabled():
         raise HTTPException(409, "Concerns are not open yet.")
+    if acting_for or not is_owner_of(user, horse):
+        raise HTTPException(409, "A concern is filed by the owner named on the horse; ask a question instead "
+                                 "for now.")
     return await dispute_cases.open_case(db, user, {"kind": "service_complaint", "visit_id": visit_id,
                                                     "horse_id": horse_id, "summary": summary,
                                                     "operation_id": operation_id})
