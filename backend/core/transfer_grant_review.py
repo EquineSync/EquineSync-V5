@@ -19,6 +19,7 @@ Nothing is deleted; each grant's history records the hold and the decision.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -26,6 +27,8 @@ from typing import Any, Dict, List, Optional
 from core import audit, hlc_features
 from core import horse_ledger_grants as hlg
 from core import leasee_grants as fd08
+
+logger = logging.getLogger(__name__)
 
 STATUS_HELD = fd08.STATUS_HELD
 HOLDABLE = (fd08.STATUS_ACTIVE, fd08.STATUS_PENDING)
@@ -55,16 +58,23 @@ async def _notify(db, user_id: str, *, event_type: str, title: str, summary: str
 
 
 async def hold_prior_owner_grants(db, *, horse: Dict[str, Any], transfer_id: str, new_owner_id: str,
-                                  now: Optional[datetime] = None) -> int:
-    """Hold every active or pending grant on the horse for the new owner. Safe to
-    repeat: a held grant is not held again. Returns how many were held."""
+                                  issued_before: Optional[str] = None, now: Optional[datetime] = None) -> int:
+    """Hold every active or pending grant on the horse issued before the
+    acceptance (``issued_before``, the transfer's accepted_at), so a grant the
+    new owner gives afterwards is never caught by a retry. A grant to the new
+    owner themselves is left alone. Safe to repeat. The grant writes come first;
+    the notices and the audit row after, and a failure there never stops a hold.
+    Returns how many were held."""
     if not enabled():
         return 0
     current = now or _now()
     stamp = current.isoformat()
-    held = 0
-    for row in await db[fd08.COLLECTION].find(
-            {"horse_id": horse["id"], "status": {"$in": list(HOLDABLE)}}, {"_id": 0}).to_list(500):
+    query: Dict[str, Any] = {"horse_id": horse["id"], "status": {"$in": list(HOLDABLE)},
+                             "grantee_user_id": {"$ne": new_owner_id}}
+    if issued_before:
+        query["created_at"] = {"$lte": issued_before}
+    held_rows: List[Dict[str, Any]] = []
+    for row in await db[fd08.COLLECTION].find(query, {"_id": 0}).to_list(500):
         # As the grant modules write it: the whole history, with this entry added.
         history = list(row.get("history") or []) + [fd08._history(
             "held_for_new_owner_review", None, current, transfer_id=transfer_id, previous_status=row.get("status"))]
@@ -72,23 +82,28 @@ async def hold_prior_owner_grants(db, *, horse: Dict[str, Any], transfer_id: str
             {"id": row["id"], "status": row.get("status")},
             {"$set": {"status": STATUS_HELD, "held_at": stamp, "held_by_transfer_id": transfer_id,
                       "held_from_status": row.get("status"), "history": history, "updated_at": stamp}})
-        if not _matched(result):
-            continue
-        held += 1
-        if row.get("grantee_user_id"):
-            await _notify(db, row["grantee_user_id"], event_type="horse_access.held_for_new_owner",
-                          title=f"Access to {horse.get('name') or 'a horse'} is paused",
-                          summary="The horse has a new owner. Your access is paused until they review it.",
-                          resource_id=row["id"], horse_id=horse["id"], now=current)
-    if held:
-        await _notify(db, new_owner_id, event_type="horse_access.review_needed",
-                      title=f"{held} access grant{'s' if held != 1 else ''} on {horse.get('name') or 'your horse'} to review",
-                      summary="Access the previous owner gave to other people is paused until you keep or end it.",
-                      resource_id=transfer_id, horse_id=horse["id"], now=current)
-        await audit.record(action="horse_access.held_for_new_owner", actor_role="system", barn_id=horse.get("barn_id"),
-                           resource_type="horse", resource_id=horse["id"],
-                           metadata={"transfer_id": transfer_id, "held": held, "new_owner_id": new_owner_id})
-    return held
+        if _matched(result):
+            held_rows.append(row)
+    if held_rows:
+        try:
+            for row in held_rows:
+                if row.get("grantee_user_id"):
+                    await _notify(db, row["grantee_user_id"], event_type="horse_access.held_for_new_owner",
+                                  title=f"Access to {horse.get('name') or 'a horse'} is paused",
+                                  summary="The horse has a new owner. Your access is paused until they review it.",
+                                  resource_id=row["id"], horse_id=horse["id"], now=current)
+            held = len(held_rows)
+            await _notify(db, new_owner_id, event_type="horse_access.review_needed",
+                          title=f"{held} access grant{'s' if held != 1 else ''} on {horse.get('name') or 'your horse'} to review",
+                          summary="Access the previous owner gave to other people is paused until you keep or end it.",
+                          resource_id=transfer_id, horse_id=horse["id"], now=current)
+            await audit.record(action="horse_access.held_for_new_owner", actor_role="system", barn_id=horse.get("barn_id"),
+                               resource_type="horse", resource_id=horse["id"],
+                               metadata={"transfer_id": transfer_id, "held": held, "new_owner_id": new_owner_id,
+                                         "grant_ids": [r["id"] for r in held_rows]})
+        except Exception:  # the holds stand; a notice or audit failure is logged, never undoes them
+            logger.exception("held %s grants on horse %s; notices or audit not finished", len(held_rows), horse["id"])
+    return len(held_rows)
 
 
 def view(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -103,11 +118,27 @@ async def held_grants(db, horse_id: str) -> List[Dict[str, Any]]:
     return [view(r) for r in rows]
 
 
+class ReviewRefused(ValueError):
+    """The held grant cannot be kept as it stands (its account ended)."""
+
+
 async def confirm(db, *, row: Dict[str, Any], actor: Dict[str, Any], request=None,
                   now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
-    """The new owner keeps a held grant: it returns to the status it was held from."""
+    """The new owner keeps a held grant: it returns to the status it was held
+    from, the horse's grantee list is put back if anything removed it meanwhile,
+    a pending one activates if its grantee has signed up since, and one whose
+    ``ends_at`` passed during the hold is recorded expired, not kept live. A
+    grant whose grantee or grantor account has ended cannot be kept."""
+    from core.account_memberships import MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user
     current = now or _now()
+    for uid in (row.get("grantee_user_id"), row.get("granted_by_user_id")):
+        if uid:
+            who = await db.users.find_one({"id": uid}, PRINCIPAL_STATUS_PROJECTION)
+            if who and membership_status_for_user(who) == MEMBERSHIP_STATUS_ENDED:
+                raise ReviewRefused("This grant's account has ended. End the grant instead.")
     restored = row.get("held_from_status") if row.get("held_from_status") in HOLDABLE else fd08.STATUS_ACTIVE
+    if restored == fd08.STATUS_ACTIVE and fd08.effective_status({**row, "status": restored}, current) == fd08.STATUS_EXPIRED:
+        restored = fd08.STATUS_EXPIRED
     history = list(row.get("history") or []) + [
         fd08._history("kept_by_new_owner", actor.get("id"), current, restored_status=restored)]
     result = await db[fd08.COLLECTION].update_one(
@@ -116,12 +147,21 @@ async def confirm(db, *, row: Dict[str, Any], actor: Dict[str, Any], request=Non
                   "held_at": None, "held_by_transfer_id": None, "held_from_status": None, "history": history}})
     if not _matched(result):
         return None
+    uid = row.get("grantee_user_id")
+    ledger = row.get("grant_type") == hlg.GRANT_TYPE
+    if restored == fd08.STATUS_ACTIVE and uid:
+        # The list may have lost the id meanwhile (reconcile, or ending another held row).
+        await (hlg._add_viewer(db, row["horse_id"], uid) if ledger else fd08._add_to_horse(db, row["horse_id"], uid))
+    if restored == fd08.STATUS_PENDING and row.get("grantee_email"):
+        signed_up = await db.users.find_one({"email": row["grantee_email"]}, {"_id": 0})
+        if signed_up:
+            await (hlg if ledger else fd08).activate_pending_grants(db, signed_up, now=current)
     await audit.record(action="horse_access.kept_by_new_owner", user=actor, request=request, barn_id=row.get("barn_id"),
                        resource_type="horse_access_grant", resource_id=row["id"],
                        metadata={"horse_id": row.get("horse_id"), "restored_status": restored,
-                                 "grantee_user_id": row.get("grantee_user_id")})
-    if row.get("grantee_user_id"):
-        await _notify(db, row["grantee_user_id"], event_type="horse_access.kept_by_new_owner",
+                                 "grantee_user_id": uid})
+    if uid and restored == fd08.STATUS_ACTIVE:
+        await _notify(db, uid, event_type="horse_access.kept_by_new_owner",
                       title="Your access continues", summary="The horse's new owner kept your access.",
                       resource_id=row["id"], horse_id=row.get("horse_id"), now=current)
     return await db[fd08.COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
