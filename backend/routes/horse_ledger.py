@@ -2048,6 +2048,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     register_care_handoffs(router, db=db, get_current_user=get_current_user,
         load_horse=_load_horse_or_404, require_creator=_require_check_creator,
         experience_gate=_enforce_experience_gate, record_check=_record_daily_check)
+    # FF-38-R011 B2: a walk's care observation reaches this log only when a care editor records it.
+    from core.ai_barn_walk import register as register_barn_walk
+    register_barn_walk(router, db=db, get_current_user=get_current_user,
+        load_horse=_load_horse_or_404, require_creator=_require_check_creator,
+        experience_gate=_enforce_experience_gate, record_check=_record_daily_check)
 
     @router.get("/horse-ledger/{horse_id}/daily-checks")
     async def list_daily_checks(horse_id: str,

@@ -7,6 +7,7 @@ import { normalizeStaffDirectory, staffNameById } from "../lib/staffDirectory";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import MigrationSourceReview from "./onboarding/MigrationSourceReview";
+import BarnWalkCarePanel from "./BarnWalkCarePanel";
 
 const TYPES = [["care_evidence", "Care instructions — photo, CSV or text"], ["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
 const LANES = { inventory_supply: "Inventory", work_task_repair: "Work ticket" };
@@ -34,7 +35,9 @@ function Cleanup({ cleanup }) {
 
 // Workflow recovery is separate from the legacy whole-job atomic save. The
 // record binding is stable across revisions; command identities survive restore.
-function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guidedMigration }) {
+function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guidedMigration, barnWalk }) {
+  // Barn walk notes (B2) only while switched on; a walk is typed or dictated text, never a file.
+  const types = barnWalk ? [...TYPES, ["barn_walk", "Barn walk notes"]] : TYPES;
   const [workflow, setWorkflow] = useState(null);
   const [title, setTitle] = useState("");
   const [sources, setSources] = useState(() => workflowId ? [] : guidedMigration ? [
@@ -281,7 +284,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       <label className="block">Workflow name<input className={input} maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} disabled={Boolean(attempts.create)} /></label>
       {sources.map((source, index) => <fieldset key={source.client_id} className="border rounded p-3" disabled={Boolean(attempts.create)}><legend>Source {index + 1}</legend>
         <label className="block">Source label<input className={input} maxLength={120} value={source.label} onChange={(event) => changeSource(source, { label: event.target.value })} /></label>
-        <label className="block">Source type<select className={input} value={source.source_type} onChange={(event) => changeSource(source, { source_type: event.target.value })}>{TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        <label className="block">Source type<select className={input} value={source.source_type} onChange={(event) => changeSource(source, { source_type: event.target.value })}>{types.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         {sources.length > 1 && <button className={button} onClick={() => setSources((old) => old.filter((row) => row.client_id !== source.client_id))}>Remove source {index + 1}</button>}
       </fieldset>)}
       <button className={button} disabled={sources.length >= 16 || Boolean(attempts.create)} onClick={() => setSources((old) => [...old, newSource()])}>Add source</button>
@@ -296,7 +299,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         <AiExtractionFailure job={source.job} />
         {source.capabilities?.can_generate && <fieldset disabled={!recovery.ready || Boolean(generating) || uploading}>
           <label className="block">Source text for {source.label}<textarea maxLength={16000} className={input} value={local.source_text || ""} onChange={(event) => { delete files.current[source.client_id]; changeSource(source, { source_text: event.target.value, attachment: null }); }} /></label>
-          <label className="block">File for {source.label}<input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.json,.txt" onChange={(event) => { const file = event.target.files?.[0]; if (file) { files.current[source.client_id] = file; changeSource(source, { source_text: "", attachment: { name: file.name, size: file.size, type: file.type, status: "selected" } }); } }} /></label>
+          {source.source_type !== "barn_walk" && <label className="block">File for {source.label}<input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.json,.txt" onChange={(event) => { const file = event.target.files?.[0]; if (file) { files.current[source.client_id] = file; changeSource(source, { source_text: "", attachment: { name: file.name, size: file.size, type: file.type, status: "selected" } }); } }} /></label>}
           {local.attachment && <p>{local.attachment.name}: {human(local.attachment.status)}. File bytes are not retained in private recovery.</p>}
           <label className="block">{source.source_type === "care_evidence" ? "How can the assistant help with" : "Instructions for"} {source.label}<textarea maxLength={1200} className={input} value={local.prompt || ""} onChange={(event) => changeSource(source, { prompt: event.target.value })} /></label>
           <button className={button} onClick={() => generate(source)}>{source.attempt_count ? "Request another extraction" : "Request extraction"}</button>
@@ -317,6 +320,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
             <button className={button} disabled={!local.clarification?.trim() || local.clarification.length > 400 || !source.job?.output_version} onClick={() => command("clarify", { source_slot_id: source.id, expected_source_version: source.version, expected_output_version: source.job.output_version, clarification: local.clarification }, `generate:${source.id}`)}>Ask follow-up for {source.label}</button>
           </fieldset>}
         </>}
+        {source.source_type === "barn_walk" && source.job?.id && ["draft_ready", "draft_needs_manual_review"].includes(source.job.status) && <BarnWalkCarePanel jobId={source.job.id} />}
         {source.job && <details><summary>Private source result</summary><pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(source.job.draft_result || {}, null, 2)}</pre></details>}
       </section>; })}
       <h4 className="font-semibold">Review individual items</h4>
@@ -370,7 +374,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   </div>;
 }
 
-export default function AiWorkflowPanel({ enabled = true, onRecordsChanged, guidedMigration = false }) {
+export default function AiWorkflowPanel({ enabled = true, onRecordsChanged, guidedMigration = false, barnWalk = false }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(null);
   const [rows, setRows] = useState([]);
@@ -393,7 +397,7 @@ export default function AiWorkflowPanel({ enabled = true, onRecordsChanged, guid
     </div>}
     <p>Keep source progress and item receipts together. Select and confirm only the individual inventory or work-ticket items you have reviewed.</p>
     {!open ? <button className={button} onClick={() => { setOpen(true); refresh(); }}>Open private workflows</button>
-      : selected !== null ? <WorkflowEditor key={selected} workflowId={selected === "new" ? null : selected} onCreated={setSelected} onBack={() => { setSelected(null); refresh(); }} onRecordsChanged={onRecordsChanged} guidedMigration={guidedMigration} />
+      : selected !== null ? <WorkflowEditor key={selected} workflowId={selected === "new" ? null : selected} onCreated={setSelected} onBack={() => { setSelected(null); refresh(); }} onRecordsChanged={onRecordsChanged} guidedMigration={guidedMigration} barnWalk={barnWalk} />
         : <div className="space-y-3 mt-3">{error && <p role="status">{error}</p>}<button className="btn-primary" onClick={() => setSelected("new")}>New workflow</button><button className={button} onClick={refresh}>Refresh workflows</button>{rows.map((row) => <button key={row.id} className={`${button} block`} onClick={() => setSelected(row.id)}>Open {row.title || "private workflow"} — {human(row.state)}</button>)}{!rows.length && !error && <p>No private workflows are listed.</p>}</div>}
   </section>;
 }
