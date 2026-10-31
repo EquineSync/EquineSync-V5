@@ -157,7 +157,8 @@ async def closure(db, user: Dict[str, Any], visit_id: str, horse_id: str) -> Dic
     """The service state and the money state of one horse's part of a visit, side by side."""
     visit = await _visit(db, visit_id)
     horse, acting_for = await _decider_horse(db, user, visit, horse_id)
-    own = next((v for v in await pv.for_horse(db, horse, owner=True) if v.get("id") == visit_id), None)
+    own = next((v for v in await pv.for_horse(db, horse, owner=True, provider_words=True)   # a decider: the owner side
+                if v.get("id") == visit_id), None)
     if own is None:
         raise HTTPException(404, "Visit not found")
     # Only the reader's own money and concerns: invoices billed to them (or to the minor they act for) or

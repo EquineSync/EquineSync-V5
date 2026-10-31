@@ -36,8 +36,12 @@ The successor's labelled read (section C.3, per accepted horse, founder B17):
 horse, each set labelled as the predecessor's and read-only, through the
 allowlists other reads already use:
 * their visits, as ``provider_visits.for_horse`` shows them: this horse's part
-  only, with no group counts or other horses;
-* their visit notes, with the fields ``_safe_note`` shows and never the
+  only, with no group counts or other horses, and with what the predecessor
+  typed on each result (notes, service performed, remaining work): the owner's
+  acceptance is the owner's approval the founder's 31 Oct 13:10Z rule asks
+  for (lead, 31 Oct 2026);
+* their visit notes (``provider_visit_notes``, a separate record from a
+  visit result's notes), with the fields ``_safe_note`` shows and never the
   free-text body;
 * their document details, through ``safe_document``.
 It holds only while the owner who accepted still owns the horse and the grant
@@ -459,7 +463,9 @@ async def predecessor_records(db, user: Dict[str, Any], horse_id: str) -> Dict[s
         seen.add(pid)
         name = req.get("predecessor_name") or "the previous provider"
         if visits_here is None:
-            visits_here = await pv.for_horse(db, stored, owner=False)   # this barn, this horse's part only
+            # This barn, this horse's part only, with what the predecessor typed on each result: the owner's
+            # acceptance of the handover is their approval to share it (founder B17; lead, 31 Oct 2026).
+            visits_here = await pv.for_horse(db, stored, owner=False, provider_words=True)
         visits = [{**{k: v for k, v in row.items() if k != "provider_user_id"},
                    "result": _strip_result(row.get("result")),
                    "result_history": [_strip_result(r) for r in row.get("result_history") or []]}

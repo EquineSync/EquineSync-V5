@@ -29,7 +29,8 @@ Premium capability is the same one visit notes use (``client_notes``). The
 horse's owner and the barn's staff with ``health:read`` read the visits on
 that horse (``/horses/{id}/provider-visits``), including unresolved work,
 whether or not the provider still holds a grant: a provider leaving does not
-hide what remains to be done.
+hide what remains to be done: the outcome and the follow-up date. Barn staff
+do not see what the provider typed (notes, service performed, remaining work).
 
 A client ``operation_id`` makes a create or a result write safe to retry: the
 same id returns the record already written.
@@ -51,6 +52,8 @@ from core.provider_access import require_provider_horse_access
 FEATURE = "provider_visits"
 COLLECTION = "provider_visits"
 CAPABILITY = "client_notes"
+# What the provider types on a result: the owner side reads it, barn management does not (for_horse).
+PROVIDER_WORDS = ("notes", "service_performed", "remaining_work")
 MODES = ("exact", "window", "day")
 OUTCOMES = ("completed", "partial", "deferred", "not_seen")
 UNRESOLVED = ("partial", "deferred", "not_seen")
@@ -316,13 +319,21 @@ async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [await view(db, r, now=now, zones=zones) for r in rows]
 
 
-async def for_horse(db, horse: Dict[str, Any], *, owner: bool) -> List[Dict[str, Any]]:
+async def for_horse(db, horse: Dict[str, Any], *, owner: bool, provider_words: bool) -> List[Dict[str, Any]]:
     """This horse's part of each visit, and nothing about any other horse on
     a group visit: no group counts, no revision, no reasons, and a state from
     this horse's own result and the timing only.
 
     The owner sees every visit the horse has been on, in any barn, so a move
     does not hide open work. Barn staff see the visits made in their barn.
+
+    ``provider_words`` is whether the reader sees what the provider typed on a
+    result (``PROVIDER_WORDS``: notes, service performed, remaining work): the
+    owner side and an active leasee do; barn management reads the structured
+    rest (outcome, date worked, follow-up date, the planned service label) and
+    not the typed words, which stay guarded until the owner shares them
+    (founder 31 Oct 2026 13:10Z; lead decision 31 Oct, as Care's ledger;
+    FF-46-R008-F1 is the owner's sharing).
     """
     hid = horse.get("id")
     query: Dict[str, Any] = {"horse_ids": hid}
@@ -333,6 +344,8 @@ async def for_horse(db, horse: Dict[str, Any], *, owner: bool) -> List[Dict[str,
     out = []
     for row in rows:
         mine = sorted((r for r in row.get("results") or [] if r["horse_id"] == hid), key=lambda r: r["version"])
+        if not provider_words:
+            mine = [{k: v for k, v in r.items() if k not in PROVIDER_WORDS} for r in mine]
         own = mine[-1] if mine else None
         if row.get("status") == "cancelled":
             state = "cancelled"
