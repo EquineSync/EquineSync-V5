@@ -47,9 +47,9 @@ def _admitted() -> List[Dict[str, Any]]:
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
     from core import ai_day_plan, ai_horse_week, ai_lesson_prep, ai_owner_update_draft, ai_shift_changes
-    from core import ai_equipment_comparison
+    from core import ai_equipment_comparison, ai_training_log
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log"})
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -110,6 +110,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the trainer who asked, privately", "roles": sorted(ai_lesson_prep.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_lesson_prep.FEATURE,
          "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-38-R011, Trainer package T2 (founder B20, 27 Oct 2026).
+        {"id": "training_log_draft", "label": "Training log from your words",
+         "task": "Turn the trainer's typed or dictated words about one session into the training form's text fields (date, discipline, exercises, notes, homework). A young rider's name is withheld. Never a rating, safety stop, suitability or owner sharing.",
+         "source_types": ["training_log"], "tools": [], "output_schema": "training form text fields",
+         "reviewer": "the trainer, who saves the form", "roles": sorted(ai_training_log.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "form_prefill_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_training_log.FEATURE,
+         "manual_path": "/training", "entry": "/training"},
         # FF-38-R011, Trainer package T3 (founder B20, 27 Oct 2026).
         {"id": "owner_update_draft", "label": "Owner update draft",
          "task": "Draft a plain-language owner update from the trainer's owner-visible training this week for one horse, each point citing its logs, using only what the owner already sees. A young rider's name is withheld.",
@@ -169,7 +176,7 @@ NOT_ADMITTED = (
     # FF-38-R011: the Trainer, Barn Operations and Owner packages are approved
     # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
     # becomes its own lane above as it is built; the family itself never does.
-    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T2 (T1 is lesson_prep_summary, T3 is owner_update_draft, T4 is lesson_schedule_proposal)"),
+    _family("trainer_assistant", "Trainer Assistant", "every approved use case is built (T1 is lesson_prep_summary, T2 is training_log_draft, T3 is owner_update_draft, T4 is lesson_schedule_proposal)"),
     _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 and B3 (B1 is day_plan_summary, B4 is shift_changes_summary)"),
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
             "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
@@ -322,6 +329,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_features, ai_lesson_prep
             if not ai_features.enabled(ai_lesson_prep.FEATURE):
                 state, reason = "not_activated", "This optional lane is off here. The lesson list remains available."
+        if lane["id"] == "training_log_draft":
+            from core import ai_training_log
+            if not ai_training_log.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The training form remains available."
         if lane["id"] == "owner_update_draft":
             from core import ai_features, ai_owner_update_draft
             if not ai_features.enabled(ai_owner_update_draft.FEATURE):
