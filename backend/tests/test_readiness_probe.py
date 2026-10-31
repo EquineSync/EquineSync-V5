@@ -284,27 +284,58 @@ def test_no_published_commit_warns_until_required():
     assert not ok
 
 
+def test_www_preview_and_release_on_one_commit_passes():
+    # A fast-forwarded release/production makes the git-main preview build the same commit.
+    ok, message = probe_mod.check_frontend(RELEASE, RELEASE, RELEASE, LONG_AGO, NOW, True)
+    assert ok and "serves release/production" in message
+
+
+def test_a_build_from_another_branch_fails_on_its_own():
+    ok, message = probe_mod.check_frontend(None, None, None, None, NOW, False, www_ref="main")
+    assert not ok and "came from main" in message
+    ok, _ = probe_mod.check_frontend(RELEASE, PREVIEW, RELEASE, LONG_AGO, NOW, True, www_ref="release/production")
+    assert ok
+
+
+def test_without_a_commit_time_there_is_no_grace():
+    ok, _ = probe_mod.check_frontend(WWW, PREVIEW, RELEASE, None, NOW, False)
+    assert not ok
+
+
+def test_a_commit_time_slightly_ahead_counts_as_fresh():
+    ok, message = probe_mod.check_frontend(WWW, PREVIEW, RELEASE, NOW + timedelta(minutes=2), NOW, False)
+    assert ok and message.startswith("pending: release/production moved 0 min ago")
+
+
 def test_unknown_release_head_only_warns():
     ok, message = probe_mod.check_frontend(WWW, None, None, None, NOW, True)
     assert ok and message.startswith("WARN")
 
 
 @pytest.mark.parametrize("status,body,expected", [
-    (200, {"commit": RELEASE}, RELEASE),
-    (200, None, None),                         # the SPA's index.html for a missing file
-    (200, {"commit": "abc"}, None),
-    (200, {"commit": None}, None),
-    (404, {"commit": RELEASE}, None),
-    (None, None, None),
+    (200, {"commit": RELEASE, "ref": "release/production"}, (RELEASE, "release/production")),
+    (200, None, (None, None)),                       # the SPA's index.html for a missing file
+    (200, {"commit": "abc", "ref": "main; rm"}, (None, None)),
+    (200, {"commit": None}, (None, None)),
+    (404, {"commit": RELEASE}, (None, None)),
+    (None, None, (None, None)),
 ])
-def test_frontend_commit_reads_only_a_json_commit(status, body, expected):
-    calls = []
+def test_frontend_version_reads_only_a_json_commit_and_ref(status, body, expected):
+    calls, sleeps = [], []
 
     def fetch(url, timeout):
         calls.append(url)
         return status, body
-    assert probe_mod.frontend_commit("https://www.example.test", fetch) == expected
-    assert calls == ["https://www.example.test/version.json"]
+    assert probe_mod.frontend_version("https://www.example.test", fetch, sleep=sleeps.append) == expected
+    retried = not (status == 200 and isinstance(body, dict))   # a JSON answer is final, even if unusable
+    assert calls == ["https://www.example.test/version.json"] * (2 if retried else 1)
+    assert sleeps == ([10] if retried else [])
+
+
+def test_frontend_version_retries_one_transient_miss():
+    answers = iter([(None, None), (200, {"commit": RELEASE})])
+    assert probe_mod.frontend_version("https://www.example.test", lambda u, t: next(answers),
+                                      sleep=lambda s: None)[0] == RELEASE
 
 
 def _site_fetch(www, preview):
@@ -349,10 +380,17 @@ def test_main_reads_the_frontend_from_the_environment():
     assert code == 1 and f"www serves {WWW}" in lines[-1]
 
 
-def test_frontend_origins_are_validated():
+@pytest.mark.parametrize("flags", [["--frontend", "https://www.example.test/version.json"],
+                                   ["--frontend", "https://www.example.test", "--preview", "http://preview.example.test"]])
+def test_frontend_origins_are_validated_before_any_request(flags):
+    calls = []
+
+    def fetch(url, timeout):
+        calls.append(url)
+        return 200, READY
     with pytest.raises(SystemExit):
-        probe_mod.main(["--url", BASE, "--frontend", "https://www.example.test/version.json"],
-                       env={}, fetch=_site_fetch(RELEASE, PREVIEW), sleep=lambda s: None, out=lambda s: None)
+        probe_mod.main(["--url", BASE] + flags, env={}, fetch=fetch, sleep=lambda s: None, out=lambda s: None)
+    assert calls == []
 
 
 def test_workflow_compares_www_with_release_and_the_preview():
@@ -362,6 +400,9 @@ def test_workflow_compares_www_with_release_and_the_preview():
     assert "FRONTEND_COMMIT_REQUIRED: 'false'" in workflow
     assert 'gh api "repos/${GITHUB_REPOSITORY}/commits/release/production"' in workflow
     assert "GH_TOKEN: ${{ github.token }}" in workflow
+    # A GitHub API problem never stops the backend probe, and only a well-formed answer is used.
+    assert '2>/dev/null)" || out=""' in workflow
+    assert '[[ "${sha}" =~ ^[0-9a-f]{40}$' in workflow
     assert workflow.index("EXPECT_COMMIT=") < workflow.index("python backend/scripts/readiness_probe.py")
 
 
@@ -370,3 +411,6 @@ def test_build_publishes_version_json():
     assert '"postbuild": "node scripts/write-version.js"' in package
     writer = (ROOT / "frontend/scripts/write-version.js").read_text(encoding="utf-8")
     assert "VERCEL_GIT_COMMIT_SHA" in writer and '"version.json"' in writer
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    build = ci[ci.index("  frontend-build:"):]
+    assert build.index("run: npm run build") < build.index("json.load(open('build/version.json'))")

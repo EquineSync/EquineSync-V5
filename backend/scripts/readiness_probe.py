@@ -28,7 +28,8 @@ because every check read only the backend. Each frontend build now publishes its
 commit at ``/version.json`` (frontend/scripts/write-version.js). With ``--frontend``
 the probe also fails when:
 
-* www serves the same build as the git-main preview (``--preview``): a main build is
+* www's build says it came from a branch other than ``release/production``, or www
+  serves the same build as the git-main preview (``--preview``): a main build is
   live, which would have caught 30 Oct on the first run;
 * www's commit is not ``EXPECT_COMMIT`` (release/production's head, read by the
   workflow) more than 20 minutes after that commit (``EXPECT_COMMIT_AT``), which
@@ -69,8 +70,11 @@ _BASE_RE = re.compile(r"https://[A-Za-z0-9.-]+(:\d+)?")
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 FRONTEND_TIMEOUT = 20
 FRONTEND_GRACE = timedelta(minutes=20)
+EXPECT_REF = "release/production"
+_REF_RE = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 HINT_FRONTEND = ("www is not serving the promoted build: check that Vercel's production branch is"
-                 " release/production, then redeploy or promote release/production's latest build")
+                 " release/production, then redeploy or promote release/production's latest build"
+                 " (unless www was rolled back on purpose with Vercel Instant Rollback)")
 
 Fetch = Callable[[str, float], Tuple[Optional[int], Optional[Dict[str, Any]]]]
 
@@ -162,12 +166,21 @@ def probe(base: str, *, attempts: int = DEFAULT_ATTEMPTS, gap: float = DEFAULT_G
     return verdict, hints
 
 
-def frontend_commit(base: str, fetch: Fetch = fetch, timeout: float = FRONTEND_TIMEOUT) -> Optional[str]:
-    """The commit a frontend publishes at /version.json, or None (missing, not JSON, or unrecognised).
-    A missing file is answered by the single-page app's index.html, so only a JSON body counts."""
-    status, body = fetch(base + "/version.json", timeout)
-    commit = body.get("commit") if status == 200 and isinstance(body, dict) else None
-    return commit if isinstance(commit, str) and _SHA_RE.fullmatch(commit) else None
+def frontend_version(base: str, fetch: Fetch = fetch, timeout: float = FRONTEND_TIMEOUT,
+                     attempts: int = 2, sleep: Callable[[float], None] = time.sleep,
+                     gap: float = 10) -> Tuple[Optional[str], Optional[str]]:
+    """(commit, ref) a frontend publishes at /version.json; each None when missing or unrecognised.
+    A missing file is answered by the single-page app's index.html, so only a JSON body counts.
+    One retry absorbs a transient miss."""
+    for attempt in range(attempts):
+        if attempt:
+            sleep(gap)
+        status, body = fetch(base + "/version.json", timeout)
+        if status == 200 and isinstance(body, dict):
+            commit, ref = body.get("commit"), body.get("ref")
+            return (commit if isinstance(commit, str) and _SHA_RE.fullmatch(commit) else None,
+                    ref if isinstance(ref, str) and _REF_RE.fullmatch(ref) else None)
+    return None, None
 
 
 def _parse_time(value: Optional[str]) -> Optional[datetime]:
@@ -179,22 +192,25 @@ def _parse_time(value: Optional[str]) -> Optional[datetime]:
 
 
 def check_frontend(www: Optional[str], preview: Optional[str], expected: Optional[str],
-                   expected_at: Optional[datetime], now: datetime, required: bool) -> Tuple[bool, str]:
+                   expected_at: Optional[datetime], now: datetime, required: bool,
+                   www_ref: Optional[str] = None) -> Tuple[bool, str]:
     """(passes, message) for what www serves."""
+    if www_ref and www_ref != EXPECT_REF:
+        return False, f"www's build came from {www_ref}, not {EXPECT_REF}"
+    if www and expected and www == expected:
+        return True, f"www serves release/production ({www})"
     if www and preview and www == preview:
         return False, f"www serves the git-main preview's build ({www}), a main build, not a promotion"
     if www and expected and www != expected:
-        if expected_at is not None and now - expected_at < FRONTEND_GRACE:
-            minutes = int((now - expected_at).total_seconds() // 60)
+        if expected_at is not None and now - expected_at < FRONTEND_GRACE:   # a clock ahead counts as fresh
+            minutes = max(0, int((now - expected_at).total_seconds() // 60))
             return True, f"pending: release/production moved {minutes} min ago; www still serves {www}"
         return False, f"www serves {www}, but release/production is {expected}"
     if not www:
         if required:
             return False, "www publishes no recognisable commit at /version.json"
         return True, "WARN: www publishes no commit yet (builds before version.json); not failing"
-    if not expected:
-        return True, f"WARN: www serves {www}; release/production's head is unknown, so not compared"
-    return True, f"www serves release/production ({www})"
+    return True, f"WARN: www serves {www}; release/production's head is unknown, so not compared"
 
 
 def _bases(cli: Sequence[str], env: Dict[str, str]) -> List[str]:
@@ -223,6 +239,11 @@ def main(argv: Optional[Sequence[str]] = None, env: Optional[Dict[str, str]] = N
     if args.attempts < 1:
         raise SystemExit("--attempts must be at least 1")
     env = dict(os.environ) if env is None else env
+    frontend = (args.frontend or env.get("FRONTEND_URL") or "").rstrip("/")
+    preview = (args.preview or env.get("PREVIEW_URL") or "").rstrip("/")
+    for origin in [o for o in (frontend, preview) if o]:   # before the backend probe, so a bad URL costs nothing
+        if not _BASE_RE.fullmatch(origin):
+            raise SystemExit("refusing: each URL must be an https:// origin with no path or query")
     failed = []
     for base in _bases(args.url, env):
         verdict, hints = probe(base, attempts=args.attempts, gap=args.gap, timeout=args.timeout,
@@ -230,23 +251,20 @@ def main(argv: Optional[Sequence[str]] = None, env: Optional[Dict[str, str]] = N
         if verdict != "ready":
             label = "" if verdict == "stuck" else "earlier attempt: "
             failed.append(f"{base}: {verdict}" + "".join(f" ({label}{hint})" for hint in hints))
-    frontend = args.frontend or env.get("FRONTEND_URL")
     if frontend:
-        preview = args.preview or env.get("PREVIEW_URL")
-        for origin in [frontend] + ([preview] if preview else []):
-            if not _BASE_RE.fullmatch(origin.rstrip("/")):
-                raise SystemExit("refusing: each URL must be an https:// origin with no path or query")
         expected = (env.get("EXPECT_COMMIT") or "").strip().lower()
+        www, www_ref = frontend_version(frontend, fetch, sleep=sleep)
         ok, message = check_frontend(
-            frontend_commit(frontend.rstrip("/"), fetch),
-            frontend_commit(preview.rstrip("/"), fetch) if preview else None,
+            www,
+            frontend_version(preview, fetch, sleep=sleep)[0] if preview else None,
             expected if _SHA_RE.fullmatch(expected) else None,
             _parse_time(env.get("EXPECT_COMMIT_AT")),
             datetime.now(timezone.utc),
-            (env.get("FRONTEND_COMMIT_REQUIRED") or "").lower() in ("1", "true", "yes"))
-        out(f"{frontend.rstrip('/')}: {message}")
+            (env.get("FRONTEND_COMMIT_REQUIRED") or "").lower() in ("1", "true", "yes"),
+            www_ref)
+        out(f"{frontend}: {message}")
         if not ok:
-            failed.append(f"{frontend.rstrip('/')}: {message} ({HINT_FRONTEND})")
+            failed.append(f"{frontend}: {message} ({HINT_FRONTEND})")
     if failed:
         out("NOT READY: " + "; ".join(failed))
         return 1

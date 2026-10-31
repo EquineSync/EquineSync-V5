@@ -58,9 +58,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          read -r sha at < <(gh api "repos/${GITHUB_REPOSITORY}/commits/release/production" \
-            --jq '.sha + " " + .commit.committer.date')
-          echo "EXPECT_COMMIT=${sha}" >> "${GITHUB_ENV}"
-          echo "EXPECT_COMMIT_AT=${at}" >> "${GITHUB_ENV}"
+          # Never fatal: a GitHub API problem must not stop the backend probe below.
+          # Only a well-formed answer is passed on; otherwise the probe warns that
+          # release/production's head is unknown.
+          out="$(gh api "repos/${GITHUB_REPOSITORY}/commits/release/production" \
+            --jq '.sha + " " + .commit.committer.date' 2>/dev/null)" || out=""
+          sha="${out%% *}"
+          at="${out#* }"
+          if [[ "${sha}" =~ ^[0-9a-f]{40}$ && "${at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]]; then
+            echo "EXPECT_COMMIT=${sha}" >> "${GITHUB_ENV}"
+            echo "EXPECT_COMMIT_AT=${at}" >> "${GITHUB_ENV}"
+            echo "release/production is ${sha} (${at})"
+          else
+            echo "Could not read release/production's head; the frontend comparison will be skipped this run."
+          fi
       - name: Probe live and ready
         run: python backend/scripts/readiness_probe.py
