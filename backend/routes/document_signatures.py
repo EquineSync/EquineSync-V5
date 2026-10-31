@@ -754,6 +754,11 @@ def build_webhook_router(*, db=None) -> APIRouter:
             # FF-30-R006: a guardian's copy settles its request (first signature counts, the rest are voided).
             await guardian_envelopes.settle_after_status(database, doc)
             return result
+        if local_status == webhook_gate.ATTENTION and \
+                str(payload.get("event") or "").strip().lower() in webhook_gate.RECIPIENT_PROGRESS_EVENTS:
+            # One signer's progress is not the envelope's state (see signature_webhook_gate).
+            return {"accepted": True, "matched": True, "status": doc.get("local_status") or doc.get("status"),
+                    "outcome": webhook_gate.RECIPIENT_PROGRESS}
         now = _now_iso()
         update = {
             "provider_status": provider_status,

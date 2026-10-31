@@ -343,3 +343,59 @@ def test_an_unusable_event_time_falls_back_to_the_receipt_time(on_mongo):
         value = (await stored(db))["delivery_autoresponded_at"]
         assert value.startswith("20") and "not" not in value
     on_mongo(scenario, rows=[request_row()])
+
+
+# A Connect configuration without the envelope summary sends only the event's
+# name (staging, 31 Oct: the founder's signed envelope arrived as a bare
+# "envelope-completed" and was flagged for attention instead of completing).
+def named_event(name, generated="2026-10-27T11:00:00Z", envelope="env-1"):
+    return {"event": name, "configurationId": "22209160", "generatedDateTime": generated,
+            "data": {"accountId": "api-account-guid", "envelopeId": envelope}}
+
+
+def test_envelope_event_names_carry_the_status():
+    from core.document_signing import docusign_webhook_status
+    assert docusign_webhook_status(named_event("envelope-completed")) == "completed"
+    assert docusign_webhook_status(named_event("Envelope-Delivered")) == "delivered"
+    assert docusign_webhook_status(named_event("envelope-voided")) == "voided"
+    # The summary, when present, still decides; an unknown name passes through as it is.
+    assert docusign_webhook_status(event("sent", "2026-10-27T11:00:00Z", name="envelope-completed")) == "sent"
+    assert docusign_webhook_status(named_event("envelope-purged")) == "envelope-purged"
+
+
+def test_named_envelope_events_move_the_request_forward(on_mongo):
+    async def scenario(db, send, audits):
+        r = await send(named_event("envelope-delivered", "2026-10-27T11:00:00Z"))
+        assert r.json()["outcome"] == "applied" and r.json()["status"] == "viewed"
+        r = await send(named_event("envelope-completed", "2026-10-27T12:00:00Z"))
+        assert r.json()["outcome"] == "applied" and r.json()["status"] == "completed"
+        row = await stored(db)
+        assert row["local_status"] == "completed" and row["provider_completion_evidence"] == "callback_only"
+        assert not row.get("provider_attention")
+    on_mongo(scenario, rows=[request_row()])
+
+
+def test_one_signers_progress_changes_nothing_and_raises_no_flag(on_mongo):
+    async def scenario(db, send, audits):
+        before = await stored(db)
+        for name in ("recipient-sent", "recipient-delivered", "recipient-completed", "recipient-declined"):
+            r = await send(named_event(name))
+            assert r.json()["outcome"] == "recipient_progress" and r.json()["status"] == "sent", name
+        assert await stored(db) == before
+        assert {a["action"] for a in audits} == {"document_request.provider_status_ignored"}
+        # Any other unreadable event still flags attention.
+        r = await send(named_event("recipient-authenticationfailed"))
+        assert r.json()["outcome"] == "unknown_provider_status" and (await stored(db))["provider_attention"] is True
+    on_mongo(scenario, rows=[request_row()])
+
+
+def test_with_the_switch_off_named_events_complete_and_progress_is_ignored(on_mongo, monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES")
+
+    async def scenario(db, send, audits):
+        r = await send(named_event("recipient-completed"))
+        assert r.json()["outcome"] == "recipient_progress" and (await stored(db))["local_status"] == "sent"
+        r = await send(named_event("envelope-completed"))
+        assert r.json() == {"accepted": True, "matched": True, "status": "completed"}
+        assert (await stored(db))["local_status"] == "completed"
+    on_mongo(scenario, rows=[request_row()])
