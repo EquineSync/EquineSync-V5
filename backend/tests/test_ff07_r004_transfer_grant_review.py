@@ -211,3 +211,40 @@ def test_a_held_pending_lease_is_not_activated_by_signup_and_keeping_it_activate
     asyncio.run(tgr.confirm(db, row=fd08t._grant_row(db, gid), actor=NEW_OWNER))
     row = fd08t._grant_row(db, gid)
     assert (row["status"], row["grantee_user_id"]) == ("active", "newbie")
+
+
+def test_a_replayed_accept_never_undoes_a_kept_grant():
+    db = fd08t._db()
+    gid = fd08t._grant(db, fd08t.OWNER, user_id="lessee-1").json()["grant"]["id"]
+    _transfer_to_new_owner(db, transfer_id="t-r")
+    asyncio.run(tgr.confirm(db, row=fd08t._grant_row(db, gid), actor=NEW_OWNER))
+    # The same transfer's hold runs again (a replayed accept): the kept grant stays kept.
+    assert asyncio.run(tgr.hold_prior_owner_grants(db, horse=fd08t._horse(db), transfer_id="t-r",
+                                                    new_owner_id="new-owner")) == 0
+    assert fd08t._grant_row(db, gid)["status"] == "active"
+
+
+def test_keeping_a_lapsed_grant_takes_it_off_the_list():
+    db = fd08t._db()
+    gid = fd08t._grant(db, fd08t.OWNER, user_id="lessee-1", ends_at="2030-01-01T00:00:00+00:00").json()["grant"]["id"]
+    _transfer_to_new_owner(db)
+    fd08t._grant_row(db, gid)["ends_at"] = "2020-01-01T00:00:00+00:00"
+    asyncio.run(tgr.confirm(db, row=fd08t._grant_row(db, gid), actor=NEW_OWNER))
+    assert "lessee-1" not in (fd08t._horse(db).get("lessee_user_ids") or [])
+
+
+def test_a_grant_still_held_when_the_horse_moves_on_passes_to_the_next_new_owner():
+    db = fd08t._db()
+    gid = fd08t._grant(db, fd08t.OWNER, user_id="lessee-1").json()["grant"]["id"]
+    _transfer_to_new_owner(db, transfer_id="t-ab")
+    db.horse_transfer_requests.rows.append({"id": "t-bc", "to_owner_user_id": "owner-c", "status": "accepted"})
+    passed = asyncio.run(tgr.hold_prior_owner_grants(db, horse=fd08t._horse(db), transfer_id="t-bc", new_owner_id="owner-c"))
+    row = fd08t._grant_row(db, gid)
+    assert passed == 1 and (row["status"], row["held_by_transfer_id"]) == ("held_for_new_owner_review", "t-bc")
+    assert ("owner-c", "horse_access.review_needed") in {(n["user_id"], n["event_type"]) for n in db.notifications.rows}
+
+
+def test_a_retry_finishes_the_hold_only_while_its_transfer_is_the_horses_latest():
+    src = (BACKEND / "routes" / "horse_transfers.py").read_text(encoding="utf-8")
+    finish = src.split("async def _finish_grant_hold(", 1)[1].split("async def _accept_staged(", 1)[0]
+    assert 'horse.get("ownership_transfer_last_id") == transfer["id"]' in finish

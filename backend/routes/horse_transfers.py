@@ -618,7 +618,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if transfer.get("status") != "accepted" or user.get("id") != transfer.get("to_owner_user_id"):
             return
         horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0})
-        if horse:
+        # Only while this transfer is still the horse's latest: a later transfer's
+        # new owner reviews from then on.
+        if horse and horse.get("ownership_transfer_last_id") == transfer["id"]:
             await transfer_grant_review.hold_prior_owner_grants(
                 db, horse=horse, transfer_id=transfer["id"], new_owner_id=user["id"],
                 issued_before=transfer.get("accepted_at"))
