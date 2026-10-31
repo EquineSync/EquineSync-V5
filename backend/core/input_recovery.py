@@ -661,9 +661,11 @@ class RecoveryStore:
         try:
             await authorize(self.db, user, row)
         except HTTPException as exc:
-            # A person may always discard their own private copy: a record that is gone,
-            # removed (FF-38-R014) or changed must not hold it indefinitely. Account, role
-            # and session refusals still stop the discard.
+            # A person may always discard (tombstone) their own private copy: a 404 or 409
+            # here means the record is gone, removed (FF-38-R014) or changed, or the person's
+            # current access to it changed, and none of that may hold the copy indefinitely.
+            # 401, 403 and 422 (session, account, unknown adapter) still stop the discard;
+            # in-flight commands are refused by discard's own pending check.
             if not discarding or exc.status_code not in (404, 409):
                 raise
         return row
