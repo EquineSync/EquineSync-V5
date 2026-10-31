@@ -165,6 +165,9 @@ class TrainerPackageIn(BaseModel):
     trainer_proceeds_cents: Optional[int] = Field(None, gt=0)
     price: Optional[float] = Field(None, gt=0)
     lesson_credits: int = Field(..., gt=0)
+    # FF-14-R006 (founder, 31 Oct 2026): the trainer decides whether credits expire, and
+    # what happens at expiry. Checked by core.package_terms.clean; absent means never.
+    credit_expiry: Optional[Dict[str, Any]] = None
 
     def proceeds_cents(self) -> int:
         if self.trainer_proceeds_cents is not None:
@@ -345,6 +348,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 422,
                 f"The minimum you can receive for a package is ${MIN_TRAINER_PROCEEDS_CENTS / 100:.2f}.",
             )
+        from core import package_terms
+        credit_expiry = package_terms.clean(body.credit_expiry)
         pricing = package_pricing(proceeds)
         package_id = f"tpkg_{uuid.uuid4().hex[:24]}"
         doc = {
@@ -361,6 +366,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "package_price_cents": pricing["package_price_cents"],
             "pricing_version": "fd37-fee-inclusive",
             "lesson_credits": body.lesson_credits,
+            **({"credit_expiry": credit_expiry} if credit_expiry else {}),
             "active": True,
             "created_at": _iso(_now()),
         }
@@ -807,6 +813,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "settlement_status": "awaiting_authorization" if body.payment_rail == RAIL_BANK_TRANSFER else None,
             "lesson_credits_total": package["lesson_credits"],
             "lesson_credits_remaining": 0,
+            # The expiry terms the buyer was shown, kept as they were (FF-14-R006).
+            **({"credit_expiry": package["credit_expiry"]} if package.get("credit_expiry") else {}),
             "status": "pending",
             "created_at": _iso(_now()),
             "guardian_guard_scope_reference": gate.get("scope_reference"),
@@ -873,6 +881,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "activated_at": ts,
             "stripe_payment_intent_id": obj.get("payment_intent") or purchase.get("stripe_payment_intent_id"),
         }
+        if purchase.get("credit_expiry"):
+            # FF-14-R006: credits expire a set time after they are first issued; a
+            # replayed activation keeps the first expiry.
+            from core import package_terms
+            try:
+                update["credit_expires_at"] = purchase.get("credit_expires_at") or package_terms.expires_at(
+                    purchase["credit_expiry"], purchase.get("activated_at") or ts)
+            except ValueError:
+                # The credits are still issued; with no readable expiry they cover no
+                # lesson (package_terms.usable_for fails closed) until the terms are fixed.
+                update["credit_expiry_unreadable"] = True
+                logger.warning("trainer package purchase %s: expiry terms unreadable", purchase_id)
         if purchase.get("payment_rail") == RAIL_BANK_TRANSFER or settled:
             update["settlement_status"] = "settled"
             update["settled_at"] = ts

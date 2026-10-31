@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 
-from core import billing_responsibility as br, lesson_arena, rider_access
+from core import billing_responsibility as br, lesson_arena, package_terms, rider_access
 from core.billing_projection import project_package_purchase
 from core.minor_safety import (
     AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY,
@@ -101,7 +101,10 @@ async def workspace(db, user):
             continue  # refund, settlement or credit use changed during review
         allowances.append({'id': 'package:' + row['id'], 'rider_id': row['rider_id'], 'kind': 'package_credits',
             'label': row.get('package_name') or 'Lesson package', 'total': row['lesson_credits_total'],
-            'remaining': projection['available_credits']})
+            'remaining': projection['available_credits'],
+            # FF-14-R006: when the credits expire, as the buyer accepted; None means never.
+            'expires_at': row.get('credit_expires_at') if row.get('credit_expiry') else None,
+            'expired': bool(row.get('credit_expiry')) and not package_terms.usable_for(row, None)})
     student_riders = {r['student_profile_id']: r['id'] for r in riders if r.get('student_profile_id')}
     agreements = await db.trainer_billing_agreements.find(barn_filter(user, {'status': 'active', '$or': [
         {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},
