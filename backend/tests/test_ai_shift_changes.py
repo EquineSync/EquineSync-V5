@@ -120,3 +120,62 @@ def test_a_summary_cites_its_records_and_changes_nothing(on):
     assert view["summary"]["dropped_uncited_points"] == 1
     assert "Mia" not in extractor.calls[0]["text"] and "bute" not in extractor.calls[0]["text"]
     assert [db.care_plan_changes.rows, db.backlog_audit_events.rows, db.horses.rows] == before
+
+
+def _recent(**delta):
+    return (datetime.now(timezone.utc) - timedelta(**delta)).isoformat()
+
+
+def test_a_change_only_to_left_out_fields_is_not_shown_reason_included(on):
+    db, _, client = setup()
+    db.care_plan_changes.rows.append({"id": "c-meds", "barn_id": "barn", "horse_id": "h1", "created_at": _recent(hours=1),
+                                      "reason": "Started bute 1g twice daily for the abscess",
+                                      "sections": {"feeding": {"meds_with_feed": "bute 1g"}, "hay_access": {"allergy_restriction_notes": "dust"}},
+                                      "previous": {"feeding": {"meds_with_feed": None}}})
+    text = json.dumps(client.get(ROOT + "/context").json())
+    assert "c-meds" not in text and "bute" not in text and "abscess" not in text and "dust" not in text
+
+
+def test_a_young_riders_name_is_withheld_before_any_text_is_shortened(on):
+    db, _, client = setup()
+    db.riders.rows.append({"id": "r-k", "barn_id": "barn", "full_name": "Katherine Smythe", "age": 12})
+    db.care_plan_changes.rows.append({"id": "c-frag", "barn_id": "barn", "horse_id": "h1", "created_at": _recent(hours=1),
+                                      "reason": "x" * 495 + " Katherine", "sections": {"feeding": {"grain": "1"}}, "previous": {}})
+    row = next(s for s in client.get(ROOT + "/context").json()["sources"] if s["id"] == "care_plan_change:c-frag")
+    assert "Kath" not in row["values"]["reason"]
+
+
+def test_status_updates_cannot_hide_a_plan_change_and_the_newest_come_first(on):
+    db, _, client = setup()
+    pasture = {"pasture": "North", "group_name": "Mares", "horse_names": ["June"], "status": "planned"}
+    for i in range(600):
+        db.backlog_audit_events.rows.append({"id": f"s{i:04}", "barn_id": "barn", "module_key": "pasture-schedule",
+                                             "action": "record_updated", "created_at": _recent(hours=20, seconds=-i),
+                                             "before": {"data": pasture}, "after": {"data": {**pasture, "status": "out" if i % 2 else "in"}}})
+    db.backlog_audit_events.rows.append({"id": "newest", "barn_id": "barn", "module_key": "pasture-schedule",
+                                         "action": "record_created", "created_at": _recent(minutes=1), "before": None,
+                                         "after": {"data": {**pasture, "pasture": "South"}}})
+    ctx = client.get(ROOT + "/context").json()
+    ids = [s["id"] for s in ctx["sources"]]
+    assert "turnout_plan:newest" in ids and "turnout_plan:e1" in ids and ids[0] == "turnout_plan:newest"
+    assert not any(i.startswith("turnout_plan:s") for i in ids) and ctx["omitted"] == 0
+
+
+def test_an_ended_plan_shows_what_it_was_never_as_current(on):
+    db, _, client = setup()
+    pasture = {"pasture": "North", "group_name": "Mares", "horse_names": ["June"], "status": "planned"}
+    db.backlog_audit_events.rows.append({"id": "arch", "barn_id": "barn", "module_key": "pasture-schedule",
+                                         "action": "record_archived", "created_at": _recent(hours=1),
+                                         "before": {"data": pasture}, "after": {"data": pasture, "archived_at": _recent(hours=1)}})
+    row = next(s for s in client.get(ROOT + "/context").json()["sources"] if s["id"] == "turnout_plan:arch")
+    assert row["values"]["change"] == "ended" and row["values"]["pasture_before"] == "North"
+    assert not any(k.endswith("_now") for k in row["values"])
+
+
+def test_rows_that_show_nothing_never_take_a_slot(on):
+    db, _, client = setup()
+    for i in range(25):
+        db.care_plan_changes.rows.append({"id": f"bed{i}", "barn_id": "barn", "horse_id": "h1", "created_at": _recent(minutes=i + 1),
+                                          "sections": {"stall_bedding": {"type": "straw"}}, "previous": {}})
+    ctx = client.get(ROOT + "/context").json()
+    assert "care_plan_change:c1" in [s["id"] for s in ctx["sources"]] and ctx["omitted"] == 0
