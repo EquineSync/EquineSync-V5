@@ -8,7 +8,8 @@ import {api} from '../lib/api';
 import OwnerCareRecords from './OwnerCareRecords';
 
 const checks={items:[{id:'c1',check_type:'water',status:'needs_attention',checked_at:'2026-10-31T08:00:00Z',notes:'PRIVATE note',payload:{x:'PRIVATE'}},
-                     {id:'c2',check_type:'feed',status:'ok',checked_at:'refused feed, colic signs?'}]};
+                     {id:'c2',check_type:'feed',status:'ok',checked_at:'refused feed, colic signs?'},
+                     {id:'c3',check_type:'hay',status:'ok',checked_at:'colic 12'}]};
 const open={items:[{id:'a1',alert_type:'water',severity:'urgent',status:'open',first_seen_at:'2026-10-31T08:05:00Z',resolution_note:'PRIVATE'}]};
 const closed={items:[{id:'a2',alert_type:'hay_net',severity:'attention',status:'closed',first_seen_at:'2026-10-30T08:00:00Z',closed_at:'2026-10-30T18:00:00Z',resolution_note:'PRIVATE resolution'}]};
 const err=(status)=>Object.assign(new Error('x'),{response:{status}});
@@ -24,11 +25,12 @@ test('checks and open and closed alerts show as recorded, never their notes or a
   expect(await screen.findByTestId('owner-daily-check-c1')).toHaveTextContent('Water check');
   expect(screen.getByTestId('owner-daily-check-c1')).toHaveTextContent('Needs attention');
   expect(screen.getByTestId('owner-daily-check-c2')).toHaveTextContent('Time not recorded');
+  expect(screen.getByTestId('owner-daily-check-c3')).toHaveTextContent('Time not recorded');  // Date.parse alone would invent 2001
   expect(await screen.findByTestId('owner-alert-a1')).toHaveTextContent('Water');
   expect(screen.getByTestId('owner-alert-a1')).toHaveTextContent('Urgent');
   const shut=await screen.findByTestId('owner-alert-a2');
   expect(shut).toHaveTextContent('Hay net');expect(shut).toHaveTextContent('Closed');expect(shut).toHaveTextContent(', closed Oct 30');
-  expect(container.innerHTML).not.toMatch(/PRIVATE|colic/);
+  expect(container.innerHTML).not.toMatch(/PRIVATE|colic|2001/);
   expect(api.get).toHaveBeenCalledWith('/horse-ledger/h1/daily-checks',expect.objectContaining({params:{limit:20}}));
   expect(api.get).toHaveBeenCalledWith('/horse-ledger/h1/alerts',expect.objectContaining({params:{limit:20,status:'active'}}));
   expect(api.get).toHaveBeenCalledWith('/horse-ledger/h1/alerts',expect.objectContaining({params:{limit:10,status:'closed'}}));

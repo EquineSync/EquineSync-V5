@@ -14,11 +14,13 @@ const CHECK_STATUS = { ok: "OK", needs_attention: "Needs attention", missed: "Mi
 const ALERT_STATUS = { open: "Open", acknowledged: "Acknowledged by the barn", closed: "Closed" };
 const SEVERITY = { info: "Information", attention: "Needs attention", urgent: "Urgent" };  // routes/horse_ledger._SEVERITY_RANK
 const label = (map, value) => map[value] || String(value || "").replace(/_/g, " ") || "Recorded";
-const EMPTY = { rows: null, hidden: false, failed: false };
+const EMPTY = { rows: null, hidden: false, failed: false, retrying: false };
+// An ISO date-time only: Date.parse alone turns words like "colic 12" into a date.
+const ISO = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 
 // A time only when it is one: a value that does not parse is never shown as text.
 function When({ value }) {
-  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) return <span>Time not recorded</span>;
+  if (typeof value !== "string" || !ISO.test(value) || !Number.isFinite(Date.parse(value))) return <span>Time not recorded</span>;
   return <time dateTime={value}>{fmtDateTime(value)}</time>;
 }
 
@@ -28,16 +30,17 @@ function useList(read, horseId, path, params) {
   const key = JSON.stringify(params);
   const load = useCallback(async () => {
     const attempt = ++epoch.current;
-    setState((s) => ({ ...s, failed: false }));
+    setState((s) => ({ ...s, retrying: s.failed }));  // a retry keeps the section (and focus) in place
     try {
       const { data } = await read(`/horse-ledger/${encodeURIComponent(horseId)}/${path}`, { params: JSON.parse(key) });
       if (attempt !== epoch.current) return;
       if (!Array.isArray(data?.items)) throw new Error("not a list");
-      setState({ rows: data.items, hidden: false, failed: false });
+      setState({ rows: data.items, hidden: false, failed: false, retrying: false });
     } catch (err) {
       if (attempt !== epoch.current) return;
       const status = err?.response?.status;
-      setState({ rows: null, hidden: status === 403 || status === 404, failed: !(status === 403 || status === 404) });
+      setState({ rows: null, hidden: status === 403 || status === 404, failed: !(status === 403 || status === 404),
+                 retrying: false });
     }
   }, [read, horseId, path, key]);
   useEffect(() => { load(); return () => { epoch.current += 1; }; }, [load]);
@@ -52,7 +55,8 @@ function Section({ title, testid, state, reload, empty, children }) {
       <h2 className="font-display text-2xl">{title}</h2>
       {state.failed && <div className="space-y-2">
         <p className="text-sm" role="status">{title} could not be loaded. They are not shown, not missing.</p>
-        <button type="button" className="btn-secondary" onClick={reload}>Try loading {title.toLowerCase()} again</button>
+        <button type="button" className="btn-secondary" onClick={reload} disabled={state.retrying}>
+          {state.retrying ? "Loading…" : `Try loading ${title.toLowerCase()} again`}</button>
       </div>}
       {state.rows && state.rows.length === 0 && <p className="text-sm text-equine-inkMuted" role="status">{empty}</p>}
       {state.rows && state.rows.length > 0 && <ul className="text-sm divide-y divide-equine-hairline">{children}</ul>}
