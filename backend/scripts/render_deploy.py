@@ -18,6 +18,14 @@ re-sent).
     health step already insists the answer comes from a process started after
     the deploy; this adds that the process runs the commit this workflow
     shipped.
+
+``check-frontend``
+    stdin: www's ``/version.json`` (frontend/scripts/write-version.js). Exit 0
+    when it serves ``GITHUB_SHA``; 1 when not yet (no version.json, which the
+    single-page app answers with index.html, or another commit) so the
+    workflow keeps waiting for Vercel; 2 when the build says it came from a
+    branch other than ``release/production`` (30-31 Oct 2026: Vercel's
+    production branch was ``main``), which no amount of waiting fixes.
 """
 from __future__ import annotations
 
@@ -74,6 +82,24 @@ def check_commit(ready: Any, sha: str) -> str:
     return f"release.commit matches {commit}."
 
 
+FRONTEND_REF = "release/production"
+NOT_YET, WRONG_BRANCH = 1, 2
+
+
+def check_frontend(version: Any, sha: str) -> tuple:
+    """(exit code, message) for what www serves."""
+    if not isinstance(version, dict):
+        return NOT_YET, "www publishes no version.json yet (or it is not JSON)."
+    ref = version.get("ref")
+    if isinstance(ref, str) and ref and ref != FRONTEND_REF:
+        return WRONG_BRANCH, f"www's build came from {ref}, not {FRONTEND_REF}: check Vercel's production branch."
+    commit = version.get("commit")
+    if isinstance(commit, str) and commit.lower() == sha:
+        return 0, f"www serves {sha}."
+    shown = commit if isinstance(commit, str) and _SHA.fullmatch(commit) else "an unknown commit"
+    return NOT_YET, f"www still serves {shown}, not {sha}."
+
+
 def _stdin_json(stdin) -> Any:
     try:
         return json.loads(stdin.read())
@@ -104,7 +130,11 @@ def main(argv: Optional[List[str]] = None, env: Optional[Mapping[str, str]] = No
             raise SystemExit("The readiness body is not JSON; cannot check the release commit.")
         print(check_commit(ready, sha))
         return 0
-    raise SystemExit("usage: render_deploy.py select-deploy | check-commit")
+    if argv == ["check-frontend"]:
+        code, message = check_frontend(_stdin_json(stdin), sha)
+        print(message, file=sys.stdout if code == 0 else sys.stderr)
+        return code
+    raise SystemExit("usage: render_deploy.py select-deploy | check-commit | check-frontend")
 
 
 if __name__ == "__main__":
