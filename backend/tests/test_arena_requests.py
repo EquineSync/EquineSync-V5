@@ -148,3 +148,18 @@ def test_a_client_never_sets_the_lesson_start(client, db, on):
 def test_without_the_switch_the_lesson_start_is_not_stored(client, db):
     made = client.post(BLOCKS, headers=h(), json={"data": booking(lesson_id="lesson_1", lesson_start="2030-01-01T00:00:00+00:00")})
     assert made.status_code == 200 and "lesson_start" not in made.json()["data"]
+
+
+def test_the_first_linked_booking_builds_the_lesson_index_outside_its_transaction(client, db, on):
+    # On a database without the index, the build must not wait behind the admission's own transaction.
+    import time
+    from core import arena_requests
+    client.post(BLOCKS, headers=h(), json={"data": booking(title="warm")})  # the collection exists with a row
+    if any(ix.get("name") == "arena_block_lesson" for ix in db.arena_schedule_blocks.list_indexes()):
+        db.arena_schedule_blocks.drop_index("arena_block_lesson")
+    arena_requests._indexed.clear()
+    started = time.monotonic()
+    made = client.post(BLOCKS, headers=h(), json={"data": booking(lesson_id="lesson_1", start_time="12:00", end_time="13:00")})
+    assert made.status_code == 200, made.text
+    assert time.monotonic() - started < 15  # a stall behind the transaction lasts until its 60 s limit
+    assert any(ix.get("name") == "arena_block_lesson" for ix in db.arena_schedule_blocks.list_indexes())

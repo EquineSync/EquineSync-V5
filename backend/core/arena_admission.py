@@ -33,6 +33,11 @@ async def transaction(db, barn_id, callback):
         except DuplicateKeyError:
             # A concurrent first admission created the same permanent identity.
             pass
+        # FF-19-R005: the bookings-by-lesson index is built here, before the transaction, never inside it:
+        # an index build waits for a transaction holding the collection, and that transaction would be waiting on it.
+        from core import arena_requests
+        if arena_requests.enabled():
+            await arena_requests.ensure_indexes(db)
 
         async def apply(session):
             touched = await db[FENCES].update_one({'_id': barn_id}, {'$inc': {'revision': 1}}, session=session)

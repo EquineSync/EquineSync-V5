@@ -48,7 +48,8 @@ def changed_fields(before: Dict[str, Any], after: Dict[str, Any]) -> List[str]:
 
 
 async def ensure_indexes(db) -> None:
-    """Bookings by the lesson they name (core/lesson_arena.py reads them on each lesson view)."""
+    """Bookings by the lesson they name (core/lesson_arena.py reads them on each lesson view). Called before an
+    admission transaction opens (core/arena_admission.transaction), never inside one."""
     if id(db) in _indexed:
         return
     await db[BLOCKS].create_index([("barn_id", 1), ("data.lesson_id", 1)], name="arena_block_lesson")
@@ -78,7 +79,6 @@ async def link_lesson(db, barn_id: str, data: Dict[str, Any], session=None, *, p
     if not lesson_id:
         out.pop("lesson_id", None)
         return out
-    await ensure_indexes(db)
     if previous is not None and previous.get("lesson_id") == lesson_id:
         moved = any(data.get(f) != previous.get(f) for f in MOVE_FIELDS)
         if moved:
