@@ -310,3 +310,55 @@ def test_a_notice_owed_survives_a_terms_reset_or_a_moved_expiry(_require_mongo):
         assert len(notes) == 2  # one each, never duplicated
         assert (await _row(db, "tpp_reset"))["refund_due_credits"] == 2  # nothing moved again
     _scenario(check)
+
+
+class _NoticeWritesFailN(_NoticeWriteFails):
+    """Every notice write fails while `failing` is true."""
+    def __init__(self, db):
+        super().__init__(db)
+        self.failing = True
+
+    def __getattr__(self, name):
+        self.failed = not self.failing
+        return super().__getattr__(name)
+
+
+def test_an_owed_notice_is_never_overwritten_by_a_later_expiry(_require_mongo):
+    """Review: one pending slot. While notice A is still owed, a re-expiry (terms reset) must
+    not record a new outcome over it; and Training's case — re-expiry under forfeit terms —
+    resends A first, then forfeits once."""
+    async def check(db):
+        await db.trainer_package_purchases.insert_one(
+            _purchase("tpp_a", remaining=2, at_expiry="refund", refund_form="cash"))
+        broken = _NoticeWritesFailN(db)
+        first = await X.apply_expiry(broken, "tpp_a", now=NOW)
+        assert first["outcome"] == X.REFUND_DUE and first["notice_pending"] is True
+        # Terms reset to forfeit with a fresh expiry; a credit is back (an undo before the reset).
+        await db.trainer_package_purchases.update_one({"id": "tpp_a"}, {
+            "$unset": {"expiry_applied_key": ""},
+            "$set": {"lesson_credits_remaining": 1, "status": "active", "credit_expires_at": EXPIRED,
+                     "credit_expiry": {"expires": True, "expires_after_days": 60, "at_expiry": "forfeit",
+                                       "refund_form": None, "terms_version": 2}}})
+        blocked = await X.apply_expiry(broken, "tpp_a", now=NOW)  # A still can't be written
+        assert (blocked["outcome"], blocked["notice_pending"]) == (X.CONFLICT, True)
+        row = await _row(db, "tpp_a")
+        assert row["lesson_credits_remaining"] == 1 and row["expiry_notice_entry_id"] == first["entry_id"]
+        broken.failing = False
+        done = await X.apply_expiry(broken, "tpp_a", now=NOW)
+        assert (done["outcome"], done["credits"], done["notice_pending"]) == (X.FORFEITED, 1, False)
+        row = await _row(db, "tpp_a")
+        assert (row["forfeited_credits"], row["refund_due_credits"], row["expiry_notice_pending"]) == (1, 2, False)
+        notes = await db.notifications.find({}, {"_id": 0, "event_id": 1}).to_list(10)
+        assert [n["event_id"] for n in notes] == [first["entry_id"]]  # A, once
+    _scenario(check)
+
+
+def test_a_pending_flag_clears_when_there_is_no_trainer_to_tell(_require_mongo):
+    async def check(db):
+        await db.trainer_package_purchases.insert_one(
+            _purchase("tpp_gone", remaining=1, at_expiry="refund", refund_form="cash"))
+        assert (await X.apply_expiry(_NoticeWriteFails(db), "tpp_gone", now=NOW))["notice_pending"] is True
+        await db.trainer_package_purchases.update_one({"id": "tpp_gone"}, {"$set": {"trainer_user_id": None}})
+        result = await X.apply_expiry(db, "tpp_gone", now=NOW)
+        assert result["notice_pending"] is False and (await _row(db, "tpp_gone"))["expiry_notice_pending"] is False
+    _scenario(check)

@@ -104,14 +104,14 @@ async def apply_expiry(db, purchase_id: str, *, now: Optional[datetime] = None) 
     purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
     if not purchase:
         return _result(NOT_DUE, purchase_id)
-    owed = False
     if purchase.get("expiry_notice_pending"):
         entry = _notice_entry(purchase)
-        owed = not (entry and await _notify_refund_due(db, purchase, entry, at=at))
+        if not (entry and await _notify_refund_due(db, purchase, entry, at=at)):
+            # The owed notice stays the purchase's one open obligation: nothing new is applied
+            # (which could overwrite its reference) until it is written. The caller retries.
+            return _result(CONFLICT, purchase_id, notice_pending=True)
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0}) or purchase
-    result = await _apply(db, purchase, now)
-    result["notice_pending"] = bool(result["notice_pending"] or owed)
-    return result
+    return await _apply(db, purchase, now)
 
 
 async def _apply(db, purchase: Dict[str, Any], now: datetime) -> Dict[str, Any]:
@@ -199,7 +199,10 @@ async def _notify_refund_due(db, purchase: Dict[str, Any], entry: Dict[str, Any]
     resend after a lost write never duplicates it. A failure leaves the purchase's
     expiry_notice_pending set for the next call; the recorded refund due stands."""
     if not purchase.get("trainer_user_id"):
-        return True  # nobody to tell: nothing is owed
+        # Nobody to tell: nothing is owed, so a flag left from an earlier trainer is cleared.
+        await db.trainer_package_purchases.update_one(
+            {"id": purchase["id"], "expiry_notice_pending": True}, {"$set": {"expiry_notice_pending": False}})
+        return True
     credits, form = int(entry["credits"]), ("account credit" if entry.get("refund_form") == "account_credit" else "a refund")
     notice = {
         "id": f"trainer-package-expiry-due-{entry['id']}",
