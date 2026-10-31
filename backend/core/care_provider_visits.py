@@ -149,15 +149,31 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
 async def retract_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: str,
                                   result_version: int) -> Dict[str, Any]:
     """A completed result was corrected to one that is no longer complete: the entry leaves the ledger
-    history (its facts stay recorded). Nothing to retract is not an error."""
+    history (its facts stay recorded). With no entry yet (the completion's own call is still on its way)
+    a retracted placeholder is kept at this version, so that late completion lands as stale."""
     barn_id, horse_id, visit_id = _id(barn_id, "barn_id"), _id(horse_id, "horse_id"), _id(visit_id, "visit_id")
     if not isinstance(result_version, int) or isinstance(result_version, bool) or result_version < 1:
         raise _bad("result_version must be a whole number from 1.")
     key = _key(barn_id, visit_id, horse_id)
-    prior = await db[COLLECTION].find_one({"_id": key})
-    if prior is None or int(prior.get("result_version") or 0) > result_version:
-        return {"entry": view(prior) if prior else None, "retracted": False}
-    await db[COLLECTION].update_one({"_id": key, "result_version": prior.get("result_version")},
-                                    {"$set": {"retracted": True, "result_version": result_version,
-                                              "updated_at": datetime.now(timezone.utc).isoformat()}})
-    return {"entry": view(await db[COLLECTION].find_one({"_id": key})), "retracted": True}
+    now = datetime.now(timezone.utc).isoformat()
+    for _ in range(3):
+        prior = await db[COLLECTION].find_one({"_id": key})
+        if prior is None:
+            from pymongo.errors import DuplicateKeyError
+            try:
+                await db[COLLECTION].insert_one({
+                    "_id": key, "id": key, "barn_id": barn_id, "horse_id": horse_id, "visit_id": visit_id,
+                    "result_version": result_version, "retracted": True, "previous_versions": [],
+                    "source": {"system": "provider_visit", "source_id": visit_id}, "recorded_at": now})
+            except DuplicateKeyError:
+                continue  # the completion raced in: judge again
+            return {"entry": view(await db[COLLECTION].find_one({"_id": key})), "retracted": True}
+        version = int(prior.get("result_version") or 0)
+        if version > result_version:
+            return {"entry": view(prior), "retracted": False}
+        moved = await db[COLLECTION].update_one(
+            {"_id": key, "result_version": prior.get("result_version")},
+            {"$set": {"retracted": True, "result_version": result_version, "updated_at": now}})
+        if moved.matched_count:
+            return {"entry": view(await db[COLLECTION].find_one({"_id": key})), "retracted": True}
+    raise HTTPException(409, {"code": "provider_visit_entry_busy", "message": "This visit's entry is changing; retry."})

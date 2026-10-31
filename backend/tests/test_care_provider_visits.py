@@ -87,9 +87,21 @@ def test_a_result_no_longer_complete_leaves_the_history():
     # an older retraction arriving late does not hide the newer completion
     assert run(cpv.retract_completed_visit(db, barn_id="barn-1", visit_id="visit-1", horse_id="horse-2",
                                            result_version=2))["retracted"] is False
-    nothing = run(cpv.retract_completed_visit(db, barn_id="barn-1", visit_id="visit-9", horse_id="horse-2",
-                                              result_version=1))
-    assert nothing == {"entry": None, "retracted": False}
+
+
+def test_a_retraction_before_the_completion_keeps_the_late_completion_out():
+    db = _seeded_db()
+    # version 1 (completed) is still being retried when version 2 (partial) retracts it
+    early = run(cpv.retract_completed_visit(db, barn_id="barn-1", visit_id="visit-1", horse_id="horse-2",
+                                            result_version=2))
+    assert early["retracted"] is True and early["entry"]["result_version"] == 2
+    assert _record(db)["stale"] is True
+    r = _client(db, OWNER).get("/api/horse-ledger/horse-2/history")
+    assert [i for i in r.json()["items"] if i["entry_type"] == "provider_visit"] == []
+    # completed again by version 3: the placeholder is superseded and the visit shows
+    assert _record(db, result_version=3)["superseded"] is True
+    r = _client(db, OWNER).get("/api/horse-ledger/horse-2/history")
+    assert len([i for i in r.json()["items"] if i["entry_type"] == "provider_visit"]) == 1
 
 
 def test_only_owner_visible_facts_are_accepted():
