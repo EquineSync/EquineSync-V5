@@ -142,13 +142,37 @@ async def plan(engine, db, template: Dict[str, Any], *, tenant_id: str, barn_id:
 
     added = [(occ, slot) for occ, slot in zip(occurrences, occ_slots) if not blocked(occ, slot)]
     if not use_slots and rows:
-        # Without slots a kept task blocks only its own exact time, so a time edited after that day's occurrence
-        # had passed would add the new time as a second, already overdue task that day. A template that already
-        # has occurrences never gains one in the past; a new template still gets its look-back as before.
-        from task_engine import now_utc
-        now = now_utc()
-        added = [(occ, slot) for occ, slot in added if occ >= now]
+        added = _within_each_days_count(added, occurrences, rows, tz)
     return added
+
+
+def _within_each_days_count(added, occurrences, rows, tz):
+    """Without slots a kept task blocks only its own exact time, so an edited time used to land beside the day's kept
+    task: a second dose that day (overdue at once when the new time had passed). A barn-local day now never holds more
+    of this template's tasks than the rule has occurrences that day; a day the edit emptied (its old time was still
+    ahead) gets its new time, as with slots. Future occurrences fill a day's free places first."""
+    from collections import Counter
+    from task_engine import now_utc, parse_iso
+
+    def day(value):
+        return value.astimezone(tz).date() if tz else value.date()
+
+    wanted = Counter(day(o) for o in occurrences)
+    kept = Counter()
+    for row in rows:
+        try:
+            kept[day(parse_iso(row["scheduled_at"]))] += 1
+        except (KeyError, TypeError, ValueError):
+            continue
+    now = now_utc()
+    room = {d: wanted[d] - kept[d] for d in wanted}
+    out = []
+    for occ, slot in sorted(added, key=lambda pair: (pair[0] < now, pair[0])):  # future first, then past
+        d = day(occ)
+        if room.get(d, 0) > 0:
+            room[d] -= 1
+            out.append((occ, slot))
+    return sorted(out, key=lambda pair: pair[0])
 
 
 async def preview(engine, db, *, barn_id: str, body, existing: Optional[Dict[str, Any]],
