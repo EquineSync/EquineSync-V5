@@ -83,3 +83,35 @@ def test_ordinary_text_without_the_name_is_left_alone(words):
 
 def test_a_one_character_name_standing_alone_is_still_withheld():
     assert redactor(NO_SPACE_RIDERS)("花 rode today", None) == f"{THE_RIDER} rode today"
+
+
+# Review of the first version (31 Oct): every case below leaked or over-redacted then.
+@pytest.mark.parametrize("riders,words,expected", [
+    # Overlapping names: every match at every position is withheld, so one name never shields another.
+    ([{"full_name": "王 明"}, {"full_name": "李 明华"}], "王 明华 came", f"{THE_RIDER} came"),
+    ([{"full_name": "山田 花"}, {"full_name": "鈴木 花子"}], "山田 花子 came", f"{THE_RIDER} came"),
+    ([{"full_name": "李 Anna"}, {"full_name": "Annabel Smith"}], "李 Annabel Smith", THE_RIDER),
+    # A spaced-script name against text in a no-space script.
+    ([{"full_name": "Mia Lowe"}], "Miaさん Mia가 Lowe先生 和Mia一起", f"{THE_RIDER}さん {THE_RIDER}가 {THE_RIDER}先生 和{THE_RIDER}一起"),
+    # Halfwidth katakana, long unspaced names, 々, interpuncts and mixed scripts without a separator.
+    ([{"full_name": "ﾊﾅｺ"}], "ハナコさん ﾊﾅｺさん", f"{THE_RIDER}さん {THE_RIDER}さん"),
+    ([{"full_name": "長谷川花子"}], "花子さん", f"{THE_RIDER}さん"),
+    ([{"full_name": "林菜々子"}], "菜々子さん", f"{THE_RIDER}さん"),
+    ([{"full_name": "マリア・ロペス"}], "マリアさん", f"{THE_RIDER}さん"),
+    ([{"full_name": "玛丽·史密斯"}], "玛丽的课", f"{THE_RIDER}的课"),
+    ([{"full_name": "花子Smith"}], "花子さん Smith先生", f"{THE_RIDER}さん {THE_RIDER}先生"),
+    # A one-letter no-space name is a whole word only.
+    ([{"preferred_name": "花"}], "花火大会 花 came 花、来た", f"花火大会 {THE_RIDER} came {THE_RIDER}、来た"),
+])
+def test_review_cases_are_withheld_exactly(riders, words, expected):
+    assert redactor(riders)(words, None) == expected
+
+
+@pytest.mark.parametrize("riders,words", [
+    ([{"preferred_name": "ฟ้า"}], "ม้ามาที่บ้านแล้ว"),     # Thai is never split into marks
+    ([{"preferred_name": "ปุ๊ก"}], "ไก่กินข้าว"),
+    ([{"full_name": "ปิติ"}, {"full_name": "ติมา"}], "พวกเขามาแล้ว"),
+    ([{"full_name": unicodedata.normalize("NFD", "김지수")}], "수요일 수업"),  # a decomposed name is split by syllable
+])
+def test_names_are_never_split_into_marks_or_jamo(riders, words):
+    assert redactor(riders)(words, None) == words
