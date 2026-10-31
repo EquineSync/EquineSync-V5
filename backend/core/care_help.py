@@ -301,7 +301,10 @@ async def _deliver(db, doc: Dict[str, Any], now: datetime, notify, *, replayed: 
             update = {"state": "sent", "sent_at": now.isoformat()}
         except Exception:  # the request stays; the person is told to call
             update = {"state": "delivery_failed"}
-            await _unconfirmed_attempts(db, doc, now)
+            try:
+                await _unconfirmed_attempts(db, doc, now)
+            except Exception:  # recording the evidence never blocks telling the person who to call
+                pass
         # Only from an unconfirmed state: an acknowledgement that landed while
         # the notices were being written is never overwritten.
         await db[REQUESTS].update_one({"_id": doc["_id"], "state": {"$in": ["pending_send", "delivery_failed"]}},
@@ -446,16 +449,21 @@ async def close(db, *, user, barn_id: str, request_id: str, body: CloseIn, now: 
     if user["id"] not in allowed and not barn_scope.is_barn_management(user):
         raise HTTPException(403, "The person who asked, the person handling it, or barn management closes it")
     if row.get("closure"):
-        done = row["closure"]
-        if done["by"]["user_id"] == user["id"] and done["kind"] == body.kind and done["outcome"] == body.outcome:
-            return _answer(row, True)
-        raise _closed(row)
+        return _closed_again(row, user, body)
     closure = {"kind": body.kind, "outcome": body.outcome, "by": _actor(user), "at": now.isoformat()}
     updated = await db[REQUESTS].find_one_and_update({"_id": request_id, "closure": None},
                                                      {"$set": {"closure": closure}}, return_document=True)
-    if updated is None:
-        raise _closed(await db[REQUESTS].find_one({"_id": request_id}))
+    if updated is None:  # a close landed first, perhaps this same one sent twice
+        return _closed_again(await db[REQUESTS].find_one({"_id": request_id}), user, body)
     return _answer(updated, False)
+
+
+def _closed_again(row: Dict[str, Any], user: Dict[str, Any], body: CloseIn) -> Dict[str, Any]:
+    """The same close again is a replay; any other is refused with the closure that stands."""
+    done = row["closure"]
+    if done["by"]["user_id"] == user["id"] and done["kind"] == body.kind and done["outcome"] == body.outcome:
+        return _answer(row, True)
+    raise _closed(row)
 
 
 async def record_contact(db, *, user, barn_id: str, body: DirectContactIn, now: Optional[datetime] = None):

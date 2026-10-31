@@ -174,3 +174,31 @@ def test_a_request_saved_before_these_fields_can_be_taken_and_closed(_require_mo
                             json={"kind": "resolved", "outcome": "Done"})
         assert closed.status_code == 200 and closed.json()["record"]["closure"]["kind"] == "resolved"
     _run(scenario)
+
+
+def test_the_same_close_sent_twice_at_once_is_one_closure_and_one_replay(_require_mongo):
+    async def scenario(db, call):
+        await _turn_on(call, "mgr")
+        rid = (await call(JO, "POST", "/api/care-help/requests", json=_help())).json()["record"]["id"]
+        body = help_.CloseIn(kind="resolved", outcome="Found it")
+        a, b = await asyncio.gather(help_.close(db, user=JO, barn_id=BARN, request_id=rid, body=body),
+                                    help_.close(db, user=JO, barn_id=BARN, request_id=rid, body=body))
+        assert sorted([a["replayed"], b["replayed"]]) == [False, True]
+    _run(scenario)
+
+
+def test_recording_unconfirmed_attempts_never_blocks_who_to_call(_require_mongo, monkeypatch):
+    async def scenario(db, call):
+        await _turn_on(call, "mgr")
+
+        async def broken(db, doc, now):
+            raise RuntimeError("inbox unavailable")
+
+        async def evidence_fails(*a, **k):
+            raise RuntimeError("database blip")
+        monkeypatch.setattr(help_, "_unconfirmed_attempts", evidence_fails)
+        result = await help_.request_help(db, user=JO, barn_id=BARN, body=help_.HelpRequestIn.model_validate(_help()),
+                                          notify=broken)
+        assert result["record"]["state"] == "delivery_failed"
+        assert [c["user_id"] for c in result["direct_contact"]] == ["mgr"] and result["call_now"]
+    _run(scenario)
