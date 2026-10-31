@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from core import audit, hlc_features
 from core import horse_transfer_continuity as continuity
+from core import transfer_grant_review  # FF-07-R004 gap 3
 from core.tenancy import barn_filter, resolve_barn_id
 from routes.admin_portal._helpers import _redact_stripe_in_string
 from routes.horse_ledger import build_owner_safe_transfer_care_summary
@@ -579,6 +580,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(409, "Transfer must be ready for new-owner acceptance.")
         await db[TRANSFER_ARCHIVE_COLLECTION].insert_one(archive)
         await db.horses.update_one({"id": transfer["horse_id"]}, {"$set": horse_updates})
+        # FF-07-R004 gap 3: the previous owner's grants wait for the new owner (switch-gated).
+        await transfer_grant_review.hold_prior_owner_grants(
+            db, horse=horse, transfer_id=transfer_id, new_owner_id=user["id"])
         if transfer.get("destination_barn_id") and transfer.get("destination_barn_id") != transfer.get("source_barn_id"):
             await db.horse_equipment.update_many(
                 {
@@ -623,6 +627,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         updated = await continuity.accept(
             db, user, transfer, horse, request_id=request_id, reviewed_version=body.review_version,
             reason=body.reason, snapshot=snapshot, policy_version=TRANSFER_POLICY_VERSION)
+        # FF-07-R004 gap 3: the previous owner's grants wait for the new owner (switch-gated).
+        await transfer_grant_review.hold_prior_owner_grants(
+            db, horse=horse, transfer_id=transfer["id"], new_owner_id=user["id"])
         await audit.record(
             action="horse_transfer.accepted",
             user=user,

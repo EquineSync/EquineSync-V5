@@ -49,6 +49,11 @@ STATUS_PENDING = "pending"
 STATUS_ACTIVE = "active"
 STATUS_REVOKED = "revoked"
 STATUS_EXPIRED = "expired"
+# FF-07-R004 gap 3: paused by a transfer until the new owner keeps or ends it
+# (core/transfer_grant_review.py). Not active, so it gives nothing. Set only by
+# that module, so it is outside STATUSES (the statuses a grant is issued and
+# expires through).
+STATUS_HELD = "held_for_new_owner_review"
 STATUSES = (STATUS_PENDING, STATUS_ACTIVE, STATUS_REVOKED, STATUS_EXPIRED)
 
 SCOPE = ["read", "request"]
