@@ -18,20 +18,97 @@ const OVERSIGHT_ROLES = new Set(["owner", "admin", "barn_manager"]);
 
 const endOfDayIso = (dateValue) => (dateValue ? new Date(`${dateValue}T23:59:59`).toISOString() : null);
 
+// FF-07-R002: the lease the access serves, as the grantor records it. A
+// record only: the server says so in record_only_notice, and access still
+// follows the grant's own status and end.
+const EMPTY_TERMS = { agreement_reference: "", starts_on: "", permitted_uses: [], uses_note: "", proposed_end_on: "" };
+const EMPTY_GRANT = { target: "", ends_at: "", note: "", terms: EMPTY_TERMS };
+const termsBody = (t) => ({
+  agreement_reference: t.agreement_reference?.trim() || null,
+  starts_on: t.starts_on || null,
+  permitted_uses: t.permitted_uses || [],
+  uses_note: t.uses_note?.trim() || null,
+  proposed_end_on: t.proposed_end_on || null,
+});
+const termsForm = (t) => ({
+  agreement_reference: t?.agreement_reference || "",
+  starts_on: t?.starts_on || "",
+  permitted_uses: t?.permitted_uses || [],
+  uses_note: t?.uses_note || "",
+  proposed_end_on: t?.proposed_end_on || "",
+});
+const fmtDay = (day) => (day ? fmtDate(`${day}T12:00:00`) : "");
+// The server refuses the same; checking here keeps the mistake out of a saved attempt.
+const termsProblem = (t) => (t?.starts_on && t?.proposed_end_on && t.proposed_end_on < t.starts_on
+  ? "The proposed end cannot be before the lease starts." : null);
+
+export function LeaseTermsSummary({ terms, options = [], className = "" }) {
+  if (!terms) return null;
+  const label = (u) => options.find((o) => o.value === u)?.label || u.replace(/_/g, " ");
+  const parts = [
+    terms.agreement_reference ? `Agreement: ${terms.agreement_reference}` : null,
+    terms.starts_on ? `starts ${fmtDay(terms.starts_on)}` : null,
+    terms.proposed_end_on ? `proposed end ${fmtDay(terms.proposed_end_on)}` : null,
+    terms.permitted_uses?.length ? `uses: ${terms.permitted_uses.map(label).join(", ")}` : null,
+    terms.uses_note ? `note: ${terms.uses_note}` : null,
+  ].filter(Boolean);
+  return <div className={className} data-testid="lease-terms-summary">Lease terms (recorded) · {parts.join(" · ")}</div>;
+}
+
+function LeaseTermsFields({ value, onChange, options, disabled, input, muted, idPrefix }) {
+  const set = (patch) => onChange({ ...value, ...patch });
+  const toggle = (use) => set({ permitted_uses: value.permitted_uses.includes(use)
+    ? value.permitted_uses.filter((u) => u !== use) : [...value.permitted_uses, use] });
+  return (
+    <fieldset className="space-y-2" data-testid={`${idPrefix}-terms`}>
+      <legend className={`text-[12px] ${muted}`}>Lease terms (optional, recorded only)</legend>
+      <label className={`block text-[12px] ${muted}`}>
+        Agreement reference
+        <input disabled={disabled} value={value.agreement_reference} maxLength={200} onChange={(e) => set({ agreement_reference: e.target.value })} placeholder="e.g. signed lease of 1 Nov, held by the barn office" className={input} data-testid={`${idPrefix}-agreement`} />
+      </label>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <label className={`text-[12px] ${muted}`}>
+          Lease starts
+          <input disabled={disabled} type="date" value={value.starts_on} onChange={(e) => set({ starts_on: e.target.value })} className={input} data-testid={`${idPrefix}-starts`} />
+        </label>
+        <label className={`text-[12px] ${muted}`}>
+          Proposed end
+          <input disabled={disabled} type="date" value={value.proposed_end_on} onChange={(e) => set({ proposed_end_on: e.target.value })} className={input} data-testid={`${idPrefix}-proposed-end`} />
+        </label>
+      </div>
+      <div className={`text-[12px] ${muted}`}>Permitted uses</div>
+      <div className="flex flex-wrap gap-x-4 gap-y-2">
+        {options.map((o) => (
+          <label key={o.value} className={`inline-flex items-center gap-2 text-[13px] ${muted} min-h-11`}>
+            <input disabled={disabled} type="checkbox" checked={value.permitted_uses.includes(o.value)} onChange={() => toggle(o.value)} data-testid={`${idPrefix}-use-${o.value}`} />
+            {o.label}
+          </label>
+        ))}
+      </div>
+      <label className={`block text-[12px] ${muted}`}>
+        Note on uses (recorded, not enforced)
+        <input disabled={disabled} value={value.uses_note} maxLength={500} onChange={(e) => set({ uses_note: e.target.value })} className={input} data-testid={`${idPrefix}-uses-note`} />
+      </label>
+    </fieldset>
+  );
+}
+
 export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [forbidden, setForbidden] = useState(false);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ target: "", ends_at: "", note: "" });
+  const [form, setForm] = useState(EMPTY_GRANT);
   const [saving, setSaving] = useState(false);
   const [revokeFor, setRevokeFor] = useState(null);
   const [revokeReason, setRevokeReason] = useState("");
   const [openHistory, setOpenHistory] = useState(null);
+  const [termsFor, setTermsFor] = useState(null);
+  const [termsDraft, setTermsDraft] = useState(EMPTY_TERMS);
 
   const editor = useCareEditor({ name: "access_lease", subjectId: horseId,
-    form: { grant: form, revokeFor, revokeReason },
-    setForm: saved => { setForm(saved.grant || { target: "", ends_at: "", note: "" }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || "");  },
+    form: { grant: form, revokeFor, revokeReason, termsFor, termsDraft },
+    setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}), terms: termsForm(saved.grant?.terms) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setTermsFor(saved.termsFor?.id ? saved.termsFor : null); setTermsDraft(termsForm(saved.termsDraft)); },
     label: "Horse lease access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
   const load = useCallback(() => {
@@ -61,6 +138,8 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const viewerRole = data.viewer_role;
   const canRevoke = (grant) => OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id;
   const items = data.items || [];
+  const useOptions = data.permitted_use_options || [];
+  const fieldsDisabled = editor.busy || editor.pending || editor.locked;
   const live = items.filter((g) => g.status === "active" || g.status === "pending");
   const past = items.filter((g) => g.status === "revoked" || g.status === "expired");
 
@@ -68,15 +147,16 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     e.preventDefault(); if (editor.disabled) return;
     const target = form.target.trim();
     if (!target) { toast.error("Enter the lessee's email or user id."); return; }
+    if (termsProblem(form.terms)) { toast.error(termsProblem(form.terms)); return; }
     setSaving(true);
     try {
-      const body = { note: form.note || null, ends_at: endOfDayIso(form.ends_at) };
+      const body = { note: form.note || null, ends_at: endOfDayIso(form.ends_at), terms: termsBody(form.terms) };
       if (target.includes("@")) body.email = target; else body.user_id = target;
       const r = await editor.execute("create", body); if (!r) return;
       toast.success(r.data?.status === "pending"
         ? "Grant recorded; it activates when that email joins the barn."
         : "Leasee access granted.");
-      setForm({ target: "", ends_at: "", note: "" });
+      setForm(EMPTY_GRANT);
       setShowForm(false);
       await load();
     } catch (err) {
@@ -102,6 +182,24 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     }
   };
 
+  const submitTerms = async (grant) => {
+    if (termsFor?.id !== grant.id) return;
+    if (termsProblem(termsDraft)) { toast.error(termsProblem(termsDraft)); return; }
+    setSaving(true);
+    try {
+      // The version the editor opened with, so terms recorded meanwhile are never overwritten.
+      if (editor.disabled || !await editor.execute("terms", { grant_id: grant.id, terms: termsBody(termsDraft), expected_version: termsFor.version })) return;
+      toast.success("Lease terms recorded.");
+      setTermsFor(null);
+      setTermsDraft(EMPTY_TERMS);
+      await load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not record the lease terms.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const who = (grant) => grant.grantee?.full_name || grant.grantee_email || grant.grantee_user_id || "—";
 
   const GrantRow = ({ grant, showActions }) => (
@@ -116,12 +214,18 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
             {grant.note ? ` · ${grant.note}` : ""}
             {grant.revoke_reason ? ` · revoked: ${grant.revoke_reason}` : ""}
           </div>
+          <LeaseTermsSummary terms={grant.lease_terms} options={useOptions} className={`text-[12px] ${muted} mt-1 break-words`} />
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
           <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`leasee-grant-history-${grant.id}`}>
             history
           </button>
+          {showActions && canRevoke(grant) && (
+            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => editor.guardLeave(() => { setTermsFor({ id: grant.id, version: grant.lease_terms_version || 0 }); setTermsDraft(termsForm(grant.lease_terms)); })} data-testid={`leasee-grant-terms-${grant.id}`}>
+              terms
+            </button>
+          )}
           {showActions && canRevoke(grant) && (
             <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setRevokeFor(grant.id); setRevokeReason(""); }} data-testid={`leasee-grant-revoke-${grant.id}`}>
               revoke
@@ -135,6 +239,16 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
             <li key={i}>{fmtDate(h.at)} · {h.event}{h.reason ? ` · ${h.reason}` : ""}{h.via ? ` · via ${h.via}` : ""}</li>
           ))}
         </ul>
+      )}
+      {termsFor?.id === grant.id && (
+        <div className="mt-3 space-y-2" data-testid="leasee-terms-form">
+          <LeaseTermsFields value={termsDraft} onChange={setTermsDraft} options={useOptions} disabled={fieldsDisabled} input={input} muted={muted} idPrefix="leasee-terms" />
+          <div className={`text-[12px] ${muted}`}>{data.record_only_notice}</div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button type="button" disabled={saving || editor.disabled} onClick={() => submitTerms(grant)} className={`${button} ${text}`} data-testid="leasee-terms-save">Record terms</button>
+            <button type="button" onClick={() => editor.guardLeave(() => setTermsFor(null))} className={`${button} ${muted}`}>Cancel</button>
+          </div>
+        </div>
       )}
       {revokeFor === grant.id && (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
@@ -177,6 +291,8 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
               <input disabled={editor.busy || editor.pending || editor.locked} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className={input} data-testid="leasee-grant-note" />
             </label>
           </div>
+          <LeaseTermsFields value={form.terms} onChange={(terms) => setForm({ ...form, terms })} options={useOptions} disabled={fieldsDisabled} input={input} muted={muted} idPrefix="leasee-grant" />
+          <div className={`text-[12px] ${muted}`} data-testid="leasee-record-only-notice">{data.record_only_notice}</div>
           <div className={`text-[12px] ${muted}`}>
             An email without an account yet waits as pending and activates when that person joins the barn.
           </div>
@@ -206,9 +322,10 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
 // The lessee's side: the horses this person holds leasee access to.
 export function MyLeaseeAccessCard({ className = "" }) {
   const [items, setItems] = useState(null);
+  const [context, setContext] = useState({});
   useEffect(() => {
     api.get("/me/leasee-grants")
-      .then((r) => setItems(r.data?.items || []))
+      .then((r) => { setItems(r.data?.items || []); setContext(r.data || {}); })
       .catch(() => setItems([]));
   }, []);
   if (!items || items.length === 0) return null;
@@ -220,12 +337,18 @@ export function MyLeaseeAccessCard({ className = "" }) {
       </div>
       <ul className="space-y-2">
         {items.map((g) => (
-          <li key={g.id} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-leasee-grant-${g.id}`}>
-            <span className="text-equine-ink">{g.horse?.name || g.horse_id}</span>
-            <span className="text-equine-inkMuted">{g.ends_at ? `until ${fmtDate(g.ends_at)}` : "open-ended"}</span>
+          <li key={g.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-leasee-grant-${g.id}`}>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <span className="text-equine-ink">{g.horse?.name || g.horse_id}</span>
+              <span className="text-equine-inkMuted">{g.ends_at ? `until ${fmtDate(g.ends_at)}` : "open-ended"}</span>
+            </div>
+            <LeaseTermsSummary terms={g.lease_terms} options={context.permitted_use_options} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
           </li>
         ))}
       </ul>
+      {context.record_only_notice && items.some((g) => g.lease_terms) && (
+        <div className="text-[12px] text-equine-inkMuted mt-2" data-testid="my-leasee-record-only-notice">{context.record_only_notice}</div>
+      )}
     </div>
   );
 }

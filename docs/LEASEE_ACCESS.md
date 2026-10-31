@@ -20,15 +20,28 @@ An active grant puts the lessee's user id into the horse's `lessee_user_ids` lis
 
 | Route | Who | What |
 | --- | --- | --- |
-| `POST /horses/{horse_id}/leasee-grants` | owner, assigned trainer, admin, manager | grant by `user_id` or `email`; optional `ends_at`, `note`; `active` when the account exists in the barn, else `pending` |
+| `POST /horses/{horse_id}/leasee-grants` | owner, assigned trainer, admin, manager | grant by `user_id` or `email`; optional `ends_at`, `note`, `terms`; `active` when the account exists in the barn, else `pending` |
 | `GET /horses/{horse_id}/leasee-grants` | the same | every grant on the horse with history, the grantee's name and role, the active lessee ids |
+| `PUT /horses/{horse_id}/leasee-grants/{grant_id}/terms` | owner (any), trainer (own), admin, manager | record or clear the lease terms on a pending or current grant, with `expected_version` to refuse a stale edit (409); the lessee is told |
 | `POST /horses/{horse_id}/leasee-grants/{grant_id}/revoke` | owner (any), trainer (own), admin, manager | revoke with a reason; idempotent on an already revoked or expired grant |
 | `GET /me/leasee-grants` | the lessee | their own active grants with the horse |
 | `POST /leasee-grants/expire-run` | admin, manager | durable expiry for grants past `ends_at` in the caller's barn |
 
+## Lease terms (FF-07-R002, interim)
+
+A grant can record the lease it serves, as the grantor entered it (`lease_terms` on the grant, versioned by `lease_terms_version`):
+
+- `agreement_reference`: where the agreement is, in the grantor's words (for example a signed paper lease held by the barn office).
+- `starts_on` and `proposed_end_on`: the lease's own calendar dates. The end cannot be before the start.
+- `permitted_uses`: from the founder's fixed list (31 Oct 2026): riding, lessons, shows, turnout and handling, care decisions. `uses_note` is free text, recorded and not enforced.
+
+These terms are a record, not a rule. Access still starts when the grant is issued or activated and ends by its own `ends_at` or a revoke. Recording terms does not mean the lessee accepted them, and EquineSync does not hold, sign or enforce the lease contract. The API returns that sentence as `record_only_notice`, and the panel and the lessee's card show it. Each change is kept in the grant's history (`terms_recorded`, with the previous terms) and audited by shape (uses, dates, whether a reference exists), never by the free text.
+
+The full lease grant path comes later (founder, 31 Oct 2026): the grant goes active when the lease agreement's DocuSign envelope completes, or when management marks an uploaded signed copy in effect, and the fixed uses list is enforced.
+
 ## In the app
 
-`frontend/src/components/LeaseeGrantsPanel.jsx` is the one panel behind every surface: the owner's horse view (`/owner/horses/{id}`, a "Leasee access" section under the passport transfer panel), the staff horse profile (`/horses/{id}`, a "Leasee access" tab for admins, managers, and trainers), and the owner portal (a "Leasee access" card listing the horses the signed-in person follows as a lessee). The panel grants by email or user id with an optional end date and note, lists live grants with a history toggle and an ended-access list, offers revoke to the owner and oversight roles for any grant and to a trainer for the grants they issued, and hides itself when the backend says the viewer may not see grants. The backend enforces every rule; the panel only reflects it.
+`frontend/src/components/LeaseeGrantsPanel.jsx` is the one panel behind every surface: the owner's horse view (`/owner/horses/{id}`, a "Leasee access" section under the passport transfer panel), the staff horse profile (`/horses/{id}`, a "Leasee access" tab for admins, managers, and trainers), and the owner portal (a "Leasee access" card listing the horses the signed-in person follows as a lessee). The panel grants by email or user id with an optional end date and note, lists live grants with a history toggle and an ended-access list, offers revoke and a lease-terms editor to the owner and oversight roles for any grant and to a trainer for the grants they issued, shows each grant's recorded terms (the lessee's card shows theirs), and hides itself when the backend says the viewer may not see grants. The backend enforces every rule; the panel only reflects it.
 
 ## What this does not do
 

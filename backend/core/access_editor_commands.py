@@ -17,7 +17,7 @@ GROUPS = {
  'student_guardians': [('access_guardian','restrict','restrict_guardian_link',{'student_id':('context','subject_id'),'link_id':('data','link_id')}),('access_guardian','lift','lift_guardian_link_restriction',{'student_id':('context','subject_id'),'link_id':('data','link_id')})],
  'minor_contact_restrictions': [('access_contact','create','create_restriction',{}),('access_contact','withdraw','withdraw_restriction',{'restriction_id':('data','restriction_id')})],
  'safeguarding': [('access_report','create','open_protected_report',{}),('access_report_close','close','close_protected_report',{'report_id':('context','subject_id')})],
- 'leasee_grants': [('access_lease','create','create_leasee_grant',{'horse_id':('context','subject_id')}),('access_lease','revoke','revoke_leasee_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')})],
+ 'leasee_grants': [('access_lease','create','create_leasee_grant',{'horse_id':('context','subject_id')}),('access_lease','revoke','revoke_leasee_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')}),('access_lease','terms','record_leasee_terms',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')})],
  'horse_ledger_grants': [
   ('access_ledger','create','create_ledger_grant',{'horse_id':('context','subject_id')}),
   ('access_ledger','revoke','revoke_ledger_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')}),
@@ -54,6 +54,10 @@ def register(router, db, get_current_user, group, namespace):
             if name=='access_contact' and action=='withdraw':
                 row=await db.minor_contact_restrictions.find_one({'id':body['restriction_id'], 'student_profile_id':context['subject_id'], 'guardian_user_id':user['id']})
                 if not row: raise HTTPException(404, 'Contact restriction unavailable in this student context.')
+            if name=='access_lease' and action in {'create','terms'}:
+                # FF-07-R002: input and state checks before the receipt is
+                # claimed, so a mistake comes back rejected, never held pending.
+                await _validate_lease_terms(db,body,user,context,action)
             if name=='access_sharing':
                 from core.horse_sharing import clean_settings
                 try: clean_settings(body)
@@ -81,6 +85,24 @@ def register(router, db, get_current_user, group, namespace):
         ce.register(router,db,get_current_user,name,action,execute,validator=prevalidate,project_result=safe_result, reconcile=lambda user,context,claim: reconcile(db,user,context,claim))
         from core.access_notification_repair import register as register_notice_repair
         register_notice_repair(router,db,get_current_user,name,action)
+
+async def _validate_lease_terms(db, body, user, context, action):
+    from core import leasee_grants as lg
+    from core.tenancy import barn_filter
+    try: lg.clean_terms(body.get('terms'))
+    except ValueError as exc: raise HTTPException(422, str(exc)) from exc
+    if action != 'terms': return
+    expected = body.get('expected_version')
+    try: expected = None if expected is None else int(expected)
+    except (TypeError, ValueError): raise HTTPException(422, 'expected_version must be a number') from None
+    horse = await db.horses.find_one(barn_filter(user, {'id': context['subject_id']}), {'_id': 0})
+    row = await db[lg.COLLECTION].find_one(
+        {'id': body.get('grant_id'), 'horse_id': context['subject_id'], 'grant_type': lg.GRANT_TYPE}, {'_id': 0})
+    if not horse or not row: raise HTTPException(404, 'Grant not found')
+    if not lg.may_revoke(user, horse, row): raise HTTPException(403, 'You may not record lease terms on this grant.')
+    try: lg.check_terms_writable(row, expected)
+    except lg.TermsConflict as exc: raise HTTPException(409, str(exc)) from exc
+
 
 async def update_one(db, collection, query, updates, *, final_result=None, **kwargs):
     if final_result is not None: updates = proven_update(updates, final_result)

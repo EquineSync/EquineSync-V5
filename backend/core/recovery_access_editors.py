@@ -10,7 +10,7 @@ FORMS = {
     'access_contact': {'scope', 'adult_user_id', 'reason'},
     'access_ledger': {'grant', 'revokeFor', 'revokeReason', 'removal', 'approveFor', 'successor', 'listing'},
     'access_sharing': {'groups'},
-    'access_lease': {'grant', 'revokeFor', 'revokeReason'},
+    'access_lease': {'grant', 'revokeFor', 'revokeReason', 'termsFor', 'termsDraft'},
     'access_report': {'details', 'about', 'studentId', 'guardianId', 'anonymous'},
     'access_report_close': {'outcome', 'note'},
     'access_guardian_selection': {'studentId'},

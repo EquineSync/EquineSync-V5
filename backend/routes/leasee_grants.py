@@ -15,6 +15,11 @@ core/leasee_grants.py; these are the surfaces:
 * ``POST /horses/{horse_id}/leasee-grants/{grant_id}/revoke`` — the owner
   may revoke any grant on their horse, a trainer only the ones they
   issued, admins and managers any.
+* ``PUT /horses/{horse_id}/leasee-grants/{grant_id}/terms`` — FF-07-R002:
+  record the lease the access serves (agreement reference, start, permitted
+  uses from the fixed list plus a note, proposed end) on a pending or current
+  grant; whoever may revoke the grant may record them. A record, not a rule:
+  access is unchanged and nothing implies the lessee accepted the terms.
 * ``GET /me/leasee-grants`` — a lessee's own active grants.
 * ``POST /leasee-grants/expire-run`` — barn admin/manager: make expiry
   durable for grants past ``ends_at``.
@@ -43,11 +48,38 @@ def _now() -> datetime:
     return grants.now_utc()
 
 
+class LeaseTermsIn(BaseModel):
+    agreement_reference: Optional[str] = Field(None, max_length=200)
+    starts_on: Optional[str] = Field(None, max_length=10, description="YYYY-MM-DD")
+    permitted_uses: List[str] = Field(default_factory=list, max_length=len(grants.PERMITTED_USES))
+    uses_note: Optional[str] = Field(None, max_length=500)
+    proposed_end_on: Optional[str] = Field(None, max_length=10, description="YYYY-MM-DD")
+
+
 class LeaseeGrantIn(BaseModel):
     user_id: Optional[str] = Field(None, min_length=1, max_length=128)
     email: Optional[str] = Field(None, min_length=3, max_length=254)
     ends_at: Optional[str] = Field(None, max_length=64, description="ISO-8601; open-ended when omitted")
     note: Optional[str] = Field(None, max_length=500)
+    terms: Optional[LeaseTermsIn] = None
+
+
+class RecordTermsIn(BaseModel):
+    terms: Optional[LeaseTermsIn] = None
+    expected_version: Optional[int] = Field(None, ge=0)
+
+
+def _clean_terms(terms: Optional[LeaseTermsIn]) -> Optional[Dict[str, Any]]:
+    try:
+        return grants.clean_terms(terms.model_dump() if terms else None)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _terms_context() -> Dict[str, Any]:
+    return {"record_only_notice": grants.RECORD_ONLY_NOTICE,
+            "permitted_use_options": [{"value": u, "label": grants.PERMITTED_USE_LABELS[u]}
+                                      for u in grants.PERMITTED_USES]}
 
 
 class RevokeIn(BaseModel):
@@ -88,6 +120,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not body.user_id and not body.email:
             raise HTTPException(422, "user_id or email is required")
         ends_at = _parse_ends_at(body.ends_at)
+        terms = _clean_terms(body.terms)
         query: Dict[str, Any] = {"id": body.user_id} if body.user_id else {"email": body.email.strip().lower()}
         projection = {**PRINCIPAL_STATUS_PROJECTION, "email": 1, "role": 1, "barn_id": 1, "full_name": 1}
         grantee = await db.users.find_one(query, projection)
@@ -119,7 +152,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if dup:
                 raise HTTPException(409, "A pending leasee grant already exists for that email.")
         doc = await grants.grant(db, horse=horse, grantor=user, grantor_kind=kind, grantee=grantee,
-                                 grantee_email=body.email, ends_at=ends_at, note=body.note, request=request)
+                                 grantee_email=body.email, ends_at=ends_at, note=body.note, request=request,
+                                 terms=terms)
         if grantee:
             await notify_final(
                 db, [grantee["id"]], result=doc, event_type="leasee_grant.granted", category="leasee_access",
@@ -148,7 +182,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"horse_id": horse_id, "items": items, "count": len(items),
                 # FF-07-R004: the lease decides, so a lapsed lessee is not shown as current.
                 "active_lessee_user_ids": await grants.active_lessee_ids(db, horse, now),
-                "viewer_role": grants.grantor_role(user, horse)}
+                "viewer_role": grants.grantor_role(user, horse), **_terms_context()}
+
+    @router.put("/horses/{horse_id}/leasee-grants/{grant_id}/terms")
+    async def record_leasee_terms(horse_id: str, grant_id: str, body: RecordTermsIn, request: Request,
+                                  user=Depends(get_current_user)):
+        horse = await _load_horse(horse_id, user)
+        row = await db[grants.COLLECTION].find_one(
+            {"id": grant_id, "horse_id": horse_id, "grant_type": grants.GRANT_TYPE}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Grant not found")
+        if not grants.may_revoke(user, horse, row):
+            raise HTTPException(403, "Only the horse's owner, the trainer who issued this grant, or a barn admin "
+                                     "or manager may record its lease terms.")
+        terms = _clean_terms(body.terms)
+        try:
+            updated = await grants.record_terms(db, grant_row=row, actor=user, terms=terms,
+                                                expected_version=body.expected_version, request=request, now=_now())
+        except grants.TermsConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if row.get("grantee_user_id"):
+            await notify_final(
+                db, [row["grantee_user_id"]], result=updated, event_type="leasee_grant.terms_recorded",
+                category="leasee_access",
+                title=f"Lease terms for {horse.get('name') or 'a horse'} recorded",
+                summary="The lease terms recorded with your leasee access were updated. Open your owner portal to see them.",
+                resource_id=grant_id, now=_now(),
+            )
+        return {"ok": True, "grant": grants.view(updated), **_terms_context()}
 
     @router.post("/horses/{horse_id}/leasee-grants/{grant_id}/revoke")
     async def revoke_leasee_grant(horse_id: str, grant_id: str, body: RevokeIn, request: Request,
@@ -184,8 +245,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         items = []
         for row in rows:
             horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})
-            items.append({**grants.view(row), "horse": horse})
-        return {"items": items, "count": len(items)}
+            items.append({**grants.lessee_view(row), "horse": horse})
+        return {"items": items, "count": len(items), **_terms_context()}
 
     @router.post("/leasee-grants/expire-run")
     async def expire_leasee_grants(request: Request, user=Depends(get_current_user)):
