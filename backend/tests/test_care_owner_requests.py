@@ -173,6 +173,8 @@ def test_reads_the_owner_sees_their_own_and_leads_see_all(on):
                               "requested_by": {"user_id": "co-owner"}, "created_at": "2026-01-01"}])
     assert [i["details"] for i in _client(db, OWNER).get(URL).json()["items"]] == ["Owner ask"]
     assert len(_client(db, MANAGER).get(URL).json()["items"]) == 2
+    assert _client(db, TRAINER).get(URL).status_code == 404  # not Bella's trainer (founder: only horses they train)
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["trainer_id"] = "trainer-1"
     assert len(_client(db, TRAINER).get(URL).json()["items"]) == 2
     assert _client(db, GROOM).get(URL).status_code == 404
     assert _client(db, _user("manager-b2", "barn_manager", barn_id="barn-2")).get(URL).status_code == 404

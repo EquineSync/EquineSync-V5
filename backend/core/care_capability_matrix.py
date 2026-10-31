@@ -339,8 +339,9 @@ ACTIONS: Tuple[Action, ...] = (
                               "POST /api/horses/{horse_id}/care-requests/{rid}/messages"),
            switched_authority="submit, receipts and withdraw: the horse's owner, linked owner record or a minor "
                               "owner's verified guardian (never the minor), on their own requests; read: that "
-                              "owner side's own requests, or barn_scope.is_barn_lead; cancel and messages: "
-                              "barn_scope.is_barn_lead (the owner side starting a message is held)",
+                              "owner side's own requests, barn_scope.is_barn_management, or the horse's "
+                              "assigned trainer (leasee_grants.is_assigned_trainer); cancel and messages: "
+                              "management or the assigned trainer (the owner side starting a message is held)",
            switched_writers=("care_owner_requests", "notifications", "messages"),
            on_note="A request records what was asked and nothing else: no plan change, booking or charge. "
                    "A custom service is shown as not quoted. State notices are in-app only. The barn writes to "

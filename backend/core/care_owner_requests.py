@@ -46,8 +46,10 @@ Messaging and state notices (FF-11-R007):
   notify here when their writers are built.
 
 Withdrawal and cancellation (FF-11-R008): the requester withdraws a request
-still submitted; barn management or a trainer cancels one with a reason the
-requester sees. Either closes it for good and keeps every earlier state in
+still submitted; barn management, or the trainer assigned to the horse
+(founder, 31 Oct 13:39Z: "Only horses they train"), cancels one with a
+reason the requester sees. The same rule decides who reads and messages
+about a request. Either closes it for good and keeps every earlier state in
 ``status_history``. A request leads to no downstream work yet; when decisions
 create some, closing a request must list what needs reconciling.
 
@@ -266,12 +268,21 @@ async def receipt(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, requ
     return {"state": "recorded", "request": view(row)} if row else {"state": "unknown", "request": None}
 
 
-async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> List[Dict[str, Any]]:
+def reads_all(user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    """Barn management sees every request in the barn; a trainer only those on horses assigned to them
+    (founder, 31 Oct 2026 13:39Z: "Only horses they train")."""
     from core import barn_scope
+    from core.leasee_grants import is_assigned_trainer
+    if user.get("barn_id") != barn_id:
+        return False
+    return barn_scope.is_barn_management(user) or is_assigned_trainer(user, horse)
+
+
+async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> List[Dict[str, Any]]:
     horse = await horse_for(db, user, barn_id, horse_id)
     q: Dict[str, Any] = {"barn_id": barn_id, "horse_id": horse_id}
-    if barn_scope.is_barn_lead(user) and user.get("barn_id") == barn_id:
-        pass  # barn management and trainers see every request on the horse
+    if reads_all(user, horse, barn_id):
+        pass  # barn management, and the horse's own trainer, see every request on the horse
     else:
         from core.care_item_instructions import speaks_for_horse
         if not await speaks_for_horse(db, user, horse, barn_id):
@@ -303,15 +314,15 @@ async def offered_services(db, *, user: Dict[str, Any], barn_id: str, horse_id: 
 # ---------------- request state changes (FF-11-R008) ----------------
 
 async def _visible(db, user: Dict[str, Any], barn_id: str, horse_id: str, rid: str):
-    """The request and its horse as this reader may act on them: barn management and trainers any
-    request on the horse, the owner side its own. Anyone else gets the same 404 as a missing one."""
-    from core import barn_scope
+    """The request and its horse as this reader may act on them: barn management any request, the
+    horse's assigned trainer any request on that horse, the owner side its own. Anyone else gets the
+    same 404 as a missing one."""
     from core.care_item_instructions import speaks_for_horse
     horse = await horse_for(db, user, barn_id, horse_id)
     row = await db[COLLECTION].find_one({"id": rid, "barn_id": barn_id, "horse_id": horse_id}) if isinstance(rid, str) else None
     if row is None:
         raise HTTPException(404, "Request not found")
-    lead = barn_scope.is_barn_lead(user) and user.get("barn_id") == barn_id
+    lead = reads_all(user, horse, barn_id)
     mine = (row.get("requested_by") or {}).get("user_id") == user["id"]
     if not lead and not (mine and await speaks_for_horse(db, user, horse, barn_id)):
         raise HTTPException(404, "Request not found")
@@ -325,7 +336,7 @@ async def _close(db, *, user, barn_id, horse_id, rid, status, reason=None, now=N
             raise HTTPException(403, "Only the person who asked can withdraw a request")
         await _owner_side(db, user, horse, barn_id)
     elif not lead:
-        raise HTTPException(403, "Only barn management or a trainer can cancel a request")
+        raise HTTPException(403, "Only barn management or the horse's trainer can cancel a request")
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     closed = {"status": status, "at": stamp, "by": {"user_id": user["id"], "name": user.get("full_name") or user.get("email")},
               "reason": reason}

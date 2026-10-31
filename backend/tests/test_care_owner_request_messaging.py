@@ -63,9 +63,14 @@ def test_the_requester_withdraws_and_every_state_is_kept(on):
     assert listed["status"] == "withdrawn" and len(listed["status_history"]) == 2
 
 
-def test_barn_management_or_a_trainer_cancels_with_a_reason_the_requester_sees(on):
+def _assign_trainer(db, horse_id="horse-2", trainer="trainer-1"):
+    next(h for h in db.horses.rows if h["id"] == horse_id)["trainer_id"] = trainer
+
+
+def test_barn_management_or_the_horses_trainer_cancels_with_a_reason_the_requester_sees(on):
     db = _db()
     rid = _submit(db)
+    _assign_trainer(db)
     path = f"{URL}/{rid}/cancel"
     assert _client(db, TRAINER).post(path, json={}).status_code == 422  # a reason is required
     assert _client(db, TRAINER).post(path, json={"reason": "x", "status": "approved"}).status_code == 422
@@ -90,6 +95,22 @@ def test_a_co_owner_who_also_runs_the_barn_cannot_withdraw_someone_elses_request
     next(h for h in db.horses.rows if h["id"] == "horse-2")["secondary_owner_ids"] = ["manager-1"]
     r = _client(db, MANAGER).post(f"{URL}/{rid}/withdraw")
     assert r.status_code == 403 and db[cor.COLLECTION].rows[0]["status"] == "submitted"
+
+
+def test_a_trainer_sees_and_cancels_only_requests_on_horses_they_train(on):
+    """Founder, 31 Oct 13:39Z: "Only horses they train". Barn management still sees them all."""
+    db = _db()
+    rid = _submit(db)  # Bella (horse-2) has no trainer; trainer-1 trains Comet
+    for r in (_client(db, TRAINER).get(URL), _client(db, TRAINER).get(f"{URL}/{rid}/messages"),
+              _client(db, TRAINER).get(f"{URL}/{rid}/messages/draft"),
+              _client(db, TRAINER).post(f"{URL}/{rid}/cancel", json={"reason": "Not mine to cancel"})):
+        assert r.status_code == 404, r.text
+    assert db[cor.COLLECTION].rows[0]["status"] == "submitted"
+    assert len(_client(db, MANAGER).get(URL).json()["items"]) == 1
+    _assign_trainer(db, trainer="trainer-2")  # another trainer's horse
+    assert _client(db, TRAINER).post(f"{URL}/{rid}/cancel", json={"reason": "x"}).status_code == 404
+    _assign_trainer(db)
+    assert _client(db, TRAINER).post(f"{URL}/{rid}/cancel", json={"reason": "Rescheduled"}).status_code == 200
 
 
 def test_a_withdrawal_that_loses_the_race_changes_nothing(on, monkeypatch):
