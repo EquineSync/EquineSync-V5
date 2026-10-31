@@ -126,7 +126,7 @@ test("the sign and correction forms keep their own ratings, and Signed. survives
   const secure = screen.getAllByRole("radio", { name: "Secure" }), developing = screen.getAllByRole("radio", { name: "Developing" });
   expect(secure[1]).toBeChecked();  // the sign form's second criterion stays Secure
   expect(developing[developing.length - 1]).toBeChecked();  // while the correction shows its record's Developing for the same criterion
-  // A browser groups same-named radios outside a <form> (jsdom does not), so the two forms must never share a name.
+  // Same-named radios outside a <form> are one group, so the two forms must never share a name.
   const names = (radios) => new Set(radios.map((r) => r.getAttribute("name")));
   const signNames = names(secure.slice(0, 2)), correctionNames = names(secure.slice(2));
   expect([...signNames].filter((n) => correctionNames.has(n))).toEqual([]);
@@ -138,3 +138,42 @@ test("the sign and correction forms keep their own ratings, and Signed. survives
   await act(async () => { releaseReload(); });
   expect(screen.getByText("Signed.")).toBeInTheDocument();
 });
+
+test("a save that finishes after switching riders never brings the earlier rider back", async () => {
+  let finishSave;
+  serve();
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => {
+    if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Ada" }, { id: "r2", full_name: "Bea" }] });
+    if (url === "/riders/r2/assessments") return Promise.resolve({ data: { ...VIEW, rider_id: "r2", standing: [], assessments: [] } });
+    return base(url);
+  });
+  api.post.mockImplementation(() => new Promise((resolve) => { finishSave = () => resolve({ data: { id: "a2" } }); }));
+  render(<RiderAssessments />);
+  const pick = await screen.findByTestId("assessment-rider");
+  await userEvent.selectOptions(pick, "r1");
+  await screen.findByTestId("standing-jumping-2");
+  await userEvent.selectOptions(screen.getByTestId("assessment-discipline"), "jumping");
+  await userEvent.selectOptions(screen.getByTestId("assessment-level"), "2");
+  await userEvent.selectOptions(screen.getByTestId("assessment-horse"), "h1");
+  for (const radio of screen.getAllByRole("radio", { name: "Secure" })) await userEvent.click(radio);
+  await userEvent.click(screen.getByRole("button", { name: "Sign assessment" }));
+  await userEvent.selectOptions(pick, "r2");
+  expect(await screen.findByText("Nothing assessed yet.")).toBeInTheDocument();
+  await act(async () => { finishSave(); });
+  expect(screen.queryByTestId("standing-jumping-2")).not.toBeInTheDocument();
+  expect(screen.getByText("Nothing assessed yet.")).toBeInTheDocument();
+});
+
+test("a correction refused because the record changed says so and shows the current record", async () => {
+  serve();
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "assessment_changed", message: "Changed" } } } });
+  render(<RiderAssessments />);
+  await userEvent.selectOptions(await screen.findByTestId("assessment-rider"), "r1");
+  await userEvent.click(await screen.findByRole("button", { name: "Correct" }));
+  await userEvent.type(screen.getByTestId("correction-reason"), "Recheck");
+  await userEvent.click(screen.getByRole("button", { name: "Save correction" }));
+  expect(await screen.findByText(/corrected meanwhile/)).toBeInTheDocument();
+  expect(screen.queryByTestId("correction-reason")).not.toBeInTheDocument();
+});
+

@@ -21,6 +21,7 @@ export default function RiderAssessments() {
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const latest = useRef(0);
+  const selected = useRef("");
   const { capture, requestConfig, locked } = useOperationalContext(() => { setView(null); setRubric(null); });
 
   useEffect(() => {
@@ -40,15 +41,19 @@ export default function RiderAssessments() {
 
   // Only the latest request lands: switching riders mid-load never shows the earlier rider. A reload of the
   // same rider keeps the current view on screen, so a confirmation or an open draft is not wiped.
+  // Every load is checked against the rider selected now: a save that finishes after the trainer switched
+  // riders reloads nothing, and an answer for any other rider is dropped.
   const load = useCallback((id, { reload = false } = {}) => {
+    if (reload && id !== selected.current) return Promise.resolve();
     const seq = ++latest.current;
+    const mine = () => seq === latest.current && id === selected.current;
     if (!reload) setView(null);
     setViewError("");
     if (!id) return Promise.resolve();
-    return api.get(`/riders/${encodeURIComponent(id)}/assessments`, requestConfig).then(({ data }) => { if (seq === latest.current) setView(data); })
+    return api.get(`/riders/${encodeURIComponent(id)}/assessments`, requestConfig).then(({ data }) => { if (mine()) setView(data); })
       .catch((err) => {
-        if (seq !== latest.current) return;
-        setView(null);
+        if (!mine()) return;
+        if (!reload) setView(null);  // a failed reload keeps what is on screen, with the error beside it
         setViewError(err?.response?.status === 403 ? "You do not assess this rider." : errorText(err, "This rider's assessments could not be loaded."));
       });
   }, [requestConfig]);
@@ -61,7 +66,7 @@ export default function RiderAssessments() {
       subtitle="Sign what a rider showed against the barn's rubric. A record is never edited: a correction is a new version with a reason." />
     {!rubric ? <p role="status">Loading the rubric…</p> : <>
       <label className="block text-[12px] text-equine-platinum/70 mb-5 max-w-md">Rider
-        <select className={input} value={riderId} onChange={(e) => { setRiderId(e.target.value); load(e.target.value); }} data-testid="assessment-rider">
+        <select className={input} value={riderId} onChange={(e) => { selected.current = e.target.value; setRiderId(e.target.value); load(e.target.value); }} data-testid="assessment-rider">
           <option value="">Choose a rider</option>
           {riders.map((r) => <option key={r.id} value={r.id}>{r.full_name}</option>)}
         </select>
@@ -75,6 +80,7 @@ export default function RiderAssessments() {
 
 function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
   const [correcting, setCorrecting] = useState(null);
+  const [notice, setNotice] = useState("");
   const current = view.assessments.filter((a) => a.current);
   return <div className="space-y-5">
     <Card>
@@ -88,14 +94,16 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
     <RecordForm rubric={rubric} horses={horses} riderId={riderId} onSaved={reload} requestConfig={requestConfig} />
     <Card>
       <h2 className="font-display text-2xl text-equine-ivory">Records</h2>
+      {notice && <p role="status" className="mt-2 text-[13px]">{notice}</p>}
       {current.length === 0 ? <p className="mt-2 text-[13px]">No assessments yet.</p> : <ul className="mt-2 space-y-4">
         {current.map((a) => <li key={a.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`assessment-${a.id}`}>
           <p className="text-equine-ivory">{disciplineLabel(a.discipline)} level {a.level}, {dayLabel(a.date)}{a.height_cm ? ` · ${a.height_cm} cm` : ""}</p>
           <p className="text-[12px] text-equine-platinum/60">{a.assessor_name || "Assessor"}{a.version > 1 ? ` · version ${a.version}: ${a.correction_reason}` : ""}</p>
           <ul className="mt-1 text-[13px]">{a.criteria.map((c) => <li key={c.index}>{c.text}: {RATING_LABELS[c.rating]}{c.note ? `. ${c.note}` : ""}</li>)}</ul>
           {correcting === a.id
-            ? <CorrectForm record={a} onDone={() => { setCorrecting(null); reload(); }} onCancel={() => setCorrecting(null)} requestConfig={requestConfig} />
-            : <button type="button" className="btn-secondary mt-2" onClick={() => setCorrecting(a.id)}>Correct</button>}
+            ? <CorrectForm record={a} onDone={(message = "") => { setCorrecting(null); setNotice(message); reload(); }}
+              onCancel={() => setCorrecting(null)} requestConfig={requestConfig} />
+            : <button type="button" className="btn-secondary mt-2" onClick={() => { setNotice(""); setCorrecting(a.id); }}>Correct</button>}
         </li>)}
       </ul>}
       {view.capped && <p className="mt-2 text-[12px]">Only the most recent records are listed.</p>}
@@ -177,7 +185,9 @@ function CorrectForm({ record, onDone, onCancel, requestConfig }) {
         { request_id: ids.idFor([record.id, payload]), ...payload }, requestConfig);
       onDone();
     } catch (err) {
-      if (err?.response?.data?.detail?.code === "assessment_changed") { onDone(); return; }  // corrected meanwhile: show the current record
+      if (err?.response?.data?.detail?.code === "assessment_changed") {  // corrected meanwhile: show the current record
+        onDone("This record was corrected meanwhile. The current version is shown; correct it again if needed."); return;
+      }
       setMessage(errorText(err, "The correction was not saved."));
     }
     finally { setBusy(false); }
