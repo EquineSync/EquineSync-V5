@@ -151,13 +151,32 @@ async def plan(engine, db, template: Dict[str, Any], *, tenant_id: str, barn_id:
         return bool(slot) and slot[0] in slots and slots[slot[0]] == slot[1]
 
     added = [(occ, slot) for occ, slot in zip(occurrences, occ_slots) if not blocked(occ, slot)]
-    previous = template.get(PREVIOUS_RULE)
-    if not use_slots and rows and previous:
+    if not use_slots and rows:
         from task_engine import now_utc
         start = rows_cutoff(now_utc(), tz)  # whole barn-local days, the same span the kept rows were read for
-        added = _within_each_days_count(added, _expand_from(template, start, horizon, tz),
-                                        _expand_from({**template, **previous}, start, horizon, tz), rows, tz)
+        added = _within_each_days_count(added, day_counts(template, start, horizon, tz), rows, tz)
     return added
+
+
+# Every materialized task records how many occurrences its rule had that barn-local day. A day is held to that number
+# only while every kept task on it was made under the same count: a rule that adds or drops a time of day falls back
+# to exact times, as slots do. A separate field from DAY_COUNT_FIELD, so stamping it never turns slots on.
+RULE_DAY_COUNT = "rule_day_count"
+
+
+def day_counts(template: Dict[str, Any], start: datetime, horizon: datetime, tz) -> Dict[Any, int]:
+    """The rule's number of occurrences on each barn-local day from ``start``."""
+    counts: Dict[Any, int] = {}
+    for occ in _expand_from(template, start, horizon, tz):
+        d = occ.astimezone(tz).date() if tz else occ.date()
+        counts[d] = counts.get(d, 0) + 1
+    return counts
+
+
+def stamp_rule_day_count(doc: Dict[str, Any], counts: Dict[Any, int], occ: datetime, tz) -> None:
+    d = occ.astimezone(tz).date() if tz else occ.date()
+    if d in counts:
+        doc[RULE_DAY_COUNT] = counts[d]
 
 
 def _expand_from(template: Dict[str, Any], start: datetime, horizon: datetime, tz) -> List[datetime]:
@@ -177,42 +196,34 @@ def _expand_from(template: Dict[str, Any], start: datetime, horizon: datetime, t
     return [o.astimezone(timezone.utc) for o in found.between(start, horizon, inc=True)][:2000]
 
 
-# A template edit stores the rule it replaced, so every later materialization (the periodic run as well as the
-# edit's own) can keep one task per place on days whose number of occurrences did not change, as slots do. Only the
-# kept rows' days are capped, so an old previous rule changes nothing once its days have passed.
-PREVIOUS_RULE = "previous_rule"
-
-
-def previous_rule(old_template: Dict[str, Any]) -> Dict[str, Any]:
-    return {PREVIOUS_RULE: {"rrule": old_template.get("rrule"), "dtstart": old_template.get("dtstart")}}
-
-
-def _within_each_days_count(added, occurrences, old_occurrences, rows, tz):
+def _within_each_days_count(added, wanted, rows, tz):
     """Without slots a kept task blocks only its own exact time, so an edited time used to land beside the day's kept
-    task: a second dose that day (overdue at once when the new time had passed). On a barn-local day whose number of
-    occurrences the edit left unchanged, the day now never holds more of this template's tasks than that number; a
-    day the edit emptied (its old time was still ahead) gets its new time. A day whose count changed (a time of day
-    added or dropped) keeps exact times, as with slots. Future occurrences fill a day's free places first."""
+    task: a second dose that day (overdue at once when the new time had passed). A barn-local day whose kept tasks were
+    all made under the rule's current count of occurrences that day now never holds more than that count; a day the
+    edit emptied (its old time was still ahead) gets its new time. A day with a task made under another count (a time
+    of day added or dropped), or made before counts were recorded, keeps exact times, as with slots. Future
+    occurrences fill a day's free places first."""
     from collections import Counter
     from task_engine import now_utc, parse_iso
 
     def day(value):
         return value.astimezone(tz).date() if tz else value.date()
 
-    wanted = Counter(day(o) for o in occurrences)
-    before = Counter(day(o) for o in old_occurrences)
     kept = Counter()
+    same_count = {}
     for row in rows:
         try:
-            kept[day(parse_iso(row["scheduled_at"]))] += 1
+            d = day(parse_iso(row["scheduled_at"]))
         except (KeyError, TypeError, ValueError):
             continue
+        kept[d] += 1
+        same_count[d] = same_count.get(d, True) and row.get(RULE_DAY_COUNT) == wanted.get(d)
     now = now_utc()
     room = {d: wanted[d] - kept[d] for d in wanted}
     out = []
     for occ, slot in sorted(added, key=lambda pair: (pair[0] < now, pair[0])):  # future first, then past
         d = day(occ)
-        if before[d] != wanted[d]:  # the edit changed this day's count: exact times decide, as with slots
+        if not same_count.get(d, True):  # a kept task from another count, or from before counts: exact times
             out.append((occ, slot))
         elif room.get(d, 0) > 0:
             room[d] -= 1

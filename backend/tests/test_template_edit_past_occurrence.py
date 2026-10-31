@@ -143,5 +143,36 @@ def test_the_next_periodic_run_keeps_the_day_at_one_dose(clock, monkeypatch, rec
     clock["now"] = datetime(2026, 10, 21, 23, 31, tzinfo=timezone.utc)
     assert c.post("/api/tasks/materialize").status_code == 200  # the periodic run, a minute later
     assert _on(db, tpl["id"], "2026-10-21") == ["2026-10-21T22:00"]
-    stored = db.task_templates.rows[0]
-    assert stored["previous_rule"]["dtstart"] == BODY["dtstart"]  # the rule the edit replaced
+    kept = next(t for t in db.tasks.rows if t["scheduled_at"].startswith("2026-10-21T22:00"))
+    assert kept["rule_day_count"] == 1  # made under a one-a-day rule
+
+
+
+@pytest.mark.parametrize("recurrence", ["", "1"])
+@pytest.mark.parametrize("second", [{"title": "Evening meds (renamed)"}, {"rrule": "FREQ=DAILY;BYHOUR=19"}])
+def test_a_second_edit_after_dropping_a_time_of_day_keeps_the_remaining_dose(clock, monkeypatch, recurrence, second):
+    monkeypatch.setenv("CARE_RECURRENCE_ENABLED", recurrence)
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    two = {**BODY, "rrule": "FREQ=DAILY;BYHOUR=8,18", "dtstart": "2026-10-20T12:00:00+00:00"}
+    tpl = c.post("/api/task-templates", json=two).json()["template"]
+    clock["now"] = datetime(2026, 10, 21, 16, 0, tzinfo=timezone.utc)  # 12:00 EDT
+    one = {**two, "rrule": "FREQ=DAILY;BYHOUR=18"}
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json=one).status_code == 200
+    clock["now"] = datetime(2026, 10, 21, 17, 0, tzinfo=timezone.utc)  # 13:00 EDT: a second edit
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json={**one, **second}).status_code == 200
+    assert c.post("/api/tasks/materialize").status_code == 200
+    day = _on(db, tpl["id"], "2026-10-21")
+    assert len(day) == 2 and day[0] == "2026-10-21T12:00"  # the morning kept, and one evening dose
+
+
+def test_tasks_made_before_counts_were_recorded_keep_exact_times(clock, monkeypatch):
+    monkeypatch.setenv("CARE_RECURRENCE_ENABLED", "")
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl = c.post("/api/task-templates", json=BODY).json()["template"]
+    for t in db.tasks.rows:
+        t.pop("rule_day_count", None)  # as if made before this change
+    clock["now"] = datetime(2026, 10, 21, 23, 30, tzinfo=timezone.utc)
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json={**BODY, "dtstart": "2026-10-20T23:00:00+00:00"}).status_code == 200
+    assert _on(db, tpl["id"], "2026-10-21") == ["2026-10-21T22:00", "2026-10-21T23:00"]  # main's behaviour, unchanged
