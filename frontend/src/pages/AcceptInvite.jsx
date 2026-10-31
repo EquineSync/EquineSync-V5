@@ -17,6 +17,7 @@ export default function AcceptInvite() {
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [birthdate, setBirthdate] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const { setSession } = useAuth();
 
@@ -27,13 +28,17 @@ export default function AcceptInvite() {
       .catch((e) => setError(e?.response?.data?.detail || "This invitation link is no longer valid."));
   }, [token]);
 
+  const isRider = invite?.role === "rider";
+
   const submit = async (e) => {
     e.preventDefault();
     if (password.length < 8) return toast.error("Password must be at least 8 characters");
     if (password !== confirm) return toast.error("Passwords don't match");
     setSubmitting(true);
     try {
-      const r = await api.post("/invites/accept", { token, password, full_name: fullName });
+      // FF-04-R008: a rider invitation records the rider's date of birth.
+      const body = { token, password, full_name: fullName, ...(isRider && birthdate ? { birthdate } : {}) };
+      const r = await api.post("/invites/accept", body);
       tokens.set({ token: r.data.token, refresh_token: r.data.refresh_token });
       if (setSession) setSession(r.data.user);
       toast.success("Welcome to the barn");
@@ -43,7 +48,8 @@ export default function AcceptInvite() {
         navigate("/", { replace: true });
       }
     } catch (e) {
-      toast.error(e?.response?.data?.detail || "Could not accept invitation");
+      const detail = e?.response?.data?.detail;
+      toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
     } finally { setSubmitting(false); }
   };
 
@@ -104,6 +110,14 @@ export default function AcceptInvite() {
                   <input value={fullName} onChange={(e) => setFullName(e.target.value)} required data-testid="accept-name"
                     className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
                 </div>
+                {isRider && (
+                  <div>
+                    <label className="label-eyebrow block mb-2">Date of birth</label>
+                    <input type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} required data-testid="accept-birthdate"
+                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
+                    <div className="mt-1 text-[11px] text-equine-platinum/60">Riders under 18 join through a parent or guardian.</div>
+                  </div>
+                )}
                 <div>
                   <label className="label-eyebrow block mb-2">New password</label>
                   <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} data-testid="accept-password"

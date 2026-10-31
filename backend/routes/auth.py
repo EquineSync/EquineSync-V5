@@ -252,6 +252,10 @@ async def user_safe_with_context(db, user: dict) -> dict:
         completed = bool(progress.get("completed")) if progress else False
         safe["onboarding_completed"] = completed
         safe["facility_setup_complete"] = completed
+    # FF-04-R008: a rider account with no age is asked for its date of birth.
+    from routes.adulthood import rider_age_missing
+    if rider_age_missing(user):
+        safe["needs_birthdate"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     trial = limited_trial.limited_trial_state(user)
     if trial:

@@ -21,6 +21,7 @@ from core.account_memberships import upsert_invite_membership
 from core import barn_joining
 from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
+from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 
 
 class InviteCreate(BaseModel):
@@ -35,6 +36,9 @@ class InviteAccept(BaseModel):
     token: str
     password: str
     full_name: Optional[str] = None
+    # FF-04-R008: a rider invite records the rider's date of birth, as rider
+    # sign-up does, so the account never reaches messaging without an age.
+    birthdate: Optional[str] = None
 
 
 def _now_utc() -> datetime:
@@ -308,6 +312,35 @@ def build_router(
 
             existing_user = await db.users.find_one({"email": inv["email"]}, {"_id": 0})
             attached_from_private = False
+            # FF-04-R008: the same age gate as rider sign-up, for an account
+            # that would become a rider with no age recorded. An account
+            # already in another barn keeps its role (below), so only a new
+            # account, a private-workspace one, or a rider is asked. A new
+            # account is checked before it is created; an existing one only
+            # after its password is verified, so the token alone learns nothing.
+            async def rider_age_gate(account):
+                becomes_rider = inv.get("role") == "rider" and (
+                    not account or barn_joining.in_private_workspace(account) or account.get("role") == "rider")
+                if not becomes_rider or (account or {}).get("minor_status") or (account or {}).get("birthdate"):
+                    return None
+                if account:  # where a barn record speaks for the age, the barn corrects it, not the account
+                    from core.minor_communication import barn_records_age_for
+                    if await barn_records_age_for(db, account):
+                        return None
+                if not body.birthdate:
+                    raise HTTPException(422, "Enter your date of birth to accept a rider invitation.")
+                rider_minor_status = minor_status_from_birthdate(body.birthdate)
+                gate = account_creation_decision(rider_minor_status)
+                if gate["decision"] != "allow":
+                    await audit.record(
+                        action="invite.accept_blocked", actor_email=inv["email"], request=request,
+                        resource_type="invite", resource_id=inv["id"], outcome="denied",
+                        metadata={"reason_code": gate["reason_code"], "role": "rider"},
+                    )
+                    raise HTTPException(403, {"code": gate["reason_code"], "message": gate["message"]})
+                return {"birthdate": body.birthdate, "minor_status": rider_minor_status}
+
+            rider_age = None if existing_user else await rider_age_gate(None)
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
                     raise HTTPException(401, "Invalid email or password")
@@ -327,9 +360,19 @@ def build_router(
                     "password_hash": hash_pwd(body.password),
                     "created_at": _iso(_now_utc()),
                     "via_invite_id": inv["id"],
+                    **(rider_age or {}),
                 }
                 await db.users.insert_one(accepted_user)
                 accepted_existing_user = False
+            if accepted_existing_user:
+                rider_age = await rider_age_gate(accepted_user)
+                if rider_age:  # only where no age is recorded yet; never overwrites one
+                    written = await db.users.update_one(
+                        {"id": accepted_user["id"], "minor_status": {"$in": [None, ""]}, "birthdate": {"$in": [None, ""]}},
+                        {"$set": rider_age})
+                    if written.matched_count != 1:
+                        raise HTTPException(409, "Your age was recorded meanwhile. Accept the invitation again.")
+                    accepted_user = {**accepted_user, **rider_age}
 
             # FD-2026-10-05-47: an account added by a barn belongs to that barn.
             # An existing account already in a barn is never overwritten (the
