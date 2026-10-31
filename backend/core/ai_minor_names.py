@@ -47,6 +47,10 @@ _SEPARATORS = r"[\s\-'\u2019.,()\[\]\"\u201c\u201d\u00b7\u2027\u30fb\uff65\u3001
 # The edge a spaced-script name needs: a word character of a spaced script. Text in a no-space script is
 # not such an edge, so "Miaさん" or "Lowe先生" still withholds the name.
 _EDGE = f"[^\\W{_NO_SPACE_RANGES}]"
+# Personal honorifics written straight after a name (lead, 31 Oct). They attach only to people, so a
+# one-character name part followed by one is withheld together with it (花ちゃん, 김씨, 王先生), while the same
+# character anywhere else keeps its whole-word rule (花火 and 花が来た are left alone).
+HONORIFICS = ("ちゃん", "さん", "くん", "さま", "チャン", "サン", "クン", "サマ", "君", "様", "先生", "씨", "님", "양", "군")
 
 
 def _letters(piece: str) -> int:
@@ -59,12 +63,20 @@ def _name_pieces(name: str):
     """The whole name; its parts (between separators, and each run of one script within a part, as in
     "花子Smith"); and, for a part of three to six Han, Kana or Hangul syllables with no separator
     (김지수, 王小明, 長谷川花子), each split into a family and a given name of one to three syllables.
-    Only pieces of two or more letters, besides the whole name."""
+    Only pieces of two or more letters, besides the whole name.
+
+    Also returns the one-character parts that an honorific may follow: a whole part of one letter in a
+    no-space script (花, or 김 in "김 수"), and the family name of a three-syllable Han or Hangul name
+    written without a space (王 of 王小明, 김 of 김지수, though 김 alone is not a piece)."""
     name = unicodedata.normalize("NFC", name)
-    pieces = {name}
+    pieces, titled = {name}, set()
     for whole in (name, unicodedata.normalize("NFC", plain(name))):
         for part in re.split(_SEPARATORS, whole):
             pieces.add(part)
+            if _letters(part) == 1 and NO_SPACE.search(plain(part)):
+                titled.add(part)
+            elif len(part) == 3 and all(_SYLLABIC.match(c) for c in part):
+                titled.add(part[0])
             runs = [m.group(0) for m in _RUNS.finditer(part)]
             # Each run, and the runs joined from each end (山田まり子: まり子 as well as 山田, まり, 子).
             pieces.update("".join(runs[i:j]) for i in range(len(runs)) for j in range(i + 1, len(runs) + 1)
@@ -78,7 +90,7 @@ def _name_pieces(name: str):
                     pieces.update(h for h in (part[:k], part[k:]) if len(h) >= 2 or not "\uac00" <= h <= "\ud7af")
     # A one-letter part is kept only in a no-space script, where it is a whole-word piece (김, 花);
     # a one-letter part in a spaced script (an initial) would take every such letter.
-    return {p for p in pieces if p and (p == name or _letters(p) >= 2 or NO_SPACE.search(plain(p)))}
+    return {p for p in pieces if p and (p == name or _letters(p) >= 2 or NO_SPACE.search(plain(p)))}, titled
 
 
 def _folded(value: str):
@@ -109,13 +121,16 @@ def redactor(riders):
     Whole names and their parts are matched case- and accent-insensitively. A piece in a script written
     without spaces matches inside a word (its particle follows directly); any other piece, and a
     one-letter piece (a given name like 花 would otherwise take every 花), needs a word edge. Every
-    match at every position is withheld, so an overlapping name never shields another. Text is redacted
+    match at every position is withheld, so an overlapping name never shields another. A one-character part
+    followed directly by a personal honorific is withheld with it (花ちゃん). Text is redacted
     before it is shortened, so a cut name cannot leave a fragment behind."""
-    bounded, single, free = set(), set(), set()
+    bounded, single, free, titled = set(), set(), set(), set()
     for rider in riders:
         for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name")):
             if isinstance(name, str) and name.strip():
-                for piece in _name_pieces(name.strip()):
+                pieces, parts = _name_pieces(name.strip())
+                titled.update(f for f in map(plain, parts) if f)
+                for piece in pieces:
                     folded = plain(piece)
                     if not folded:
                         continue
@@ -127,7 +142,8 @@ def redactor(riders):
                         single.add(folded)  # one letter of a no-space script: a whole word only (花, not 花火)
     bounded -= free
     single -= free
-    if not bounded and not single and not free:
+    titled -= free
+    if not bounded and not single and not free and not titled:
         return lambda value, limit=1000: text(value, limit)
     # Each a zero-width lookahead, so every start position is tried and overlapping matches all count.
     patterns = []
@@ -137,6 +153,10 @@ def redactor(riders):
         patterns.append(re.compile(f"(?<!\\w)(?=((?:{_alternatives(single)})(?!\\w)))", re.IGNORECASE))
     if free:
         patterns.append(re.compile(f"(?=({_alternatives(free)}))", re.IGNORECASE))
+    if titled:
+        # A one-character part straight before an honorific, withheld with the honorific (花ちゃん, 김씨).
+        honorifics = "|".join(re.escape(plain(h)) for h in sorted(HONORIFICS, key=len, reverse=True))
+        patterns.append(re.compile(f"(?=((?:{_alternatives(titled)})(?:{honorifics})))", re.IGNORECASE))
 
     def clean(value, limit=1000):
         """Names are found in the folded text but replaced in the original, so everything else keeps its
