@@ -1,0 +1,163 @@
+"""Observational Wellness Pulse (FF-11-R006).
+
+A short, dated account of what has been recorded about one horse over a
+window of the barn's calendar days, for the people who already read the
+horse's owner view. It summarizes only sources those readers can already
+open:
+
+- recorded care: completed care events in the owner-visible categories
+  (task_engine.OWNER_VISIBLE_EVENT_TYPES / OWNER_VISIBLE_CATEGORIES, the
+  owner timeline's own filter);
+- provider visits: the horse's care-ledger visit entries that are not
+  retracted (structured facts only, core/care_provider_visits.py).
+
+Daily checks and alerts stay hidden from owners (Phase 1-C/1-D), so they are
+not sources here.
+
+Each source states its window, the dates that contributed, how many of the
+window's days have a record, and when it was last recorded. With nothing
+recorded it says "Not enough recorded information"; with records only
+before the window it is "stale" and gives the last date; a source that could
+not be read is "unavailable" and the whole pulse is marked partial. It shows
+counts of recorded events, never a score, a diagnosis or a conclusion that
+the horse is well: a day with nothing recorded is not evidence either way.
+
+Read by: barn management, the trainer assigned to the horse, and anyone the
+owner timeline admits to its owner view (owner, co-owner, guardian, rider or
+lessee of the horse). A removed custodian is told the horse does not exist.
+
+Off unless ``CARE_WELLNESS_PULSE_ENABLED`` is true for the environment.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Mapping, Optional
+
+from fastapi import HTTPException
+
+ENV = "CARE_WELLNESS_PULSE_ENABLED"
+DEFAULT_DAYS, MAX_DAYS = 7, 30
+NOT_ENOUGH = "Not enough recorded information."
+NOTE = ("Observations from recorded entries only. A day with nothing recorded is not evidence that care did or did "
+        "not happen. This is not a health assessment.")
+CATEGORY_LABELS = {"feed": "Feeding", "medication": "Medication", "farrier": "Farrier", "vet": "Vet", "rehab": "Rehab"}
+VISIT_LABELS = {"vet": "Vet visit", "farrier": "Farrier visit", "body_worker": "Body work visit",
+                "rehab": "Rehab visit", "other": "Provider visit"}
+log = logging.getLogger(__name__)
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = (env if env is not None else os.environ).get(ENV) or ""
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+async def _reader_horse(db, user: Dict[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:
+    """The horse, if this reader may see its pulse; otherwise the same 404 as a missing horse."""
+    from core import barn_scope
+    from core.care_owner_requests import horse_for, reads_all
+    horse = await horse_for(db, user, barn_id, horse_id)  # this barn, not archived, never a removed custodian
+    if reads_all(user, horse, barn_id):
+        return horse
+    if not barn_scope.is_barn_staff(user) and horse_id in await barn_scope.own_horse_ids(db, user, barn_id):
+        return horse
+    raise HTTPException(404, "Horse not found")
+
+
+def _days(value: Any) -> int:
+    if value is None:
+        return DEFAULT_DAYS
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        days = 0
+    if isinstance(value, bool) or not 1 <= days <= MAX_DAYS or str(days) != str(value).strip():
+        raise HTTPException(422, f"days must be a whole number from 1 to {MAX_DAYS}.")
+    return days
+
+
+def _parse(value: Any) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else None
+
+
+def _source(key: str, label: str, rows: List[Dict[str, Any]], when_field: str, kind, labels: Dict[str, str],
+            *, tz, start: datetime, end: datetime, days: int) -> Dict[str, Any]:
+    """One source's account. ``rows`` are this horse's newest records; the window is applied here on parsed
+    times, since stored timestamps are not all written in one string form."""
+    dated = [(when, row) for row in rows if (when := _parse(row.get(when_field))) and when < end]
+    in_window = [(when, row) for when, row in dated if when >= start]
+    last = max((when for when, _ in dated), default=None)
+    base = {"key": key, "label": label, "last_recorded_at": last.isoformat() if last else None}
+    if not in_window:
+        if last is None:
+            return {**base, "state": "not_enough_information", "message": NOT_ENOUGH, "dates": [],
+                    "coverage": {"days_with_records": 0, "days_in_window": days}, "observations": []}
+        return {**base, "state": "stale", "message": f"Nothing recorded in this window. Last recorded "
+                                                     f"{last.astimezone(tz).date().isoformat()}.",
+                "dates": [], "coverage": {"days_with_records": 0, "days_in_window": days}, "observations": []}
+    dates = sorted({when.astimezone(tz).date().isoformat() for when, _ in in_window})
+    groups: Dict[str, Dict[str, Any]] = {}
+    for when, row in in_window:
+        k = kind(row)
+        g = groups.setdefault(k, {"kind": k, "label": labels.get(k, labels.get("other", k)), "count": 0, "last_at": None,
+                                  "last_day": None})
+        g["count"] += 1
+        if g["last_at"] is None or when > _parse(g["last_at"]):
+            g["last_at"], g["last_day"] = when.isoformat(), when.astimezone(tz).date().isoformat()  # the barn's day
+    return {**base, "state": "recorded", "message": f"Recorded on {len(dates)} of {days} days.", "dates": dates,
+            "coverage": {"days_with_records": len(dates), "days_in_window": days},
+            "observations": sorted(groups.values(), key=lambda g: (-g["count"], g["label"]))}
+
+
+async def pulse(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, days: Any = None,
+                now: Optional[datetime] = None) -> Dict[str, Any]:
+    from core.barn_clock import barn_zone, local_day_bounds
+    from task_engine import DEFAULT_TENANT_ID, OWNER_VISIBLE_CATEGORIES, OWNER_VISIBLE_EVENT_TYPES
+    days = _days(days)
+    horse = await _reader_horse(db, user, barn_id, horse_id)
+    tz = await barn_zone(db, barn_id)
+    moment = now or datetime.now(timezone.utc)
+    _today_start, end = local_day_bounds(moment, tz)
+    start, _ = local_day_bounds(moment - timedelta(days=days - 1), tz)
+    window = {"start": start.isoformat(), "end": end.isoformat(), "days": days, "timezone": str(tz),
+              "first_day": start.astimezone(tz).date().isoformat(), "last_day": moment.astimezone(tz).date().isoformat()}
+
+    async def care():
+        rows = await db.task_events.find(
+            {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "subject_horse_ids": horse_id,
+             "event_type": {"$in": sorted(OWNER_VISIBLE_EVENT_TYPES)}, "category": {"$in": sorted(OWNER_VISIBLE_CATEGORIES)}},
+            {"_id": 0, "category": 1, "occurred_at": 1}).sort("occurred_at", -1).to_list(2000)
+        return _source("recorded_care", "Recorded care", rows, "occurred_at", lambda r: r.get("category") or "other",
+                       CATEGORY_LABELS, tz=tz, start=start, end=end, days=days)
+
+    async def visits():
+        from core.care_provider_visits import CATEGORIES
+        rows = await db.horse_provider_visit_entries.find(
+            {"barn_id": barn_id, "horse_id": horse_id, "retracted": {"$ne": True}},
+            {"_id": 0, "category": 1, "completed_at": 1}).sort("completed_at", -1).to_list(500)
+        return _source("provider_visits", "Provider visits", rows, "completed_at",
+                       lambda r: r.get("category") if r.get("category") in CATEGORIES else "other",
+                       VISIT_LABELS, tz=tz, start=start, end=end, days=days)
+
+    sources = []
+    for key, label, read in (("recorded_care", "Recorded care", care), ("provider_visits", "Provider visits", visits)):
+        try:
+            sources.append(await read())
+        except Exception:  # noqa: BLE001 - one source failing is shown as such, never as "nothing recorded"
+            log.exception("wellness pulse source %s for %s failed", key, horse_id)
+            sources.append({"key": key, "label": label, "state": "unavailable",
+                            "message": "This source could not be loaded. Its records are not shown.",
+                            "last_recorded_at": None, "dates": [], "coverage": None, "observations": []})
+    partial = any(s["state"] == "unavailable" for s in sources)
+    recorded = any(s["state"] == "recorded" for s in sources)
+    overall = ("partial" if partial else "recorded" if recorded else
+               "stale" if any(s["state"] == "stale" for s in sources) else "not_enough_information")
+    return {"horse_id": horse_id, "horse_name": horse.get("name"), "window": window,
+            "refreshed_at": moment.isoformat(), "load": "partial" if partial else "complete",
+            "state": overall, "message": NOT_ENOUGH if overall == "not_enough_information" else None,
+            "sources": sources, "note": NOTE}
