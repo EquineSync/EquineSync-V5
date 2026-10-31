@@ -143,13 +143,14 @@ def test_the_barn_writes_to_the_requester_through_the_shared_path_linked_to_the_
     """The real recipient scope, revalidation and compose path (no stubs)."""
     db = _db()
     rid = _submit(db)
+    db.written.clear()
     draft = _client(db, MANAGER).get(f"{URL}/{rid}/messages/draft")
     assert draft.status_code == 200, draft.text
     d = draft.json()
     assert d["suggested_recipient_ids"] == ["owner-1"] and d["care_owner_request_id"] == rid
     assert d["subject"] == "Care request (service) for Bella"
     assert all("recipient_ids" not in c for c in d["contacts"])
-    assert db.written <= {cor.COLLECTION, "notifications"}  # a draft stores nothing
+    assert db.written == set()  # a draft stores nothing
     path = f"{URL}/{rid}/messages"
     send = {"request_id": "msg-req-01", "selected_recipient_ids": ["owner-1"],
             "recipient_context_version": d["recipient_context_version"], "body": "Friday works for the plait."}
