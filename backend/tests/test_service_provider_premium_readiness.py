@@ -333,8 +333,12 @@ def test_signup_page_recommends_free_and_maps_both_tiers_to_the_provider_role():
     assert 'service_provider_premium: "service_provider"' in src
     assert 'new Set(["free", "service_provider_free"])' in src   # the no-card local tiers
     landing = (ROOT / "frontend" / "src" / "pages" / "Landing.jsx").read_text(encoding="utf-8")
-    assert "$15/month premium provider subscription" in landing
-    assert "Free service-provider signup" in landing
+    # FF-45-R002 (current provider decision: 15 USD a month, 179.99 USD a year): Landing prints the Provider
+    # plan's prices from the catalogue for the periods it offers, never a static figure or Free/Premium copy.
+    assert 'plan.tier_code === "service_provider_premium"' in landing
+    assert "formatCents(priceCentsForCycle(plan, c))" in landing
+    assert "$15/month" not in landing and "premium provider subscription" not in landing
+    assert "Free service-provider signup" not in landing
 
 
 def test_premium_checkout_eligibility_by_role():

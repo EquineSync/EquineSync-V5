@@ -1012,8 +1012,9 @@ export default function Signup() {
                 </div>
               </div>
               <p className="text-white/60 text-[14px] mb-8">
-                Paid plans include a <span className="text-brand-lilac font-medium">14-day free trial</span>.
-                Cancel from your account anytime — invited owner portal access stays free.
+                Your first paid subscription includes a <span className="text-brand-lilac font-medium">14-day free trial</span>;
+                a provider who joined through an invite upgrades without one. Cancel from your account anytime — invited
+                owner portal access stays free.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="signup-plan-grid">
