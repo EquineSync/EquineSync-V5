@@ -46,7 +46,7 @@ def test_the_owner_timeline_shows_every_task_category_and_event(monkeypatch):
         _ev("scheduled", "task.created", "feed", "2026-10-31T06:00:00+00:00", title="PM feed",
             scheduled_at="2026-11-14T17:00:00+00:00"),
         _ev("feed-partial", "task.partial_recorded", "feed", "2026-10-31T07:00:00+00:00", title="Hay top-up",
-            outcome="partial", payload={"amount": "PRIVATE"}, notes="PRIVATE"),
+            outcome="partial", payload={"amount": "PRIVATE"}, notes="PRIVATE", media_ids=["PRIVATE typed id"]),
         _ev("custom-done", "task.completed", "custom", "2026-10-31T14:00:00+00:00", title="PRIVATE custom title"),
         _ev("internal-done", "task.completed", "internal", "2026-10-31T15:00:00+00:00", title="Staff stream"),
     ]

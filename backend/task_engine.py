@@ -65,7 +65,7 @@ OWNER_TIMELINE_EVENT_TYPES = {
     "task.reassigned",
 }
 _OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "completion_id", "after", "before",
-                         "voided_completion_id", "media_ids", "evidence_attachment_count")
+                         "voided_completion_id", "evidence_attachment_count")  # media ids are client-typed strings
 
 
 def owner_timeline_view(event: Dict[str, Any]) -> Dict[str, Any]:
