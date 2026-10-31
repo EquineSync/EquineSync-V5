@@ -127,6 +127,14 @@ def test_withholding_names_never_cuts_the_description(on):
     assert sent.endswith("rail down") and "Mia" not in sent and "Lowe" not in sent
 
 
+def test_one_character_names_side_by_side_are_never_cut(on):
+    """Each one-character name becomes the nine-character "the rider", so no fixed multiple of the length holds."""
+    db, extractor, client = setup()
+    db.riders.rows.append({"id": "r-wang", "barn_id": "barn", "full_name": "王小明", "age": 10})
+    assert prepare(client, words="王 王 王 王 王 王 王 王").status_code == 201
+    assert json.loads(extractor.calls[0]["text"])["words"] == " ".join(["the rider"] * 8)
+
+
 def test_a_reused_request_id_with_other_words_is_refused(on):
     _, _, client = setup()
     assert prepare(client).status_code == 201
