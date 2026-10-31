@@ -8,11 +8,13 @@ open:
 - recorded care: completed care events in the owner-visible categories
   (task_engine.OWNER_VISIBLE_EVENT_TYPES / OWNER_VISIBLE_CATEGORIES, the
   owner timeline's own filter);
+- daily checks: the barn's recorded feed, hay, water, bedding and general
+  checks, counted by check and by the status staff recorded (founder, 31 Oct
+  2026 15:21Z: owners see every care item and task on their horse, which
+  supersedes the Phase 1-C hide). Counts and statuses only here; a check's
+  notes are not part of the pulse;
 - provider visits: the horse's care-ledger visit entries that are not
   retracted (structured facts only, core/care_provider_visits.py).
-
-Daily checks and alerts stay hidden from owners (Phase 1-C/1-D), so they are
-not sources here.
 
 Each source states its window, the dates that contributed, how many of the
 window's days have a record, and when it was last recorded. With nothing
@@ -21,6 +23,9 @@ before the window it is "stale" and gives the last date; a source that could
 not be read is "unavailable" and the whole pulse is marked partial. It shows
 counts of recorded events, never a score, a diagnosis or a conclusion that
 the horse is well: a day with nothing recorded is not evidence either way.
+
+Stored timestamps are not all written in one string form, so the window is
+applied on parsed times.
 
 Read by: barn management, the trainer assigned to the horse, and anyone the
 owner timeline admits to its owner view (owner, co-owner, guardian, rider or
@@ -43,6 +48,9 @@ NOT_ENOUGH = "Not enough recorded information."
 NOTE = ("Observations from recorded entries only. A day with nothing recorded is not evidence that care did or did "
         "not happen. This is not a health assessment.")
 CATEGORY_LABELS = {"feed": "Feeding", "medication": "Medication", "farrier": "Farrier", "vet": "Vet", "rehab": "Rehab"}
+CHECK_LABELS = {"feed": "Feed check", "hay": "Hay check", "hay_net": "Hay net check", "water": "Water check",
+                "bedding": "Bedding check", "general": "General observation"}
+STATUS_LABELS = {"ok": "OK", "needs_attention": "Needs attention", "missed": "Missed", "not_applicable": "Not applicable"}
 VISIT_LABELS = {"vet": "Vet visit", "farrier": "Farrier visit", "body_worker": "Body work visit",
                 "rehab": "Rehab visit", "other": "Provider visit"}
 log = logging.getLogger(__name__)
@@ -86,7 +94,7 @@ def _parse(value: Any) -> Optional[datetime]:
 
 
 def _source(key: str, label: str, rows: List[Dict[str, Any]], when_field: str, kind, labels: Dict[str, str],
-            *, tz, start: datetime, end: datetime, days: int) -> Dict[str, Any]:
+            *, tz, start: datetime, end: datetime, days: int, status=None) -> Dict[str, Any]:
     """One source's account. ``rows`` are this horse's newest records; the window is applied here on parsed
     times, since stored timestamps are not all written in one string form."""
     dated = [(when, row) for row in rows if (when := _parse(row.get(when_field))) and when < end]
@@ -107,6 +115,10 @@ def _source(key: str, label: str, rows: List[Dict[str, Any]], when_field: str, k
         g = groups.setdefault(k, {"kind": k, "label": labels.get(k, labels.get("other", k)), "count": 0, "last_at": None,
                                   "last_day": None})
         g["count"] += 1
+        if status is not None:  # the status staff recorded on each entry, counted as recorded
+            st = status(row)
+            g.setdefault("by_status", {})
+            g["by_status"][st] = g["by_status"].get(st, 0) + 1
         if g["last_at"] is None or when > _parse(g["last_at"]):
             g["last_at"], g["last_day"] = when.isoformat(), when.astimezone(tz).date().isoformat()  # the barn's day
     return {**base, "state": "recorded", "message": f"Recorded on {len(dates)} of {days} days.", "dates": dates,
@@ -135,6 +147,14 @@ async def pulse(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, days: 
         return _source("recorded_care", "Recorded care", rows, "occurred_at", lambda r: r.get("category") or "other",
                        CATEGORY_LABELS, tz=tz, start=start, end=end, days=days)
 
+    async def checks():
+        rows = await db.horse_daily_check_logs.find(
+            {"barn_id": barn_id, "horse_id": horse_id},
+            {"_id": 0, "check_type": 1, "status": 1, "checked_at": 1}).sort("checked_at", -1).to_list(3000)
+        return _source("daily_checks", "Daily checks", rows, "checked_at", lambda r: r.get("check_type") or "general",
+                       CHECK_LABELS, tz=tz, start=start, end=end, days=days,
+                       status=lambda r: r.get("status") if r.get("status") in STATUS_LABELS else "recorded")
+
     async def visits():
         from core.care_provider_visits import CATEGORIES
         rows = await db.horse_provider_visit_entries.find(
@@ -145,7 +165,8 @@ async def pulse(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, days: 
                        VISIT_LABELS, tz=tz, start=start, end=end, days=days)
 
     sources = []
-    for key, label, read in (("recorded_care", "Recorded care", care), ("provider_visits", "Provider visits", visits)):
+    for key, label, read in (("recorded_care", "Recorded care", care), ("daily_checks", "Daily checks", checks),
+                             ("provider_visits", "Provider visits", visits)):
         try:
             sources.append(await read())
         except Exception:  # noqa: BLE001 - one source failing is shown as such, never as "nothing recorded"

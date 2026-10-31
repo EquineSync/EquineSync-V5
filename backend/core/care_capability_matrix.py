@@ -356,9 +356,9 @@ ACTIONS: Tuple[Action, ...] = (
                               "(leasee_grants.is_assigned_trainer), or the owner timeline's owner view "
                               "(barn_scope.own_horse_ids: owner, co-owner, guardian, rider or lessee)",
            switched_writers=(),
-           on_note="Counts of recorded owner-visible care and provider visits by barn day, with the window, the "
-                   "dates and coverage. Never a score or a conclusion from missing records; daily checks and alerts "
-                   "stay hidden from owners."),
+           on_note="Counts of recorded care, daily checks (by check and recorded status) and provider visits by "
+                   "barn day, with the window, the dates and coverage. Never a score, a conclusion from missing "
+                   "records, or a record's text."),
     Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
            "Care instructions from a recommended supplement, medication or feed", HELD,
            reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "

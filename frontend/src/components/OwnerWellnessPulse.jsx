@@ -7,6 +7,15 @@ import { api, fmtDate, fmtDateTime } from "../lib/api";
 // (switch off, or not this reader's horse: 404).
 const DAY_CHOICES = [7, 14, 30];
 
+const STATUS_LABELS = { ok: "OK", needs_attention: "needs attention", missed: "missed", not_applicable: "not applicable",
+  recorded: "recorded" };
+
+// The status staff recorded on each check, as recorded: never summed into a verdict.
+function statusText(byStatus) {
+  const parts = Object.entries(byStatus || {}).map(([k, n]) => `${n} ${STATUS_LABELS[k] || k}`);
+  return parts.length ? ` (${parts.join(", ")})` : "";
+}
+
 function isPulse(data, horseId) {
   return Boolean(data && data.horse_id === horseId && Array.isArray(data.sources) && data.window
     && typeof data.refreshed_at === "string");
@@ -24,7 +33,7 @@ function Source({ source }) {
         </p>}
         <ul className="text-sm space-y-1">
           {source.observations.map((o) => (
-            <li key={o.kind}>{o.label}: {o.count} recorded{o.last_day ? `, last ${fmtDate(o.last_day)}` : ""}</li>
+            <li key={o.kind}>{o.label}: {o.count} recorded{statusText(o.by_status)}{o.last_day ? `, last ${fmtDate(o.last_day)}` : ""}</li>
           ))}
         </ul>
         <p className="text-xs text-equine-inkMuted">Dates with records: {source.dates.map((d) => fmtDate(d)).join(", ")}</p>

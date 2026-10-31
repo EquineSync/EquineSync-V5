@@ -25,11 +25,12 @@ def _event(eid, category, at, horse="horse-2", barn="barn-1", event_type="task.c
             "category": category, "occurred_at": at, "notes": "PRIVATE staff note"}
 
 
-def _db(events=(), visits=()):
+def _db(events=(), visits=(), checks=()):
     db = _seeded_db()
     next(b for b in db.barns.rows if b["id"] == "barn-1")["timezone"] = "America/New_York"
     db.seed("task_events", list(events))
     db.seed("horse_provider_visit_entries", list(visits))
+    db.seed("horse_daily_check_logs", list(checks))
     return db
 
 
@@ -60,7 +61,8 @@ def test_nothing_recorded_says_so_and_concludes_nothing():
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["state"] == "not_enough_information" and body["message"] == wp.NOT_ENOUGH
-    assert [s["state"] for s in body["sources"]] == ["not_enough_information"] * 2
+    assert [s["key"] for s in body["sources"]] == ["recorded_care", "daily_checks", "provider_visits"]
+    assert [s["state"] for s in body["sources"]] == ["not_enough_information"] * 3
     assert all(s["message"] == wp.NOT_ENOUGH and s["coverage"] == {"days_with_records": 0, "days_in_window": 7}
                for s in body["sources"])
     assert body["window"] == {"start": "2026-11-04T05:00:00+00:00", "end": "2026-11-11T05:00:00+00:00", "days": 7,
@@ -87,7 +89,8 @@ def test_recorded_care_and_visits_show_dates_coverage_and_counts_only():
               {"id": "v2", "barn_id": "barn-1", "horse_id": "horse-2", "category": "vet", "retracted": True,
                "completed_at": "2026-11-07T15:00:00+00:00"}]
     body = _get(_db(events, visits)).json()
-    care, prov = body["sources"]
+    care, checks, prov = body["sources"]
+    assert checks["state"] == "not_enough_information"
     assert care["state"] == "recorded" and care["dates"] == ["2026-11-04", "2026-11-09", "2026-11-10"]
     assert care["coverage"] == {"days_with_records": 3, "days_in_window": 7}
     assert [(o["kind"], o["count"]) for o in care["observations"]] == [("feed", 2), ("medication", 2)]
@@ -118,7 +121,7 @@ def test_a_source_that_cannot_be_read_is_unavailable_and_the_pulse_is_partial(mo
         raise RuntimeError("store unavailable")
     monkeypatch.setattr(db.horse_provider_visit_entries, "find", boom)
     body = _get(db).json()
-    care, prov = body["sources"]
+    care, _checks, prov = body["sources"]
     assert care["state"] == "recorded"
     assert prov["state"] == "unavailable" and prov["message"] != wp.NOT_ENOUGH and prov["coverage"] is None
     assert body["load"] == "partial" and body["state"] == "partial"
@@ -170,3 +173,29 @@ def test_the_pulse_writes_nothing():
 def test_off_unless_switched_on():
     assert wp.enabled({}) is False and wp.enabled({wp.ENV: "true"}) is True
     assert asyncio.iscoroutinefunction(wp.pulse)
+
+
+def _check(cid, check_type, status, at, horse="horse-2", barn="barn-1"):
+    return {"id": cid, "horse_id": horse, "barn_id": barn, "check_type": check_type, "status": status, "checked_at": at,
+            "notes": "PRIVATE check note", "payload": {"observation": "PRIVATE payload"}, "checked_by_user_id": "groom-1"}
+
+
+def test_daily_checks_count_by_check_and_recorded_status_without_their_notes():
+    """Founder, 31 Oct 15:21Z: owners see every care item and task on their horse (supersedes the Phase 1-C hide)."""
+    checks = [_check("c1", "water", "ok", "2026-11-10T11:00:00+00:00"),
+              _check("c2", "water", "needs_attention", "2026-11-09T11:00:00+00:00"),
+              _check("c3", "water", "ok", "2026-11-09T21:00:00+00:00"),
+              _check("c4", "bedding", "missed", "2026-11-08T12:00:00+00:00"),
+              _check("x-other-horse", "water", "ok", "2026-11-10T11:00:00+00:00", horse="horse-1"),
+              _check("x-other-barn", "water", "ok", "2026-11-10T11:00:00+00:00", barn="barn-2")]
+    body = _get(_db(checks=checks)).json()
+    daily = body["sources"][1]
+    assert daily["key"] == "daily_checks" and daily["state"] == "recorded"
+    assert daily["dates"] == ["2026-11-08", "2026-11-09", "2026-11-10"]
+    water = next(o for o in daily["observations"] if o["kind"] == "water")
+    assert water["label"] == "Water check" and water["count"] == 3 and water["by_status"] == {"ok": 2, "needs_attention": 1}
+    bedding = next(o for o in daily["observations"] if o["kind"] == "bedding")
+    assert bedding["by_status"] == {"missed": 1}
+    assert "PRIVATE" not in json.dumps(body)  # notes are not part of the pulse
+    for who in (MANAGER, GROOM):
+        assert _get(_db(checks=checks), who).status_code == (200 if who is MANAGER else 404)

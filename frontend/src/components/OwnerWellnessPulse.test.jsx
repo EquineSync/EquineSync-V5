@@ -17,6 +17,9 @@ const pulse = (over = {}) => ({
     { key: "recorded_care", label: "Recorded care", state: "recorded", message: "Recorded on 2 of 7 days.",
       dates: ["2026-11-09", "2026-11-10"], coverage: { days_with_records: 2, days_in_window: 7 },
       observations: [{ kind: "feed", label: "Feeding", count: 3, last_day: "2026-11-10" }] },
+    { key: "daily_checks", label: "Daily checks", state: "recorded", message: "Recorded on 1 of 7 days.", dates: ["2026-11-10"],
+      coverage: { days_with_records: 1, days_in_window: 7 },
+      observations: [{ kind: "water", label: "Water check", count: 3, by_status: { ok: 2, needs_attention: 1 }, last_day: "2026-11-10" }] },
     empty("provider_visits", "Provider visits"),
   ],
   ...over,
@@ -33,6 +36,7 @@ test("shows the window, refresh time, coverage and counts, with the observation-
   expect(care).toHaveTextContent("Feeding: 3 recorded, last Nov 10, 2026");
   expect(care).toHaveTextContent("Dates with records: Nov 9, 2026, Nov 10, 2026");
   expect(screen.getByTestId("wellness-pulse-message-provider_visits")).toHaveTextContent("Not enough recorded information.");
+  expect(screen.getByTestId("wellness-pulse-source-daily_checks")).toHaveTextContent("Water check: 3 recorded (2 OK, 1 needs attention), last Nov 10, 2026");
   expect(screen.getByTestId("wellness-pulse-note")).toHaveTextContent("This is not a health assessment.");
   expect(api.get).toHaveBeenCalledWith("/horses/h1/wellness-pulse", { params: { days: 7 } });
   expect(screen.queryByText(/score|healthy|all clear/i)).toBeNull();
@@ -40,7 +44,7 @@ test("shows the window, refresh time, coverage and counts, with the observation-
 
 test("says so when nothing was recorded at all", async () => {
   api.get.mockResolvedValue({ data: pulse({ state: "not_enough_information", message: "Not enough recorded information.",
-    sources: [empty("recorded_care", "Recorded care"), empty("provider_visits", "Provider visits")] }) });
+    sources: [empty("recorded_care", "Recorded care"), empty("daily_checks", "Daily checks"), empty("provider_visits", "Provider visits")] }) });
   render(<OwnerWellnessPulse horseId="h1" />);
   expect(await screen.findByTestId("wellness-pulse-overall")).toHaveTextContent("Not enough recorded information.");
 });
