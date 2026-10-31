@@ -504,6 +504,9 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             job = await db.ai_draft_jobs.find_one({"id": record, "user_id": user["id"], "barn_id": barn})
             if not job or job.get("source_type") in {"care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
+            from core.ai_original_sources import output_removed
+            if await output_removed(db, job):  # FF-38-R014: no historical draft of a removed output either
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
             current_version = _output_version(job)
             historical = current_version != context.get("source_version")
             if historical and not allow_historical_ai:

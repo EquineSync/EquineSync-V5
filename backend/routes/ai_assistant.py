@@ -1355,33 +1355,17 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         cursor = db[AI_JOB_COLLECTION].find(query, {"_id": 0, "prompt": 0}).sort("created_at", -1).limit(limit * 4)
         jobs = [job for job in await cursor.to_list(length=limit * 4)
                 if job.get("source_type") not in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}]
+        from core.ai_original_sources import SOURCE_STATE
         ids = sorted({job["source_id"] for job in jobs if job.get("source_id")})
         rows = await db[AI_SOURCE_COLLECTION].find(
-            {"id": {"$in": ids}, "barn_id": resolve_barn_id(user), "user_id": user.get("id")}, _SOURCE_STATE).to_list(length=len(ids)) if ids else []
+            {"id": {"$in": ids}, "barn_id": resolve_barn_id(user), "user_id": user.get("id")}, SOURCE_STATE).to_list(length=len(ids)) if ids else []
         sources = {row["id"]: row for row in rows}
         jobs = [job for job in jobs if not await _output_removed(job, sources)][:limit]
         return {"jobs": [await _with_source(job) for job in jobs]}
 
-    _SOURCE_STATE = {"_id": 0, "id": 1, "deleted_at": 1, "discarded_at": 1, "status": 1}
-
     async def _output_removed(job: Dict[str, Any], sources: Optional[Dict[str, Any]] = None) -> bool:
-        """FF-38-R014: the rule the workflow view uses (core/ai_workflows.removed_outputs):
-        the job or its source document removed, a workflow job rejected, or the source row
-        missing where there is a draft it would expose (a failed attempt whose source was
-        never stored stays in the history). ``sources`` is a prefetched {id: row} map."""
-        from core.ai_original_sources import _removed
-        if _removed(job) or (job.get("workflow_id") and job.get("review_status") == "rejected"):
-            return True
-        if job.get("source_id"):
-            if sources is not None:
-                source = sources.get(job["source_id"])
-            else:
-                source = await db[AI_SOURCE_COLLECTION].find_one(
-                    {"id": job["source_id"], "barn_id": job["barn_id"], "user_id": job["user_id"]}, _SOURCE_STATE)
-            if source is None:
-                return job.get("draft_result") is not None
-            return bool(_removed(source))
-        return False
+        from core.ai_original_sources import output_removed
+        return await output_removed(db, job, sources=sources)
 
     async def _receipt_view(job: Dict[str, Any]) -> Dict[str, Any]:
         """A create receipt stays readable for reconciliation (absence would read as
@@ -1593,7 +1577,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 {"id": job.get("source_id"), "barn_id": barn_id, "user_id": user.get("id")},
                 {"_id": 0}, session=session,
             )
-            if not source:
+            from core.ai_original_sources import _removed as _source_removed
+            if not source or _source_removed(source):  # FF-38-R014: a removed source is not saveable
                 raise HTTPException(409, "The draft source is unavailable; official save requires source provenance")
             # Legacy inline checksums were computed server-side. A legacy
             # binary upload checksum was only asserted by the uploader; require

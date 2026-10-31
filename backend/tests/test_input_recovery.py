@@ -348,6 +348,9 @@ def test_ai_unconfirmed_output_context_requires_current_job_version():
     assert data["private_input"] == {"reviewNote": "unconfirmed correction", "candidateEdits": {"0": {"quantity": 0}}}
     assert "candidateDisposition" not in data["private_input"] and "key_b64" not in data
     assert history.headers["cache-control"] == "no-store, private"
+    job["deleted_at"] = "2026-10-31T00:00:00+00:00"  # FF-38-R014: no historical draft of a removed output
+    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}/ai-history').status_code == 404
+    job.pop("deleted_at")
     assert put(c, opened, encrypted(opened, {"reviewNote": "stale write"}, revision=1)).status_code == 409
     stored = json.dumps(db[recovery.COLLECTION].rows)
     assert "Check fence" not in stored and "unconfirmed correction" not in stored
