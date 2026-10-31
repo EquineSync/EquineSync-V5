@@ -12,6 +12,7 @@ test('every event kind reads as what happened, and a withheld title falls back t
   api.get.mockResolvedValue({data:{items:[
     ev('a','task.created','turnout_out',{title:'AM turnout'}),
     ev('b','task.skipped','stall_clean',{title:'Stall clean'}),
+    ev('b2','task.skipped','medication',{title:'Bute am',outcome:'refused'}),
     ev('c','task.voided','medication',{title:'Bute'}),
     ev('d','task.outcome_corrected','medication',{title:'Bute pm',after:'refused'}),
     ev('e','task.partial_recorded','rehab',{title:'Hand walk'}),
@@ -20,7 +21,7 @@ test('every event kind reads as what happened, and a withheld title falls back t
     ev('h','task.completed','feed',{title:'AM feed',outcome:'done'}),
   ]}});
   render(<CuratedTimeline horseId='horse'/>);
-  for(const text of ['AM turnout scheduled','Stall clean skipped','Bute completion withdrawn by the barn','Bute pm corrected to refused',
+  for(const text of ['AM turnout scheduled','Stall clean skipped','Bute am refused','Bute record withdrawn by the barn','Bute pm corrected to refused',
     'Hand walk partially completed','PM feed reassigned','Task scheduled','AM feed completed'])
     expect(await screen.findByText(text)).toBeInTheDocument();
 });

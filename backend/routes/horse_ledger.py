@@ -961,8 +961,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_check_creator(user, horse)  # 403, as before, for other roles
         return None
 
-    _HELD_CHECK_FIELDS = ("notes", "payload")
-    _HELD_ALERT_FIELDS = ("resolution_note",)
+    # What a newly admitted owner-side reader sees of a check or an alert: structured facts only, so nothing
+    # typed while owners never saw it (notes, payload, an AI review's quoted transcript, triggers) gets through.
+    _OWNER_SIDE_CHECK_FIELDS = ("id", "horse_id", "barn_id", "task_id", "check_type", "status", "checked_at",
+                                "created_at", "amended_at", "checked_by_user_id")
+    _OWNER_SIDE_ALERT_FIELDS = ("id", "horse_id", "barn_id", "alert_type", "severity", "severity_rank", "status",
+                                "title", "first_seen_at", "last_seen_at", "acknowledged_at", "closed_at",
+                                "occurrence_count")
 
     # ---------------- PATCH care-profile (section-scoped) ----------------
     def _validate_care_profile_body(body: Any):
@@ -2054,7 +2059,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.horse_daily_check_logs.find(q, _CHECK_READ_PROJECTION) \
             .sort("checked_at", -1).to_list(limit)
         if reader == "owner_side":  # notes held until the reviewed notes release
-            rows = [{k: v for k, v in r.items() if k not in _HELD_CHECK_FIELDS} for r in rows]
+            rows = [{k: r[k] for k in _OWNER_SIDE_CHECK_FIELDS if k in r} for r in rows]
         return _scrub_strings({"items": rows})
 
     @router.patch("/horse-ledger/{horse_id}/daily-checks/{check_id}")
@@ -2186,7 +2191,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.horse_ledger_alerts.find(q, {"_id": 0}) \
             .sort([("severity_rank", -1), ("last_seen_at", -1)]).to_list(limit)
         if reader == "owner_side":  # notes held until the reviewed notes release
-            rows = [{k: v for k, v in r.items() if k not in _HELD_ALERT_FIELDS} for r in rows]
+            rows = [{k: r[k] for k in _OWNER_SIDE_ALERT_FIELDS if k in r} for r in rows]
         return _scrub_strings({"items": rows})
 
     @router.patch("/horse-ledger/{horse_id}/alerts/{alert_id}")

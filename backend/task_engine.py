@@ -55,15 +55,17 @@ OWNER_VISIBLE_CATEGORIES = {"medication", "farrier", "vet", "rehab", "feed"}
 OWNER_VISIBLE_EVENT_TYPES = {
     "task.completed",  # filtered further by category at query time
 }
-# Founder, 31 Oct 2026 15:21Z: owners see every care item and task on their horse. The owner timeline shows
-# every task category and these events. Notes and reasons stay only where they already reached owners
-# (completions in OWNER_VISIBLE_CATEGORIES) until the reviewed notes release; a custom task's free-text title
-# on a newly visible event is withheld the same way (it was written when owners never saw it).
+# Founder, 31 Oct 2026 15:21Z: owners see every care item and task on their horse. For the owner side
+# (core/care_item_instructions.speaks_for_horse) the owner timeline shows every task category and what happened
+# to each task. Anything typed while owners never saw it stays held until the reviewed notes release: on an event
+# owners did not see before, only structured facts pass, and a category owners never saw shows its label instead
+# of its free-text title. Scheduling (task.created) is left out: the timeline is what happened.
 OWNER_TIMELINE_EVENT_TYPES = {
-    "task.created", "task.completed", "task.skipped", "task.partial_recorded", "task.voided",
-    "task.outcome_corrected", "task.reassigned",
+    "task.completed", "task.skipped", "task.partial_recorded", "task.voided", "task.outcome_corrected",
+    "task.reassigned",
 }
-_HELD_SNAPSHOT_TEXT = ("notes", "reason", "voided_reason", "correction_reason")
+_OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "completion_id", "after", "before",
+                         "voided_completion_id", "media_ids", "evidence_attachment_count")
 
 
 def owner_timeline_view(event: Dict[str, Any]) -> Dict[str, Any]:
@@ -71,9 +73,10 @@ def owner_timeline_view(event: Dict[str, Any]) -> Dict[str, Any]:
     already = event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES
     if already:
         return event
-    snap = {k: v for k, v in (event.get("payload_snapshot") or {}).items() if k not in _HELD_SNAPSHOT_TEXT}
-    if event.get("category") == "custom":
-        snap["title"] = None
+    raw = event.get("payload_snapshot") or {}
+    snap = {k: raw[k] for k in _OWNER_SNAPSHOT_FACTS if k in raw}
+    if event.get("category") not in OWNER_VISIBLE_CATEGORIES:
+        snap["title"] = None  # a title owners never saw may name people; the category label stands in
     return {**event, "payload_snapshot": snap}
 
 # ---------------------------------------------------------------------------
@@ -1483,9 +1486,17 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 raise HTTPException(404, "Horse not found")
             owner_view = True
         owner = owner_view or user.get("role") == "horse_owner"
+        wide = False
         if owner:
+            from core.care_item_instructions import speaks_for_horse
+            horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0})
+            wide = bool(horse) and await speaks_for_horse(db, user, horse, barn_id)
+        if owner and wide:  # the owner side: every task and what happened to it
             q["event_type"] = {"$in": sorted(OWNER_TIMELINE_EVENT_TYPES)}
             q["category"] = {"$in": list(CATEGORIES)}  # task categories only, never an internal stream
+        elif owner:  # a rider, lessee or other owner-view reader keeps the curated view
+            q["event_type"] = {"$in": list(OWNER_VISIBLE_EVENT_TYPES)}
+            q["category"] = {"$in": list(OWNER_VISIBLE_CATEGORIES)}
         items = await db.task_events.find(q, {"_id": 0}).sort("occurred_at", -1).to_list(min(limit, 500))
         return {"items": [owner_timeline_view(e) for e in items] if owner else items}
 

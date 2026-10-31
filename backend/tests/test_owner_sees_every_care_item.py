@@ -14,7 +14,7 @@ from typing import Any, Dict
 
 import task_engine
 from test_owner_sees_everything import OTHER_OWNER, OWNER, _client as ledger_client, _db as ledger_db
-from test_role_scoping_audit_batch3 import GROOM, OLIVE, PARENT, _client as timeline_client, _db as timeline_db
+from test_role_scoping_audit_batch3 import GROOM, OLIVE, PARENT, RIDER, _client as timeline_client, _db as timeline_db
 
 T = task_engine.DEFAULT_TENANT_ID
 
@@ -35,29 +35,47 @@ def _timeline(monkeypatch, user, events):
 def test_the_owner_timeline_shows_every_task_category_and_event(monkeypatch):
     events = [
         _ev("feed-done", "task.completed", "feed", "2026-10-31T08:00:00+00:00", title="AM feed", notes="Ate it all"),
-        _ev("turnout", "task.completed", "turnout_out", "2026-10-31T09:00:00+00:00", title="Turnout", notes="PRIVATE turnout note"),
+        _ev("turnout", "task.completed", "turnout_out", "2026-10-31T09:00:00+00:00", title="PRIVATE out with Emma's pony",
+            notes="PRIVATE turnout note", payload={"weather_note": "PRIVATE rug if wet", "gear": "PRIVATE"}),
         _ev("stall-skip", "task.skipped", "stall_clean", "2026-10-31T10:00:00+00:00", title="Stall clean", notes="PRIVATE"),
         _ev("med-void", "task.voided", "medication", "2026-10-31T11:00:00+00:00", title="Bute", reason="PRIVATE wrong horse"),
         _ev("med-fix", "task.outcome_corrected", "medication", "2026-10-31T12:00:00+00:00", title="Bute",
             after="refused", reason="PRIVATE correction"),
-        _ev("custom", "task.created", "custom", "2026-10-31T13:00:00+00:00", title="PRIVATE lunge before Emma's lesson"),
+        _ev("custom", "task.reassigned", "custom", "2026-10-31T13:00:00+00:00", title="PRIVATE lunge before Emma's lesson",
+            payload={"instructions": "PRIVATE"}, reason="PRIVATE"),
+        _ev("scheduled", "task.created", "feed", "2026-10-31T06:00:00+00:00", title="PM feed",
+            scheduled_at="2026-11-14T17:00:00+00:00"),
+        _ev("feed-partial", "task.partial_recorded", "feed", "2026-10-31T07:00:00+00:00", title="Hay top-up",
+            outcome="partial", payload={"amount": "PRIVATE"}, notes="PRIVATE"),
         _ev("custom-done", "task.completed", "custom", "2026-10-31T14:00:00+00:00", title="PRIVATE custom title"),
         _ev("internal-done", "task.completed", "internal", "2026-10-31T15:00:00+00:00", title="Staff stream"),
     ]
     seen = _timeline(monkeypatch, OLIVE, events)
-    assert set(seen) == {"feed-done", "turnout", "stall-skip", "med-void", "med-fix", "custom", "custom-done"}
+    assert set(seen) == {"feed-done", "turnout", "stall-skip", "med-void", "med-fix", "custom", "custom-done",
+                         "feed-partial"}  # scheduling is not a record of care
     assert "e-staff" not in seen and "internal-done" not in seen  # an internal stream is still never an owner's
     assert seen["feed-done"]["payload_snapshot"]["notes"] == "Ate it all"  # already visible before the ruling
-    assert seen["med-fix"]["payload_snapshot"]["after"] == "refused" and seen["turnout"]["payload_snapshot"]["title"] == "Turnout"
-    for eid in ("turnout", "stall-skip", "med-void", "med-fix", "custom", "custom-done"):
-        assert "PRIVATE" not in str(seen[eid]), eid  # notes, reasons and custom titles held until the notes release
-    assert seen["custom"]["payload_snapshot"]["title"] is None
+    assert seen["med-fix"]["payload_snapshot"]["after"] == "refused" and seen["med-fix"]["payload_snapshot"]["title"] == "Bute"
+    assert seen["feed-partial"]["payload_snapshot"]["title"] == "Hay top-up"  # a feed title owners already saw
+    for eid in ("turnout", "stall-skip", "med-void", "med-fix", "custom", "custom-done", "feed-partial"):
+        assert "PRIVATE" not in str(seen[eid]), eid  # notes, reasons, payloads and unseen titles held until the notes release
+    for eid in ("turnout", "stall-skip", "custom", "custom-done"):
+        assert seen[eid]["payload_snapshot"]["title"] is None, eid  # the category label stands in
 
 
 def test_staff_still_read_the_full_timeline(monkeypatch):
     seen = _timeline(monkeypatch, GROOM, [_ev("turnout", "task.completed", "turnout_out", "2026-10-31T09:00:00+00:00",
                                               title="Turnout", notes="Staff note")])
     assert seen["turnout"]["payload_snapshot"]["notes"] == "Staff note" and "e-staff" in seen
+
+
+def test_a_rider_who_is_not_owner_side_keeps_the_curated_timeline(monkeypatch):
+    db = timeline_db()
+    db.horses.rows[0]["rider_user_id"] = "rider-acct"  # admitted to the owner view, but not the owner side
+    db.task_events.rows += [_ev("feed-done", "task.completed", "feed", "2026-10-31T08:00:00+00:00", title="AM feed"),
+                            _ev("turnout", "task.completed", "turnout_out", "2026-10-31T09:00:00+00:00", title="Out")]
+    r = timeline_client(db, RIDER, monkeypatch).get("/api/horses/h-olive/timeline")
+    assert r.status_code == 200 and [e["id"] for e in r.json()["items"]] == ["feed-done"]
 
 
 def test_a_stranger_still_gets_no_timeline(monkeypatch):
@@ -78,6 +96,8 @@ def _ledger(monkeypatch=None):
     db.owners.rows.append({"id": "own-rec-1", "barn_id": "barn-1", "user_id": "linked-1"})
     db.users.rows += [dict(LINKED), dict(GUARDIAN), dict(STRANGER_PARENT)]
     db.horse_ledger_alerts.rows[0]["resolution_note"] = "PRIVATE resolved by the barn"
+    db.horse_ledger_alerts.rows[0]["triggers"] = ["PRIVATE trigger"]
+    db.horse_daily_check_logs.rows[0]["ai_care_review"] = {"actual_snapshot": {"notes": "PRIVATE transcript quote"}}
     return db
 
 
@@ -94,10 +114,10 @@ def test_a_linked_owner_record_reads_checks_alerts_and_history_without_notes():
     checks = linked.get("/api/horse-ledger/h-bella/daily-checks")
     assert checks.status_code == 200, checks.text
     row = checks.json()["items"][0]
-    assert "notes" not in row and "payload" not in row and row["check_type"]
+    assert row["check_type"] and "PRIVATE" not in checks.text and "not finishing hay" not in checks.text
     alerts = linked.get("/api/horse-ledger/h-bella/alerts")
     assert alerts.status_code == 200 and alerts.json()["items"][0]["title"] == "Appetite drop"
-    assert all("resolution_note" not in a for a in alerts.json()["items"])
+    assert "PRIVATE" not in alerts.text
     assert linked.get("/api/horse-ledger/h-bella/history").status_code == 200
 
 
@@ -109,8 +129,9 @@ def test_a_minor_owners_verified_guardian_reads_them_too(monkeypatch):
         return [{"user_id": "minor-1", "guardian_user_ids": ["guardian-1"]}] if "minor-1" in list(user_ids) else []
     monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
     guardian = ledger_client(db, GUARDIAN)
-    r = guardian.get("/api/horse-ledger/h-bella/daily-checks")
-    assert r.status_code == 200 and all("notes" not in c for c in r.json()["items"])
+    for path in ("daily-checks", "alerts", "history"):
+        r = guardian.get(f"/api/horse-ledger/h-bella/{path}")
+        assert r.status_code == 200 and "PRIVATE" not in r.text and "not finishing hay" not in r.text, path
     assert ledger_client(db, STRANGER_PARENT).get("/api/horse-ledger/h-bella/daily-checks").status_code == 403
 
 

@@ -39,9 +39,9 @@ const fmtFollowUp = (raw) => {
 // Founder, 31 Oct 2026 15:21Z: owners see every care task, so each kind of event says what happened.
 const EVENT_PHRASING = {
   "task.created":           () => "scheduled",
-  "task.skipped":           () => "skipped",
+  "task.skipped":           (snap) => (snap.outcome === "refused" ? "refused" : "skipped"),
   "task.partial_recorded":  () => "partially completed",
-  "task.voided":            () => "completion withdrawn by the barn",
+  "task.voided":            () => "record withdrawn by the barn",
   "task.reassigned":        () => "reassigned",
   "task.outcome_corrected": (snap) => `corrected to ${OUTCOME_PHRASING[snap.after] || "a new outcome"}`,
 };
