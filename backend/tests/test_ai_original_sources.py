@@ -209,6 +209,11 @@ def test_storage_failure_stops_extraction_and_retains_claim_without_charging():
     assert response.status_code == 502
     assert len(db.ai_draft_jobs.rows) == 1 and db.ai_draft_jobs.rows[0]["status"] == "extraction_failed"
     assert not db.ai_usage_daily.rows and not db.ai_draft_sources.rows
+    # The failed attempt has no draft to expose, so it stays in the history (FF-38-R014's
+    # missing-source rule only withholds a draft).
+    job_id = db.ai_draft_jobs.rows[0]["id"]
+    assert client.get(f"/api/ai/draft-jobs/{job_id}").status_code == 200
+    assert [j["id"] for j in client.get("/api/ai/draft-jobs").json()["jobs"]] == [job_id]
 
 
 @pytest.mark.parametrize("state", ["saved", "failed", "extraction_outcome_unknown", "cancelled"])
