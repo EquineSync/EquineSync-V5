@@ -156,8 +156,8 @@ class Drafts:
             idempotency_key=body.request_id, source_type=SOURCE_TYPE, requested_output=OUTPUT,
             source_text=json.dumps(original, sort_keys=True, ensure_ascii=False),
             prompt=("Turn the person's description into the incident form: type (one of the given types), a short "
-                    "factual title, when it happened (YYYY-MM-DDTHH:MM barn-local, only if the words give it; 'now_local' "
-                    "is given) and a factual description of what happened, where, and which horses and people were "
+                    "factual title, when it happened (YYYY-MM-DDTHH:MM on the same clock as 'now_local', the device's local "
+                    "time, only if the words give it) and a factual description of what happened, where, and which horses and people were "
                     "involved, in their words. Leave a field empty rather than guess. Never judge severity or blame, "
                     "suggest who to notify or escalate to, or add anything the words do not say.")),
             request, actor, incident_report_context=metadata)

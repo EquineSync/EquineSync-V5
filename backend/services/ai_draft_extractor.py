@@ -294,7 +294,7 @@ def output_schema_hint(source_type: str) -> str:
             "instructions": "Each point cites the selected source IDs it summarizes. Keep open items open; never say work was done unless a source says so. Do not assign, change tasks or send anything."})
     if source_type == "incident_report":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "official_record_save", "severity_decision", "blame", "notification", "escalation"], "incident_report": {
-            "type": "One of the given types, or null", "title": "A short factual title", "occurred_at": "YYYY-MM-DDTHH:MM barn-local only if the words give it, else null",
+            "type": "One of the given types, or null", "title": "A short factual title", "occurred_at": "YYYY-MM-DDTHH:MM on the same clock as now_local (the device's local time), only if the words give it, else null",
             "description": "What happened, where, and which horses and people were involved, in the person's words", "missing_information": []},
             "instructions": "Fill only from the person's words. Leave a field null rather than guess. Never judge severity or blame, or suggest notifying or escalating."})
     if source_type == "equipment_comparison":

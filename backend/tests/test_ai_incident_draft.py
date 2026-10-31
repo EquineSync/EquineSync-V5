@@ -24,11 +24,12 @@ def local(**delta):
 class Extractor:
     def __init__(self, fields=None):
         self.calls, self.fields = [], fields
+        self.when = local(hours=1)  # fixed once, so an assertion never races the minute
 
     async def extract(self, **kwargs):
         self.calls.append(deepcopy(kwargs))
         fields = self.fields or {
-            "type": "kick", "title": "Kick in the north paddock", "occurred_at": local(hours=1),
+            "type": "kick", "title": "Kick in the north paddock", "occurred_at": self.when,
             "description": "June kicked out at the gate in the north paddock; the rider was holding the lead and stepped back.",
             # Judgements a model must never fill, and a horse it must never choose.
             "severity": "severe", "follow_up": "Call the vet", "escalations": ["owner"], "horse_id": "h-far",
@@ -88,7 +89,7 @@ def test_the_draft_fills_only_what_where_when_and_who_and_saves_or_notifies_noth
     draft = body["draft"]
     assert set(draft) == {"horse_id", "type", "title", "occurred_at", "description"}
     assert draft["horse_id"] == "h1" and draft["type"] == "kick" and draft["title"] == "Kick in the north paddock"
-    assert draft["occurred_at"] == local(hours=1) and "north paddock" in draft["description"]
+    assert draft["occurred_at"] == extractor.when and "north paddock" in draft["description"]
     assert body["saved"] is False and body["notified"] is False and body["severity_drafted"] is False
     assert body["effect"] == "form_prefill_only" and db.incidents.rows == []
     sent = json.loads(extractor.calls[0]["text"])
@@ -156,10 +157,10 @@ def test_a_type_that_needs_its_own_facts_is_suggested_never_filled(on, kind):
 def test_the_window_is_the_devices_clock_not_the_barns(on):
     """A device three hours behind UTC (and the barn): "20 minutes ago" there is kept, and that device's
     now is the upper bound, so a time later than the device's clock is dropped."""
-    device = local(hours=3)
-    _, _, client = setup(extractor=Extractor({"type": "fall", "occurred_at": local(hours=3, minutes=20), "description": "Fall."}))
+    device, earlier = local(hours=3), local(hours=3, minutes=20)
+    _, _, client = setup(extractor=Extractor({"type": "fall", "occurred_at": earlier, "description": "Fall."}))
     made = client.post(ROOT + "/prepare", json={"request_id": "incident-request-3", "horse_id": "h1", "words": WORDS, "now_local": device})
-    assert made.json()["draft"]["occurred_at"] == local(hours=3, minutes=20)
+    assert made.json()["draft"]["occurred_at"] == earlier
     _, _, ahead = setup(extractor=Extractor({"type": "fall", "occurred_at": local(hours=1), "description": "Fall."}))
     late = ahead.post(ROOT + "/prepare", json={"request_id": "incident-request-4", "horse_id": "h1", "words": WORDS, "now_local": device})
     assert late.json()["draft"]["occurred_at"] is None
@@ -174,8 +175,9 @@ def test_a_device_clock_that_is_not_now_anywhere_is_refused(on, now_local):
 
 def test_the_device_clock_reaches_the_prompt_and_a_late_replay_still_answers(on):
     _, extractor, client = setup()
-    first = prepare(client)
-    assert json.loads(extractor.calls[0]["text"])["now_local"] == local()
+    now = local()
+    first = client.post(ROOT + "/prepare", json={"request_id": "incident-request-1", "horse_id": "h1", "words": WORDS, "now_local": now})
+    assert json.loads(extractor.calls[0]["text"])["now_local"] == now
     stale = client.post(ROOT + "/prepare", json={"request_id": "incident-request-1", "horse_id": "h1", "words": WORDS,
                                                  "now_local": "2020-01-01T00:00"})  # a retry long after the first press
     assert stale.status_code == 201 and stale.json()["job"]["id"] == first.json()["job"]["id"] and len(extractor.calls) == 1
