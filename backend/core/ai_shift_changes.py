@@ -91,10 +91,11 @@ FIELDS = {
 
 
 def _touches_left_out(change):
-    """Did the change touch a left-out field in any section, before or after?"""
+    """Did the change touch a field this summary never shows, in any section, before or after?
+    A section outside SECTIONS (riding, handling, bedding) counts whole: the reason covers it too."""
     for side in ("sections", "previous"):
         for section, values in (change.get(side) or {}).items():
-            if set(values or {}) - set(_kept(section, values)):
+            if values and (section not in SECTIONS or set(values) - set(_kept(section, values))):
                 return True
     return False
 

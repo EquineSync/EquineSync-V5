@@ -190,3 +190,15 @@ def test_a_reason_is_withheld_when_the_change_also_touched_a_left_out_field(on):
     row = next(s for s in client.get(ROOT + "/context").json()["sources"] if s["id"] == "care_plan_change:c-mixed")
     assert row["values"]["reason"] is None and row["values"]["reason_withheld"] is True
     assert "bute" not in json.dumps(row) and "3 lb" in row["values"]["feeding_now"]
+
+
+def test_a_reason_is_withheld_when_the_change_also_touched_a_section_never_shown(on):
+    db, _, client = setup()
+    db.care_plan_changes.rows.append({"id": "c-ride", "barn_id": "barn", "horse_id": "h1", "created_at": _recent(hours=1),
+                                      "reason": "Lame left fore, on bute; cut grain while on stall rest",
+                                      "sections": {"feeding": {"grain": "1 lb"}, "riding_training": {"exercise_restrictions": "no work"}},
+                                      "previous": {"feeding": {"grain": "2 lb"}}})
+    row = next(s for s in client.get(ROOT + "/context").json()["sources"] if s["id"] == "care_plan_change:c-ride")
+    assert row["values"]["reason"] is None and row["values"]["reason_withheld"] is True
+    text = json.dumps(row)
+    assert "bute" not in text and "no work" not in text and "1 lb" in row["values"]["feeding_now"]
