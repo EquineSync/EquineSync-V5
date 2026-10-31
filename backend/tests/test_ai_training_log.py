@@ -35,6 +35,7 @@ class Extractor:
 
 def setup(role="trainer", extractor=None):
     db = DB()
+    db.training.rows = []
     actor = {"id": "trainer", "barn_id": "barn", "role": role, "email_verified": True}
     db.users.rows = [deepcopy(actor)]
     db.barns.rows = [{"id": "barn", "status": "active", "timezone": "UTC"}]
@@ -87,7 +88,7 @@ def test_the_draft_fills_only_the_forms_text_fields_and_saves_nothing(on):
                              "homework": "Hold the halt for three seconds"}
     assert body["saved"] is False and body["owner_visible"] is False and body["effect"] == "form_prefill_only"
     assert not {"owner_visible", "rating", "safety_stop", "suitability_status"} & set(body["draft"])
-    assert not db.training_sessions.rows if "training_sessions" in db else True
+    assert db.training.rows == []  # POST /training's collection: nothing is saved
     sent = extractor.calls[0]["text"]
     assert "Mia" not in sent and "the rider" in sent and "June" in sent  # a young rider's name is withheld; the horse is named
     replay = prepare(client)
@@ -129,3 +130,19 @@ def test_the_generic_draft_route_cannot_create_one(on):
     made = client.post("/api/ai/draft-jobs", json={"source_type": "training_log", "requested_output": "training_log_draft",
                                                    "source_text": WORDS})
     assert made.status_code == 403 and extractor.calls == []
+
+
+def test_withholding_names_never_cuts_the_trainers_words(on):
+    _, extractor, client = setup()
+    words = "Mia and Mia Lowe on June. Homework for Mia: no stirrups 10 min"
+    assert prepare(client, words=words).status_code == 201
+    sent = json.loads(extractor.calls[0]["text"])["words"]
+    assert sent.endswith("no stirrups 10 min") and "Mia" not in sent and "Lowe" not in sent
+
+
+def test_no_hash_of_a_young_riders_name_is_stored(on):
+    db, _, client = setup()
+    prepare(client)
+    from core.ai_training_log import digest
+    stored = db.ai_draft_jobs.rows[0]["training_log_context"]["words_sha256"]
+    assert stored != digest(WORDS) and stored == digest(WORDS.replace("Mia", "the rider"))

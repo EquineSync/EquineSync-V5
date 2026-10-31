@@ -40,6 +40,7 @@ ROLES = frozenset({"trainer"})
 FIELDS = {"discipline": 100, "exercises": 2000, "notes": 4000, "homework": 1000}
 NEVER_DRAFTED = ("owner_visible", "rating", "safety_stop", "suitability_status")
 DATE_WINDOW_DAYS = 60
+SENT_MAX = 12000  # the redacted words, after "the rider" replaces names (it can lengthen them)
 BOUNDARY = {"saved": False, "owner_visible": False, "judgements_drafted": False}
 
 
@@ -108,20 +109,25 @@ class Drafts:
         from core.ai_minor_names import barn_minor_names, redactor
         from routes.ai_assistant import DraftJobCreateIn
         actor = await current_training_log_actor(self.db, user, body.horse_id)
+        clean = redactor(await barn_minor_names(self.db, actor))
+        # Redacted in full, never cut: "the rider" is longer than most names it replaces.
+        words = clean(body.words, len(body.words) * 5)
+        if len(words) > SENT_MAX:
+            fail("These words are too long to draft from. Shorten them.", 422)
+        # Only the redacted words are hashed and stored, so no young rider's name can be recovered from the job.
         prior = await self._prior(actor, body.request_id)
         if prior is not None:
             ctx = prior.get(CONTEXT_KEY) or {}
-            if prior.get("source_type") != SOURCE_TYPE or ctx.get("horse_id") != body.horse_id or ctx.get("words_sha256") != digest(body.words):
+            if prior.get("source_type") != SOURCE_TYPE or ctx.get("horse_id") != body.horse_id or ctx.get("words_sha256") != digest(words):
                 fail("That request id belongs to a different draft.")
             return await self.read(user, prior["id"])
         barn_id = resolve_barn_id(actor)
         horse = await self.db.horses.find_one({"id": body.horse_id, "barn_id": barn_id}, {"_id": 0, "name": 1, "barn_name": 1})
-        clean = redactor(await barn_minor_names(self.db, actor))
         today = await _today(self.db, barn_id)
         original = {"schema": SCHEMA, "horse": clean((horse or {}).get("barn_name") or (horse or {}).get("name") or "the horse", 120),
-                    "today": today.isoformat(), "words": clean(body.words, len(body.words)),
+                    "today": today.isoformat(), "words": words,
                     "words_author": "The trainer; unverified" + (" (on-device dictation)" if body.dictated else "")}
-        metadata = {"request_id": body.request_id, "horse_id": body.horse_id, "words_sha256": digest(body.words),
+        metadata = {"request_id": body.request_id, "horse_id": body.horse_id, "words_sha256": digest(words),
                     "dictated": body.dictated, "schema": SCHEMA}
         await self.create_job(DraftJobCreateIn(
             idempotency_key=body.request_id, source_type=SOURCE_TYPE, requested_output=OUTPUT,

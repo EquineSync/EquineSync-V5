@@ -22,6 +22,8 @@ export default function TrainingLogDraft({ horseId, fill }) {
   const scope = useOperationalContext(() => { pending.current = null; setMay(false); setMessage(""); });
   const trainer = user?.role === "trainer";
   const horse = horseId && horseId !== "__none__" ? horseId : null;
+  const chosen = useRef(horse);  // the horse on the form now, so a late answer for another horse is dropped
+  chosen.current = horse;
 
   useEffect(() => {
     let live = true;
@@ -45,7 +47,10 @@ export default function TrainingLogDraft({ horseId, fill }) {
     try {
       const { data } = await api.post(`${ROOT}/prepare`, { request_id: pending.current.id, horse_id: horse, words }, scope.requestConfig);
       if (!current()) return;
-      if (data?.saved !== false || data?.owner_visible !== false || data?.draft?.horse_id !== horse) throw new Error("Draft mismatch");
+      if (chosen.current !== pending.current?.horse) { pending.current = null; setMessage("The horse changed, so that draft was not used."); return; }
+      if (data?.saved !== false || data?.owner_visible !== false) throw new Error("Draft mismatch");
+      if (data.draft === null) { pending.current = null; setMessage("No draft was made. Fill in the form by hand, or edit your words and try again."); return; }
+      if (data.draft?.horse_id !== horse) throw new Error("Draft mismatch");
       pending.current = null;
       const values = Object.fromEntries(FIELDS.filter(key => data.draft[key]).map(key => [key, data.draft[key]]));
       fill(values);
@@ -55,10 +60,15 @@ export default function TrainingLogDraft({ horseId, fill }) {
     } catch (error) {
       if (!current()) return;
       const status = error?.response?.status;
-      setMessage(status === 503 ? "AI drafting is not configured here. Fill in the form by hand."
+      const code = error?.response?.data?.detail?.code;
+      // An unknown provider outcome (502) or a receipt still being reconciled (503) keeps the request id,
+      // so trying again reads the same result instead of paying for a second extraction.
+      const keep = !status || status === 502 || (status === 503 && code !== "ai_provider_not_configured" && code !== "training_log_draft_unavailable");
+      setMessage(status === 503 && !keep ? "AI drafting is not configured here. Fill in the form by hand."
+        : keep && status ? "The result is not known yet. Try again to check it; no second draft is made."
         : status === 409 ? "That draft request changed. Edit your words and try again."
         : "No draft was made. Fill in the form by hand.");
-      if (status && status !== 503) pending.current = null;
+      if (!keep) pending.current = null;
     } finally {
       if (current()) setBusy(false);
     }
