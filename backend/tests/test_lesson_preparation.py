@@ -20,6 +20,12 @@ LESSON = {'id': 'lesson', 'barn_id': 'a', 'rider_id': 'rider',
           'invoice_id': 'PRIVATE-INVOICE', 'provider_id': 'PRIVATE-PROVIDER'}
 
 
+@pytest.fixture(autouse=True)
+def _no_arena_bookings(monkeypatch):
+    """The fake database holds only lessons; arena bookings are read only with FACILITY_FEATURES=arena_requests."""
+    monkeypatch.delenv('FACILITY_FEATURES', raising=False)
+
+
 class Lessons:
     def __init__(self, row):
         self.row = deepcopy(row); self.calls = []; self.on_read = None

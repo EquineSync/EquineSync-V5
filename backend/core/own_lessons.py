@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 
-from core import billing_responsibility as br, rider_access
+from core import billing_responsibility as br, lesson_arena, rider_access
 from core.billing_projection import project_package_purchase
 from core.minor_safety import (
     AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY,
@@ -83,9 +83,13 @@ async def workspace(db, user):
     lessons = await db.lessons.find(barn_filter(user, {'rider_id': {'$in': rider_ids}}), {'_id': 0}).sort('start_time', 1).to_list(None)
     # Each projection is an explicit allowlist; notes, payment amounts, payer
     # identities, invoice references and provider identifiers never leave here.
+    lessons = [row for row in lessons if not row.get('deleted_at')]
+    # An arena move changes the Facilities booking, not the lesson (FF-15-R007).
+    arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), lessons)
     lesson_rows = [{k: row.get(k) for k in ('id', 'rider_id', 'start_time', 'duration_min', 'trainer_name', 'horse_name', 'location_name')}
+        | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
         | {'status': 'cancelled' if row.get('cancelled') or row.get('status') == 'cancelled' else 'completed' if row.get('completed') else 'scheduled'}
-        for row in lessons if not row.get('deleted_at')]
+        for row in lessons]
     allowances = []
     purchases = await db.trainer_package_purchases.find(barn_filter(user, {'rider_id': {'$in': rider_ids}, 'status': {'$in': ['active', 'depleted']}}), {'_id': 0}).to_list(None)
     for row in purchases:
