@@ -945,8 +945,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def _owner_side_reader(user, horse) -> Optional[str]:
         """Founder, 31 Oct 2026 15:21Z: the owner side reads every care item on the horse.
         Returns "owner" (the direct owner, who has read notes since FD-28), "owner_side" (a linked
-        owner record or a minor owner's verified guardian: notes held until the reviewed notes
-        release), or None for barn staff, who keep their own gate. Anyone else is refused."""
+        owner record, a minor owner's verified guardian, or an active lessee (founder Q2, 31 Oct
+        18:21Z): notes held until the reviewed notes release), or None for barn staff, who keep their
+        own gate. Anyone else is refused."""
         role = (user.get("role") or "").strip().lower()
         if role in _STAFF_CREATE_ROLES:
             _require_check_creator(user, horse)
@@ -954,7 +955,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if _owner_of(user, horse):
             return "owner"
         from core.care_item_instructions import speaks_for_horse
-        if await speaks_for_horse(db, user, horse, horse["barn_id"]):
+        if await speaks_for_horse(db, user, horse, horse["barn_id"]) or await is_active_lessee(db, user, horse):
             return "owner_side"
         if role == "horse_owner":
             raise HTTPException(404, "Horse not found")
