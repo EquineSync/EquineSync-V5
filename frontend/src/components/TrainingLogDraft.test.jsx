@@ -96,3 +96,28 @@ test('no horse chosen yet, no request', () => {
   render(<TrainingLogDraft horseId="" fill={jest.fn()} />);
   expect(api.get).not.toHaveBeenCalled();
 });
+
+test.each([['running', /still being made/], ['extraction_outcome_unknown', /outcome is unknown/]])(
+  'a replay of a %s job keeps the request id', async (status, text) => {
+    api.post.mockResolvedValueOnce({ data: { job: { status }, draft: null, saved: false, owner_visible: false } })
+      .mockResolvedValueOnce({ data: { draft, saved: false, owner_visible: false } });
+    render(<TrainingLogDraft horseId="h1" fill={jest.fn()} />);
+    fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork, 40 min' } });
+    fireEvent.click(screen.getByText('Draft the form'));
+    await screen.findByText(text);
+    fireEvent.click(screen.getByText('Draft the form'));
+    await screen.findByText(/Check every field/);
+    expect(api.post.mock.calls[0][1].request_id).toBe(api.post.mock.calls[1][1].request_id);
+  });
+
+test('a definite failure frees the request for a fresh try', async () => {
+  api.post.mockResolvedValueOnce({ data: { job: { status: 'extraction_failed' }, draft: null, saved: false, owner_visible: false } })
+    .mockResolvedValueOnce({ data: { draft, saved: false, owner_visible: false } });
+  render(<TrainingLogDraft horseId="h1" fill={jest.fn()} />);
+  fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: 'Flatwork, 40 min' } });
+  fireEvent.click(screen.getByText('Draft the form'));
+  await screen.findByText(/No draft was made/);
+  fireEvent.click(screen.getByText('Draft the form'));
+  await screen.findByText(/Check every field/);
+  expect(api.post.mock.calls[0][1].request_id).not.toBe(api.post.mock.calls[1][1].request_id);
+});

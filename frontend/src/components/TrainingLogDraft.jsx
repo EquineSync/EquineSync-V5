@@ -49,7 +49,14 @@ export default function TrainingLogDraft({ horseId, fill }) {
       if (!current()) return;
       if (chosen.current !== pending.current?.horse) { pending.current = null; setMessage("The horse changed, so that draft was not used."); return; }
       if (data?.saved !== false || data?.owner_visible !== false) throw new Error("Draft mismatch");
-      if (data.draft === null) { pending.current = null; setMessage("No draft was made. Fill in the form by hand, or edit your words and try again."); return; }
+      if (data.draft === null) {
+        const status = data.job?.status;
+        // Only a definite failure frees the request; a running or unknown job keeps it, so a retry never pays twice.
+        if (status === "extraction_failed") { pending.current = null; setMessage("No draft was made. Fill in the form by hand, or try again."); }
+        else if (status === "extraction_outcome_unknown") setMessage("The draft's outcome is unknown. Fill in the form by hand; editing your words starts a new draft, which may be charged again.");
+        else setMessage("The draft is still being made. Try again in a moment to check it; no second draft is made.");
+        return;
+      }
       if (data.draft?.horse_id !== horse) throw new Error("Draft mismatch");
       pending.current = null;
       const values = Object.fromEntries(FIELDS.filter(key => data.draft[key]).map(key => [key, data.draft[key]]));
@@ -63,7 +70,8 @@ export default function TrainingLogDraft({ horseId, fill }) {
       const code = error?.response?.data?.detail?.code;
       // An unknown provider outcome (502) or a receipt still being reconciled (503) keeps the request id,
       // so trying again reads the same result instead of paying for a second extraction.
-      const keep = !status || status === 502 || (status === 503 && code !== "ai_provider_not_configured" && code !== "training_log_draft_unavailable");
+      const keep = !status || (status === 502 && code !== "extraction_failed")
+        || (status === 503 && code !== "ai_provider_not_configured" && code !== "training_log_draft_unavailable");
       setMessage(status === 503 && !keep ? "AI drafting is not configured here. Fill in the form by hand."
         : keep && status ? "The result is not known yet. Try again to check it; no second draft is made."
         : status === 409 ? "That draft request changed. Edit your words and try again."
