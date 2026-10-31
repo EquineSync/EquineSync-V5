@@ -23,7 +23,7 @@ re-sent).
     stdin: www's ``/version.json`` (frontend/scripts/write-version.js). Exit 0
     when it serves ``GITHUB_SHA``; 1 when not yet (no version.json, which the
     single-page app answers with index.html, or another commit) so the
-    workflow keeps waiting for Vercel; 2 when the build says it came from a
+    workflow keeps waiting for Vercel; 3 when the build says it came from a
     branch other than ``release/production`` (30-31 Oct 2026: Vercel's
     production branch was ``main``), which no amount of waiting fixes.
 """
@@ -83,7 +83,7 @@ def check_commit(ready: Any, sha: str) -> str:
 
 
 FRONTEND_REF = "release/production"
-NOT_YET, WRONG_BRANCH = 1, 2
+NOT_YET, WRONG_BRANCH = 1, 3   # not 2: Python itself exits 2 on its own errors
 
 
 def check_frontend(version: Any, sha: str) -> tuple:

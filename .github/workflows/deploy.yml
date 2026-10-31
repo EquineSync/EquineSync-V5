@@ -362,6 +362,10 @@ jobs:
           # eight answers in a row, about 2 minutes, so a promoted preview that is
           # about to be replaced does not fail a good release.
           frontend="${FRONTEND_URL%/}"
+          if [[ ! "${frontend}" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+            echo "PRODUCTION_FRONTEND_URL must be an https:// origin; the backend is live on ${GITHUB_SHA}." >&2
+            exit 1
+          fi
           wrong_branch=0
           for attempt in $(seq 1 40); do
             body="$(curl --silent --show-error --location --max-redirs 3 --max-time 10 \
@@ -370,7 +374,7 @@ jobs:
             python3 backend/scripts/render_deploy.py check-frontend <<<"${body}" || code=$?
             case "${code}" in
               0) exit 0 ;;
-              2) wrong_branch=$((wrong_branch + 1)) ;;
+              3) wrong_branch=$((wrong_branch + 1)) ;;
               *) wrong_branch=0 ;;
             esac
             if [ "${wrong_branch}" -ge 8 ]; then

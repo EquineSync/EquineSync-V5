@@ -190,7 +190,8 @@ def test_production_waits_for_www_and_staging_does_not():
     step = production[production.index("- name: Verify www serves this release"):]
     assert "python3 backend/scripts/render_deploy.py check-frontend" in step
     assert '0) exit 0 ;;' in step                                    # a match passes
-    assert '2) wrong_branch=$((wrong_branch + 1)) ;;' in step and '-ge 8 ]' in step   # wrong branch: 8 in a row fails
+    assert '3) wrong_branch=$((wrong_branch + 1)) ;;' in step and '-ge 8 ]' in step   # wrong branch: 8 in a row fails
+    assert rd.WRONG_BRANCH == 3                                      # never Python's own exit 2
     assert "--max-time 10" in step
     assert production.index("- name: Verify production health") < production.index("- name: Verify www serves this release")
     assert "FRONTEND_URL: ${{ vars.PRODUCTION_FRONTEND_URL || 'https://www.equine-sync.com' }}" in production

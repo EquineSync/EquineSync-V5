@@ -387,6 +387,15 @@ class ProductionReadinessTests(unittest.TestCase):
         self.assertEqual(args[args.index("--max-time") + 1], "10")
         self.assertIn("--location", args)
 
+    def test_an_unusable_frontend_url_fails_at_once(self):
+        for value in ("/", " ", "http://www.invalid", "https://www.invalid/path"):
+            with self.subTest(value=value):
+                f = self.fixture(overrides={"FRONTEND_URL": value})
+                result = f.run(WWW)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(f.calls("curl"), [])
+                self.assertIn("must be an https:// origin", result.stderr)
+
     def test_frontend_url_with_a_trailing_slash(self):
         f = self.fixture(response={"health": {"body": {"commit": "a" * 40, "ref": "release/production"}, "code": "200"}},
                          overrides={"FRONTEND_URL": "https://www.invalid/"})
