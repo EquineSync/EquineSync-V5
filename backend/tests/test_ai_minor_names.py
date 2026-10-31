@@ -54,3 +54,32 @@ def test_matches_sharing_one_original_character_leave_no_fragment(riders, words,
     assert out == THE_RIDER + kept
     for fragment in ("ary", "Smith", "livia", "Brown", "arah", "Jones", "am"):
         assert fragment not in out.replace(THE_RIDER, "")
+
+
+# Scripts written without spaces: a name is followed directly by a particle, so it matches without a
+# word boundary (lead, 31 Oct). A one-character name keeps the boundary, and Latin names keep theirs.
+NO_SPACE_RIDERS = [{"full_name": "山田 花子"}, {"full_name": "김지수"}, {"full_name": "王小明"},
+                   {"full_name": "สมชาย ใจดี"}, {"preferred_name": "花"}, {"full_name": "Mia Lowe"}]
+
+
+@pytest.mark.parametrize("words,expected", [
+    ("花子さんのレッスン", f"{THE_RIDER}さんのレッスン"),            # Japanese given name + honorific
+    ("山田さんが来た", f"{THE_RIDER}さんが来た"),                    # family name + particle
+    ("지수가 탔다", f"{THE_RIDER}가 탔다"),                          # Korean given name from an unspaced full name
+    ("김지수 왔어요", f"{THE_RIDER} 왔어요"),
+    ("小明的课", f"{THE_RIDER}的课"),                                # Chinese given name from an unspaced full name
+    ("สมชายขี่ม้า", f"{THE_RIDER}ขี่ม้า"),                          # Thai
+    ("Mia and 花子 rode", f"{THE_RIDER} and {THE_RIDER} rode"),     # mixed scripts
+])
+def test_names_in_no_space_scripts_are_withheld_against_particles(words, expected):
+    assert redactor(NO_SPACE_RIDERS)(words, None) == expected
+
+
+@pytest.mark.parametrize("words", ["花火大会", "今日は晴れです", "지난주에 탔다", "Miami and Lowell", "明天见"])
+def test_ordinary_text_without_the_name_is_left_alone(words):
+    """A one-character name (花) keeps the word boundary, so 花火 is not touched; Latin names keep theirs."""
+    assert redactor(NO_SPACE_RIDERS)(words, None) == words
+
+
+def test_a_one_character_name_standing_alone_is_still_withheld():
+    assert redactor(NO_SPACE_RIDERS)("花 rode today", None) == f"{THE_RIDER} rode today"

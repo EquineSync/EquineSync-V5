@@ -27,6 +27,23 @@ def plain(value: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", value.translate(_FOLD)) if not unicodedata.combining(c))
 
 
+# Scripts written without spaces between words (Thai, Lao, Myanmar, Hangul jamo and syllables, Khmer,
+# Kana, Han): a name there is followed directly by a particle ("花子さん", "지수가"), so it has no word
+# boundary to match on.
+NO_SPACE = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u3040-\u30ff\u3130-\u318f"
+                      "\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+
+
+def _name_pieces(name: str):
+    """The whole name, its parts of two or more characters, and, for a name written in a no-space script
+    with no separator (김지수, 王小明), its given name after a one- or two-character family name."""
+    pieces = {name}
+    pieces.update(p for p in re.split(r"[\s\-'\u2019.]+", name) if len(p) >= 2)
+    if 3 <= len(name) <= 4 and all(NO_SPACE.match(c) for c in name):
+        pieces.update(name[k:] for k in (1, 2) if len(name) - k >= 2)
+    return pieces
+
+
 def _folded(value: str):
     """``plain(value)`` and, for each of its characters, the index of the original character it came from.
 
@@ -47,17 +64,20 @@ def redactor(riders):
     Whole names and each part (split on spaces, hyphens, apostrophes and dots)
     are matched case- and accent-insensitively; text is redacted before it is
     shortened, so a cut name cannot leave a fragment behind."""
-    parts = set()
+    bounded, free = set(), set()
     for rider in riders:
         for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name")):
             if isinstance(name, str) and name.strip():
-                whole = plain(name.strip())
-                parts.add(whole)
-                parts.update(p for p in re.split(r"[\s\-'\u2019.]+", whole) if len(p) >= 2)
-    if not parts:
+                for piece in _name_pieces(name.strip()):
+                    # A no-space-script piece of two or more characters matches inside a word; a single
+                    # character (a given name like 花) keeps the word boundary, or it would take every 花.
+                    (free if len(piece) >= 2 and NO_SPACE.search(piece) else bounded).add(plain(piece))
+    bounded -= free
+    if not bounded and not free:
         return lambda value, limit=1000: text(value, limit)
-    pattern = re.compile(r"(?<!\w)(" + "|".join(re.escape(p) for p in sorted(parts, key=len, reverse=True)) + r")(?!\w)",
-                         re.IGNORECASE)
+    alternatives = sorted([(p, True) for p in bounded] + [(p, False) for p in free], key=lambda item: -len(item[0]))
+    pattern = re.compile("|".join(r"(?<!\w)" + re.escape(p) + r"(?!\w)" if edged else re.escape(p)
+                                  for p, edged in alternatives), re.IGNORECASE)
 
     def clean(value, limit=1000):
         """Names are found in the folded text but replaced in the original, so everything else keeps its
