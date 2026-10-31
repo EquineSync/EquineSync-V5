@@ -175,6 +175,8 @@ def lessee_clause(user: Dict[str, Any]) -> Dict[str, Any]:
 def _date_only(value: Any, field: str) -> Optional[str]:
     if value in (None, ""):
         return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a date (YYYY-MM-DD)")
     try:
         return date.fromisoformat(str(value)).isoformat()
     except ValueError:
@@ -185,9 +187,23 @@ def clean_terms(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The lease terms as stored, or None when nothing was entered. Raises
     ValueError on a use outside the fixed list or an end before the start."""
     raw = raw or {}
-    reference = (raw.get("agreement_reference") or "").strip() or None
-    note = (raw.get("uses_note") or "").strip() or None
-    uses = list(raw.get("permitted_uses") or [])
+    if not isinstance(raw, dict):
+        raise ValueError("The lease terms must be an object")
+
+    def text(field: str, limit: int) -> Optional[str]:
+        value = raw.get(field)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{field} must be text")
+        value = (value or "").strip()
+        if len(value) > limit:
+            raise ValueError(f"{field} is longer than {limit} characters")
+        return value or None
+
+    reference = text("agreement_reference", 200)
+    note = text("uses_note", 500)
+    uses = raw.get("permitted_uses") or []
+    if not isinstance(uses, list) or not all(isinstance(u, str) for u in uses):
+        raise ValueError("permitted_uses must be a list of uses")
     unknown = sorted({u for u in uses if u not in PERMITTED_USES})
     if unknown:
         raise ValueError("Permitted uses must come from the list: " + ", ".join(PERMITTED_USE_LABELS.values()))

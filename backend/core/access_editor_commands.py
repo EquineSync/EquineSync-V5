@@ -89,15 +89,18 @@ def register(router, db, get_current_user, group, namespace):
 async def _validate_lease_terms(db, body, user, context, action):
     from core import leasee_grants as lg
     from core.tenancy import barn_filter
-    try: lg.clean_terms(body.get('terms') if isinstance(body.get('terms'), dict) else None)
+    try: lg.clean_terms(body.get('terms'))
     except ValueError as exc: raise HTTPException(422, str(exc)) from exc
     if action != 'terms': return
+    expected = body.get('expected_version')
+    try: expected = None if expected is None else int(expected)
+    except (TypeError, ValueError): raise HTTPException(422, 'expected_version must be a number') from None
     horse = await db.horses.find_one(barn_filter(user, {'id': context['subject_id']}), {'_id': 0})
     row = await db[lg.COLLECTION].find_one(
         {'id': body.get('grant_id'), 'horse_id': context['subject_id'], 'grant_type': lg.GRANT_TYPE}, {'_id': 0})
     if not horse or not row: raise HTTPException(404, 'Grant not found')
     if not lg.may_revoke(user, horse, row): raise HTTPException(403, 'You may not record lease terms on this grant.')
-    try: lg.check_terms_writable(row, body.get('expected_version'))
+    try: lg.check_terms_writable(row, expected)
     except lg.TermsConflict as exc: raise HTTPException(409, str(exc)) from exc
 
 

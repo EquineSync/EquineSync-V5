@@ -85,6 +85,14 @@ def test_terms_are_validated_against_the_fixed_list_and_the_dates():
     not_a_date = fd08t._grant(db, fd08t.OWNER, user_id="lessee-1", terms={"starts_on": "1 Nov"})
     assert not_a_date.status_code == 422
     assert db.horse_access_grants.rows == []
+    # Wrongly typed fields are refused as input errors, never a crash.
+    for wrong in ({"agreement_reference": 5}, {"permitted_uses": [{"a": 1}]}, {"uses_note": ["x"]},
+                  {"starts_on": 20261101}, {"permitted_uses": "riding"}):
+        try:
+            lg.clean_terms(wrong)
+        except ValueError:
+            continue
+        raise AssertionError(wrong)
     assert lg.PERMITTED_USES == ("riding", "lessons", "shows", "turnout_and_handling", "care_decisions")
 
 
@@ -244,7 +252,7 @@ def test_a_lease_draft_with_terms_is_kept_in_the_account_copy(_require_mongo):
     the grant form's nested terms; the account copy accepts that shape."""
     import httpx
     from test_access_editor_recovery import access_app, access_seed, run_db
-    from test_input_recovery import config, encrypted  # noqa: F401  (config: autouse recovery settings)
+    from test_input_recovery import encrypted  # recovery settings come from conftest's test defaults
     from core.recovery_care_editors import SOURCE_VERSION
 
     async def check(db):
