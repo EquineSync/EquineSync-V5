@@ -39,6 +39,9 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 COLLECTION = "horse_provider_visit_entries"
+# A withdrawn approval, kept on its own so it holds even when the visit has no ledger entry yet (a ledger write that
+# failed and heals later): a share of that approval is refused whenever it arrives.
+WITHDRAWALS = "horse_provider_visit_word_withdrawals"
 # The provider's own words (core/provider_visits.PROVIDER_WORDS), with Providers' caps; a test keeps the names equal.
 WORD_LIMITS = {"notes": 4000, "service_performed": 500, "remaining_work": 4000}
 # Providers' visit categories (core/provider_visits.CATEGORIES; a test keeps the two equal).
@@ -288,6 +291,8 @@ async def share_approved_words(db, *, barn_id: str, visit_id: str, horse_id: str
               "approved_at": approved_at, "result_version": result_version, **clean}
     key = _key(barn_id, visit_id, horse_id)
     for _ in range(3):
+        if await _withdrawn(db, barn_id, visit_id, horse_id, approval_id):
+            raise _share_bad("provider_visit_approval_withdrawn", "This approval was withdrawn.")
         prior = await db[COLLECTION].find_one({"_id": key, "barn_id": barn_id})
         if prior is None:
             raise HTTPException(404, "This visit is not in the horse's care ledger")
@@ -315,22 +320,48 @@ async def share_approved_words(db, *, barn_id: str, visit_id: str, horse_id: str
              "$or": [{"approved_words": None}, {"approved_words.result_version": {"$ne": result_version}}]},
             {"$set": {"approved_words": shared, "approved_words_history": history, "words_rev": (rev or 0) + 1}})
         if moved.matched_count:
+            if await _withdrawn(db, barn_id, visit_id, horse_id, approval_id):
+                # A withdrawal landed while this share was being written: it wins.
+                await withdraw_approved_words(db, barn_id=barn_id, visit_id=visit_id, horse_id=horse_id,
+                                              approval_id=approval_id, withdrawn_by="withdrawal_record")
+                raise _share_bad("provider_visit_approval_withdrawn", "This approval was withdrawn.")
             return {"entry": view(await db[COLLECTION].find_one({"_id": key})), "replayed": False}
     raise HTTPException(409, {"code": "provider_visit_entry_busy", "message": "This visit's entry is changing; retry."})
+
+
+def _withdrawal_key(barn_id: str, visit_id: str, horse_id: str, approval_id: str) -> str:
+    raw = json.dumps(["provider_visit_word_withdrawal", barn_id, visit_id, horse_id, approval_id])
+    return "cpw_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+async def _withdrawn(db, barn_id: str, visit_id: str, horse_id: str, approval_id: str) -> bool:
+    return await db[WITHDRAWALS].find_one({"_id": _withdrawal_key(barn_id, visit_id, horse_id, approval_id)}) is not None
 
 
 async def withdraw_approved_words(db, *, barn_id: str, visit_id: str, horse_id: str, approval_id: str,
                                   withdrawn_by: str) -> Dict[str, Any]:
     """The owner side withdrew an approval: the words leave the entry; the approval and its withdrawal stay as
-    events, without the words. The withdrawal is kept even when the approval is not (or not yet) on the entry, so a
-    share that arrives late, or a retry of one, is refused. Withdrawing again changes nothing."""
+    events, without the words. The withdrawal is kept on its own record even when the approval is not (or not yet) on
+    the entry, or the visit has no entry yet, so a share that arrives late, or a retry of one, is refused.
+    Withdrawing again changes nothing."""
     barn_id, horse_id, visit_id = _id(barn_id, "barn_id"), _id(horse_id, "horse_id"), _id(visit_id, "visit_id")
     approval_id, withdrawn_by = _id(approval_id, "approval_id"), _id(withdrawn_by, "withdrawn_by")
     key = _key(barn_id, visit_id, horse_id)
+    # First, the withdrawal itself, which needs no entry: it refuses this approval's share whenever it arrives.
+    wkey = _withdrawal_key(barn_id, visit_id, horse_id, approval_id)
+    if not await db[WITHDRAWALS].find_one({"_id": wkey}):
+        from pymongo.errors import DuplicateKeyError
+        try:
+            await db[WITHDRAWALS].insert_one({"_id": wkey, "barn_id": barn_id, "visit_id": visit_id,
+                                              "horse_id": horse_id, "approval_id": approval_id,
+                                              "withdrawn_by": withdrawn_by,
+                                              "withdrawn_at": datetime.now(timezone.utc).isoformat()})
+        except DuplicateKeyError:
+            pass  # the same withdrawal raced in
     for _ in range(3):
         prior = await db[COLLECTION].find_one({"_id": key, "barn_id": barn_id})
         if prior is None:
-            raise HTTPException(404, "This visit is not in the horse's care ledger")
+            return {"entry": None, "withdrawn": False}  # nothing on the ledger yet; the withdrawal still holds
         standing = (prior.get("approved_words") or {}).get("approval_id") == approval_id
         if approval_id in (prior.get("withdrawn_approval_ids") or []) and not standing:
             return {"entry": view(prior), "withdrawn": False}  # already withdrawn

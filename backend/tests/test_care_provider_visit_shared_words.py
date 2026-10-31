@@ -119,8 +119,9 @@ def test_withdrawal_blanks_the_words_and_keeps_only_the_events():
     assert _withdraw(db)["withdrawn"] is False  # again: nothing to do
     _share(db, approval={**APPROVAL, "approval_id": "appr-2"})
     assert _withdraw(db, approval_id="appr-1")["withdrawn"] is False  # an earlier approval no longer stands
-    assert _code(lambda: run(cpv.withdraw_approved_words(db, barn_id="barn-1", visit_id="visit-9", horse_id="horse-2",
-                                                         approval_id="appr-1", withdrawn_by="owner-1")))[0] == 404
+    missing = run(cpv.withdraw_approved_words(db, barn_id="barn-1", visit_id="visit-9", horse_id="horse-2",
+                                              approval_id="appr-1", withdrawn_by="owner-1"))
+    assert missing == {"entry": None, "withdrawn": False}  # no entry: nothing shown, the withdrawal still kept
 
 
 def test_a_guardian_acting_for_a_minor_is_said_as_such():
@@ -231,3 +232,30 @@ def test_a_new_approval_written_from_a_stale_read_keeps_every_earlier_event():
     assert out["entry"]["shared_words"]["approval_id"] == "appr-2"
     assert [(e["event"], e["approval_id"]) for e in coll.rows[0]["approved_words_history"]] == \
         [("shared", "appr-1"), ("withdrawn", "appr-1"), ("shared", "appr-2")]
+
+
+def test_a_withdrawal_before_the_visit_reaches_the_ledger_holds_when_it_does():
+    db = _seeded_db()
+    assert _code(lambda: _share(db))[0] == 404  # the ledger write failed: no entry yet
+    assert _withdraw(db) == {"entry": None, "withdrawn": False}
+    _record(db)  # the ledger write heals
+    assert _code(lambda: _share(db)) == (409, "provider_visit_approval_withdrawn")
+    assert db[cpv.COLLECTION].rows[0].get("approved_words") is None
+
+
+def test_a_withdrawal_landing_while_a_share_is_written_wins():
+    db = _seeded_db()
+    _record(db)
+    coll = db[cpv.COLLECTION]
+    real_update = coll.update_one
+
+    async def withdraw_mid_write(query, update, *a, **k):
+        result = await real_update(query, update, *a, **k)
+        if (update.get("$set") or {}).get("approved_words") and not db[cpv.WITHDRAWALS].rows:
+            db[cpv.WITHDRAWALS].rows.append({"_id": cpv._withdrawal_key("barn-1", "visit-1", "horse-2", "appr-1")})
+        return result
+    coll.update_one = withdraw_mid_write
+    assert _code(lambda: _share(db)) == (409, "provider_visit_approval_withdrawn")
+    coll.update_one = real_update
+    row = coll.rows[0]
+    assert row["approved_words"] is None and WORDS["notes"] not in str({k: v for k, v in row.items()})
