@@ -139,6 +139,9 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
         moved = await db[COLLECTION].update_one(
             {"_id": key, "result_version": version},
             {"$set": {**facts, "result_version": result_version, "provider_name": name, "fingerprint": fingerprint,
+                      "provider_user_id": str(provider["user_id"]),
+                      "source": {"system": "provider_visit", "source_id": visit_id,
+                                 "author_user_id": str(provider["user_id"])},
                       "retracted": False, "updated_at": now,
                       "previous_versions": [*(prior.get("previous_versions") or []), earlier]}})
         if moved.matched_count:

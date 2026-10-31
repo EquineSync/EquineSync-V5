@@ -100,6 +100,8 @@ def test_a_retraction_before_the_completion_keeps_the_late_completion_out():
     assert [i for i in r.json()["items"] if i["entry_type"] == "provider_visit"] == []
     # completed again by version 3: the placeholder is superseded and the visit shows
     assert _record(db, result_version=3)["superseded"] is True
+    row = db[cpv.COLLECTION].rows[0]
+    assert row["provider_user_id"] == "farrier-1" and row["source"]["author_user_id"] == "farrier-1"
     r = _client(db, OWNER).get("/api/horse-ledger/horse-2/history")
     assert len([i for i in r.json()["items"] if i["entry_type"] == "provider_visit"]) == 1
 
