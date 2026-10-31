@@ -30,7 +30,7 @@ export default function BarnLocations() {
 
   const [note, setNote] = useState("");
   const [baseVersion, setBaseVersion] = useState("");
-  const editor = useOperationalRecovery({adapter:"onboarding_operations",subjectId:"location-share",action:"location-share",form:{note,title:board?.share?.title || "Barn Location Board"},setForm:value=>setNote(value.note || ""),emptyForm:{note:"",title:"Barn Location Board"},baseVersion,setBaseVersion,enabled:canPublish,label:"Barn Location Board sharing note",
+  const editor = useOperationalRecovery({adapter:"onboarding_operations",subjectId:"location-share",action:"location-share",form:{note,title:board?.share?.title || "Barn Location Board"},setForm:value=>setNote(value.note || ""),emptyForm:{note:"",title:"Barn Location Board"},baseVersion,setBaseVersion,enabled:canPublish && Boolean(baseVersion) && Boolean(board),label:"Barn Location Board sharing note",
     onLock:()=>{setBoard(null);setNote("");},onSuccess:async result=>{setBaseVersion(result.source_version || "");toast.success("Sharing settings saved");await load();} });
   const saving = editor.busy;
   const editorRef=useRef(editor);editorRef.current=editor;
@@ -53,11 +53,14 @@ export default function BarnLocations() {
   }, [capture, requestConfig]);
 
   useEffect(() => { load(); }, [load]);
+  // Load the current source before recovery starts (it is enabled only once baseVersion and the board are
+  // here), so the loaded note and title are its baseline, not an unsaved edit. A retained draft is restored
+  // over them when recovery starts.
   useEffect(() => {
-    if (!canPublish || !editor.recovery.ready || baseVersion) return;
+    if (!canPublish || baseVersion) return;
     const active=editorRef.current,current=active.capture();
-    api.get("/onboarding/sources/location-share",active.requestConfig).then(r=>{if(current()){setBaseVersion(r.data.source_version);if(!editorRef.current.recovery.restored && !editorRef.current.recovery.dirty)setNote(r.data.data?.note || "");}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Retain your note and refresh before publishing.");});
-  },[canPublish,editor.recovery.ready,baseVersion]);
+    api.get("/onboarding/sources/location-share",active.requestConfig).then(r=>{if(current()){setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Refresh the page to load it before editing or publishing.");});
+  },[canPublish,baseVersion]);
 
 
   const pastureByName = useMemo(() => {
@@ -70,12 +73,19 @@ export default function BarnLocations() {
     return Array.from(map.entries());
   }, [board]);
 
+  // Read after the await, so a second response cannot overwrite a note typed since; one review at a time.
+  const baseVersionRef=useRef(baseVersion);baseVersionRef.current=baseVersion;
+  const reviewing=useRef(false);
   const reviewSource = async () => {
+    if(reviewing.current)return;
+    reviewing.current=true;
     const current=editor.capture();
     try {
       const r=await api.get("/onboarding/sources/location-share",editor.requestConfig);
-      if(current()){setBaseVersion(r.data.source_version);editor.setError("");await load();}
+      // With no source loaded yet there is no note to keep: load it with its version, never publish over it blank.
+      if(current()){if(!baseVersionRef.current)setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);editor.setError("");await load();}
     } catch {if(current())editor.setError("The current source is unavailable. Your note is retained.");}
+    finally {reviewing.current=false;}
   };
 
   const publish = async enabled => {
@@ -119,7 +129,7 @@ export default function BarnLocations() {
             <div className="flex-1">
               <div className="label-eyebrow-muted mb-1.5">Owner note</div>
               <textarea
-                disabled={editor.disabled}
+                disabled={editor.disabled || !baseVersion || !board}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
@@ -132,7 +142,7 @@ export default function BarnLocations() {
               <button
                 type="button"
                 onClick={() => publish(true)}
-                disabled={saving || editor.disabled || !baseVersion}
+                disabled={saving || editor.disabled || !baseVersion || !board}
                 className="btn-primary inline-flex items-center gap-2 disabled:opacity-60"
                 data-testid="barn-locations-publish"
               >
@@ -141,7 +151,7 @@ export default function BarnLocations() {
               <button
                 type="button"
                 onClick={() => publish(false)}
-                disabled={saving || editor.disabled || !baseVersion}
+                disabled={saving || editor.disabled || !baseVersion || !board}
                 className="btn-secondary disabled:opacity-60"
                 data-testid="barn-locations-pause"
               >
