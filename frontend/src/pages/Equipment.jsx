@@ -22,12 +22,33 @@ const CONDITION_TONE = {
   retired: "critical",
 };
 
+// FF-25-R011: each line is said only while its feature is off here. A capability that cannot be read keeps
+// its line, so the page never claims something is available that may not be.
 const EQUIPMENT_UNAVAILABLE = [
-  "Tack setups (the pieces a horse goes in for an activity) are not available yet.",
-  "Loans, check-out and returns with a custodian are not available yet. \"Assigned to\" is a note, not custody.",
-  "Sharing a setup with a rider or guardian is not available yet.",
-  "AI comparison of equipment photos is not available yet.",
+  { feature: "setups", text: "Tack setups (the pieces a horse goes in for an activity) are not available yet." },
+  { feature: "loans", text: "Loans, check-out and returns with a custodian are not available yet. \"Assigned to\" is a note, not custody." },
+  { feature: "setups", text: "Sharing a setup with a rider or guardian is not available yet." },
+  { feature: "comparison", text: "AI comparison of equipment photos is not available yet." },
 ];
+const FEATURE_CAPABILITIES = {
+  setups: ["/tack-setups/capabilities", (c) => c?.enabled === true],
+  loans: ["/tack-loans/capabilities", (c) => c?.enabled === true],
+  comparison: ["/ai/equipment-comparison/capabilities", (c) => c?.enabled === true && c?.configured === true],
+};
+
+function useAvailableFeatures() {
+  const [available, setAvailable] = useState({});
+  useEffect(() => {
+    let live = true;
+    Object.entries(FEATURE_CAPABILITIES).forEach(([feature, [url, isOn]]) => {
+      api.get(url)
+        .then((r) => { if (live && isOn(r?.data)) setAvailable((a) => ({ ...a, [feature]: true })); })
+        .catch(() => {});  // unknown: the line stays
+    });
+    return () => { live = false; };
+  }, []);
+  return available;
+}
 
 const ADD_FIELDS = [
   { key: "name", label: "Item", required: true, placeholder: "Saddle or equipment name", full: true },
@@ -45,6 +66,8 @@ export default function Equipment() {
   // FF-20: "Report a problem" on an item, only where maintenance is switched on.
   const maintenance = useMaintenanceCapabilities();
   const canReport = Boolean(maintenance?.enabled && maintenance?.can_report);
+  const available = useAvailableFeatures();
+  const unavailable = EQUIPMENT_UNAVAILABLE.filter((line) => !available[line.feature]);
   const [records, setRecords] = useState([]);
   // B7 (equipment_owner): who owns each item, as its own record says.
   const [ownerOnRecord, setOwnerOnRecord] = useState(false);
@@ -289,13 +312,15 @@ export default function Equipment() {
         testidPrefix="equipment-add"
         onCreated={load}
       />
-      {/* FF-25-R011: what this page cannot do yet, said rather than hidden. */}
-      <section aria-label="Not available yet" className="mt-8 text-[12.5px] text-equine-inkMuted" data-testid="equipment-unavailable">
-        <div className="label-eyebrow-muted mb-1">Not available yet</div>
-        <ul className="list-disc ml-5">
-          {EQUIPMENT_UNAVAILABLE.map((text) => <li key={text}>{text}</li>)}
-        </ul>
-      </section>
+      {/* FF-25-R011: what this page cannot do yet, said rather than hidden, and only while it is true. */}
+      {unavailable.length > 0 && (
+        <section aria-label="Not available yet" className="mt-8 text-[12.5px] text-equine-inkMuted" data-testid="equipment-unavailable">
+          <div className="label-eyebrow-muted mb-1">Not available yet</div>
+          <ul className="list-disc ml-5">
+            {unavailable.map((line) => <li key={line.text}>{line.text}</li>)}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
