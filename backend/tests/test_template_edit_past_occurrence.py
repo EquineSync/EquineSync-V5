@@ -128,3 +128,20 @@ def test_yesterdays_earlier_task_counts_against_yesterday(clock, monkeypatch, re
     clock["now"] = datetime(2026, 10, 21, 16, 0, tzinfo=timezone.utc)  # 12:00 EDT on the 21st
     assert c.patch(f"/api/task-templates/{tpl['id']}", json={**morning, "dtstart": "2026-10-20T00:00:00+00:00"}).status_code == 200  # 20:00
     assert _on(db, tpl["id"], "2026-10-20") == ["2026-10-20T12:00"]  # no 20:00 ghost on the 20th
+
+
+
+@pytest.mark.parametrize("recurrence", ["", "1"])
+@pytest.mark.parametrize("new_start", ["2026-10-20T23:00:00+00:00", "2026-10-21T01:00:00+00:00"])  # 19:00, 21:00 EDT
+def test_the_next_periodic_run_keeps_the_day_at_one_dose(clock, monkeypatch, recurrence, new_start):
+    monkeypatch.setenv("CARE_RECURRENCE_ENABLED", recurrence)
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    tpl = c.post("/api/task-templates", json=BODY).json()["template"]
+    clock["now"] = datetime(2026, 10, 21, 23, 30, tzinfo=timezone.utc)  # 19:30 EDT: the 21st's 18:00 has passed
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json={**BODY, "dtstart": new_start}).status_code == 200
+    clock["now"] = datetime(2026, 10, 21, 23, 31, tzinfo=timezone.utc)
+    assert c.post("/api/tasks/materialize").status_code == 200  # the periodic run, a minute later
+    assert _on(db, tpl["id"], "2026-10-21") == ["2026-10-21T22:00"]
+    stored = db.task_templates.rows[0]
+    assert stored["previous_rule"]["dtstart"] == BODY["dtstart"]  # the rule the edit replaced

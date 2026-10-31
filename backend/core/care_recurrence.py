@@ -177,9 +177,10 @@ def _expand_from(template: Dict[str, Any], start: datetime, horizon: datetime, t
     return [o.astimezone(timezone.utc) for o in found.between(start, horizon, inc=True)][:2000]
 
 
-# A template edit hands materialization the rule it replaced (in memory, never stored), so the switch-off path can
-# keep one task per place on days whose number of occurrences did not change, as slots do.
-PREVIOUS_RULE = "_previous_rule"
+# A template edit stores the rule it replaced, so every later materialization (the periodic run as well as the
+# edit's own) can keep one task per place on days whose number of occurrences did not change, as slots do. Only the
+# kept rows' days are capped, so an old previous rule changes nothing once its days have passed.
+PREVIOUS_RULE = "previous_rule"
 
 
 def previous_rule(old_template: Dict[str, Any]) -> Dict[str, Any]:

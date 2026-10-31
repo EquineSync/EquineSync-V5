@@ -274,7 +274,7 @@ async def replace_occurrences(db, engine, *, old_template: Dict[str, Any], templ
         before = {t["id"] for t in await db.tasks.find(
             {"tenant_id": tenant_id, "barn_id": replaced.get("barn_id"), "template_id": replaced.get("template_id")},
             {"_id": 0, "id": 1}).to_list(5000)}
-        made += await engine.materialize_template({**template, **care_recurrence.previous_rule(old_template)})
+        made += await engine.materialize_template(template)
         everything = await db.tasks.find(
             {"tenant_id": tenant_id, "barn_id": replaced.get("barn_id"), "template_id": replaced.get("template_id")},
             {"_id": 0, "id": 1}).to_list(5000)

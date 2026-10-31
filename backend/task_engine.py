@@ -1046,6 +1046,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         updates = body.model_dump()
         updates["updated_at"] = iso(now_utc())
         from core import care_recurrence
+        # The rule this edit replaces, kept on the template so every later materialization, not only this one,
+        # keeps one task per place on days whose number of occurrences did not change (switch-off path).
+        updates.update(care_recurrence.previous_rule(existing))
         op: Dict[str, Any] = {"$set": updates}
         if care_recurrence.enabled():
             # FF-21-R002: each edit is a new revision, and an edit that names no
