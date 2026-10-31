@@ -74,11 +74,13 @@ def _name_pieces(name: str):
     name = unicodedata.normalize("NFC", name)
     pieces, titled = {name}, set()
     for whole in (name, unicodedata.normalize("NFC", plain(name))):
-        for part in re.split(_SEPARATORS, whole):
+        parts = re.split(_SEPARATORS, whole)
+        alone = sum(1 for p in parts if p) == 1  # the name is one part, whatever stray punctuation surrounds it
+        for part in parts:
             pieces.add(part)
             if _letters(part) == 1 and NO_SPACE.search(plain(part)):
                 titled.add(part)
-            elif part == whole and 2 <= len(part) <= 3 and all(_HAN.match(c) for c in part):
+            elif alone and 2 <= len(part) <= 3 and all(_HAN.match(c) for c in part):
                 # A whole Han name written without a space: the family name first (王 of 王明 or 王小明) and
                 # a one-character given name last (花 of 山田花). Not 子, which ends many given names (花子)
                 # and is also the 子 of お子さん; and not the ends of a part split off at a space (山田).

@@ -174,6 +174,7 @@ def test_an_unspaced_korean_name_never_makes_one_syllable_everyday_words_pieces(
     ([{"full_name": "김 수"}], "수님 오셨어요", f"{THE_RIDER} 오셨어요"),  # a whole one-syllable part
     ([{"full_name": "山田花"}], "花ちゃんが来た", f"{THE_RIDER}が来た"),  # one-character given name, unspaced (review)
     ([{"full_name": "王明"}], "王先生的课", f"{THE_RIDER}的课"),          # two-character unspaced name (review)
+    ([{"full_name": "(王明)"}], "王先生的课", f"{THE_RIDER}的课"),        # stray punctuation around the name
 ])
 def test_a_one_character_name_part_before_an_honorific_is_withheld_with_it(riders, words, expected):
     assert redactor(riders)(words, None) == expected
