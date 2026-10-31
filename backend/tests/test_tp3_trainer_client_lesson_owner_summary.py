@@ -118,6 +118,11 @@ class _FakeDB:
         self.wellness = _Collection([])
         self.horse_ledger_alerts = _Collection([])
         self.service_requests = _Collection([])
+        # read by the owner summary's care_state (FF-11-R006)
+        self.task_events = _Collection([])
+        self.task_completions = _Collection([])
+        self.horse_daily_check_logs = _Collection([])
+        self.horse_provider_visit_entries = _Collection([])
         self.lessons = _Collection([
             {
                 "id": "lesson-owner-visible",

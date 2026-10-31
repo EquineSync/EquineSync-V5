@@ -2576,6 +2576,39 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
             if open_req:
                 care_status = "follow_up_available"
+        # FF-11-R006 (founder, 31 Oct 2026 15:21Z): care_state says only what is open and when care was last
+        # recorded; it never concludes anything from what is missing. care_status stays beside it, unchanged,
+        # for older clients.
+        def _instant(value):
+            try:
+                parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo else None
+            except (TypeError, ValueError):
+                return None
+        async def _newest(coll, query, field, keep=None):
+            # The newest few rows, so one malformed or excluded row falls back to the next.
+            rows = await coll.find(query, {"_id": 0, field: 1}).sort(field, -1).limit(5).to_list(5)
+            return next((r.get(field) for r in rows if _instant(r.get(field)) and (keep is None or keep(r))), None)
+        completed = await db.task_events.find(
+            {"tenant_id": "default", "barn_id": horse["barn_id"], "subject_horse_ids": horse_id,
+             "event_type": "task.completed"}, {"_id": 0}).sort("occurred_at", -1).limit(5).to_list(5)
+        ids = [(r.get("payload_snapshot") or {}).get("completion_id") for r in completed]
+        # task_id leads, so the (task_id, client_completion_id) index serves this rather than a scan.
+        voided = {c.get("id") for c in await db.task_completions.find(
+            {"task_id": {"$in": [r.get("task_id") for r in completed if r.get("task_id")]},
+             "id": {"$in": [i for i in ids if i]}, "voided": True}, {"_id": 0, "id": 1}).to_list(5)} if any(ids) else set()
+        latest = [v for v in (
+            next((r.get("occurred_at") for r in completed if _instant(r.get("occurred_at"))
+                  and (r.get("payload_snapshot") or {}).get("completion_id") not in voided), None),
+            await _newest(db.horse_daily_check_logs, {"barn_id": horse["barn_id"], "horse_id": horse_id}, "checked_at"),
+            await _newest(db.horse_provider_visit_entries, {"barn_id": horse["barn_id"], "horse_id": horse_id,
+                                                            "retracted": {"$ne": True}}, "completed_at"),
+        ) if v]
+        care_state = {
+            "state": {"barn_reviewing": "alerts_open", "follow_up_available": "owner_request_open"}.get(
+                care_status, "nothing_open"),
+            "last_recorded_at": max(latest, key=_instant) if latest else None,
+        }
         # Calm summary cards — server-side derived labels only.
         def _card(key, label, struct):
             # FD-28: nothing is hidden from the owner; an empty section
@@ -2624,6 +2657,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "owner_visibility_decision": "FD-2026-09-09-28",
             "listing":              (horse.get("listing") or {}).get("state") or "not_listed",
             "care_status":          care_status,
+            "care_state":           care_state,
             "summary_cards":        cards,
             "visible_sections":     visible_sections,
             "recent_owner_updates": [],  # reserved for a future phase
