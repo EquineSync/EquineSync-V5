@@ -23,17 +23,21 @@ whom it will email one by one (``EACH_EMAILED``), and the digest leaves out
 whoever is noted. While the event is not yet dispatched (held for quiet hours
 or deferred), a noted reader who has since chosen "daily" and has no email
 taken in the delivery ledger is claimed by the digest (moved to
-``DIGEST_CLAIMED`` in one write), and the dispatcher never emails a claimed
-reader. A later pass that no longer emails a noted reader takes the note
-back only when the ledger shows no email taken for them. The choice at
-sending decides among updates
-published under a choice that sends: an update published while "daily" and
-switched to "each" before the digest still lands in the digest; one
-published while "each" and switched to "daily" before it was emailed lands
-in the digest instead; "off" at digest time sends nothing pending. An update
-published while "off" is never sent later, and neither is one older than the
-recorded history of choices (``HISTORY``: no replay when the moment cannot
-be shown).
+``DIGEST_CLAIMED`` in one write); the dispatcher does not email a reader
+claimed before it notes them. A later pass that no longer emails a noted
+reader takes the note back only when the ledger shows no email taken for
+them. For a minor whose own email is held (their guardians receive it), any
+email of the update taken counts as theirs, so a guardian is never sent it
+twice. Where a reader switches to "daily" in the moment between the
+dispatcher noting them and the send, both emails can go (milliseconds).
+
+The choice at sending decides among updates published under a choice that
+sends: an update published while "daily" and switched to "each" before the
+digest still lands in the digest; one published while "each" and switched
+to "daily" before it was emailed lands in the digest instead; "off" at
+digest time sends nothing pending. An update published while "off" is never
+sent later, and neither is one older than the recorded history of choices
+(``HISTORY``: no replay when the moment cannot be shown).
 """
 from __future__ import annotations
 
@@ -194,16 +198,25 @@ async def current_audience(db, event: Dict[str, Any]) -> List[str]:
 
 
 async def each_email_taken(db, event_id: str, user_id: str) -> bool:
-    """Whether the ledger shows this reader's own email of the update as taken."""
-    return bool(await db[DELIVERY_LEDGER].find_one(
-        {"event_id": event_id, "user_id": user_id, "channel": "email", "state": {"$in": list(EMAIL_TAKEN)}}, {"_id": 1}))
+    """Whether the ledger shows this reader's email of the update as taken. A
+    minor whose own email is held has it delivered to their guardians, whose
+    rows the ledger keys by guardian: then any email of the update taken counts."""
+    own = await db[DELIVERY_LEDGER].find_one(
+        {"event_id": event_id, "user_id": user_id, "channel": "email"}, {"_id": 0, "state": 1})
+    if (own or {}).get("state") in EMAIL_TAKEN:
+        return True
+    if (own or {}).get("state") == "held":
+        return bool(await db[DELIVERY_LEDGER].find_one(
+            {"event_id": event_id, "channel": "email", "state": {"$in": list(EMAIL_TAKEN)}}, {"_id": 1}))
+    return False
 
 
 async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], since, until) -> List[Dict[str, Any]]:
     """The care updates for this reader's daily digest, published in
     (since, until]: still readable by them now, published while their cadence
     was "daily" (or "each" and switched to "daily" before it was emailed),
-    and not emailed one by one. Nothing while "off". Read at send time."""
+    and not emailed one by one. Nothing while "off". Read when the digest is
+    built (previews too), which also claims held updates for the digest."""
     current = choice(prefs)
     if current["cadence"] == OFF:
         return []
