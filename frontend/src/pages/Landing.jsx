@@ -315,8 +315,13 @@ export default function Landing() {
             <Logo onNavy size={36} withText={false} />
           </span>
         </div>
+        {/* Primary Logo (brand guide, Logo Usage System): horse mark, wordmark
+            beneath it, tagline beneath that. Sizes sit in the guide's spacious
+            band - wordmark 48-64px desktop, tagline 18-20px. The former
+            taglineSize={9.5} is dropped: the guide forbids restoring the
+            8.5-9.5px tagline, and the component clamped it to 14px anyway. */}
         <div className="hidden md:block">
-          <Logo onNavy size={60} wordmarkSize={28} taglineSize={9.5} />
+          <Logo onNavy variant="stacked" size={192} wordmarkSize={48} taglineSize={18} />
         </div>
         <nav className="flex items-center gap-3.5 md:gap-6 shrink-0 pl-3 md:pl-0">
           <a
