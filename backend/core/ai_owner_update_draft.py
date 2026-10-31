@@ -58,11 +58,15 @@ async def sources(db, reader, horse_id):
     today = datetime.now(timezone.utc).astimezone(zone).date()
     first = (today - timedelta(days=DAYS - 1)).isoformat()
     teachers = {reader["id"], *await barn_grants.cover_grantor_ids(db, reader)}
+    # owner_visible shares a session with the owner of its horse_id (every owner ledger reads by horse_id),
+    # so only those rows; a row whose work another horse did as substitute does not describe this horse.
     # One horse's shared sessions in one week is a small set; who taught each is checked here.
-    query = barn_filter(reader, {"$or": [{"horse_id": horse["id"]}, {"substitute_horse_id": horse["id"]}], "owner_visible": True,
+    query = barn_filter(reader, {"horse_id": horse["id"], "owner_visible": True,
                                  "date": {"$gte": first, "$lt": (today + timedelta(days=1)).isoformat()}})
-    found = [row for row in await db.training.find(query, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(READ)
-             if (row.get("trainer_id") in teachers or row.get("trainer_user_id") in teachers)
+    read = await db.training.find(query, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(READ + 1)
+    found = [row for row in read[:READ]
+             if row.get("owner_visible") is True and row.get("substitute_horse_id") in (None, "", horse["id"])
+             and (row.get("trainer_id") in teachers or row.get("trainer_user_id") in teachers)
              and not (row.get("cancelled") or row.get("status") == "cancelled")]
     rows = []
     for row in found[:CAP]:
@@ -70,9 +74,11 @@ async def sources(db, reader, horse_id):
         rows.append({"id": "training:" + row["id"], "kind": "shared_training",
                      "label": clean(f"Training {str(shared.get('date') or '')[:10]}", 120),
                      "values": {key: clean(shared.get(key), 500) for key in SHARED if shared.get(key) not in (None, "")},
-                     "as_of": row.get("owner_visible_at") or row.get("created_at")})
+                     "as_of": row.get("owner_shared_at") or row.get("created_at")})
     scope = {"horse_id": horse["id"], "horse": name, "from": first, "to": today.isoformat(), "days": DAYS}
-    return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": max(0, len(found) - CAP)}
+    # Rows past the read bound are counted as left out too, so the summary never looks complete when it is not.
+    omitted = max(0, len(found) - CAP) + max(0, len(read) - READ)
+    return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": omitted}
 
 
 SPEC = Spec(

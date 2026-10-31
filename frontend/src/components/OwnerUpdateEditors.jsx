@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import useCommunicationDraft from "../hooks/useCommunicationDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
@@ -21,9 +21,18 @@ export function OwnerUpdateEditor({ horseId, update, onSuccess, openInitially = 
     receiptPath: id => `/owner-updates/command-receipts/${action}/${id}`,
     onSuccess: result => { setOpen(false); onOpenChange?.(false); onSuccess?.(result); },
   });
-  // T3: text the trainer chose from an owner update draft becomes the body; they still edit and save it.
+  // T3: text the trainer chose from an owner update draft joins the body; they still edit and save it.
+  // Never while a save is held (its input must stay exactly as sent), never replacing what is already
+  // written, and the kind changes only from the default.
+  const held = useRef(false);
+  held.current = Boolean(draft.pending || draft.busy);
+  const [seedNotice, setSeedNotice] = useState("");
   useEffect(() => {
-    if (!update && seed?.body) setForm(f => ({ ...f, body: seed.body, kind: "training" }));
+    if (update || !seed?.body) return;
+    if (held.current) { setSeedNotice("Finish or check the update being saved before adding the draft."); return; }
+    setSeedNotice("");
+    setForm(f => ({ ...f, body: f.body.trim() ? `${f.body.trimEnd()}\n\n${seed.body}` : seed.body,
+                    kind: f.kind === EMPTY.kind ? "training" : f.kind }));
   }, [update, seed]);
   useEffect(() => {
     if (update?.recoveryOnly && draft.recovery.status === "completed") onSuccess?.();
@@ -33,6 +42,7 @@ export function OwnerUpdateEditor({ horseId, update, onSuccess, openInitially = 
   if (update && !open) return <button data-testid={`update-edit-${update.id}`} onClick={() => toggle(true)} className="btn-secondary !py-1.5 !px-3">Edit</button>;
   return <form onSubmit={e => { e.preventDefault(); if (draft.pending || form.body.trim()) draft.submit(); }} className="space-y-3" data-testid={update ? `owner-update-editor-${update.id}` : "owner-update-create"}>
     <CommunicationDraftStatus draft={draft} />
+    {seedNotice && <p role="status" className="text-sm">{seedNotice}</p>}
     <fieldset disabled={draft.busy || draft.pending} className="space-y-3">
       <div className="flex gap-3 flex-wrap">
         <select aria-label="Update kind" data-testid={id("kind")} value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })}>{["routine", "training", "wellness", "incident", "billing", "recap"].map(v => <option key={v}>{v}</option>)}</select>

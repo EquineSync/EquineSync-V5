@@ -119,3 +119,12 @@ def test_a_covered_trainers_shared_sessions_count_and_losing_the_horse_hides_the
     assert "training:t-other-trainer" in ids
     db.horses.rows[0][REMOVED_FIELD] = ["trainer"]
     assert client.get(ROOT + "/context", params={"subject": "h1"}).status_code == 404
+
+
+def test_a_session_this_horse_only_substituted_in_is_never_shared_with_this_owner(on):
+    db, _, client = setup()
+    db.training.rows += [session("t-sub", horse_id="h2", substitute_horse_id="h1", exercises="Alice's private goal: regionals"),
+                         session("t-swapped", substitute_horse_id="h3", exercises="Work another horse did")]
+    text = json.dumps(client.get(ROOT + "/context", params={"subject": "h1"}).json())
+    assert "regionals" not in text and "t-sub" not in text and "Work another horse did" not in text
+    assert "training:t-shared" in text
