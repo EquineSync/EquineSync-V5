@@ -76,13 +76,16 @@ async def hold_prior_owner_grants(db, *, horse: Dict[str, Any], transfer_id: str
         return 0
     current = now or _now()
     stamp = current.isoformat()
-    query: Dict[str, Any] = {"horse_id": horse["id"], "status": {"$in": list(HOLDABLE) + [STATUS_HELD]},
+    query: Dict[str, Any] = {"horse_id": horse["id"], "status": {"$in": list(HOLDABLE)},
                              "grantee_user_id": {"$ne": new_owner_id}}
     if issued_before:
         query["created_at"] = {"$lte": issued_before}
+    # Every grant still held from an earlier transfer passes to this new owner,
+    # a grant to them included (they review it like the rest).
+    still_held = await db[fd08.COLLECTION].find({"horse_id": horse["id"], "status": STATUS_HELD}, {"_id": 0}).to_list(500)
     held_rows: List[Dict[str, Any]] = []
-    passed_on = 0
-    for row in await db[fd08.COLLECTION].find(query, {"_id": 0}).to_list(500):
+    passed_on: List[str] = []
+    for row in await db[fd08.COLLECTION].find(query, {"_id": 0}).to_list(500) + still_held:
         if _decided_under(row, transfer_id):
             continue  # already held (and perhaps kept) for this transfer: a replay never undoes a decision
         if row.get("status") == STATUS_HELD:
@@ -94,7 +97,7 @@ async def hold_prior_owner_grants(db, *, horse: Dict[str, Any], transfer_id: str
                           "history": list(row.get("history") or []) + [fd08._history(
                               "held_for_new_owner_review", None, current, transfer_id=transfer_id,
                               previous_status=STATUS_HELD)]}})
-            passed_on += 1
+            passed_on.append(row["id"])
             continue
         # As the grant modules write it: the whole history, with this entry added.
         history = list(row.get("history") or []) + [fd08._history(
@@ -107,7 +110,7 @@ async def hold_prior_owner_grants(db, *, horse: Dict[str, Any], transfer_id: str
             held_rows.append(row)
     if held_rows or passed_on:
         try:
-            held = len(held_rows) + passed_on
+            held = len(held_rows) + len(passed_on)
             await _notify(db, new_owner_id, event_type="horse_access.review_needed",
                           title=f"{held} access grant{'s' if held != 1 else ''} on {horse.get('name') or 'your horse'} to review",
                           summary="Access the previous owner gave to other people is paused until you keep or end it.",
@@ -121,10 +124,10 @@ async def hold_prior_owner_grants(db, *, horse: Dict[str, Any], transfer_id: str
             await audit.record(action="horse_access.held_for_new_owner", actor_role="system", barn_id=horse.get("barn_id"),
                                resource_type="horse", resource_id=horse["id"],
                                metadata={"transfer_id": transfer_id, "held": held, "new_owner_id": new_owner_id,
-                                         "grant_ids": [r["id"] for r in held_rows]})
+                                         "grant_ids": [r["id"] for r in held_rows], "passed_on_grant_ids": passed_on})
         except Exception:  # the holds stand; a notice or audit failure is logged, never undoes them
             logger.exception("held %s grants on horse %s; notices or audit not finished", len(held_rows), horse["id"])
-    return len(held_rows) + passed_on
+    return len(held_rows) + len(passed_on)
 
 
 def view(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -174,6 +177,10 @@ async def confirm(db, *, row: Dict[str, Any], actor: Dict[str, Any], request=Non
         {"$set": {"status": restored, "kept_by_new_owner_at": current.isoformat(), "updated_at": current.isoformat(),
                   "held_at": None, "held_by_transfer_id": None, "held_from_status": None, "history": history}})
     if not _matched(result):
+        if restored == fd08.STATUS_ACTIVE and uid:
+            # The row changed meanwhile (ended by someone else): take back the
+            # entry added above unless another active grant still supports it.
+            await (hlg._remove_viewer(db, row["horse_id"], uid) if ledger else fd08._remove_from_horse(db, row["horse_id"], uid))
         return None
     if restored == fd08.STATUS_EXPIRED and uid:
         # Lapsed during the hold: off the list, as the expiry pass would have done.

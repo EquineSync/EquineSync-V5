@@ -248,3 +248,32 @@ def test_a_retry_finishes_the_hold_only_while_its_transfer_is_the_horses_latest(
     src = (BACKEND / "routes" / "horse_transfers.py").read_text(encoding="utf-8")
     finish = src.split("async def _finish_grant_hold(", 1)[1].split("async def _accept_staged(", 1)[0]
     assert 'horse.get("ownership_transfer_last_id") == transfer["id"]' in finish
+
+
+def test_a_keep_that_lost_a_race_takes_back_its_list_entry():
+    db = fd08t._db()
+    gid = fd08t._grant(db, fd08t.OWNER, user_id="lessee-1").json()["grant"]["id"]
+    _transfer_to_new_owner(db)
+    stale = dict(fd08t._grant_row(db, gid))
+    fd08t._horse(db)["lessee_user_ids"] = []
+    fd08t._grant_row(db, gid)["status"] = "revoked"  # ended by someone else after the route read it
+    from types import SimpleNamespace
+    grants = db.horse_access_grants
+    real_update = grants.update_one
+
+    async def as_mongo(query, update, upsert=False):  # Mongo matches nothing here; the fake would raise
+        if query.get("status") == "held_for_new_owner_review":
+            return SimpleNamespace(matched_count=0)
+        return await real_update(query, update, upsert)
+    grants.update_one = as_mongo
+    assert asyncio.run(tgr.confirm(db, row=stale, actor=NEW_OWNER)) is None
+    assert "lessee-1" not in (fd08t._horse(db).get("lessee_user_ids") or [])
+
+
+def test_a_held_grant_to_the_next_owner_passes_to_them_too():
+    db = fd08t._db()
+    gid = fd08t._grant(db, fd08t.OWNER, user_id="lessee-1").json()["grant"]["id"]
+    _transfer_to_new_owner(db, transfer_id="t-x")
+    db.horse_transfer_requests.rows.append({"id": "t-y", "to_owner_user_id": "lessee-1", "status": "accepted"})
+    assert asyncio.run(tgr.hold_prior_owner_grants(db, horse=fd08t._horse(db), transfer_id="t-y", new_owner_id="lessee-1")) == 1
+    assert fd08t._grant_row(db, gid)["held_by_transfer_id"] == "t-y"
