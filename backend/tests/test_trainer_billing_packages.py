@@ -1712,3 +1712,34 @@ def test_confirmation_refusals():
         assert client.get(f"/api/trainer/package-purchases/tpp-r/refund-preview?refund_due_entry_id={entry_id}").status_code == 409
     # An ordinary refund still needs remaining credits; held ones are not reachable without the entry.
     assert client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "x"}).status_code == 409
+
+
+def test_a_confirmation_sweeps_only_held_cash_and_records_the_set_up_front(monkeypatch):
+    """#821 review Lows: held cash beside an account-credit entry and an already-refunded
+    one; only the held cash is refunded, the intent receipt names the whole set before
+    Stripe, and a held entry without an id is refused before any Stripe call."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    row = _held([{"id": "due-a", "credits": 3}, {"id": "due-b", "credits": 2},
+                 {"id": "due-credit", "credits": 1, "refund_form": "account_credit"},
+                 {"id": "done", "credits": 4, "state": "refunded"}])
+    db.trainer_package_purchases.rows.append(row)
+    client, _ = _client(_trainer(), db)
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Expired", "refund_due_entry_id": "due-a"})
+    assert r.status_code == 200, r.text
+    assert calls[0]["params"]["amount"] == 7500  # 5 of 10 credits' proceeds; the fee stays (not the whole package)
+    states = {e["id"]: e["state"] for e in row["refund_due"]}
+    assert states == {"due-a": "refunded", "due-b": "refunded", "due-credit": "due", "done": "refunded"}
+    assert row["refund_due_credits"] == 1  # the account-credit entry is still held
+    intent = next(e for e in row["financial_effects"] if e["kind"] == "refund")["observations"]["intent"]
+    assert intent["refund_due_entry_ids"] == ["due-a", "due-b"]
+
+    db2 = _FakeDB()
+    db2.trainer_package_purchases.rows.append(_held([{"id": "due-x", "credits": 2}, {"credits": 1}]))
+    client2, _ = _client(_trainer(), db2)
+    calls.clear()
+    assert client2.post("/api/trainer/package-purchases/tpp-r/refund",
+                        json={"reason": "x", "refund_due_entry_id": "due-x"}).status_code == 409
+    assert calls == []  # refused before Stripe
