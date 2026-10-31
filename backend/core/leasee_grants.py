@@ -16,7 +16,15 @@ Shape
     granted_by_user_id, granted_by_role (owner | trainer | admin | barn_manager),
     status (pending | active | revoked | expired), scope ["read", "request"],
     starts_at, ends_at, note, history[], created_at, updated_at,
-    activated_at, revoked_at, revoked_by_user_id, revoke_reason
+    activated_at, revoked_at, revoked_by_user_id, revoke_reason,
+    lease_terms, lease_terms_version
+
+``lease_terms`` (FF-07-R002, interim) records the lease the access serves, as
+the grantor entered it: an agreement reference, the lease's start, the
+permitted uses (a fixed list plus a note) and its proposed end. EquineSync
+records these terms; it does not hold, sign or enforce the lease contract,
+and nothing here means the lessee accepted them. Access still starts and
+ends by the grant's own status and ``ends_at``.
 
 Enforcement is by denormalisation, so every existing owner-safe read keeps
 its shape: an active grant puts the lessee's user id into the horse's
@@ -36,7 +44,7 @@ from __future__ import annotations
 from core.access_editor_commands import update_one as access_update, insert_grant_pending, finalize_grant
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from core import audit
@@ -62,6 +70,21 @@ LESSEE_ROLES = ("horse_owner", "parent", "rider")
 # Facility roles that carry oversight: they may view and revoke, and may
 # grant on the owner's behalf.
 OVERSIGHT_ROLES = ("admin", "barn_manager")
+
+# FF-07-R002: the founder's fixed list of permitted uses (31 Oct 2026, 05:08Z),
+# plus a free-text note that is recorded, not enforced.
+PERMITTED_USES = ("riding", "lessons", "shows", "turnout_and_handling", "care_decisions")
+PERMITTED_USE_LABELS = {
+    "riding": "Riding",
+    "lessons": "Lessons",
+    "shows": "Shows",
+    "turnout_and_handling": "Turnout and handling",
+    "care_decisions": "Care decisions",
+}
+RECORD_ONLY_NOTICE = ("EquineSync records this access and the lease terms entered here. It does not hold, "
+                      "sign or enforce the lease contract, and recording terms does not mean the lessee "
+                      "accepted them.")
+TERM_FIELDS = ("agreement_reference", "starts_on", "permitted_uses", "uses_note", "proposed_end_on")
 
 OWNER_FIELDS = ("owner_id", "primary_owner_id", "owner_user_id")
 OWNER_LIST_FIELDS = ("secondary_owner_ids", "owner_user_ids")
@@ -147,6 +170,41 @@ def lessee_clause(user: Dict[str, Any]) -> Dict[str, Any]:
     return {HORSE_FIELD: user.get("id")}
 
 
+# --- lease terms (FF-07-R002) -------------------------------------------------------
+
+def _date_only(value: Any, field: str) -> Optional[str]:
+    if value in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(str(value)).isoformat()
+    except ValueError:
+        raise ValueError(f"{field} must be a date (YYYY-MM-DD)") from None
+
+
+def clean_terms(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The lease terms as stored, or None when nothing was entered. Raises
+    ValueError on a use outside the fixed list or an end before the start."""
+    raw = raw or {}
+    reference = (raw.get("agreement_reference") or "").strip() or None
+    note = (raw.get("uses_note") or "").strip() or None
+    uses = list(raw.get("permitted_uses") or [])
+    unknown = sorted({u for u in uses if u not in PERMITTED_USES})
+    if unknown:
+        raise ValueError("Permitted uses must come from the list: " + ", ".join(PERMITTED_USE_LABELS.values()))
+    starts_on = _date_only(raw.get("starts_on"), "starts_on")
+    proposed_end_on = _date_only(raw.get("proposed_end_on"), "proposed_end_on")
+    if starts_on and proposed_end_on and proposed_end_on < starts_on:
+        raise ValueError("The proposed end cannot be before the lease starts")
+    terms = {"agreement_reference": reference, "starts_on": starts_on,
+             "permitted_uses": [u for u in PERMITTED_USES if u in uses], "uses_note": note,
+             "proposed_end_on": proposed_end_on}
+    return terms if any(terms.values()) else None
+
+
+def _stamped_terms(terms: Optional[Dict[str, Any]], actor_id: Optional[str], now: datetime) -> Optional[Dict[str, Any]]:
+    return {**terms, "recorded_at": iso(now), "recorded_by_user_id": actor_id} if terms else None
+
+
 # --- documents ----------------------------------------------------------------------
 
 def _history(entry_type: str, actor_id: Optional[str], now: datetime, **extra) -> Dict[str, Any]:
@@ -155,9 +213,10 @@ def _history(entry_type: str, actor_id: Optional[str], now: datetime, **extra) -
 
 def new_grant(*, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str,
               grantee_user_id: Optional[str], grantee_email: Optional[str], ends_at: Optional[str],
-              note: Optional[str], now: datetime) -> Dict[str, Any]:
+              note: Optional[str], now: datetime, terms: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     ts = iso(now)
     status = STATUS_ACTIVE if grantee_user_id else STATUS_PENDING
+    lease_terms = _stamped_terms(terms, grantor.get("id"), now)
     return {
         "id": new_id(),
         "barn_id": horse.get("barn_id"),
@@ -173,13 +232,16 @@ def new_grant(*, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: s
         "ends_at": ends_at,
         "note": (note or "").strip() or None,
         "history": [_history("granted", grantor.get("id"), now, granted_by_role=grantor_kind,
-                             status=status, ends_at=ends_at)],
+                             status=status, ends_at=ends_at,
+                             **({"lease_terms": lease_terms} if lease_terms else {}))],
         "created_at": ts,
         "updated_at": ts,
         "activated_at": ts if status == STATUS_ACTIVE else None,
         "revoked_at": None,
         "revoked_by_user_id": None,
         "revoke_reason": None,
+        "lease_terms": lease_terms,
+        "lease_terms_version": 1 if lease_terms else 0,
     }
 
 
@@ -198,7 +260,8 @@ def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any
     out = {k: grant.get(k) for k in (
         "id", "barn_id", "horse_id", "grant_type", "grantee_user_id", "grantee_email", "granted_by_user_id",
         "granted_by_role", "scope", "starts_at", "ends_at", "note", "created_at", "updated_at", "activated_at",
-        "revoked_at", "revoked_by_user_id", "revoke_reason", "history")}
+        "revoked_at", "revoked_by_user_id", "revoke_reason", "history", "lease_terms")}
+    out["lease_terms_version"] = grant.get("lease_terms_version") or 0
     out["status"] = effective_status(grant, now)
     return out
 
@@ -264,12 +327,13 @@ async def repair_lessee_entry(db, horse_id: str, user_id: str) -> bool:
 
 async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str,
                 grantee: Optional[Dict[str, Any]], grantee_email: Optional[str], ends_at: Optional[str],
-                note: Optional[str], request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
+                note: Optional[str], request=None, now: Optional[datetime] = None,
+                terms: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     current = now or now_utc()
     doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind,
                     grantee_user_id=(grantee or {}).get("id"),
                     grantee_email=grantee_email or (grantee or {}).get("email"),
-                    ends_at=ends_at, note=note, now=current)
+                    ends_at=ends_at, note=note, now=current, terms=terms)
     staged = await insert_grant_pending(db, COLLECTION, doc)
     if doc["status"] == STATUS_ACTIVE:
         await _add_to_horse(db, horse["id"], doc["grantee_user_id"])
@@ -279,9 +343,61 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
         resource_type="horse_access_grant", resource_id=doc["id"],
         metadata={"horse_id": horse.get("id"), "grantee_user_id": doc["grantee_user_id"],
                   "grantee_email_domain": (doc["grantee_email"].split("@")[-1] if doc["grantee_email"] else None),
-                  "granted_by_role": grantor_kind, "status": doc["status"], "ends_at": ends_at},
+                  "granted_by_role": grantor_kind, "status": doc["status"], "ends_at": ends_at,
+                  **_terms_audit(doc["lease_terms"])},
     )
     return doc
+
+
+def _terms_audit(terms: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """What the audit row keeps of the terms: the shape, not the free text."""
+    terms = terms or {}
+    return {"lease_terms_recorded": bool(terms), "permitted_uses": list(terms.get("permitted_uses") or []),
+            "starts_on": terms.get("starts_on"), "proposed_end_on": terms.get("proposed_end_on"),
+            "has_agreement_reference": bool(terms.get("agreement_reference"))}
+
+
+class TermsConflict(ValueError):
+    """The grant changed (status or terms) since the editor read it."""
+
+
+async def record_terms(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], terms: Optional[Dict[str, Any]],
+                       expected_version: Optional[int] = None, request=None,
+                       now: Optional[datetime] = None) -> Dict[str, Any]:
+    """FF-07-R002: record (or clear, with None) the lease terms on a pending or
+    current grant. Access is untouched: the terms are a record, not a rule.
+    Compare-and-set on the status and the terms version, so a stale editor
+    never overwrites terms someone recorded meanwhile."""
+    current = now or now_utc()
+    version = grant_row.get("lease_terms_version") or 0
+    if expected_version is not None and expected_version != version:
+        raise TermsConflict("These lease terms changed since you opened them. Reload and try again.")
+    if grant_row.get("status") not in (STATUS_PENDING, STATUS_ACTIVE) or \
+            effective_status(grant_row, current) not in (STATUS_PENDING, STATUS_ACTIVE):
+        raise TermsConflict("Lease terms can be recorded only on a pending or current grant.")
+    stamped = _stamped_terms(terms, actor.get("id"), current)
+    history = list(grant_row.get("history") or []) + [
+        _history("terms_recorded", actor.get("id"), current, lease_terms=stamped,
+                 previous_lease_terms=grant_row.get("lease_terms"))]
+    guard = {"id": grant_row["id"], "status": grant_row.get("status"),
+             "lease_terms_version": grant_row.get("lease_terms_version")}
+    if not await db[COLLECTION].find_one(guard, {"_id": 0, "id": 1}):
+        raise TermsConflict("This grant changed since you opened it. Reload and try again.")
+    result = await access_update(db, COLLECTION, guard,
+        {"$set": {"lease_terms": stamped, "lease_terms_version": version + 1, "history": history,
+                  "updated_at": iso(current)}},
+        final_result={"id": grant_row["id"], "status": grant_row.get("status")}
+        if not grant_row.get("grantee_user_id") else None,
+    )
+    if result is not None and not getattr(result, "matched_count", 1):
+        raise TermsConflict("This grant changed since you opened it. Reload and try again.")
+    await audit.record(
+        action="leasee_grant.terms_recorded", user=actor, request=request, barn_id=grant_row.get("barn_id"),
+        resource_type="horse_access_grant", resource_id=grant_row["id"],
+        metadata={"horse_id": grant_row.get("horse_id"), "grantee_user_id": grant_row.get("grantee_user_id"),
+                  "version": version + 1, **_terms_audit(stamped)},
+    )
+    return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
 async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason: str, request=None,

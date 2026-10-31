@@ -17,7 +17,7 @@ GROUPS = {
  'student_guardians': [('access_guardian','restrict','restrict_guardian_link',{'student_id':('context','subject_id'),'link_id':('data','link_id')}),('access_guardian','lift','lift_guardian_link_restriction',{'student_id':('context','subject_id'),'link_id':('data','link_id')})],
  'minor_contact_restrictions': [('access_contact','create','create_restriction',{}),('access_contact','withdraw','withdraw_restriction',{'restriction_id':('data','restriction_id')})],
  'safeguarding': [('access_report','create','open_protected_report',{}),('access_report_close','close','close_protected_report',{'report_id':('context','subject_id')})],
- 'leasee_grants': [('access_lease','create','create_leasee_grant',{'horse_id':('context','subject_id')}),('access_lease','revoke','revoke_leasee_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')})],
+ 'leasee_grants': [('access_lease','create','create_leasee_grant',{'horse_id':('context','subject_id')}),('access_lease','revoke','revoke_leasee_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')}),('access_lease','terms','record_leasee_terms',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')})],
  'horse_ledger_grants': [
   ('access_ledger','create','create_ledger_grant',{'horse_id':('context','subject_id')}),
   ('access_ledger','revoke','revoke_ledger_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')}),
