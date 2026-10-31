@@ -96,3 +96,30 @@ test.each(PAGES)("%s: after the source failed, reviewing it loads the stored not
     expect(started.form).toEqual({ note: "Ask at the office", title });
     expect(started.baseVersion).toBe("v8");
   });
+
+test.each(PAGES)("%s: a second click while the review is loading starts no second read", async (_name, Page, source, title) => {
+  mockError = "The current sharing source is unavailable.";
+  let sourceReads = 0;
+  let releaseReview;
+  api.get.mockImplementation((url) => {
+    if (url === source) {
+      sourceReads += 1;
+      if (sourceReads === 1) return Promise.reject(new Error("offline"));
+      return new Promise((resolve) => { releaseReview = () => resolve({ data: { source_version: "v9", data: { note: "Stored" } } }); });
+    }
+    if (url.startsWith("/feature-modules/")) return Promise.resolve({ data: { records: [] } });
+    return Promise.resolve({ data: { share: { enabled: true, title }, share_state: { state: "published" }, blocks: [], stalls: [],
+                                     pastures: [], stats: {}, horse_locations: [] } });
+  });
+  render(<MemoryRouter><Page /></MemoryRouter>);
+  const review = await screen.findByText("I reviewed the board; check current sharing settings");
+  await waitFor(() => expect(sourceReads).toBe(1));
+  fireEvent.click(review);
+  fireEvent.click(review);
+  await waitFor(() => expect(releaseReview).toBeDefined());
+  expect(sourceReads).toBe(2);
+  releaseReview();
+  await waitFor(() => expect(calls.some((c) => c.enabled)).toBe(true));
+  expect(calls.find((c) => c.enabled).form.note).toBe("Stored");
+  expect(sourceReads).toBe(2);
+});

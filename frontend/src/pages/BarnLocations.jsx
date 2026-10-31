@@ -73,13 +73,19 @@ export default function BarnLocations() {
     return Array.from(map.entries());
   }, [board]);
 
+  // Read after the await, so a second response cannot overwrite a note typed since; one review at a time.
+  const baseVersionRef=useRef(baseVersion);baseVersionRef.current=baseVersion;
+  const reviewing=useRef(false);
   const reviewSource = async () => {
+    if(reviewing.current)return;
+    reviewing.current=true;
     const current=editor.capture();
     try {
       const r=await api.get("/onboarding/sources/location-share",editor.requestConfig);
       // With no source loaded yet there is no note to keep: load it with its version, never publish over it blank.
-      if(current()){if(!baseVersion)setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);editor.setError("");await load();}
+      if(current()){if(!baseVersionRef.current)setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);editor.setError("");await load();}
     } catch {if(current())editor.setError("The current source is unavailable. Your note is retained.");}
+    finally {reviewing.current=false;}
   };
 
   const publish = async enabled => {
