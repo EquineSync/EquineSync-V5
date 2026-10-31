@@ -1,0 +1,111 @@
+"""Deploy-workflow decisions (FF-44-R001 / FF-44-R005), used by both jobs in
+``.github/workflows/deploy.yml``. Pure: it reads JSON on stdin and the
+environment, prints a result, and makes no network calls (the workflow's
+``curl`` steps do those, so a lost dispatch acknowledgement is still never
+re-sent).
+
+``select-deploy``
+    stdin: Render's deploy list for the service. Prints the id of the newest
+    deploy of ``GITHUB_SHA`` created at or after ``DEPLOY_STARTED_AT`` (less a
+    small clock allowance), or exits 1. Used when Render's reply to the POST
+    carries no id: on 31 Oct 2026 a dispatch landed 11 s after another deploy
+    of the same commit, Render queued it and replied without an id, and the
+    workflow failed although the deploy later built (run 41157992955).
+
+``check-commit``
+    stdin: a ``/api/health/ready`` body. Requires its ``release.commit``
+    (FF-44-R001, from ``RENDER_GIT_COMMIT``) to equal ``GITHUB_SHA``. The
+    health step already insists the answer comes from a process started after
+    the deploy; this adds that the process runs the commit this workflow
+    shipped.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Mapping, Optional
+
+CLOCK_ALLOWANCE = timedelta(seconds=5)   # runner and Render clocks
+_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def _parse_time(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _deploy(item: Any) -> Dict[str, Any]:
+    """Render list items are {"deploy": {...}, "cursor": ...}; tolerate bare deploys."""
+    if isinstance(item, dict) and isinstance(item.get("deploy"), dict):
+        return item["deploy"]
+    return item if isinstance(item, dict) else {}
+
+
+def select_deploy(deploys: Any, sha: str, started_at: datetime) -> Optional[str]:
+    """The newest deploy of ``sha`` created at or after ``started_at`` (less the allowance)."""
+    earliest = started_at - CLOCK_ALLOWANCE
+    matches = []
+    for item in deploys if isinstance(deploys, list) else []:
+        deploy = _deploy(item)
+        commit = deploy.get("commit") if isinstance(deploy.get("commit"), dict) else {}
+        created = _parse_time(deploy.get("createdAt"))
+        if isinstance(deploy.get("id"), str) and deploy["id"] and commit.get("id") == sha \
+                and created is not None and created >= earliest:
+            matches.append((created, deploy["id"]))
+    return max(matches)[1] if matches else None
+
+
+def check_commit(ready: Any, sha: str) -> str:
+    """A message when the release commit is ``sha``; SystemExit otherwise."""
+    release = ready.get("release") if isinstance(ready, dict) else None
+    commit = release.get("commit") if isinstance(release, dict) else None
+    if not isinstance(commit, str) or not _SHA.fullmatch(commit):
+        raise SystemExit("Readiness reports no recognisable release.commit; cannot prove what is running.")
+    if commit != sha.lower():
+        raise SystemExit(f"The new instance runs {commit}, not {sha.lower()}.")
+    return f"release.commit matches {commit}."
+
+
+def _stdin_json(stdin) -> Any:
+    try:
+        return json.loads(stdin.read())
+    except ValueError:
+        return None
+
+
+def main(argv: Optional[List[str]] = None, env: Optional[Mapping[str, str]] = None, stdin=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    env = os.environ if env is None else env
+    stdin = sys.stdin if stdin is None else stdin
+    sha = (env.get("GITHUB_SHA") or "").lower()
+    if not _SHA.fullmatch(sha):
+        raise SystemExit("GITHUB_SHA must be a full commit hash.")
+    if argv == ["select-deploy"]:
+        started_at = _parse_time(env.get("DEPLOY_STARTED_AT"))
+        if started_at is None:
+            raise SystemExit("DEPLOY_STARTED_AT must be a UTC timestamp like 2026-10-31T02:00:50Z.")
+        deploy_id = select_deploy(_stdin_json(stdin), sha, started_at)
+        if not deploy_id:
+            print(f"No deploy of {sha} created after {env['DEPLOY_STARTED_AT']} is listed yet.", file=sys.stderr)
+            return 1
+        print(deploy_id)
+        return 0
+    if argv == ["check-commit"]:
+        ready = _stdin_json(stdin)
+        if ready is None:
+            raise SystemExit("The readiness body is not JSON; cannot check the release commit.")
+        print(check_commit(ready, sha))
+        return 0
+    raise SystemExit("usage: render_deploy.py select-deploy | check-commit")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
