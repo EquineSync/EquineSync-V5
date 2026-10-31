@@ -22,7 +22,7 @@ def run(coro):
 
 
 def _record(db, **over):
-    args = {"barn_id": "barn-1", "visit_id": "visit-1", "horse_id": "horse-2", "provider": PROVIDER,
+    args = {"barn_id": "barn-1", "visit_id": "visit-1", "horse_id": "horse-2", "result_version": 1, "provider": PROVIDER,
             "completed_at": "2026-11-05T15:00:00+00:00", "category": "farrier",
             "services": ["Front shoes reset"], "result": "Shod all round", "follow_up": "Back in 6 weeks"}
     args.update(over)
@@ -51,12 +51,55 @@ def test_the_same_visit_with_different_details_is_refused_not_overwritten():
     assert db[cpv.COLLECTION].rows[0]["result"] == "Shod all round"
 
 
+def test_a_renamed_provider_or_reordered_services_is_the_same_entry():
+    db = _seeded_db()
+    _record(db, services=["Trim", "Front shoes reset"])
+    again = _record(db, provider={"user_id": "farrier-1", "name": "Sam Shoer (renamed)"},
+                    services=["Front shoes reset", "Trim"])
+    assert again["replayed"] is True and len(db[cpv.COLLECTION].rows) == 1
+
+
+def test_a_corrected_result_supersedes_and_keeps_the_earlier_facts():
+    db = _seeded_db()
+    _record(db)
+    newer = _record(db, result_version=2, result="Shod all round; pulled a nail, reset")
+    assert newer["superseded"] is True and newer["entry"]["result_version"] == 2
+    row = db[cpv.COLLECTION].rows[0]
+    assert row["result"].endswith("reset") and row["previous_versions"][0]["result"] == "Shod all round"
+    stale = _record(db, result_version=1)  # a late retry of version 1 changes nothing
+    assert stale["stale"] is True and stale["entry"]["result_version"] == 2
+    assert db[cpv.COLLECTION].rows[0]["result"].endswith("reset")
+
+
+def test_a_result_no_longer_complete_leaves_the_history():
+    db = _seeded_db()
+    _record(db)
+    assert run(cpv.retract_completed_visit(db, barn_id="barn-1", visit_id="visit-1", horse_id="horse-2",
+                                           result_version=2))["retracted"] is True
+    r = _client(db, OWNER).get("/api/horse-ledger/horse-2/history")
+    assert [i for i in r.json()["items"] if i["entry_type"] == "provider_visit"] == []
+    assert _record(db, result_version=2)["stale"] is True  # the retracting version itself, retried
+    assert _record(db)["stale"] is True
+    # completed again by a later correction: back in the history
+    _record(db, result_version=3)
+    r = _client(db, OWNER).get("/api/horse-ledger/horse-2/history")
+    assert len([i for i in r.json()["items"] if i["entry_type"] == "provider_visit"]) == 1
+    # an older retraction arriving late does not hide the newer completion
+    assert run(cpv.retract_completed_visit(db, barn_id="barn-1", visit_id="visit-1", horse_id="horse-2",
+                                           result_version=2))["retracted"] is False
+    nothing = run(cpv.retract_completed_visit(db, barn_id="barn-1", visit_id="visit-9", horse_id="horse-2",
+                                              result_version=1))
+    assert nothing == {"entry": None, "retracted": False}
+
+
 def test_only_owner_visible_facts_are_accepted():
     db = _seeded_db()
     with pytest.raises(TypeError):
         _record(db, internal_notes="Owner is difficult")  # there is no notes field
     for bad in ({"completed_at": "2026-11-05T15:00:00"}, {"category": ""}, {"services": ["x"] * 21},
-                {"result": "x" * 1001}, {"provider": {"name": "No id"}}):
+                {"result": "x" * 1001}, {"provider": {"name": "No id"}}, {"completed_at": "1999-12-31T23:00:00+00:00"},
+                {"completed_at": "2100-01-01T00:00:00+00:00"}, {"completed_at": "0001-01-01T00:00:00+14:00"},
+                {"horse_id": 7}, {"barn_id": {"$ne": None}}, {"result_version": 0}, {"result_version": True}):
         with pytest.raises(HTTPException) as err:
             _record(db, **bad)
         assert err.value.status_code == 422, bad

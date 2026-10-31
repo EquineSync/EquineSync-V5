@@ -2309,7 +2309,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         audits = await db.horse_ledger_audit.find(audit_q, {"_id": 0}) \
             .sort("ts", -1).to_list(cap)
         # 4. completed provider visits (core/care_provider_visits.py; owner-visible facts only)
-        visit_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": barn_id}
+        visit_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": barn_id, "retracted": {"$ne": True}}
         if ts_q:
             visit_q["completed_at"] = ts_q
         visits = await db.horse_provider_visit_entries.find(visit_q, {"_id": 0}) \
