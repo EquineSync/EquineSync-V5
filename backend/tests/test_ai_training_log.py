@@ -140,6 +140,14 @@ def test_withholding_names_never_cuts_the_trainers_words(on):
     assert sent.endswith("no stirrups 10 min") and "Mia" not in sent and "Lowe" not in sent
 
 
+def test_one_character_names_side_by_side_are_never_cut(on):
+    """Each one-character name becomes the nine-character "the rider", so no fixed multiple of the length holds."""
+    db, extractor, client = setup()
+    db.riders.rows.append({"id": "r-wang", "barn_id": "barn", "full_name": "王小明", "age": 10})
+    assert prepare(client, words="王 王 王 王 王 王 王 王").status_code == 201
+    assert json.loads(extractor.calls[0]["text"])["words"] == " ".join(["the rider"] * 8)
+
+
 def test_no_hash_of_a_young_riders_name_is_stored(on):
     db, _, client = setup()
     prepare(client)

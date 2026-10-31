@@ -161,3 +161,34 @@ def test_a_given_name_mixing_kana_and_han_is_withheld_whole():
 ])
 def test_an_unspaced_korean_name_never_makes_one_syllable_everyday_words_pieces(riders, words, expected):
     assert redactor(riders)(words, None) == expected
+
+
+# Lead, 31 Oct: a one-character name part followed directly by a personal honorific is withheld with it.
+@pytest.mark.parametrize("riders,words,expected", [
+    ([{"preferred_name": "花"}], "花ちゃんが来た", f"{THE_RIDER}が来た"),
+    ([{"preferred_name": "花"}], "昨日花さんと乗った", f"昨日{THE_RIDER}と乗った"),
+    ([{"preferred_name": "花"}], "花ﾁｬﾝ", THE_RIDER),                      # halfwidth kana honorific
+    ([{"full_name": "김지수"}], "김씨가 왔다", f"{THE_RIDER}가 왔다"),     # family name of an unspaced name
+    ([{"full_name": "김지수"}], "김양이 탔다", f"{THE_RIDER}이 탔다"),
+    ([{"full_name": "王小明"}], "王先生的课", f"{THE_RIDER}的课"),
+    ([{"full_name": "김 수"}], "수님 오셨어요", f"{THE_RIDER} 오셨어요"),  # a whole one-syllable part
+    ([{"full_name": "山田花"}], "花ちゃんが来た", f"{THE_RIDER}が来た"),  # one-character given name, unspaced (review)
+    ([{"full_name": "王明"}], "王先生的课", f"{THE_RIDER}的课"),          # two-character unspaced name (review)
+    ([{"full_name": "(王明)"}], "王先生的课", f"{THE_RIDER}的课"),        # stray punctuation around the name
+])
+def test_a_one_character_name_part_before_an_honorific_is_withheld_with_it(riders, words, expected):
+    assert redactor(riders)(words, None) == expected
+
+
+@pytest.mark.parametrize("riders,words", [
+    ([{"preferred_name": "花"}], "花火大会"),
+    ([{"preferred_name": "花"}], "花が来た"),                 # known gap (B21 notes): no honorific, no match
+    ([{"full_name": "김지수"}], "김치를 먹었다"),              # 김 alone is not a piece
+    ([{"full_name": "김지수"}], "교수님이 오셨다"),            # a given-name syllable is not a titled part
+    ([{"full_name": "山田まり子"}], "お子さんのレッスン"),     # a one-character run (子) is not a titled part
+    ([{"full_name": "長谷川花子"}], "部長さんが来た"),         # only a two- or three-character name gives its ends
+    ([{"full_name": "山田 花子"}], "お子さんのレッスン"),      # 子 ending a given name is never a titled part
+    ([{"full_name": "林花子"}], "お子様の馬"),
+])
+def test_without_an_honorific_or_outside_a_name_part_the_character_is_left_alone(riders, words):
+    assert redactor(riders)(words, None) == words
