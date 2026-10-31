@@ -131,9 +131,9 @@ def test_the_generic_draft_route_cannot_create_one(on):
     assert made.status_code == 403 and extractor.calls == []
 
 
-def test_a_one_letter_name_or_long_expansion_never_cuts_the_words(on):
+def test_a_one_letter_name_never_cuts_the_words(on):
+    """Three one-letter names (5 characters) grow to 29: a cap of five times the length cut this to 25."""
     db, extractor, client = setup()
     db.riders.rows.append({"id": "r-j", "barn_id": "barn", "full_name": "Jo Small", "preferred_name": "J", "age": 9})
-    assert prepare(client, words="J J and J, ends: thanks").status_code == 201
-    sent = json.loads(extractor.calls[0]["text"])["words"]
-    assert sent.endswith("ends: thanks")
+    assert prepare(client, words="J J J").status_code == 201
+    assert json.loads(extractor.calls[0]["text"])["words"] == "the rider the rider the rider"
