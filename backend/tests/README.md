@@ -7,7 +7,8 @@ different governance meanings.
 | --- | --- | --- |
 | Backend suite is collectable | Required check on `main` (branch protection, strict) | Every intended backend test module imports and collection completes. |
 | Frontend build | Required check on `main` (branch protection, strict) | The frontend dependency install and bundle build complete. |
-| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Runs the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
+| Backend tests (shard K of 4) | Not required; the gate waits for all four | Each runs one quarter of the non-live test files against its own MongoDB replica set and uploads its JUnit and pytest summary. |
+| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Merges the four shards' results into one run of the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
 
 No job uses blanket skips, blanket `xfail`, weakened assertions, or
 fake-success wrappers to hide failures. The backend gate captures the raw pytest
@@ -30,6 +31,12 @@ or a file in two shards or in none, and runs `ci_known_failure_gate.py` unchange
 on the merged JUnit and pytest summary. "Backend suite is collectable" now also
 writes the live and non-live inventories that the gate reads. Whole-file shards
 keep the counts additive, so the gate sees exactly what a single run would report.
+
+Measured before the switch (#795, 31 Oct 2026): run 41233886852 took 13m13s
+end to end, against 45–50 minutes for the single job. The four shards took
+11.4, 9.9, 12.0 and 11.5 minutes and the gate 11 seconds. It selected the same
+11,379 nodes as the unsharded collection of the same tree, with no failures.
+Against the nearest full main run, it dropped no node.
 
 To refresh the timings from a green gate's `backend-test-report` artifact:
 
@@ -159,6 +166,21 @@ python -m pytest backend/tests -m live --collect-only -q
 # Everything, with no marker exclusion.
 python -m pytest backend/tests
 ```
+
+### Background loops that write audit rows are off in tests
+
+The session `TestClient` keeps the real app's lifespan loops running for the
+whole session, and they write through the module-global `core.audit.db`. A test
+that patches the audit store with a fake therefore also receives any row a loop
+writes while it runs. That broke exact `store.rows` assertions and
+`fail_on_call` counts in `test_admin_audit_durability_p01e.py` at random (AD9,
+AD26, AD33 on 31 Oct 2026). `conftest.py` turns off every loop that writes an
+audit row (`DISABLE_DUNNING_TICK`, `DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER`,
+`DISABLE_RETENTION_JOB`, `DISABLE_COMMUNITY_HELP_ESCALATION`), and
+`test_ci_environment_defaults.py` fails if a loop that calls `audit.job_pass`,
+or one listed there as writing through a callee, is left on. Tests of each pass
+call it directly, so they still run. When you add a loop that writes audit
+rows, add its switch to `TEST_ENV_DEFAULTS`.
 
 ### Sandbox startup cost when MongoDB is unreachable
 
