@@ -301,3 +301,36 @@ def test_a_move_that_replays_but_did_not_stick_is_not_reported_moved(client, db,
     assert ("task", "t1") not in {(m["kind"], m["id"]) for m in again["moved"]}
     assert {(r["id"], r["code"]) for r in again["refused"]} >= {("t1", "still_assigned")}
     assert db.users.find_one({"id": "groom_a"})["barn_id"] == BARN
+
+
+def test_finishing_an_identity_end_started_elsewhere_also_ends_turnout_designations(client, db, on, monkeypatch):
+    import asyncio
+    from core import barn_staff_end
+    db.barn_privilege_grants.insert_one({"id": "bg1", "barn_id": BARN, "kind": "invoice_draft_preparation",
+                                         "grantee_user_id": "groom_a", "grantor_user_id": "mgr_a", "status": "active"})
+    db.turnout_plan_designees.insert_one({"barn_id": BARN, "user_id": "groom_a", "designated_by": "mgr_a", "revoked_at": None})
+    version = preview(client)["preview_version"]
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("store unavailable")
+    real = barn_staff_end._finish
+    monkeypatch.setattr(barn_staff_end, "_finish", broken)
+
+    async def direct_end():  # Identity's own end, not this offboarding: the home move lands, the rest fails
+        from motor.motor_asyncio import AsyncIOMotorClient
+        import os
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await barn_staff_end.end_barn_staff_membership(motor[db.name], person={"id": "groom_a"}, barn_id=BARN,
+                                                           actor={"id": "mgr_a", "role": "barn_manager", "barn_id": BARN},
+                                                           reason="Left")
+        finally:
+            motor.close()
+    with pytest.raises(RuntimeError):
+        asyncio.run(direct_end())
+    monkeypatch.setattr(barn_staff_end, "_finish", real)
+    result = ok(apply(client, version, rid="offa-elsewhere"))
+    assert result["outcome"] == "ended" and result["turnout_designations_ended"] == {"held": 1, "given": 0}
+    assert db.turnout_plan_designees.count_documents({"barn_id": BARN, "revoked_at": None}) == 0
+    assert ok(apply(client, version, rid="offa-elsewhere"))["replayed"] is True
+    assert db.audit_log.find_one({"action": "staff_offboarding.applied", "metadata.resumed_identity_end": True})

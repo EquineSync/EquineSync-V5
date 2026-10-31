@@ -227,12 +227,25 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
     if checked["resuming"]:
         # Identity's home move landed on an earlier call but its end did not finish: the person is no longer this
         # barn's home staff (so there is no preview to read); only Identity's end, which is safe to repeat, remains.
+        # Its turnout designations end here too (Identity does not cover them; safe to repeat).
+        designations = await _end_designations(db, barn_id, staff_id, request_id, user)
         ended = await _end(db, bse, staff_id, barn_id, user, reason, request)
         outcome = "ended" if ended.get("outcome") in ("ended", "not_a_member") else "work_moved_not_ended"
-        result = {**((run or {}).get("result") or {}), "outcome": outcome, "identity": ended, "request_id": request_id}
-        if run and outcome == "ended":
-            await db[RUNS].update_one({"_id": run_key},
-                                      {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
+        result = {"outcome": outcome, "identity": ended, "moved": [], "refused": [], "left": [],
+                  "turnout_designations_ended": designations, "truncated": [], "request_id": request_id,
+                  "note": "The person is no longer this barn's home staff, so their work here was not re-read."}
+        await db[RUNS].update_one(
+            {"_id": run_key},
+            {"$setOnInsert": {"barn_id": barn_id, "request_id": request_id, "staff_user_id": staff_id,
+                              "replacement_user_id": replacement, "reason": reason, "started_at": _now(),
+                              "started_by": user.get("id")},
+             "$set": {"state": "completed" if outcome == "ended" else "running", "result": result,
+                      **({"completed_at": _now()} if outcome == "ended" else {})}},
+            upsert=True)
+        await audit.record(action="staff_offboarding.applied", user=user, request=request, barn_id=barn_id,
+                           resource_type="user", resource_id=staff_id, _db=db,
+                           metadata={"outcome": outcome, "resumed_identity_end": True, "request_id": request_id,
+                                     "reason": reason})
         return result
     if checked["membership_here"] is None:
         if run:  # Identity's end landed on an earlier call that did not record it
@@ -288,8 +301,8 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
         if w["kind"] in MOVABLE and (w["kind"], w["id"]) not in accounted:
             moved = [m for m in moved if (m["kind"], m["id"]) != (w["kind"], w["id"])]
             refused.append({"kind": w["kind"], "id": w["id"], "label": w["label"], "code": "still_assigned",
-                            "message": "Still assigned to this person. Run again with the same request id, "
-                                       "or move it by hand."})
+                            "message": "Still assigned to this person. Move it by hand, or run again with a new "
+                                       "request id."})
     if cut & MOVABLE_COLLECTIONS and not refused and replacement:
         refused.append({"kind": "more", "id": None, "label": "More work than one run reads", "code": "more_than_limit",
                         "message": "Run again with the same request id to move the rest."})
