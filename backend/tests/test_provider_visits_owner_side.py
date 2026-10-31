@@ -1,6 +1,6 @@
 """GET /horses/{id}/provider-visits reads as an owner for the whole owner side (founder 31 Oct 2026 15:21Z):
 a direct owner, an owner named through a linked owner record, or a minor owner's verified guardian, using
-Care's speaks_for_horse; management keeps its barn-scoped access but not the provider's notes (lead, 31 Oct).
+Care's speaks_for_horse; management keeps its barn-scoped access but not what the provider typed (lead, 31 Oct).
 PROVIDER_FEATURES=provider_visits. Real app, test DB."""
 import pytest
 
@@ -27,7 +27,7 @@ def visit(vid, horse, barn):
             "horse_ids": [horse], "category": "vet", "service": "Check", "timing": {"mode": "day", "day": "2026-10-20"},
             "timing_history": [], "status": "planned", "revision": 1, "created_at": "2026-10-10T00:00:00+00:00",
             "results": [{"horse_id": horse, "version": 1, "corrects_version": None, "outcome": "completed",
-                         "service_performed": "Check", "notes": "Fine", "remaining_work": None,
+                         "service_performed": "Gave EWT", "notes": "Fine", "remaining_work": "Rabies next week",
                          "follow_up_due": None, "performed_on": "2026-10-20",
                          "recorded_at": "2026-10-20T00:00:00+00:00", "recorded_by": VET, "operation_id": None}]}
 
@@ -142,28 +142,35 @@ def test_a_refused_reader_off_the_owner_side_sees_no_visit_or_notes(client, isol
         ROLES.pop("os-vet2", None)
 
 
-def test_management_reads_each_result_without_the_providers_notes(client, isolated_app_database, on):
-    # Lead decision, 31 Oct 2026 (13:10Z rule): barn management reads what was done, what remains and the
-    # follow-up date, never the provider's notes, until the owner shares them (FF-46-R008-F1).
+WORDS = {"notes": "Fine", "service_performed": "Gave EWT", "remaining_work": "Rabies next week"}
+
+
+def test_management_reads_each_result_without_what_the_provider_typed(client, isolated_app_database, on):
+    # Lead decision, 31 Oct 2026 (13:10Z rule, as Care's ledger): barn management reads the outcome, the date
+    # worked, the follow-up date and the planned service label, never the provider's typed words, until the
+    # owner shares them (FF-46-R008-F1).
     seed(isolated_app_database)
     out = read(client, MANAGER, "os-h1")
     assert out.status_code == 200, out.text
     item = out.json()["items"][0]
-    assert item["result"]["service_performed"] == "Check" and item["result"]["outcome"] == "completed"
-    assert "notes" not in item["result"] and all("notes" not in r for r in item["result_history"])
-    assert "Fine" not in out.text
+    assert item["service"] == "Check"
+    assert item["result"]["outcome"] == "completed" and item["result"]["performed_on"] == "2026-10-20"
+    assert "follow_up_due" in item["result"]
+    for field, typed in WORDS.items():
+        assert field not in item["result"] and all(field not in r for r in item["result_history"]), field
+        assert typed not in out.text, typed
 
 
-def test_the_owner_side_keeps_the_notes_management_does_not_see(client, isolated_app_database, on):
+def test_the_owner_side_keeps_everything_the_provider_typed(client, isolated_app_database, on):
     seed(isolated_app_database)
     for uid, horse in ((REC, "os-h1"), (GUARD, "os-h2"), (KID, "os-h2")):
         out = read(client, uid, horse)
         assert out.status_code == 200, out.text
         items = out.json()["items"]
-        assert items and all(v["result"]["notes"] == "Fine" for v in items), uid
+        assert items and all({k: v["result"][k] for k in WORDS} == WORDS for v in items), uid
 
 
-def test_the_provider_who_wrote_the_notes_still_reads_them(client, isolated_app_database, on):
+def test_the_provider_who_wrote_them_still_reads_their_own_words(client, isolated_app_database, on):
     db = seed(isolated_app_database)
     db.horse_provider_assignments.insert_one({"id": "os-hpa", "horse_id": "os-h1", "barn_id": BARN,
                                               "provider_user_id": VET, "status": "active", "category": "vet"})
@@ -171,4 +178,5 @@ def test_the_provider_who_wrote_the_notes_still_reads_them(client, isolated_app_
                                  "status": "active"})
     out = client.get("/api/service-provider/visits", headers=h(VET))
     assert out.status_code == 200, out.text
-    assert "Fine" in out.text
+    for typed in WORDS.values():
+        assert typed in out.text, typed

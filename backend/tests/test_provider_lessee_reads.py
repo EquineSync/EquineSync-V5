@@ -172,18 +172,20 @@ def test_a_leasee_sees_the_current_barns_visits_the_owner_every_barns(client, is
     assert len(client.get(VISITS, headers=h(OWNER)).json()["items"]) == 2
 
 
-def test_an_active_leasee_reads_the_providers_notes_as_the_owner_does(client, isolated_app_database, enabled):
-    # Founder Q2 (31 Oct 2026): an active leasee is on the owner side for the provider's notes; barn management
-    # is not (lead decision, 31 Oct).
+def test_an_active_leasee_reads_what_the_provider_typed_as_the_owner_does(client, isolated_app_database, enabled):
+    # Founder Q2 (31 Oct 2026): an active leasee is on the owner side for what the provider typed; barn
+    # management is not (lead decision, 31 Oct).
     db = seed(isolated_app_database)
     db.provider_visits.update_one({"id": "plr-visit"}, {"$set": {"results": [{
         "horse_id": "plr-h1", "version": 1, "corrects_version": None, "outcome": "completed",
-        "service_performed": "Shots", "notes": "Leasee may read this", "remaining_work": None,
+        "service_performed": "Shots", "notes": "Leasee may read this", "remaining_work": "Booster due",
         "follow_up_due": None, "performed_on": "2030-01-02", "recorded_at": "2030-01-02T00:00:00+00:00",
         "recorded_by": "plr-vet", "operation_id": None}]}})
     out = client.get(VISITS, headers=h(LESSEE))
     assert out.status_code == 200, out.text
-    assert out.json()["items"][0]["result"]["notes"] == "Leasee may read this"
+    result = out.json()["items"][0]["result"]
+    assert (result["notes"], result["service_performed"], result["remaining_work"]) == (
+        "Leasee may read this", "Shots", "Booster due")
 
 
 def test_a_suspended_leasee_reads_nothing(client, isolated_app_database, enabled):
