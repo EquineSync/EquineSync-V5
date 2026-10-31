@@ -140,7 +140,15 @@ async def plan(engine, db, template: Dict[str, Any], *, tenant_id: str, barn_id:
             return True
         return bool(slot) and slot[0] in slots and slots[slot[0]] == slot[1]
 
-    return [(occ, slot) for occ, slot in zip(occurrences, occ_slots) if not blocked(occ, slot)]
+    added = [(occ, slot) for occ, slot in zip(occurrences, occ_slots) if not blocked(occ, slot)]
+    if not use_slots and rows:
+        # Without slots a kept task blocks only its own exact time, so a time edited after that day's occurrence
+        # had passed would add the new time as a second, already overdue task that day. A template that already
+        # has occurrences never gains one in the past; a new template still gets its look-back as before.
+        from task_engine import now_utc
+        now = now_utc()
+        added = [(occ, slot) for occ, slot in added if occ >= now]
+    return added
 
 
 async def preview(engine, db, *, barn_id: str, body, existing: Optional[Dict[str, Any]],
