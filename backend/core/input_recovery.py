@@ -502,7 +502,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
         if adapter == "ai_review":
             from routes.ai_assistant import _output_version
             job = await db.ai_draft_jobs.find_one({"id": record, "user_id": user["id"], "barn_id": barn})
-            if not job or job.get("source_type") in {"care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+            if not job or job.get("source_type") in {"care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "incident_report"}:
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
             from core.ai_original_sources import output_removed
             if await output_removed(db, job):  # FF-38-R014: no historical draft of a removed output either
