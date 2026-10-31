@@ -226,6 +226,11 @@ async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
     return out
 
 
+# Who decides for a horse (adult owners, a minor owner's verified guardians); also read by
+# core/provider_service_closure.py.
+deciders = _deciders
+
+
 async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: str, *, event: str, link: str,
                   horse_ids: List[str]) -> None:
     now = _now().isoformat()

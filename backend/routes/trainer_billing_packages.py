@@ -375,6 +375,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await db.trainer_packages.insert_one(stamp_creation(doc))
         return with_pricing(_safe_row(doc))
 
+    @router.get("/trainer/packages/terms-options")
+    async def package_terms_options(user=Depends(get_current_user)):
+        """What the package form may offer (FF-14-R006): expiring credits only while the
+        TRAINING_FEATURES switch allows them, so the form never offers terms the API refuses."""
+        _require_trainer(user)
+        from core import package_terms, training_features
+        return {"credit_expiry": {"available": training_features.enabled(training_features.PACKAGES),
+                                  "max_days": package_terms.MAX_DAYS, "at_expiry": list(package_terms.AT_EXPIRY),
+                                  "refund_forms": list(package_terms.REFUND_FORMS)}}
+
     @router.get("/trainer/packages")
     async def list_own_packages(user=Depends(get_current_user)):
         _require_trainer(user)

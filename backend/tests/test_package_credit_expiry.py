@@ -194,3 +194,23 @@ def test_expiring_terms_with_no_readable_expiry_fail_closed(ctx):
     broken = expiring(c, "-broken", expires_at=None, activated=datetime.now(timezone.utc) - timedelta(days=9))
     complete(c)
     assert (remaining(c, broken), remaining(c, c["purchase"])) == (4, 3)
+
+
+# ---------------------------------------------------------------- what the form may offer
+
+def test_the_form_offers_expiring_credits_only_while_the_api_accepts_them(monkeypatch):
+    monkeypatch.delenv("TRAINING_FEATURES", raising=False)
+    client, _ = _client(_trainer())
+    off = client.get("/api/trainer/packages/terms-options").json()["credit_expiry"]
+    assert off["available"] is False
+    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    on = client.get("/api/trainer/packages/terms-options").json()["credit_expiry"]
+    assert on == {"available": True, "max_days": 1095, "at_expiry": ["forfeit", "refund"], "refund_forms": ["account_credit", "cash"]}
+    assert _client(_owner())[0].get("/api/trainer/packages/terms-options").status_code == 403
+
+
+def test_a_package_draft_keeps_its_expiry_fields():
+    from core.recovery_finance import validate_payload
+    form = {"name": "Ten", "description": "", "proceeds": "150", "lesson_credits": "10",
+            "expires": True, "expires_after_days": "90", "at_expiry": "refund", "refund_form": "cash"}
+    validate_payload("trainer_package", {"form": form, "baseVersion": None, "pendingCreate": None})
