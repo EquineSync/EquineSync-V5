@@ -1,0 +1,124 @@
+"""FF-14-R006, Training's trigger: the at-expiry sweep hands expired purchases to apply_expiry.
+
+Real Mongo, a private database per test (Finance's harness); nothing pays anyone.
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from core import package_expiry_sweep as S
+from core import trainer_package_expiry as X
+from test_trainer_package_expiry import FUTURE, NOW, _purchase, _row, _scenario
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+
+
+def test_without_the_switch_nothing_is_touched(_require_mongo, monkeypatch):
+    monkeypatch.delenv("TRAINING_FEATURES", raising=False)
+    async def run(db):
+        await db.trainer_package_purchases.insert_one(_purchase())
+        assert await S.sweep(db, now=NOW) == {}
+        assert (await _row(db))["lesson_credits_remaining"] == 3
+    _scenario(run)
+
+
+def test_expired_purchases_are_applied_once_and_nothing_else_is_selected(_require_mongo, on):
+    async def run(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_forfeit"),
+            _purchase("tpp_cash", at_expiry="refund", refund_form="cash"),
+            _purchase("tpp_future", expires_at=FUTURE),                             # not expired yet
+            {**_purchase("tpp_never"), "credit_expiry": None, "credit_expires_at": None},  # never expires
+            _purchase("tpp_pending", status="pending"),                            # credits not issued
+            _purchase("tpp_refunded", status="refunded"),
+        ])
+        assert await S.sweep(db, now=NOW) == {X.FORFEITED: 1, X.REFUND_DUE: 1}
+        assert (await _row(db, "tpp_forfeit"))["forfeited_credits"] == 3
+        assert (await _row(db, "tpp_cash"))["refund_due_credits"] == 3
+        for untouched in ("tpp_future", "tpp_never", "tpp_pending", "tpp_refunded"):
+            row = await _row(db, untouched)
+            assert row["lesson_credits_remaining"] == 3 and "expiry_applied_key" not in row, untouched
+        assert await S.sweep(db, now=NOW + timedelta(hours=1)) == {}  # finished purchases are not selected again
+        assert await S.sweep(db, now=NOW + timedelta(days=2)) == {X.FORFEITED: 1}  # tpp_future, once it has expired
+    _scenario(run)
+
+
+def test_unreadable_terms_are_recorded_for_review_once(_require_mongo, on):
+    async def run(db):
+        await db.trainer_package_purchases.insert_one(
+            {**_purchase("tpp_broken"), "credit_expires_at": None, "credit_expiry_unreadable": True})
+        assert await S.sweep(db, now=NOW) == {X.UNREADABLE: 1}
+        assert (await _row(db, "tpp_broken"))["lesson_credits_remaining"] == 3  # nothing moved
+        assert await S.sweep(db, now=NOW) == {}
+    _scenario(run)
+
+
+def test_a_conflict_is_retried_and_one_failure_does_not_stop_the_others(_require_mongo, on, monkeypatch):
+    real = X.apply_expiry
+    seen = []
+    async def flaky(db, purchase_id, *, now=None):
+        seen.append(purchase_id)
+        if purchase_id == "tpp_a" and seen.count("tpp_a") == 1:
+            return {"outcome": X.CONFLICT, "purchase_id": purchase_id, "credits": 0, "entry_id": None}
+        if purchase_id == "tpp_b":
+            raise RuntimeError("synthetic failure")
+        return await real(db, purchase_id, now=now)
+    monkeypatch.setattr(X, "apply_expiry", flaky)
+    async def run(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_a", credit_expires_at=(NOW - timedelta(days=3)).isoformat()),
+            _purchase("tpp_b", credit_expires_at=(NOW - timedelta(days=2)).isoformat()),
+            _purchase("tpp_c")])
+        assert await S.sweep(db, now=NOW) == {X.CONFLICT: 1, "error": 1, X.FORFEITED: 1}
+        assert await S.sweep(db, now=NOW) == {X.FORFEITED: 1, "error": 1}  # tpp_a retried; tpp_b still failing
+    _scenario(run)
+
+
+def test_a_pass_takes_the_longest_expired_first_and_stops_at_its_limit(_require_mongo, on):
+    async def run(db):
+        await db.trainer_package_purchases.insert_many([  # ids sort the other way from expiry
+            _purchase("tpp_a_late", credit_expires_at=(NOW - timedelta(hours=1)).isoformat()),
+            _purchase("tpp_z_early", credit_expires_at=(NOW - timedelta(days=5)).isoformat())])
+        assert await S.sweep(db, now=NOW, limit=1) == {X.FORFEITED: 1}
+        assert "expiry_applied_key" in await _row(db, "tpp_z_early")
+        assert "expiry_applied_key" not in await _row(db, "tpp_a_late")
+    _scenario(run)
+
+
+def test_purchases_that_keep_conflicting_never_starve_newer_expiries(_require_mongo, on):
+    async def run(db):
+        held = {"financial_effect": {"id": "refund-held"}}  # a refund held for receipt review: conflicts for as long as it lasts
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_held_1", credit_expires_at=(NOW - timedelta(days=9)).isoformat(), **held),
+            _purchase("tpp_held_2", credit_expires_at=(NOW - timedelta(days=8)).isoformat(), **held),
+            _purchase("tpp_new", credit_expires_at=(NOW - timedelta(minutes=5)).isoformat())])
+        assert await S.sweep(db, now=NOW, page=2) == {X.CONFLICT: 2, X.FORFEITED: 1}
+        assert (await _row(db, "tpp_new"))["forfeited_credits"] == 3
+        assert await S.sweep(db, now=NOW, page=2) == {X.CONFLICT: 2}  # still held, still retried
+    _scenario(run)
+
+
+def test_depleted_at_the_boundary_and_malformed_dates_are_all_reached(_require_mongo, on):
+    async def run(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_used", status="depleted", lesson_credits_remaining=0),  # nothing left, recorded once
+            _purchase("tpp_now", credit_expires_at=NOW.isoformat()),                # expires exactly now
+            _purchase("tpp_nodate", credit_expires_at=None)])                       # expiring terms, no date
+        assert await S.sweep(db, now=NOW) == {X.NOTHING_LEFT: 1, X.FORFEITED: 1, X.UNREADABLE: 1}
+        assert await S.sweep(db, now=NOW) == {}
+    _scenario(run)
+
+
+def test_a_now_given_in_another_zone_is_the_same_instant(_require_mongo, on):
+    from datetime import timezone as tz
+    async def run(db):
+        await db.trainer_package_purchases.insert_one(
+            _purchase("tpp_hour", credit_expires_at=(NOW - timedelta(hours=1)).isoformat()))  # 11:00 UTC
+        local = NOW.astimezone(tz(timedelta(hours=-6)))  # 06:00-06:00 reads earlier as text, but is later
+        assert await S.sweep(db, now=local) == {X.FORFEITED: 1}
+    _scenario(run)
