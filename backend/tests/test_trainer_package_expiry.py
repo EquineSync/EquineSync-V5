@@ -192,3 +192,53 @@ def test_credits_beside_expired_ones_never_refund_the_fee():
     assert (plan["refund_cents"], plan["fee_refunded_cents"], plan["fee_retained_cents"]) == (500, 0, 200)
     plan = tbp.refund_plan(_purchase(remaining=2, refund_due_credits=2), 2)
     assert plan["full_unused_package"] is False and plan["fee_refunded_cents"] == 0
+
+
+class _NoticeWriteFails:
+    """The real database, except the first notice write, which is lost (Training review)."""
+    def __init__(self, db):
+        self._db, self.failed = db, False
+
+    def __getattr__(self, name):
+        coll = getattr(self._db, name)
+        if name != "notifications":
+            return coll
+        outer = self
+
+        class _Coll:
+            def __getattr__(self, attr): return getattr(coll, attr)
+
+            async def update_one(self, *a, **k):
+                if not outer.failed:
+                    outer.failed = True
+                    raise ConnectionError("lost write")
+                return await coll.update_one(*a, **k)
+        return _Coll()
+
+    def __getitem__(self, name): return getattr(self, name)
+
+
+def test_a_lost_refund_due_notice_is_resent_once_by_the_next_call(_require_mongo):
+    async def check(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_cash", remaining=2, at_expiry="refund", refund_form="cash"),
+            _purchase("tpp_nobody", remaining=1, at_expiry="refund", refund_form="cash", trainer_user_id=None)])
+        flaky = _NoticeWriteFails(db)
+        first = await X.apply_expiry(flaky, "tpp_cash", now=NOW)
+        assert first["outcome"] == X.REFUND_DUE  # the refund due is recorded even though the notice was lost
+        row = await _row(db, "tpp_cash")
+        assert row["expiry_notice_pending"] is True and row["refund_due_credits"] == 2
+        assert await db.notifications.count_documents({}) == 0
+        # The next call (Training's sweep selects expiry_notice_pending) resends it, once.
+        for _ in range(3):
+            again = await X.apply_expiry(flaky, "tpp_cash", now=NOW)
+            assert again["outcome"] == X.ALREADY_APPLIED and again["entry_id"] == first["entry_id"]
+        notes = await db.notifications.find({}, {"_id": 0}).to_list(10)
+        assert [(n["user_id"], n["event_id"]) for n in notes] == [("u_trainer", first["entry_id"])]
+        row = await _row(db, "tpp_cash")
+        assert row["expiry_notice_pending"] is False and row["expiry_notice_sent_at"]
+        assert row["refund_due_credits"] == 2 and len(row["refund_due"]) == 1  # nothing moved twice
+        # No trainer to tell: never left pending.
+        assert (await X.apply_expiry(db, "tpp_nobody", now=NOW))["outcome"] == X.REFUND_DUE
+        assert (await _row(db, "tpp_nobody"))["expiry_notice_pending"] is False
+    _scenario(check)
