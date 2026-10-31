@@ -30,7 +30,6 @@ COLLECTION = "private_input_recovery"
 MAX_BYTES = 256 * 1024
 SCHEMA_VERSION = 1
 AI_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "horse_owner"}
-from core.barn_scope import DAILY_CHECK_ROLES as CARE_ROLES  # the ledger's daily-check creators
 FIELDS = {
     "ai_care_intake": {"sourceIds", "sourceVersion", "photoJobId", "photoVersion", "suppliedDetails", "pendingCreate", "jobId"},
     "ai_care_review": {"clarifications", "pendingConfirmation"},
@@ -419,6 +418,13 @@ def validate_payload(adapter, payload, context=None):
             _object(fields, sections[section])
 
 
+def _daily_check_roles():
+    """The ledger's daily-check creators (barn_scope.DAILY_CHECK_ROLES), read when used: test harnesses load this module
+    beside a stubbed barn_scope."""
+    from core.barn_scope import DAILY_CHECK_ROLES
+    return DAILY_CHECK_ROLES
+
+
 async def _check_experience(db, user, horse_id, kind):
     from core.barn_scope import is_barn_management
     if kind in {"feed", "hay", "hay_net", "water", "bedding"} and not is_barn_management(user):
@@ -554,7 +560,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             if (check.get("amended_at") or "original") != context.get("source_version"):
                 fail(409, "recovery_source_changed", "This check changed. Review the current record before restoring edits.")
             await _check_experience(db, user, subject, check.get("check_type"))
-        elif role not in CARE_ROLES:
+        elif role not in _daily_check_roles():
             fail(403, "recovery_denied", "This recovery context is unavailable.")
         else:
             version = context.get("source_version") or ""

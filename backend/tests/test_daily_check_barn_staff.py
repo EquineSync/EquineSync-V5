@@ -91,9 +91,13 @@ def test_the_new_staff_roles_read_checks_alerts_and_history_as_staff(staff):
 
 
 def test_one_role_set_serves_every_daily_check_gate():
-    from core import barn_scope, input_recovery, recovery_care_editors
-    assert input_recovery.CARE_ROLES is barn_scope.DAILY_CHECK_ROLES
-    assert recovery_care_editors.CHECK_ROLES is barn_scope.DAILY_CHECK_ROLES
+    from pathlib import Path
+    from core import barn_scope, input_recovery
+    assert input_recovery._daily_check_roles() is barn_scope.DAILY_CHECK_ROLES
+    root = Path(__file__).resolve().parents[1]
+    for rel in ("core/input_recovery.py", "core/recovery_care_editors.py", "core/ai_care_handoffs.py"):
+        src = (root / rel).read_text()
+        assert "DAILY_CHECK_ROLES" in src and '"groom", "trainer", "vet", "staff"}' not in src, rel  # no private copy
     assert {"barn_owner", "working_student", "vet", "staff"} <= barn_scope.DAILY_CHECK_ROLES
     assert not {"horse_owner", "parent", "rider"} & barn_scope.DAILY_CHECK_ROLES
 
