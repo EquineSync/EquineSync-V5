@@ -651,14 +651,21 @@ class RecoveryStore:
         self.db = db
         self.rows = db[COLLECTION]
 
-    async def _owned(self, draft_id, user, *, active=True):
+    async def _owned(self, draft_id, user, *, active=True, discarding=False):
         query = {"draft_id": draft_id, "user_id": user["id"], "barn_id": resolve_barn_id(user)}
         if active:
             query["state"] = "active"
         row = await self.rows.find_one(query)
         if not row:
             fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
-        await authorize(self.db, user, row)
+        try:
+            await authorize(self.db, user, row)
+        except HTTPException as exc:
+            # A person may always discard their own private copy: a record that is gone,
+            # removed (FF-38-R014) or changed must not hold it indefinitely. Account, role
+            # and session refusals still stop the discard.
+            if not discarding or exc.status_code not in (404, 409):
+                raise
         return row
 
     def _decrypt_snapshot(self, row, key):
@@ -844,7 +851,7 @@ class RecoveryStore:
 
     async def discard(self, draft_id, user, expected_revision):
         _, keys, _ = configuration()
-        row = await self._owned(draft_id, user, active=False)
+        row = await self._owned(draft_id, user, active=False, discarding=True)
         from core.recovery_disposition import require_current_policy
         require_current_policy(row)
         if row["state"] == "discarded" and row.get("discarded_revision") == expected_revision:

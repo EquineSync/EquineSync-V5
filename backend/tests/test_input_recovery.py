@@ -582,3 +582,18 @@ def test_invoice_aging_recovery_rejects_malformed_review_token(token):
     payload = {"attempts": {"one": {"request_id": "exact-send", "aging_basis_version": token}}}
     assert put(c, opened, encrypted(opened, payload)).status_code == 422
     assert db[recovery.COLLECTION].rows[0]["snapshot"] is None
+
+
+def test_an_owner_can_discard_their_private_copy_after_the_output_was_removed():
+    """FF-38-R014 removal refuses the draft's reads, but never strands the person's own
+    private copy: discarding still works (account, role and session refusals still apply)."""
+    from routes.ai_assistant import _output_version
+    c, db, _ = client()
+    job = {"id": "job-removed", "user_id": "manager", "barn_id": "barn", "draft_result": {"draft_tasks": [{"title": "Check fence"}]}}
+    db.ai_draft_jobs.rows.append(job)
+    opened = open_draft(c, "ai_review", record_id="job-removed", source_version=_output_version(job))
+    route = f'/api/recovery-drafts/{opened["draft_id"]}'
+    job["deleted_at"] = "2026-10-31T00:00:00+00:00"
+    assert c.get(route).status_code == 404
+    discarded = c.delete(route, params={"expected_revision": 0})
+    assert discarded.status_code == 200 and discarded.json()["discarded"], discarded.text
