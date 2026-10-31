@@ -226,6 +226,7 @@ def test_a_lost_refund_due_notice_is_resent_once_by_the_next_call(_require_mongo
         flaky = _NoticeWriteFails(db)
         first = await X.apply_expiry(flaky, "tpp_cash", now=NOW)
         assert first["outcome"] == X.REFUND_DUE  # the refund due is recorded even though the notice was lost
+        assert first["notice_pending"] is True  # the sweep counts this as a failure
         row = await _row(db, "tpp_cash")
         assert row["expiry_notice_pending"] is True and row["refund_due_credits"] == 2
         assert await db.notifications.count_documents({}) == 0
@@ -233,6 +234,7 @@ def test_a_lost_refund_due_notice_is_resent_once_by_the_next_call(_require_mongo
         for _ in range(3):
             again = await X.apply_expiry(flaky, "tpp_cash", now=NOW)
             assert again["outcome"] == X.ALREADY_APPLIED and again["entry_id"] == first["entry_id"]
+            assert again["notice_pending"] is False
         notes = await db.notifications.find({}, {"_id": 0}).to_list(10)
         assert [(n["user_id"], n["event_id"]) for n in notes] == [("u_trainer", first["entry_id"])]
         row = await _row(db, "tpp_cash")
