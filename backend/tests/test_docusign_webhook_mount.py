@@ -25,23 +25,23 @@ def _env(monkeypatch):
         monkeypatch.setenv(key, value)
 
 
-def test_an_anonymous_connect_call_reaches_the_webhook(app_client, monkeypatch):
+def test_an_anonymous_connect_call_reaches_the_webhook(client, monkeypatch):
     _env(monkeypatch)
-    signed = app_client.post(WEBHOOK, content=BODY, headers={"Content-Type": "application/json",
-                                                             "X-DocuSign-Signature-1": docusign_hmac_signature(BODY, "mount-test-key")})
+    signed = client.post(WEBHOOK, content=BODY, headers={"Content-Type": "application/json",
+                                                         "X-DocuSign-Signature-1": docusign_hmac_signature(BODY, "mount-test-key")})
     assert signed.status_code == 200, signed.text
     assert signed.json()["accepted"] is True and signed.json()["matched"] is False
 
 
-def test_the_webhook_still_refuses_a_bad_signature_itself(app_client, monkeypatch):
+def test_the_webhook_still_refuses_a_bad_signature_itself(client, monkeypatch):
     _env(monkeypatch)
-    forged = app_client.post(WEBHOOK, content=BODY, headers={"Content-Type": "application/json",
-                                                             "X-DocuSign-Signature-1": docusign_hmac_signature(BODY, "not-our-key")})
+    forged = client.post(WEBHOOK, content=BODY, headers={"Content-Type": "application/json",
+                                                         "X-DocuSign-Signature-1": docusign_hmac_signature(BODY, "not-our-key")})
     assert forged.status_code == 401
     assert forged.json()["detail"] == "Invalid DocuSign webhook signature"
 
 
-def test_the_rest_of_the_router_still_needs_a_sign_in(app_client):
-    assert app_client.get("/api/document-signatures/providers").status_code == 401
-    assert app_client.get("/api/document-signatures/requests").status_code == 401
-    assert app_client.post("/api/document-signatures/requests", json={}).status_code == 401
+def test_the_rest_of_the_router_still_needs_a_sign_in(client):
+    assert client.get("/api/document-signatures/providers").status_code == 401
+    assert client.get("/api/document-signatures/requests").status_code == 401
+    assert client.post("/api/document-signatures/requests", json={}).status_code == 401
