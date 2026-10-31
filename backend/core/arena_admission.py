@@ -3,6 +3,7 @@
 The fence and current reservations are read/written in one Mongo transaction.
 Callbacks contain database effects only; retries cannot send notices/providers.
 """
+import logging
 from copy import deepcopy
 
 from fastapi import HTTPException
@@ -33,6 +34,15 @@ async def transaction(db, barn_id, callback):
         except DuplicateKeyError:
             # A concurrent first admission created the same permanent identity.
             pass
+        # FF-19-R005: the bookings-by-lesson index is built here, before the transaction, never inside it:
+        # an index build waits for a transaction holding the collection, and that transaction would be waiting on it.
+        from core import arena_requests
+        if arena_requests.enabled():
+            try:
+                await arena_requests.ensure_indexes(db)
+            except PyMongoError:
+                # The index only speeds up lesson views; a failed build never blocks a booking (retried next time).
+                logging.getLogger(__name__).warning("arena lesson index not built yet; retried on the next admission")
 
         async def apply(session):
             touched = await db[FENCES].update_one({'_id': barn_id}, {'$inc': {'revision': 1}}, session=session)
@@ -74,6 +84,8 @@ async def classify(db, barn_id, data, session, *, exclude_record_id=None, source
     from core import arena_requests, arena_resources
     if arena_requests.enabled():
         data = await arena_requests.link_lesson(db, barn_id, data, session, previous=previous)  # FF-19-R005
+    else:
+        data = arena_requests.strip_derived(data)  # the lesson start is never the client's, even with the switch off
     if arena_resources.enabled():
         # FF-19-R001/R007: the arena's record sets mode and limit for this
         # booking and the rows it is compared with; local times must exist.
