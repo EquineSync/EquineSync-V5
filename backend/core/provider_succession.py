@@ -40,7 +40,8 @@ allowlists other reads already use:
   typed on each result (notes, service performed, remaining work): the owner's
   acceptance is the owner's approval the founder's 31 Oct 13:10Z rule asks
   for (lead, 31 Oct 2026);
-* their visit notes, with the fields ``_safe_note`` shows and never the
+* their visit notes (``provider_visit_notes``, a separate record from a
+  visit result's notes), with the fields ``_safe_note`` shows and never the
   free-text body;
 * their document details, through ``safe_document``.
 It holds only while the owner who accepted still owns the horse and the grant

@@ -149,13 +149,20 @@ def test_management_reads_each_result_without_what_the_provider_typed(client, is
     # Lead decision, 31 Oct 2026 (13:10Z rule, as Care's ledger): barn management reads the outcome, the date
     # worked, the follow-up date and the planned service label, never the provider's typed words, until the
     # owner shares them (FF-46-R008-F1).
-    seed(isolated_app_database)
+    db = seed(isolated_app_database)
+    # A correction: version 2 with its own typed words and a follow-up date, so the history holds two entries.
+    first = db.provider_visits.find_one({"id": "pv-here"})["results"][0]
+    db.provider_visits.update_one({"id": "pv-here"}, {"$push": {"results": {
+        **first, "version": 2, "corrects_version": 1, "notes": "Corrected note", "service_performed": "Gave rabies",
+        "remaining_work": "Coggins next", "follow_up_due": "2026-12-01"}}})
     out = read(client, MANAGER, "os-h1")
     assert out.status_code == 200, out.text
-    item = out.json()["items"][0]
-    assert item["service"] == "Check"
+    item = next(v for v in out.json()["items"] if v["id"] == "pv-here")
+    assert item["service"] == "Check" and len(item["result_history"]) == 2
     assert item["result"]["outcome"] == "completed" and item["result"]["performed_on"] == "2026-10-20"
-    assert "follow_up_due" in item["result"]
+    assert item["result"]["follow_up_due"] == "2026-12-01"
+    for typed in ("Corrected note", "Gave rabies", "Coggins next"):
+        assert typed not in out.text, typed
     for field, typed in WORDS.items():
         assert field not in item["result"] and all(field not in r for r in item["result_history"]), field
         assert typed not in out.text, typed
