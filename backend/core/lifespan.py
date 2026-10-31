@@ -614,11 +614,11 @@ def register_lifecycle(app, *, send_nudges):
             await asyncio.sleep(10 * 60)
             while True:
                 try:
-                    from core.package_expiry_sweep import sweep as package_expiry_sweep
+                    from core.package_expiry_sweep import failed as package_expiry_failed, sweep as package_expiry_sweep
                     expiry_counts = await package_expiry_sweep(db)
                     if any(expiry_counts.values()):
                         logger.info("Package credit expiry sweep: %s", expiry_counts)
-                    if expiry_counts.get("error"):  # a purchase that raised shows on readiness too
+                    if package_expiry_failed(expiry_counts):  # a purchase that raised, or a notice still owed
                         runtime_state.mark_job_failure("package_credit_expiry")
                 except Exception:
                     logger.exception("Package credit expiry sweep failed")

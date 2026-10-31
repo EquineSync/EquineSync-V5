@@ -137,3 +137,42 @@ def test_an_applied_purchase_whose_notice_is_pending_is_handed_back_and_moves_no
         assert await S.sweep(db, now=NOW) == {}
     _scenario(run)
 
+
+
+def _handed(monkeypatch, *, owed=()):
+    """Stand in for apply_expiry: record what the sweep hands over; ids in `owed` report their
+    notice still pending. Keeps these tests about the sweep, not Finance's resend."""
+    seen = []
+    async def fake(db, purchase_id, *, now=None):
+        seen.append(purchase_id)
+        return {"outcome": X.ALREADY_APPLIED, "purchase_id": purchase_id, "credits": 0, "entry_id": None,
+                "notice_pending": purchase_id in owed}
+    monkeypatch.setattr(X, "apply_expiry", fake)
+    return seen
+
+
+def test_a_pending_notice_is_handed_back_whatever_the_status(_require_mongo, on, monkeypatch):
+    seen = _handed(monkeypatch)
+    async def run(db):
+        applied = {"expiry_applied_key": "1:x", "expiry_outcome": X.REFUND_DUE}
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_refunded_owed", status="refunded", expiry_notice_pending=True, **applied),  # refund confirmed first
+            _purchase("tpp_depleted_owed", status="depleted", expiry_notice_pending=True, **applied),
+            _purchase("tpp_refunded_done", status="refunded", expiry_notice_pending=False, **applied),
+            _purchase("tpp_refunded_unapplied", status="refunded")])  # never applied: refunds are not swept
+        assert await S.sweep(db, now=NOW) == {X.ALREADY_APPLIED: 2}
+        assert sorted(seen) == ["tpp_depleted_owed", "tpp_refunded_owed"]
+    _scenario(run)
+
+
+def test_a_notice_still_owed_is_counted_and_fails_the_pass(_require_mongo, on, monkeypatch):
+    seen = _handed(monkeypatch, owed={"tpp_owed"})
+    async def run(db):
+        await db.trainer_package_purchases.insert_many([
+            _purchase("tpp_owed", expiry_applied_key="1:x", expiry_notice_pending=True),
+            _purchase("tpp_sent", expiry_applied_key="1:x", expiry_notice_pending=True)])
+        counts = await S.sweep(db, now=NOW)
+        assert counts == {X.ALREADY_APPLIED: 2, S.NOTICE_PENDING: 1}
+        assert S.failed(counts) and sorted(seen) == ["tpp_owed", "tpp_sent"]
+    _scenario(run)
+    assert S.failed({"error": 1}) and not S.failed({X.FORFEITED: 3, X.CONFLICT: 1}) and not S.failed({})
