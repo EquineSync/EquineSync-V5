@@ -15,8 +15,8 @@ notice is pending. Any writer that later changes a purchase's credit_expires_at 
 must unset expiry_applied_key, or this sweep will not reconsider it. It must leave
 expiry_notice_pending alone: clearing it would drop a notice that is still owed (Finance, 31 Oct).
 
-A notice still owed after apply_expiry returns (notice_pending in its result, or a pending notice
-on a purchase apply_expiry found not due) is counted under NOTICE_PENDING and, like a purchase that
+apply_expiry settles a pending notice before anything else, so its result alone says whether one
+is still owed: notice_pending there is counted under NOTICE_PENDING and, like a purchase that
 raised, makes the pass a failure (failed()).
 
 A "conflict" is retried on the next pass: a lesson used a credit between the read and the write,
@@ -56,23 +56,21 @@ async def sweep(db, *, now: Optional[datetime] = None, page: int = PAGE, limit: 
              "$or": [{"credit_expiry.expires": True, "credit_expires_at": {"$lte": now.isoformat()}},
                      {"credit_expiry.expires": True, "credit_expires_at": {"$not": {"$type": "string"}}},
                      {"credit_expiry_unreadable": True}]},
-            # Applied, but the trainer's refund-due notice has not been written yet, in any status:
-            # apply_expiry resends it (outcome already_applied) and moves no credits.
+            # The trainer's refund-due notice has not been written yet, in any status:
+            # apply_expiry resends it before anything else.
             {"expiry_notice_pending": True},
         ],
     }
-    cursor = db.trainer_package_purchases.find(query, {"_id": 0, "id": 1, "expiry_notice_pending": 1}).sort(
+    cursor = db.trainer_package_purchases.find(query, {"_id": 0, "id": 1}).sort(
         [("credit_expires_at", 1), ("id", 1)]).batch_size(page).limit(limit)
     counts: Counter = Counter()
     async for row in cursor:
         try:
             result = await expiry.apply_expiry(db, row["id"], now=now)
             counts[result["outcome"]] += 1
-            # The trainer's refund-due notice is still owed: apply_expiry could not write it, or found
-            # the purchase not due (its expiry was reset after the notice was lost) and so never tried.
-            if result.get("notice_pending") or (row.get("expiry_notice_pending") and result["outcome"] == expiry.NOT_DUE):
+            if result.get("notice_pending"):  # apply_expiry could not write the trainer's refund-due notice
                 counts[NOTICE_PENDING] += 1
-            if result["outcome"] == expiry.NOT_DUE:  # a pending notice on a reset expiry, or a non-UTC date that sorts early
+            if result["outcome"] == expiry.NOT_DUE:  # a notice resent on a reset expiry, or a non-UTC date that sorts early
                 logger.warning("package expiry sweep selected %s but apply_expiry found it not due", row["id"])
         except Exception:
             counts["error"] += 1
