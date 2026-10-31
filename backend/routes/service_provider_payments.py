@@ -170,6 +170,8 @@ class PayeeIn(BaseModel):
 class ProviderInvoiceIn(BaseModel):
     horse_id: str
     items: List[LineItemIn]
+    # FF-46-R008 (PROVIDER_FEATURES=service_closure): the provider's own visit this invoice bills.
+    visit_id: Optional[str] = Field(None, min_length=1, max_length=64)
     due_date: Optional[str] = None
     notes: Optional[str] = None
     discount: float = 0.0
@@ -362,6 +364,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                       user=Depends(get_current_user)):
         _require_provider(user)
         horse = await require_provider_horse_access(db, user, body.horse_id)
+        visit_link = None
+        if body.visit_id:
+            from core import provider_service_closure as service_closure
+            if not service_closure.enabled():
+                raise HTTPException(422, "Invoices cannot name a visit yet.")
+            visit_link = await service_closure.link_for_invoice(db, user, visit_id=body.visit_id,
+                                                                horse_id=body.horse_id)
         owner_id = horse.get("owner_id")
         if not owner_id:
             raise HTTPException(409, "This horse has no owner on file to invoice.")
@@ -398,6 +407,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "total": total,
             "due_date": body.due_date,
             "notes": body.notes,
+            **({"provider_visit_id": visit_link} if visit_link else {}),
             "status": "open",
             "created_at": _iso(_now()),
             **payee,

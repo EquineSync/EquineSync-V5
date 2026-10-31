@@ -1,0 +1,130 @@
+"""Service versus financial closure (FF-46-R008), behind ``PROVIDER_FEATURES=service_closure``.
+
+Founder adoption 27 Oct 2026 (Business V2.1, Barn V3.1, BPF-FD-016/018) and the founder's answer of
+31 Oct 2026 (10:11Z, via the lead): "once visit confirmed by provider, info from visit may automatically
+go into horses care ledger. Owner does not need to confirm a visit occurred. Owner should have options to
+raise a question related to visit, or raise concern if there is an inaccuracy or inconsistency."
+
+* **Service closes when the provider records it.** A horse's part of a visit is closed when the
+  provider's latest result for that horse is ``completed`` (core/provider_visits.py). There is no owner
+  confirm step. (The care-ledger write on completion goes through Care's writer and is a separate slice.)
+* **Money is its own record.** An invoice may name the visit it bills (``provider_visit_id``, stamped at
+  issue when the provider names one of their own visits on that horse). The closure view shows the
+  service state and the money state side by side and never derives one from the other: an unpaid
+  invoice does not reopen a service, and a closed service does not mark an invoice paid.
+* **Nothing is held for a balance** (BPF-FD-018). The view, the visit's results and the owner's own
+  visit reads never consult a balance.
+* **The owner's options.** The horse's current adult owner, or a minor owner's verified guardian (the
+  deciders of core/provider_dormancy.deciders), can *ask a question*: a message to the visit's provider
+  on the existing send path, naming the visit. An owner can *raise a concern* about an inaccuracy or
+  inconsistency: a ``service_complaint`` on the dispute intake (core/dispute_cases.py), linked to the
+  visit. The intake does not yet take a guardian's case for a minor (it says so), so a guardian's concern
+  is refused there until it does.
+"""
+from __future__ import annotations
+
+import uuid
+from typing import Any, Dict, Optional
+
+from fastapi import HTTPException
+
+from core import provider_features
+from core import provider_visits as pv
+
+FEATURE = "service_closure"
+MAX_QUESTION = 4000
+SETTLED = ("paid", "refunded", "void")
+INVOICE_FIELDS = ("id", "status", "total", "due_date", "created_at", "paid_at", "voided_at", "refunded_amount")
+
+
+def enabled(env=None) -> bool:
+    return provider_features.enabled(FEATURE, env)
+
+
+async def _visit(db, visit_id: str) -> Dict[str, Any]:
+    row = await db[pv.COLLECTION].find_one({"id": visit_id}, {"_id": 0}) if isinstance(visit_id, str) else None
+    if not row:
+        raise HTTPException(404, "Visit not found")
+    return row
+
+
+async def _decider_horse(db, user: Dict[str, Any], visit: Dict[str, Any], horse_id: str):
+    """The horse on this visit that the user decides for (owner, or a minor owner's verified guardian), with
+    whom they act for; 404 otherwise, so a stranger learns nothing about the visit."""
+    from core.provider_dormancy import deciders
+    if horse_id not in (visit.get("horse_ids") or []):
+        raise HTTPException(404, "Visit not found")
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    if not horse:
+        raise HTTPException(404, "Visit not found")
+    who = await deciders(db, horse)
+    if user.get("id") not in who or user.get("id") == visit.get("provider_user_id"):
+        raise HTTPException(404, "Visit not found")
+    return horse, who[user["id"]]
+
+
+async def link_for_invoice(db, provider: Dict[str, Any], *, visit_id: str, horse_id: str) -> str:
+    """The visit an invoice may name: the provider's own, not cancelled, with this horse on it."""
+    visit = await _visit(db, visit_id)
+    if visit.get("provider_user_id") != provider.get("id"):
+        raise HTTPException(404, "Visit not found")
+    if visit.get("status") == "cancelled":
+        raise HTTPException(409, "A cancelled visit cannot be billed.")
+    if horse_id not in (visit.get("horse_ids") or []):
+        raise HTTPException(422, "The invoice's horse is not on that visit.")
+    return visit["id"]
+
+
+async def closure(db, user: Dict[str, Any], visit_id: str, horse_id: str) -> Dict[str, Any]:
+    """The service state and the money state of one horse's part of a visit, side by side."""
+    visit = await _visit(db, visit_id)
+    horse, acting_for = await _decider_horse(db, user, visit, horse_id)
+    own = next((v for v in await pv.for_horse(db, horse, owner=True) if v.get("id") == visit_id), None)
+    if own is None:
+        raise HTTPException(404, "Visit not found")
+    invoices = await db.provider_invoices.find(
+        {"provider_visit_id": visit_id, "horse_id": horse_id}, {"_id": 0, **{f: 1 for f in INVOICE_FIELDS}}
+    ).sort("created_at", 1).to_list(50)
+    concerns = await db.dispute_cases.find(
+        {"visit_id": visit_id, "horse_id": horse_id}, {"_id": 0, "id": 1, "kind": 1, "status": 1, "created_at": 1}
+    ).sort("created_at", 1).to_list(50)
+    # Money from the invoices alone: open while any is unpaid; settled once each is paid, refunded or void.
+    money = "not_invoiced" if not invoices else (
+        "open" if any(i.get("status") not in SETTLED for i in invoices) else "settled")
+    return {"visit_id": visit_id, "horse_id": horse_id, "acting_for": acting_for,
+            "service": {"state": own.get("state"), "closed": own.get("state") == "completed", "visit": own},
+            "money": {"state": money, "invoices": invoices},
+            "concerns": concerns}
+
+
+async def ask_question(db, user: Dict[str, Any], visit_id: str, horse_id: str, text: Any, request=None
+                       ) -> Dict[str, Any]:
+    """A message to the visit's provider, naming the visit, on the one send path (its gates apply)."""
+    from core.provider_messaging import compose_message
+    body = (text or "").strip()[:MAX_QUESTION] if isinstance(text, str) else ""
+    if not body:
+        raise HTTPException(422, "Write your question.")
+    visit = await _visit(db, visit_id)
+    horse, _acting_for = await _decider_horse(db, user, visit, horse_id)
+    provider_id = visit.get("provider_user_id")
+    subject = f"Question about the {visit.get('service') or 'visit'} for {horse.get('name') or 'your horse'}"
+    doc = {"to_user_id": provider_id, "subject": subject[:200], "body": body, "visibility": "provider",
+           "participant_user_ids": [provider_id, user["id"]], "horse_id": horse["id"],
+           "horse_name": horse.get("name"), "provider_user_id": provider_id, "provider_message": True,
+           "provider_visit_id": visit_id}
+    sent = await compose_message(db, user, doc, request, new_id=lambda: str(uuid.uuid4()),
+                                 barn_id=horse.get("barn_id"))
+    return {"message_id": sent.get("id"), "visit_id": visit_id, "horse_id": horse_id}
+
+
+async def raise_concern(db, user: Dict[str, Any], visit_id: str, horse_id: str, summary: Any,
+                        operation_id: Optional[str] = None) -> Dict[str, Any]:
+    """A service complaint about this visit on the dispute intake, linked to it."""
+    from core import dispute_cases
+    visit = await _visit(db, visit_id)
+    await _decider_horse(db, user, visit, horse_id)
+    if not dispute_cases.enabled():
+        raise HTTPException(409, "Concerns are not open yet.")
+    return await dispute_cases.open_case(db, user, {"kind": "service_complaint", "visit_id": visit_id,
+                                                    "horse_id": horse_id, "summary": summary,
+                                                    "operation_id": operation_id})
