@@ -122,3 +122,18 @@ def test_a_now_given_in_another_zone_is_the_same_instant(_require_mongo, on):
         local = NOW.astimezone(tz(timedelta(hours=-6)))  # 06:00-06:00 reads earlier as text, but is later
         assert await S.sweep(db, now=local) == {X.FORFEITED: 1}
     _scenario(run)
+
+
+def test_an_applied_purchase_whose_notice_is_pending_is_handed_back_and_moves_nothing(_require_mongo, on):
+    async def run(db):
+        await db.trainer_package_purchases.insert_one(_purchase("tpp_due", at_expiry="refund", refund_form="cash"))
+        assert await S.sweep(db, now=NOW) == {X.REFUND_DUE: 1}
+        row = await _row(db, "tpp_due")
+        await db.trainer_package_purchases.update_one({"id": "tpp_due"}, {"$set": {"expiry_notice_pending": True}})
+        assert await S.sweep(db, now=NOW) == {X.ALREADY_APPLIED: 1}  # Finance resends the notice from here
+        after = await _row(db, "tpp_due")
+        assert (after["lesson_credits_remaining"], after["refund_due_credits"]) == (row["lesson_credits_remaining"], row["refund_due_credits"])
+        await db.trainer_package_purchases.update_one({"id": "tpp_due"}, {"$set": {"expiry_notice_pending": False}})
+        assert await S.sweep(db, now=NOW) == {}
+    _scenario(run)
+

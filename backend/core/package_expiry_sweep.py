@@ -7,7 +7,8 @@ purchases whose credits have expired and hands each to apply_expiry. It moves no
 
 Selected: a purchase that is active or depleted, has no expiry_applied_key yet, and either has
 expiring terms whose expiry has passed, has expiring terms with no readable expiry date, or had
-terms that could not be read at activation (the last two are recorded for review). apply_expiry
+terms that could not be read at activation (the last two are recorded for review); and, so a
+lost notice is resent, an applied purchase whose refund-due notice is still pending. apply_expiry
 writes the key on every terminal outcome, so a finished purchase is never selected again. Any
 writer that later changes a purchase's credit_expires_at or terms_version must unset
 expiry_applied_key, or this sweep will not reconsider it.
@@ -43,10 +44,15 @@ async def sweep(db, *, now: Optional[datetime] = None, page: int = PAGE, limit: 
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     query = {
         "status": {"$in": list(expiry.APPLICABLE_STATUSES)},
-        "expiry_applied_key": {"$exists": False},
-        "$or": [{"credit_expiry.expires": True, "credit_expires_at": {"$lte": now.isoformat()}},
-                {"credit_expiry.expires": True, "credit_expires_at": {"$not": {"$type": "string"}}},
-                {"credit_expiry_unreadable": True}],
+        "$or": [
+            {"expiry_applied_key": {"$exists": False},
+             "$or": [{"credit_expiry.expires": True, "credit_expires_at": {"$lte": now.isoformat()}},
+                     {"credit_expiry.expires": True, "credit_expires_at": {"$not": {"$type": "string"}}},
+                     {"credit_expiry_unreadable": True}]},
+            # Applied, but the trainer's refund-due notice has not been written yet: apply_expiry
+            # resends it (outcome already_applied) and moves no credits.
+            {"expiry_notice_pending": True},
+        ],
     }
     cursor = db.trainer_package_purchases.find(query, {"_id": 0, "id": 1}).sort(
         [("credit_expires_at", 1), ("id", 1)]).batch_size(page).limit(limit)
