@@ -188,7 +188,8 @@ async def _subtree_height(db, barn_id: str, location_id: Optional[str], session=
 
 async def _check_parent(db, barn_id: str, location_id: Optional[str], parent_id: Optional[str], session=None) -> None:
     seen = {location_id} if location_id else set()
-    current, depth = parent_id, await _subtree_height(db, barn_id, location_id, session)
+    # Levels this place would span: itself, the levels below it, then one per parent (FF-18-R001: at most MAX_DEPTH).
+    current, depth = parent_id, 1 + await _subtree_height(db, barn_id, location_id, session)
     while current:
         if current in seen:
             raise HTTPException(422, "A location cannot be inside itself.")
