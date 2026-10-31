@@ -151,3 +151,50 @@ def test_a_birth_date_on_any_record_makes_a_minor(client, family):
     family.users.update_one({"id": "rider_ra"}, {"$set": {"minor_status": "minor_13_to_17"}})  # the reader's own login
     assert "assessments" not in ok(read(client, "rider_ra", "r_adult"))
 
+
+
+def _notices(db, guardian="guardian_ra"):
+    return list(db.notifications.find({"user_id": guardian, "event_type": {"$regex": "^rider_assessment\\."}}))
+
+
+def test_a_minors_guardian_is_told_once_per_signed_version_with_none_of_the_assessment(client, family):
+    row = ok(record(client, "fam-n-1", rider="r_minor", user="manager_ra", ratings=rate(3, "developing", **{"0": "Drifted"})))
+    ok(record(client, "fam-n-1", rider="r_minor", user="manager_ra", ratings=rate(3, "developing", **{"0": "Drifted"})))  # replay
+    notes = _notices(family)
+    assert len(notes) == 1 and notes[0]["_id"] == f"rider-assessment-signed-{row['id']}-guardian_ra"
+    assert notes[0]["title"] == "An assessment of Tia was signed" and notes[0]["link"] == "/my-assessments/r_minor"
+    shown = f"{notes[0]['title']} {notes[0]['summary']}".lower()
+    assert all(word not in shown for word in ("jumping", "level", "developing", "drifted", "secure"))
+    fixed = ok(base.correct(client, row, "fam-n-2", user="manager_ra", reason="Recheck", ratings=rate(3)))
+    notes = _notices(family)
+    assert len(notes) == 2 and {n["event_id"] for n in notes} == {row["id"], fixed["id"]}
+    assert any(n["title"] == "An assessment of Tia was corrected" for n in notes)
+    ok(record(client, "fam-n-3", rider="r_adult"))
+    assert not list(family.notifications.find({"event_id": {"$nin": [row["id"], fixed["id"]]}}))  # an adult's family is not told
+
+
+def test_a_guardian_whose_link_forbids_contact_is_skipped_and_the_skip_audited(client, family):
+    family.guardian_links.insert_one({"id": "gl_restricted", "barn_id": BARN, "guardian_user_id": "stranger_ra",
+                                      "student_profile_id": "s_minor", "status": "active", "consent_status": "granted",
+                                      "authority_scopes": ["LESSON_PARTICIPATION"], "restricted_scopes": ["LESSON_PARTICIPATION"]})
+    row = ok(record(client, "fam-r-1", rider="r_minor", user="manager_ra"))
+    assert len(_notices(family)) == 1 and _notices(family, "stranger_ra") == []
+    skipped = list(family.audit_log.find({"action": "rider_assessment.guardian_notice_skipped", "resource_id": row["id"]}))
+    assert len(skipped) == 1 and skipped[0]["metadata"]["guardian_user_id"] == "stranger_ra"
+
+
+def test_a_notice_that_cannot_be_written_never_undoes_the_signature_and_a_replay_makes_it_good(client, family, monkeypatch):
+    from core import training_events as te
+    real_new = te._new
+    monkeypatch.setattr(te, "_new", lambda prefix: "ras_blocked" if prefix == "ras" else real_new(prefix))
+    # A planted row holds the notice's id under a unique index, so the notice's write fails.
+    family.notifications.create_index("id", unique=True, name="test_block_notice")
+    family.notifications.insert_one({"_id": "planted", "id": "rider-assessment-signed-ras_blocked-guardian_ra"})
+    row = ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))
+    assert row["id"] == "ras_blocked" and family.rider_assessments.count_documents({"id": "ras_blocked"}) == 1
+    assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed", "resource_id": "ras_blocked"}) == 1
+    assert _notices(family) == []
+    family.notifications.delete_many({})
+    family.notifications.drop_index("test_block_notice")
+    ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))  # the client retries
+    assert [n["event_id"] for n in _notices(family)] == ["ras_blocked"]

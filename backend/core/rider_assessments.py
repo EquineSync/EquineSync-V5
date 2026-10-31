@@ -36,6 +36,7 @@ reads its ratings.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
@@ -43,6 +44,7 @@ from pymongo.errors import DuplicateKeyError
 
 from core import rider_rubric as rr
 
+logger = logging.getLogger("equinesync.rider_assessments")
 ASSESSMENTS = "rider_assessments"
 NOTE_LIMIT = 280
 REASON_LIMIT = 500
@@ -108,26 +110,35 @@ async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
     return bool(await db.guardian_links.find_one({"student_profile_id": sid, "guardian_user_id": me}, {"_id": 0, "id": 1}))
 
 
-async def has_verified_guardian(db, rider: Dict[str, Any]) -> bool:
-    """Whether the rider's student profile has a current verified guardian link (the lesson workspace's rule)."""
+async def _guardian_links(db, rider: Dict[str, Any]) -> List[Tuple[Dict[str, Any], Optional[str]]]:
+    """Each active guardian link of the rider's student profile, with why it fails the lesson workspace's
+    verified rule (None when it passes). Pending and ended links are not current guardians and are left out."""
     from datetime import datetime, timezone
     from core.minor_safety import (AUTHORITY_SCOPE_LESSON_PARTICIPATION, GUARDIAN_LINK_ACTIVE, WORKFLOW_LESSON_READY,
                                    _link_failure_reason, minor_status_for_student)
     sid, barn = rider.get("student_profile_id"), rider.get("barn_id")
     if not sid or not barn:
-        return False
+        return []
     student = await db.student_profiles.find_one({"id": sid, "barn_id": barn}, {"_id": 0})
     if (not student or student.get("deleted_at") or student.get("status") in {"deleted", "inactive", "archived"}
             or minor_status_for_student(student) == "adult"):
-        return False
+        return []
     now = datetime.now(timezone.utc)
     links = await db.guardian_links.find({"student_profile_id": sid, "status": GUARDIAN_LINK_ACTIVE,
                                           "$or": [{"barn_id": barn}, {"barn_id": None}, {"barn_id": {"$exists": False}}]},
                                          {"_id": 0}).to_list(100)
-    return any(link.get("consent_status") == "granted"
-               and not _link_failure_reason(link, student=student, barn_id=barn, workflow=WORKFLOW_LESSON_READY,
-                                            required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now)
-               for link in links)
+    out = []
+    for link in links:
+        reason = ("consent_not_granted" if link.get("consent_status") != "granted" else
+                  _link_failure_reason(link, student=student, barn_id=barn, workflow=WORKFLOW_LESSON_READY,
+                                       required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now))
+        out.append((link, reason))
+    return out
+
+
+async def has_verified_guardian(db, rider: Dict[str, Any]) -> bool:
+    """Whether the rider's student profile has a current verified guardian link (the lesson workspace's rule)."""
+    return any(reason is None for _, reason in await _guardian_links(db, rider))
 
 
 async def require_assessor(db, user, rider: Dict[str, Any]) -> str:
@@ -435,4 +446,64 @@ async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
         return {**await _full(db, rider), "reader": "guardian"}
     # The account that pays for an adult rider, or anyone else the lesson workspace lets see the rider.
     raise HTTPException(404, "Rider not found")
+
+
+NOTICE_PREFIX = "rider-assessment-signed"
+
+
+async def notify_guardians(db, user, signed: Dict[str, Any], *, request=None) -> Dict[str, List[str]]:
+    """Tell each verified guardian of a minor that an assessment was signed or corrected (lead, 31 Oct: an
+    in-app notice until a Messages guardian-thread send path exists). The notice names the minor and links
+    to the record; it carries none of the assessment. One notice per signed version and guardian, keyed on
+    _id, so a replay or a retry never tells anyone twice and a lost write is made good by the next replay.
+    A guardian whose link forbids it (suspended, disputed, expired, restricted, consent not granted) is
+    skipped, and the skip audited. A notice that cannot be written never undoes the signature."""
+    from core import audit
+    pa = _pa()
+    from core.tenancy import barn_filter
+    rider = await db.riders.find_one(barn_filter(user, {"id": signed["rider_id"]}), {"_id": 0}) or {}
+    out: Dict[str, List[str]] = {"notified": [], "skipped": [], "failed": []}
+    if not rider or not await pa._is_minor(db, user, rider):  # an early exit: an adult's profile has no guardian links here
+        return out
+    corrected = (signed.get("version") or 1) > 1
+    name = (rider.get("full_name") or "your rider").strip()
+    now = _te()._now()
+    for link, reason in await _guardian_links(db, rider):
+        guardian = str(link.get("guardian_user_id") or "")
+        if not guardian:
+            continue
+        if reason is not None:
+            out["skipped"].append(guardian)
+            await audit.record(action="rider_assessment.guardian_notice_skipped", user=user, request=request,
+                               resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
+                               metadata={"guardian_user_id": guardian, "reason": reason}, _db=db)
+            continue
+        notice = {
+            "id": f"{NOTICE_PREFIX}-{signed['id']}-{guardian}",
+            "user_id": guardian,
+            "barn_id": rider["barn_id"],
+            "event_id": signed["id"],
+            "event_type": "rider_assessment.corrected" if corrected else "rider_assessment.signed",
+            "category": "training",
+            "title": f"An assessment of {name} was {'corrected' if corrected else 'signed'}",
+            "summary": "Review it in EquineSync.",
+            "link": f"/my-assessments/{rider['id']}",
+            "link_label": "Review",
+            "task_id": None,
+            "subject_horse_ids": [],
+            "occurred_at": signed.get("signed_at") or now,
+            "read_at": None,
+            "created_at": now,
+        }
+        try:
+            # Keyed on _id, so two racing replays insert one notice; readers drop _id and use `id`.
+            await db.notifications.update_one({"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+            out["notified"].append(guardian)
+        except Exception:
+            logger.exception("rider assessment %s: guardian notice not written; a replay retries it", signed["id"])
+            out["failed"].append(guardian)
+            await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
+                               resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
+                               metadata={"guardian_user_id": guardian}, _db=db)
+    return out
 

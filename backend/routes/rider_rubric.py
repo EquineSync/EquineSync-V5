@@ -50,6 +50,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def record_assessment(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         rr.require_enabled()
         view, signed = await ra.record(db, user, rider_id, body)
+        await ra.notify_guardians(db, user, view, request=request)  # once per version: a replay retries a lost notice
         if not signed:  # a replay: the signature is already recorded
             return view
         await audit.record(action="rider_assessment.signed", user=user, request=request, resource_type="rider_assessment",
@@ -63,6 +64,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                  user=Depends(get_current_user)):
         rr.require_enabled()
         view, signed = await ra.correct(db, user, assessment_id, body)
+        await ra.notify_guardians(db, user, view, request=request)
         if not signed:
             return view
         await audit.record(action="rider_assessment.corrected", user=user, request=request, resource_type="rider_assessment",
