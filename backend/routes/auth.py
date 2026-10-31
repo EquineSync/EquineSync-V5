@@ -111,6 +111,21 @@ MODERN_STRIPE_PLAN_TIERS = {
 
 # ---------------- helpers ----------------
 
+
+def welcome_trial_line(user: dict, tier: str, tier_label: str, *, local_trial: bool, modern: bool) -> str:
+    """The welcome email's trial sentence (FF-35-R002). Only the legacy
+    marketplace tiers carry the local seven-day no-card trial; a modern plan's
+    trial is Stripe's, decided at checkout by the same rule (FD-2026-10-07-51)."""
+    if local_trial:
+        return (f"Your 7-day free trial of the {tier_label} tier starts now. "
+                "No card on file — we'll remind you before it ends.")
+    if modern:
+        from routes.subscriptions import trial_days_for
+        days = trial_days_for(user, tier, 0)
+        return (f"Your {days}-day free trial of the {tier_label} plan starts when you finish checkout."
+                if days else f"Finish checkout to start the {tier_label} plan.")
+    return ""
+
 def hash_pwd(p: str) -> str:
     return bcrypt.hashpw(p.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
@@ -681,11 +696,9 @@ def build_router(db) -> APIRouter:
                     "credentials check out. You'll have full read access in the "
                     "meantime — we'll email you the moment you're verified."
                 )
-            elif is_paid:
-                extra = (
-                    f"Your 7-day free trial of the {tier_label} tier starts now. "
-                    "No card on file — we'll remind you before it ends."
-                )
+            else:
+                extra = welcome_trial_line(user, chosen_tier, tier_label,
+                                           local_trial=bool(trial_expires_at), modern=is_modern_stripe_plan)
             html = f"""
             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
               <div style='font-family: Cormorant Garamond, serif; font-size: 32px; margin-bottom: 8px;'>Welcome to EquineSync.</div>
