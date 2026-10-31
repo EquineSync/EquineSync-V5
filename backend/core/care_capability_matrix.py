@@ -367,8 +367,9 @@ ACTIONS: Tuple[Action, ...] = (
                               "PATCH /api/horses/{horse_id}/staff-notes/{note_id}",
                               "POST /api/horses/{horse_id}/staff-notes/{note_id}/archive"),
            switched_authority="barn_scope.is_barn_staff in the horse's barn (a trainer only on horses assigned to "
-                              "them, leasee_grants.is_assigned_trainer); edit and archive: the note's author or "
-                              "barn_scope.is_barn_management",
+                              "them, leasee_grants.is_assigned_trainer), never staff who speak for the horse "
+                              "(care_item_instructions.speaks_for_horse) or are listed as its lessee, unless barn "
+                              "management; edit and archive: the note's author or barn_scope.is_barn_management",
            switched_writers=("horse_staff_notes",),
            on_note="Founder, 31 Oct 2026 15:21Z: notes held from the owner are written outside care notes. No "
                    "owner, AI, digest, export or provider path reads them. Each note keeps its history."),

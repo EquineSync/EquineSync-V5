@@ -41,7 +41,7 @@ export default function StaffNotesPanel({ horseId, userId, role, className = "" 
   }, [read, base]);
   useEffect(() => { load(); return () => { epoch.current += 1; }; }, [load]);
 
-  const send = async (call, done) => {
+  const send = async (call, done, refused) => {
     const current = scope.capture();
     if (scope.locked || !current()) return;
     setBusy(true); setMessage("");
@@ -52,10 +52,9 @@ export default function StaffNotesPanel({ horseId, userId, role, className = "" 
       await load();
     } catch (err) {
       if (!current()) return;
-      const code = err?.response?.data?.detail?.code;
-      setMessage(code === "staff_note_changed" ? "Someone changed this note since you opened it. Your text is kept; check the note and save again."
-        : problem(err, "The note was not saved. Try again."));
-      if (code === "staff_note_changed" || code === "staff_note_archived") await load();
+      const detail = err?.response?.data?.detail;
+      if (!refused?.(detail)) setMessage(problem(err, "The note was not saved. Try again."));
+      if (["staff_note_changed", "staff_note_archived", "staff_note_id_reused"].includes(detail?.code)) await load();
     } finally { setBusy(false); }
   };
 
@@ -63,10 +62,26 @@ export default function StaffNotesPanel({ horseId, userId, role, className = "" 
     e.preventDefault();
     if (!draft.trim()) return;
     send((config) => api.post(base, { request_id: draftId.current, text: draft }, config),
-      () => { setDraft(""); draftId.current = newRequestId(); });
+      () => { setDraft(""); draftId.current = newRequestId(); },
+      (detail) => {
+        if (detail?.code !== "staff_note_id_reused") return false;
+        // An earlier attempt was saved with other text: show the list, and this text saves as a new note.
+        draftId.current = newRequestId();
+        setMessage("An earlier version of this note was already saved; it is in the list. Your text is kept: save it again to add it.");
+        return true;
+      });
   };
+  // An edit names the version it was opened on. When someone else changed the note meanwhile, its current
+  // text is shown above the editor first; only then does a save go to that newer version.
   const saveEdit = (note) => send((config) => api.patch(`${base}/${encodeURIComponent(note.id)}`,
-    { version: note.version, text: editing.text }, config), () => setEditing(null));
+    { version: editing.version, text: editing.text }, config), () => setEditing(null),
+    (detail) => {
+      if (detail?.code !== "staff_note_changed" || !detail.note) return false;
+      if (detail.note.archived) { setEditing(null); setMessage("This note was archived meanwhile; your change was not saved."); return true; }
+      setEditing((e) => ({ ...e, version: detail.note.version, current: detail.note }));
+      setMessage("Someone changed this note since you opened it. Its current text is shown above yours; save again to replace it.");
+      return true;
+    });
   const archive = (note) => send((config) => api.post(`${base}/${encodeURIComponent(note.id)}/archive`,
     { version: note.version }, config), () => setEditing(null));
 
@@ -84,12 +99,15 @@ export default function StaffNotesPanel({ horseId, userId, role, className = "" 
           <textarea className={input} rows={2} maxLength={2000} value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)} data-testid="staff-note-text" /></label>
         <button type="submit" className="btn-primary disabled:opacity-40" disabled={busy || !draft.trim()} data-testid="staff-note-save">Save staff note</button>
       </form>}
-      {message && <p className="text-[13px] text-equine-ivory mb-3" role="status" data-testid="staff-note-message">{message}</p>}
+      <p className={message ? "text-[13px] text-equine-ivory mb-3" : "sr-only"} role="status" data-testid="staff-note-message">{message}</p>
       {state.rows && state.rows.length === 0 && <p className="text-[13px] text-equine-platinum/60" role="status">No staff notes for this horse.</p>}
       {(state.rows || []).map((note) => (
         <div key={note.id} className="py-3 hairline" data-testid={`staff-note-${note.id}`}>
           {editing?.id === note.id ? (
             <div className="space-y-2">
+              {editing.current && <div className="text-[13px] text-equine-platinum/80" data-testid="staff-note-current">
+                <span className="label-eyebrow">Now reads ({editing.current.written_by?.name || "barn staff"}'s note, changed {fmtDateTime(editing.current.updated_at)})</span>
+                <p className="text-equine-ivory whitespace-pre-wrap">{editing.current.text}</p></div>}
               <label className="block"><span className="sr-only">Edit staff note</span>
                 <textarea className={input} rows={2} maxLength={2000} value={editing.text} disabled={busy} onChange={(e) => setEditing({ ...editing, text: e.target.value })} data-testid="staff-note-edit-text" /></label>
               <div className="flex gap-3 text-[13px]">
@@ -101,8 +119,10 @@ export default function StaffNotesPanel({ horseId, userId, role, className = "" 
           <div className="text-[12.5px] text-equine-platinum/60 mt-0.5 flex flex-wrap gap-x-3">
             <span>{note.written_by?.name || "Barn staff"} · {fmtDateTime(note.created_at)}{note.version > 1 ? " · edited" : ""}</span>
             {mayChange(note) && editing?.id !== note.id && <>
-              <button type="button" className="text-equine-lilac" disabled={busy} onClick={() => setEditing({ id: note.id, text: note.text })}>Edit</button>
-              <button type="button" className="text-equine-lilac" disabled={busy} onClick={() => archive(note)}>Archive</button>
+              <button type="button" className="text-equine-lilac" disabled={busy} aria-label={`Edit the staff note from ${fmtDateTime(note.created_at)}`}
+                onClick={() => setEditing({ id: note.id, text: note.text, version: note.version, current: null })}>Edit</button>
+              <button type="button" className="text-equine-lilac" disabled={busy} aria-label={`Archive the staff note from ${fmtDateTime(note.created_at)}`}
+                onClick={() => archive(note)}>Archive</button>
             </>}
           </div>
         </div>

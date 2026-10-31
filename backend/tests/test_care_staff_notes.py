@@ -81,6 +81,30 @@ def test_owners_riders_guardians_and_other_barns_never_reach_a_note(audit):
         assert c.post(COMET, json={"request_id": "note-000002", "text": "x"}).status_code == 404, outsider["id"]
 
 
+def test_staff_who_speak_for_the_horse_or_lease_it_are_who_the_notes_are_kept_from(audit):
+    db = _seeded_db()
+    _write(db, MANAGER, request_id="note-000009")
+    comet = db.horses.rows[0]
+    comet["owner_id"] = "groom-1"  # a groom boarding her own horse where she works
+    assert _client(db, GROOM).get(COMET).status_code == 404
+    assert _write(db, GROOM, request_id="note-000010").status_code == 404
+    comet["owner_id"] = None
+    comet["lessee_user_ids"] = ["groom-1"]  # listed as leasing it, whatever the lease's state
+    assert _client(db, GROOM).get(COMET).status_code == 404
+    comet["lessee_user_ids"] = []
+    comet["secondary_owner_ids"] = ["own-rec-1"]  # a linked owner record whose person is the groom
+    db.seed("owners", [{"id": "own-rec-1", "barn_id": "barn-1", "user_id": "groom-1"}])
+    assert _client(db, GROOM).get(COMET).status_code == 404
+    comet["secondary_owner_ids"] = []
+    comet["trainer_id"] = "trainer-1"
+    comet["owner_id"] = "trainer-1"  # an assigned trainer who owns the horse
+    assert _client(db, TRAINER).get(COMET).status_code == 404
+    comet["owner_id"] = "manager-1"  # the barn's horses are often in management's name
+    assert _client(db, MANAGER).get(COMET).status_code == 200
+    comet["owner_id"] = None
+    assert _client(db, GROOM).get(COMET).status_code == 200  # no longer linked: reads as staff again
+
+
 def test_a_trainer_works_only_the_horses_assigned_to_them(audit):
     db = _seeded_db()
     assert _write(db, TRAINER, COMET).status_code == 200

@@ -6,6 +6,10 @@ owner's to read; a note the barn keeps from the owner is written here instead.
 
 - Barn staff of the horse's barn read and write them. A trainer does so only on
   horses assigned to them (founder, 31 Oct 13:39Z: "Only horses they train").
+- Staff who are also the horse's owner side (owner, linked owner record, a
+  minor owner's verified guardian) or listed as its lessee are the people the
+  notes are kept from, so they get the same 404. Barn management is not
+  excluded: the barn's own horses are often in a barn owner's name.
 - Only the note's author or barn management edits or archives a note. An edit
   says which version it changes, so two editors never overwrite each other.
 - Each note keeps its own history (written, every edit with the text it
@@ -71,7 +75,19 @@ async def _horse(db, user: Dict[str, Any], barn_id: str, horse_id: str) -> Dict[
     horse = await horse_for(db, user, barn_id, horse_id)
     if barn_scope.role_of(user) == "trainer" and not is_assigned_trainer(user, horse):
         raise HTTPException(404, "Horse not found")
+    if not barn_scope.is_barn_management(user) and await _kept_from(db, user, horse, barn_id):
+        raise HTTPException(404, "Horse not found")
     return horse
+
+
+async def _kept_from(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    """A staff member who speaks for the horse, or is listed as leasing it (active or not), is who the notes are for
+    keeping things from."""
+    from core import leasee_grants
+    from core.care_item_instructions import speaks_for_horse
+    if user["id"] in (horse.get(leasee_grants.HORSE_FIELD) or []):
+        return True
+    return await speaks_for_horse(db, user, horse, barn_id)
 
 
 def view(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -95,7 +111,7 @@ async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str,
 
 
 async def write(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body: Dict[str, Any],
-                now: Optional[datetime] = None) -> Dict[str, Any]:
+                now: Optional[datetime] = None, _retried: bool = False) -> Dict[str, Any]:
     if not isinstance(body, dict):
         raise _bad("The note must be an object.")
     request_id = body.get("request_id")
@@ -120,8 +136,10 @@ async def write(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body: 
     from pymongo.errors import DuplicateKeyError
     try:
         await db[COLLECTION].insert_one(dict(row))
-    except DuplicateKeyError:  # the same resend raced in
-        return await write(db, user=user, barn_id=barn_id, horse_id=horse_id, body=body, now=now)
+    except DuplicateKeyError:  # the same resend raced in: answer as a replay, once
+        if _retried:
+            raise
+        return await write(db, user=user, barn_id=barn_id, horse_id=horse_id, body=body, now=now, _retried=True)
     return {"note": view(row), "replayed": False}
 
 
