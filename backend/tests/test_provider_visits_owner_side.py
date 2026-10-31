@@ -124,11 +124,13 @@ def test_a_guardian_sees_the_providers_notes_exactly_as_the_direct_owner_does(cl
     assert guardian.json()["items"] == owner.json()["items"]
 
 
-def test_a_reader_off_the_owner_side_gets_no_notes(client, isolated_app_database, on):
+def test_a_refused_reader_off_the_owner_side_sees_no_visit_or_notes(client, isolated_app_database, on):
+    # Management and an active leasee are unchanged by this rule and still read this route (see
+    # test_management_access_is_unchanged); these are readers with no way in at all.
     db = seed(isolated_app_database)
     db.users.insert_one({"id": "os-vet2", "barn_id": BARN, "role": "veterinarian", "full_name": "Os-Vet2",
                          "email": "os-vet2@example.invalid", "email_verified": True,
-                         "account_status": "active", "role_status": "active"})
+                         "account_status": "active", "role_status": "active"})   # no assignment to the horse
     ROLES["os-vet2"] = "veterinarian"
     try:
         for uid in ("os-vet2", STRANGER, PAYER):                  # a vet with no part in the horse, a stranger, a payer
