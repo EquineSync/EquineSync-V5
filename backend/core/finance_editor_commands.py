@@ -207,6 +207,15 @@ def _register_action(router, db, get_current_user, adapter, action, route):
             for invoice in expected.get('invoices', []):
                 if invoice['id'] == parsed.target_id:
                     reject_duplicate_payment_reference(invoice, parsed.payload.evidence_reference)
+        if adapter == 'lesson_action' and action == 'reschedule':
+            # A refused time is a rejected command, never one left pending (core/lesson_reschedule_guard.py).
+            from core import lesson_reschedule_guard
+            selected = next((row for row in expected.get('lessons', []) if row.get('id') == parsed.target_id), None)
+            # Only for a lesson this user may move: another trainer's lesson is the route's 404, never a conflict answer.
+            if selected and not (selected.get('cancelled') or selected.get('completed') or selected.get('status') == 'cancelled') \
+                    and await lesson_reschedule_guard.in_scope(router, user, selected['id']):
+                await lesson_reschedule_guard.check(router, user, selected, parsed.payload.start_time,
+                                                    parsed.payload.duration_min or selected.get('duration_min'))
         if adapter == 'lesson_completion' and action == 'complete':
             from core import lesson_coverage_safety as coverage
             selected = next((row for row in expected.get('lessons', []) if row.get('id') == parsed.target_id), None)
@@ -250,7 +259,7 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         # Full sensitive responses are displayed only through the normal
         # authorized read path; the private command receipt holds an ack.
         if not isinstance(result, dict): result = {'ok': True}
-        return {'ok': True, **{k: result[k] for k in ('id', 'status', 'state', 'count', 'generated_count', 'held_count') if k in result}}
+        return {'ok': True, **{k: result[k] for k in ('id', 'status', 'state', 'count', 'generated_count', 'held_count', 'conflict_warnings') if k in result}}
     async def reconcile(user, context, claim):
         request_id = claim.get('request_id')
         async def completed(result):

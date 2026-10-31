@@ -15,6 +15,7 @@ import re
 
 from core import care_editor_commands
 
+import logging
 from datetime import datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -225,6 +226,15 @@ class LessonSubstitutionIn(BaseModel):
 class LessonCompleteIn(BaseModel):
     completed_at: Optional[str] = None
     notes: Optional[str] = None
+
+
+logger = logging.getLogger("equinesync.operations")
+
+# Manual reschedule (founder 2026-10-31T12:48Z): any conflict blocks a move to a future time.
+# Founder 2026-10-31T13:33Z, "Warn, allow the move": where the recheck cannot tell whether a
+# participant is free, the trainer is warned and the move goes ahead (AI proposals still block).
+UNKNOWN_BLOCKS = False
+PARTICIPANT_UNKNOWN = "participant_availability_unknown"
 
 
 class LessonRescheduleIn(BaseModel):
@@ -1187,8 +1197,67 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, "start_time must be an ISO-8601 date and time")
         if body.duration_min is not None and (body.duration_min <= 0 or body.duration_min > 480):
             raise HTTPException(422, "duration_min must be between 1 and 480")
-        return await _move_lesson(scope, existing, start_time=body.start_time, duration_min=body.duration_min,
-                                  reason=body.reason, user=user, request=request)
+        checked = await _reschedule_conflicts(user, existing, body.start_time, body.duration_min or existing.get("duration_min"))
+        moved = await _move_lesson(scope, existing, start_time=checked["start_time"], duration_min=body.duration_min,
+                                   reason=body.reason, user=user, request=request)
+        return {**moved, "conflict_warnings": checked["warnings"]} if checked["warnings"] else moved
+
+    async def _reschedule_conflicts(user, existing, start_time, duration_min):
+        """Founder 2026-10-31T12:48Z: a move to a future time is refused when the shared
+        recheck (core/lesson_conflicts.py) finds any conflict: a trainer, horse or rider
+        already booked, an arena clash, or guardian agreement needed. No override, as for
+        AI-applied proposals. A move to a time already past is a correction and is not checked.
+
+        Where the recheck cannot tell whether a participant is free (a session that day with no
+        time, a time stored without a zone, no trainer recorded), the move goes ahead with that as
+        a warning (founder 2026-10-31T13:33Z). Returns the start to store: a
+        wall-clock time is stored with the barn's offset. The check and the write are separate
+        steps, as on the AI apply path; the write's compare-and-set covers the lesson itself."""
+        from core.barn_clock import barn_zone
+        from core import lesson_arena
+        barn_id = resolve_barn_id(user)
+        zone = await barn_zone(db, barn_id)
+        parsed = datetime.fromisoformat(start_time.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:  # a wall-clock time at the barn, as stored lessons are read
+            start = parsed.replace(tzinfo=zone)
+            if start.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None) != parsed:
+                raise HTTPException(422, "That local time does not exist at the barn (a clock change). Choose another time.")
+            if start.utcoffset() != parsed.replace(tzinfo=zone, fold=1).utcoffset():
+                raise HTTPException(422, "That local time happens twice at the barn (a clock change). Give the time with its offset.")
+            stored = start.isoformat()
+        else:
+            start, stored = parsed.astimezone(zone), start_time
+        if start <= datetime.now(timezone.utc):
+            return {"start_time": stored, "warnings": []}
+        minutes = duration_min if isinstance(duration_min, int) and not isinstance(duration_min, bool) and duration_min > 0 else 60
+        end = start + timedelta(minutes=minutes)
+        if end.date() != start.date():
+            raise HTTPException(422, "Choose a time that ends on the same local day, so its conflicts can be checked.")
+        booked = await lesson_arena.booked_arenas(db, barn_id, [existing])
+        arena_data = {"date": start.date().isoformat(), "start_time": start.strftime("%H:%M"), "end_time": end.strftime("%H:%M"),
+                      "arena_name": booked.get(existing["id"]) or existing.get("location_name") or "", "booking_mode": "exclusive"}
+        # A lesson recorded under trainer_user_id only is that trainer's (as _session_scope reads it).
+        subject = {**existing, "trainer_id": existing.get("trainer_id") or existing.get("trainer_user_id")}
+        result = await schedule_change_context(user, subject, arena_data, action="lesson.reschedule")
+        # Founder 2026-10-31T14:05Z: a failed availability read warns like missing data, and is
+        # logged so a recurring failure is visible (the trainer sees only the warning).
+        read = (result.get("version_material") or {}).get("participants") or {}
+        if read.get("read") == "unavailable" or read.get("truncated"):
+            logger.warning("lesson reschedule %s: participant availability %s; the reschedule check continued",
+                           existing["id"], "could not be read" if read.get("read") == "unavailable" else "was truncated")
+        blocking = [b for b in result["blockers"] if UNKNOWN_BLOCKS or b != PARTICIPANT_UNKNOWN]
+        if blocking:
+            raise HTTPException(409, {"code": "lesson_conflict_review_required",
+                                      "message": "This time has a conflict. Resolve it or choose another time; it cannot be overridden.",
+                                      "blockers": blocking, "guardian": result["guardian"], "arena": result["arena"],
+                                      "participants": result["participants"]})
+        return {"start_time": stored, "warnings": [b for b in result["blockers"] if b not in blocking]}
+
+    async def _reschedule_in_scope(user, lesson_id):
+        return bool(await db.lessons.find_one(await _session_scope(user, lesson_id), {"_id": 0, "id": 1}))
+
+    from core import lesson_reschedule_guard
+    lesson_reschedule_guard.attach(router, _reschedule_conflicts, _reschedule_in_scope)
 
     async def _move_lesson(scope, existing, *, start_time, duration_min, reason, user, request, provenance=None):
         """The one lesson move: compare-and-set on the lesson as read, the time kept in
@@ -2074,7 +2143,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     register_service_editors(router,db,get_current_user,create_sr,approve_sr,decline_sr,ServiceRequestIn,DeclineSRBody,_validate_service_request)
     # Review creates only a scheduling agreement proposal; existing lesson and
     # arena owners retain every calendar/approval/communication action.
-    async def schedule_change_context(actor, lesson, arena_data):
+    async def schedule_change_context(actor, lesson, arena_data, *, action="lesson.change_proposal"):
         rider = await db.riders.find_one(barn_filter(actor, {"id": lesson.get("rider_id")}), {"_id": 0})
         students = await _students_for_subjects(user=actor, student_profile_id=lesson.get("student_profile_id"), rider=rider)
         if not students:
@@ -2084,7 +2153,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # One recheck for the proposal context, the AI apply path and (when adopted) /reschedule.
         from core import lesson_conflicts
         result = await lesson_conflicts.recheck(db, actor, lesson, arena_data, students=students, scope_reference=scope,
-                                                policy_version=policy, action="lesson.change_proposal")
+                                                policy_version=policy, action=action)
         result["version_material"] = {"rider": rider, **result["version_material"]}
         return result
 
