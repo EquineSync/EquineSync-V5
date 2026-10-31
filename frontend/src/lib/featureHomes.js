@@ -15,7 +15,7 @@ const HOMES = [
   "/performance-analytics", "/ai-automation", "/integrations", "/mobile-readiness",
   "/audit-log", "/reports", "/owner-portal", "/lesson-packages", "/owner-documents",
   "/profile", "/account", "/settings", "/support", "/barn-access", "/horse-moves",
-  "/add-people", "/service-provider/invoices", "/setup/facility", "/horse-stays", "/maintenance",
+  "/add-people", "/service-provider/invoices", "/setup/facility", "/horse-stays", "/maintenance", "/rider-assessments",
 ];
 const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents" };
 
