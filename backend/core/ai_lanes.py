@@ -37,9 +37,9 @@ def _admitted() -> List[Dict[str, Any]]:
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
     from core import ai_day_plan, ai_horse_week, ai_lesson_prep
-    from core import ai_equipment_comparison
+    from core import ai_equipment_comparison, ai_training_log
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log"})
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -93,6 +93,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the trainer who asked, privately", "roles": sorted(ai_lesson_prep.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_lesson_prep.FEATURE,
          "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-38-R011, Trainer package T2 (founder B20, 27 Oct 2026).
+        {"id": "training_log_draft", "label": "Training log from your words",
+         "task": "Turn the trainer's typed or dictated words about one session into the training form's text fields (date, discipline, exercises, notes, homework). A young rider's name is withheld. Never a rating, safety stop, suitability or owner sharing.",
+         "source_types": ["training_log"], "tools": [], "output_schema": "training form text fields",
+         "reviewer": "the trainer, who saves the form", "roles": sorted(ai_training_log.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "form_prefill_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_training_log.FEATURE,
+         "manual_path": "/training", "entry": "/training"},
         # FF-38-R011, Owner package O1 (founder B20/B25/B26c, 27 Oct 2026).
         {"id": "horse_week_summary", "label": "Your horse's week",
          "task": "Summarize the last seven days of what the owner already sees about their horse (shared training, published updates, owner-safe health sections, document titles) into short points, each citing its records, with a not-medical-advice notice.",
@@ -138,7 +145,7 @@ NOT_ADMITTED = (
     # FF-38-R011: the Trainer, Barn Operations and Owner packages are approved
     # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
     # becomes its own lane above as it is built; the family itself never does.
-    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T2 to T4 (T1 is lesson_prep_summary)"),
+    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T3 and T4 (T1 is lesson_prep_summary, T2 is training_log_draft)"),
     _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 to B4 (B1 is day_plan_summary)"),
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
             "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
@@ -288,6 +295,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_features, ai_lesson_prep
             if not ai_features.enabled(ai_lesson_prep.FEATURE):
                 state, reason = "not_activated", "This optional lane is off here. The lesson list remains available."
+        if lane["id"] == "training_log_draft":
+            from core import ai_training_log
+            if not ai_training_log.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The training form remains available."
         if lane["id"] == "day_plan_summary":
             from core import ai_day_plan, ai_features
             if not ai_features.enabled(ai_day_plan.FEATURE):

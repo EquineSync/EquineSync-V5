@@ -34,6 +34,7 @@ WATCH = "watch"
 ASSISTANT_DAY_PLAN = "assistant_day_plan"  # B1, core/ai_day_plan.py
 ASSISTANT_LESSON_PREP = "assistant_lesson_prep"  # T1, core/ai_lesson_prep.py
 ASSISTANT_HORSE_WEEK = "assistant_horse_week"  # O1, core/ai_horse_week.py
+ASSISTANT_TRAINING_LOG = "assistant_training_log"  # T2, core/ai_training_log.py
 # FF-48-R002 (founder A21, 27 Oct 2026): iOS on-device dictation into typed
 # voice transcripts (routes/ai_voice_capture.py, Voice/DictationPlugin.swift).
 VOICE_CAPTURE = "voice_capture"

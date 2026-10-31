@@ -1,0 +1,75 @@
+import React, { useEffect, useRef, useState } from "react";
+import { useAuth } from "../context/AuthContext";
+import { api } from "../lib/api";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+
+// FF-38-R011, Trainer package T2: draft the training form from the trainer's own words.
+// The server answers 404 while AI_FEATURES=assistant_training_log is off; then nothing shows.
+// It only fills the form. The trainer reviews and saves; owner sharing, rating, safety stop
+// and suitability are never drafted.
+const ROOT = "/ai/training-log";
+const FIELDS = ["date", "discipline", "exercises", "notes", "homework"];
+const newId = () => globalThis.crypto?.randomUUID?.() || `training-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+export default function TrainingLogDraft({ horseId, fill }) {
+  const { user } = useAuth() || {};
+  const [may, setMay] = useState(false);
+  const [words, setWords] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const pending = useRef(null);
+  // A barn or account change drops any draft in flight (its answer is for the old context).
+  const scope = useOperationalContext(() => { pending.current = null; setMay(false); setMessage(""); });
+  const trainer = user?.role === "trainer";
+  const horse = horseId && horseId !== "__none__" ? horseId : null;
+
+  useEffect(() => {
+    let live = true;
+    setMay(false);
+    if (!trainer || !horse) return undefined;
+    api.get(`${ROOT}/capabilities`, { ...scope.requestConfig, params: { horse_id: horse } })
+      .then(r => { if (live) setMay(Boolean(r.data?.enabled && r.data?.configured && r.data?.may_draft)); })
+      .catch(() => { if (live) setMay(false); });
+    return () => { live = false; };
+  }, [trainer, horse, scope.requestConfig]);
+
+  if (!may) return null;
+  const draft = async () => {
+    if (busy || words.trim().length < 3) return;
+    // One request id per set of words, kept until it answers, so a retry never makes a second draft.
+    if (!pending.current || pending.current.words !== words || pending.current.horse !== horse) {
+      pending.current = { id: newId(), words, horse };
+    }
+    setBusy(true);
+    const current = scope.capture();
+    try {
+      const { data } = await api.post(`${ROOT}/prepare`, { request_id: pending.current.id, horse_id: horse, words }, scope.requestConfig);
+      if (!current()) return;
+      if (data?.saved !== false || data?.owner_visible !== false || data?.draft?.horse_id !== horse) throw new Error("Draft mismatch");
+      pending.current = null;
+      const values = Object.fromEntries(FIELDS.filter(key => data.draft[key]).map(key => [key, data.draft[key]]));
+      fill(values);
+      setMessage(Object.keys(values).length
+        ? "Filled from your words. Check every field before saving. Sharing with the owner stays off."
+        : "Nothing could be drafted from those words. Fill in the form by hand.");
+    } catch (error) {
+      if (!current()) return;
+      const status = error?.response?.status;
+      setMessage(status === 503 ? "AI drafting is not configured here. Fill in the form by hand."
+        : status === 409 ? "That draft request changed. Edit your words and try again."
+        : "No draft was made. Fill in the form by hand.");
+      if (status && status !== 503) pending.current = null;
+    } finally {
+      if (current()) setBusy(false);
+    }
+  };
+  return <div className="mb-4 space-y-2" aria-label="Draft from your words">
+    <label className="block text-[13px]">Describe the session in your own words
+      <textarea className="w-full" rows={3} maxLength={6000} value={words} onChange={e => setWords(e.target.value)}
+        placeholder="Flatwork 40 min, worked on transitions…" />
+    </label>
+    <button type="button" disabled={busy || words.trim().length < 3} onClick={draft}>{busy ? "Drafting…" : "Draft the form"}</button>
+    <p className="text-[12px]">A young rider's name is left out of what is sent. Nothing is saved until you save the session.</p>
+    {message && <p role="status">{message}</p>}
+  </div>;
+}

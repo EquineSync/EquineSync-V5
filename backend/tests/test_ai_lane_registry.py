@@ -40,10 +40,11 @@ def lanes_for(role, *, extractor=None, env=ON, usage_env=None):
 def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "horse_week_summary", "agreement_explanation",
+                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "training_log_draft", "horse_week_summary", "agreement_explanation",
                           "equipment_comparison"}
     assert set(by_id["horse_week_summary"]["roles"]) == {"horse_owner"}  # O1: owners with paid coverage (B26c)
     assert set(by_id["lesson_prep_summary"]["roles"]) == {"trainer"}  # T1: the lesson's own trainer only
+    assert set(by_id["training_log_draft"]["roles"]) == {"trainer"}  # T2: trainers, for horses they may read
     # FF-38-R011 B1 (founder B23): barn owners and managers, and grooms for their own tasks.
     assert set(by_id["day_plan_summary"]["roles"]) == {"admin", "barn_owner", "barn_manager", "groom"}
     for lane in ("inventory_supply", "work_task_repair"):
@@ -81,7 +82,7 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
         assert family in names
     assert registry["role_experiences"] == {
         # A trainer may ask about an agreement they are party to (founder 28 Oct 2026).
-        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "agreement_explanation",
+        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "training_log_draft", "agreement_explanation",
                     "equipment_comparison"],
         "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
                  "shift_briefing", "day_plan_summary", "agreement_explanation", "equipment_comparison"],
