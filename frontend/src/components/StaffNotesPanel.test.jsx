@@ -1,0 +1,76 @@
+// Owner transparency T3: staff notes live outside care notes and only barn staff see them.
+import React from 'react';
+import {fireEvent,render,screen,waitFor} from '@testing-library/react';
+let mockActor={id:'groom-1',role:'groom',barn_id:'barn'};
+jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));
+jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn(),post:jest.fn(),patch:jest.fn()},activeBarn:{get:()=>mockActor.barn_id}}));
+import {api} from '../lib/api';
+import StaffNotesPanel from './StaffNotesPanel';
+
+const note=(over={})=>({id:'n1',text:'Kicks when girthed fast',version:1,created_at:'2026-10-31T08:00:00Z',
+  written_by:{user_id:'groom-1',name:'Groom One'},...over});
+const err=(status,detail)=>Object.assign(new Error('x'),{response:{status,data:{detail}}});
+beforeEach(()=>{jest.clearAllMocks();mockActor={id:'groom-1',role:'groom',barn_id:'barn'};});
+
+test('the panel says the owner never sees these and lists the notes',async()=>{
+  api.get.mockResolvedValue({data:{items:[note()]}});
+  render(<StaffNotesPanel horseId='h1' userId='groom-1' role='groom'/>);
+  expect(await screen.findByTestId('staff-note-n1')).toHaveTextContent('Kicks when girthed fast');
+  expect(screen.getByTestId('staff-notes')).toHaveTextContent('the owner never sees these');
+  expect(api.get).toHaveBeenCalledWith('/horses/h1/staff-notes',expect.anything());
+});
+
+test('left out when the server does not offer staff notes',async()=>{
+  for(const status of [403,404]){
+    api.get.mockRejectedValueOnce(err(status));
+    const {container,unmount}=render(<StaffNotesPanel horseId='h1' userId='groom-1' role='groom'/>);
+    await waitFor(()=>expect(api.get).toHaveBeenCalled());
+    await waitFor(()=>expect(container).toBeEmptyDOMElement());
+    unmount();jest.clearAllMocks();
+  }
+});
+
+test('a saved note keeps one request id across a resend and a new one after saving',async()=>{
+  api.get.mockResolvedValue({data:{items:[]}});
+  api.post.mockRejectedValueOnce(err(500)).mockResolvedValue({data:{note:note(),replayed:false}});
+  render(<StaffNotesPanel horseId='h1' userId='groom-1' role='groom'/>);
+  fireEvent.change(await screen.findByTestId('staff-note-text'),{target:{value:'Kicks when girthed fast'}});
+  fireEvent.click(screen.getByTestId('staff-note-save'));
+  expect(await screen.findByTestId('staff-note-message')).toHaveTextContent('not saved');
+  expect(screen.getByTestId('staff-note-text')).toHaveValue('Kicks when girthed fast');  // nothing typed is lost
+  fireEvent.click(screen.getByTestId('staff-note-save'));
+  await waitFor(()=>expect(screen.getByTestId('staff-note-text')).toHaveValue(''));
+  const [first,second]=api.post.mock.calls.map(c=>c[1].request_id);
+  expect(first).toBe(second);
+  api.post.mockResolvedValue({data:{note:note({id:'n2'}),replayed:false}});
+  fireEvent.change(screen.getByTestId('staff-note-text'),{target:{value:'Another'}});
+  fireEvent.click(screen.getByTestId('staff-note-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[2][1].request_id).not.toBe(first);
+});
+
+test('only the author or management sees edit and archive',async()=>{
+  api.get.mockResolvedValue({data:{items:[note({written_by:{user_id:'someone-else',name:'Other'}})]}});
+  const {unmount}=render(<StaffNotesPanel horseId='h1' userId='groom-1' role='groom'/>);
+  await screen.findByTestId('staff-note-n1');
+  expect(screen.queryByText('Edit')).toBeNull();
+  unmount();
+  render(<StaffNotesPanel horseId='h1' userId='manager-1' role='barn_manager'/>);
+  await screen.findByTestId('staff-note-n1');
+  expect(screen.getByText('Edit')).toBeInTheDocument();
+  expect(screen.getByText('Archive')).toBeInTheDocument();
+});
+
+test('a stale edit is refused, keeps the typed text and reloads the note',async()=>{
+  api.get.mockResolvedValueOnce({data:{items:[note()]}}).mockResolvedValue({data:{items:[note({version:2,text:'Changed by the manager'})]}});
+  api.patch.mockRejectedValueOnce(err(409,{code:'staff_note_changed'}));
+  render(<StaffNotesPanel horseId='h1' userId='groom-1' role='groom'/>);
+  await screen.findByTestId('staff-note-n1');
+  fireEvent.click(screen.getByText('Edit'));
+  fireEvent.change(screen.getByTestId('staff-note-edit-text'),{target:{value:'My edit'}});
+  fireEvent.click(screen.getByText('Save changes'));
+  expect(await screen.findByTestId('staff-note-message')).toHaveTextContent('Someone changed this note');
+  expect(api.patch).toHaveBeenCalledWith('/horses/h1/staff-notes/n1',{version:1,text:'My edit'},expect.anything());
+  expect(screen.getByTestId('staff-note-edit-text')).toHaveValue('My edit');
+  await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
+});

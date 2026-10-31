@@ -359,6 +359,19 @@ ACTIONS: Tuple[Action, ...] = (
            on_note="Counts of recorded care, daily checks (by check and recorded status) and provider visits by "
                    "barn day, with the window, the dates and coverage. Never a score, a conclusion from missing "
                    "records, or a record's text."),
+    Action("staff_notes", "FF-11", ("FF-11-R005",),
+           "Staff notes on a horse, kept outside care notes", HELD,
+           reason="Off here. Every care note is the owner's to read; there is no staff-only note yet.",
+           prerequisites=("environment_switch",), switch="core.care_staff_notes",
+           switched_routes=_r("GET /api/horses/{horse_id}/staff-notes", "POST /api/horses/{horse_id}/staff-notes",
+                              "PATCH /api/horses/{horse_id}/staff-notes/{note_id}",
+                              "POST /api/horses/{horse_id}/staff-notes/{note_id}/archive"),
+           switched_authority="barn_scope.is_barn_staff in the horse's barn (a trainer only on horses assigned to "
+                              "them, leasee_grants.is_assigned_trainer); edit and archive: the note's author or "
+                              "barn_scope.is_barn_management",
+           switched_writers=("horse_staff_notes",),
+           on_note="Founder, 31 Oct 2026 15:21Z: notes held from the owner are written outside care notes. No "
+                   "owner, AI, digest, export or provider path reads them. Each note keeps its history."),
     Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
            "Care instructions from a recommended supplement, medication or feed", HELD,
            reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "
