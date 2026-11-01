@@ -52,3 +52,18 @@ test('release all asks first and sends the count it showed; a changed list says 
   await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/care/legacy-notes/release-all',expect.objectContaining({expected_count:2,ids:['e1','c1']})));
   expect(await screen.findByTestId('legacy-notes-message')).toHaveTextContent('The list changed');
 });
+
+
+test('a move that did not finish is shown apart, finished or sent back',async()=>{
+  const stale={...event,id:'e9',move_started:{by:'First Manager',at:'2026-10-31T08:00:00+00:00'}};
+  api.get.mockResolvedValue(list([],{stale_moves:[stale]}));
+  render(<LegacyNotesReview/>);
+  expect(await screen.findByTestId('legacy-stale-e9')).toHaveTextContent('by First Manager');
+  expect(screen.queryByTestId('legacy-notes-release-all')).toBeNull();  // nothing else to review
+  api.post.mockResolvedValueOnce({data:{state:'moved'}});
+  fireEvent.click(screen.getByTestId('legacy-stale-resume-e9'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/care/legacy-notes/event/e9/resume-move',expect.objectContaining({request_id:expect.any(String)})));
+  api.post.mockResolvedValueOnce({data:{state:'under_review'}});
+  fireEvent.click(await screen.findByTestId('legacy-stale-back-e9'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/care/legacy-notes/event/e9/release-claim',expect.anything()));
+});

@@ -333,3 +333,203 @@ def test_events_no_owner_sees_are_not_listed_and_event_labels_read_as_words(_req
         assert not {"e-nohorse", "e-tenant"} & {i["id"] for i in items}
         assert next(i for i in items if i["id"] == "e-turnout")["texts"] == {"Notes": "PRIVATE older event note"}
     run(check)
+
+
+# ---------------- moves that did not finish (lead, 1 Nov 2026) ----------------
+
+MOVER = {"id": "mgr0", "role": "barn_manager", "barn_id": "barn", "full_name": "First Manager"}
+LONG_AGO = "2026-10-31T08:00:00+00:00"
+
+
+async def crashed_move(db, at=LONG_AGO, wrote_first=True, lease_at=None):
+    """The state a real crash leaves: e-turnout (two horses) claimed by mgr0's move, its lease never released, and
+    the first horse's staff note written with the move's own text, or none."""
+    from core import care_note_review, care_staff_notes
+    marker = {"state": "moved", "pending": True, "staff_note_ids": [], "by": {"user_id": "mgr0", "name": "First Manager"},
+              "at": at, "request_id": "mov-crashed1", "writers": ["mgr0"],
+              "lease": {"request_id": "mov-crashed1", "user_id": "mgr0", "at": lease_at or at}}
+    await db.task_events.update_one({"id": "e-turnout"}, {"$set": {"notes_review": marker}})
+    if wrote_first:
+        row = await db.task_events.find_one({"id": "e-turnout"}, {"_id": 0})
+        text = care_note_review._staff_note_text("event", row, care_note_review._texts_and_times("event", row)[0])
+        await care_staff_notes.write(db, user=MOVER, barn_id="barn", horse_id="h1",
+                                     body={"request_id": care_note_review._move_note_request_id("e-turnout", "mov-crashed1"),
+                                           "text": text})
+
+
+def test_an_unfinished_move_is_listed_apart_and_never_as_a_note_to_review(_require_mongo, on):
+    async def check(db):
+        await seed(db)
+        await crashed_move(db)
+        async with app_for(db, MANAGER) as client:
+            body = (await client.get("/api/care/legacy-notes")).json()
+        assert "e-turnout" not in {i["id"] for i in body["items"]}
+        [stale] = body["stale_moves"]
+        assert stale["id"] == "e-turnout" and stale["move_started"] == {"by": "First Manager", "at": LONG_AGO}
+        assert [h["name"] for h in stale["horses"]] == ["Comet", "Juno"]
+    run(check)
+
+
+def test_a_move_still_finishing_is_neither_listed_nor_touched(_require_mongo, on):
+    async def check(db):
+        await seed(db)
+        await crashed_move(db, at=datetime.now(timezone.utc).isoformat())
+        async with app_for(db, MANAGER) as client:
+            assert (await client.get("/api/care/legacy-notes")).json()["stale_moves"] == []
+            for action in ("resume-move", "release-claim"):
+                r = await client.post(f"/api/care/legacy-notes/event/e-turnout/{action}", json={"request_id": "fix-000001"})
+                assert r.status_code == 409 and r.json()["detail"]["code"] == "legacy_note_move_not_stale", action
+    run(check)
+
+
+def test_resume_finishes_the_move_without_a_second_copy_and_tells_the_owner_nothing(_require_mongo, on):
+    async def check(db):
+        await seed(db)
+        await crashed_move(db)
+        async with app_for(db, MANAGER) as client:
+            r = await client.post("/api/care/legacy-notes/event/e-turnout/resume-move", json={"request_id": "fix-000002"})
+            assert r.status_code == 200, r.text
+            assert (await client.get("/api/care/legacy-notes")).json()["stale_moves"] == []
+        notes = await db.horse_staff_notes.find({"archived": None}).to_list(10)
+        assert sorted(n["horse_id"] for n in notes) == ["h1", "h2"]  # the first horse's note kept, the second written
+        event = await db.task_events.find_one({"id": "e-turnout"}, {"_id": 0})
+        assert "pending" not in event["notes_review"] and len(event["notes_review"]["staff_note_ids"]) == 2
+        assert event["notes_review"]["resumed"]["by"]["user_id"] == "mgr"
+        assert await db.audit_log.count_documents({"action": "care.legacy_note.move_resumed"}) == 1
+        assert not await db.notifications.count_documents({})
+        seen = task_engine.owner_timeline_view(event, show_notes=True)
+        assert "notes_state" not in seen and "notes_review" not in seen and "PRIVATE" not in str(seen)
+    run(check)
+
+
+def test_back_to_the_list_drops_the_claim_and_archives_the_copy(_require_mongo, on):
+    async def check(db):
+        await seed(db)
+        await crashed_move(db)
+        async with app_for(db, MANAGER) as client:
+            r = await client.post("/api/care/legacy-notes/event/e-turnout/release-claim", json={"request_id": "fix-000003"})
+            assert r.status_code == 200 and r.json() == {"state": "under_review", "staff_notes_archived": 1}
+            body = (await client.get("/api/care/legacy-notes")).json()
+        assert "e-turnout" in {i["id"] for i in body["items"]} and body["stale_moves"] == []
+        assert not await db.horse_staff_notes.count_documents({"archived": None})
+        event = await db.task_events.find_one({"id": "e-turnout"}, {"_id": 0})
+        assert "notes_review" not in event
+        assert task_engine.owner_timeline_view(event, show_notes=True)["notes_state"] == "under_review"
+        assert await db.audit_log.count_documents({"action": "care.legacy_note.move_claim_released"}) == 1
+    run(check)
+
+
+def test_resume_refuses_when_a_horse_left_and_the_claim_can_still_go_back(_require_mongo, on):
+    async def check(db):
+        await seed(db)
+        await crashed_move(db, wrote_first=False)
+        await db.horses.update_one({"id": "h2"}, {"$set": {"barn_id": "elsewhere"}})
+        async with app_for(db, MANAGER) as client:
+            r = await client.post("/api/care/legacy-notes/event/e-turnout/resume-move", json={"request_id": "fix-000004"})
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "legacy_note_horse_unavailable"
+            assert not await db.audit_log.count_documents({"action": "care.legacy_note.move_resumed"})
+            back = await client.post("/api/care/legacy-notes/event/e-turnout/release-claim", json={"request_id": "fix-000005"})
+            assert back.status_code == 200
+        assert not await db.horse_staff_notes.count_documents({})
+    run(check)
+
+
+def test_only_barn_management_handles_an_unfinished_move(_require_mongo, on):
+    async def check(db):
+        await seed(db)
+        await crashed_move(db)
+        async with app_for(db, GROOM) as client:
+            for action in ("resume-move", "release-claim"):
+                r = await client.post(f"/api/care/legacy-notes/event/e-turnout/{action}", json={"request_id": "fix-000006"})
+                assert r.status_code == 403, action
+        assert (await db.task_events.find_one({"id": "e-turnout"}))["notes_review"]["pending"] is True
+    run(check)
+
+
+def test_sending_back_is_refused_once_the_fourteen_days_have_passed(_require_mongo, on, monkeypatch):
+    """Review of #871: past the 14 days a sent-back note would go straight to the owner; finish the move instead."""
+    from core import care_note_review
+    async def check(db):
+        await seed(db)
+        await crashed_move(db)
+        monkeypatch.setattr(care_note_review, "_auto_released", lambda now=None: True)
+        async with app_for(db, MANAGER) as client:
+            assert [m["id"] for m in (await client.get("/api/care/legacy-notes")).json()["stale_moves"]] == ["e-turnout"]
+            back = await client.post("/api/care/legacy-notes/event/e-turnout/release-claim", json={"request_id": "fix-000010"})
+            assert back.status_code == 409 and back.json()["detail"]["code"] == "legacy_note_send_back_past_release"
+            assert (await client.post("/api/care/legacy-notes/event/e-turnout/resume-move",
+                                      json={"request_id": "fix-000011"})).status_code == 200
+        event = await db.task_events.find_one({"id": "e-turnout"}, {"_id": 0})
+        assert event["notes_review"]["state"] == "moved" and "pending" not in event["notes_review"]
+        assert "PRIVATE" not in str(task_engine.owner_timeline_view(event, show_notes=True))
+    run(check)
+
+
+def test_one_manager_at_a_time_holds_an_unfinished_move(_require_mongo, on):
+    async def check(db):
+        await seed(db)
+        await crashed_move(db, lease_at=datetime.now(timezone.utc).isoformat())  # someone is finishing it right now
+        async with app_for(db, MANAGER) as client:
+            for action in ("resume-move", "release-claim"):
+                r = await client.post(f"/api/care/legacy-notes/event/e-turnout/{action}", json={"request_id": "fix-000012"})
+                assert r.status_code == 409 and r.json()["detail"]["code"] == "legacy_note_move_in_hand", action
+        assert not await db.audit_log.count_documents({})
+        assert await db.horse_staff_notes.count_documents({}) == 1  # nothing written meanwhile
+    run(check)
+
+
+def test_a_resume_reuses_notes_any_earlier_writer_left(_require_mongo, on):
+    """A second manager resumed, wrote h2 and stopped; a third resumes: no copy is written twice."""
+    from core import care_note_review, care_staff_notes
+    async def check(db):
+        await seed(db)
+        await crashed_move(db)
+        await db.task_events.update_one({"id": "e-turnout"}, {"$addToSet": {"notes_review.writers": "mgr2"}})
+        row = await db.task_events.find_one({"id": "e-turnout"}, {"_id": 0})
+        text = care_note_review._staff_note_text("event", row, care_note_review._texts_and_times("event", row)[0])
+        await care_staff_notes.write(db, user={**MOVER, "id": "mgr2"}, barn_id="barn", horse_id="h2",
+                                     body={"request_id": care_note_review._move_note_request_id("e-turnout", "mov-crashed1"),
+                                           "text": text})
+        async with app_for(db, MANAGER) as client:
+            r = await client.post("/api/care/legacy-notes/event/e-turnout/resume-move", json={"request_id": "fix-000013"})
+            assert r.status_code == 200, r.text
+        notes = await db.horse_staff_notes.find({"archived": None}).to_list(10)
+        assert sorted((n["horse_id"], n["written_by"]["user_id"]) for n in notes) == [("h1", "mgr0"), ("h2", "mgr2")]
+        assert sorted(r.json()["staff_note_ids"]) == sorted(n["id"] for n in notes)
+    run(check)
+
+
+def test_the_original_moves_resend_replays_after_a_resume_and_is_refused_after_a_send_back(_require_mongo, on):
+    async def check(db):
+        await seed(db)
+        await crashed_move(db)
+        async with app_for(db, MANAGER) as client:
+            assert (await client.post("/api/care/legacy-notes/event/e-turnout/resume-move",
+                                      json={"request_id": "fix-000014"})).status_code == 200
+        async with app_for(db, MOVER) as client:  # the first manager's client retries its original move
+            again = await client.post("/api/care/legacy-notes/event/e-turnout/move", json={"request_id": "mov-crashed1"})
+        assert again.status_code == 200 and again.json()["replayed"] is True
+        assert await db.horse_staff_notes.count_documents({"archived": None}) == 2
+
+    async def check_sent_back(db):
+        await seed(db)
+        await crashed_move(db)
+        async with app_for(db, MANAGER) as client:
+            assert (await client.post("/api/care/legacy-notes/event/e-turnout/release-claim",
+                                      json={"request_id": "fix-000015"})).status_code == 200
+        async with app_for(db, MOVER) as client:
+            again = await client.post("/api/care/legacy-notes/event/e-turnout/move", json={"request_id": "mov-crashed1"})
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "legacy_note_move_sent_back"
+        assert "notes_review" not in await db.task_events.find_one({"id": "e-turnout"}, {"_id": 0})
+    run(check)
+    run(check_sent_back)
+
+
+def test_the_unfinished_move_routes_take_only_a_movable_kind(_require_mongo, on):
+    async def check(db):
+        await seed(db)
+        async with app_for(db, MANAGER) as client:
+            for action in ("resume-move", "release-claim"):
+                assert (await client.post(f"/api/care/legacy-notes/check/c-old/{action}",
+                                          json={"request_id": "fix-000016"})).status_code == 404, action
+    run(check)

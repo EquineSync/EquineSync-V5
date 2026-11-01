@@ -37,4 +37,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return JSONResponse(await review.move_to_staff_note(db, user, kind, item_id, body, request=request),
                             headers=_PRIVATE)
 
+    @router.post("/care/legacy-notes/{kind}/{item_id}/resume-move")
+    async def resume_move(kind: str, item_id: str, request: Request, body: dict = Body(...),
+                          user=Depends(get_current_user)):
+        return JSONResponse(await review.resume_move(db, user, kind, item_id, body, request=request), headers=_PRIVATE)
+
+    @router.post("/care/legacy-notes/{kind}/{item_id}/release-claim")
+    async def release_claim(kind: str, item_id: str, request: Request, body: dict = Body(...),
+                            user=Depends(get_current_user)):
+        return JSONResponse(await review.release_claim(db, user, kind, item_id, body, request=request), headers=_PRIVATE)
+
     return router

@@ -61,7 +61,8 @@ export default function LegacyNotesReview() {
     </Card>
   );
   const { items, total, truncated, releases_automatically_on: auto } = state.data;
-  if (!total && !message) return null;
+  const stale = Array.isArray(state.data.stale_moves) ? state.data.stale_moves : [];
+  if (!total && !stale.length && !message) return null;
   return (
     <Card hover={false} className="mb-6" data-testid="legacy-notes-review">
       <div className="label-eyebrow mb-1 flex items-center gap-2"><History className="w-3.5 h-3.5" /> Notes to review</div>
@@ -70,6 +71,38 @@ export default function LegacyNotesReview() {
         task's note to a staff note. {auto ? <>Anything left is released on {fmtDate(auto)}.</> : null}
       </p>
       {message && <p className="text-[13px] mb-2" role="status" data-testid="legacy-notes-message">{message}</p>}
+      {stale.length > 0 && (
+        <div className="mb-4 rounded border border-equine-clay/40 p-3" data-testid="legacy-notes-stale">
+          <div className="text-[13px] text-equine-ivory mb-1">Moves that did not finish</div>
+          <p className="text-[12px] text-equine-platinum/60 mb-2">
+            These notes were being moved to a staff note when something stopped. The owner does not see them. Finish
+            the move, or send the note back to the list to release or move it again.
+          </p>
+          <ul className="divide-y divide-equine-hairline">
+            {stale.map((item) => (
+              <li key={`${item.kind}:${item.id}`} className="py-2 space-y-1" data-testid={`legacy-stale-${item.id}`}>
+                <div className="text-[13px]">
+                  {KIND[item.kind] || "Record"} · {(item.horses || []).map((h) => h.name || "A horse").join(", ")}
+                  {item.move_started?.at ? <span className="text-equine-platinum/55"> · move started {fmtDate(item.move_started.at)}{item.move_started.by ? ` by ${item.move_started.by}` : ""}</span> : null}
+                </div>
+                {Object.entries(item.texts || {}).map(([label, text]) => (
+                  <p key={label} className="text-[13px] whitespace-pre-wrap"><span className="text-equine-platinum/55">{label}: </span>{text}</p>
+                ))}
+                <div className="flex gap-2">
+                  <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy}
+                          data-testid={`legacy-stale-resume-${item.id}`}
+                          onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/resume-move`, {}, () => "The move is finished; the owner will not see it.")}>
+                    Finish the move</button>
+                  <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy}
+                          data-testid={`legacy-stale-back-${item.id}`}
+                          onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/release-claim`, {}, () => "Back on the list to review.")}>
+                    Back to the list</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {total > 0 && (
         <div className="flex flex-wrap items-center gap-2 mb-3">
           {!confirmAll ? (
