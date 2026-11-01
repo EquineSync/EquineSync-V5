@@ -774,3 +774,13 @@ def test_a_reassigned_evening_task_carries_across_the_daylight_saving_change(on,
     assert len(day) == 1, day
     assert day[0]["scheduled_at"] == "2026-11-02T00:00:00+00:00"  # 19:00 EST on 1 Nov
     assert day[0]["assignee_user_id"] == "trainer-1" and day[0]["title"] == "Evening meds HALF DOSE"
+
+
+def test_the_reassigned_event_keeps_when_its_reason_was_typed(on):
+    """Owner transparency T4: a recovered move is emitted later, so the event carries the reason's own time."""
+    db = _seeded_db()
+    _task(db)["assignee_user_id"] = "trainer-1"
+    assert _move(db, assignee_user_id="groom-1", reason="Trainer is at a show today").status_code == 200
+    event = next(e for e in db.task_events.rows if e["event_type"] == "task.reassigned")
+    record = db[ctr.COLLECTION].rows[0]
+    assert record["reassigned_at"] and event["payload_snapshot"]["reassigned_at"] == record["reassigned_at"]

@@ -345,3 +345,13 @@ def test_a_correction_that_loses_the_claim_race_is_refused(honest, monkeypatch):
     assert db.task_outcome_corrections.rows[0]["state"] == "conflict"
     stored = next(c for c in db.task_completions.rows if c["id"] == pid)
     assert stored["outcome"] == "partial" and outcomes.CLAIM_FIELD not in stored
+
+
+def test_the_correction_event_keeps_when_its_reason_was_typed(honest):
+    """Owner transparency T4: a replayed correction is emitted later, so the event carries the reason's own time."""
+    db = _seeded_db()
+    done = _complete(db, "task-feed", "groom-done-9", "done", notes="Fed")
+    assert _correct(db, GROOM, "task-feed", done["completion"]["id"], "skipped").status_code == 200
+    event = next(e for e in db.task_events.rows if e["event_type"] == outcomes.CORRECTED_EVENT)
+    row = db.task_outcome_corrections.rows[0]
+    assert row["corrected_at"] and event["payload_snapshot"]["corrected_at"] == row["corrected_at"]

@@ -535,7 +535,8 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     notes = await capped("provider_visit_notes",
                          db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)
     checks = await capped("daily_checks", db.horse_daily_check_logs.find(
-        {"horse_id": horse_id}, {"_id": 0, "applied_amend_client_write_ids": 0}).sort("checked_at", -1), 20)
+        # A grant recipient reads the recorded check, never the AI review behind it (staff working material).
+        {"horse_id": horse_id}, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0}).sort("checked_at", -1), 20)
     alerts = await capped("alerts", db.horse_ledger_alerts.find(
         {"horse_id": horse_id, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0}), 50)
     equipment = await capped("equipment", db.horse_equipment.find(

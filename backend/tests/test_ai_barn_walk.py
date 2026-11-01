@@ -463,3 +463,25 @@ def test_capabilities_read_the_current_role_not_the_session(on):
     next(u for u in db.users.rows if u["id"] == "editor")["role"] = "groom"  # demoted since signing in
     caps = client.get("/api/ai/barn-walk/capabilities").json()
     assert caps["may_review_care"] is False and caps["may_walk"] is True
+
+
+def test_a_recorded_walk_check_carries_no_young_riders_name(on):
+    """Lead, 1 Nov 2026: the owner and a grant recipient read a confirmed check's notes as the care fact, so the
+    minor-name withholding must already be in the words the check stores. A quote can only be a passage of the
+    redacted notes: the withheld name never reaches the check, and a quote still naming the rider is refused."""
+    kept = "the rider left the arena gate open again"
+    db, extractor, who, client = setup(Extractor([{"horse_name": "June", "source_quote": kept},
+                                                  {"horse_name": "June", "source_quote": "Mia left the arena gate open again"}]))
+    view = observed(client, walk_job(client))
+    named = propose(client, view, index=1)  # the model's quote still names her: not a passage of the kept notes
+    assert named.status_code == 422, named.text
+    assert not db[walk.PROPOSALS].rows and not care_written(db)
+    assert propose(client, view, index=0).status_code == 200
+    proposal = db[walk.PROPOSALS].rows[0]
+    act_as(who, EDITOR)
+    done = client.post(f"/api/ai/barn-walk/proposals/{proposal['id']}/record",
+                       json={"expected_version": proposal["version"], "status": "needs_attention", "confirm_exact_item": True})
+    assert done.status_code == 200, done.text
+    check = db.horse_daily_check_logs.rows[0]
+    assert check["notes"] == kept and check["payload"]["general"]["observation"] == kept
+    assert "Mia" not in str(check)

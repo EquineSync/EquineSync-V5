@@ -74,7 +74,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
     gate.current = true; setBusy(true);
     const explanation = needsExplanation ? `Determination: ${determination.trim()}\nAction taken: ${action.trim()}\nReason: ${reason.trim()}` : "";
     const notes = [explanation, note.trim()].filter(Boolean).join("\n");
-    const body = isException ? { client_completion_id: newClientCompletionId(), refused: false, reason: reason.trim(), notes, turnout_source_version: task.turnout_source_version }
+    const body = isException ? { client_completion_id: newClientCompletionId(), refused: false, reason: reason.trim(), notes, completed_at: new Date().toISOString(), turnout_source_version: task.turnout_source_version }
       : { client_completion_id: newClientCompletionId(), completed_at: new Date().toISOString(), outcome: "done", notes: notes || null,
           turnout_source_version: task.turnout_source_version, payload_actual: {
             horse_results: ids.map(id => ({ horse_id: id, moved: true, gear_outcome: results[id].gear })),

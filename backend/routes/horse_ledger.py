@@ -228,6 +228,9 @@ def _project_owner_safe(section: str,
 
 # Daily-check reads leave out the replay bookkeeping (up to 50 client ids).
 _CHECK_READ_PROJECTION = {"_id": 0, "applied_amend_client_write_ids": 0}
+# The owner reads the recorded check, not the AI review behind it (lead, 1 Nov 2026): that record is staff working
+# material and its actual_snapshot can quote a transcript with other people's words or minors' names.
+_OWNER_CHECK_READ_PROJECTION = {**_CHECK_READ_PROJECTION, "ai_care_review": 0}
 
 
 def _scrub_strings(obj: Any) -> Any:
@@ -689,7 +692,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "daily_checks_recent": (
                 await db.horse_daily_check_logs.find(
                     {"horse_id": horse_id, "barn_id": horse["barn_id"]},
-                    _CHECK_READ_PROJECTION,
+                    _OWNER_CHECK_READ_PROJECTION if owner_view else _CHECK_READ_PROJECTION,
                 ).sort("checked_at", -1).to_list(20)
             ),
             # Top 20 active (open + acknowledged) alerts, severity desc then
@@ -2112,7 +2115,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(422, "check_type invalid.")
             q["check_type"] = check_type
         limit = max(1, min(int(limit or 20), 100))
-        rows = await db.horse_daily_check_logs.find(q, _CHECK_READ_PROJECTION) \
+        # The owner side's rows keep the AI review internally: it dates their text (T4) and is never returned.
+        rows = await db.horse_daily_check_logs.find(q, _OWNER_CHECK_READ_PROJECTION if reader == "owner"
+                                                    else _CHECK_READ_PROJECTION) \
             .sort("checked_at", -1).to_list(limit)
         if reader == "owner_side":  # notes on "Show notes" once released (T4); held otherwise
             rows = _owner_side_rows(rows, _OWNER_SIDE_CHECK_FIELDS, _OWNER_SIDE_CHECK_NOTE_FIELDS, _check_text, notes,

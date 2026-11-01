@@ -259,6 +259,7 @@ class SkipBody(BaseModel):
     refused: bool = False  # True => outcome=refused; False => skipped
     notes: Optional[str] = None
     voice_review_binding: Optional[str] = None
+    completed_at: Optional[str] = None  # client-reported, like CompleteBody: when a skip's note was typed (owner T4)
 
 
 class ReassignBody(BaseModel):
@@ -916,6 +917,7 @@ class TaskEngine:
             outcome="refused" if body.refused else "skipped",
             payload_actual={"reason": body.reason} if body.reason else {},
             notes=body.notes,
+            completed_at=body.completed_at,
         )
         return await self.complete_task(task_id, comp, user, tenant_id)
 
