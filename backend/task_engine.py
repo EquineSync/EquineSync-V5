@@ -68,10 +68,8 @@ _OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "comple
                          "voided_completion_id", "evidence_attachment_count")  # media ids are client-typed strings
 
 
-# What "Show notes" adds to an event: only text typed when it happened. The task's title and payload were written
-# when the task was made, often long before, so they keep the held view's rules.
-_OWNER_EVENT_NOTE_KEYS = ("notes", "reason")
-_OWNER_EVENT_TYPED_AT = ("completed_at", "reassigned_at", "corrected_at")
+# What "Show notes" adds to an event: only text typed when it happened (core.care_note_release.event_texts). The
+# task's title and payload were written when the task was made, often long before, so they keep the held view's rules.
 
 
 def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict[str, Any]:
@@ -88,13 +86,12 @@ def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict
         snap["title"] = None  # a title owners never saw may name people; the category label stands in
     if show_notes:
         from core import care_note_release
-        texts = {k: raw[k] for k in _OWNER_EVENT_NOTE_KEYS if isinstance(raw.get(k), str) and raw[k].strip()}
+        texts = care_note_release.event_texts(event)
         if texts and care_note_release.enabled():
-            written = (event.get("occurred_at"),) + tuple(raw[k] for k in _OWNER_EVENT_TYPED_AT if raw.get(k))
-            if care_note_release.releasable(event, written):
+            if care_note_release.releasable(event, care_note_release.event_written_at(event)):
                 snap.update(texts)
-            else:
-                event = {**event, "notes_state": care_note_release.UNDER_REVIEW}
+            elif care_note_release.held_state(event):
+                event = {**event, "notes_state": care_note_release.held_state(event)}
     return {**event, "payload_snapshot": snap}
 
 # ---------------------------------------------------------------------------

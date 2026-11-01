@@ -976,24 +976,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # written, once core.care_note_release says the row's text may be read. An AI review stays out (AI path).
     _OWNER_SIDE_CHECK_NOTE_FIELDS = ("notes", "payload")
     _OWNER_SIDE_ALERT_NOTE_FIELDS = ("resolution_note", "triggers")
-    # The typed text a row can hold (DailyCheckDrawer's free-text inputs; an alert's resolution note). Only a row
-    # with some says it is under review: payload flags and trigger codes are not notes.
-    _CHECK_TEXT_PATHS = (("general", "observation"), ("hay_access", "exception"), ("feed", "missed_reason"))
-
+    # The typed text a row can hold and when it was written: core.care_note_release keeps the rule, shared with
+    # the barn's legacy-note review (T5). Only a row with typed text says it is held.
     def _check_text(r):
-        payload = r.get("payload") if isinstance(r.get("payload"), dict) else {}
-        texts = [r.get("notes")] + [(payload.get(g) or {}).get(k) if isinstance(payload.get(g), dict) else None
-                                    for g, k in _CHECK_TEXT_PATHS]
-        return any(isinstance(t, str) and t.strip() for t in texts)
+        from core import care_note_release
+        return bool(care_note_release.check_texts(r))
 
     def _alert_text(r):
-        return isinstance(r.get("resolution_note"), str) and bool(r["resolution_note"].strip())
+        from core import care_note_release
+        return bool(care_note_release.alert_texts(r))
 
     def _check_written_at(r):
-        # A queued check is typed on the device before the server receives it; a check confirmed from an AI draft
-        # quotes a source typed earlier, at a time the row does not carry, so it counts as legacy.
-        return (r.get("created_at"), r.get("checked_at"), *((r["queued_at"],) if r.get("queued_at") else ()),
-                *((None,) if r.get("ai_care_review") else ()))
+        from core import care_note_release
+        return care_note_release.check_written_at(r)
+
+    def _alert_written_at(r):
+        from core import care_note_release
+        return care_note_release.alert_written_at(r)
 
     def _notes_offer(reader) -> Dict[str, Any]:
         """Whether this reader has notes to show (the "Show notes" control): the direct owner always (FD-28),
@@ -1011,8 +1010,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if show_notes and care_note_release.enabled() and has_text(r):
                 if care_note_release.releasable(r, written_at(r)):
                     row.update({k: r[k] for k in note_fields if k in r})
-                else:
-                    row["notes_state"] = care_note_release.UNDER_REVIEW
+                elif care_note_release.held_state(r):
+                    row["notes_state"] = care_note_release.held_state(r)
             out.append(row)
         return out
 
@@ -2256,7 +2255,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if reader == "owner_side":  # notes on "Show notes" once released (T4); held otherwise
             # Triggers date from the first check; a resolution note from the close: both must be current.
             rows = _owner_side_rows(rows, _OWNER_SIDE_ALERT_FIELDS, _OWNER_SIDE_ALERT_NOTE_FIELDS, _alert_text, notes,
-                                    lambda r: (r.get("first_seen_at"), r.get("closed_at") or r.get("first_seen_at")))
+                                    _alert_written_at)
         return _scrub_strings({"items": rows, **_notes_offer(reader)})
 
     @router.patch("/horse-ledger/{horse_id}/alerts/{alert_id}")

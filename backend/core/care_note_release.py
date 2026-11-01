@@ -22,6 +22,16 @@ from typing import Any, Dict, Iterable, Optional
 AUTO_RELEASE_DAYS = 14
 REVIEW_FIELD = "notes_review"  # T5 writes {"state": "released" | "moved", ...} on a reviewed row
 UNDER_REVIEW = "under_review"
+# What the owner side sees where the barn moved a legacy note to a staff note. None: nothing, as if the record had
+# no note (lead, 1 Nov 2026: reversible, founder question C15). A string here becomes that row's notes_state, e.g.
+# "kept_as_staff_note" for a "a staff note was kept for this day" marker.
+MOVED_PLACEHOLDER: Optional[str] = None
+
+# The typed text each kind of record can hold, and every time that text may date from (T4/T5 share these).
+CHECK_TEXT_PATHS = (("general", "observation", "Observation"), ("hay_access", "exception", "Exception"),
+                    ("feed", "missed_reason", "Missed reason"))
+EVENT_NOTE_KEYS = ("notes", "reason")
+EVENT_TYPED_AT = ("completed_at", "reassigned_at", "corrected_at")
 
 
 def _parse(value: Any) -> Optional[datetime]:
@@ -42,8 +52,73 @@ def enabled() -> bool:
     return release_from() is not None
 
 
+REVIEW_ENV = "CARE_NOTES_REVIEW_ENABLED"
+
+
 def review_enabled() -> bool:
-    return os.environ.get("CARE_NOTES_REVIEW_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+    return os.environ.get(REVIEW_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _text(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def check_texts(row: Dict[str, Any]) -> Dict[str, str]:
+    """A daily check's typed text: its notes and DailyCheckDrawer's free-text payload inputs (flags are not notes)."""
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    out = {"Notes": _text(row.get("notes"))}
+    for group, key, label in CHECK_TEXT_PATHS:
+        section = payload.get(group)
+        out[label] = _text(section.get(key)) if isinstance(section, dict) else None
+    return {k: v for k, v in out.items() if v}
+
+
+def check_written_at(row: Dict[str, Any]) -> tuple:
+    """A queued check is typed on the device before the server receives it; a check confirmed from an AI draft
+    quotes a source typed earlier, at a time the row does not carry, so it counts as legacy."""
+    return (row.get("created_at"), row.get("checked_at"), *((row["queued_at"],) if row.get("queued_at") else ()),
+            *((None,) if row.get("ai_care_review") else ()))
+
+
+def alert_texts(row: Dict[str, Any]) -> Dict[str, str]:
+    """An alert's typed text is its resolution note; trigger codes are not notes."""
+    note = _text(row.get("resolution_note"))
+    return {"Resolution": note} if note else {}
+
+
+def alert_written_at(row: Dict[str, Any]) -> tuple:
+    """Triggers date from the first check; a resolution note from the close: both must be current."""
+    return (row.get("first_seen_at"), row.get("closed_at") or row.get("first_seen_at"))
+
+
+def event_texts(event: Dict[str, Any]) -> Dict[str, str]:
+    """A task event's typed text: its note and reason, written when it happened (a title or payload predates it)."""
+    raw = event.get("payload_snapshot") or {}
+    return {k: raw[k] for k in EVENT_NOTE_KEYS if _text(raw.get(k))}
+
+
+def event_written_at(event: Dict[str, Any]) -> tuple:
+    """The earliest of the server time and the time its text was typed (a device's completed_at, a recovered
+    reassignment or a replayed correction)."""
+    raw = event.get("payload_snapshot") or {}
+    return (event.get("occurred_at"),) + tuple(raw[k] for k in EVENT_TYPED_AT if raw.get(k))
+
+
+def is_legacy(written_at: Iterable[Any]) -> bool:
+    """Text written before the release instant (or at a time that cannot be read): the barn reviews it (T5)."""
+    start = release_from()
+    if start is None:
+        return False
+    times = [_parse(t) for t in written_at]
+    return not (times and all(times) and min(times) >= start)
+
+
+def held_state(row: Dict[str, Any]) -> Optional[str]:
+    """What the owner side sees for text it may not read yet: under review, or for a note moved to a staff note,
+    MOVED_PLACEHOLDER (nothing unless the founder decides otherwise, C15)."""
+    if (row.get(REVIEW_FIELD) or {}).get("state") == "moved":
+        return MOVED_PLACEHOLDER
+    return UNDER_REVIEW
 
 
 def releasable(row: Dict[str, Any], written_at: Iterable[Any], *, now: Optional[datetime] = None) -> bool:
