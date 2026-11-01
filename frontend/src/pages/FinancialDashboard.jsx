@@ -9,6 +9,8 @@ import { ROLE_GROUPS } from "../lib/permissions";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const MONEY_KEYS = ["issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "expense_amount_cents"];
+// FF-34-R001 slice B: absent from reports made before discounts existed; validated when present.
+const OPTIONAL_MONEY_KEYS = ["recorded_discount_cents"];
 export const reportMoney = (cents, currency) => {
   if (!Number.isSafeInteger(cents) || !/^[A-Z]{3}$/.test(currency || "")) return "Unavailable";
   try { return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100); }
@@ -16,7 +18,7 @@ export const reportMoney = (cents, currency) => {
 };
 const validReport = (report) => report && ["ready", "review_required", "not_authorized"].includes(report.status)
   && Array.isArray(report.groups) && (report.status !== "ready" || (report.groups.length > 0
-    && report.groups.every(group => /^[A-Z]{3}$/.test(group.currency || "") && MONEY_KEYS.every(key => Number.isSafeInteger(group[key]) && (key === "expense_amount_cents" || group[key] >= 0)) && (Number.isSafeInteger(group.overdue_service_amount_cents) && group.overdue_service_amount_cents >= 0 || group.overdue_service_amount_cents === null && group.aging_status === "unavailable"))))
+    && report.groups.every(group => /^[A-Z]{3}$/.test(group.currency || "") && MONEY_KEYS.every(key => Number.isSafeInteger(group[key]) && (key === "expense_amount_cents" || group[key] >= 0)) && OPTIONAL_MONEY_KEYS.every(key => group[key] == null || (Number.isSafeInteger(group[key]) && group[key] >= 0)) && (Number.isSafeInteger(group.overdue_service_amount_cents) && group.overdue_service_amount_cents >= 0 || group.overdue_service_amount_cents === null && group.aging_status === "unavailable"))))
   && (report.status === "not_authorized" || (Array.isArray(report.invoice_rows) && Array.isArray(report.expense_rows)));
 
 export default function FinancialDashboard() {
@@ -66,7 +68,7 @@ function ScopedFinancialDashboard() {
           : report.groups.map(group => <Card key={group.currency} hover={false} className="mb-4" data-testid={`finance-currency-${group.currency}`}>
             <h2 className="font-display text-2xl">{group.currency} · {report.clock_basis === "explicit_report_calendar_date" ? `report date ${report.as_of_date}` : "Current report"}</h2>
             <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 mt-3">
-              {[["Originally issued service", "issued_service_amount_cents"], ["Remaining service balance", "remaining_service_amount_cents"], ["Overdue service balance", "overdue_service_amount_cents"], ["Recorded payments", "recorded_payment_cents"], ["Recorded credits", "recorded_credit_cents"], ["Recorded refunds", "recorded_refund_cents"], ["Recorded returns", "recorded_return_cents"], ["Returned-payment fees due", "returned_payment_fee_due_cents"], ["Recorded expenses", "expense_amount_cents"]].map(([label, key]) =>
+              {[["Originally issued service", "issued_service_amount_cents"], ["Remaining service balance", "remaining_service_amount_cents"], ["Overdue service balance", "overdue_service_amount_cents"], ["Recorded payments", "recorded_payment_cents"], ["Recorded credits", "recorded_credit_cents"], ["Recorded discounts", "recorded_discount_cents"], ["Recorded refunds", "recorded_refund_cents"], ["Recorded returns", "recorded_return_cents"], ["Returned-payment fees due", "returned_payment_fee_due_cents"], ["Recorded expenses", "expense_amount_cents"]].filter(([, key]) => !OPTIONAL_MONEY_KEYS.includes(key) || group[key] != null).map(([label, key]) =>
                 <div key={key} data-testid={`finance-${group.currency}-${key}`}><div className="label-eyebrow-muted">{label}</div><div className="font-display text-2xl">{key === "overdue_service_amount_cents" && group.aging_status !== "ready" ? "Overdue status unavailable" : reportMoney(group[key], group.currency)}</div></div>)}
             </div>
             <p className="text-xs mt-3">{agingBasisText(group.aging_bases)}</p>

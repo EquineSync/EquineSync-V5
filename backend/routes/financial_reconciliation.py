@@ -20,7 +20,9 @@ class ExternalPaymentMetadata(Strict):
 
 class AdjustmentIn(ExternalPaymentMetadata):
     request_id: str = Field(min_length=8, max_length=128)
-    kind: Literal['external_payment', 'credit', 'external_refund', 'payment_returned', 'returned_fee', 'returned_fee_payment', 'waive_returned_fee']
+    # waiver/write_off are accepted only to be refused with their reason (FF-34-R002 not built).
+    kind: Literal['external_payment', 'credit', 'external_refund', 'payment_returned', 'returned_fee', 'returned_fee_payment', 'waive_returned_fee',
+                  'discount', 'reversal', 'waiver', 'write_off']
     amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
     reason: str = Field(min_length=3, max_length=1000)
     evidence_reference: str = Field(min_length=3, max_length=500)

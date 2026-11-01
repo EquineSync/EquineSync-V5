@@ -52,7 +52,7 @@ def project_invoice(row, *, linked_credit=False, duplicate=False):
         "state": "review_required", "collectable": False, "collection_hold": None,
         "payment_basis": "invoice_record", "settlement_status": row.get("settlement_status"),
         "recorded_refund_cents": None, "confirmed_refund_cents": None,
-        "recorded_payment_cents": None, "recorded_credit_cents": None,
+        "recorded_payment_cents": None, "recorded_credit_cents": None, "recorded_discount_cents": None,
         "recorded_return_cents": None,
         "returned_payment_fee_due_cents": None,
     }
@@ -94,6 +94,7 @@ def project_invoice(row, *, linked_credit=False, duplicate=False):
             result.update(remaining_service_amount_cents=balance['remaining_service_cents'],
                           recorded_payment_cents=balance['paid_cents'],
                           recorded_credit_cents=balance['credited_cents'],
+                          recorded_discount_cents=balance['discounted_cents'],  # FF-34-R001 slice B
                           recorded_return_cents=balance['returned_cents'],
                           recorded_refund_cents=balance['refunded_cents'],
                           returned_payment_fee_due_cents=balance['returned_fee_due_cents'],
@@ -222,6 +223,7 @@ async def enrich_invoices(db, rows, *, now=None, report_day=None):
         from core.financial_journal import credit_note_identity
         for credit in credits:
             target = next((row for row in rows if row.get('id') == credit['credit_for_invoice_id'] and row.get('barn_id', 'primary') == barn_id), {})
+            # A note-backed credit is never reversed (financial_journal._reversed), so every one counts.
             exact = [entry for entry in (target.get('financial_ledger') or {}).get('entries', []) if entry.get('kind') == 'credit' and entry.get('credit_note_id') == credit.get('id') and entry.get('credit_note_identity') == credit_note_identity(credit)]
             if len(exact) != 1: linked.add((barn_id, credit['credit_for_invoice_id']))
     from core.invoice_aging import enrich

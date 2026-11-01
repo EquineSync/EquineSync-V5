@@ -73,7 +73,7 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
     # mutate persisted rows or label a historical report day as live now.
     invoices = [{**row, "aging_projection": invoice_aging.for_report(row.get("aging_projection"), as_of)} for row in invoices]
     keys = ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents",
-            "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents")
+            "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents")
     groups = {}; held = int(truncated)
     def group(currency):
         return groups.setdefault(currency, {"currency": currency, **{k: 0 for k in keys},
@@ -2392,14 +2392,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "service_periods": json.dumps(invoice.get("service_periods"), sort_keys=True), "name": invoice.get("owner_name") or "Assigned payer",
                     "account": "accounts receivable", "item": invoice.get("horse_name") or invoice.get("rider_name") or "Services",
                     "currency": invoice["currency"], "amount": _report_decimal(issued), "_amount_cents": issued,
-                    **{key: invoice.get(key) for key in ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis")},
+                    **{key: invoice.get(key) for key in ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis")},
                     "status": invoice.get("status"), "memo": "Original issued service amount; recorded adjustments and remaining balance are separate columns.", "attachment_url": ""})
         rows.sort(key=lambda item: str(item.get("transaction_date") or ""), reverse=True)
         filename = f"equinesync-quickbooks-export-{_now_iso()[:10]}.csv"
         manifest = {"status": "quickbooks_export_ready", "provider": "quickbooks", "filename": filename,
             "content_type": "text/csv", "generated_at": _now_iso(),
             "filters": {"include_expenses": body.include_expenses, "include_invoices": body.include_invoices},
-            "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "service_from", "service_through", "billing_period", "service_periods", "name", "account", "item", "currency", "amount", "status", "issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis", "memo", "attachment_url"],
+            "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "service_from", "service_through", "billing_period", "service_periods", "name", "account", "item", "currency", "amount", "status", "issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis", "memo", "attachment_url"],
             "row_count": len(rows), "rows": rows,
             "totals": [{"transaction_type": kind, "currency": currency, "amount_cents": cents} for (kind,currency),cents in sorted(totals.items())],
             "message": "Manual review export; Invoice amount is original issued service value. Payments, credits and remaining balances are separate evidence; no QuickBooks sync, profit or processor settlement is implied."}

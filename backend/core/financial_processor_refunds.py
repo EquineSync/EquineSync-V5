@@ -20,7 +20,10 @@ def quote(invoice, payment_entry_id, amount):
     charged = payment.get('charged_cents')
     if not isinstance(charged, int) or charged <= 0 or str(payment.get('currency')).upper() != 'USD':
         raise HTTPException(409, 'The original payment needs its exact gross amount and currency reconciled')
-    refunds = [entry for entry in entries if entry.get('related_entry_id') == payment_entry_id]
+    # A reversed refund or return (recorded in error) and its reversal no longer stand against the payment.
+    undone = journal._reversed(entries)
+    refunds = [entry for entry in entries if entry.get('related_entry_id') == payment_entry_id
+               and entry.get('kind') != 'reversal' and entry['id'] not in undone]
     if any(entry['kind'] != 'processor_refund' for entry in refunds):
         raise HTTPException(409, 'The original payment has external refund or return evidence that must be reconciled')
     used_gross = sum(entry.get('charged_refund_cents', 0) for entry in refunds)

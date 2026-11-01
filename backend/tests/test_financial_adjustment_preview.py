@@ -42,7 +42,7 @@ def test_a_refund_preview_reopens_the_balance_against_its_payment():
 
 
 @pytest.mark.parametrize("body, code", [
-    ({"kind": "waiver", "amount_cents": 100}, 422),                       # not a supported kind (yet)
+    ({"kind": "waiver", "amount_cents": 100}, 409),                       # refused until FF-34-R002 (slice B)
     ({"kind": "credit", "amount_cents": 0}, 422),
     ({"kind": "credit", "amount_cents": True}, 422),
     ({"kind": "credit", "amount_cents": 10001}, 409),                     # more than the obligation

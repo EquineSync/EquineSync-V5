@@ -14,8 +14,17 @@ const adjustmentTypes = [
   ["external_payment", "Payment received outside EquineSync"], ["credit", "Credit"], ["external_refund", "Refund paid outside EquineSync"],
   ["processor_refund", "Refund to the original payment method"], ["payment_returned", "Payment returned unpaid"],
   ["returned_fee", "Returned-payment fee"], ["returned_fee_payment", "Returned-payment fee paid"], ["waive_returned_fee", "Waive the returned-payment fee"],
+  ["discount", "Discount"], ["reversal", "Reverse an entry recorded in error"],
 ];
+// FF-34-R001 slice B: listed so the choice is explicit, refused until FF-34-R002 (a second approver).
+const awaitingSecondApprover = [["waiver", "Waiver"], ["write_off", "Write-off"]];
 const refundKinds = ["external_refund", "processor_refund", "payment_returned"];
+// Entries a reversal may undo: recorded here from reviewed evidence, not processor-confirmed, not a
+// reversal, not already reversed. The API also refuses one another entry still relies on.
+const reversible = entries => {
+  const reversed = new Set(entries.filter(e => e.kind === "reversal").map(e => e.related_entry_id));
+  return entries.filter(e => e.kind !== "reversal" && !e.kind.startsWith("processor_") && e.payment_basis !== "verified_processor_terminal_event" && !reversed.has(e.id) && !(e.kind === "credit" && e.credit_note_id));
+};
 const exactCents = value => /^\d+$/.test(value || "") && Number.isSafeInteger(Number(value)) && Number(value) > 0;
 // The inputs a preview depends on: a changed one makes the shown effect stale.
 const previewKey = form => JSON.stringify([form.kind, form.amount_cents, form.related_entry_id || null, form.credit_note_id || null,
@@ -46,7 +55,8 @@ export default function InvoiceFinancialReview({ invoice, onChanged, reviewReque
   const { capture, requestConfig } = editor;
   // FF-34-R001: the effect of the chosen adjustment, read from the API before it can be confirmed.
   const key = previewKey(form);
-  const previewable = form.kind && form.kind !== "processor_refund" && exactCents(form.amount_cents) && (!refundKinds.includes(form.kind) || form.related_entry_id);
+  const needsEntry = refundKinds.includes(form.kind) || form.kind === "reversal";
+  const previewable = form.kind && form.kind !== "processor_refund" && exactCents(form.amount_cents) && (!needsEntry || form.related_entry_id);
   useEffect(() => {
     if (!previewable) return undefined;
     let live = true; const current = capture();
@@ -62,7 +72,7 @@ export default function InvoiceFinancialReview({ invoice, onChanged, reviewReque
   const load = useCallback(async () => { const current = capture(); try { const { data } = await api.get(`/invoices/${invoice.id}/financial-ledger`, requestConfig); if (current()) setLedger(data); } catch { if (current()) setLedger(null); } }, [invoice.id, capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
   // A credit note belongs to a credit only: choosing another type drops it.
-  const change = key => event => { setConfirmed(false); setRefundPreview(null); setForm(value => ({ ...value, [key]: event.target.value, ...(key === "kind" && event.target.value !== "credit" ? { credit_note_id: "" } : {}) })); };
+  const change = key => event => { setConfirmed(false); setRefundPreview(null); setForm(value => ({ ...value, [key]: event.target.value, ...(key === "kind" && event.target.value !== "credit" ? { credit_note_id: "" } : {}), ...(key === "kind" && (event.target.value === "reversal" || value.kind === "reversal") ? { related_entry_id: "", amount_cents: "" } : {}) })); };
   const submit = async event => { event.preventDefault(); if (!form.kind) { editor.setError("Choose the adjustment type."); return; } if (!confirmed || !exactCents(form.amount_cents)) { editor.setError("Review and confirm an exact positive amount in cents."); return; } if (form.kind !== "processor_refund" && !shownEffect?.data) { editor.setError("Review this adjustment's effect before confirming."); return; } if (form.kind === "external_payment" && (!paymentMethods[form.payment_method] || !validReceivedDate(form.received_date))) { editor.setError("Choose how this payment was received and its actual received date."); return; } if (form.kind === "processor_refund") { if (!refundPreview || refundPreview.payment_entry_id !== form.related_entry_id || refundPreview.payer_refund_cents !== Number(form.amount_cents)) { editor.setError("Preview the exact processor refund before confirming."); return; } await editor.execute("processor_refund", { target_id: invoice.id, payload: { request_id: "replaced-by-command", payment_entry_id: form.related_entry_id, amount_cents: Number(form.amount_cents), reason: form.reason, confirmed: true } }); return; } await editor.execute("adjust", { target_id: invoice.id, payload: { ...Object.fromEntries(Object.entries(form).filter(([key]) => key !== "legacy_entries" && (form.kind === "external_payment" || !["payment_method", "received_date"].includes(key)))), amount_cents: Number(form.amount_cents), related_entry_id: form.related_entry_id || null, credit_note_id: form.credit_note_id || null, preview_token: shownEffect.data.preview_token, request_id: "replaced-by-command", confirmed: true } }); };
   if (editor.locked) return <p>Financial review is locked. Reopen after signing in.</p>;
   return <section className="border rounded p-4 mt-4">
@@ -72,10 +82,11 @@ export default function InvoiceFinancialReview({ invoice, onChanged, reviewReque
     {invoice.financial_command?.kind === "processor_refund" && <button disabled={editor.disabled} onClick={async()=>{const current=capture();try{await api.get(`/invoices/${invoice.id}/legacy-processor-refund-receipt`,requestConfig);if(current()){await load();await onChanged?.();}}catch(error){if(current())editor.setError(typeof error?.response?.data?.detail === "string"?error.response.data.detail:"The saved processor refund is still unconfirmed.");}}}>Check saved processor refund</button>}
     <FinanceRecovery editor={editor} />
     <form onSubmit={submit}><fieldset disabled={editor.disabled} className="grid gap-2 my-3">
-      <label>Adjustment type<select value={form.kind} onChange={change("kind")} required><option value="">Choose the adjustment type</option>{adjustmentTypes.map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}</select></label>
+      <label>Adjustment type<select value={form.kind} onChange={change("kind")} required><option value="">Choose the adjustment type</option>{adjustmentTypes.map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}{awaitingSecondApprover.map(([kind, label]) => <option key={kind} value={kind} disabled>{label} (needs a second approver; not available yet)</option>)}</select></label>
       {form.kind === "external_payment" && <><label>Payment method<select ref={paymentMethod} value={form.payment_method || ""} onChange={change("payment_method")} required><option value="">Choose how payment was received</option>{Object.entries(paymentMethods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>Date received<input type="date" value={form.received_date || ""} onChange={change("received_date")} required /></label><p>Record the actual receipt date from your evidence. EquineSync records the entry time separately.</p></>}
-      <label>{form.kind === "processor_refund" ? "Amount returned to payer, including its proportional fee, in cents" : "Amount in cents"}<input value={form.amount_cents} inputMode="numeric" onChange={change("amount_cents")} required /></label>
-      <label>Original payment allocation<select value={form.related_entry_id} onChange={change("related_entry_id")} required={refundKinds.includes(form.kind)}><option value="">Choose when refunding or returning a payment</option>{[...(ledger?.entries || []), ...form.legacy_entries].filter(entry => ["external_payment", "processor_payment"].includes(entry.kind)).map(entry => <option key={entry.id} value={entry.id}>{entry.evidence_reference} · {amount(entry.amount_cents)}</option>)}</select></label>
+      {form.kind === "reversal" && <label>Entry to reverse<select value={form.related_entry_id} onChange={event => { const target = (ledger?.entries || []).find(e => e.id === event.target.value); setConfirmed(false); setForm(value => ({ ...value, related_entry_id: event.target.value, amount_cents: target ? String(target.amount_cents) : "" })); }} required><option value="">Choose the entry recorded in error</option>{reversible(ledger?.entries || []).map(entry => <option key={entry.id} value={entry.id}>{(adjustmentTypes.find(([k]) => k === entry.kind) || [entry.kind, entry.kind.replaceAll("_", " ")])[1]} · {amount(entry.amount_cents)} · {entry.evidence_reference}</option>)}</select></label>}
+      <label>{form.kind === "processor_refund" ? "Amount returned to payer, including its proportional fee, in cents" : form.kind === "reversal" ? "Amount in cents (the whole entry)" : "Amount in cents"}<input value={form.amount_cents} inputMode="numeric" onChange={change("amount_cents")} readOnly={form.kind === "reversal"} required /></label>
+      {refundKinds.includes(form.kind) && <label>Original payment allocation<select value={form.related_entry_id} onChange={change("related_entry_id")} required={refundKinds.includes(form.kind)}><option value="">Choose when refunding or returning a payment</option>{[...(ledger?.entries || []), ...form.legacy_entries].filter(entry => ["external_payment", "processor_payment"].includes(entry.kind)).map(entry => <option key={entry.id} value={entry.id}>{entry.evidence_reference} · {amount(entry.amount_cents)}</option>)}</select></label>}
       {form.kind === "credit" && <label>Existing credit note (optional)<select value={form.credit_note_id} onChange={change("credit_note_id")}><option value="">New reviewed credit</option>{(ledger?.credit_notes || []).map(note => <option key={note.id} value={note.id}>{note.id} · {note.total} {note.currency || "USD"}</option>)}</select></label>}
       {form.kind !== "processor_refund" && <label>Evidence reference<input value={form.evidence_reference} onChange={change("evidence_reference")} minLength={3} required /></label>}
       <label>Reason<textarea value={form.reason} onChange={change("reason")} minLength={3} required /></label>
@@ -86,7 +97,7 @@ export default function InvoiceFinancialReview({ invoice, onChanged, reviewReque
         <p>Remaining service amount: {amount(shownEffect.data.before.remaining_service_cents)} → {amount(shownEffect.data.after.remaining_service_cents)} {shownEffect.data.currency}{shownEffect.data.status_before !== shownEffect.data.status_after ? ` · Invoice becomes ${shownEffect.data.status_after}` : ""}{shownEffect.data.before.returned_fee_due_cents !== shownEffect.data.after.returned_fee_due_cents ? ` · Returned-payment fee due: ${amount(shownEffect.data.before.returned_fee_due_cents)} → ${amount(shownEffect.data.after.returned_fee_due_cents)}` : ""}</p>
       </div>}</div>
       {shownEffect?.error && <p role="alert">{shownEffect.error}</p>}
-      {form.kind && form.kind !== "processor_refund" && !shownEffect && <p>Enter the amount{refundKinds.includes(form.kind) ? " and the original payment" : ""} to see this adjustment's effect.</p>}
+      {form.kind && form.kind !== "processor_refund" && !shownEffect && <p>{form.kind === "reversal" ? "Choose the entry recorded in error" : `Enter the amount${refundKinds.includes(form.kind) ? " and the original payment" : ""}`} to see this adjustment's effect.</p>}
       <label><input type="checkbox" checked={confirmed} disabled={!reviewed} onChange={event => setConfirmed(event.target.checked)} /> I reviewed this amount and its exact supporting record.</label>
       <button className="btn-primary" disabled={!confirmed || !reviewed}>{form.kind === "external_payment" ? "Record payment" : "Record adjustment"}</button>
     </fieldset></form>

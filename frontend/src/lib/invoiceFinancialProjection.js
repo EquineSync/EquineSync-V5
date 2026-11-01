@@ -9,12 +9,14 @@ export function invoiceFinancialProjection(inv) {
       !["facility", "trainer"].includes(p.issuer_kind) || !p.issuer_id ||
       (p.issuer_kind === "trainer" && p.issuer_id !== inv.created_by_user_id) ||
       (p.issuer_kind === "facility" && p.issuer_id !== (inv.barn_id || "primary"))) return null;
-  if ([p.recorded_payment_cents, p.recorded_credit_cents, p.recorded_return_cents,
+  if ([p.recorded_payment_cents, p.recorded_credit_cents, p.recorded_discount_cents, p.recorded_return_cents,
        p.recorded_refund_cents, p.returned_payment_fee_due_cents].some((n) => n != null && !cents(n))) return null;
+  // FF-34-R001: a discount reduces the remaining balance too (absent from older projections: none).
+  const discount = p.recorded_discount_cents ?? 0;
   if (p.payment_basis === "issuer_reviewed_allocation_ledger" &&
       (![p.issued_amount_cents, p.remaining_service_amount_cents, p.recorded_payment_cents,
          p.recorded_credit_cents, p.recorded_return_cents].every(cents) ||
-       p.issued_amount_cents - p.recorded_credit_cents - p.recorded_payment_cents + p.recorded_return_cents !== p.remaining_service_amount_cents)) return null;
+       p.issued_amount_cents - p.recorded_credit_cents - discount - p.recorded_payment_cents + p.recorded_return_cents !== p.remaining_service_amount_cents)) return null;
   if (p.state === "history" && (!["paid", "void", "refunded", "partially_refunded"].includes(inv.status) || p.remaining_service_amount_cents !== 0)) return null;
   if (p.state === "zero_balance" && (p.remaining_service_amount_cents !== 0 || p.collectable !== false)) return null;
   if (p.state !== "payable") return p;
