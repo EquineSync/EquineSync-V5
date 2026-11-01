@@ -72,6 +72,12 @@ function NotificationsWorkspace() {
 
   const [open, setOpen] = useState(false);
   const [view, setView] = useState("all");
+  // Closed, the bell only needs its count: the cheap All view. Each response
+  // carries the view it was asked for and is applied only while that is still
+  // the view to show, so a slow reply never lands under another tab.
+  const fetchView = open ? view : "all";
+  const fetchViewRef = useRef(fetchView);
+  fetchViewRef.current = fetchView;
   const [data, setData] = useState({ items: [], unread: 0 });
   const [pending, setPending] = useState([]);
   // declineFor: id of the request whose inline reason composer is expanded.
@@ -84,8 +90,9 @@ function NotificationsWorkspace() {
 
   const refresh = useCallback(() => {
     const current=capture();
-    api.get(`/notifications?limit=25&view=${view}`,requestConfig)
-      .then((r) => {if(current())setData(r.data);})
+    const asked = fetchView;
+    api.get(`/notifications?limit=25&view=${asked}`,requestConfig)
+      .then((r) => {if(current() && asked === fetchViewRef.current)setData({ ...r.data, view: asked });})
       .catch(() => {});
     if (canDecide) {
       api.get("/service-requests",requestConfig)
@@ -94,7 +101,7 @@ function NotificationsWorkspace() {
     } else {
       setPending([]);
     }
-  }, [canDecide,capture,requestConfig,view]);
+  }, [canDecide,capture,requestConfig,fetchView]);
 
   const editor=useWorkspaceEditor({adapter:"service_decision_notice",enabled:canDecide,form:{target_id:declineFor||"",reason:declineReason},setForm:value=>{setDeclineFor(value.target_id||null);setDeclineReason(value.reason||"");},emptyForm:{target_id:"",reason:""},label:"Service request decision",onRestore:()=>setDeclineVisible(true),onSuccess:()=>refresh()});
   const guardLeave=editor.guardLeave;
@@ -118,7 +125,10 @@ function NotificationsWorkspace() {
 
   // FF-29-R001: mark only what this page displayed. Other pages and anything
   // that arrived after the list was fetched stay unread.
-  const shownUnreadIds = data.items.filter((n) => !n.read_at).map((n) => n.id);
+  // Only the list fetched for the view on screen is ever shown or marked.
+  const listLoading = data.view !== view;
+  const listed = listLoading ? [] : data.items;
+  const shownUnreadIds = listed.filter((n) => !n.read_at).map((n) => n.id);
   const [readAnnouncement, setReadAnnouncement] = useState("");
   const [markingShown, setMarkingShown] = useState(false);
   const statusRef = useRef(null);
@@ -213,10 +223,10 @@ function NotificationsWorkspace() {
               <span className="sr-only" role="status" aria-live="polite" tabIndex={-1} ref={statusRef} data-testid="notifications-read-status">{readAnnouncement}</span>
             </div>
           </div>
-          <div role="tablist" aria-label="Show notifications" className="flex gap-1 px-3 py-2 border-b border-equine-hairline">
+          <div role="group" aria-label="Show notifications" className="flex gap-1 px-3 py-2 border-b border-equine-hairline">
             {VIEWS.map((v) => (
-              <button key={v.id} role="tab" type="button" aria-selected={view === v.id} data-testid={`notifications-view-${v.id}`}
-                onClick={() => { if (view !== v.id) { setView(v.id); setData((d) => ({ ...d, items: [] })); } }}
+              <button key={v.id} type="button" aria-pressed={view === v.id} data-testid={`notifications-view-${v.id}`}
+                onClick={() => setView(v.id)}
                 className={`min-h-[32px] px-2.5 rounded-full text-[12px] ${view === v.id ? "bg-equine-soft text-equine-ink font-semibold" : "text-equine-inkMuted hover:text-equine-ink"}`}>
                 {v.label}
               </button>
@@ -336,12 +346,14 @@ function NotificationsWorkspace() {
             )}
 
             {/* Inbox — task-event notifications */}
-            {data.items.length === 0 && (!canDecide || view === "unread" || pending.length === 0) ? (
+            {listLoading ? (
+              <div className="py-10 text-center text-[12.5px] text-equine-inkSoft" data-testid="notifications-loading">Loading…</div>
+            ) : listed.length === 0 && (!canDecide || view === "unread" || pending.length === 0) ? (
               <div className="py-10 text-center text-[12.5px] text-equine-inkSoft" data-testid="notifications-empty">
                 {VIEWS.find((v) => v.id === view).empty}
               </div>
             ) : (
-              data.items.map((n) => (
+              listed.map((n) => (
                 <button
                   key={n.id}
                   onClick={() => openNotification(n)}

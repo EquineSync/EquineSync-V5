@@ -10,7 +10,8 @@ never settles it.
 Each resolver answers for one event type, from the record named by the
 notification's ``event_id``, and only for this reader. A type with no resolver
 is never shown as needing action (rather than guessed), and a resolver that
-cannot read its record answers no.
+cannot read its record answers no. The Action needed view considers the
+reader's 200 most recent tracked notifications.
 """
 from __future__ import annotations
 
@@ -34,22 +35,26 @@ async def _document_requested(db, n, user) -> bool:
 
 
 async def _care_help_requested(db, n, user) -> bool:
-    """Someone asked for help: until anyone acknowledges it, says they are
-    handling it, or it is closed, for a reader it was sent to (core/care_help)."""
+    """Someone asked for help: until someone says they are handling it or it is
+    closed, for a reader it was sent to (core/care_help). "Seen" is a separate
+    fact there and does not stand in for either: the first recipient's
+    acknowledgement leaves it waiting for everyone it was sent to."""
     from core import care_help
-    row = await db[care_help.REQUESTS].find_one({"id": n.get("event_id")}, {"_id": 0})
-    if not row or row.get("acknowledged_at") or row.get("responsibility") or row.get("closure"):
+    row = await db[care_help.REQUESTS].find_one({"_id": n.get("event_id")}, {"_id": 0})
+    if not row or row.get("responsibility") or row.get("closure"):
         return False
     return any((r or {}).get("user_id") == user.get("id") for r in row.get("recipients") or [])
 
 
 async def _trainer_refund_due(db, n, user) -> bool:
-    """Expired package credits to return: until that entry is no longer due,
-    for the package's trainer (core/trainer_package_expiry)."""
+    """Expired package credits to return as cash: until that entry is no longer
+    due, for the package's trainer (core/trainer_package_expiry). An
+    account-credit entry cannot be confirmed yet (routes/trainer_billing_packages),
+    so it is not claimed as something the trainer can act on."""
     purchase = await db.trainer_package_purchases.find_one(
         {"refund_due.id": n.get("event_id"), "trainer_user_id": user.get("id")}, {"_id": 0, "refund_due": 1})
     entry = next((e for e in (purchase or {}).get("refund_due") or [] if e.get("id") == n.get("event_id")), None)
-    return bool(entry) and entry.get("state") == "due"
+    return bool(entry) and entry.get("state") == "due" and entry.get("refund_form") == "cash"
 
 
 async def _break_glass_review_overdue(db, n, user) -> bool:
@@ -63,12 +68,23 @@ async def _break_glass_review_overdue(db, n, user) -> bool:
 
 
 async def _provider_succession_requested(db, n, user) -> bool:
-    """A provider is handing over: while any of this owner's horse requests in
-    that succession is still pending (core/provider_succession)."""
+    """A provider is handing over: one notice per horse (all share the
+    succession id), so this one waits while its own horse's request is pending
+    and the reader still owns that horse, as decide() requires
+    (core/provider_succession: a sale ends the request)."""
     from core import provider_succession as ps
-    rows = await db[ps.REQUESTS].find({"succession_id": n.get("event_id"), "owner_user_id": user.get("id")},
-                                      {"_id": 0}).to_list(100)
-    return any(ps.request_status(r) == ps.PENDING for r in rows)
+    from core.leasee_grants import is_owner_of
+    query = {"succession_id": n.get("event_id"), "owner_user_id": user.get("id")}
+    horses = [h for h in n.get("subject_horse_ids") or [] if h]
+    if horses:
+        query["horse_id"] = {"$in": horses}
+    for row in await db[ps.REQUESTS].find(query, {"_id": 0}).to_list(100):
+        if ps.request_status(row) != ps.PENDING:
+            continue
+        horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
+        if horse and is_owner_of(user, horse):
+            return True
+    return False
 
 
 RESOLVERS: Dict[str, Resolver] = {

@@ -23,9 +23,9 @@ TRAINER = {"id": "tr1", "role": "trainer", "barn_id": "barn-a"}
 OPERATOR = {"id": "op1", "role": "admin", "barn_id": "barn-a", "platform_role": "super_admin"}
 
 
-def note(nid, user, event_type, event_id, read=False, created="2026-11-01T08:00:00+00:00"):
+def note(nid, user, event_type, event_id, read=False, created="2026-11-01T08:00:00+00:00", **extra):
     return {"id": nid, "user_id": user["id"], "event_type": event_type, "event_id": event_id, "summary": nid,
-            "read_at": "2026-11-01T09:00:00+00:00" if read else None, "created_at": created}
+            "read_at": "2026-11-01T09:00:00+00:00" if read else None, "created_at": created, **extra}
 
 
 @pytest.fixture
@@ -86,26 +86,29 @@ def test_a_former_owner_is_not_asked_to_upload(on_mongo):
     on_mongo(scenario)
 
 
-def test_a_help_request_needs_action_until_anyone_takes_it(on_mongo):
+def test_a_help_request_needs_action_until_someone_takes_it_or_it_is_closed(on_mongo):
+    """'Seen' is a separate fact in care help: one recipient's acknowledgement leaves it waiting for everyone."""
     async def scenario(db, as_):
+        base = {"recipients": [{"user_id": "staff1"}], "acknowledged_at": None, "responsibility": None, "closure": None}
         await db.care_help_requests.insert_many([
-            {"_id": "c1", "id": "c1", "recipients": [{"user_id": "staff1"}], "acknowledged_at": None,
-             "responsibility": None, "closure": None},
-            {"_id": "c2", "id": "c2", "recipients": [{"user_id": "staff1"}], "acknowledged_at": "2026-11-01T08:05:00+00:00",
-             "responsibility": None, "closure": None},
-            {"_id": "c3", "id": "c3", "recipients": [{"user_id": "staff1"}], "acknowledged_at": None,
-             "responsibility": {"user_id": "staff2"}, "closure": None}])
-        await db.notifications.insert_many([note(f"n-{c}", STAFF, "care.help_requested", c) for c in ("c1", "c2", "c3")])
-        assert await ids(as_(STAFF), "action") == ["n-c1"]
+            {**base, "_id": "c1", "id": "c1"},
+            {**base, "_id": "c2", "id": "c2", "acknowledged_at": "2026-11-01T08:05:00+00:00", "acknowledged_by": {"user_id": "staff2"}},
+            {**base, "_id": "c3", "id": "c3", "responsibility": {"user_id": "staff2"}},
+            {**base, "_id": "c4", "id": "c4", "closure": {"kind": "resolved"}},
+            {**base, "_id": "c5", "id": "c5", "recipients": [{"user_id": "someone-else"}]}])
+        await db.notifications.insert_many([note(f"n-{c}", STAFF, "care.help_requested", c) for c in ("c1", "c2", "c3", "c4", "c5")])
+        assert sorted(await ids(as_(STAFF), "action")) == ["n-c1", "n-c2"]
     on_mongo(scenario)
 
 
 def test_expired_credits_to_return_need_action_while_due(on_mongo):
     async def scenario(db, as_):
         await db.trainer_package_purchases.insert_one({"id": "p1", "trainer_user_id": "tr1", "refund_due": [
-            {"id": "e-due", "state": "due"}, {"id": "e-done", "state": "returned"}]})
-        await db.notifications.insert_many([note("n-due", TRAINER, "trainer_package.expiry_refund_due", "e-due"),
-                                            note("n-done", TRAINER, "trainer_package.expiry_refund_due", "e-done")])
+            {"id": "e-due", "state": "due", "refund_form": "cash"}, {"id": "e-done", "state": "refunded", "refund_form": "cash"},
+            {"id": "e-credit", "state": "due", "refund_form": "account_credit"}]})
+        await db.notifications.insert_many([note(f"n-{e}", TRAINER, "trainer_package.expiry_refund_due", f"e-{e}")
+                                            for e in ("due", "done", "credit")])
+        # Account-credit returns cannot be confirmed yet, so they are not claimed as actionable.
         assert await ids(as_(TRAINER), "action") == ["n-due"]
     on_mongo(scenario)
 
@@ -121,16 +124,46 @@ def test_an_overdue_review_needs_action_only_for_a_current_operator(on_mongo):
     on_mongo(scenario)
 
 
-def test_a_handover_needs_action_while_one_of_this_owners_horses_is_pending(on_mongo):
+def test_each_handover_notice_waits_on_its_own_horse_for_its_current_owner(on_mongo):
+    """One notice per horse, all sharing the succession id; a sale ends the request."""
     async def scenario(db, as_):
+        await db.horses.insert_many([{"id": "halo", "barn_id": "barn-a", "owner_id": "own1"},
+                                     {"id": "comet", "barn_id": "barn-a", "owner_id": "own1"},
+                                     {"id": "sold", "barn_id": "barn-a", "owner_id": "buyer"},
+                                     {"id": "theirs", "barn_id": "barn-a", "owner_id": "own2"}])
         await db.provider_succession_requests.insert_many([
-            {"id": "r1", "succession_id": "s1", "owner_user_id": "own1", "status": "accepted"},
-            {"id": "r2", "succession_id": "s1", "owner_user_id": "own1", "status": "pending"},
-            {"id": "r3", "succession_id": "s2", "owner_user_id": "own1", "status": "declined"},
-            {"id": "r4", "succession_id": "s2", "owner_user_id": "own2", "status": "pending"}])
-        await db.notifications.insert_many([note("n-s1", OWNER, "provider_succession.requested", "s1"),
-                                            note("n-s2", OWNER, "provider_succession.requested", "s2")])
-        assert await ids(as_(OWNER), "action") == ["n-s1"]               # another owner's pending row does not count
+            {"id": "r1", "succession_id": "s1", "horse_id": "halo", "owner_user_id": "own1", "status": "accepted"},
+            {"id": "r2", "succession_id": "s1", "horse_id": "comet", "owner_user_id": "own1", "status": "pending"},
+            {"id": "r3", "succession_id": "s1", "horse_id": "sold", "owner_user_id": "own1", "status": "pending"},
+            {"id": "r4", "succession_id": "s1", "horse_id": "theirs", "owner_user_id": "own2", "status": "pending"}])
+        await db.notifications.insert_many([
+            note(f"n-{h}", OWNER, "provider_succession.requested", "s1", subject_horse_ids=[h]) for h in ("halo", "comet", "sold")])
+        # Halo was decided, the sold horse is no longer theirs, another owner's request does not count.
+        assert await ids(as_(OWNER), "action") == ["n-comet"]
+    on_mongo(scenario)
+
+
+def test_a_cancelled_document_request_needs_nothing_and_a_reopened_one_waits_again(on_mongo):
+    async def scenario(db, as_):
+        await db.horses.insert_one({"id": "h1", "barn_id": "barn-a", "name": "Halo", "owner_id": "own1"})
+        await db.horse_document_requests.insert_one({"id": "req", "horse_id": "h1", "status": "cancelled"})
+        await db.notifications.insert_one(note("n1", OWNER, "document.requested", "req"))
+        api = as_(OWNER)
+        assert await ids(api, "action") == []
+        await db.horse_document_requests.update_one({"id": "req"}, {"$set": {"status": "open"}})   # a declined upload reopens it
+        assert await ids(api, "action") == ["n1"]
+    on_mongo(scenario)
+
+
+def test_unread_only_with_the_action_view_lists_unread_items_that_still_wait(on_mongo):
+    async def scenario(db, as_):
+        await db.horses.insert_one({"id": "h1", "barn_id": "barn-a", "name": "Halo", "owner_id": "own1"})
+        await db.horse_document_requests.insert_many([{"id": "a", "horse_id": "h1", "status": "open"},
+                                                      {"id": "b", "horse_id": "h1", "status": "open"}])
+        await db.notifications.insert_many([note("n-read", OWNER, "document.requested", "a", read=True),
+                                            note("n-unread", OWNER, "document.requested", "b")])
+        r = await as_(OWNER).get("/api/notifications?view=action&unread_only=true")
+        assert [n["id"] for n in r.json()["items"]] == ["n-unread"]
     on_mongo(scenario)
 
 
