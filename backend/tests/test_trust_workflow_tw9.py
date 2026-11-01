@@ -102,9 +102,9 @@ def test_business_readiness_panel_renders_contract_markers():
 
     assert "BUSINESS_PROOF_SIGNALS" in text
     assert "BUSINESS_STATUS" in text
-    assert "Business Proof" in text
+    assert "Your plan" in text
     assert 'data-testid={`business-proof-${item.id}`}' in text
-    assert "provider-backed launch claims" in text
+    assert "Anything that needs setting up before it works is marked here." in text
 
 
 def test_tw9_surfaces_are_wired_into_subscription_reports_and_landing():
@@ -114,11 +114,11 @@ def test_tw9_surfaces_are_wired_into_subscription_reports_and_landing():
 
     assert "BusinessReadinessPanel" in subscription
     assert 'testid="subscription-business-readiness"' in subscription
-    assert "Plan Fit & Billing Proof" in subscription
+    assert "Plan and billing status" in subscription
 
     assert "BusinessReadinessPanel" in reports
     assert 'testid="reports-business-readiness"' in reports
-    assert "Reporting & Portability Proof" in reports
+    assert "Reports and your data" in reports
 
     assert "PUBLIC_CAPABILITY_MATRIX" in landing
     assert 'data-testid="landing-capability-matrix"' in landing

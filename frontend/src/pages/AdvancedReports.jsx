@@ -234,7 +234,7 @@ export default function AdvancedReports() {
         }
       />
 
-      <BusinessReadinessPanel title="Reporting & Portability Proof" testid="reports-business-readiness" />
+      <BusinessReadinessPanel title="Reports and your data" testid="reports-business-readiness" />
 
       {families.length > 0 && (
         <Card hover={false} className="mb-6" data-testid="report-families">
