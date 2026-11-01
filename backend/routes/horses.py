@@ -435,6 +435,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "barn_id": scope.get("barn_id"),
         }
 
+    @router.get("/horses/{horse_id}/passport")
+    async def read_horse_passport(horse_id: str, purpose: str = "owner_view", user=Depends(get_current_user)):
+        """FF-06-R004: the horse's passport for a stated purpose (owner_view or
+        grant_review), filtered by who asks; see core/horse_passport_projection.py.
+        Behind HLC_FEATURES=passport_projection."""
+        from core import horse_passport_projection as passport_projection
+        if not passport_projection.enabled():
+            raise HTTPException(404, "Not found")
+        try:
+            return await passport_projection.compose(db, user=user, horse_id=horse_id, purpose=purpose)
+        except passport_projection.PassportRefused as exc:
+            raise HTTPException(exc.status, exc.detail) from None
+
     async def _require_transfer_owner(owner_id: str, status: str, user: Dict[str, Any]) -> str:
         """The new owner a management transfer names. Any status: the caller,
         a member of this barn (not a vet or farrier, as the owner picker

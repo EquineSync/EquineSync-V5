@@ -33,6 +33,7 @@ import LifeEventsPanel from "../components/LifeEventsPanel";
 import HorseWeek from "../components/HorseWeek";
 import OwnerWellnessPulse from "../components/OwnerWellnessPulse";
 import OwnerCareRecords from "../components/OwnerCareRecords";
+import HorsePassportView from "../components/HorsePassportView";
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "Care overview", message: "Review current instructions and recorded care activity below." },
@@ -292,6 +293,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         horseId={horseId}
         onOpenTransfer={() => setTransferOpen(true)}
       />
+
+      {/* FF-06-R004: the passport as one projection (hidden unless HLC_FEATURES=passport_projection) */}
+      <HorsePassportView horseId={horseId} purpose="owner_view" />
 
       {/* G1 WS-E: stall rest and care-plan changes, as the owner may see them */}
       <StallRestPanel horseId={horseId} readOnly />
