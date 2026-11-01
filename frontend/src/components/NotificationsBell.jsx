@@ -11,6 +11,14 @@ import { DECISION_STATES, decisionStateForServiceRequest } from "../lib/trustWor
 
 const DECIDER_ROLES = ["admin", "barn_manager", "trainer"];
 
+// FF-29-R001: Unread is the read marker; Action needed is the state of each
+// record in its own domain (read or not), so the two never settle each other.
+const VIEWS = [
+  { id: "all", label: "All", empty: "A quiet inbox. We'll let you know." },
+  { id: "unread", label: "Unread", empty: "Nothing unread." },
+  { id: "action", label: "Action needed", empty: "Nothing is waiting on you." },
+];
+
 const REQUEST_TYPE_LABEL = {
   extra_ride: "Extra ride",
   trim_request: "Trim request",
@@ -63,6 +71,7 @@ function NotificationsWorkspace() {
   };
 
   const [open, setOpen] = useState(false);
+  const [view, setView] = useState("all");
   const [data, setData] = useState({ items: [], unread: 0 });
   const [pending, setPending] = useState([]);
   // declineFor: id of the request whose inline reason composer is expanded.
@@ -75,7 +84,7 @@ function NotificationsWorkspace() {
 
   const refresh = useCallback(() => {
     const current=capture();
-    api.get("/notifications?limit=25",requestConfig)
+    api.get(`/notifications?limit=25&view=${view}`,requestConfig)
       .then((r) => {if(current())setData(r.data);})
       .catch(() => {});
     if (canDecide) {
@@ -85,7 +94,7 @@ function NotificationsWorkspace() {
     } else {
       setPending([]);
     }
-  }, [canDecide,capture,requestConfig]);
+  }, [canDecide,capture,requestConfig,view]);
 
   const editor=useWorkspaceEditor({adapter:"service_decision_notice",enabled:canDecide,form:{target_id:declineFor||"",reason:declineReason},setForm:value=>{setDeclineFor(value.target_id||null);setDeclineReason(value.reason||"");},emptyForm:{target_id:"",reason:""},label:"Service request decision",onRestore:()=>setDeclineVisible(true),onSuccess:()=>refresh()});
   const guardLeave=editor.guardLeave;
@@ -204,10 +213,19 @@ function NotificationsWorkspace() {
               <span className="sr-only" role="status" aria-live="polite" tabIndex={-1} ref={statusRef} data-testid="notifications-read-status">{readAnnouncement}</span>
             </div>
           </div>
+          <div role="tablist" aria-label="Show notifications" className="flex gap-1 px-3 py-2 border-b border-equine-hairline">
+            {VIEWS.map((v) => (
+              <button key={v.id} role="tab" type="button" aria-selected={view === v.id} data-testid={`notifications-view-${v.id}`}
+                onClick={() => { if (view !== v.id) { setView(v.id); setData((d) => ({ ...d, items: [] })); } }}
+                className={`min-h-[32px] px-2.5 rounded-full text-[12px] ${view === v.id ? "bg-equine-soft text-equine-ink font-semibold" : "text-equine-inkMuted hover:text-equine-ink"}`}>
+                {v.label}
+              </button>
+            ))}
+          </div>
 
           <div className="max-h-[480px] overflow-y-auto scrollbar-luxe">
             {canDecide&&<><OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}</>}{/* Pending service requests — admin / manager / trainer only */}
-            {canDecide && pending.length > 0 && (
+            {canDecide && view !== "unread" && pending.length > 0 && (
               <div
                 data-testid="pending-requests-section"
                 className="border-b border-equine-hairline"
@@ -318,9 +336,9 @@ function NotificationsWorkspace() {
             )}
 
             {/* Inbox — task-event notifications */}
-            {data.items.length === 0 && (!canDecide || pending.length === 0) ? (
-              <div className="py-10 text-center text-[12.5px] text-equine-inkSoft">
-                A quiet inbox. We'll let you know.
+            {data.items.length === 0 && (!canDecide || view === "unread" || pending.length === 0) ? (
+              <div className="py-10 text-center text-[12.5px] text-equine-inkSoft" data-testid="notifications-empty">
+                {VIEWS.find((v) => v.id === view).empty}
               </div>
             ) : (
               data.items.map((n) => (
@@ -339,6 +357,10 @@ function NotificationsWorkspace() {
                     {!n.read_at && <span className="sr-only">Unread: </span>}
                     <div className="flex-1 min-w-0">
                       <div className="text-[13px] text-equine-ink leading-snug">{n.summary}</div>
+                      {n.action_needed && (
+                        <span className="inline-block mt-1 text-[10.5px] uppercase tracking-[0.14em] text-equine-lavenderDeep font-semibold"
+                          data-testid={`notification-action-${n.id}`}>Needs action</span>
+                      )}
                       <div className="text-[11px] text-equine-inkSoft mt-1">
                         {fmtDate(n.occurred_at)} · {fmtTime(n.occurred_at)}
                       </div>

@@ -1073,15 +1073,28 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
 
     @router.get("/notifications")
     async def list_notifications(user=Depends(get_current_user),
-                                  unread_only: bool = False, limit: int = 50):
+                                  unread_only: bool = False, limit: int = 50, view: str = "all"):
+        # FF-29-R001: All / Unread / Action needed. Unread is the read marker;
+        # Action needed is the state of each record in its own domain, read or
+        # not (core/notification_actions.py), so the two never settle each other.
+        from core import notification_actions as actions
+        if view not in ("all", "unread", "action"):
+            raise HTTPException(422, "view must be all, unread or action")
+        size = min(limit, 200)
         q = {"user_id": user["id"]}
-        if unread_only:
+        if unread_only or view == "unread":
             q["read_at"] = None
-        items = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(min(limit, 200)).to_list(min(limit, 200))
+        if view == "action":
+            q["event_type"] = {"$in": sorted(actions.TRACKED)}
+            candidates = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(200).to_list(200)
+            items = [n for n in await actions.annotate(db, candidates, user) if n.get("action_needed")][:size]
+        else:
+            items = await actions.annotate(
+                db, await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(size).to_list(size), user)
         unread = await db.notifications.count_documents({"user_id": user["id"], "read_at": None})
         # Every notification opens its related page (core/notification_links.py).
         from core.notification_links import with_link
-        return {"items": [with_link(n, user) for n in items], "unread": unread}
+        return {"items": [with_link(n, user) for n in items], "unread": unread, "view": view}
 
     @router.post("/notifications/{notif_id}/read")
     async def mark_read(notif_id: str, user=Depends(get_current_user)):
