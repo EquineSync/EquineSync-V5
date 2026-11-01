@@ -308,7 +308,7 @@ def test_a_retry_adds_nothing_and_the_notice_is_title_and_subject_never_the_body
             links[uid] = with_link(note, await db.users.find_one({"id": uid}, {"_id": 0}))
         assert links["owner"]["link"] == "/messaging?conversation=m-retry"
         assert links["owner"]["link_label"] == "Open conversation"
-        assert links["groom"]["link"] == "/messaging"
+        assert links["groom"]["link"] == "/messaging?conversation=m-retry"   # the staff page opens it too (PR 2)
         assert links["vet"]["link"] == "/dashboard/service-provider"
         assert await bell(db, TRAINER["id"]) == []
         # Bell only: not emailed, even to a reader whose rules ask for it.
