@@ -955,7 +955,7 @@ export default function Signup() {
 
               <div className="rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 p-4">
                 <div className="text-[10.5px] tracking-[0.24em] uppercase text-brand-lilac mb-2">
-                  Limited trial posture
+                  What's included in your trial
                 </div>
                 <div className="text-[13px] text-white/65 leading-relaxed">
                   This starts as a limited seven-day account with a one-horse cap, not a barn owner,

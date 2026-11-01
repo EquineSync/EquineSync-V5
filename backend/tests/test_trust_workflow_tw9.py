@@ -122,8 +122,8 @@ def test_tw9_surfaces_are_wired_into_subscription_reports_and_landing():
 
     assert "PUBLIC_CAPABILITY_MATRIX" in landing
     assert 'data-testid="landing-capability-matrix"' in landing
-    assert "Capability posture" in landing
-    assert "Clear about what is ready, gated, and provider-required." in landing
+    assert "What you can use today" in landing
+    assert "Straight answers about what's ready now, and what still needs setting up." in landing
 
 
 def test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible():
@@ -132,10 +132,12 @@ def test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible
     for phrase in [
         "horse ledger and horse passport",
         "Horse Ledger & Passport",
-        "Capability posture",
-        "EquineSync can sell the horse ledger and operating system vision while staying honest",
-        "Provider required",
-        "Multi-facility switching remains unavailable until permission-safe isolation is proven.",
+        "What you can use today",
+        "We would rather tell you plainly what EquineSync does today than promise what it might do later.",
+        # The matrix must keep naming a capability that is not switched on yet;
+        # "Needs setup" is the customer-facing wording for provider_required.
+        "Needs setup",
+        "Moving between two barns in one account is not available yet.",
     ]:
         assert phrase in text
 

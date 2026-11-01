@@ -50,13 +50,18 @@ export const BUSINESS_STATUS = {
   planned: "Planned",
 };
 
+// Shown on the public landing page, so every row is written for a prospective
+// customer rather than for the team. The restraint is deliberate and governed
+// by TW9: say plainly what is not switched on yet, and never claim a gated
+// capability is live. backend/tests/test_landing_horse_passport_copy.py holds
+// the list of claims this copy may not make.
 export const PUBLIC_CAPABILITY_MATRIX = [
-  ["Horse Ledger & Passport", "Visible now", "Care history positioning and horse ledger and horse passport record foundation are approved."],
-  ["Barn Operations", "Visible now", "Core horse, staff, care, owner, and facility surfaces exist within role gates."],
-  ["Owner Requests", "Pilot", "Request and review language is present; deeper state persistence remains gated."],
-  ["Provider Access", "Gated", "Provider workflow is mapped in TW8 but live invite and revocation controls remain gated."],
-  ["Payments", "Provider required", "Billing readiness is visible; live processing depends on Stripe proof."],
-  ["Documents & Signatures", "Provider required", "Document records exist; signature activation requires provider proof."],
-  ["Data Export & Portability", "Gated", "Export posture is planned and must be separately approved before live claims."],
-  ["Multi-Facility", "Unavailable", "Multi-facility switching remains unavailable until permission-safe isolation is proven."],
+  ["Horse Ledger & Passport", "Visible now", "Your horse's care history, ledger and passport records are here now."],
+  ["Barn Operations", "Visible now", "Horses, people, daily care and facility records, each visible to the right people."],
+  ["Owner Requests", "Pilot", "Raise a request and follow it through review. Longer request history is still being finished."],
+  ["Provider Access", "Not yet available", "You can see how vet and farrier access will work. Inviting a provider, and ending that access, are not switched on yet."],
+  ["Payments", "Needs setup", "Set up your billing details now. Card payments start once your barn connects its payment provider."],
+  ["Documents & Signatures", "Needs setup", "Store and share documents today. Signing them in EquineSync is not switched on yet."],
+  ["Data Export & Portability", "Not yet available", "Downloading your own records is planned. We will say here when it is ready."],
+  ["Multi-Facility", "Unavailable", "Moving between two barns in one account is not available yet."],
 ];
