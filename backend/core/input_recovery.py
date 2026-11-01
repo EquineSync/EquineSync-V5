@@ -701,7 +701,12 @@ class RecoveryStore:
         await validate_subject_fields(self.db, user, row, payload)
         from core.recovery_source_dependencies import record_snapshot_sources
         await record_snapshot_sources(self.db, row, payload)
+        # The write the stored snapshot came from: the server may re-encrypt a snapshot it redacted
+        # (core/recovery_intake_redaction), so a client recognises its own lost-response write by this id.
+        last = row.get("last_write") or {}
+        snapshot_write_id = last.get("write_id") if row.get("snapshot") and (last.get("receipt") or {}).get("revision") == row["snapshot"].get("revision") else None
         return {**{k: row.get(k) for k in ("draft_id", "adapter", "subject_id", "record_id", "source_version", "schema_version", "revision", "snapshot", "updated_at")},
+                "snapshot_write_id": snapshot_write_id,
                 "binding": binding_for(row), "key_b64": b64(key), "retention_policy_id": row["retention_policy_id"]}
 
     async def open(self, user, context):
@@ -850,8 +855,8 @@ class RecoveryStore:
         # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
         # never the client's; a refusal stores nothing.
         from core.recovery_intake_redaction import redact_snapshot
-        payload, redaction = await redact_snapshot(self.db, user, row, payload)
-        if redaction is not None:
+        payload, redaction, redacted = await redact_snapshot(self.db, user, row, payload)
+        if redacted:
             nonce = secrets.token_bytes(12)
             cipher = AESGCM(_unwrap(row, keys)).encrypt(nonce, canonical(payload), snapshot_aad(row, revision))
             if len(cipher) > MAX_BYTES + 16:

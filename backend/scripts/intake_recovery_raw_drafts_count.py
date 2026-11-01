@@ -17,7 +17,9 @@ Per barn:
 - ``in_scope``: drafts whose text is (or was) a barn walk or voice transcript, in ai_intake or ai_workflow;
 - ``holding_a_young_riders_name``: of those, drafts whose stored text still changes when names are withheld;
 - ``already_withheld``: drafts saved since the change (redaction recorded on the row) or holding no name;
-- ``completed`` (content-free markers) and ``undecryptable`` (a missing wrapping key) are counted apart.
+- ``completed`` (content-free markers) and ``undecryptable`` (a missing wrapping key) are counted apart;
+- ``unchecked``: in-scope drafts of a barn whose riders could not be read for the check (too many riders, or a
+  read error), so the founder sees that barn needs another look rather than a count that silently left it out.
 """
 from __future__ import annotations
 
@@ -31,8 +33,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core import input_recovery as recovery  # noqa: E402
-from core.ai_minor_names import INTAKE_REDACTED, barn_minor_names, redactor  # noqa: E402
-from core.recovery_intake_redaction import FLAG, SOURCES  # noqa: E402
+from core.ai_minor_names import barn_minor_names, redactor  # noqa: E402
+from core.recovery_intake_redaction import FLAG, SOURCES, _in_scope  # noqa: E402
 
 ADAPTERS = ("ai_intake", "ai_workflow")
 
@@ -40,14 +42,14 @@ ADAPTERS = ("ai_intake", "ai_workflow")
 def _texts(row, payload):
     """The stored text fields of a walk or transcript draft, or None when the draft is out of scope."""
     if row.get("adapter") == "ai_intake":
-        if not (row.get(FLAG) or payload.get("sourceType") in INTAKE_REDACTED):
+        if not (row.get(FLAG) or _in_scope(payload.get("sourceType"))):
             return None
         pending = payload.get("pendingCreate") if isinstance(payload.get("pendingCreate"), dict) else {}
         return [payload.get("sourceText"), payload.get("prompt"), *(v for v in pending.values() if isinstance(v, str))]
     sticky = set(row.get(SOURCES) or [])
     texts = []
     for source in payload.get("sources") or []:
-        if isinstance(source, dict) and (source.get("source_type") in INTAKE_REDACTED or str(source.get("client_id")) in sticky):
+        if isinstance(source, dict) and (_in_scope(source.get("source_type")) or (source.get("client_id") and str(source["client_id"]) in sticky)):
             texts += [source.get("source_text"), source.get("prompt")]
     if not texts:
         return None
@@ -86,15 +88,22 @@ async def count(db):
         texts = [t for t in found if isinstance(t, str) and t]
         out[barn]["in_scope"] += 1
         if barn not in cleaners:
-            cleaners[barn] = redactor(await barn_minor_names(db, {"barn_id": barn, "role": "admin"}))
+            try:
+                cleaners[barn] = redactor(await barn_minor_names(db, {"barn_id": barn, "role": "admin"}))
+            except Exception:
+                cleaners[barn] = None
         clean = cleaners[barn]
+        if clean is None:
+            out[barn]["unchecked"] += 1
+            continue
         if any(clean(t, None) != t for t in texts):
             out[barn]["holding_a_young_riders_name"] += 1
         else:
             out[barn]["already_withheld"] += 1
     return {"barns": {barn: dict(counts) for barn, counts in sorted(out.items())},
             "totals": {k: sum(c.get(k, 0) for c in out.values()) for k in ("in_scope", "holding_a_young_riders_name",
-                                                                            "already_withheld", "completed", "undecryptable")}}
+                                                                            "already_withheld", "completed", "undecryptable",
+                                                                            "unchecked")}}
 
 
 async def main() -> int:

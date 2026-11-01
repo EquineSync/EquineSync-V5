@@ -90,6 +90,42 @@ def test_other_source_types_are_stored_exactly_as_the_client_sent_them():
     assert payload["sourceText"] == TEXT and "intake_redaction" not in row
 
 
+def test_a_completed_walk_draft_does_not_make_the_next_draft_on_the_same_row_redacted():
+    """The AI page reopens the same recovery row for its next draft: the completion marker ends the stickiness."""
+    c, db = setup()
+    opened = open_draft(c, "ai_intake")
+    assert put(c, opened, encrypted(opened, intake(), write_id="write-1")).status_code == 200
+    assert put(c, opened, encrypted(opened, {"_recovery_completed": True}, revision=1, write_id="write-2")).status_code == 200
+    row = next(r for r in db[recovery.COLLECTION].rows if r["draft_id"] == opened["draft_id"])
+    assert row["intake_redaction"] is False
+    again = open_draft(c, "ai_intake")
+    assert again["draft_id"] == opened["draft_id"]  # the same row, reused
+    body = encrypted(again, intake("invoice", text="Invoice for Mia Lowe's lessons", prompt=""), write_id="write-3")
+    assert put(c, again, body).status_code == 200
+    _, snap, payload = stored(db, again)
+    assert snap["ciphertext_b64"] == body["ciphertext_b64"] and payload["sourceText"] == "Invoice for Mia Lowe's lessons"
+
+
+def test_a_source_type_is_read_as_the_ai_routes_read_it():
+    c, db = setup()
+    opened = open_draft(c, "ai_intake")
+    assert put(c, opened, encrypted(opened, intake(" Barn_Walk "))).status_code == 200
+    _, _, payload = stored(db, opened)
+    assert payload["sourceText"] == REDACTED
+
+
+def test_the_open_response_names_the_write_a_redacted_copy_came_from():
+    """The browser recognises its own write after a lost response by this id: the redacted ciphertext is the server's."""
+    c, db = setup()
+    opened = open_draft(c, "ai_intake")
+    assert opened["snapshot_write_id"] is None
+    body = encrypted(opened, intake(), write_id="write-lost-response")
+    assert put(c, opened, body).status_code == 200
+    reopened = open_draft(c, "ai_intake")
+    assert reopened["snapshot"]["ciphertext_b64"] != body["ciphertext_b64"]
+    assert reopened["snapshot_write_id"] == "write-lost-response" and reopened["snapshot"]["revision"] == 1
+
+
 def test_pending_create_text_is_redacted_but_its_identifiers_are_kept():
     c, db = setup()
     opened = open_draft(c, "ai_intake")
@@ -157,6 +193,40 @@ def test_a_workflow_redacts_walk_sources_and_their_attempts_and_leaves_others():
     assert row["intake_redaction_sources"] == ["walk"]
 
 
+def test_a_workflow_walk_source_without_a_client_id_is_redacted_and_absent_fields_stay_absent():
+    c, db = setup()
+    db["ai_workflows"].rows = [{"_id": "wf2", "id": "wf2", "user_id": "manager", "barn_id": "barn",
+                                "sources": [{"id": "slot-walk", "client_id": "", "source_type": "barn_walk"}]}]
+    opened = open_draft(c, "ai_workflow", record_id="new", source_version="ai-workflow-v1")
+    retry = {"request_id": "generate_walk_2", "action": "generate",
+             "body": {"request_id": "generate_walk_2", "action": "generate",
+                      "payload": {"source_slot_id": "slot-walk", "expected_source_version": "v", "source_text": TEXT}}}
+    payload = {"workflowId": "wf2", "title": "Walk", "edits": {}, "selectedUnitIds": [],
+               "sources": [{"label": "Walk", "source_type": "barn_walk", "source_text": TEXT, "prompt": ""}],
+               "attempts": {"generate:slot-walk": retry}}
+    saved = put(c, opened, encrypted(opened, payload))
+    assert saved.status_code == 200, saved.text
+    _, _, out = stored(db, opened)
+    assert out["sources"][0]["source_text"] == REDACTED
+    inner = out["attempts"]["generate:slot-walk"]["body"]["payload"]
+    assert inner["source_text"] == REDACTED and "prompt" not in inner  # never adds a field the command lacked
+
+
+def test_the_founders_count_marks_a_barn_it_could_not_check(monkeypatch):
+    import asyncio
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import intake_recovery_raw_drafts_count as counter
+    c, db = setup()
+    opened = open_draft(c, "ai_intake")
+    assert put(c, opened, encrypted(opened, intake())).status_code == 200
+    monkeypatch.setattr(ai_minor_names, "MAX_RIDERS", 0)
+    result = asyncio.run(counter.count(db))
+    assert result["totals"]["in_scope"] == 1 and result["totals"]["unchecked"] == 1
+    assert result["totals"]["holding_a_young_riders_name"] == 0 and result["totals"]["already_withheld"] == 0
+
+
 def test_the_founders_count_finds_raw_drafts_saved_before_the_change(monkeypatch):
     """backend/scripts/intake_recovery_raw_drafts_count.py: counts only, no text, names or person ids."""
     import asyncio
@@ -169,7 +239,7 @@ def test_the_founders_count_finds_raw_drafts_saved_before_the_change(monkeypatch
     old = open_draft(c, "ai_intake")
 
     async def unchanged(db_, user, row, payload):  # a draft saved before the change: stored raw
-        return payload, None
+        return payload, None, False
     original = redaction.redact_snapshot
     monkeypatch.setattr(redaction, "redact_snapshot", unchanged)
     assert put(c, old, encrypted(old, intake())).status_code == 200
