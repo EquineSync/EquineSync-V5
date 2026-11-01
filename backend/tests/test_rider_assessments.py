@@ -334,3 +334,56 @@ def test_two_corrections_landing_together_meet_the_one_version_rule(client, db, 
     monkeypatch.setattr(ra, "_evidence", racing)
     assert code(correct(client, first, "ra-uix-1", reason="Late", ratings=rate(3, "developing"))) == "assessment_changed"
     assert sorted(r["version"] for r in db.rider_assessments.find({"lineage_id": first["id"]})) == [1, 2]
+
+
+def test_a_trainer_who_works_here_through_a_membership_can_be_named_and_assess(client, db):
+    """Review L8 (31 Oct): a trainer whose home barn is elsewhere but who is an active trainer here (FD-50)
+    is named like any other trainer; a membership in another role, or one that ended, is not."""
+    def person(uid, role, status="active"):
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": "groom", "barn_id": "barn_ra_other",
+                             "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+        db.account_memberships.insert_one({"id": f"am_{uid}", "compatibility_key": f"invite:{BARN}:{uid}:{role}", "user_id": uid,
+                                           "source": "invite", "account_type": "facility", "account_id": BARN, "barn_id": BARN,
+                                           "role": role, "membership_status": status, "is_primary": False})
+    person("tr_away", "trainer")
+    person("groom_away", "groom")
+    person("tr_ended", "trainer", status="ended")
+    person("tr_cased", "Trainer")  # a role spelled otherwise would be refused when they assess
+    db.users.insert_one({"id": "tr_platform", "email": "tr_platform@example.test", "full_name": "tr_platform", "role": "trainer",
+                         "barn_id": BARN, "platform_role": "super_admin", "email_verified": True, "account_status": "active"})
+    db.users.insert_one({"id": "tr_off", "email": "tr_off@example.test", "full_name": "tr_off", "role": "trainer", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "disabled": True, "minor_status": "adult"})
+    db.users.insert_one({"id": "tr_susp", "email": "tr_susp@example.test", "full_name": "tr_susp", "role": "trainer", "barn_id": BARN,
+                         "email_verified": True, "account_status": "suspended", "minor_status": "adult"})
+    put = lambda rid, ids, version=0: client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                                                 json={"request_id": rid, "version": version, "assessor_user_ids": ids})
+    for rid, bad in (("ra-mem-1", ["groom_away"]), ("ra-mem-2", ["tr_ended"]), ("ra-mem-3", ["tr_off"]), ("ra-mem-3b", ["tr_susp"]), ("ra-mem-3c", ["tr_cased"]), ("ra-mem-3d", ["tr_platform"])):
+        assert put(rid, bad).status_code == 422
+    assert ok(put("ra-mem-4", ["tr_away"]))["assessor_user_ids"] == ["tr_away"]
+    away = {"Authorization": f"Bearer {create_token('tr_away', 'groom', 'barn_ra_other')}", "Content-Type": "application/json",
+            "X-Active-Barn": BARN}
+    body = {"request_id": "ra-mem-5", "discipline": "jumping", "level": 2, "date": TODAY, "horse_id": "h_one", "ratings": rate(3)}
+    assert ok(client.post("/api/riders/r_adult/assessments", headers=away, json=body))["assessor_basis"] == "named_assessor"
+
+
+def test_a_legacy_trainer_with_no_barn_on_record_is_named_in_the_primary_barn(db):
+    """Review L3 (#856): a record with no barn_id belongs to the primary barn, as get_current_user resolves it."""
+    import asyncio, os
+    import motor.motor_asyncio
+    from fastapi import HTTPException
+    from core import rider_rubric as rr
+    from core.tenancy import PRIMARY_BARN_ID
+    db.users.insert_one({"id": "tr_legacy", "email": "tr_legacy@example.test", "full_name": "tr_legacy", "role": "trainer",
+                         "email_verified": True, "account_status": "active"})
+
+    async def check(barn):
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await rr._require_staff_trainers(client[db.name], barn, ["tr_legacy"])
+            return True
+        except HTTPException:
+            return False
+        finally:
+            client.close()
+    assert asyncio.run(check(PRIMARY_BARN_ID)) is True
+    assert asyncio.run(check(BARN)) is False  # and nowhere else without a membership
