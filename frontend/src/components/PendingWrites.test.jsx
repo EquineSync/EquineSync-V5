@@ -77,3 +77,29 @@ test("a saved item past the minute is never shown, and saved items of other kind
   render(<PendingWrites kinds={["incident"]} />);
   expect(screen.queryByText("Saved to EquineSync")).not.toBeInTheDocument();
 });
+test("a timer that fires before the clock reaches the expiry schedules again instead of leaving Saved on screen", () => {
+  jest.useFakeTimers(); jest.setSystemTime(new Date("2026-11-01T05:08:01Z"));
+  subscribe.mockImplementation(fn => { fn([row({ id: "sent", kind: "incident", state: "synced", body: {}, syncedAt: new Date().toISOString() })]); return () => {}; });
+  render(<PendingWrites />);
+  jest.setSystemTime(Date.now() - 1000);   // the device clock moves back one second
+  act(() => { jest.advanceTimersByTime(SYNCED_TTL_MS); });
+  expect(screen.getByText("Saved to EquineSync")).toBeInTheDocument();
+  act(() => { jest.advanceTimersByTime(1000); });
+  expect(screen.queryByText("Saved to EquineSync")).not.toBeInTheDocument();
+});
+test("saved items leave one by one at their own expiry, and one with no sync time is never shown", () => {
+  jest.useFakeTimers(); jest.setSystemTime(new Date("2026-11-01T05:08:30Z"));
+  subscribe.mockImplementation(fn => { fn([
+    row({ id: "first", kind: "incident", state: "synced", body: {}, meta: { label: "First report" }, syncedAt: "2026-11-01T05:08:00Z" }),
+    row({ id: "second", kind: "incident", state: "synced", body: {}, meta: { label: "Second report" }, syncedAt: "2026-11-01T05:08:20Z" }),
+    row({ id: "untimed", kind: "incident", state: "synced", body: {}, meta: { label: "Untimed report" } }),
+  ]); return () => {}; });
+  render(<PendingWrites />);
+  expect(screen.getAllByText("Saved to EquineSync")).toHaveLength(2);
+  expect(screen.queryByText("Untimed report")).not.toBeInTheDocument();
+  act(() => { jest.advanceTimersByTime(30_000); });   // 05:09:00, the first one's minute is up
+  expect(screen.queryByText("First report")).not.toBeInTheDocument();
+  expect(screen.getByText("Second report")).toBeInTheDocument();
+  act(() => { jest.advanceTimersByTime(20_000); });   // 05:09:20, the second one's too
+  expect(screen.queryByText("Saved to EquineSync")).not.toBeInTheDocument();
+});

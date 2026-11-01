@@ -24,20 +24,21 @@ const failedText = (x) => {
 
 export default function PendingWrites({ kinds = [], horseId = null, testid = "pending-writes" }) {
   const [q, setQ] = useState([]);
-  const [, rerender] = useState(0);
+  const [tick, rerender] = useState(0);
   useEffect(() => subscribe(setQ), []);
   const now = Date.now();
   const items = q.filter((x) => (x.state !== "synced" || savedUntil(x) > now)
     && (kinds.length === 0 || kinds.includes(x.kind))
     && (!horseId || x.meta?.horse_id === horseId));
   // The queue purges an expired saved item only on its next pass, so the list
-  // drops it on time by itself.
+  // drops it on time by itself. A timer that fires before the clock reaches
+  // the expiry (early timer, clock moved back) schedules again via the tick.
   const nextExpiry = Math.min(...items.filter((x) => x.state === "synced").map(savedUntil));
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return undefined;
     const timer = setTimeout(() => rerender((n) => n + 1), Math.max(0, nextExpiry - Date.now()));
     return () => clearTimeout(timer);
-  }, [nextExpiry]);
+  }, [nextExpiry, tick]);
   if (items.length === 0) return null;
   return (
     <div data-testid={testid} className="mb-3 space-y-1.5">
