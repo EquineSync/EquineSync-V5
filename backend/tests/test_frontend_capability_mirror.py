@@ -26,6 +26,10 @@ def _mirror(src: str) -> dict:
     out = {}
     for name, value in re.findall(r'^\s*"([a-z_:]+)":\s*(.+?),\s*$', block.group(1), re.M):
         out[name] = set(re.findall(r'"([^"]*)"', value)) if value.startswith("[") else lists[value]
+    # Every key in the block must have been read, so an entry written another way (split over lines, no trailing
+    # comma, a comment after it) fails here instead of escaping the comparison.
+    keys = re.findall(r'^\s*"([^"]+)"\s*:', block.group(1), re.M)
+    assert sorted(keys) == sorted(out), ("CAPABILITY_ROLES entries this test could not read", sorted(set(keys) - set(out)))
     return out
 
 
