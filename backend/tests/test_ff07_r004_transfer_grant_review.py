@@ -20,6 +20,9 @@ for p in (BACKEND, BACKEND / "tests"):
 
 import test_horse_ledger_grants as fd27  # noqa: E402
 import test_leasee_grants as fd08t  # noqa: E402
+import test_ff07_r008_notices as r008  # noqa: E402
+from core import hlc_notices  # noqa: E402
+from core import minor_communication as mc  # noqa: E402
 from core import horse_ledger_grants as hlg  # noqa: E402
 from core import leasee_grants as lg  # noqa: E402
 from core import transfer_grant_review as tgr  # noqa: E402
@@ -277,3 +280,73 @@ def test_a_held_grant_to_the_next_owner_passes_to_them_too():
     db.horse_transfer_requests.rows.append({"id": "t-y", "to_owner_user_id": "lessee-1", "status": "accepted"})
     assert asyncio.run(tgr.hold_prior_owner_grants(db, horse=fd08t._horse(db), transfer_id="t-y", new_owner_id="lessee-1")) == 1
     assert fd08t._grant_row(db, gid)["held_by_transfer_id"] == "t-y"
+
+
+# FF-07-R008: the paused, kept and ended notices follow the minor rules.
+def _minor_grantee(monkeypatch, db, uid, rule, guardian, **link_changes):
+    db.users.rows.append({"id": uid, "role": "rider", "barn_id": "barn-1", "email": f"{uid}@x.test"})
+    r008._rules(monkeypatch, db, {uid: {"rule": rule, "guardian_user_ids": [guardian]}}, **link_changes)
+    return fd08t._grant(db, fd08t.OWNER, user_id=uid).json()["grant"]["id"]
+
+
+def _access_notices(db):
+    return [n for n in db.notifications.rows if n["event_type"].startswith("horse_access.")]
+
+
+def test_an_under_13_grantee_is_never_told_and_their_standing_guardian_is_told_instead(monkeypatch):
+    db = fd08t._db()
+    gid = _minor_grantee(monkeypatch, db, "kid-1", mc.RULE_GUARDIAN_ONLY, "dad-1")
+    assert _transfer_to_new_owner(db) == 1
+    asyncio.run(tgr.confirm(db, row=fd08t._grant_row(db, gid), actor=NEW_OWNER))
+    _transfer_to_new_owner(db, transfer_id="t-1b")
+    asyncio.run(tgr.end(db, row=fd08t._grant_row(db, gid), actor=NEW_OWNER))
+    notes = _access_notices(db)
+    assert not [n for n in notes if n["user_id"] == "kid-1"]
+    to_dad = [n for n in notes if n["user_id"] == "dad-1"]
+    assert sorted(n["event_type"] for n in to_dad) == ["horse_access.ended_by_new_owner", "horse_access.held_for_new_owner",
+                                                       "horse_access.held_for_new_owner", "horse_access.kept_by_new_owner"]
+    assert all((n["title"], n["summary"]) == (hlc_notices.GUARDIAN_TITLE, hlc_notices.GUARDIAN_SUMMARY) for n in to_dad)
+    assert ("new-owner", "horse_access.review_needed") in {(n["user_id"], n["event_type"]) for n in notes}
+
+
+def test_a_guardian_whose_link_does_not_stand_is_told_nothing_and_the_hold_still_happens(monkeypatch):
+    db = fd08t._db()
+    gid = _minor_grantee(monkeypatch, db, "kid-1", mc.RULE_GUARDIAN_ONLY, "dad-1", disputed=True)
+    assert _transfer_to_new_owner(db) == 1
+    assert fd08t._grant_row(db, gid)["status"] == "held_for_new_owner_review"
+    assert {n["user_id"] for n in _access_notices(db)} == {"new-owner"}
+
+
+def test_a_13_to_17_grantee_is_told_and_their_guardian_copied(monkeypatch):
+    db = fd08t._db()
+    _minor_grantee(monkeypatch, db, "teen-1", mc.RULE_GUARDIAN_COPY, "mom-1")
+    _transfer_to_new_owner(db)
+    held = {n["user_id"]: n for n in _access_notices(db) if n["event_type"] == "horse_access.held_for_new_owner"}
+    assert sorted(held) == ["mom-1", "teen-1"]
+    assert held["teen-1"]["title"].startswith("Access to") and held["mom-1"]["title"] == hlc_notices.GUARDIAN_TITLE
+
+
+def test_a_notice_failure_never_undoes_a_keep(monkeypatch):
+    db = fd08t._db()
+    gid = fd08t._grant(db, fd08t.OWNER, user_id="lessee-1").json()["grant"]["id"]
+    _transfer_to_new_owner(db)
+
+    async def down(*_a, **_k):
+        raise RuntimeError("routing down")
+    monkeypatch.setattr(hlc_notices, "routed", down)
+    kept = asyncio.run(tgr.confirm(db, row=fd08t._grant_row(db, gid), actor=NEW_OWNER))
+    assert kept["status"] == "active"
+    _transfer_to_new_owner(db, transfer_id="t-1b")  # the hold's own notices fail too; the hold stands
+    assert fd08t._grant_row(db, gid)["status"] == "held_for_new_owner_review"
+    ended = asyncio.run(tgr.end(db, row=fd08t._grant_row(db, gid), actor=NEW_OWNER))
+    assert ended["status"] == "revoked"
+
+
+def test_a_new_owner_who_is_the_minor_grantees_guardian_is_not_told_of_their_own_decision(monkeypatch):
+    db = fd08t._db()
+    gid = _minor_grantee(monkeypatch, db, "kid-1", mc.RULE_GUARDIAN_ONLY, "new-owner")
+    _transfer_to_new_owner(db)
+    asyncio.run(tgr.confirm(db, row=fd08t._grant_row(db, gid), actor=NEW_OWNER))
+    events = {n["event_type"] for n in _access_notices(db)}
+    assert "horse_access.held_for_new_owner" in events          # told as the guardian when it was paused
+    assert "horse_access.kept_by_new_owner" not in events       # not of the keep they made themselves
