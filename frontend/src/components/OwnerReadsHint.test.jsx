@@ -1,6 +1,6 @@
 // Owner transparency T3: every care-note input says the owner can read it, and offers a staff note where one can be written.
 import React from 'react';
-import {render,screen,waitFor} from '@testing-library/react';
+import {fireEvent,render,screen,waitFor} from '@testing-library/react';
 let mockActor={id:'groom-1',role:'groom',barn_id:'barn'};
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));
 jest.mock('../lib/api',()=>({api:{get:jest.fn()},activeBarn:{get:()=>mockActor?.barn_id}}));
@@ -62,20 +62,42 @@ test('without a horse or a signed-in person it says so and asks nothing',async()
   expect(api.get).not.toHaveBeenCalled();
 });
 
-test('on the staff-notes page already, the link reloads it rather than changing only the hash behind a drawer',()=>{
+test('on the staff-notes page already, the link reloads it rather than changing only the hash behind a drawer',async()=>{
   window.history.replaceState(null,'','/horses/h1?tab=care');
-  const same={currentTarget:{href:'http://localhost/horses/h1?tab=care#staff-notes'},preventDefault:jest.fn()};
+  const href='http://localhost/horses/h1?tab=care#staff-notes';
+  const same={currentTarget:{href},button:0,preventDefault:jest.fn()};
   const reload=jest.fn();
-  openStaffNotes(same,reload);
+  await openStaffNotes(same,reload);
   expect(same.preventDefault).toHaveBeenCalled();
   expect(reload).toHaveBeenCalledTimes(1);
   expect(window.location.hash).toBe('#staff-notes');
 
+  window.history.replaceState(null,'','/horses/h1?tab=care');
+  for(const mod of [{metaKey:true},{ctrlKey:true},{shiftKey:true},{altKey:true},{button:1}]){  // new tab keeps working
+    const e={currentTarget:{href},button:0,preventDefault:jest.fn(),...mod};const r=jest.fn();
+    await openStaffNotes(e,r);
+    expect(e.preventDefault).not.toHaveBeenCalled();expect(r).not.toHaveBeenCalled();
+  }
+  expect(window.location.hash).toBe('');
+
   window.history.replaceState(null,'','/today');  // from another page the browser follows the link itself
-  const other={currentTarget:{href:'http://localhost/horses/h1?tab=care#staff-notes'},preventDefault:jest.fn()};
+  const other={currentTarget:{href},button:0,preventDefault:jest.fn()};
   const notCalled=jest.fn();
-  openStaffNotes(other,notCalled);
+  await openStaffNotes(other,notCalled);
   expect(other.preventDefault).not.toHaveBeenCalled();
   expect(notCalled).not.toHaveBeenCalled();
+  window.history.replaceState(null,'','/');
+});
+
+test('the rendered link uses that handler',async()=>{
+  api.get.mockResolvedValue({data:{items:[]}});
+  window.history.replaceState(null,'','/horses/h1?tab=care');
+  const quiet=jest.spyOn(console,'error').mockImplementation(()=>{});  // jsdom cannot reload a page
+  render(<OwnerReadsHint horseId='h1'/>);
+  const link=await screen.findByTestId('owner-reads-staff-note-link');
+  expect(fireEvent.click(link,{button:0,metaKey:true})).toBe(true);  // a modified click is left to the browser
+  expect(fireEvent.click(link,{button:0})).toBe(false);  // a plain one is taken by openStaffNotes
+  await waitFor(()=>expect(window.location.hash).toBe('#staff-notes'));
+  quiet.mockRestore();
   window.history.replaceState(null,'','/');
 });

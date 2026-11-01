@@ -6,6 +6,7 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
+import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
 
 const checked = new Map();  // "user|barn|horse" -> Promise<boolean>
 
@@ -24,14 +25,20 @@ export function forgetStaffNotesAvailability() {
   checked.clear();
 }
 
-// Already on that page (a drawer open over it): only the hash would change, behind the drawer. Reload instead, like
-// arriving from any other page; the leave guards still ask about unsaved input first.
+// Already on that page (a drawer open over it): only the hash would change, behind the drawer. Reload instead, through
+// the app's own leave guard as a barn switch does, so unsaved input is asked about first (iOS shows no unload prompt)
+// and the URL changes only once the leave is confirmed. A modified click keeps its browser meaning (a new tab).
 export function openStaffNotes(event, reload = () => window.location.reload()) {
+  if (event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return undefined;
   const target = new URL(event.currentTarget.href);
-  if (target.pathname !== window.location.pathname || target.search !== window.location.search) return;
+  if (target.pathname !== window.location.pathname || target.search !== window.location.search) return undefined;
   event.preventDefault();
-  window.history.replaceState(window.history.state, "", target.pathname + target.search + target.hash);
-  reload();
+  return requestRecoveryLeave(async () => {
+    if (!await sealRecovery()) throw new Error("Private recovery needs attention before leaving this page.");
+    window.history.replaceState(window.history.state, "", target.pathname + target.search + target.hash);
+    reload();
+    return true;
+  });
 }
 
 export default function OwnerReadsHint({ horseId = null }) {
