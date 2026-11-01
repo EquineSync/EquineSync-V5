@@ -100,3 +100,33 @@ def test_the_daily_window_reads_daily_rows_only(monkeypatch):
         await D._owner_updates_for(db, "own1", now)
         assert seen["since"] == daily_end
     _scenario(check)
+
+
+def test_a_weekly_pass_then_a_restart_in_the_same_hour_sends_once(monkeypatch):
+    """Production runs the weekly pass in the Sunday 18:00 UTC hour; a process
+    restarted in that hour runs it again 45 s after boot. The week's row now
+    records reliably, so the second pass finds it and sends nothing."""
+    async def check(db, mailer, mails):
+        sunday = datetime(2026, 11, 8, 18, 5, tzinfo=timezone.utc)
+
+        async def build(_db, _uid, now=None):
+            return {"owner_user_id": "own1", "for_week": D._iso_week_key(now), "horse_count": 1,
+                    "sections": [{"horse_name": "Halo", "lines": ["A calm week."]}], "updates_count": 1}
+        monkeypatch.setattr(D, "build_weekly_recap_for_owner", build)
+        await db.notification_digest_log.insert_one({"id": "w0", "owner_user_id": "own1", "for_week": "2026-W44",
+                                                     "kind": "weekly", "sent_at": "2026-11-01T18:05:00+00:00"})
+        first = await D.run_weekly_recap_pass(db, mailer, now=sunday)
+        again = await D.run_weekly_recap_pass(db, mailer, now=sunday + timedelta(minutes=10))   # after a restart
+        assert first["sent"] == 1 and again["sent"] == 0 and len(mails) == 1
+    _scenario(check)
+
+
+def test_a_daily_pass_run_twice_the_same_day_sends_once(monkeypatch):
+    async def check(db, mailer, mails):
+        async def build(_db, _uid, now=None):
+            return _daily(datetime.now(timezone.utc).isoformat())
+        monkeypatch.setattr(D, "build_digest_for_owner", build)
+        first = await D.run_daily_digest_pass(db, mailer)
+        again = await D.run_daily_digest_pass(db, mailer)
+        assert first["sent"] == 1 and again["sent"] == 0 and len(mails) == 1
+    _scenario(check)
