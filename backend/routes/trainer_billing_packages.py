@@ -857,13 +857,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if changed.matched_count != 1:
                 raise HTTPException(409, "The purchase changed; review it before crediting again.")
             try:
-                return await credit.issue(
+                issued = await credit.issue(
                     db, session, barn_id=barn_id, trainer_user_id=user["id"], payer_user_id=payer,
                     amount_cents=value, source_ref=f"trainer-package-refund-due:{purchase_id}:{','.join(ids)}",
                     reason=body.reason, at=ts, actor_id=user["id"], spend_scope=scope, require_new=True)
             except credit.DuplicateSource:
                 raise HTTPException(409, "This credit was already issued; review the purchase.")
-        entry = await credit.in_transaction(db, apply)
+            # The buyer's notice is owed from the moment the credit exists (FU-FIN-01): recorded in
+            # the same transaction, pulled once written, resent by the expiry sweep if lost.
+            owed = credit.owed_notice(purchase_id=purchase_id, entry=issued, credits=credits,
+                                      package_name=purchase.get("package_name"))
+            await db.trainer_package_purchases.update_one(
+                {"id": purchase_id}, {"$push": {credit.NOTICES_OWED: owed}}, session=session)
+            return issued, owed
+        entry, owed = await credit.in_transaction(db, apply)
         await audit.record(
             action="trainer_package.account_credit", user=user, request=request,
             resource_type="trainer_package_purchase", resource_id=purchase_id,
@@ -871,29 +878,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "ledger_entry_id": entry["id"], "wallet_id": entry["wallet_id"]},
             _db=db,
         )
-        notice_id = f"trainer-package-account-credit-{entry['id']}"
-        notice = {
-            "id": notice_id,
-            "user_id": payer,
-            "event_id": entry["id"],
-            "event_type": "trainer_package.account_credit",
-            "category": "trainer_packages",
-            "title": f"Account credit from {purchase.get('package_name') or 'a package'}",
-            "summary": f"${value / 100:,.2f} of account credit for {credits} expired lesson credit{'s' if credits != 1 else ''}.",
-            "link": f"/billing/trainer-packages/{purchase_id}",
-            "link_label": "View purchase",
-            "task_id": None,
-            "subject_horse_ids": [],
-            "occurred_at": ts,
-            "read_at": None,
-            "created_at": ts,
-        }
-        try:
-            # The credit is committed; a lost notice must not turn it into an error the
-            # trainer retries into a 409. Keyed on the ledger entry, so it is written once.
-            await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)
-        except Exception:
-            logger.exception("trainer package %s: account-credit notice %s not written", purchase_id, notice_id)
+        # The credit is committed; a lost notice must not turn it into an error the trainer
+        # retries into a 409. It stays owed on the purchase and the expiry sweep resends it.
+        await credit.send_notice(db, owed, at=ts)
         return {"ok": True, "credit_cents": value, "credits": credits, "entry_id": entry["id"],
                 "wallet_id": entry["wallet_id"], "refund_due_entry_ids": ids}
 

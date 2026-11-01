@@ -22,16 +22,23 @@ Behind ``FINANCE_FEATURES=account_credit`` (off unless named).
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from core import finance_features
+
+logger = logging.getLogger("equinesync.trainer_credit_ledger")
 
 FEATURE = finance_features.ACCOUNT_CREDIT
 WALLETS = "trainer_credit_wallets"
 ENTRIES = "trainer_credit_entries"
 SETTINGS = "trainer_credit_settings"
 _indexed: set = set()
+# On a purchase: the buyer notices owed for credit issued from it (FU-FIN-01). Pushed inside the
+# credit's transaction, pulled once written; Training's expiry sweep resends what is left
+# (core/package_expiry_sweep.py -> trainer_package_expiry.apply_expiry).
+NOTICES_OWED = "account_credit_notices_owed"
 
 # ---- C14 seam: refused until the founder answers ----
 # What a credit confirmed from a refund due is worth: "proceeds" (C14 a, the
@@ -122,6 +129,70 @@ async def issue(db, session, *, barn_id: str, trainer_user_id: str, payer_user_i
                           "payer_user_id": payer_user_id, "created_at": at}},
         upsert=True, session=session)
     return entry
+
+
+def owed_notice(*, purchase_id: str, entry: Dict[str, Any], credits: int, package_name: Optional[str]) -> Dict[str, Any]:
+    """What a buyer's account-credit notice needs, recorded on the purchase until it is written."""
+    return {"entry_id": entry["id"], "purchase_id": purchase_id, "payer_user_id": entry["payer_user_id"],
+            "credit_cents": entry["amount_cents"], "credits": int(credits), "package_name": package_name,
+            "at": entry["at"]}
+
+
+def _notice_doc(owed: Dict[str, Any], at: str) -> Dict[str, Any]:
+    cents, credits = owed["credit_cents"], owed["credits"]
+    return {
+        "id": f"trainer-package-account-credit-{owed['entry_id']}",
+        "user_id": owed["payer_user_id"],
+        "event_id": owed["entry_id"],
+        "event_type": "trainer_package.account_credit",
+        "category": "trainer_packages",
+        "title": f"Account credit from {owed.get('package_name') or 'a package'}",
+        "summary": f"${cents / 100:,.2f} of account credit for {credits} expired lesson credit{'s' if credits != 1 else ''}.",
+        "link": f"/billing/trainer-packages/{owed['purchase_id']}",
+        "link_label": "View purchase",
+        "task_id": None,
+        "subject_horse_ids": [],
+        "occurred_at": owed.get("at") or at,
+        "read_at": None,
+        "created_at": at,
+    }
+
+
+def _readable(owed: Any) -> bool:
+    return (isinstance(owed, dict) and all(isinstance(owed.get(k), str) and owed[k]
+                                           for k in ("entry_id", "purchase_id", "payer_user_id"))
+            and type(owed.get("credit_cents")) is int and type(owed.get("credits")) is int)
+
+
+async def _write_notice(db, notice: Dict[str, Any]) -> None:
+    # Keyed on _id (unique by definition): two racing resends insert one notice.
+    await db.notifications.update_one({"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+
+
+async def send_notice(db, owed: Dict[str, Any], *, at: str) -> bool:
+    """Tell the buyer about one issued credit, once: the notice is keyed on the ledger entry,
+    so a resend after a lost write never duplicates it. Then the purchase's owed record for
+    that entry is pulled. False (logged) when either write fails or the record is unreadable;
+    the record stays for the next resend."""
+    if not _readable(owed):
+        logger.error("account-credit notice owed on a purchase is unreadable and needs review: %r", owed)
+        return False
+    notice = _notice_doc(owed, at)
+    try:
+        await _write_notice(db, notice)
+        await db.trainer_package_purchases.update_one(
+            {"id": owed["purchase_id"]}, {"$pull": {NOTICES_OWED: {"entry_id": owed["entry_id"]}}})
+    except Exception:
+        logger.exception("trainer package %s: account-credit notice for %s not written; it is retried",
+                         owed["purchase_id"], owed["entry_id"])
+        return False
+    return True
+
+
+async def resend_owed(db, purchase: Dict[str, Any], *, at: str) -> bool:
+    """Send every notice still owed on ``purchase``; True when none is left owed."""
+    results = [await send_notice(db, owed, at=at) for owed in list(purchase.get(NOTICES_OWED) or [])]
+    return all(results)
 
 
 def _wallet_view(row: Dict[str, Any]) -> Dict[str, Any]:
