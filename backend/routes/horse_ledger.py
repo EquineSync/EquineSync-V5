@@ -230,7 +230,10 @@ def _project_owner_safe(section: str,
 _CHECK_READ_PROJECTION = {"_id": 0, "applied_amend_client_write_ids": 0}
 # The owner reads the recorded check, not the AI review behind it (lead, 1 Nov 2026): that record is staff working
 # material and its actual_snapshot can quote a transcript with other people's words or minors' names.
-_OWNER_CHECK_READ_PROJECTION = {**_CHECK_READ_PROJECTION, "ai_care_review": 0}
+_OWNER_CHECK_READ_PROJECTION = {**_CHECK_READ_PROJECTION, "ai_care_review": 0, "notes_review": 0}
+# The barn's review of a legacy note (core.care_note_release.REVIEW_FIELD) is staff-side: an owner is never told
+# whether a note was released or kept as a staff note (founder, 1 Nov 2026 05:14Z).
+_OWNER_ALERT_READ_PROJECTION = {"_id": 0, "notes_review": 0}
 
 
 def _scrub_strings(obj: Any) -> Any:
@@ -701,7 +704,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 await db.horse_ledger_alerts.find(
                     {"horse_id": horse_id, "barn_id": horse["barn_id"],
                      "status": {"$in": ["open", "acknowledged"]}},
-                    {"_id": 0},
+                    _OWNER_ALERT_READ_PROJECTION if owner_view else {"_id": 0},
                 ).sort([("severity_rank", -1), ("last_seen_at", -1)]).to_list(20)
             ),
             "audit_recent":        [],
@@ -2250,7 +2253,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "status filter invalid.")
         q = {"horse_id": horse_id, "barn_id": horse["barn_id"], **_alert_status_q(status)}
         limit = max(1, min(int(limit or 20), 100))
-        rows = await db.horse_ledger_alerts.find(q, {"_id": 0}) \
+        rows = await db.horse_ledger_alerts.find(q, _OWNER_ALERT_READ_PROJECTION if reader == "owner" else {"_id": 0}) \
             .sort([("severity_rank", -1), ("last_seen_at", -1)]).to_list(limit)
         if reader == "owner_side":  # notes on "Show notes" once released (T4); held otherwise
             # Triggers date from the first check; a resolution note from the close: both must be current.

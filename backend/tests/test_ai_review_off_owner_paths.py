@@ -69,3 +69,15 @@ def test_a_ledger_grant_packet_leaves_it_out():
     packet = asyncio.run(compose_granted_view(db, horse, {"id": "grant-1", "horse_id": horse["id"], "redactions": []}))
     rows = [c for c in str(packet).split("'id': ") if c.startswith(f"'{check['id']}'")]
     assert rows and QUOTE not in str(packet) and "ai_care_review" not in str(packet)
+
+
+def test_the_direct_owner_never_sees_the_barns_note_review():
+    """Owner transparency T5 (founder, 1 Nov 2026 05:14Z): the barn's review of a legacy note is staff-side."""
+    db, check = _seeded()
+    check["notes_review"] = {"state": "released", "by": {"user_id": "mgr-1", "name": "Manager"}}
+    db.horse_ledger_alerts.rows[0]["notes_review"] = {"state": "released", "by": {"user_id": "mgr-1"}}
+    for path in ("/api/horse-ledger/h-bella/daily-checks", "/api/horse-ledger/h-bella/alerts", "/api/horse-ledger/h-bella"):
+        r = _client(db, OWNER).get(path)
+        assert r.status_code == 200 and "notes_review" not in r.text, path
+    staff = _client(db, MANAGER).get("/api/horse-ledger/h-bella/daily-checks").json()["items"]
+    assert any(i.get("notes_review") for i in staff)  # staff still see who released it

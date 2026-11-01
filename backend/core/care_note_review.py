@@ -6,10 +6,12 @@ released on its own 14 days after the release instant. Barn management reviews t
 
 - release one note, or release every listed note at once (the count the manager confirmed is checked again here,
   and a list that changed meanwhile is refused);
-- move a note to a staff note (core.care_staff_notes, staff only): the owner side never reads it. The record keeps
-  its text for staff (records are not rewritten; task events are append-only). Only a task event's note or reason can
-  be moved: the direct owner already reads a daily check's and an alert's notes (FD-28), so moving those would hide
-  nothing, and the move is not offered.
+- move a note to a staff note (core.care_staff_notes, staff only): the owner side never reads it, and is not told
+  (founder, 1 Nov 2026 05:14Z: "If staff decides to keep a private note then do not notify owner": no marker, no
+  placeholder, no notification; a move writes no event and never touches dispatch). The record keeps its text for
+  staff (records are not rewritten; task events are append-only). Only a task event's note or reason can be moved:
+  the direct owner already reads a daily check's and an alert's notes (FD-28), so moving those would hide nothing,
+  and the move is not offered.
 
 Kinds (lead, 1 Nov 2026): a daily check's notes and free-text payload, an alert's resolution note, and the note or
 reason on a task event the owner timeline shows. Any other kind found later is listed in the PR, not added here.

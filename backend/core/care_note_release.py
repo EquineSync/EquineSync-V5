@@ -22,9 +22,9 @@ from typing import Any, Dict, Iterable, Optional
 AUTO_RELEASE_DAYS = 14
 REVIEW_FIELD = "notes_review"  # T5 writes {"state": "released" | "moved", ...} on a reviewed row
 UNDER_REVIEW = "under_review"
-# What the owner side sees where the barn moved a legacy note to a staff note. None: nothing, as if the record had
-# no note (lead, 1 Nov 2026: reversible, founder question C15). A string here becomes that row's notes_state, e.g.
-# "kept_as_staff_note" for a "a staff note was kept for this day" marker.
+# What the owner side sees where the barn moved a legacy note to a staff note: nothing, as if the record had no note.
+# Founder, 1 Nov 2026 05:14Z: "If staff decides to keep a private note then do not notify owner." No marker, no
+# placeholder, no notification. The staff-side audit entry of the move stays.
 MOVED_PLACEHOLDER: Optional[str] = None
 
 # The typed text each kind of record can hold, and every time that text may date from (T4/T5 share these).
@@ -115,7 +115,7 @@ def is_legacy(written_at: Iterable[Any]) -> bool:
 
 def held_state(row: Dict[str, Any]) -> Optional[str]:
     """What the owner side sees for text it may not read yet: under review, or for a note moved to a staff note,
-    MOVED_PLACEHOLDER (nothing unless the founder decides otherwise, C15)."""
+    MOVED_PLACEHOLDER (nothing: founder, 1 Nov 2026 05:14Z)."""
     if (row.get(REVIEW_FIELD) or {}).get("state") == "moved":
         return MOVED_PLACEHOLDER
     return UNDER_REVIEW

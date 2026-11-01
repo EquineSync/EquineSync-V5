@@ -181,18 +181,46 @@ def test_moving_an_event_note_keeps_it_for_staff_and_off_the_owner_side(_require
         assert event["payload_snapshot"]["notes"] == "PRIVATE older event note"  # the record keeps it for staff
         assert event["notes_review"]["state"] == "moved" and len(event["notes_review"]["staff_note_ids"]) == 2
         seen = task_engine.owner_timeline_view(event, show_notes=True)
-        assert "PRIVATE" not in str(seen) and "notes_state" not in seen  # C15: no placeholder unless decided
+        assert "PRIVATE" not in str(seen) and "notes_state" not in seen  # founder, 1 Nov 05:14Z: no placeholder
         assert len(await db.audit_log.find({"action": "care.legacy_note.moved"}).to_list(10)) == 1
     run(check)
 
 
-def test_a_moved_placeholder_is_one_constant(_require_mongo, on, monkeypatch):
-    """Founder question C15 (lead, 1 Nov): a "staff note kept" marker would be this one change."""
-    monkeypatch.setattr(care_note_release, "MOVED_PLACEHOLDER", "kept_as_staff_note")
-    event = _ev("e-moved", "task.skipped", "stall_clean", BEFORE, notes="PRIVATE")
-    event["notes_review"] = {"state": "moved"}
-    seen = task_engine.owner_timeline_view(event, show_notes=True)
-    assert seen["notes_state"] == "kept_as_staff_note" and "PRIVATE" not in str(seen)
+def test_a_move_tells_the_owner_nothing(_require_mongo, on):
+    """Founder, 1 Nov 2026 05:14Z: "If staff decides to keep a private note then do not notify owner." No marker or
+    placeholder on the owner side, no notification, no new event, and the event's dispatch state is untouched."""
+    async def check(db):
+        await seed(db)
+        await db.task_events.update_one({"id": "e-turnout"}, {"$set": {"dispatched_at": BEFORE}})
+        events_before = await db.task_events.count_documents({})
+        async with app_for(db, MANAGER) as client:
+            assert (await client.post("/api/care/legacy-notes/event/e-turnout/move",
+                                      json={"request_id": "mov-000002"})).status_code == 200
+        event = await db.task_events.find_one({"id": "e-turnout"}, {"_id": 0})
+        assert event["dispatched_at"] == BEFORE and await db.task_events.count_documents({}) == events_before
+        assert not await db.notifications.count_documents({})
+        for show in (True, False):
+            seen = task_engine.owner_timeline_view(event, show_notes=show)
+            assert "notes_state" not in seen and "PRIVATE" not in str(seen) and "notes_review" not in seen
+    run(check)
+
+
+def test_owners_and_grant_recipients_never_see_the_review_marker(_require_mongo, on):
+    """Released or moved, the marker is staff-side: the direct owner's reads, the composed ledger's owner view, a
+    grant's packet and the owner timeline (an always-visible completion too) leave it out."""
+    from core.horse_ledger_grants import compose_granted_view
+    marker = {"state": "released", "by": {"user_id": "mgr", "name": "Manager"}, "at": AFTER, "request_id": "rel-000009"}
+    event = _ev("e-feed", "task.completed", "feed", BEFORE, notes="Owners always read this")
+    assert "notes_review" not in task_engine.owner_timeline_view({**event, "notes_review": marker})
+
+    async def check(db):
+        await seed(db)
+        await db.horse_daily_check_logs.update_many({}, {"$set": {"notes_review": marker}})
+        await db.horse_ledger_alerts.update_many({}, {"$set": {"notes_review": marker}})
+        packet = await compose_granted_view(db, {"id": "h1", "barn_id": "barn", "name": "Comet"},
+                                            {"id": "grant", "horse_id": "h1", "redactions": []})
+        assert "notes_review" not in str(packet) and "Manager" not in str(packet)
+    run(check)
 
 
 def test_release_all_checks_the_confirmed_count_again(_require_mongo, on):

@@ -77,9 +77,12 @@ def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict
     T4, founder Q1-Q4, 31 Oct 2026 18:21Z): the event's note and reason as written when core.care_note_release
     releases them; under review otherwise. The earliest of the server time and the time the text was typed (a
     device's completed_at, a recovered reassignment or a replayed correction) dates it."""
+    # The barn's review of a legacy note is staff-side: the owner is never told a note was released or kept as a
+    # staff note (founder, 1 Nov 2026 05:14Z). The rule below reads the marker; the view never carries it.
+    shown = {k: v for k, v in event.items() if k != "notes_review"}
     already = event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES
     if already:
-        return event
+        return shown
     raw = event.get("payload_snapshot") or {}
     snap = {k: raw[k] for k in _OWNER_SNAPSHOT_FACTS if k in raw}
     if event.get("category") not in OWNER_VISIBLE_CATEGORIES:
@@ -91,8 +94,8 @@ def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict
             if care_note_release.releasable(event, care_note_release.event_written_at(event)):
                 snap.update(texts)
             elif care_note_release.held_state(event):
-                event = {**event, "notes_state": care_note_release.held_state(event)}
-    return {**event, "payload_snapshot": snap}
+                shown["notes_state"] = care_note_release.held_state(event)
+    return {**shown, "payload_snapshot": snap}
 
 # ---------------------------------------------------------------------------
 # Helpers

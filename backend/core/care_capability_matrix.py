@@ -389,7 +389,8 @@ ACTIONS: Tuple[Action, ...] = (
            switched_authority="barn_scope.is_barn_management in the barn; every action audited before it applies",
            switched_writers=("care_legacy_note_reviews", "horse_staff_notes"),
            on_note="Founder Q4, 31 Oct 2026 18:21Z: release one, release all (the confirmed count is checked "
-                   "again), or move a task event's note to a staff note; check and alert notes the owner already "
+                   "again), or move a task event's note to a staff note without telling the owner (founder, 1 Nov "
+                   "2026 05:14Z); check and alert notes the owner already "
                    "reads are released, never moved. Unreviewed notes release on their own 14 days after "
                    "CARE_NOTES_RELEASE_FROM, which must be set too."),
     Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
