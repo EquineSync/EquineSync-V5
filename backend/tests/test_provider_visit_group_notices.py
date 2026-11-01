@@ -198,3 +198,15 @@ def test_a_retried_accept_tells_the_owner_side_an_earlier_accept_did_not(client,
     assert len(told(db, "planned")) == 3
     accept(client, rid)
     assert len(told(db, "planned")) == 3                         # and once only
+
+
+def test_a_retried_accept_never_tells_planned_about_a_visit_since_cancelled(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    rid = ask(client, horses=("gn-h1",))
+    vid = accept(client, rid)
+    out = client.post(f"/api/service-provider/visits/{vid}/cancel", headers=h(VET),
+                      json={"expected_revision": visit(db, vid)["revision"]})
+    assert out.status_code == 200, out.text
+    db.horses.update_one({"id": "gn-h1"}, {"$set": {"owner_id": NEWOWNER, "lessee_user_ids": []}})   # sold since
+    accept(client, rid)                                          # a late retry of the accept
+    assert NEWOWNER not in {u for u, _ in told(db, "planned")}
