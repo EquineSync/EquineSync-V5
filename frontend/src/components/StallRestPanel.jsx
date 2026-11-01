@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { restrictionText } from "./CareWatch";
+import OwnerReadsHint from "./OwnerReadsHint";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
 
@@ -66,18 +67,19 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
             <div className="mt-3 space-y-2">
               <select disabled={endEditor.busy || endEditor.pending || endEditor.locked} value={outcome} onChange={(e) => setOutcome(e.target.value)} data-testid="stall-rest-outcome" className={input}><option value="returned_to_work">Returned to work</option><option value="to_rehab">Moves to rehab</option></select>
               <input disabled={endEditor.busy || endEditor.pending || endEditor.locked} value={endReason} onChange={(e) => setEndReason(e.target.value)} placeholder="Why it ends (vet cleared, review passed…)" data-testid="stall-rest-end-reason" className={input} />
+              <OwnerReadsHint horseId={horseId} />
               <div className="flex gap-2"><button type="button" disabled={!endReason.trim() || busy || endEditor.disabled} onClick={end} data-testid="stall-rest-end-confirm" className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40">Confirm</button><button type="button" onClick={() => endEditor.guardLeave(() => setEnding(false))} className="btn-secondary text-[12px] !py-2 !px-3">Keep resting</button></div>
             </div>
           )}
         </div>
       ) : manage ? (
         <form onSubmit={start} className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="stall-rest-form">
-          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={startEditor.busy || startEditor.pending || startEditor.locked} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} data-testid="stall-rest-reason" className={input} /></label>
+          <div className="md:col-span-2"><label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={startEditor.busy || startEditor.pending || startEditor.locked} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} data-testid="stall-rest-reason" className={input} /></label><OwnerReadsHint horseId={horseId} /></div>
           <label className="block"><div className="label-eyebrow mb-1.5">Turnout</div>
             <select disabled={startEditor.busy || startEditor.pending || startEditor.locked} value={form.turnout} onChange={(e) => setForm({ ...form, turnout: e.target.value })} data-testid="stall-rest-turnout" className={input}><option value="none">None</option><option value="hand_walk">Hand walk only</option><option value="small_paddock">Small paddock only</option></select></label>
           {form.turnout === "hand_walk" && <label className="block"><div className="label-eyebrow mb-1.5">Minutes per day</div><input disabled={startEditor.busy || startEditor.pending || startEditor.locked} type="text" inputMode="numeric" value={form.hand_walk_minutes} onChange={(e) => setForm({ ...form, hand_walk_minutes: e.target.value })} data-testid="stall-rest-minutes" className={input} /></label>}
           <label className="block"><div className="label-eyebrow mb-1.5">Review date</div><input disabled={startEditor.busy || startEditor.pending || startEditor.locked} type="date" value={form.review_date} onChange={(e) => setForm({ ...form, review_date: e.target.value })} data-testid="stall-rest-review" className={input} /></label>
-          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Other restrictions</div><input disabled={startEditor.busy || startEditor.pending || startEditor.locked} value={form.restrictions_notes} onChange={(e) => setForm({ ...form, restrictions_notes: e.target.value })} placeholder="e.g. no grain, cold hose twice daily" data-testid="stall-rest-notes" className={input} /></label>
+          <div className="md:col-span-2"><label className="block"><div className="label-eyebrow mb-1.5">Other restrictions</div><input disabled={startEditor.busy || startEditor.pending || startEditor.locked} value={form.restrictions_notes} onChange={(e) => setForm({ ...form, restrictions_notes: e.target.value })} placeholder="e.g. no grain, cold hose twice daily" data-testid="stall-rest-notes" className={input} /></label><OwnerReadsHint horseId={horseId} /></div>
           <div className="md:col-span-2 flex justify-end"><button type="submit" disabled={!form.reason.trim() || busy || startEditor.disabled} data-testid="stall-rest-start" className="btn-primary disabled:opacity-40">Start stall rest</button></div>
         </form>
       ) : <div className="text-[13px] text-equine-platinum/60 mt-2">No restrictions in place.</div>}

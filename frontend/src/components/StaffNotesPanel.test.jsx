@@ -103,3 +103,14 @@ test('an id already used for other text renews the id, keeps the text and reload
   await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
 });
+
+test('a care-note hint lands here: the panel is the staff-notes anchor and scrolls into view',async()=>{
+  const scroll=jest.fn();Element.prototype.scrollIntoView=scroll;
+  window.history.replaceState(null,'','/horses/h1?tab=care#staff-notes');
+  api.get.mockResolvedValue({data:{items:[]}});
+  render(<StaffNotesPanel horseId='h1' userId='groom-1' role='groom'/>);
+  await waitFor(()=>expect(scroll).toHaveBeenCalledTimes(1));
+  expect(document.getElementById('staff-notes')).toBe(screen.getByTestId('staff-notes'));
+  window.history.replaceState(null,'','/');
+  delete Element.prototype.scrollIntoView;
+});

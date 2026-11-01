@@ -11,6 +11,7 @@ import { toast } from "sonner";
 import { fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card, StatusPill } from "./Primitives";
+import OwnerReadsHint from "./OwnerReadsHint";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13px]";
 const humanize = (v) => String(v || "").replace(/_/g, " ");
@@ -89,6 +90,7 @@ function MissAcknowledgement({ miss, onDone, onClose }) {
     <CareEditorStatus editor={editor} />
     <input disabled={editor.busy || editor.pending || editor.locked} value={form.reason || ""} onChange={e => setForm({ ...form, reason: e.target.value })} placeholder="Why it was missed" data-testid={`care-miss-reason-${miss.id}`} className={input} />
     <input disabled={editor.busy || editor.pending || editor.locked} value={form.action || ""} onChange={e => setForm({ ...form, action: e.target.value })} placeholder="What was done about it" data-testid={`care-miss-action-${miss.id}`} className={input} />
+    <OwnerReadsHint horseId={miss.horse_ids?.length === 1 ? miss.horse_ids[0] : null} />
     <div className="flex gap-2"><button type="button" disabled={!form.reason.trim() || !form.action.trim() || editor.disabled} onClick={save} data-testid={`care-miss-confirm-${miss.id}`} className="btn-primary">Record</button>
     <button type="button" onClick={() => editor.guardLeave(onClose)} className="btn-secondary">Cancel</button></div>
   </div>;

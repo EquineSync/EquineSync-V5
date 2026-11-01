@@ -85,10 +85,17 @@ export default function StaffNotesPanel({ horseId, userId, role, className = "" 
   const archive = (note) => send((config) => api.post(`${base}/${encodeURIComponent(note.id)}/archive`,
     { version: note.version }, config), () => setEditing(null));
 
-  if (!horseId || state.hidden || (!state.rows && !state.failed)) return null;
+  const shown = !!horseId && !state.hidden && !!(state.rows || state.failed);
+  // A care-note hint links here (owner transparency T3): the panel renders after its list loads, so the browser's own
+  // jump to #staff-notes finds nothing; scroll once it is on the page.
+  useEffect(() => {
+    if (shown && window.location.hash === "#staff-notes") document.getElementById("staff-notes")?.scrollIntoView?.({ block: "start" });
+  }, [shown]);
+
+  if (!shown) return null;
   const mayChange = (note) => note.written_by?.user_id === userId || MANAGEMENT.has(role);
   return (
-    <Card className={className} data-testid="staff-notes">
+    <Card id="staff-notes" className={className} data-testid="staff-notes">
       <div className="label-eyebrow mb-1">Staff only</div>
       <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><LockKeyhole className="w-5 h-5 text-equine-lilac" /> Staff notes (the owner never sees these)</h3>
       <p className="text-[12.5px] text-equine-platinum/60 mt-1 mb-3">Care notes are the owner's to read. Write here only what the barn keeps from the owner.</p>

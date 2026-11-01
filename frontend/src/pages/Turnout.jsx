@@ -8,6 +8,7 @@ import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { getPendingForTask, newClientCompletionId } from "../lib/taskSync";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
 import { Link, useLocation } from "react-router-dom";
+import OwnerReadsHint from "../components/OwnerReadsHint";
 
 // Turnout records actual work against the existing task. These controls never
 // edit the standing group, destination, housing plan or optional-help setting.
@@ -89,7 +90,8 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
     finally { if (current()) { gate.current = false; setBusy(false); } }
   };
   const frozen = busy || Boolean(pending) || scope.locked;
-  const textField = (label, value, setValue) => <label className="block mt-3 text-sm">{label}<textarea className="block w-full rounded-lg border p-2 mt-1" value={value} maxLength={1500} required disabled={frozen} onChange={event => setValue(event.target.value)} /></label>;
+  const noteHorse = ids.length === 1 ? ids[0] : null;  // the staff-note link needs one horse
+  const textField = (label, value, setValue) => <div className="mt-3"><label className="block text-sm">{label}<textarea className="block w-full rounded-lg border p-2 mt-1" value={value} maxLength={1500} required disabled={frozen} onChange={event => setValue(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} /></div>;
   return <form onSubmit={save} className="mt-3 border rounded-xl p-4" aria-label={isException ? "Record turnout exception" : "Record actual turnout move"}>
     <h3 className="font-medium">{isException ? "Record what happened" : "Confirm the actual move"}</h3>
     {recoveryOnly && <p role="status" className="text-sm mt-2">Review your retained input for this exact occurrence. Private restoration does not record a move or change the plan.</p>}
@@ -106,7 +108,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
       </fieldset>)}
     </>}
     {needsExplanation && <>{textField("Determination", determination, setDetermination)}{textField("Action taken", action, setAction)}{textField("Reason", reason, setReason)}</>}
-    <label className="block mt-3 text-sm">Additional notes (optional)<textarea className="block w-full rounded-lg border p-2 mt-1" maxLength={1500} value={note} disabled={frozen} onChange={event => setNote(event.target.value)} /></label>
+    <div className="mt-3"><label className="block text-sm">Additional notes (optional)<textarea className="block w-full rounded-lg border p-2 mt-1" maxLength={1500} value={note} disabled={frozen} onChange={event => setNote(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} /></div>
     <div className="flex flex-wrap gap-2 mt-3"><button type="submit" className="btn-primary min-h-[44px]" disabled={!valid || frozen || !recovery.ready}>{busy ? "Saving on this device…" : isException ? "Save exception" : "Save completed move"}</button><button type="button" className="btn-secondary min-h-[44px]" disabled={busy || scope.locked} onClick={() => recovery.guardLocalLeave(onCancel)}>Close</button></div>
     {pending && <div className="mt-3"><p>The original action is preserved. Check its outcome before making another record.</p><button type="button" className="btn-secondary" disabled={busy || scope.locked} onClick={check}>Check saved action</button>{retryAllowed && <button type="button" className="btn-secondary ml-2" disabled={busy || scope.locked} onClick={async () => { if (gate.current) return; gate.current = true; setBusy(true); try { await enqueueOriginal(pending); } finally { gate.current = false; setBusy(false); } }}>Retry same saved record</button>}</div>}
     {error && <p role="alert" className="mt-2">{error}</p>}
