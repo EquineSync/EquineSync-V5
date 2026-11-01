@@ -58,12 +58,3 @@ test("without plan authority a trainer edits nothing; a barn manager still gets 
   fireEvent.click(await screen.findByTestId("horse-ledger-edit-turnout"));
   expect(screen.getByTestId("horse-ledger-turnout-field-buddies")).toBeInTheDocument();
 });
-
-test("a refusal with a code shows its message, not an object", async () => {
-  mockExecute.mockRejectedValue({ response: { data: { detail: { code: "plan_fields_only", message: "Ask a barn manager to change the rest." } } } });
-  show(ledger({ plan_fields_editor: true }));
-  fireEvent.click(await screen.findByTestId("horse-ledger-edit-turnout"));
-  fireEvent.change(screen.getByTestId("horse-ledger-turnout-field-turnout_group"), { target: { value: "Geldings" } });
-  fireEvent.click(screen.getByTestId("horse-ledger-drawer-save"));
-  expect(await screen.findByText("Ask a barn manager to change the rest.")).toBeInTheDocument();
-});

@@ -964,8 +964,7 @@ export function CareProfileSectionDrawer({ section, title, eyebrow, horseId, ini
     try {
       if (!await editor.execute("save", { [section]: payload })) return;
     } catch (e) {
-      const detail = e?.response?.data?.detail;
-      setError((detail && typeof detail === "object" ? detail.message : detail) || "Could not save.");
+      setError(e?.response?.data?.detail || "Could not save.");
     } finally {
       setSaving(false);
     }

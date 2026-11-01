@@ -735,6 +735,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Insufficient role for Care Ledger edit.")
         # barn_filter already enforced via the horse fetch.
 
+    def _field_sets(updates, existing):
+        from core import care_plan_authority
+        return care_plan_authority.field_sets(updates, existing)
+
     def _plan_fields_shape():
         from core import care_plan_authority
         return {k: sorted(v) for k, v in care_plan_authority.PLAN_FIELDS.items()}
@@ -753,17 +757,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         raise HTTPException(403, "Insufficient role for Care Ledger edit.")
 
     def _plan_fields_of(updates: Dict[str, Any], existing: Dict[str, Any]):
-        """A plan-only writer's write: refused if it changes anything else; otherwise just its plan fields and their
-        paths (the unchanged rest of a section it sent is not written or recorded)."""
+        """A plan-only writer's write (core.care_plan_authority.plan_write): only the plan fields it changes, and their
+        paths; anything else it would change is refused, and what it sends unchanged is not written or recorded."""
         from core import care_plan_authority
-        other = care_plan_authority.changed_outside_plan(updates, existing)
-        if other:
-            raise HTTPException(403, {"code": "plan_fields_only", "message": (
-                "You can change this horse's turnout group and turnout location. "
-                f"Ask a barn manager to change the rest: {', '.join(other)}.")})
-        kept = care_plan_authority.only_plan_fields(updates)
-        if not kept:
-            raise HTTPException(422, "No turnout group or turnout location change to record.")
+        kept = care_plan_authority.plan_write(updates, existing)
         return kept, [f"{s}.{k}" for s, b in kept.items() for k in b]
 
     async def _emit_audit(horse_id, barn_id, user, *, section, action,
@@ -1114,7 +1111,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
             {"horse_id": horse_id},
-            {"$set": {**{f"{s}.{k}": v for s, sb in updates.items() for k, v in sb.items()},
+            {"$set": {**_field_sets(updates, existing),
                       "updated_at": now_iso, "updated_by": user.get("id"), "barn_id": horse["barn_id"]},
              "$setOnInsert": {"id": f"hcp_{_uuid.uuid4().hex[:24]}", "horse_id": horse_id, "created_at": now_iso}},
             upsert=True,
@@ -1231,7 +1228,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             updates, changed_paths = _plan_fields_of(updates, existing)
         # A section is replaced whole by its editor; a plan-only writer sets just the plan fields it sent, so the
         # rest of the section (written by barn management) stays as it was.
-        written = {f"{s}.{k}": v for s, b in updates.items() for k, v in b.items()} if plan_only else updates
+        written = _field_sets(updates, existing) if plan_only else updates
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
@@ -2996,6 +2993,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _validate_care_profile_body(body.get("sections") if context["adapter"] == "care_editor_plan_change" else body)
         if context["adapter"] == "care_editor_plan_change" and not str(body.get("reason") or "").strip(): raise HTTPException(422, "A reason is required.")
         if context["adapter"] == "care_editor_profile" and set(body) != {context["record_id"]}: raise HTTPException(422, "This draft belongs to a different care section.")
+        # FF-08-R002: a plan editor's draft is checked here, before its command is claimed, so a refusal is a
+        # rejection the editor can show and release rather than a claimed command left pending.
+        horse = await db.horses.find_one({"id": context.get("subject_id")}, {"_id": 0})
+        if horse and await _plan_editor(user, horse):
+            plan_change = context["adapter"] == "care_editor_plan_change"
+            if plan_change and body.get("notify_owner"):
+                raise HTTPException(403, {"code": "plan_fields_only",
+                                          "message": "Ask a barn manager to tell the owner about this change."})
+            from core import care_plan_authority
+            existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
+            care_plan_authority.plan_write((body.get("sections") if plan_change else body) or {}, existing)
     async def validate_policy_editor(body, user, context):
         _validate_policy_sections(body.get("sections"))
     editors.bind(router, db, get_current_user, "plan_change", "save", create_care_plan_change, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor)

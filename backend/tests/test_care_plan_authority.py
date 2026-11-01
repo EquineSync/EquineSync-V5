@@ -84,9 +84,10 @@ def test_barn_owners_plan_barn_wide_and_staff_who_carry_out_the_plan_do_not(clie
     stall = client.patch(PROFILE.format("h_duke"), headers=h("own_cpa"), json={"stall_bedding": {"stall_number": "B4"}})
     assert stall.status_code == 403 and stall.json()["detail"]["code"] == "plan_fields_only"
     assert db.horse_care_profiles.find_one({"horse_id": "h_duke"})["stall_bedding"]["stall_number"] == "A1"
-    for user in ("groom_cpa", "owner_cpa"):
-        refused = client.patch(PROFILE.format("h_duke"), headers=h(user), json={"turnout": {"turnout_group": "X"}})
-        assert refused.status_code in (403, 404), (user, refused.text)
+    refused = client.patch(PROFILE.format("h_duke"), headers=h("groom_cpa"), json={"turnout": {"turnout_group": "X"}})
+    assert refused.status_code == 403, refused.text  # staff who carry out the plan: refused, not a missing horse
+    owner = client.patch(PROFILE.format("h_comet"), headers=h("owner_cpa"), json={"turnout": {"turnout_group": "X"}})
+    assert owner.status_code == 403, owner.text  # the horse's own owner reads the plan and asks for a change
     assert turnout(db, "h_duke")["turnout_group"] == "Mares"
 
 
@@ -149,3 +150,69 @@ def test_the_care_profile_editor_admits_a_planner_for_plan_sections_only(client,
     assert turnout(db, "h_comet")["turnout_group"] == "Ponies" and turnout(db, "h_comet")["buddies"] == "Juno"
     assert save("trainer_cpa", "feeding", {"feeding": {"grain_feed_type": "Oats"}}, "cpa-req-2").status_code == 403
     assert save("groom_cpa", "turnout", {"turnout": {"turnout_group": "X"}}, "cpa-req-3").status_code == 403
+
+
+def test_a_plan_field_sent_unchanged_is_neither_written_nor_recorded(client, db, on):
+    r = client.patch(PROFILE.format("h_comet"), headers=h("trainer_cpa"),
+                     json={"turnout": {"turnout_group": "Geldings", "pasture_paddock_assignment": "North"}})
+    assert r.status_code == 200, r.text
+    audit = db.horse_ledger_audit.find_one({"horse_id": "h_comet", "actor_user_id": "trainer_cpa"})
+    assert audit["field_paths"] == ["turnout.turnout_group"]  # the location did not move, so none is recorded
+    same = client.post(CHANGES.format("h_comet"), headers=h("trainer_cpa"),
+                       json={"reason": "No change", "sections": {"turnout": {"turnout_group": "Geldings"}}})
+    assert same.status_code == 422 and db.care_plan_changes.count_documents({}) == 0
+
+
+def test_a_designee_must_still_be_barn_staff_and_their_designator_still_in_role(client, db, on):
+    assert client.post("/api/turnout-plans/designees", headers=h("own_cpa"), json={"user_id": "groom2_cpa"}).status_code == 200
+    assert client.patch(PROFILE.format("h_duke"), headers=h("groom2_cpa"),
+                        json={"turnout": {"turnout_group": "A"}}).status_code == 200
+    # The designee's role changes to owner without offboarding: they carry out the plan, they do not edit it.
+    db.users.update_one({"id": "groom2_cpa"}, {"$set": {"role": "horse_owner"}})
+    USERS["groom2_cpa"] = "horse_owner"
+    try:
+        assert client.patch(PROFILE.format("h_duke"), headers=h("groom2_cpa"),
+                            json={"turnout": {"turnout_group": "B"}}).status_code in (403, 404)
+    finally:
+        USERS["groom2_cpa"] = "groom"
+        db.users.update_one({"id": "groom2_cpa"}, {"$set": {"role": "groom"}})
+    # The designator leaves the role: the designation gives nothing.
+    db.users.update_one({"id": "own_cpa"}, {"$set": {"role": "groom"}})
+    assert client.patch(PROFILE.format("h_duke"), headers=h("groom2_cpa"),
+                        json={"turnout": {"turnout_group": "C"}}).status_code == 403
+    assert turnout(db, "h_duke")["turnout_group"] == "A"
+
+
+def test_a_section_stored_as_null_takes_the_plan_field(client, db, on):
+    db.horse_care_profiles.update_one({"horse_id": "h_comet"}, {"$set": {"turnout": None}})
+    r = client.patch(PROFILE.format("h_comet"), headers=h("trainer_cpa"), json={"turnout": {"turnout_group": "Ponies"}})
+    assert r.status_code == 200, r.text
+    assert turnout(db, "h_comet") == {"turnout_group": "Ponies"}
+
+
+def _editor(client, user, adapter, record, data, rid):
+    params = {"subject_id": "h_comet", **({"record_id": record} if record else {})}
+    src = client.get(f"/api/editor-sources/{adapter}", headers=h(user), params=params)
+    assert src.status_code == 200, src.text
+    context = {"subject_id": "h_comet", "source_version": SOURCE_VERSION, **({"record_id": record} if record else {})}
+    return client.post(f"/api/editor-commands/{adapter}/save", headers=h(user), json={
+        "request_id": rid, "context": context, "base_version": src.json()["source_version"], "data": data})
+
+
+def test_a_planners_plan_change_editor_command_records_only_the_plan(client, db, on):
+    r = _editor(client, "trainer_cpa", "care_editor_plan_change", None,
+                {"reason": "New group", "sections": {"turnout": {"turnout_group": "Geldings", "buddies": "Juno"}}},
+                "cpa-plan-change-1")
+    assert r.status_code == 200, r.text
+    change = db.care_plan_changes.find_one({"horse_id": "h_comet"})
+    assert change["sections"] == {"turnout": {"turnout_group": "Geldings"}}
+
+
+def test_a_refused_planner_draft_is_rejected_before_its_command_is_claimed(client, db, on):
+    r = _editor(client, "trainer_cpa", "care_editor_profile", "turnout",
+                {"turnout": {**turnout(db, "h_comet"), "buddies": "Nope"}}, "cpa-refused-1")
+    assert r.status_code == 403, r.text
+    pending = [row for row in db.registered_editor_command_receipts.find({}) if "cpa-refused-1" in str(row)
+               and row.get("state") == "pending"]
+    assert pending == []  # nothing claimed and left pending: the editor can show the refusal and let it go
+    assert turnout(db, "h_comet")["buddies"] == "Juno"
