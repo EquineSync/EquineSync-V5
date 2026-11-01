@@ -1548,12 +1548,17 @@ async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> L
         clauses.extend([
             {"owner_user_id": user_id},
             {"owner_user_ids": user_id},
-            {"guardian_user_id": user_id},
-            {"guardian_user_ids": user_id},
             {"rider_user_id": user_id},
             {"rider_user_ids": user_id},
             fd08.lessee_ids_clause(await fd08.leased_horse_ids(db, user)),  # FD-08, through the lease (FF-07-R004)
         ])
+        # A parent reaches a minor owner's horse as a verified guardian, through a link that stands; the horse
+        # record's guardian fields alone are not enough (founder B7-5; lead, 1 Nov 2026).
+        if str(user.get("role") or "").lower() == "parent":
+            from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+            guarded = await cii.guardian_horse_ids(db, user, barn_id)
+            if guarded:
+                clauses.append({"id": {"$in": guarded}})
     horse_docs = await db.horses.find(
         {"barn_id": barn_id, "$or": clauses},
         {"_id": 0, "id": 1},

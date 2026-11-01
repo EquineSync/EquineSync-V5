@@ -549,7 +549,9 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             from core.provider_lessee_reads import is_active_lessee
             lessee = await is_active_lessee(db, user, horse)
             owner = lessee or user["id"] in [horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])]
-            guardian = lessee or user["id"] in [horse.get("guardian_user_id"), *(horse.get("guardian_user_ids") or [])]
+            # B7-5, as horse_ledger's owner request contract: a verified guardian through a link that stands.
+            from core import care_item_instructions as cii
+            guardian = lessee or (role == "parent" and await cii.guardian_of_minor_owner(db, user, horse, barn))
             if not ((role == "horse_owner" and owner) or (role == "parent" and guardian)):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         elif record:
