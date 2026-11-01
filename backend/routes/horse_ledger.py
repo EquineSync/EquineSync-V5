@@ -666,6 +666,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "horse_id":     horse_id,
             "view":         "owner" if owner_view else "staff",
             "section_capabilities_version": "1a",
+            # FF-08-R002: this staff viewer may change only the plan fields (turnout_plans authority, not a mutator).
+            "plan_fields_editor": not owner_view and await _plan_editor(user, horse),
+            "plan_fields": _plan_fields_shape(),
 
             # FD-2026-09-09-28: the owner view carries the full ledger.
             "owner_visibility": "full" if owner_view else None,
@@ -731,6 +734,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if role not in {"admin", "barn_manager"}:
             raise HTTPException(403, "Insufficient role for Care Ledger edit.")
         # barn_filter already enforced via the horse fetch.
+
+    def _field_sets(updates, existing):
+        from core import care_plan_authority
+        return care_plan_authority.field_sets(updates, existing)
+
+    def _plan_fields_shape():
+        from core import care_plan_authority
+        return {k: sorted(v) for k, v in care_plan_authority.PLAN_FIELDS.items()}
+
+    async def _plan_editor(user, horse) -> bool:
+        """FF-08-R002 (QR-094): plan authority for this horse held by someone who is not a mutator."""
+        from core import care_plan_authority  # read when used: harnesses stub core modules
+        return await care_plan_authority.plan_editor(db, user, horse)
+
+    async def _require_profile_writer(user, horse) -> bool:
+        """The mutator gate, widened for plan authority. True when the writer may change only the plan fields."""
+        if (user.get("role") or "").strip().lower() in {"admin", "barn_manager"}:
+            return False
+        if await _plan_editor(user, horse):
+            return True
+        raise HTTPException(403, "Insufficient role for Care Ledger edit.")
+
+    def _plan_fields_of(updates: Dict[str, Any], existing: Dict[str, Any]):
+        """A plan-only writer's write (core.care_plan_authority.plan_write): only the plan fields it changes, and their
+        paths; anything else it would change is refused, and what it sends unchanged is not written or recorded."""
+        from core import care_plan_authority
+        kept = care_plan_authority.plan_write(updates, existing)
+        return kept, [f"{s}.{k}" for s, b in kept.items() for k in b]
 
     async def _emit_audit(horse_id, barn_id, user, *, section, action,
                           field_paths, sensitivity, store=None):
@@ -1063,19 +1094,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
         record, and (when asked) a published owner update. Owners read the
         history through GET; staff see the values, owners the fields."""
         horse = await _load_horse_or_404(horse_id, user)
-        _require_mutator(user, horse)
+        plan_only = await _require_profile_writer(user, horse)
         reason = str((body or {}).get("reason") or "").strip()
         if not reason:
             raise HTTPException(422, "A care-plan change needs its reason.")
         updates, changed_paths = _validate_care_profile_body((body or {}).get("sections"))
         existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
+        if plan_only:
+            if (body or {}).get("notify_owner"):  # an owner update is published by barn management
+                raise HTTPException(403, {"code": "plan_fields_only",
+                                          "message": "Ask a barn manager to tell the owner about this change."})
+            updates, changed_paths = _plan_fields_of(updates, existing)
         previous = {section: {k: (existing.get(section) or {}).get(k) for k in section_body}
                     for section, section_body in updates.items()}
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
             {"horse_id": horse_id},
-            {"$set": {**{f"{s}.{k}": v for s, sb in updates.items() for k, v in sb.items()},
+            {"$set": {**_field_sets(updates, existing),
                       "updated_at": now_iso, "updated_by": user.get("id"), "barn_id": horse["barn_id"]},
              "$setOnInsert": {"id": f"hcp_{_uuid.uuid4().hex[:24]}", "horse_id": horse_id, "created_at": now_iso}},
             upsert=True,
@@ -1156,7 +1192,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def patch_care_profile(horse_id: str, body: Dict[str, Any],
                                  user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
-        _require_mutator(user, horse)
+        plan_only = await _require_profile_writer(user, horse)
         if not isinstance(body, dict) or not body:
             raise HTTPException(422, "Empty body.")
         unknown_sections = [s for s in body if s not in _SECTION_WRITABLE]
@@ -1187,11 +1223,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             for k in section_body:
                 changed_paths.append(f"{section}.{k}")
 
+        if plan_only:
+            existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
+            updates, changed_paths = _plan_fields_of(updates, existing)
+        # A section is replaced whole by its editor; a plan-only writer sets just the plan fields it sent, so the
+        # rest of the section (written by barn management) stays as it was.
+        written = _field_sets(updates, existing) if plan_only else updates
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
             {"horse_id": horse_id},
-            {"$set": {**updates, "updated_at": now_iso,
+            {"$set": {**written, "updated_at": now_iso,
                       "updated_by": user.get("id"),
                       "barn_id": horse["barn_id"]},
              "$setOnInsert": {"id": f"hcp_{_uuid.uuid4().hex[:24]}",
@@ -2951,6 +2993,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _validate_care_profile_body(body.get("sections") if context["adapter"] == "care_editor_plan_change" else body)
         if context["adapter"] == "care_editor_plan_change" and not str(body.get("reason") or "").strip(): raise HTTPException(422, "A reason is required.")
         if context["adapter"] == "care_editor_profile" and set(body) != {context["record_id"]}: raise HTTPException(422, "This draft belongs to a different care section.")
+        # FF-08-R002: a plan editor's draft is checked here, before its command is claimed, so a refusal is a
+        # rejection the editor can show and release rather than a claimed command left pending.
+        horse = await db.horses.find_one({"id": context.get("subject_id")}, {"_id": 0})
+        if horse and await _plan_editor(user, horse):
+            plan_change = context["adapter"] == "care_editor_plan_change"
+            if plan_change and body.get("notify_owner"):
+                raise HTTPException(403, {"code": "plan_fields_only",
+                                          "message": "Ask a barn manager to tell the owner about this change."})
+            from core import care_plan_authority
+            existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
+            care_plan_authority.plan_write((body.get("sections") if plan_change else body) or {}, existing)
     async def validate_policy_editor(body, user, context):
         _validate_policy_sections(body.get("sections"))
     editors.bind(router, db, get_current_user, "plan_change", "save", create_care_plan_change, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor)
