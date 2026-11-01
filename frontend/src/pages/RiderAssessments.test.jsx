@@ -40,7 +40,10 @@ test("a trainer sees standing and records, and a rider they do not assess is sai
   serve();
   render(<RiderAssessments />);
   await userEvent.selectOptions(await screen.findByTestId("assessment-rider"), "r1");
-  expect(await screen.findByTestId("standing-jumping-2")).toHaveTextContent("Not yet (1 of 2 secure days)");
+  // Founder, 1 Nov: no numbers. Progress shows "Not yet" until Achieved, never a count of secure days.
+  const standing = await screen.findByTestId("standing-jumping-2");
+  expect(standing).toHaveTextContent(/^Jumping level 2: Not yet$/);
+  expect(standing.textContent).not.toMatch(/secure day|\bof \d/i);  // the level number stays; no count of days
   expect(screen.getByText(/Stays straight: Developing\. Drifts/)).toBeInTheDocument();
   serve({ view: null });
   await userEvent.selectOptions(screen.getByTestId("assessment-rider"), "");

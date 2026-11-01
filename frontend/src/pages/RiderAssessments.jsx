@@ -87,7 +87,7 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
       <h2 className="font-display text-2xl text-equine-ivory">Standing</h2>
       {view.standing.length === 0 ? <p className="mt-2 text-[13px]">Nothing assessed yet.</p> : <ul className="mt-2 space-y-1 text-[13px]">
         {view.standing.map((s) => <li key={`${s.discipline}-${s.level}`} data-testid={`standing-${s.discipline}-${s.level}`}>
-          {disciplineLabel(s.discipline)} level {s.level}: {s.achieved ? `Achieved, ${dayLabel(s.achieved_on)}` : `Not yet (${s.secure_days.length} of 2 secure days)`}
+          {disciplineLabel(s.discipline)} level {s.level}: {s.achieved ? `Achieved, ${dayLabel(s.achieved_on)}` : "Not yet"}
           {s.phases_not_yet_achieved?.length ? ` · needs ${s.phases_not_yet_achieved.map(disciplineLabel).join(", ")}` : ""}
         </li>)}</ul>}
     </Card>
