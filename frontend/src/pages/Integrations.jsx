@@ -76,7 +76,7 @@ export default function Integrations() {
       a.download = manifest.filename || "equinesync-google-calendar.ics";
       a.click();
       URL.revokeObjectURL(url);
-      toast.success("Calendar export prepared");
+      toast.success("Calendar file downloaded. Import it into your calendar.");
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not prepare calendar export");
     } finally {
@@ -140,6 +140,9 @@ export default function Integrations() {
               <div className="text-[12.5px] text-equine-inkMuted">
                 {calendarManifest.event_count} event(s) · {calendarManifest.sources.map(labelFor).join(", ")}
               </div>
+              {calendarManifest.message && (
+                <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="google-calendar-export-direction">{calendarManifest.message}</div>
+              )}
             </div>
             <StatusPill tone="success">{labelFor(calendarManifest.status)}</StatusPill>
           </div>
@@ -172,6 +175,12 @@ export default function Integrations() {
                     <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                   </div>
                   <div className="text-[12px] text-equine-inkSoft mb-4 capitalize">Provider state: {labelFor(item.status)}</div>
+                  {item.provider === "google_calendar" && (
+                    // FF-40-R003: export is the only direction built; nothing is read back.
+                    <div className="text-[12px] text-equine-inkMuted -mt-2 mb-4" data-testid="integrations-google-calendar-direction">
+                      One-way: download a calendar file (.ics) of shows, staff shifts and health reminders to import into your calendar. Changes made there don't come back to EquineSync; export again after changes here.
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -191,7 +200,7 @@ export default function Integrations() {
                         data-testid="integrations-google-calendar-export"
                       >
                         {calendarExporting ? <CalendarDays className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
-                        {calendarExporting ? "Preparing" : "Export ICS"}
+                        {calendarExporting ? "Preparing" : "Export calendar file"}
                       </button>
                     )}
                     {record && status !== "ready" && (
