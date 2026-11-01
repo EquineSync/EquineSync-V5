@@ -217,3 +217,18 @@ def test_an_initiator_who_lost_their_place_cannot_read_the_impact():
     assert _impact(db, row["id"], by=fd27.MANAGER).status_code == 200
     fd27._horse(db)["removed_custodian_user_ids"] = ["mgr-1"]
     assert _impact(db, row["id"], by=fd27.MANAGER).status_code in (403, 404)
+
+
+def test_a_part_done_approval_blocks_a_second_request_for_the_same_person():
+    db = fd27._db()
+    row = _requested(db, target="mgr-1")
+    next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])["status"] = "approving"
+    again = fd27._removal(db, fd27.OWNER, target_user_id="mgr-1", reason="Second attempt meanwhile")
+    assert again.status_code == 409
+
+
+def test_a_suspended_successor_cannot_take_custody():
+    db = fd27._db()
+    row = _requested(db)
+    next(u for u in db.users.rows if u["id"] == "trainer-2")["account_status"] = "suspended"
+    assert _approve(db, row["id"]).status_code == 422

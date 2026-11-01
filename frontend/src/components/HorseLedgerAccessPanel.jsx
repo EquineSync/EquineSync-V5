@@ -242,6 +242,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   };
 
   const openApprove = (row) => {
+    if (approveFor === row.id) return;  // already open: keep its impact
     // Prefill only a proposed successor the picker can show.
     const proposed = (candidates?.successors || []).some((p) => p.id === row.successor_user_id) ? row.successor_user_id : "";
     setApproveFor(row.id); setSuccessor(proposed); setImpact(null); setEndGrants([]);

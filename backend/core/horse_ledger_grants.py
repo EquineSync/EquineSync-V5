@@ -911,7 +911,7 @@ async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict
     barn's owners and managers), never one already removed. ``successors``:
     the barn's trainer, owner and manager accounts."""
     removed = set(horse.get(REMOVED_FIELD) or [])
-    from core.account_memberships import MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     projection = {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1, "barn_id": 1}
     people = await db.users.find({"barn_id": horse.get("barn_id"), "role": {"$in": list(CUSTODIAN_ROLES)}},
                                  projection).to_list(500)
@@ -919,7 +919,7 @@ async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict
     outside = [t for t in trainer_ids if t not in {p.get("id") for p in people}]
     if outside:
         people += await db.users.find({"id": {"$in": sorted(outside)}}, projection).to_list(len(outside))
-    people = [p for p in people if membership_status_for_user(p) != MEMBERSHIP_STATUS_ENDED]
+    people = [p for p in people if principal_is_current(p)]
 
     def entry(p):
         return {"id": p.get("id"), "full_name": p.get("full_name"), "role": p.get("role")}
@@ -1022,8 +1022,13 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
         # approved (its successor and its chosen grants), whatever is passed now.
         successor = await db.users.find_one({"id": row.get("successor_user_id")}, {"_id": 0}) or successor
         end_ids = list(row.get("ended_grant_ids") or [])
-        ending = [g for g in await db[COLLECTION].find({"id": {"$in": end_ids}}, {"_id": 0}).to_list(len(end_ids) or 1)
-                  if effective_status(g) in (STATUS_ACTIVE, STATUS_PENDING)]
+        chosen = await db[COLLECTION].find({"id": {"$in": end_ids}}, {"_id": 0}).to_list(len(end_ids) or 1)
+        ending = [g for g in chosen if effective_status(g) in (STATUS_ACTIVE, STATUS_PENDING)]
+        # A grant revoked just before the failure may still be listed on the horse.
+        for g in chosen:
+            if g.get("status") == STATUS_REVOKED:
+                await (_remove_viewer(db, g["horse_id"], g.get("grantee_user_id")) if g.get("grant_type") == GRANT_TYPE
+                       else fd08._remove_from_horse(db, g["horse_id"], g.get("grantee_user_id")))
         effective_at = row.get("effective_at") or iso(current)
     else:
         # FF-07-R006: never apply a removal against custody that has since changed.

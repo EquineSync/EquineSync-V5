@@ -362,12 +362,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def _require_eligible_successor(horse: Dict[str, Any], successor: Dict[str, Any], target_id: str) -> None:
         """FF-07-R006: care passes only to a current trainer, barn owner or
         manager account of this horse's barn, never one removed from it."""
-        from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
-                                              membership_status_for_user)
-        status = await db.users.find_one({"id": successor["id"]}, PRINCIPAL_STATUS_PROJECTION) or {}
+        from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+        status = await db.users.find_one({"id": successor["id"]}, PRINCIPAL_STATUS_PROJECTION)
         if (successor.get("role") or "").strip().lower() not in hlg.CUSTODIAN_ROLES or successor["id"] == target_id \
                 or successor.get("barn_id") != horse.get("barn_id") or hlg.is_removed_custodian(successor, horse) \
-                or membership_status_for_user(status) == MEMBERSHIP_STATUS_ENDED:
+                or not principal_is_current(status):
             raise HTTPException(422, "The new authorized party must be a current trainer, barn owner, or manager "
                                      "account of this horse's barn, other than the custodian being removed.")
 
@@ -393,7 +392,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "State why this custodian is being removed.")
         open_row = await db[hlg.REMOVAL_COLLECTION].find_one(
             {"horse_id": horse_id, "target_user_id": target["id"],
-             "status": {"$in": list(hlg.REMOVAL_OPEN)}}, {"_id": 0, "id": 1})
+             "status": {"$in": [*hlg.REMOVAL_OPEN, hlg.REMOVAL_APPROVING]}}, {"_id": 0, "id": 1})
         if open_row:
             raise HTTPException(409, "A removal request for that custodian is already open on this horse.")
         successor = None
