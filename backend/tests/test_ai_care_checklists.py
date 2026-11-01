@@ -47,7 +47,11 @@ class Collection(FakeCollection):
                             if v == 0: out.pop(k, None)
                 return out
     def find(self, query, projection=None, **kwargs):
-        return FakeCursor([deepcopy(r) for r in self.rows if matches(r, query)])
+        rows = [deepcopy(r) for r in self.rows if matches(r, query)]
+        dropped = [k for k, v in (projection or {}).items() if v == 0]
+        if dropped and not any(v == 1 for v in projection.values()):  # an exclusion projection, as Mongo applies it
+            rows = [{k: v for k, v in r.items() if k not in dropped} for r in rows]
+        return FakeCursor(rows)
 
 
 class DB(FakeDb):

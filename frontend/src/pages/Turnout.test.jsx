@@ -54,6 +54,9 @@ test("mobile-visible exception entry requires actual determination, action and r
   expect(save).toBeDisabled(); fillException(); fireEvent.click(save);
   await waitFor(() => expect(enqueueSkip).toHaveBeenCalledTimes(1));
   expect(enqueueSkip).toHaveBeenCalledWith("one", expect.objectContaining({ reason: "Assigned blanket could not be found; contacted manager by phone", notes: expect.stringContaining("Action taken: Left Margarita in her stall") }));
+  // Owner transparency T4 follow-up (a): the exception carries when it was recorded on this device, so a note typed
+  // offline is dated by when it was typed, not when it syncs.
+  expect(enqueueSkip.mock.calls[0][1].completed_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/);
   expect(enqueueComplete).not.toHaveBeenCalled();
   expect(api.get.mock.calls.every(([url]) => !url.includes("help"))).toBe(true);
 });

@@ -220,25 +220,30 @@ def test_active_membership_is_revalidated_and_fenced_in_owning_transaction(setup
     assert len(db.horse_daily_check_logs.rows) == 1
 
 
-def test_owner_and_granted_daily_read_get_only_bounded_planned_snapshot(setup):
+def test_owner_and_granted_daily_read_get_the_check_but_never_its_ai_review(setup):
+    """Lead, 1 Nov 2026: the owner and a grant recipient read the recorded check; the AI review behind it (the
+    bounded planned snapshot, the actual snapshot, the source ids) is staff working material and stays off their
+    paths. Staff still read it."""
     db, user, client = setup
     db.horse_care_profiles.rows[0]["feeding"].update(staff_only_warnings="private-warning", unknown_private="hidden",
         schedule=[{"time": "08:00", "label": "Morning", "amount": 2, "staff_note": "private-schedule"}])
     db.horse_care_profiles.rows[0]["turnout"] = {"required_apparel": ["light blanket"], "staff_only_warnings": "private-turnout"}
     view = preview(client)
     response = client.post(PATH, json=command(view)); assert response.status_code == 200, response.text
+    staff = client.get("/api/horse-ledger/valencia/daily-checks").json()["items"][0]
+    assert staff["ai_care_review"]["occurred_at"] is None  # staff keep the bounded review record
+    assert staff["ai_care_review"]["time_basis"] == "recorded_at_confirmation_actual_time_unspecified"
+    staff_encoded = json.dumps(staff["ai_care_review"])
+    assert "private-warning" not in staff_encoded and "private-schedule" not in staff_encoded and "hidden" not in staff_encoded
     user.update(id="owner", role="horse_owner"); db.horses.rows[0]["owner_id"] = "owner"
     response = client.get("/api/horse-ledger/valencia/daily-checks"); assert response.status_code == 200, response.text
     encoded = json.dumps(response.json())
     assert "private-warning" not in encoded and "private-schedule" not in encoded and "private-turnout" not in encoded and "hidden" not in encoded
     row = response.json()["items"][0]
-    assert row["ai_care_review"]["occurred_at"] is None
-    assert row["ai_care_review"]["time_basis"] == "recorded_at_confirmation_actual_time_unspecified"
+    assert row["id"] == staff["id"] and row["check_type"] == staff["check_type"] and "ai_care_review" not in row
     from core.horse_ledger_grants import compose_granted_view
     granted = asyncio.run(compose_granted_view(db, db.horses.rows[0], {"id": "grant", "category": "provider"}))
-    # The existing full-material-record grant has its own care_profile view;
-    # this assertion covers the newly added immutable daily-check projection.
-    assert granted["daily_checks"][0]["ai_care_review"] == row["ai_care_review"]
+    assert granted["daily_checks"][0]["id"] == staff["id"] and "ai_care_review" not in granted["daily_checks"][0]
 
 
 @pytest.mark.parametrize("change", ["source_removed", "workflow_rejected"])
