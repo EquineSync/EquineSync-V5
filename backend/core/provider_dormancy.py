@@ -214,15 +214,19 @@ async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
     (None); for a minor owner, each of the minor's verified guardians (the minor's id). A minor and its
     guardians are those the message path resolves (core/minor_communication): an active guardian link, a
     current account, not withheld by an open protected report; never an account or paying link (founder,
-    29 Oct 2026, as B7-5). Owners named through an owner record are that record's own people and, on an
+    29 Oct 2026, as B7-5), whose own link to the minor still stands (lead, 1 Nov 2026). Owners named through an owner record are that record's own people and, on an
     adult's record, its adult account holder (``_owner_people``)."""
     ids = await without_terminated_principals(db, await _owner_people(db, horse))
     minors = await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "", user_ids=ids) if ids else []
     young = {m.get("user_id"): m for m in minors}
     out: Dict[str, Optional[str]] = {i: None for i in ids if i not in young}
+    # The message path's guardians have an active link only; a decider's link must also stand (not suspended,
+    # disputed, expired, restricted or unscoped: lead, 1 Nov 2026), checked as Care's owner side checks it.
+    from core.care_item_instructions import guardian_stands_for_minor  # read when used: harnesses stub core modules
     for minor_id, item in sorted(young.items()):
         for guardian_id in item.get("guardian_user_ids") or []:
-            out.setdefault(guardian_id, minor_id)   # an adult co-owner acts for themselves first
+            if guardian_id not in out and await guardian_stands_for_minor(db, guardian_id, item):
+                out[guardian_id] = minor_id   # an adult co-owner acts for themselves first
     return out
 
 

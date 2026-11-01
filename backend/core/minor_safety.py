@@ -544,17 +544,27 @@ def guardian_link_barn_proven(link: Dict[str, Any], *, student: Dict[str, Any], 
 
 def guardian_link_stands(link: Dict[str, Any], *, student: Dict[str, Any], required_scope: Optional[str] = None,
                          as_of: Optional[datetime] = None) -> bool:
-    """A guardian link that still gives its guardian a say for this student, outside any one workflow: it passes
-    the central link checks (barn provenance, active, not expired, suspended or disputed, a guardian named) and
-    carries authority. With ``required_scope`` the link must grant that scope and not restrict it; without one it
-    must carry some scope and restrict none, because a restriction's reach is not known here (fail closed)."""
-    barn_id = str(student.get("barn_id") or "")
-    if _link_failure_reason(link, student=student, barn_id=barn_id, workflow="", required_scope=required_scope or "",
-                            as_of=as_of or datetime.now(timezone.utc)):
+    """A guardian link that still gives its guardian a say for this student, outside any one workflow (lead, 1 Nov
+    2026: reads and acts refuse any link that is not fully valid, fail closed). It passes the central link checks
+    (barn provenance, active, not expired, suspended or disputed, a guardian named), carries authority, and restricts
+    nothing: any restricted scope or workflow refuses it, whatever is asked, because a restriction's reach outside its
+    own workflow is not known here. With ``required_scope`` the link must also grant that scope. An expiry that cannot
+    be read refuses it too."""
+    scope = (required_scope or "").strip().upper() or None  # "" or a lower-case name never skips a check
+    now = as_of or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if link.get("expires_at") not in (None, "") and _parse_instant(link.get("expires_at")) is None:
         return False
-    if not _clean_scope_set(link.get("authority_scopes")):
-        return False
-    if required_scope is None and (_clean_scope_set(link.get("restricted_scopes")) or _clean_id_list(link.get("restricted_workflows"))):
+    try:
+        if _link_failure_reason(link, student=student, barn_id=str(student.get("barn_id") or ""), workflow="",
+                                required_scope=scope or "", as_of=now):
+            return False
+        if not _clean_scope_set(link.get("authority_scopes")):
+            return False
+        if _clean_scope_set(link.get("restricted_scopes")) or _clean_id_list(link.get("restricted_workflows")):
+            return False
+    except (TypeError, ValueError, AttributeError):  # a malformed link row is refused, not a server error
         return False
     return True
 

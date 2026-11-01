@@ -91,11 +91,14 @@ def test_an_acting_caller_can_require_a_guardian_scope(monkeypatch):
     db = _world(monkeypatch)
     assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope="COMMUNICATION")) == cii.OWNER_SIDE_GUARDIAN
     assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope="BILLING_PAYMENT")) is None
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope="communication")) == cii.OWNER_SIDE_GUARDIAN
+    # Any restriction refuses the link, asked with a scope or without one (R2).
     db = _world(monkeypatch, authority_scopes=["COMMUNICATION", "BILLING_PAYMENT"], restricted_scopes=["BILLING_PAYMENT"])
-    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope="BILLING_PAYMENT")) is None
-    # A required scope settles the restriction question for that scope; an unscoped read refuses any restriction.
-    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope="COMMUNICATION")) == cii.OWNER_SIDE_GUARDIAN
-    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) is None
+    for scope in ("BILLING_PAYMENT", "COMMUNICATION", "", None):
+        assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope=scope)) is None, scope
+    db = _world(monkeypatch, restricted_workflows=["messaging"])
+    for scope in ("COMMUNICATION", "", None):
+        assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope=scope)) is None, scope
 
 
 def test_the_basis_names_owners_and_record_people_too(monkeypatch):
@@ -125,3 +128,14 @@ def test_a_suspended_guardian_cannot_read_the_ledger_over_http(monkeypatch):
                     if "minor-1" in list(user_ids) else [])
         monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
         assert ledger_client(db, GUARDIAN).get("/api/horse-ledger/h-bella/daily-checks").status_code == expected
+
+
+def test_a_malformed_link_or_unreadable_expiry_is_refused_not_an_error(monkeypatch):
+    from datetime import datetime as dt
+    from core import minor_safety
+    student = {"id": "sp-minor-1", "barn_id": BARN}
+    assert minor_safety.guardian_link_stands(dict(VALID), student=student, as_of=dt(2026, 11, 1)) is True  # naive as_of
+    for change in ({"expires_at": "not-a-date"}, {"authority_scopes": 5}, {"restricted_workflows": 1}):
+        assert minor_safety.guardian_link_stands({**VALID, **change}, student=student) is False, change
+        db = _world(monkeypatch, **change)
+        assert run(cii.speaks_for_horse(db, PARENT, HORSE, BARN)) is False, change

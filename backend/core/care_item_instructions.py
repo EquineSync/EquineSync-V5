@@ -119,7 +119,7 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     # hold a link that still stands.
     guarded, minor_records, person_of = await _minor_owners(db, horse, barn_id)
     for minor in guarded:
-        if uid in (minor.get("guardian_user_ids") or []) and await _guardian_link_stands(db, uid, minor, guardian_scope):
+        if uid in (minor.get("guardian_user_ids") or []) and await guardian_stands_for_minor(db, uid, minor, guardian_scope):
             return OWNER_SIDE_GUARDIAN
     named = {horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])}
     named.discard(None)
@@ -142,8 +142,10 @@ async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     return await owner_side_basis(db, user, horse, barn_id) is not None
 
 
-async def _guardian_link_stands(db, uid: str, minor: Dict[str, Any], scope: Optional[str]) -> bool:
-    """This guardian's own link to the minor's student profile, checked in full (not status alone)."""
+async def guardian_stands_for_minor(db, uid: str, minor: Dict[str, Any], scope: Optional[str] = None) -> bool:
+    """This guardian's own link to the minor's student profile, checked in full (not status alone). ``minor`` is an
+    item of core.minor_communication.resolve_minor_recipients (its ``student_profile_id``). Also read by
+    core/provider_dormancy.py, whose deciders take guardians from the same list."""
     from core import minor_safety
     student_id = minor.get("student_profile_id")
     if not student_id:
