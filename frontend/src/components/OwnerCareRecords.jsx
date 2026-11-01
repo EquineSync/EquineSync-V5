@@ -3,8 +3,9 @@ import { fmtDateTime } from "../lib/api";
 import useCareRead from "../hooks/useCareRead";
 
 // Founder, 31 Oct 2026 15:21Z: owners see every care item on their horse. The barn's daily checks and alerts,
-// as recorded: what was checked, the status staff recorded, when. Notes are not shown here until the reviewed
-// notes release, whatever the server returns. A list the server does not offer (403/404) is left out.
+// as recorded: what was checked, the status staff recorded, when. A list the server does not offer (403/404) is left
+// out. Owner transparency T4 (founder Q1-Q4, 31 Oct 2026 18:21Z): "Show notes" asks for the notes too, where the
+// server offers them; an older note the barn is still reviewing says so, and nothing else is shown for it.
 const CHECK_LABELS = { feed: "Feed check", hay: "Hay check", hay_net: "Hay net check", water: "Water check",
   bedding: "Bedding check", general: "General observation" };
 // An alert is raised from a check, so its type is the check's type (routes/horse_ledger._upsert_alert_from_check).
@@ -14,7 +15,11 @@ const CHECK_STATUS = { ok: "OK", needs_attention: "Needs attention", missed: "Mi
 const ALERT_STATUS = { open: "Open", acknowledged: "Acknowledged by the barn", closed: "Closed" };
 const SEVERITY = { info: "Information", attention: "Needs attention", urgent: "Urgent" };  // routes/horse_ledger._SEVERITY_RANK
 const label = (map, value) => map[value] || String(value || "").replace(/_/g, " ") || "Recorded";
-const EMPTY = { rows: null, hidden: false, failed: false, retrying: false };
+const EMPTY = { rows: null, hidden: false, failed: false, retrying: false, offer: false };
+// The free text a check can carry besides its notes (DailyCheckDrawer's payload inputs).
+const CHECK_TEXT = [["general", "observation", "Observation"], ["hay_access", "exception", "Exception"],
+  ["feed", "missed_reason", "Missed reason"]];
+const UNDER_REVIEW = "The barn is reviewing this older note. It will appear here once released.";
 // An ISO date-time only: Date.parse alone turns words like "colic 12" into a date.
 const ISO = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 
@@ -35,7 +40,7 @@ function useList(read, horseId, path, params) {
       const { data } = await read(`/horse-ledger/${encodeURIComponent(horseId)}/${path}`, { params: JSON.parse(key) });
       if (attempt !== epoch.current) return;
       if (!Array.isArray(data?.items)) throw new Error("not a list");
-      setState({ rows: data.items, hidden: false, failed: false, retrying: false });
+      setState({ rows: data.items, hidden: false, failed: false, retrying: false, offer: data.notes_available === true });
     } catch (err) {
       if (attempt !== epoch.current) return;
       const status = err?.response?.status;
@@ -66,7 +71,18 @@ function Section({ title, testid, state, reload, empty, children }) {
 
 const Field = ({ name, children }) => <span><span className="sr-only">{name}: </span>{children}</span>;
 
-function AlertRow({ a }) {
+// Notes as written (founder Q3), or the review placeholder. Only strings are shown.
+function Notes({ row, texts }) {
+  if (row.notes_state === "under_review") return <p className="basis-full text-equine-inkMuted italic" data-testid="owner-note-under-review">{UNDER_REVIEW}</p>;
+  const shown = texts.filter(([, value]) => typeof value === "string" && value.trim());
+  if (!shown.length) return null;
+  return <div className="basis-full space-y-0.5" data-testid="owner-note">
+    {shown.map(([name, value]) => <p key={name} className="whitespace-pre-wrap"><span className="text-equine-inkMuted">{name}: </span>{value}</p>)}
+  </div>;
+}
+const checkTexts = (c) => [["Notes", c.notes], ...CHECK_TEXT.map(([group, key, name]) => [name, c.payload?.[group]?.[key]])];
+
+function AlertRow({ a, showNotes }) {
   return (
     <li className="py-2 flex flex-wrap gap-x-3" data-testid={`owner-alert-${a.id}`}>
       <span className="font-medium">{label(ALERT_LABELS, a.alert_type)}</span>
@@ -74,6 +90,7 @@ function AlertRow({ a }) {
       <Field name="Status">{label(ALERT_STATUS, a.status)}</Field>
       <span className="text-equine-inkMuted">Opened <When value={a.first_seen_at} />
         {a.closed_at ? <>, closed <When value={a.closed_at} /></> : null}</span>
+      {showNotes && <Notes row={a} texts={[["Resolution", a.resolution_note]]} />}
     </li>
   );
 }
@@ -81,13 +98,22 @@ function AlertRow({ a }) {
 export default function OwnerCareRecords({ horseId }) {
   const clears = useRef([]);
   const read = useCareRead(() => clears.current.forEach((clear) => clear()), horseId);
-  const [checks, reloadChecks, clearChecks] = useList(read, horseId, "daily-checks", { limit: 20 });
-  const [open, reloadOpen, clearOpen] = useList(read, horseId, "alerts", { limit: 20, status: "active" });
-  const [closed, reloadClosed, clearClosed] = useList(read, horseId, "alerts", { limit: 10, status: "closed" });
+  const [showNotes, setShowNotes] = useState(false);
+  const withNotes = showNotes ? { notes: 1 } : {};
+  const [checks, reloadChecks, clearChecks] = useList(read, horseId, "daily-checks", { limit: 20, ...withNotes });
+  const [open, reloadOpen, clearOpen] = useList(read, horseId, "alerts", { limit: 20, status: "active", ...withNotes });
+  const [closed, reloadClosed, clearClosed] = useList(read, horseId, "alerts", { limit: 10, status: "closed", ...withNotes });
   clears.current = [clearChecks, clearOpen, clearClosed];
   if (!horseId) return null;
+  const offered = checks.offer || open.offer || closed.offer;
   return (
     <>
+      {(offered || showNotes) && (
+        <div className="flex justify-end">
+          <button type="button" className="btn-secondary" aria-pressed={showNotes} onClick={() => setShowNotes((v) => !v)}
+                  data-testid="owner-show-notes">{showNotes ? "Hide notes" : "Show notes"}</button>
+        </div>
+      )}
       <Section title="Daily checks" testid="owner-daily-checks" state={checks} reload={reloadChecks}
         empty="No daily checks are recorded for this horse yet.">
         {(checks.rows || []).map((c) => (
@@ -95,16 +121,17 @@ export default function OwnerCareRecords({ horseId }) {
             <span className="font-medium">{label(CHECK_LABELS, c.check_type)}</span>
             <Field name="Status">{label(CHECK_STATUS, c.status)}</Field>
             <span className="text-equine-inkMuted"><When value={c.checked_at} /></span>
+            {showNotes && <Notes row={c} texts={checkTexts(c)} />}
           </li>
         ))}
       </Section>
       <Section title="Open alerts" testid="owner-open-alerts" state={open} reload={reloadOpen}
         empty="No open alerts for this horse.">
-        {(open.rows || []).map((a) => <AlertRow key={a.id} a={a} />)}
+        {(open.rows || []).map((a) => <AlertRow key={a.id} a={a} showNotes={showNotes} />)}
       </Section>
       <Section title="Closed alerts" testid="owner-closed-alerts" state={closed} reload={reloadClosed}
         empty="No closed alerts are recorded for this horse.">
-        {(closed.rows || []).map((a) => <AlertRow key={a.id} a={a} />)}
+        {(closed.rows || []).map((a) => <AlertRow key={a.id} a={a} showNotes={showNotes} />)}
       </Section>
     </>
   );

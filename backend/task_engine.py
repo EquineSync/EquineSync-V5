@@ -68,8 +68,17 @@ _OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "comple
                          "voided_completion_id", "evidence_attachment_count")  # media ids are client-typed strings
 
 
-def owner_timeline_view(event: Dict[str, Any]) -> Dict[str, Any]:
-    """One task event as the owner side sees it."""
+# What "Show notes" adds to an event: only text typed when it happened. The task's title and payload were written
+# when the task was made, often long before, so they keep the held view's rules.
+_OWNER_EVENT_NOTE_KEYS = ("notes", "reason")
+_OWNER_EVENT_TYPED_AT = ("completed_at", "reassigned_at", "corrected_at")
+
+
+def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict[str, Any]:
+    """One task event as the owner side sees it. show_notes: the owner side tapped "Show notes" (owner transparency
+    T4, founder Q1-Q4, 31 Oct 2026 18:21Z): the event's note and reason as written when core.care_note_release
+    releases them; under review otherwise. The earliest of the server time and the time the text was typed (a
+    device's completed_at, a recovered reassignment or a replayed correction) dates it."""
     already = event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES
     if already:
         return event
@@ -77,6 +86,15 @@ def owner_timeline_view(event: Dict[str, Any]) -> Dict[str, Any]:
     snap = {k: raw[k] for k in _OWNER_SNAPSHOT_FACTS if k in raw}
     if event.get("category") not in OWNER_VISIBLE_CATEGORIES:
         snap["title"] = None  # a title owners never saw may name people; the category label stands in
+    if show_notes:
+        from core import care_note_release
+        texts = {k: raw[k] for k in _OWNER_EVENT_NOTE_KEYS if isinstance(raw.get(k), str) and raw[k].strip()}
+        if texts and care_note_release.enabled():
+            written = (event.get("occurred_at"),) + tuple(raw[k] for k in _OWNER_EVENT_TYPED_AT if raw.get(k))
+            if care_note_release.releasable(event, written):
+                snap.update(texts)
+            else:
+                event = {**event, "notes_state": care_note_release.UNDER_REVIEW}
     return {**event, "payload_snapshot": snap}
 
 # ---------------------------------------------------------------------------
@@ -876,6 +894,7 @@ class TaskEngine:
             actor_user_id=user["id"],
             extra={"outcome": body.outcome, "completion_id": completion["id"],
                    "notes": body.notes,
+                   "completed_at": completion.get("completed_at"),  # the device time: dates the note (T4)
                    "media_ids": completion.get("media_ids", []),
                    "evidence_attachment_count": len(completion.get("evidence_attachments") or []),
                    **side_effects},
@@ -1475,7 +1494,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                               user=Depends(get_current_user),
                               account_id: Optional[str] = None,
                               limit: int = 100,
-                              owner_view: bool = False):
+                              owner_view: bool = False,
+                              notes: bool = False):
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         q: Dict[str, Any] = {
             "tenant_id": DEFAULT_TENANT_ID,
@@ -1504,7 +1524,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             q["event_type"] = {"$in": list(OWNER_VISIBLE_EVENT_TYPES)}
             q["category"] = {"$in": list(OWNER_VISIBLE_CATEGORIES)}
         items = await db.task_events.find(q, {"_id": 0}).sort("occurred_at", -1).to_list(min(limit, 500))
-        return {"items": [owner_timeline_view(e) for e in items] if owner else items}
+        # "Show notes" is the owner side's (founder Q2); a rider who only rides keeps the curated view.
+        if not owner:
+            return {"items": items}
+        from core import care_note_release
+        out = {"items": [owner_timeline_view(e, show_notes=notes and wide) for e in items]}
+        if wide and care_note_release.enabled():
+            out["notes_available"] = True  # said only when true: a dormant response is shaped as before
+        return out
 
     @router.get("/staff/{user_id}/activity")
     async def staff_activity(user_id: str, user=Depends(get_current_user),

@@ -178,7 +178,8 @@ async def record(engine, task_id, body, user, tenant_id, *, review=None):
             await db.audit_log.insert_one(deepcopy(review_audit), session=session)
             approved = {**report, **values_report}
             await complete_registered_receipt(db, registered, user, {'ok': True, 'id': report['id'], 'status': ch.REPORT_APPROVED}, session, timestamp, ('care_editor_community_review', 'approve'))
-        snapshot = {'outcome': body.outcome, 'completion_id': completion['id'], 'notes': body.notes, 'media_ids': completion['media_ids'], 'evidence_attachment_count': len(body.evidence_attachments)}
+        # completed_at: when the note was typed (a device, or a member's report), which dates it for owners (T4).
+        snapshot = {'outcome': body.outcome, 'completion_id': completion['id'], 'notes': body.notes, 'completed_at': completion.get('completed_at'), 'media_ids': completion['media_ids'], 'evidence_attachment_count': len(body.evidence_attachments)}
         if superseded: snapshot['community_reports_superseded'] = superseded
         if review: snapshot['community_report_approved'] = report['id']
         await db.task_events.insert_one(event(task, user, event_id, timestamp, 'task.skipped' if new_status == 'skipped' else 'task.completed', snapshot), session=session)
