@@ -378,6 +378,19 @@ def test_a_guardian_whose_link_does_not_stand_decides_nothing(client, isolated_a
     assert db.horse_access_grants.find_one({"id": "do-g3"})["status"] == "active"
 
 
+def test_a_disputed_duplicate_link_row_leaves_the_guardian_no_say(client, isolated_app_database, enabled):
+    """A clean row beside a disputed one does not make a decider (lead, 1 Nov 2026: fail closed per pair)."""
+    db = seed(isolated_app_database)
+    guardianship(db)
+    db.guardian_links.insert_one({"id": "gl_do_2", "barn_id": BARN, "guardian_user_id": GUARD,
+                                  "student_profile_id": "s_do", "status": "active", "disputed": True,
+                                  "authority_scopes": ["COMMUNICATION"]})
+    run(client)
+    assert db.notifications.count_documents({"user_id": GUARD}) == 0
+    assert client.get(MINE, headers=h(GUARD)).json()["items"] == []
+    assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404
+
+
 @pytest.mark.parametrize("case", ["withheld", "ended_account"])
 def test_a_withheld_or_ended_guardian_gets_nothing(client, isolated_app_database, enabled, case):
     db = seed(isolated_app_database)

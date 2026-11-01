@@ -207,8 +207,24 @@ async def guardian_stands_for_minor(db, uid: str, minor: Dict[str, Any], scope: 
     if not student:
         return False
     links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
-        {"student_profile_id": student_id, "guardian_user_id": uid}, {"_id": 0}).to_list(20)
+        {"student_profile_id": student_id, "guardian_user_id": uid}, {"_id": 0}).to_list(_LINK_ROWS_CAP + 1)
+    # Fail closed per guardian and student (lead, 1 Nov 2026, from HLC's review): a suspended or disputed row for the
+    # pair outweighs any clean duplicate, so a clean row cannot carry a guardian past a suspension or a dispute. More
+    # rows than can be read is refused rather than judged on some of them. A revoked or pending old row does not
+    # block a later valid link.
+    if len(links) > _LINK_ROWS_CAP or any(_link_blocks(link) for link in links):
+        return False
     return any(minor_safety.guardian_link_stands(link, student=student, required_scope=scope) for link in links)
+
+
+_LINK_ROWS_CAP = 50
+
+
+def _link_blocks(link: Dict[str, Any]) -> bool:
+    """A suspended or disputed guardian link row, by status or by marker."""
+    status = str(link.get("status") or "").strip().lower()
+    return (status in {"suspended", "disputed"} or bool(link.get("suspended_at")) or bool(link.get("suspended"))
+            or bool(link.get("disputed")))
 
 
 async def _minor_owners(db, horse: Dict[str, Any], barn_id: str

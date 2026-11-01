@@ -139,3 +139,31 @@ def test_a_malformed_link_or_unreadable_expiry_is_refused_not_an_error(monkeypat
         assert minor_safety.guardian_link_stands({**VALID, **change}, student=student) is False, change
         db = _world(monkeypatch, **change)
         assert run(cii.speaks_for_horse(db, PARENT, HORSE, BARN)) is False, change
+
+
+@pytest.mark.parametrize("blocking", [{"disputed": True}, {"suspended_at": PAST}, {"suspended": True},
+                                      {"status": "suspended"}, {"status": "disputed"}],
+                         ids=["disputed", "suspended_at", "suspended", "status_suspended", "status_disputed"])
+def test_a_suspended_or_disputed_row_outweighs_a_clean_duplicate(monkeypatch, blocking):
+    """Fail closed per guardian and student (lead, 1 Nov 2026): a clean row does not carry past a dispute."""
+    db = _world(monkeypatch)
+    db.seed("guardian_links", [{**VALID, "id": "gl-2", **blocking}])
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) is None
+    assert run(cii.speaks_for_horse(db, PARENT, HORSE, BARN)) is False
+    with pytest.raises(HTTPException) as err:
+        run(cii._require_owner_side(db, PARENT, HORSE, BARN))
+    assert err.value.status_code == 403
+
+
+def test_a_clean_link_stands_alone_and_beside_an_old_revoked_one(monkeypatch):
+    db = _world(monkeypatch)
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) == cii.OWNER_SIDE_GUARDIAN
+    db.seed("guardian_links", [{**VALID, "id": "gl-old", "status": "revoked"},
+                               {**VALID, "id": "gl-pending", "status": "pending"}])
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) == cii.OWNER_SIDE_GUARDIAN
+
+
+def test_more_link_rows_than_can_be_read_are_refused(monkeypatch):
+    db = _world(monkeypatch)
+    db.seed("guardian_links", [{**VALID, "id": f"gl-x{n}"} for n in range(cii._LINK_ROWS_CAP)])
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) is None
