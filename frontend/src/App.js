@@ -88,6 +88,8 @@ import MobileReadiness from "./pages/MobileReadiness";
 import AuditLog from "./pages/AuditLog";
 import SubscriptionBilling from "./pages/SubscriptionBilling";
 import MyLessons from "./pages/MyLessons";
+import MyAssessments from "./pages/MyAssessments";
+import RiderAssessments from "./pages/RiderAssessments";
 import SubscriptionSuccess from "./pages/SubscriptionSuccess";
 import TrainerPackagePurchase from "./pages/TrainerPackagePurchase";
 import InvoicePaymentReturn from "./pages/InvoicePaymentReturn";
@@ -392,6 +394,9 @@ function App() {
               <Route path="/my-horses/requests" element={permit(<OwnerHorses purpose="requests" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/requests/:horseId" element={permit(<OwnerCareLedger purpose="requests" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-lessons" element={permit(<MyLessons />, ["parent", "rider", "horse_owner"])} />
+              {/* FF-16-R008: the server decides who reads which assessment view; staff who are family read as family. */}
+              <Route path="/my-assessments/:riderId" element={permit(<MyAssessments />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
+              <Route path="/rider-assessments" element={permit(<RiderAssessments />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/lessons" element={permit(<Lessons />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />

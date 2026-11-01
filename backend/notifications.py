@@ -715,6 +715,16 @@ async def _dispatch_event(db, event: dict, mailer):
             # FF-29-R009: the owner's cadence decides, not the category rules.
             from core import owner_update_email as oue
             email_ok = bool(prefs.get("email_enabled")) and oue.enabled() and oue.wants_each_email(prefs, event)
+            if email_ok:
+                # Noted before sending, so the daily digest never repeats it; a reader
+                # the digest already took over (while the event was held) is not emailed.
+                noted = await db.task_events.update_one({"id": event["id"], oue.DIGEST_CLAIMED: {"$ne": uid}},
+                                                        {"$addToSet": {oue.EACH_EMAILED: uid}})
+                email_ok = bool(noted.matched_count)
+            elif uid in (event.get(oue.EACH_EMAILED) or []) and \
+                    not await oue.each_email_taken(db, event["id"], uid, event.get("barn_id")):
+                # A later pass (after a hold) no longer emails this reader and none was taken.
+                await db.task_events.update_one({"id": event["id"]}, {"$pull": {oue.EACH_EMAILED: uid}})
         if inbox_ok and not event.get("inbox_delivered_at"):
             await _deliver_inbox(db, uid, event)
             channels_used.append("inbox")
@@ -1136,13 +1146,20 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         from core import owner_update_email as oue
         if not oue.enabled():
             raise HTTPException(404, "Not found")
-        current = oue.choice(await _get_user_prefs(db, user["id"]))
+        prefs = await _get_user_prefs(db, user["id"])
+        current = oue.choice(prefs)
         if body.cadence != current["cadence"] or current["changed_at"] is None:
-            # The moment of the change is what keeps "each" from replaying earlier updates.
-            await db.notification_preferences.update_one(
-                {"user_id": user["id"]},
-                {"$set": {"owner_update_email": body.cadence, "owner_update_email_changed_at": _iso(_now())},
-                 "$setOnInsert": {"user_id": user["id"]}}, upsert=True)
+            # The moment of the change is what keeps "each" from replaying earlier updates;
+            # the earlier choices tell the daily digest what applied when each update was published.
+            update = {"$set": {"owner_update_email": body.cadence, "owner_update_email_changed_at": _iso(_now())},
+                      "$setOnInsert": {"user_id": user["id"]}}
+            if body.cadence != current["cadence"]:
+                # The default applied since always before the first recorded choice.
+                entries = [{"cadence": current["cadence"], "since": current["changed_at"]}]
+                if not prefs.get(oue.HISTORY):
+                    entries = [{"cadence": oue.DEFAULT, "since": None}] + (entries if current["changed_at"] else [])
+                update["$push"] = {oue.HISTORY: {"$each": entries, "$slice": -oue.HISTORY_KEPT}}
+            await db.notification_preferences.update_one({"user_id": user["id"]}, update, upsert=True)
         return {**oue.choice(await _get_user_prefs(db, user["id"])), "options": list(oue.CADENCES),
                 "daily_digest_available": oue.DAILY_DIGEST_AVAILABLE}
 

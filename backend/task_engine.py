@@ -405,13 +405,17 @@ class TaskEngine:
         # recorded (switch on or off); only the stamping below is switched.
         from core import care_recurrence
         rows = await self.db.tasks.find(
-            care_recurrence.existing_query(tenant_id, barn_id, template["id"], iso(now_utc() - timedelta(days=1))),
+            care_recurrence.existing_query(tenant_id, barn_id, template["id"],
+                                           iso(care_recurrence.rows_cutoff(now_utc(), tz))),
             {"_id": 0, "scheduled_at": 1, care_recurrence.KEY_FIELD: 1, care_recurrence.SLOT_FIELD: 1,
-             care_recurrence.DAY_COUNT_FIELD: 1},
+             care_recurrence.DAY_COUNT_FIELD: 1, care_recurrence.RULE_DAY_COUNT: 1},
         ).to_list(2000)
         planned = await care_recurrence.plan(self, self.db, template, tenant_id=tenant_id, barn_id=barn_id,
                                              tz=tz, rows=rows, horizon=horizon)
         new_docs = [self._build_task_doc(template, occ, tenant_id, barn_id) for occ, _ in planned]
+        counts = care_recurrence.day_counts(template, care_recurrence.rows_cutoff(now_utc(), tz), horizon, tz)
+        for doc, (occ, _) in zip(new_docs, planned):
+            care_recurrence.stamp_rule_day_count(doc, counts, occ, tz)
         from core import care_task_reassignment
         if not new_docs:
             await care_task_reassignment.resolve_pending_carries(self.db, self, template, tz)

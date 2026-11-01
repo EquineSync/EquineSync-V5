@@ -43,7 +43,7 @@ These have no route, no tool and no effect. A provider key or a shared chat surf
 - **Governed design, G9:** scheduling assistance, anomaly signals, financial summary explanation.
 - **Future and review-only:** health score.
 - **Historical assistant families**, each missing a named use-case package (task, data, tools, output, reviewer and effect contract): Rider, Document Intelligence, Horse Intelligence, Provider, Guardian, Business, Marketplace, Support, Platform, Founder Executive, Search and Safety.
-- **Approved packages (founder B20, 27 Oct 2026):** Trainer, Barn Operations and Owner, with Staff Barn Walk folded into Barn Operations B2. Contract: `docs/AI_ASSISTANT_PACKAGES.md`. Each use case becomes its own lane as it is built; the family entries stay unmaterialized and list the use cases still to build.
+- **Approved packages (founder B20, 27 Oct 2026):** Trainer, Barn Operations and Owner, with Staff Barn Walk folded into Barn Operations B2. Contract: `docs/AI_ASSISTANT_PACKAGES.md`. Each use case becomes its own lane as it is built (B2 rides the existing draft lanes with source type `barn_walk`); the family entries stay unmaterialized and name what each use case became. Every approved use case is built.
 
 Role labels route only to admitted lanes. `role_experiences()` derives each label's lanes from the lanes' own role sets, and a test pins the result: trainer gets draft, inventory and work; barn gets every admitted lane, including the day plan; rider and document get none.
 

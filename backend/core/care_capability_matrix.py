@@ -364,6 +364,20 @@ ACTIONS: Tuple[Action, ...] = (
            on_note="Counts of recorded care, daily checks (by check and recorded status) and provider visits by "
                    "barn day, with the window, the dates and coverage. Never a score, a conclusion from missing "
                    "records, or a record's text."),
+    Action("staff_notes", "FF-11", ("FF-11-R005",),
+           "Staff notes on a horse, kept outside care notes", HELD,
+           reason="Off here. Every care note is the owner's to read; there is no staff-only note yet.",
+           prerequisites=("environment_switch",), switch="core.care_staff_notes",
+           switched_routes=_r("GET /api/horses/{horse_id}/staff-notes", "POST /api/horses/{horse_id}/staff-notes",
+                              "PATCH /api/horses/{horse_id}/staff-notes/{note_id}",
+                              "POST /api/horses/{horse_id}/staff-notes/{note_id}/archive"),
+           switched_authority="barn_scope.is_barn_staff in the horse's barn (a trainer only on horses assigned to "
+                              "them, leasee_grants.is_assigned_trainer), never staff who speak for the horse "
+                              "(care_item_instructions.speaks_for_horse) or are listed as its lessee, unless barn "
+                              "management; edit and archive: the note's author or barn_scope.is_barn_management",
+           switched_writers=("horse_staff_notes",),
+           on_note="Founder, 31 Oct 2026 15:21Z: notes held from the owner are written outside care notes. No "
+                   "owner, AI, digest, export or provider path reads them. Each note keeps its history."),
     Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
            "Care instructions from a recommended supplement, medication or feed", HELD,
            reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "
@@ -436,6 +450,23 @@ ACTIONS: Tuple[Action, ...] = (
            _r("POST /api/editor-commands/ai_care_handoff/record"),
            "ai_care_handoffs: the reviewing actor's current authority over the AI draft and horse",
            ("horse_daily_check_logs", "horse_ledger_audit", "horse_ledger_alerts", "horse_ledger_alert_events")),
+    Action("ai_barn_walk_care_observation", "FF-21", ("FF-21-R010",),
+           "Record or dismiss a care observation proposed from barn walk notes (FF-38-R011 B2)", HELD,
+           reason="Off here. Daily checks are recorded on the horse's care page as usual.",
+           prerequisites=("environment_switch",), switch="core.ai_barn_walk",
+           switched_routes=_r("GET /api/ai/barn-walk/capabilities", "GET /api/ai/barn-walk/jobs/{job_id}/observations",
+                              "POST /api/ai/barn-walk/proposals", "GET /api/ai/barn-walk/proposals",
+                              "POST /api/ai/barn-walk/proposals/{proposal}/record",
+                              "POST /api/ai/barn-walk/proposals/{proposal}/dismiss"),
+           switched_authority="ai_barn_walk: barn staff propose from their own walk notes for a horse they may read; "
+                              "only a care editor (recovery_care_editors.MANAGERS: admin or barn manager, the ledger's "
+                              "mutator gate) records it, choosing ok or needs attention, through the horse ledger's "
+                              "daily-check writer, or dismisses it with a reason. Barn owners are deliberately out: "
+                              "the ledger's daily-check creator roles exclude them",
+           switched_writers=("ai_barn_walk_care_proposals", "horse_daily_check_logs", "horse_ledger_audit",
+                             "horse_ledger_alerts", "horse_ledger_alert_events"),
+           on_note="A proposal is not a care record: no owner view, digest, alert or AI context sees it until a care "
+                   "editor records it. A dismissed proposal stays, for staff only, with who dismissed it and why."),
 
     # ---------------- FF-41 incidents ----------------
     Action("incident", "FF-41", ("FF-41-R001", "FF-41-R003", "FF-41-R006"),

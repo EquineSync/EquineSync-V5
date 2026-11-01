@@ -31,6 +31,10 @@ With the lane on:
 - What is already recorded is honoured whether or not the switch is on, so
   turning it off never brings a moved occurrence's slot back.
 
+Daylight-saving notes: occurrences are counted once per real instant (a spring-forward day's skipped 02:30 is the
+03:30 occurrence itself). A dtstart on the repeated 01:30 of a fall-back day makes its first occurrence at the first
+01:30, an hour before it (how dateutil reads an ambiguous start); left as is.
+
 Off unless ``CARE_RECURRENCE_ENABLED`` is true for the environment.
 """
 from __future__ import annotations
@@ -84,7 +88,10 @@ def slots_for(template: Dict[str, Any], occurrences: List[datetime], tz) -> List
             # A day runs from its midnight (included) to the next (excluded).
             next_day = day_start + timedelta(days=1)
             day = [o for o in rule.between(day_start, next_day, inc=True) if o < next_day]
-            ordinal = len([o for o in day if o < local])
+            # Ranked by real instant, not clock time: on a spring-forward day the rule's skipped 02:30 is the 03:30
+            # occurrence itself, never an earlier one (aware times sharing a zone compare by clock time in Python).
+            at = occ.astimezone(timezone.utc)
+            ordinal = len([o for o in day if o.astimezone(timezone.utc) < at])
             count = len(day) or 1
         out.append((f"{local.date().isoformat()}#{ordinal}", count))
     return out
@@ -117,6 +124,16 @@ def existing_query(tenant_id: str, barn_id: str, template_id: str, cutoff: str) 
             "$or": [{"scheduled_at": {"$gte": cutoff}}, {KEY_FIELD: {"$gte": cutoff}}]}
 
 
+def rows_cutoff(now: datetime, tz) -> datetime:
+    """Kept occurrences are read from barn-local midnight of the day the one-day look-back starts in, so a day's
+    earlier tasks count against it, not only those inside the last 24 hours."""
+    from datetime import time as _time
+    start = now - timedelta(days=1)
+    if tz is None:
+        return start
+    return datetime.combine(start.astimezone(tz).date(), _time.min, tzinfo=tz).astimezone(timezone.utc)
+
+
 def replaceable_filter() -> Dict[str, Any]:
     """Future occurrences a template edit may replace: never one moved on its own."""
     return {EXCEPTION_FIELD: {"$ne": True}}
@@ -130,7 +147,7 @@ async def plan(engine, db, template: Dict[str, Any], *, tenant_id: str, barn_id:
     number of occurrences: a time change keeps one task a day, and a rule that
     adds or drops a time of day never lets an old slot swallow a different dose."""
     from task_engine import iso
-    occurrences = [o.astimezone(timezone.utc) for o in engine._expand_rrule(template, horizon, tz)]
+    occurrences = _distinct([o.astimezone(timezone.utc) for o in engine._expand_rrule(template, horizon, tz)])
     times, slots = taken(rows)
     use_slots = enabled() or bool(slots)
     occ_slots = slots_for(template, occurrences, tz) if use_slots else [None] * len(occurrences)
@@ -140,7 +157,101 @@ async def plan(engine, db, template: Dict[str, Any], *, tenant_id: str, barn_id:
             return True
         return bool(slot) and slot[0] in slots and slots[slot[0]] == slot[1]
 
-    return [(occ, slot) for occ, slot in zip(occurrences, occ_slots) if not blocked(occ, slot)]
+    added = [(occ, slot) for occ, slot in zip(occurrences, occ_slots) if not blocked(occ, slot)]
+    if not use_slots and rows:
+        from task_engine import now_utc
+        start = rows_cutoff(now_utc(), tz)  # whole barn-local days, the same span the kept rows were read for
+        added = _within_each_days_count(added, day_counts(template, start, horizon, tz), rows, tz)
+    return added
+
+
+# Every materialized task records how many occurrences its rule had that barn-local day. A day is held to that number
+# only while every kept task on it was made under the same count: a rule that adds or drops a time of day falls back
+# to exact times, as slots do. A separate field from DAY_COUNT_FIELD, so stamping it never turns slots on.
+RULE_DAY_COUNT = "rule_day_count"
+
+
+def day_counts(template: Dict[str, Any], start: datetime, horizon: datetime, tz) -> Dict[Any, int]:
+    """The rule's number of occurrences on each barn-local day from ``start``, each day counted in full: the horizon's
+    own day runs to its local midnight, so a day half past the horizon is never counted short."""
+    from datetime import time as _time
+    last = (horizon.astimezone(tz) if tz else horizon).date() + timedelta(days=1)
+    end = datetime.combine(last, _time.min, tzinfo=tz).astimezone(timezone.utc) if tz else \
+        datetime.combine(last, _time.min, tzinfo=timezone.utc)
+    counts: Dict[Any, int] = {}
+    for occ in _expand_from(template, start, end, tz):
+        d = occ.astimezone(tz).date() if tz else occ.date()
+        counts[d] = counts.get(d, 0) + 1
+    return counts
+
+
+def stamp_rule_day_count(doc: Dict[str, Any], counts: Dict[Any, int], occ: datetime, tz) -> None:
+    d = occ.astimezone(tz).date() if tz else occ.date()
+    if d in counts:
+        doc[RULE_DAY_COUNT] = counts[d]
+
+
+def _expand_from(template: Dict[str, Any], start: datetime, horizon: datetime, tz) -> List[datetime]:
+    """The rule's occurrences from ``start``, in the barn's time, the way task_engine._expand_rrule reads them."""
+    from dateutil.rrule import rrulestr
+    from task_engine import parse_iso
+    rule, raw = template.get("rrule"), template.get("dtstart")
+    if not rule or not raw:
+        return [parse_iso(raw)] if raw else []
+    dtstart = parse_iso(raw)
+    if tz is not None:
+        dtstart = dtstart.astimezone(tz) if dtstart.tzinfo else dtstart.replace(tzinfo=tz)
+    try:
+        found = rrulestr(rule if rule.upper().startswith("RRULE") else f"RRULE:{rule}", dtstart=dtstart)
+    except Exception:
+        return []
+    return _distinct([o.astimezone(timezone.utc) for o in found.between(start, horizon, inc=True)])[:2000]
+
+
+def _distinct(occurrences: List[datetime]) -> List[datetime]:
+    """One occurrence per real instant. On a spring-forward day a rule's skipped clock time (02:30) is the same instant
+    as the hour after it (03:30), so a rule naming both, or an hourly one, would otherwise make two tasks at once."""
+    seen, out = set(), []
+    for occ in occurrences:
+        if occ not in seen:
+            seen.add(occ)
+            out.append(occ)
+    return out
+
+
+def _within_each_days_count(added, wanted, rows, tz):
+    """Without slots a kept task blocks only its own exact time, so an edited time used to land beside the day's kept
+    task: a second dose that day (overdue at once when the new time had passed). A barn-local day whose kept tasks were
+    all made under the rule's current count of occurrences that day now never holds more than that count; a day the
+    edit emptied (its old time was still ahead) gets its new time. A day with a task made under another count (a time
+    of day added or dropped), or made before counts were recorded, keeps exact times, as with slots. Future
+    occurrences fill a day's free places first."""
+    from collections import Counter
+    from task_engine import now_utc, parse_iso
+
+    def day(value):
+        return value.astimezone(tz).date() if tz else value.date()
+
+    kept = Counter()
+    same_count = {}
+    for row in rows:
+        try:
+            d = day(parse_iso(row["scheduled_at"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        kept[d] += 1
+        same_count[d] = same_count.get(d, True) and row.get(RULE_DAY_COUNT) == wanted.get(d)
+    now = now_utc()
+    room = {d: wanted[d] - kept[d] for d in wanted}
+    out = []
+    for occ, slot in sorted(added, key=lambda pair: (pair[0] < now, pair[0])):  # future first, then past
+        d = day(occ)
+        if not same_count.get(d, True):  # a kept task from another count, or from before counts: exact times
+            out.append((occ, slot))
+        elif room.get(d, 0) > 0:
+            room[d] -= 1
+            out.append((occ, slot))
+    return sorted(out, key=lambda pair: pair[0])
 
 
 async def preview(engine, db, *, barn_id: str, body, existing: Optional[Dict[str, Any]],
@@ -159,7 +270,7 @@ async def preview(engine, db, *, barn_id: str, body, existing: Optional[Dict[str
     replaced: List[Dict[str, Any]] = []
     if existing:
         rows = await db.tasks.find(existing_query(tenant_id, barn_id, existing["id"],
-                                                  iso(now - timedelta(days=1))), {"_id": 0}).to_list(2000)
+                                                  iso(rows_cutoff(now, tz))), {"_id": 0}).to_list(2000)
         for row in rows:
             if (row.get("status") == "scheduled" and not row.get(EXCEPTION_FIELD)
                     and row.get("scheduled_at", "") > iso(now)):

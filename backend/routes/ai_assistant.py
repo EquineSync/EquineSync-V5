@@ -55,8 +55,8 @@ AI_OFFICIAL_SAVE_COLLECTIONS = {
     "work_task_repair": "ai_work_repair_tickets",
 }
 AI_OFFICIAL_SAVE_SOURCE_TYPES = {
-    "inventory_supply": {"invoice", "service_invoice", "photo_inventory", "voice_transcript"},
-    "work_task_repair": {"training_note", "voice_transcript"},
+    "inventory_supply": {"invoice", "service_invoice", "photo_inventory", "voice_transcript", "barn_walk"},
+    "work_task_repair": {"training_note", "voice_transcript", "barn_walk"},
 }
 
 TERMINAL_REVIEW_STATES = {"approved_no_save", "rejected"}
@@ -768,6 +768,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         _require_ai_draft_role(user)
         if body.source_type in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}:
             raise HTTPException(403, "Use the owning preparation workspace")
+        if body.source_type == "barn_walk":
+            # FF-38-R011 B2: a walk is typed or dictated text, redacted before it is kept; never a stored file.
+            raise HTTPException(422, "Barn walk notes are typed or dictated text")
         try:
             mime_type = validate_ai_source(
                 source_type=body.source_type,
@@ -977,10 +980,19 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             user = await current_message_actor(db, user, owner_message_context.get("horse_id"))
         elif owner_message_context:
             raise HTTPException(400, "Invalid message draft context")
+        if body.source_type == "barn_walk":
+            # FF-38-R011 B2: barn staff's own typed or dictated walk notes, with young riders' names withheld
+            # before anything is hashed, stored or sent.
+            from core.ai_barn_walk import current_walk_actor, redact as redact_walk
+            if body.source_id or not body.source_text:
+                raise HTTPException(422, "Barn walk notes are typed or dictated text")
+            user = await current_walk_actor(db, user)
+            body = body.model_copy(update={"source_text": await redact_walk(db, user, body.source_text),
+                                           "prompt": await redact_walk(db, user, body.prompt) if body.prompt else body.prompt})
         if body.capture_origin:
             from core import ai_features
-            if not ai_features.enabled(ai_features.VOICE_CAPTURE) or body.source_type != "voice_transcript" or body.source_id:
-                raise HTTPException(422, "A dictation origin applies only to a typed voice transcript")
+            if not ai_features.enabled(ai_features.VOICE_CAPTURE) or body.source_type not in {"voice_transcript", "barn_walk"} or body.source_id:
+                raise HTTPException(422, "A dictation origin applies only to a typed voice transcript or barn walk notes")
         if bool(body.source_id) == bool(body.source_text):
             raise HTTPException(400, "Provide exactly one of source_id or source_text")
         barn_id = resolve_barn_id(user)

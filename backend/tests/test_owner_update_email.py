@@ -171,7 +171,7 @@ def test_the_choice_records_when_it_changed_and_rejects_anything_else(monkeypatc
     async def check(db, as_, sent):
         first = (await as_("own1").get("/api/notifications/owner-update-email")).json()
         assert first == {"cadence": "daily", "changed_at": None, "options": ["daily", "each", "off"],
-                         "daily_digest_available": False}
+                         "daily_digest_available": True}
         chosen = await _choose(as_, "own1", "each")
         assert chosen["cadence"] == "each" and chosen["changed_at"]
         again = await _choose(as_, "own1", "each")

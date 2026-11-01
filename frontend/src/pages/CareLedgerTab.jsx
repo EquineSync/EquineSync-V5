@@ -32,6 +32,7 @@ import PendingWrites from "../components/PendingWrites";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
+import StaffNotesPanel from "../components/StaffNotesPanel";
 import CareChecklistPanel from "../components/CareChecklistPanel";
 import CarePlanSnapshot from "../components/CarePlanSnapshot";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
@@ -666,6 +667,9 @@ export default function CareLedgerTab({ horseId }) {
       {STAFF_ROLES.has(role) && !isOwner ? (
         <CarePlanChangesPanel horseId={horseId} canEdit={canEdit} className="mt-6" />
       ) : null}
+
+      {/* Owner transparency T3: notes kept from the owner live outside care notes; the server decides who reads them */}
+      {!isOwner ? <StaffNotesPanel horseId={horseId} userId={user?.id} role={role} className="mt-6" /> : null}
 
       {canEdit && !isOwner ? <CareChecklistPanel horseId={horseId} /> : null}
 
