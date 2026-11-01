@@ -60,10 +60,10 @@ def _today() -> date:
 async def _roster(db, barn_id: str, trainer_id: str) -> Set[str]:
     """The horses a trainer currently works with (QR-094): horses assigned to the
     trainer, horses in an accepted training-program enrollment that covers today,
-    and horses on a lesson that is not cancelled and falls within
-    CURRENT_LESSON_WINDOW_DAYS of today. A past or cancelled lesson, an ended
-    enrollment or a training-log entry grants nothing, unlike the wider
-    community_help.trainer_roster_horse_ids."""
+    and horses on a lesson the trainer teaches that is not cancelled and falls
+    within CURRENT_LESSON_WINDOW_DAYS of today. A past, cancelled or handed-over
+    lesson, an enrollment whose period is over or a training-log entry grants
+    nothing, unlike the wider community_help.trainer_roster_horse_ids."""
     if not trainer_id:
         return set()
     trainer = {"$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]}
@@ -72,18 +72,24 @@ async def _roster(db, barn_id: str, trainer_id: str) -> Set[str]:
     for row in await db.horses.find({"barn_id": barn_id, **trainer}, {"_id": 0, "id": 1}).to_list(1000):
         ids.add(row.get("id"))
     from core import training_programs as tp
+    # An enrollment ended early still runs to its end date (as training_programs treats it).
     for row in await db[tp.ENROLLMENTS].find(
-            {"barn_id": barn_id, "trainer_user_id": trainer_id, "state": tp.ACCEPTED,
-             "effective_from": {"$lte": today.isoformat()},
-             "$or": [{"effective_to": None}, {"effective_to": {"$gte": today.isoformat()}}]},
+            {"barn_id": barn_id, "trainer_user_id": trainer_id, "effective_from": {"$lte": today.isoformat()},
+             "$and": [{"$or": [{"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED}]},
+                      {"$or": [{"effective_to": None}, {"effective_to": {"$gte": today.isoformat()}}]}]},
             {"_id": 0, "horse_id": 1}).to_list(1000):
         ids.add(row.get("horse_id"))
+    # A substituted lesson belongs to whoever teaches it, on the horse actually used.
     window = timedelta(days=CURRENT_LESSON_WINDOW_DAYS)
     for row in await db.lessons.find(
-            {"barn_id": barn_id, **trainer, "status": {"$ne": "cancelled"}, "cancelled": {"$ne": True},
-             "start_time": {"$gte": (today - window).isoformat(), "$lt": (today + window + timedelta(days=1)).isoformat()}},
-            {"_id": 0, "horse_id": 1}).to_list(1000):
-        ids.add(row.get("horse_id"))
+            {"barn_id": barn_id, "deleted_at": {"$exists": False}, "status": {"$ne": "cancelled"}, "cancelled": {"$ne": True},
+             "start_time": {"$gte": (today - window).isoformat(), "$lt": (today + window + timedelta(days=1)).isoformat()},
+             "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}, {"substitute_trainer_id": trainer_id}]},
+            {"_id": 0, "horse_id": 1, "substitute_horse_id": 1, "trainer_id": 1, "trainer_user_id": 1,
+             "substitute_trainer_id": 1}).to_list(1000):
+        teacher = row.get("substitute_trainer_id") or row.get("trainer_id") or row.get("trainer_user_id")
+        if teacher == trainer_id:
+            ids.add(row.get("substitute_horse_id") or row.get("horse_id"))
     ids.discard(None)
     return ids
 
