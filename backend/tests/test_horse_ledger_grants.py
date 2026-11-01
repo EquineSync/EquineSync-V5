@@ -92,9 +92,18 @@ def _client(db: _DB, user: Dict[str, Any]) -> TestClient:
     return TestClient(app)
 
 
-def _grant(db, by, horse="h-bella", **body):
+def _grant(db, by, horse="h-bella", review=True, **body):
+    """Grant as the panel does (FF-07-R003): review the share, then issue it
+    with the reviewed version. A refused review still sends the create, so
+    the create's own refusal is what the caller sees."""
     body.setdefault("category", "provider")
-    return _client(db, by).post(f"/api/horses/{horse}/ledger-access", json=body)
+    body.setdefault("purpose", "Synthetic share purpose")
+    client = _client(db, by)
+    if review:
+        r = client.post(f"/api/horses/{horse}/ledger-access/review", json=body)
+        if r.status_code == 200:
+            body = {**body, "projection_version": r.json()["projection_version"]}
+    return client.post(f"/api/horses/{horse}/ledger-access", json=body)
 
 
 def _horse(db, horse_id="h-bella"):
@@ -122,8 +131,10 @@ def test_owner_trainer_barn_owner_and_manager_may_grant_providers_and_nobody_els
     assert sorted(_horse(db)["ledger_viewer_user_ids"]) == ["farrier-1", "sp-1", "sp-2", "vet-1"]
     # The same provider twice on one horse is a duplicate, not a second grant.
     assert _grant(db, MANAGER, user_id="vet-1").status_code == 409
-    assert _quiet_audit[0]["action"] == "ledger_grant.created" and _quiet_audit[0]["metadata"]["category"] == "provider"
-    assert "vet@x.test" not in str(_quiet_audit[0]["metadata"])
+    # Each share is reviewed first (FF-07-R003), so the first created row follows its review row.
+    created = next(a for a in _quiet_audit if a["action"] == "ledger_grant.created")
+    assert created["metadata"]["category"] == "provider" and _quiet_audit[0]["action"] == "ledger_grant.reviewed"
+    assert "vet@x.test" not in str(created["metadata"]) and "vet@x.test" not in str(_quiet_audit[0]["metadata"])
     assert _grant(db, GROOM, user_id="vet-1").status_code == 403
     # An unassigned trainer in another barn cannot even see the horse.
     assert _grant(db, PRO_TRAINER, user_id="vet-1").status_code == 404

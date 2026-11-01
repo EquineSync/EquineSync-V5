@@ -24,6 +24,7 @@ Every write is audited and appended to the row's own history.
 """
 from __future__ import annotations
 from core.access_editor_commands import notify_final, notify_final_batch, acknowledge_noop
+from core.access_editor_commands import CURRENT as command_identity
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -33,8 +34,6 @@ from pydantic import BaseModel, Field
 
 from core import horse_ledger_grants as hlg
 from core import provider_kyc as kyc
-from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
-                                      membership_status_for_user)
 
 
 def _now() -> datetime:
@@ -48,6 +47,10 @@ class LedgerGrantIn(BaseModel):
     redactions: List[str] = Field(default_factory=list, max_length=20)
     ends_at: Optional[str] = Field(None, max_length=64, description="ISO-8601; open-ended when omitted")
     note: Optional[str] = Field(None, max_length=500)
+    # FF-07-R003: what the access is for, and the version of the review the
+    # grantor saw (from POST .../ledger-access/review); both required to issue.
+    purpose: Optional[str] = Field(None, max_length=hlg.PURPOSE_MAX)
+    projection_version: Optional[str] = Field(None, max_length=80)
 
 
 class RevokeIn(BaseModel):
@@ -92,16 +95,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if horse.get("barn_id") != user.get("barn_id") and not hlg.is_owner_of(user, horse):
             raise HTTPException(404, "Horse not found")
         return horse
-
-    def _parse_ends_at(value: Optional[str]) -> Optional[str]:
-        if not value:
-            return None
-        parsed = hlg.parse_iso(value)
-        if not parsed:
-            raise HTTPException(422, "ends_at must be an ISO-8601 timestamp")
-        if parsed <= _now():
-            raise HTTPException(422, "ends_at must be in the future")
-        return hlg.iso(parsed)
 
     async def _grants_for_horse(horse_id: str) -> List[Dict[str, Any]]:
         return await db[hlg.COLLECTION].find(
@@ -170,58 +163,43 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     # ---- grant -----------------------------------------------------------------------------
 
+    @router.post("/horses/{horse_id}/ledger-access/review")
+    async def review_ledger_grant(horse_id: str, body: LedgerGrantIn, request: Request,
+                                  user=Depends(get_current_user)):
+        """FF-07-R003: what granting this access would issue, before it is
+        issued. Issues nothing; the review itself is audited. Issue it by
+        sending the same terms with this projection_version to POST
+        .../ledger-access."""
+        try:
+            checked = await hlg.check_share(db, horse_id=horse_id, user=user, body=body.model_dump(),
+                                            user_projection=USER_PROJECTION, now=_now())
+        except hlg.ShareRefused as exc:
+            raise HTTPException(exc.status, exc.detail) from None
+        review = await hlg.review_share(db, checked)
+        await hlg.record_review(user=user, checked=checked, review=review, request=request)
+        return review
+
     @router.post("/horses/{horse_id}/ledger-access")
     async def create_ledger_grant(horse_id: str, body: LedgerGrantIn, request: Request,
                                   user=Depends(get_current_user)):
-        horse = await _load_horse_for_grantor(horse_id, user)
-        kind = hlg.grantor_role(user, horse)
-        if not kind:
-            raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn owner or manager "
-                                     "may grant ledger access.")
-        if body.category not in hlg.CATEGORIES:
-            raise HTTPException(422, f"category must be one of {', '.join(hlg.CATEGORIES)}")
-        state = hlg.listing_state(horse)
-        if not hlg.listing_allows(body.category, state):
-            raise HTTPException(409, f"This horse is not {hlg.listing_requirement(body.category)}; "
-                                     f"set the listing first.")
         try:
-            redactions = hlg.validate_redactions(body.redactions)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-        if not body.user_id and not body.email:
-            raise HTTPException(422, "user_id or email is required")
-        ends_at = _parse_ends_at(body.ends_at)
-        query: Dict[str, Any] = {"id": body.user_id} if body.user_id else {"email": body.email.strip().lower()}
-        grantee = await db.users.find_one(query, {**USER_PROJECTION, **PRINCIPAL_STATUS_PROJECTION})
-        if body.user_id and not grantee:
-            raise HTTPException(404, "No account matches that user id")
-        allowed_roles = hlg.GRANTEE_ROLES[body.category]
-        if grantee:
-            # FF-04-R014: read at commit, so a stale editor cannot grant to an
-            # account that ended after it opened. Suspension does not stop
-            # owner horse grants (founder decision, 25 Oct 2026).
-            if membership_status_for_user(grantee) == MEMBERSHIP_STATUS_ENDED:
-                raise HTTPException(409, "That account is not active")
-            if (grantee.get("role") or "").strip().lower() not in allowed_roles:
-                raise HTTPException(409, f"{hlg.CATEGORY_LABELS[body.category]} access is for "
-                                         f"{', '.join(sorted(allowed_roles))} accounts.")
-            if hlg.is_owner_of(grantee, horse):
-                raise HTTPException(409, "That account already owns this horse.")
-            dup = await db[hlg.COLLECTION].find_one(
-                {"horse_id": horse_id, "grant_type": hlg.GRANT_TYPE, "category": body.category,
-                 "grantee_user_id": grantee["id"], "status": hlg.STATUS_ACTIVE}, {"_id": 0, "id": 1, "ends_at": 1,
-                                                                                  "status": 1})
-            if dup and hlg.effective_status(dup) == hlg.STATUS_ACTIVE:
-                raise HTTPException(409, "That account already holds an active grant of this category on this horse.")
-        else:
-            dup = await db[hlg.COLLECTION].find_one(
-                {"horse_id": horse_id, "grant_type": hlg.GRANT_TYPE, "category": body.category,
-                 "grantee_email": body.email.strip().lower(), "status": hlg.STATUS_PENDING}, {"_id": 0, "id": 1})
-            if dup:
-                raise HTTPException(409, "A pending grant of this category already exists for that email.")
+            checked = await hlg.check_share(db, horse_id=horse_id, user=user, body=body.model_dump(),
+                                            user_projection=USER_PROJECTION, now=_now())
+            if command_identity.get() is None:
+                review = await hlg.require_reviewed(db, checked, body.projection_version)
+            else:
+                # The editor command's before-claim check already composed the
+                # view and matched this version in this request; composing again
+                # after the claim could only turn a record landing in between
+                # into a held attempt.
+                review = {"purpose": checked["purpose"], "projection_version": body.projection_version,
+                          "generated_at": hlg.iso(_now())}
+        except hlg.ShareRefused as exc:
+            raise HTTPException(exc.status, exc.detail) from None
+        horse, kind, grantee = checked["horse"], checked["kind"], checked["grantee"]
         doc = await hlg.grant(db, horse=horse, grantor=user, grantor_kind=kind, category=body.category,
-                              grantee=grantee, grantee_email=body.email, redactions=redactions, ends_at=ends_at,
-                              note=body.note, request=request)
+                              grantee=grantee, grantee_email=checked["email"], redactions=checked["redactions"],
+                              ends_at=checked["ends_at"], note=body.note, request=request, review=review)
         if grantee:
             await notify_final(
                 db, [grantee["id"]], result=doc, event_type="ledger_grant.granted", category="ledger_access",

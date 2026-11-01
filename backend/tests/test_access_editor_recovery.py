@@ -26,6 +26,14 @@ def access_app(db,user):
     return app
 
 
+async def _reviewed(client,prefix,name,action,subject,data):
+    """FF-07-R003: a ledger share is issued with a purpose and the version of its review."""
+    if name!='access_ledger' or action!='create':return data
+    data={'purpose':'Synthetic share purpose',**data}
+    r=await client.post(f'{prefix}/horses/{subject}/ledger-access/review',json=data)
+    return {**data,'projection_version':r.json().get('projection_version')} if r.status_code==200 else data
+
+
 CASES=[
  ('access_barn','barn','manager','barn_manager',{'invoiceTrainer':'trainer'}),
  ('access_delegation','barn','manager','barn_manager',{'ends_at':'unfinished date','reason':'raw note'}),
@@ -75,7 +83,7 @@ def test_access_explicit_commands_safe_receipts_no_replay(_require_mongo,name,ac
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(db,user)),base_url='http://test') as client:
         adapter='care_editor_'+name
         source=await client.get(prefix+'/editor-sources/'+adapter,params={'subject_id':subject});assert source.status_code==200,source.text
-        body={'request_id':'access-explicit-command','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':data}
+        body={'request_id':'access-explicit-command','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':await _reviewed(client,prefix,name,action,subject,data)}
         path=prefix+'/editor-commands/'+adapter+'/'+action
         response=await client.post(path,json=body);assert response.status_code==200,response.text
         assert response.json()['state']=='completed',response.text
@@ -104,7 +112,7 @@ def test_access_grant_race_cannot_activate_a_stale_grant(_require_mongo):
         def __getattr__(self,key):return self[key]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(RaceDb(),user)),base_url='http://test') as client:
         source=(await client.get('/editor-sources/care_editor_access_ledger',params={'subject_id':'horse'})).json()['source_version']
-        body={'request_id':'access-source-race','context':{'subject_id':'horse','record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':{'category':'provider','user_id':'vet','redactions':[]}}
+        body={'request_id':'access-source-race','context':{'subject_id':'horse','record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':await _reviewed(client,'','access_ledger','create','horse',{'category':'provider','user_id':'vet','redactions':[]})}
         armed=True
         response=await client.post('/editor-commands/care_editor_access_ledger/create',json=body)
         assert response.status_code==409,response.text
@@ -176,7 +184,7 @@ def test_access_final_effect_recovers_lost_acknowledgement(_require_mongo,name,a
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(wrapped,user),raise_app_exceptions=False),base_url='http://test') as client:
         adapter='care_editor_'+name
         source=await client.get(prefix+'/editor-sources/'+adapter,params={'subject_id':subject});assert source.status_code==200,source.text
-        body={'request_id':'access-lost-final-ack','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':data}
+        body={'request_id':'access-lost-final-ack','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':await _reviewed(client,prefix,name,action,subject,data)}
         path=prefix+'/editor-commands/'+adapter+'/'+action
         response=await client.post(path,json=body);assert response.status_code==500,response.text
         assert (await db.registered_editor_command_receipts.find_one({}))['state']=='pending'
@@ -210,7 +218,7 @@ def test_access_revocation_final_notice_recovers_lost_ack(_require_mongo,name,gr
         adapter='care_editor_'+name;path='/editor-commands/'+adapter
         async def run(action,data,request_id):
             source=(await client.get('/editor-sources/'+adapter,params={'subject_id':'horse'})).json()['source_version']
-            return await client.post(path+'/'+action,json={'request_id':request_id,'context':{'subject_id':'horse','record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':data})
+            return await client.post(path+'/'+action,json={'request_id':request_id,'context':{'subject_id':'horse','record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':await _reviewed(client,'',name,action,'horse',data)})
         created=await run('create',{'user_id':grantee,**({'category':'provider','redactions':[]} if name=='access_ledger' else {})},'create-before-revoke')
         assert created.status_code==200,created.text
         grant_id=created.json()['result']['id'];wrapped.armed=True
@@ -268,7 +276,7 @@ def test_access_partial_effect_never_becomes_completed_from_first_write(_require
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(FailingDb(),user),raise_app_exceptions=False),base_url='http://test') as client:
         source=(await client.get(prefix+'/editor-sources/'+adapter,params={'subject_id':subject})).json()['source_version']
         path=prefix+'/editor-commands/'+adapter+'/'+action
-        body={'request_id':'access-partial-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':data}
+        body={'request_id':'access-partial-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':await _reviewed(client,prefix,name,action,subject,data)}
         before_contact=await contact_effects(db) if phase=='guardian_version' else None
         result=await client.post(path,json=body);assert result.status_code==500,result.text
         recovered=await client.get(path+'/access-partial-effect');assert recovered.status_code==200,recovered.text
@@ -373,7 +381,7 @@ def test_all_remaining_access_final_effects_recover_without_new_decisions(_requi
         adapter='care_editor_'+name
         source=await client.get(prefix+'/editor-sources/'+adapter,params={'subject_id':subject});assert source.status_code==200,source.text
         path=prefix+'/editor-commands/'+adapter+'/'+action
-        body={'request_id':'remaining-final-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':data}
+        body={'request_id':'remaining-final-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':await _reviewed(client,prefix,name,action,subject,data)}
         response=await client.post(path,json=body)
         assert response.status_code==500,response.text
         domain_before_recovery=await contact_effects(db) if name in {'access_guardian','access_contact'} else None

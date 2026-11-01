@@ -49,6 +49,8 @@ from __future__ import annotations
 
 from core.access_editor_commands import update_one as access_update, insert_grant_pending, finalize_grant
 
+import hashlib
+import json
 import uuid
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
@@ -316,9 +318,11 @@ RETAINED_AFTER_REVOCATION = {
 
 def new_grant(*, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str, category: str,
               grantee_user_id: Optional[str], grantee_email: Optional[str], redactions: List[str],
-              ends_at: Optional[str], note: Optional[str], now: datetime) -> Dict[str, Any]:
+              ends_at: Optional[str], note: Optional[str], now: datetime,
+              review: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     ts = iso(now)
     status = STATUS_ACTIVE if grantee_user_id else STATUS_PENDING
+    review = review or {}
     return {
         "id": new_id(),
         "barn_id": horse.get("barn_id"),
@@ -345,13 +349,19 @@ def new_grant(*, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: s
         "revoked_at": None,
         "revoked_by_user_id": None,
         "revoke_reason": None,
+        # FF-07-R003: what the grantor reviewed before issuing (None for the
+        # system grants a provider's accepted client request or succession makes).
+        "purpose": review.get("purpose"),
+        "projection_version": review.get("projection_version"),
+        "reviewed_generated_at": review.get("generated_at"),
     }
 
 
 VIEW_KEYS = ("id", "barn_id", "horse_id", "grant_type", "category", "grantee_user_id", "grantee_email",
              "granted_by_user_id", "granted_by_role", "scope", "redactions", "listing_state_at_grant", "starts_at",
              "ends_at", "note", "retained_after_revocation", "created_at", "updated_at", "activated_at",
-             "revoked_at", "revoked_by_user_id", "revoke_reason", "history")
+             "revoked_at", "revoked_by_user_id", "revoke_reason", "history", "purpose", "projection_version",
+             "reviewed_generated_at")
 
 
 def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -388,12 +398,13 @@ async def _remove_viewer(db, horse_id: str, user_id: Optional[str]) -> None:
 async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str, category: str,
                 grantee: Optional[Dict[str, Any]], grantee_email: Optional[str], redactions: Iterable[str],
                 ends_at: Optional[str], note: Optional[str], request=None,
-                now: Optional[datetime] = None) -> Dict[str, Any]:
+                now: Optional[datetime] = None, review: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     current = now or now_utc()
     doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind, category=category,
                     grantee_user_id=(grantee or {}).get("id"),
                     grantee_email=grantee_email or (grantee or {}).get("email"),
-                    redactions=validate_redactions(redactions), ends_at=ends_at, note=note, now=current)
+                    redactions=validate_redactions(redactions), ends_at=ends_at, note=note, now=current,
+                    review=review)
     staged = await insert_grant_pending(db, COLLECTION, doc)
     if doc["status"] == STATUS_ACTIVE:
         await _add_viewer(db, horse["id"], doc["grantee_user_id"])
@@ -404,7 +415,8 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
         metadata={"horse_id": horse.get("id"), "category": category, "grantee_user_id": doc["grantee_user_id"],
                   "grantee_email_domain": (doc["grantee_email"].split("@")[-1] if doc["grantee_email"] else None),
                   "granted_by_role": grantor_kind, "status": doc["status"], "redactions": doc["redactions"],
-                  "listing_state": doc["listing_state_at_grant"], "ends_at": ends_at},
+                  "listing_state": doc["listing_state_at_grant"], "ends_at": ends_at,
+                  "reviewed": bool(doc["projection_version"]), "projection_version": doc["projection_version"]},
     )
     return doc
 
@@ -566,6 +578,200 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         "sections": sections,
         "generated_at": iso(now_utc()),
     }
+
+
+# --- review before issuing a share (FF-07-R003) ----------------------------------------------------
+
+PURPOSE_MIN, PURPOSE_MAX = 3, 300
+OPEN_ENDED = "open-ended"
+REVOCATION_LIMIT = ("Ending this access stops what the recipient can open from then on. It cannot recall anything "
+                    "they already saw, noted or copied.")
+LIVE_VIEW_NOTE = ("The recipient sees these records as they stand when they open them, so anything recorded later "
+                  "is included too.")
+
+
+# The body fields a share reads, with their limits: anything else in their
+# place (a number, a list, an operator object) is refused before any query.
+SHARE_TEXT_FIELDS = {"category": 40, "user_id": 128, "email": 254, "ends_at": 64, "note": 500,
+                     "purpose": PURPOSE_MAX, "projection_version": 80}
+REDACTIONS_MAX = 20
+
+
+class ShareRefused(Exception):
+    """A share that cannot be reviewed or issued as asked (status, detail)."""
+
+    def __init__(self, status: int, detail: Any):
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str, Any],
+                      user_projection: Optional[Dict[str, Any]] = None, now: Optional[datetime] = None
+                      ) -> Dict[str, Any]:
+    """Every check a ledger share passes before it is reviewed or issued: who
+    may grant, the category and the listing, the redactions, the recipient and
+    duplicates, the end date and the purpose. Raises ShareRefused. Used by the
+    review, the create route and the editor command's before-claim check, so
+    the three agree."""
+    from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                          membership_status_for_user)
+    current = now or now_utc()
+    for field, limit in SHARE_TEXT_FIELDS.items():
+        value = body.get(field)
+        if value is not None and (not isinstance(value, str) or len(value) > limit):
+            raise ShareRefused(422, f"{field} must be text of at most {limit} characters")
+    redactions_in = body.get("redactions")
+    if redactions_in is not None and (not isinstance(redactions_in, list) or len(redactions_in) > REDACTIONS_MAX
+                                      or not all(isinstance(r, str) for r in redactions_in)):
+        raise ShareRefused(422, "redactions must be a list of redaction names")
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    if not horse or (horse.get("barn_id") != user.get("barn_id") and not is_owner_of(user, horse)):
+        raise ShareRefused(404, "Horse not found")
+    kind = grantor_role(user, horse)
+    if not kind:
+        raise ShareRefused(403, "Only the horse's owner, its assigned trainer, or a barn owner or manager "
+                                "may grant ledger access.")
+    category = body.get("category")
+    if category not in CATEGORIES:
+        raise ShareRefused(422, f"category must be one of {', '.join(CATEGORIES)}")
+    if not listing_allows(category, listing_state(horse)):
+        raise ShareRefused(409, f"This horse is not {listing_requirement(category)}; set the listing first.")
+    try:
+        redactions = validate_redactions(body.get("redactions"))
+    except ValueError as exc:
+        raise ShareRefused(422, str(exc)) from None
+    purpose = body.get("purpose")
+    purpose = purpose.strip() if isinstance(purpose, str) else ""
+    if not PURPOSE_MIN <= len(purpose) <= PURPOSE_MAX:
+        raise ShareRefused(422, f"Say what this access is for ({PURPOSE_MIN} to {PURPOSE_MAX} characters).")
+    ends_at = body.get("ends_at") or None
+    if ends_at:
+        parsed = parse_iso(ends_at)
+        if not parsed:
+            raise ShareRefused(422, "ends_at must be an ISO-8601 timestamp")
+        if parsed <= current:
+            raise ShareRefused(422, "ends_at must be in the future")
+        ends_at = iso(parsed)
+    user_id, email = body.get("user_id"), (body.get("email") or "").strip().lower() or None
+    if not user_id and not email:
+        raise ShareRefused(422, "user_id or email is required")
+    if user_id and email:
+        # One recipient, named one way: what is reviewed is who receives it.
+        raise ShareRefused(422, "Give the recipient's user id or their email, not both")
+    query = {"id": user_id} if user_id else {"email": email}
+    projection = {**(user_projection or {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1, "full_name": 1}),
+                  **PRINCIPAL_STATUS_PROJECTION}
+    grantee = await db.users.find_one(query, projection)
+    if user_id and not grantee:
+        raise ShareRefused(404, "No account matches that user id")
+    allowed_roles = GRANTEE_ROLES[category]
+    if grantee:
+        # FF-04-R014: read at commit, so a stale editor cannot grant to an
+        # account that ended after it opened. Suspension does not stop
+        # owner horse grants (founder decision, 25 Oct 2026).
+        if membership_status_for_user(grantee) == MEMBERSHIP_STATUS_ENDED:
+            raise ShareRefused(409, "That account is not active")
+        if (grantee.get("role") or "").strip().lower() not in allowed_roles:
+            raise ShareRefused(409, f"{CATEGORY_LABELS[category]} access is for {', '.join(sorted(allowed_roles))} accounts.")
+        if is_owner_of(grantee, horse):
+            raise ShareRefused(409, "That account already owns this horse.")
+        dup = await db[COLLECTION].find_one(
+            {"horse_id": horse_id, "grant_type": GRANT_TYPE, "category": category, "grantee_user_id": grantee["id"],
+             "status": STATUS_ACTIVE}, {"_id": 0, "id": 1, "ends_at": 1, "status": 1})
+        if dup and effective_status(dup) == STATUS_ACTIVE:
+            raise ShareRefused(409, "That account already holds an active grant of this category on this horse.")
+    else:
+        dup = await db[COLLECTION].find_one(
+            {"horse_id": horse_id, "grant_type": GRANT_TYPE, "category": category, "grantee_email": email,
+             "status": STATUS_PENDING}, {"_id": 0, "id": 1})
+        if dup:
+            raise ShareRefused(409, "A pending grant of this category already exists for that email.")
+    return {"horse": horse, "kind": kind, "category": category, "redactions": redactions, "ends_at": ends_at,
+            "grantee": grantee, "email": email, "purpose": purpose, "note": body.get("note")}
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def share_terms(checked: Dict[str, Any]) -> Dict[str, Any]:
+    grantee = checked.get("grantee") or {}
+    return {"category": checked["category"], "recipient_user_id": grantee.get("id"),
+            "recipient_email": None if grantee else checked.get("email"), "purpose": checked["purpose"],
+            "redactions": list(checked["redactions"]), "ends_at": checked["ends_at"]}
+
+
+def projection_version(terms: Dict[str, Any], projection: Dict[str, Any]) -> str:
+    """One hash of the share's terms and the exact view the recipient would get,
+    without the moment it was composed: the same terms over the same records
+    give the same version, and any change in either gives another."""
+    material = {k: v for k, v in projection.items() if k not in ("generated_at", "grant_id")}
+    digest = hashlib.sha256(_canonical({"terms": terms, "projection": material}).encode()).hexdigest()
+    return "lpv1:" + digest[:40]
+
+
+async def review_share(db, checked: Dict[str, Any]) -> Dict[str, Any]:
+    """What the grantor reviews before issuing: the named recipient, the
+    category and purpose, the redactions and what they hide, the resolved
+    duration, the material limitations, and the exact projection with its
+    version and the moment it was composed."""
+    horse = checked["horse"]
+    projection = await compose_granted_view(db, horse, {"id": None, "category": checked["category"],
+                                                         "redactions": checked["redactions"]})
+    terms = share_terms(checked)
+    grantee = checked.get("grantee")
+    if grantee and grantee.get("barn_id") and grantee.get("barn_id") == horse.get("barn_id"):
+        # A member of the horse's own barn is named as the barn already knows them.
+        recipient = {"user_id": grantee.get("id"), "full_name": grantee.get("full_name"), "role": grantee.get("role"),
+                     "has_account": True}
+    elif grantee:
+        # Anyone else is named only by what the grantor typed: a review is not a
+        # way to look up a stranger's name or role.
+        recipient = {"user_id": grantee.get("id") if not checked.get("email") else None,
+                     "email": checked.get("email"), "has_account": True}
+    else:
+        recipient = {"email": checked.get("email"), "has_account": False,
+                     "note": "No account has this email yet. The access waits until that person joins the barn."}
+    return {"horse_id": horse.get("id"), "horse_name": horse.get("name"), "recipient": recipient,
+            "category": checked["category"], "category_label": CATEGORY_LABELS.get(checked["category"]),
+            "purpose": checked["purpose"], "redactions": list(checked["redactions"]),
+            "redacted_fields": redacted_fields(checked["redactions"]),
+            "ends_at": checked["ends_at"], "duration": checked["ends_at"] or OPEN_ENDED,
+            "limitations": [NO_HIDE_RULE, LIVE_VIEW_NOTE, REVOCATION_LIMIT],
+            "listing_requirement": listing_requirement(checked["category"]),
+            "projection": projection, "projection_version": projection_version(terms, projection),
+            "generated_at": projection["generated_at"]}
+
+
+async def record_review(*, user: Dict[str, Any], checked: Dict[str, Any], review: Dict[str, Any], request=None) -> None:
+    """Every review is audited (by shape: who it named, never the records shown)."""
+    grantee, email = checked.get("grantee") or {}, checked.get("email")
+    # The row holds an account id only where the review showed one (a member of
+    # the horse's barn, or an id the grantor typed): an email never becomes a
+    # stranger's id in the barn's audit log.
+    shown = review.get("recipient") or {}
+    await audit.record(
+        action="ledger_grant.reviewed", user=user, request=request, barn_id=checked["horse"].get("barn_id"),
+        resource_type="horse", resource_id=checked["horse"].get("id"),
+        metadata={"category": checked["category"], "grantee_user_id": shown.get("user_id"),
+                  "grantee_has_account": bool(grantee),
+                  "grantee_email_domain": email.split("@")[-1] if email else None,
+                  "redactions": list(checked["redactions"]), "projection_version": review["projection_version"]})
+
+
+async def require_reviewed(db, checked: Dict[str, Any], version: Optional[str]) -> Dict[str, Any]:
+    """The version the grantor reviewed must still be what would be issued.
+    Returns the review stamp to store with the grant; raises ShareRefused 409
+    when the terms or the records changed since the review."""
+    if not version:
+        raise ShareRefused(422, {"code": "ledger_share_review_required",
+                                 "message": "Review what the recipient will see before granting access."})
+    review = await review_share(db, checked)
+    if review["projection_version"] != version:
+        raise ShareRefused(409, {"code": "ledger_share_review_changed",
+                                 "message": "What the recipient would see changed since you reviewed it. "
+                                            "Review it again before granting access."})
+    return {"purpose": checked["purpose"], "projection_version": version, "generated_at": review["generated_at"]}
 
 
 # --- custodian removal (reasoned, standing-checked, owner-approved transfer of care) ---------------

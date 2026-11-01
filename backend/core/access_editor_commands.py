@@ -54,6 +54,14 @@ def register(router, db, get_current_user, group, namespace):
             if name=='access_contact' and action=='withdraw':
                 row=await db.minor_contact_restrictions.find_one({'id':body['restriction_id'], 'student_profile_id':context['subject_id'], 'guardian_user_id':user['id']})
                 if not row: raise HTTPException(404, 'Contact restriction unavailable in this student context.')
+            if name=='access_ledger' and action=='create':
+                # FF-07-R003: the share's checks and its reviewed version before
+                # the receipt is claimed, so a stale review is rejected, not held.
+                from core import horse_ledger_grants as hlg
+                try:
+                    checked = await hlg.check_share(db, horse_id=context['subject_id'], user=user, body=body)
+                    await hlg.require_reviewed(db, checked, body.get('projection_version'))
+                except hlg.ShareRefused as exc: raise HTTPException(exc.status, exc.detail) from None
             if name=='access_lease' and action in {'create','terms'}:
                 # FF-07-R002: input and state checks before the receipt is
                 # claimed, so a mistake comes back rejected, never held pending.
