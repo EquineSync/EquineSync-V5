@@ -140,6 +140,7 @@ export const BARN_OWNER_NAVIGATION = [
       item("/barn-locations", "Facility", "map"),
       item("/arena-schedule", "Schedule", "calendar"),
       item("/inventory", "Inventory", "clipboard"),
+      item("/equipment", "Equipment", "facility"),
       item("/reports", "Reports", "reports"),
       item("/messaging", "Messages", "messages"),
       item("/community-help", "Community Help", "clipboard"),

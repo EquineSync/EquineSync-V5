@@ -101,6 +101,11 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
     assert '<Route path="/arena-schedule" element={permit(<ArenaSchedule />, ROLE_GROUPS.arenaSchedule)} />' in app
     assert 'arenaSchedule: [...STAFF_ROLES, ...OWNER_ROLES, "barn_owner"]' in permissions
 
+    # FF-25-R009 (1 Nov): so is the barn's equipment, which the operations route group left out.
+    assert 'item("/equipment", "Equipment", "facility")' in barn_owner
+    assert '<Route path="/equipment" element={permit(<Equipment />, ROLE_GROUPS.equipment)} />' in app
+    assert 'equipment: [...STAFF_ROLES, "barn_owner"]' in permissions
+
     forbidden = [
         '"/staff"',
         '"/billing"',
