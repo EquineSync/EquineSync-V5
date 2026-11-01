@@ -30,9 +30,21 @@ requester for an owner's (the same id returns the same request; another
 request under it is refused) and, for a management request, a ``source``
 naming where it came from (``{"kind": "care_group_visit", "id": ...}``), stored and shown to the
 provider.
+
+**The owner side hears about a group visit** (``tell_owner_side``; lead and Care,
+1 Nov 2026, under the founder's 15:21Z transparency rule). On a request from a
+barn's group visit, each horse's owner side is told when the visit is planned
+(accepted), rescheduled, cancelled or declined: the horse's deciders
+(``provider_dormancy.deciders``: current adult owners, owner-record people, a
+minor owner's verified guardians) and its active leasees, resolved when the
+notice is written. In-app only, one notice per person, horse and event, linked
+to the horse's page, with none of the provider's words (no reasons, no notes).
+Providers is the one sender of visit notices; Care sends none about the visit.
 """
 from __future__ import annotations
 
+import hashlib
+import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -260,6 +272,87 @@ async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str,
         "read_at": None, "created_at": now})
 
 
+GROUP_EVENTS = {
+    "planned": ("{provider} will make the barn's group {category} visit for {horse}",
+                "The visit is planned. Open the horse to see when."),
+    "rescheduled": ("The barn's group {category} visit for {horse} has moved",
+                    "{provider} changed when the visit happens. Open the horse to see the new time."),
+    "cancelled": ("The barn's group {category} visit for {horse} is cancelled",
+                  "{provider} cancelled the visit."),
+    "declined": ("{provider} declined the barn's group {category} visit for {horse}",
+                 "The barn's management will follow up."),
+}
+
+
+async def _owner_side(db, horse: Dict[str, Any]) -> List[str]:
+    """Who hears about this horse's visit, now: its deciders and its active leasees (never the minor)."""
+    from core import leasee_grants as fd08
+    from core.provider_dormancy import deciders
+    from core.provider_lessee_reads import is_active_lessee
+    people = set(await deciders(db, horse))
+    for uid in horse.get(fd08.HORSE_FIELD) or []:
+        lessee = await db.users.find_one({"id": uid}, {"_id": 0, "id": 1, "role": 1}) if isinstance(uid, str) else None
+        if lessee and uid not in people and await is_active_lessee(db, lessee, horse):
+            people.add(uid)
+    return sorted(people)
+
+
+async def tell_owner_side(db, request: Dict[str, Any], event: str, *, revision: Any = 0) -> int:
+    """On a request from a barn's group visit: tell each horse's owner side that the visit was ``event``. One notice
+    per person, horse, event and visit revision (a replay writes nothing new). Never raises; returns how many were
+    written."""
+    if (request.get("source") or {}).get("kind") != "care_group_visit" or event not in GROUP_EVENTS:
+        return 0
+    written = 0
+    try:
+        title_t, summary_t = GROUP_EVENTS[event]
+        provider = request.get("provider_name") or "Your provider"
+        # The provider never; the requester only where they get their own notice (accepted, declined).
+        skip = {request.get("provider_user_id")} | ({request.get("requested_by")} if event in ("planned", "declined")
+                                                    else set())
+        now = _now().isoformat()
+        from pymongo.errors import DuplicateKeyError
+        for hid in request.get("horse_ids") or []:
+            horse = await db.horses.find_one({"id": hid}, {"_id": 0})
+            if not horse:
+                continue
+            words = {"provider": provider, "category": request.get("category") or "provider",
+                     "horse": horse.get("name") or "your horse"}
+            for uid in await _owner_side(db, horse):
+                if uid in skip:
+                    continue
+                event_id = f"{request['id']}:{event}:{revision}"
+                key = hashlib.sha256(f"{uid}|{hid}|{event_id}".encode()).hexdigest()[:32]
+                try:
+                    await db.notifications.insert_one({
+                        "_id": f"pvr_group_{key}", "id": f"pvr_group_{key}", "user_id": uid, "event_id": event_id,
+                        "event_type": f"provider_visit.group_{event}", "category": "providers",
+                        "title": title_t.format(**words), "summary": summary_t.format(**words),
+                        "task_id": None, "subject_horse_ids": [hid], "occurred_at": now, "read_at": None,
+                        "created_at": now})
+                    written += 1
+                except DuplicateKeyError:
+                    pass   # told already
+    except Exception:   # the provider's action stands; a lost notice is logged, never a failed accept or change
+        logging.getLogger(__name__).exception("Group-visit notice %s failed for %s", event, request.get("id"))
+    return written
+
+
+async def visit_changed(db, visit: Dict[str, Any], event: str) -> int:
+    """After the provider reschedules or cancels a visit: if a barn's group-visit request planned it, tell the owner
+    side. The visit names its request through the accept's operation id (``visit-request-<id>``)."""
+    op = visit.get("operation_id") or ""
+    if not enabled() or not isinstance(op, str) or not op.startswith("visit-request-"):
+        return 0
+    try:
+        request = await db[COLLECTION].find_one({"id": op[len("visit-request-"):], "visit_id": visit.get("id")},
+                                                {"_id": 0})
+    except Exception:   # the provider's change is saved; a lost notice is logged, never a failed change
+        logging.getLogger(__name__).exception("Group-visit lookup failed for visit %s", visit.get("id"))
+        return 0
+    return await tell_owner_side(db, request, event, revision=visit.get("revision")) if request else 0
+
+
 async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")
@@ -340,6 +433,13 @@ async def accept(db, user: Dict[str, Any], request_id: str, *, timing: Optional[
     """Plan the visit once (a retry or a second accept returns the same visit). Returns (view, newly accepted)."""
     row = await _own_open(db, user, request_id)
     if row.get("status") == ACCEPTED:
+        # A retry heals an accept that stopped before telling the owner side (deduped), while the visit is still
+        # planned and unfinished (no results recorded, the rule reschedule and cancel use): never a "planned" notice
+        # for a visit since cancelled or done. (The requester's own notice is not re-sent: it is not keyed, so a
+        # retry would repeat it.)
+        if await db[pv.COLLECTION].find_one({"id": row.get("visit_id"), "status": "planned",
+                                             "results.0": {"$exists": False}}, {"_id": 0, "id": 1}):
+            await tell_owner_side(db, row, "planned")
         return _view(row), False
     if status_of(row) != OPEN:
         await _cancel_unfinished(db, row)
@@ -362,6 +462,7 @@ async def accept(db, user: Dict[str, Any], request_id: str, *, timing: Optional[
     await _tell_requester(db, row, "provider_visit_request.accepted",
                   f"{row.get('provider_name') or 'Your provider'} accepted", f"{row['service']} is planned.",
                   "/providers/visit-requests")
+    await tell_owner_side(db, row, "planned")
     return _view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})), True
 
 
@@ -377,6 +478,7 @@ async def decline(db, user: Dict[str, Any], request_id: str, *, reason: Any) -> 
     if result.matched_count != 1:
         raise HTTPException(409, "This request is no longer open.")
     await _cancel_unfinished(db, row)
+    await tell_owner_side(db, row, "declined")
     await _tell_requester(db, row, "provider_visit_request.declined",
                   f"{row.get('provider_name') or 'Your provider'} declined", text, "/providers/visit-requests")
     return _view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))

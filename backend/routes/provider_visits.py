@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core import provider_visit_requests as vr
 from core import provider_visits as pv
 from core.horse_ledger_grants import is_removed_custodian
 from core.provider_lessee_reads import is_active_lessee
@@ -103,6 +104,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await pv.reschedule(db, user, visit_id, timing=body.timing, reason=body.reason,
                                   expected_revision=body.expected_revision)
         await _audit("rescheduled", user, request, row, mode=row["timing"]["mode"])
+        await vr.visit_changed(db, row, "rescheduled")   # a barn's group visit: the owner side is told
         return await pv.view(db, row)
 
     @router.post("/service-provider/visits/{visit_id}/cancel", dependencies=gated)
@@ -110,6 +112,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _provider(user, request, visit_id)
         row = await pv.cancel(db, user, visit_id, reason=body.reason, expected_revision=body.expected_revision)
         await _audit("cancelled", user, request, row)
+        await vr.visit_changed(db, row, "cancelled")
         return await pv.view(db, row)
 
     @router.post("/service-provider/visits/{visit_id}/results", dependencies=gated)
