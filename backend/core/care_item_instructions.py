@@ -118,9 +118,8 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     # not withheld); never an account or paying link (founder B7-5, as core/provider_dormancy.py). Each must also
     # hold a link that still stands.
     guarded, minor_records, person_of = await _minor_owners(db, horse, barn_id)
-    for minor in guarded:
-        if uid in (minor.get("guardian_user_ids") or []) and await guardian_stands_for_minor(db, uid, minor, guardian_scope):
-            return OWNER_SIDE_GUARDIAN
+    if await _guardian_among(db, uid, guarded, guardian_scope):
+        return OWNER_SIDE_GUARDIAN
     named = {horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])}
     named.discard(None)
     # The owner records this horse names that link this user, in whichever barn they were made: a horse
@@ -134,6 +133,60 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     # the minor's verified guardians (above), never a payer or account linked to it.
     allowed = {n for n in named if n and (n not in minor_records or uid in person_of.get(n, set()))}
     return OWNER_SIDE_RECORD if linked & allowed else None
+
+
+async def _guardian_among(db, uid: str, guarded: List[Dict[str, Any]], scope: Optional[str]) -> bool:
+    for minor in guarded:
+        if uid in (minor.get("guardian_user_ids") or []) and await guardian_stands_for_minor(db, uid, minor, scope):
+            return True
+    return False
+
+
+async def guardian_of_minor_owner(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str, *,
+                                  guardian_scope: Optional[str] = None) -> bool:
+    """A verified guardian of a minor who owns the horse, through a guardian link that stands, whatever else this
+    person is (a parent who also co-owns the horse is still the minor's guardian). Being named on the horse record
+    (guardian_user_id / guardian_user_ids) is never enough (founder B7-5; lead, 1 Nov 2026)."""
+    uid = user.get("id")
+    if not uid:
+        return False
+    guarded, _records, _people = await _minor_owners(db, horse, barn_id)
+    return await _guardian_among(db, uid, guarded, guardian_scope)
+
+
+async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str) -> List[str]:
+    """The barn's horses this person is a verified guardian for (guardian_of_minor_owner): owned, directly or
+    through an owner record (in any barn), by a minor this person holds an active guardian link to. The minor is
+    found as the message path finds them: any user field on the student profile (issue-login writes
+    linked_user_id) or a user account carrying the profile's id."""
+    from core import leasee_grants as owners
+    from core import minor_safety
+    from core.minor_communication import _STUDENT_USER_FIELDS
+    uid = user.get("id")
+    if not uid or not barn_id:
+        return []
+    links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
+        {"guardian_user_id": uid, "status": "active"}, {"_id": 0, "student_profile_id": 1}).to_list(500)
+    student_ids = sorted({l.get("student_profile_id") for l in links if l.get("student_profile_id")})
+    if not student_ids:
+        return []
+    minors: Set[str] = set()
+    for profile in await db[minor_safety.STUDENT_PROFILE_COLLECTION].find(
+            {"id": {"$in": student_ids}}, {"_id": 0}).to_list(500):
+        minors |= {profile.get(f) for f in _STUDENT_USER_FIELDS if isinstance(profile.get(f), str) and profile.get(f)}
+    minors |= {u.get("id") for u in await db.users.find(
+        {"student_profile_id": {"$in": student_ids}}, {"_id": 0, "id": 1}).to_list(500) if u.get("id")}
+    if not minors:
+        return []
+    names = sorted(minors)
+    records = [r.get("id") for r in await db.owners.find(
+        {"$or": [{f: {"$in": names}} for f in ("user_id", "owner_user_id", "linked_user_id", "user_ids")]},
+        {"_id": 0, "id": 1}).to_list(1000) if r.get("id")]
+    named = names + records
+    fields = list(owners.OWNER_FIELDS) + list(owners.OWNER_LIST_FIELDS)
+    candidates = await db.horses.find({"barn_id": barn_id, "$or": [{f: {"$in": named}} for f in fields]},
+                                      {"_id": 0}).sort("id", 1).to_list(1000)
+    return [h["id"] for h in candidates if await guardian_of_minor_owner(db, user, h, barn_id)]
 
 
 async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:

@@ -214,8 +214,9 @@ async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
     (None); for a minor owner, each of the minor's verified guardians (the minor's id). A minor and its
     guardians are those the message path resolves (core/minor_communication): an active guardian link, a
     current account, not withheld by an open protected report; never an account or paying link (founder,
-    29 Oct 2026, as B7-5), whose own link to the minor still stands (lead, 1 Nov 2026). Owners named through an owner record are that record's own people and, on an
-    adult's record, its adult account holder (``_owner_people``)."""
+    29 Oct 2026, as B7-5), whose own link to the minor still stands (lead, 1 Nov 2026). Owners named
+    through an owner record are that record's own people and, on an adult's record, its adult account
+    holder (``_owner_people``)."""
     ids = await without_terminated_principals(db, await _owner_people(db, horse))
     minors = await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "", user_ids=ids) if ids else []
     young = {m.get("user_id"): m for m in minors}
