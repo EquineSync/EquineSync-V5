@@ -1,3 +1,9 @@
+// Registered surface for "Owner digest and updates" in
+// docs/trust_workflow/PRODUCT_STATUS_REGISTRY.csv, where its status is
+// `pilot`, listed alongside components/OwnerDigestCard.jsx. Not being
+// reachable from App.js is the intended state for a pilot surface, not dead
+// code, so do not delete it. backend/tests/test_trust_workflow_tw0_tw1.py
+// reads this file to hold the claims boundary for owner media.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Image, Plus, RefreshCw, Search, Upload } from "lucide-react";
 import { toast } from "sonner";
