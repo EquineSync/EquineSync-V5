@@ -41,7 +41,9 @@ TRAINER = {"id": "trainer-1", "role": "trainer", "barn_id": "barn-1", "email": "
 OTHER_TRAINER = {"id": "trainer-2", "role": "trainer", "barn_id": "barn-1", "email": "t2@x.test"}
 MANAGER = {"id": "mgr-1", "role": "barn_manager", "barn_id": "barn-1", "email": "m@x.test", "full_name": "Mo"}
 LESSEE = {"id": "lessee-1", "role": "horse_owner", "barn_id": "barn-1", "email": "lee@x.test", "full_name": "Lee"}
-RIDER = {"id": "rider-1", "role": "rider", "barn_id": "barn-1", "email": "r@x.test", "full_name": "Ria"}
+# An adult rider: an unknown-age rider gets notices only through guardians (FF-04-R008, FF-07-R008).
+RIDER = {"id": "rider-1", "role": "rider", "barn_id": "barn-1", "email": "r@x.test", "full_name": "Ria",
+         "minor_status": "adult"}
 GROOM = {"id": "groom-1", "role": "groom", "barn_id": "barn-1", "email": "g@x.test"}
 FAR_OWNER = {"id": "far-1", "role": "horse_owner", "barn_id": "barn-2", "email": "far@x.test"}
 BELLA = {"id": "h-bella", "barn_id": "barn-1", "name": "Bella", "primary_owner_id": "owner-1",

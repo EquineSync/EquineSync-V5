@@ -10,7 +10,8 @@ from routes import barn_grants, delegations, student_guardians, minor_contact_re
 async def access_seed(db):
     await seed(db)
     for uid,role in [('manager','barn_manager'),('trainer','trainer'),('owner','horse_owner'),('parent','parent'),('teen','rider'),('vet','veterinarian'),('rider','rider')]:
-        await db.users.insert_one({'id':uid,'barn_id':'barn','role':role,'full_name':'Synthetic '+uid,'email':uid+'@example.test','account_status':'active'})
+        # 'rider' is an adult; an unknown-age rider is told only through guardians (FF-07-R008).
+        await db.users.insert_one({'id':uid,'barn_id':'barn','role':role,'full_name':'Synthetic '+uid,'email':uid+'@example.test','account_status':'active',**({'minor_status':'adult'} if uid=='rider' else {})})
     await db.student_profiles.insert_one({'id':'student','barn_id':'barn','birthdate':'2011-05-01','minor_status':'minor_13_17','status':'lesson_ready','user_id':'teen','full_name':'Synthetic teen'})
     await db.guardian_links.insert_one({'id':'guardian','barn_id':'barn','student_profile_id':'student','guardian_user_id':'parent','status':'active','relationship':'parent','version':1})
     await db.safeguarding_reports.insert_one({'id':'report','barn_id':'barn','about_user_id':'trainer','reported_by_user_id':'owner','details':'Synthetic protected concern','status':'open'})

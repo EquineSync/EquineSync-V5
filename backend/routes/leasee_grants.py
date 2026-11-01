@@ -27,7 +27,8 @@ core/leasee_grants.py; these are the surfaces:
 Every write is audited and appended to the grant's own history.
 """
 from __future__ import annotations
-from core.access_editor_commands import notify_final, notify_final_batch, acknowledge_noop
+from core import hlc_notices  # FF-07-R008: minor rules on grant notices
+from core.access_editor_commands import acknowledge_noop
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -155,8 +156,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                  grantee_email=body.email, ends_at=ends_at, note=body.note, request=request,
                                  terms=terms)
         if grantee:
-            await notify_final(
-                db, [grantee["id"]], result=doc, event_type="leasee_grant.granted", category="leasee_access",
+            await hlc_notices.notify_grant(
+                db, horse=horse, collection=grants.COLLECTION, user_ids=[grantee["id"]], result=doc, event_type="leasee_grant.granted", category="leasee_access",
                 title=f"Leasee access to {horse.get('name') or 'a horse'}",
                 summary=(f"{user.get('full_name') or 'The owner'} granted you leasee access to "
                          f"{horse.get('name') or 'a horse'}. Open your owner portal to see it."),
@@ -202,8 +203,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except grants.TermsConflict as exc:
             raise HTTPException(409, str(exc)) from exc
         if row.get("grantee_user_id"):
-            await notify_final(
-                db, [row["grantee_user_id"]], result=updated, event_type="leasee_grant.terms_recorded",
+            await hlc_notices.notify_grant(
+                db, horse=horse, collection=grants.COLLECTION, user_ids=[row["grantee_user_id"]], result=updated, event_type="leasee_grant.terms_recorded",
                 category="leasee_access",
                 title=f"Lease terms for {horse.get('name') or 'a horse'} recorded",
                 summary="The lease terms recorded with your leasee access were updated. Open your owner portal to see them.",
@@ -231,8 +232,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return {"ok": True, "noop": True, "grant": grants.view(row)}
         updated = await grants.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request)
         if row.get("grantee_user_id"):
-            await notify_final(
-                db, [row["grantee_user_id"]], result=updated, event_type="leasee_grant.revoked", category="leasee_access",
+            await hlc_notices.notify_grant(
+                db, horse=horse, collection=grants.COLLECTION, user_ids=[row["grantee_user_id"]], result=updated, event_type="leasee_grant.revoked", category="leasee_access",
                 title=f"Leasee access to {horse.get('name') or 'a horse'} ended",
                 summary="Your leasee access to this horse has been revoked.",
                 resource_id=grant_id, now=_now(),

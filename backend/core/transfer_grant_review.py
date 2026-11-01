@@ -16,6 +16,12 @@ horse as ``held_for_new_owner_review``:
   from) or ends it (the grant module's own revoke, reason recorded).
 
 Nothing is deleted; each grant's history records the hold and the decision.
+
+Every notice here follows the minor rules (FF-07-R008, through
+``hlc_notices.routed``): an under-13 or unknown-age grantee or new owner is
+never told directly; a guardian whose own link stands is told in their place
+(or copied, for a 13 to 17 year old) with the guardian wording; with nobody
+left, nothing reaches the minor alone.
 """
 from __future__ import annotations
 
@@ -55,12 +61,28 @@ def _matched(result) -> bool:
 
 
 async def _notify(db, user_id: str, *, event_type: str, title: str, summary: str, resource_id: str,
-                  horse_id: str, now: datetime) -> None:
+                  horse_id: str, barn_id: Optional[str], now: datetime, actor_id: Optional[str] = None) -> None:
+    """One notice about this person's access, through the minor rules (see above), never to the person
+    whose decision it reports (a new owner who is also the minor grantee's guardian)."""
+    from core import hlc_notices
     stamp = now.isoformat()
-    await db.notifications.insert_one({
-        "id": uuid.uuid4().hex, "user_id": user_id, "event_type": event_type, "category": "ledger_access",
-        "title": title, "summary": summary, "event_id": resource_id, "task_id": None,
-        "subject_horse_ids": [horse_id], "occurred_at": stamp, "created_at": stamp, "read_at": None})
+    for uid, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=[user_id],
+                                                      exclude=[actor_id] if actor_id else []):
+        await db.notifications.insert_one({
+            "id": uuid.uuid4().hex, "user_id": uid, "event_type": event_type, "category": "ledger_access",
+            "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title,
+            "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary,
+            "event_id": resource_id, "task_id": None,
+            "subject_horse_ids": [horse_id], "occurred_at": stamp, "created_at": stamp, "read_at": None})
+
+
+async def _notify_after(db, user_id: str, **notice) -> None:
+    """A notice after a decision has been written: a failure is logged and
+    never turns the recorded decision into an error."""
+    try:
+        await _notify(db, user_id, **notice)
+    except Exception:
+        logger.exception("%s notice for grant %s not sent", notice.get("event_type"), notice.get("resource_id"))
 
 
 async def hold_prior_owner_grants(db, *, horse: Dict[str, Any], transfer_id: str, new_owner_id: str,
@@ -109,24 +131,26 @@ async def hold_prior_owner_grants(db, *, horse: Dict[str, Any], transfer_id: str
         if _matched(result):
             held_rows.append(row)
     if held_rows or passed_on:
+        # The holds stand; each notice and the audit row fail on their own and are logged, never undoing them.
+        held = len(held_rows) + len(passed_on)
+        await _notify_after(db, new_owner_id, event_type="horse_access.review_needed",
+                            title=f"{held} access grant{'s' if held != 1 else ''} on {horse.get('name') or 'your horse'} to review",
+                            summary="Access the previous owner gave to other people is paused until you keep or end it.",
+                            resource_id=transfer_id, horse_id=horse["id"], barn_id=horse.get("barn_id"), now=current)
+        for row in held_rows:
+            if row.get("grantee_user_id"):
+                await _notify_after(db, row["grantee_user_id"], event_type="horse_access.held_for_new_owner",
+                                    title=f"Access to {horse.get('name') or 'a horse'} is paused",
+                                    summary="The horse has a new owner. Your access is paused until they review it.",
+                                    resource_id=row["id"], horse_id=horse["id"], barn_id=horse.get("barn_id"),
+                                    now=current)
         try:
-            held = len(held_rows) + len(passed_on)
-            await _notify(db, new_owner_id, event_type="horse_access.review_needed",
-                          title=f"{held} access grant{'s' if held != 1 else ''} on {horse.get('name') or 'your horse'} to review",
-                          summary="Access the previous owner gave to other people is paused until you keep or end it.",
-                          resource_id=transfer_id, horse_id=horse["id"], now=current)
-            for row in held_rows:
-                if row.get("grantee_user_id"):
-                    await _notify(db, row["grantee_user_id"], event_type="horse_access.held_for_new_owner",
-                                  title=f"Access to {horse.get('name') or 'a horse'} is paused",
-                                  summary="The horse has a new owner. Your access is paused until they review it.",
-                                  resource_id=row["id"], horse_id=horse["id"], now=current)
             await audit.record(action="horse_access.held_for_new_owner", actor_role="system", barn_id=horse.get("barn_id"),
                                resource_type="horse", resource_id=horse["id"],
                                metadata={"transfer_id": transfer_id, "held": held, "new_owner_id": new_owner_id,
                                          "grant_ids": [r["id"] for r in held_rows], "passed_on_grant_ids": passed_on})
-        except Exception:  # the holds stand; a notice or audit failure is logged, never undoes them
-            logger.exception("held %s grants on horse %s; notices or audit not finished", len(held_rows), horse["id"])
+        except Exception:
+            logger.exception("held %s grants on horse %s; audit not recorded", len(held_rows), horse["id"])
     return len(held_rows) + len(passed_on)
 
 
@@ -194,9 +218,10 @@ async def confirm(db, *, row: Dict[str, Any], actor: Dict[str, Any], request=Non
                        metadata={"horse_id": row.get("horse_id"), "restored_status": restored,
                                  "grantee_user_id": uid})
     if uid and restored == fd08.STATUS_ACTIVE:
-        await _notify(db, uid, event_type="horse_access.kept_by_new_owner",
-                      title="Your access continues", summary="The horse's new owner kept your access.",
-                      resource_id=row["id"], horse_id=row.get("horse_id"), now=current)
+        await _notify_after(db, uid, event_type="horse_access.kept_by_new_owner",
+                            title="Your access continues", summary="The horse's new owner kept your access.",
+                            resource_id=row["id"], horse_id=row.get("horse_id"), barn_id=row.get("barn_id"),
+                            now=current, actor_id=actor.get("id"))
     return await db[fd08.COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
 
 
@@ -206,7 +231,8 @@ async def end(db, *, row: Dict[str, Any], actor: Dict[str, Any], request=None,
     module = hlg if row.get("grant_type") == hlg.GRANT_TYPE else fd08
     ended = await module.revoke(db, grant_row=row, actor=actor, reason=END_REASON, request=request, now=now)
     if row.get("grantee_user_id"):
-        await _notify(db, row["grantee_user_id"], event_type="horse_access.ended_by_new_owner",
-                      title="Your access has ended", summary="The horse's new owner ended your access.",
-                      resource_id=row["id"], horse_id=row.get("horse_id"), now=now or _now())
+        await _notify_after(db, row["grantee_user_id"], event_type="horse_access.ended_by_new_owner",
+                            title="Your access has ended", summary="The horse's new owner ended your access.",
+                            resource_id=row["id"], horse_id=row.get("horse_id"), barn_id=row.get("barn_id"),
+                            now=now or _now(), actor_id=actor.get("id"))
     return ended
