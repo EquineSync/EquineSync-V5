@@ -308,12 +308,51 @@ def test_a_retried_request_under_one_operation_id_is_one_request(client, isolate
     assert other.status_code == 409                                  # different content under the same id
 
 
-def test_an_owners_operation_id_is_theirs_alone(client, isolated_app_database, enabled):
+def test_an_operation_id_is_the_barns_or_the_owners_and_no_one_else_can_take_it(client, isolated_app_database,
+                                                                                 enabled):
+    db = seed(isolated_app_database)
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    mine = ask(client, OWNER1, operation_id="cgv-op-squat", preferred_timing=timing)   # an owner takes the id first
+    assert mine.status_code == 201
+    barns = ask(client, MANAGER, horses=("vq-h1", "vq-h2"), operation_id="cgv-op-squat", preferred_timing=timing,
+                source=GROUP)                                           # the barn's own scope: unaffected
+    assert barns.status_code == 201 and barns.json()["id"] != mine.json()["id"] and barns.json()["replayed"] is False
+    assert ask(client, OWNER1, operation_id="cgv-op-squat", preferred_timing=timing).json()["replayed"] is True
+    assert db.provider_visit_requests.count_documents({}) == 2
+
+
+def test_a_retry_with_another_note_is_another_request(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     timing = {"mode": "day", "day": later(days=6)[:10]}
-    assert ask(client, OWNER1, operation_id="own-op-0001", preferred_timing=timing).status_code == 201
-    assert ask(client, MANAGER, operation_id="own-op-0001", preferred_timing=timing).status_code == 409
-    assert ask(client, OWNER1, operation_id="own-op-0001", preferred_timing=timing).json()["replayed"] is True
+    assert ask(client, MANAGER, operation_id="cgv-op-note1", preferred_timing=timing, note="Trot-up").status_code == 201
+    assert ask(client, MANAGER, operation_id="cgv-op-note1", preferred_timing=timing, note="Lunge").status_code == 409
+
+
+def test_a_manager_who_has_left_no_longer_acts_on_the_barns_request(client, isolated_app_database, enabled,
+                                                                    two_managers):
+    db = seed(isolated_app_database)
+    rid = ask(client, MANAGER2, horses=("vq-h1", "vq-h2"), source=GROUP).json()["id"]
+    db.users.update_one({"id": MANAGER2}, {"$set": {"barn_id": OTHER}})
+    ROLES[MANAGER2] = ("barn_manager", OTHER)                       # moved to another barn
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER2)).status_code == 404
+    assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(MANAGER2)).status_code == 409
+    out = client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(MANAGER))
+    assert out.status_code == 200 and out.json()["status"] == "withdrawn"
+
+
+def test_a_manager_asking_only_about_their_own_horse_asks_as_an_owner(client, isolated_app_database, enabled,
+                                                                      two_managers):
+    db = seed(isolated_app_database)
+    db.horses.insert_one({"id": "vq-h4", "barn_id": BARN, "name": "Own", "owner_id": MANAGER})
+    db.horse_provider_assignments.insert_one({"id": "vq-hpa-vq-h4", "horse_id": "vq-h4", "barn_id": BARN,
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    rid = ask(client, MANAGER, horses=("vq-h4",)).json()["id"]
+    assert db.provider_visit_requests.find_one({"id": rid})["requested_as"] == "owner"
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER2)).status_code == 404
+    assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(MANAGER2)).status_code == 409
+    assert ask(client, MANAGER, horses=("vq-h4",), source=GROUP).status_code == 422     # no source on an owner's
+    both = ask(client, MANAGER, horses=("vq-h4", "vq-h1")).json()["id"]               # with another's horse: the barn's
+    assert db.provider_visit_requests.find_one({"id": both})["requested_as"] == "management"
 
 
 def test_only_management_names_a_source_and_only_a_known_kind(client, isolated_app_database, enabled):

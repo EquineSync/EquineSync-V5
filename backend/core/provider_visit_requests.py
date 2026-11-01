@@ -21,11 +21,14 @@ included); nothing cancels it on expiry alone.
 **A barn's request** (Care's grouped provider visits, FF-10; contract agreed by
 Providers, Care and the lead, 1 Nov 2026). A request made by the barn's
 management (``requested_as`` ``management``) belongs to the barn's management:
-any current barn management of its barn reads it (``get``) and may withdraw it;
-an owner's own request stays the owner's alone. ``create`` takes an optional
-``operation_id`` (the same id returns the same request; another request under
-it is refused) and, for a management request, a ``source`` naming where it
-came from (``{"kind": "care_group_visit", "id": ...}``), stored and shown to the
+only current barn management of its barn reads it (``get``), retries it or
+withdraws it, the manager who sent it included; an owner's own request (one
+whose requester owns every horse on it, or made before ``requested_as`` was
+recorded) stays the owner's alone. ``create`` takes an optional
+``operation_id``, scoped to the barn for a management request and to the
+requester for an owner's (the same id returns the same request; another
+request under it is refused) and, for a management request, a ``source``
+naming where it came from (``{"kind": "care_group_visit", "id": ...}``), stored and shown to the
 provider.
 """
 from __future__ import annotations
@@ -79,7 +82,10 @@ async def ensure_indexes(db) -> None:
                                       name="provider_visit_requests_by_provider")
     await db[COLLECTION].create_index([("requested_by", 1), ("created_at", -1)],
                                       name="provider_visit_requests_by_requester")
-    await db[COLLECTION].create_index("operation_id", unique=True, name="provider_visit_requests_operation",
+    # An operation id is the barn's for a management request and the requester's for an owner's, so no one in
+    # another barn (or another owner) can take an id the barn will use.
+    await db[COLLECTION].create_index([("operation_scope", 1), ("operation_id", 1)], unique=True,
+                                      name="provider_visit_requests_operation",
                                       partialFilterExpression={"operation_id": {"$type": "string"}})
 
 
@@ -105,10 +111,17 @@ def _may_request(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     return is_owner_of(user, horse) or _is_management(user, horse.get("barn_id"))
 
 
-def _barns(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
-    """A request the barn's management made is the barn's: any of its current management acts on it. An owner's
-    own request (and one made before ``requested_as`` was recorded) is only the requester's."""
-    return row.get("requested_as") == MANAGEMENT and _is_management(user, row.get("barn_id"))
+def _may_act(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """A request the barn's management made is the barn's: only its current management acts on it, the manager who
+    sent it included (one who has left the barn or the role no longer does). An owner's own request (and one made
+    before ``requested_as`` was recorded) is only the requester's."""
+    if row.get("requested_as") == MANAGEMENT:
+        return _is_management(user, row.get("barn_id"))
+    return bool(user.get("id")) and row.get("requested_by") == user.get("id")
+
+
+def _scope(requested_as: str, barn_id: Any, user: Dict[str, Any]) -> str:
+    return f"barn:{barn_id}" if requested_as == MANAGEMENT else f"user:{user.get('id')}"
 
 
 def _source(value: Any) -> Optional[Dict[str, str]]:
@@ -125,18 +138,18 @@ def _same_request(row: Dict[str, Any], body: Dict[str, Any], ids: List[str], tim
     return (row.get("provider_user_id") == body.get("provider_user_id")
             and sorted(row.get("horse_ids") or []) == sorted(ids) and row.get("category") == body.get("category")
             and row.get("service") == (body.get("service") or "").strip()
-            and row.get("preferred_timing") == timing and row.get("source") == source)
+            and row.get("preferred_timing") == timing and row.get("source") == source
+            and row.get("note") == _text(body.get("note"), 2000, "note"))
 
 
-async def _replay(db, user: Dict[str, Any], operation_id: str, body: Dict[str, Any], ids: List[str],
+async def _replay(db, user: Dict[str, Any], scope: str, operation_id: str, body: Dict[str, Any], ids: List[str],
                   timing: Dict[str, Any], source: Optional[Dict[str, str]]) -> Optional[Dict[str, Any]]:
-    """The request already made under this operation id, for this requester (or, for a barn's request, any of its
-    current management), with the same content; another request under the id is refused."""
-    row = await db[COLLECTION].find_one({"operation_id": operation_id}, {"_id": 0})
+    """The request already made under this operation id in this scope (the barn's, or the requester's), with the
+    same content; another request under the id is refused."""
+    row = await db[COLLECTION].find_one({"operation_scope": scope, "operation_id": operation_id}, {"_id": 0})
     if not row:
         return None
-    if not (row.get("requested_by") == user.get("id") or _barns(user, row)) \
-            or not _same_request(row, body, ids, timing, source):
+    if not _may_act(user, row) or not _same_request(row, body, ids, timing, source):
         raise HTTPException(409, "That operation_id names another visit request.")
     return {**_view(row), "replayed": True}
 
@@ -163,12 +176,15 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
     service = _text(body.get("service"), 200, "service", required=True)
     timing = pv.normalize_timing(body.get("preferred_timing"))
     barn_id = horses[0].get("barn_id")
-    requested_as = MANAGEMENT if _is_management(user, barn_id) else OWNER
+    # A manager asking only about horses they own asks as an owner; otherwise it is the barn's request.
+    requested_as = MANAGEMENT if _is_management(user, barn_id) and not all(is_owner_of(user, h) for h in horses) \
+        else OWNER
+    scope = _scope(requested_as, barn_id, user)
     if source and requested_as != MANAGEMENT:
         raise HTTPException(422, "Only the barn's management names a source.")
     if operation_id:   # a retry returns what was made, without re-checking a deadline that has since moved on
         await ensure_indexes(db)
-        replayed = await _replay(db, user, operation_id, body, ids, timing, source)
+        replayed = await _replay(db, user, scope, operation_id, body, ids, timing, source)
         if replayed:
             return replayed
     ends = await pv.timing_ends(db, timing, horses[0].get("barn_id"))
@@ -205,14 +221,14 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
            "note": _text(body.get("note"), 2000, "note"), "requested_by": user["id"],
            "requested_by_name": who, "status": OPEN, "visit_id": None, "decision_reason": None,
            "decided_at": None, "created_at": now.isoformat(), "version": 1, "requested_as": requested_as,
-           "operation_id": operation_id, "source": source}
+           "operation_id": operation_id, "operation_scope": scope if operation_id else None, "source": source}
     await ensure_indexes(db)
     for_group = " for the barn's group visit" if source else ""
     from pymongo.errors import DuplicateKeyError
     try:
         await db[COLLECTION].insert_one(dict(row))
     except DuplicateKeyError:   # the same operation raced in
-        replayed = await _replay(db, user, operation_id, body, ids, timing, source) if operation_id else None
+        replayed = await _replay(db, user, scope, operation_id, body, ids, timing, source) if operation_id else None
         if not replayed:
             raise
         return replayed
@@ -247,7 +263,7 @@ async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 async def get(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
     """One request, for its requester or, for a barn's request, any current management of its barn; 404 else."""
     row = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}) if isinstance(request_id, str) else None
-    if not row or not (row.get("requested_by") == user.get("id") or _barns(user, row)):
+    if not row or not _may_act(user, row):
         raise HTTPException(404, "Request not found")
     return _view(row)
 
@@ -330,9 +346,12 @@ async def withdraw(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
     now = _now().isoformat()
     current = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0, "requested_by": 1, "requested_as": 1,
                                                                  "barn_id": 1}) if isinstance(request_id, str) else None
-    # The requester's own request, or a barn's request withdrawn by any current management of its barn.
-    who = {"requested_by": user.get("id")} if not (current and _barns(user, current)) \
-        else {"requested_as": MANAGEMENT, "barn_id": current.get("barn_id")}
+    # The requester's own request, or a barn's request withdrawn by any current management of its barn (only them).
+    if not current or not _may_act(user, current):
+        raise HTTPException(409, "Only your own open request, or your barn's, can be withdrawn.")
+    who = {"requested_as": MANAGEMENT, "barn_id": current.get("barn_id")} \
+        if current.get("requested_as") == MANAGEMENT else {"requested_by": user.get("id"),
+                                                           "requested_as": {"$ne": MANAGEMENT}}
     result = await db[COLLECTION].update_one(   # an expired request is already closed: its history stays
         {"id": request_id, **who, "status": OPEN, "respond_by": {"$gt": now}},
         {"$set": {"status": WITHDRAWN, "decided_at": now, "withdrawn_by": user.get("id")}, "$inc": {"version": 1}})

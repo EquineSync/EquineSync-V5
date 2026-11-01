@@ -124,7 +124,7 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "authority": ("as provider_horse_reads (FF-26-R003; PROVIDER_FEATURES=visit_requests); a request never "
                    "creates access"),
      "fields": ("allowlist: horse ids and names, the barn id, category, service, preferred timing, respond-by, "
-                "note and the requester's name"),
+                "note, the requester's name and the source tag (kind and the barn's group-visit id)"),
      "purpose_recorded": "the requested service",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_location_roster", "modules": ("core/provider_roster.py",),
