@@ -27,20 +27,21 @@ import asyncio
 import json
 import os
 import sys
+import warnings
 from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core import input_recovery as recovery  # noqa: E402
-from core.ai_minor_names import barn_minor_names, redactor  # noqa: E402
-from core.recovery_intake_redaction import FLAG, SOURCES, _in_scope  # noqa: E402
+# The app's modules are imported on first use, not at load: core.db builds a client from MONGO_URL as it is
+# imported, and a malformed URL must fail inside main()'s guard, reported by its type only.
 
 ADAPTERS = ("ai_intake", "ai_workflow")
 
 
 def _texts(row, payload):
     """The stored text fields of a walk or transcript draft, or None when the draft is out of scope."""
+    from core.recovery_intake_redaction import FLAG, SOURCES, _in_scope
     if row.get("adapter") == "ai_intake":
         if not (row.get(FLAG) or _in_scope(payload.get("sourceType"))):
             return None
@@ -63,6 +64,8 @@ def _texts(row, payload):
 
 
 async def count(db):
+    from core import input_recovery as recovery
+    from core.ai_minor_names import barn_minor_names, redactor
     _, keys, _ = recovery.configuration()
     cleaners = {}
     out = defaultdict(lambda: defaultdict(int))
@@ -112,14 +115,19 @@ async def main() -> int:
     if not url or not name:
         print("Set MONGO_URL and DB_NAME", file=sys.stderr)
         return 2
-    client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=5000)
-    try:
+    client = None
+    try:  # a client (ours, or core.db's on import) parses the URL and can quote part of it: reported by type only
+        with warnings.catch_warnings():  # pymongo warns about a bad URL option by quoting its value
+            warnings.simplefilter("ignore")
+            from core import input_recovery  # noqa: F401  (imports core.db, which reads MONGO_URL)
+            client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=5000)
         print(json.dumps(await count(client[name]), indent=2, sort_keys=True))
     except Exception as exc:  # the keyring not configured, among others; never echo a value
         print(f"Count failed: {type(exc).__name__}", file=sys.stderr)
         return 1
     finally:
-        client.close()
+        if client is not None:
+            client.close()
     return 0
 
 
