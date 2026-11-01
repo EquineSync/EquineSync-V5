@@ -173,6 +173,10 @@ def register(router, *, db, get_current_user, load_horse, require_creator, exper
         if body.confirm_exact_item is not True: raise HTTPException(422, "Review and confirm this exact item.")
         if body.expected_output_version != state[6] or base != state[7]:
             raise HTTPException(409, "The draft or care information changed. Review the current item again.")
+        # The barn's young riders are listed before the receipt is claimed: a barn too large to check names safely
+        # is refused here, so no receipt is left pending by the same refusal inside the write (Care, 1 Nov 2026).
+        from core.ai_minor_names import barn_minor_names
+        await barn_minor_names(db, state[0])
 
     async def execute(body, request, user, context, base, request_id):
         async def transaction(session):
