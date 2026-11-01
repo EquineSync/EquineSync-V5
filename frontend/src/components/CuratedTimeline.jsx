@@ -68,6 +68,7 @@ const detailsFor = (ev) => {
   const followUp = fmtFollowUp(snap.follow_up_due || snap.next_visit_due);
   if (followUp) lines.push(`next due ${followUp}`);
   if (snap.notes) lines.push(snap.notes);
+  if (ev.notes_state === "under_review") lines.push(UNDER_REVIEW);  // owner transparency T4
   return lines;
 };
 
@@ -82,11 +83,14 @@ const groupByDay = (items) => {
   return Array.from(groups.values()).sort((a, b) => b.date - a.date);
 };
 
+const UNDER_REVIEW = "An older note the barn is reviewing";
+
 /**
  * Owner-visible timeline. For the owner view the backend returns every task
  * category and event (founder, 31 Oct 2026), holding notes and custom titles on
  * events owners never saw before (task_engine.owner_timeline_view). Pass
- * `owner_view=true` for explicit signal.
+ * `owner_view=true` for explicit signal. Owner transparency T4 (founder Q1-Q4, 31 Oct 2026 18:21Z): where the
+ * server offers notes, "Show notes" asks for them; one the barn is still reviewing says so.
  */
 export default function CuratedTimeline({ horseId, limit = 40, ownerView = true }) {
   const { user } = useAuth() || {};
@@ -97,17 +101,19 @@ export default function CuratedTimeline({ horseId, limit = 40, ownerView = true 
 function ScopedTimeline({horseId,limit,ownerView}) {
   const [items, setItems] = useState(null);
   const [failed,setFailed] = useState(false);
+  const [offered,setOffered] = useState(false);
+  const [showNotes,setShowNotes] = useState(false);
   const epoch = useRef(0);
   const read = useCareRead(()=>{setItems(null);setFailed(true);},horseId);
   const refresh = useCallback(async()=>{
     const attempt=++epoch.current;setItems(null);setFailed(false);
     if(!horseId){setItems([]);return;}
     try {
-      const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}`);
+      const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}${showNotes?"&notes=1":""}`);
       if(!Array.isArray(data?.items)||data.items.some(row=>!row||typeof row.id!=="string"||!row.id||typeof row.occurred_at!=="string"||!row.occurred_at||!Number.isFinite(new Date(row.occurred_at).getTime())))throw new Error("Recent care could not be confirmed");
-      if(attempt===epoch.current)setItems(data.items);
+      if(attempt===epoch.current){setItems(data.items);setOffered(data.notes_available===true);}
     } catch {if(attempt===epoch.current){setItems(null);setFailed(true);}}
-  },[horseId,limit,ownerView,read]);
+  },[horseId,limit,ownerView,read,showNotes]);
   useEffect(() => {
     refresh();
     return ()=>{epoch.current+=1;};
@@ -138,6 +144,10 @@ function ScopedTimeline({horseId,limit,ownerView}) {
 
   return (
     <div data-testid="curated-timeline" className="space-y-7">
+      {(offered || showNotes) && <div className="flex justify-end">
+        <button type="button" className="btn-secondary" aria-pressed={showNotes} onClick={()=>setShowNotes(v=>!v)}
+                data-testid="timeline-show-notes">{showNotes ? "Hide notes" : "Show notes"}</button>
+      </div>}
       {days.map(({ date, items: dayItems }) => (
         <section key={date.toISOString()}>
           <div className="flex items-center gap-3 mb-3">

@@ -969,6 +969,31 @@ def build_router(*, db, get_current_user) -> APIRouter:
     _OWNER_SIDE_ALERT_FIELDS = ("id", "horse_id", "barn_id", "alert_type", "severity", "severity_rank", "status",
                                 "title", "first_seen_at", "last_seen_at", "acknowledged_at", "closed_at",
                                 "occurrence_count")
+    # Owner transparency T4 (founder Q1-Q4, 31 Oct 2026 18:21Z): what "Show notes" adds for the owner side, as
+    # written, once core.care_note_release says the row's text may be read. An AI review stays out (AI path).
+    _OWNER_SIDE_CHECK_NOTE_FIELDS = ("notes", "payload")
+    _OWNER_SIDE_ALERT_NOTE_FIELDS = ("resolution_note", "triggers")
+
+    def _notes_offer(reader) -> Dict[str, Any]:
+        """Whether this reader has notes to show (the "Show notes" control): the direct owner always (FD-28),
+        the owner side once the release is on. Staff read notes in their own views."""
+        if reader is None:
+            return {}
+        from core import care_note_release
+        return {"notes_available": reader == "owner" or care_note_release.enabled()}
+
+    def _owner_side_rows(rows, fields, note_fields, show_notes, written_at):
+        from core import care_note_release
+        out = []
+        for r in rows:
+            row = {k: r[k] for k in fields if k in r}
+            if show_notes and care_note_release.enabled() and any(r.get(k) for k in note_fields):
+                if care_note_release.releasable(r, written_at(r)):
+                    row.update({k: r[k] for k in note_fields if k in r})
+                else:
+                    row["notes_state"] = care_note_release.UNDER_REVIEW
+            out.append(row)
+        return out
 
     # ---------------- PATCH care-profile (section-scoped) ----------------
     def _validate_care_profile_body(body: Any):
@@ -2058,6 +2083,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_daily_checks(horse_id: str,
                                 limit: int = 20,
                                 check_type: Optional[str] = None,
+                                notes: bool = False,
                                 user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         # FD-28 and the founder's 31 Oct ruling: the owner side reads daily checks; staff need an in-barn role.
@@ -2070,9 +2096,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         limit = max(1, min(int(limit or 20), 100))
         rows = await db.horse_daily_check_logs.find(q, _CHECK_READ_PROJECTION) \
             .sort("checked_at", -1).to_list(limit)
-        if reader == "owner_side":  # notes held until the reviewed notes release
-            rows = [{k: r[k] for k in _OWNER_SIDE_CHECK_FIELDS if k in r} for r in rows]
-        return _scrub_strings({"items": rows})
+        if reader == "owner_side":  # notes on "Show notes" once released (T4); held otherwise
+            # A queued check is typed on the device before the server receives it: the earlier time counts.
+            rows = _owner_side_rows(rows, _OWNER_SIDE_CHECK_FIELDS, _OWNER_SIDE_CHECK_NOTE_FIELDS, notes,
+                                    lambda r: (r.get("created_at"), r.get("checked_at")))
+        return _scrub_strings({"items": rows, **_notes_offer(reader)})
 
     @router.patch("/horse-ledger/{horse_id}/daily-checks/{check_id}")
     async def patch_daily_check(horse_id: str, check_id: str,
@@ -2192,6 +2220,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horse-ledger/{horse_id}/alerts")
     async def list_alerts(horse_id: str, status: Optional[str] = None,
                           limit: int = 20,
+                          notes: bool = False,
                           user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         # FD-28 and the founder's 31 Oct ruling: the owner side reads alerts; staff need an in-barn role.
@@ -2202,9 +2231,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         limit = max(1, min(int(limit or 20), 100))
         rows = await db.horse_ledger_alerts.find(q, {"_id": 0}) \
             .sort([("severity_rank", -1), ("last_seen_at", -1)]).to_list(limit)
-        if reader == "owner_side":  # notes held until the reviewed notes release
-            rows = [{k: r[k] for k in _OWNER_SIDE_ALERT_FIELDS if k in r} for r in rows]
-        return _scrub_strings({"items": rows})
+        if reader == "owner_side":  # notes on "Show notes" once released (T4); held otherwise
+            # Triggers date from the first check; a resolution note from the close: both must be current.
+            rows = _owner_side_rows(rows, _OWNER_SIDE_ALERT_FIELDS, _OWNER_SIDE_ALERT_NOTE_FIELDS, notes,
+                                    lambda r: (r.get("first_seen_at"), r.get("closed_at") or r.get("first_seen_at")))
+        return _scrub_strings({"items": rows, **_notes_offer(reader)})
 
     @router.patch("/horse-ledger/{horse_id}/alerts/{alert_id}")
     async def patch_alert(horse_id: str, alert_id: str,

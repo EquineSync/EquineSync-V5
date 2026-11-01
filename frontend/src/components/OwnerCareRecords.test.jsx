@@ -68,3 +68,40 @@ test('nothing shows while the lists are loading',async()=>{
   const {container}=render(<OwnerCareRecords horseId='h1'/>);
   expect(container).toBeEmptyDOMElement();
 });
+
+// Owner transparency T4: "Show notes" where the server offers them; an older note under review says so.
+test('no Show notes control when the server does not offer notes',async()=>{
+  route({checks,open,closed});
+  render(<OwnerCareRecords horseId='h1'/>);
+  await screen.findByTestId('owner-daily-check-c1');
+  expect(screen.queryByTestId('owner-show-notes')).toBeNull();
+});
+
+test('Show notes asks for the notes and shows them as written, or the review placeholder',async()=>{
+  const offered=(v)=>({...v,notes_available:true});
+  const noted={notes_available:true,items:[
+    {id:'n1',check_type:'general',status:'ok',checked_at:'2026-11-02T08:00:00Z',notes:'Ate well, a bit footsore',payload:{general:{observation:'Warm left fore'},x:{y:'not text we show'}}},
+    {id:'n2',check_type:'water',status:'ok',checked_at:'2026-10-30T08:00:00Z',notes_state:'under_review'}]};
+  api.get.mockImplementation((path,config)=>{
+    const withNotes=config?.params?.notes===1;
+    if(path.includes('/daily-checks'))return Promise.resolve({data:withNotes?noted:offered(checks)});
+    const alerts=config?.params?.status==='closed'?closed:open;
+    return Promise.resolve({data:offered(withNotes?{items:alerts.items.map(a=>a.id==='a2'?{...a,resolution_note:'Net replaced'}:{...a,resolution_note:undefined,notes_state:'under_review'})}:alerts)});
+  });
+  const {container}=render(<OwnerCareRecords horseId='h1'/>);
+  const toggle=await screen.findByTestId('owner-show-notes');
+  expect(toggle).toHaveTextContent('Show notes');expect(toggle).toHaveAttribute('aria-pressed','false');
+  expect(container.innerHTML).not.toMatch(/PRIVATE/);  // nothing before the tap
+  fireEvent.click(toggle);
+  expect(await screen.findByText('Ate well, a bit footsore')).toBeInTheDocument();
+  expect(screen.getByTestId('owner-daily-check-n1')).toHaveTextContent('Observation: Warm left fore');
+  expect(screen.getByTestId('owner-daily-check-n1')).not.toHaveTextContent('not text we show');
+  expect(screen.getByTestId('owner-daily-check-n2')).toHaveTextContent('The barn is reviewing this older note.');
+  expect(await screen.findByText('Net replaced')).toBeInTheDocument();
+  expect(screen.getByTestId('owner-alert-a1')).toHaveTextContent('The barn is reviewing this older note.');
+  expect(api.get).toHaveBeenCalledWith('/horse-ledger/h1/daily-checks',expect.objectContaining({params:{limit:20,notes:1}}));
+  expect(api.get).toHaveBeenCalledWith('/horse-ledger/h1/alerts',expect.objectContaining({params:{limit:10,status:'closed',notes:1}}));
+  fireEvent.click(screen.getByTestId('owner-show-notes'));
+  await waitFor(()=>expect(screen.queryByText('Ate well, a bit footsore')).toBeNull());
+  expect(screen.getByTestId('owner-show-notes')).toHaveTextContent('Show notes');
+});
