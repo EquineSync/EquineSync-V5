@@ -462,6 +462,10 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
         "read_at": None,
         "created_at": _iso(_now()),
     }
+    conversation_id = (event.get("payload_snapshot") or {}).get("conversation_id")
+    if conversation_id:
+        # FF-28-R001: the bell opens this conversation (core/notification_links).
+        doc["conversation_id"] = conversation_id
     if _ledger_on():
         # Keyed by _id (unique by definition), so concurrent upserts cannot
         # both insert; readers project _id away and use the same value as id.
@@ -490,6 +494,9 @@ def _summarize(event: dict) -> str:
         return f"{title} scheduled"
     if et == "task.reassigned":
         return f"{title} reassigned"
+    if et == "message.received":
+        # FF-28-R001: the subject, never the body.
+        return snap.get("subject") or title
     return title
 
 
@@ -644,6 +651,12 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         # (current_audience counts current principals only.)
         still = set(await oue.current_audience(db, event))
         return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
+    if event.get("event_type") == "message.received":
+        # FF-28-R001: those who could read the message when it was sent and
+        # still can (the read paths are asked again), never its sender.
+        from core import message_notices
+        still = set(await message_notices.current_readers(db, event))
+        return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
     recipients = set()
     # Staff/admins
     staff_q = {"role": {"$in": ["admin", "barn_manager"]}}
@@ -711,6 +724,12 @@ async def _dispatch_event(db, event: dict, mailer):
         email_ok = prefs.get("email_enabled") and _rule_matches(
             prefs.get("email_rules"), et, cat,
         )
+        if et == "message.received":
+            # FF-28-R001: the bell only, on by default; a reader's own rule for
+            # this event type, if they have one, still decides. Never emailed.
+            rules = prefs.get("inbox_rules") or {}
+            inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in rules or _rule_matches(rules, et, cat))
+            email_ok = False
         if et == "owner_update.published":
             # FF-29-R009: the owner's cadence decides, not the category rules.
             from core import owner_update_email as oue

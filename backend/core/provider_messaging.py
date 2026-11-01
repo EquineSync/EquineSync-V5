@@ -17,6 +17,7 @@ capability ``messaging`` (core/provider_entitlements.py).
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException, Request
@@ -38,6 +39,7 @@ from core.minor_safety import (
 from core.provider_access import require_provider_horse_access
 from core.tenancy import stamp_barn
 
+logger = logging.getLogger(__name__)
 CAPABILITY = "messaging"
 RECIPIENT_ROLES = {"admin", "barn_manager"}
 MAX_SUBJECT, MAX_BODY = 160, 4000
@@ -115,6 +117,12 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     await db.messages.insert_one(doc)
     if attachment_ids:
         await db.message_attachments.update_many({"id": {"$in": attachment_ids}}, {"$set": {"message_id": doc["id"], "barn_id": doc.get("barn_id")}})
+    # FF-28-R001: its readers' bell notice. The message is sent either way.
+    try:
+        from core import message_notices
+        await message_notices.emit(db, doc, user)
+    except Exception:
+        logger.exception("message notice not queued for %s", doc["id"])
     return message_response_projection(doc)
 
 
