@@ -227,7 +227,15 @@ async def enrich_invoices(db, rows, *, now=None, report_day=None):
             exact = [entry for entry in (target.get('financial_ledger') or {}).get('entries', []) if entry.get('kind') == 'credit' and entry.get('credit_note_id') == credit.get('id') and entry.get('credit_note_identity') == credit_note_identity(credit)]
             if len(exact) != 1: linked.add((barn_id, credit['credit_for_invoice_id']))
     from core.invoice_aging import enrich
-    return await enrich(db, project_rows(rows, linked_credit_ids=linked), now=now, report_day=report_day)
+    enriched = await enrich(db, project_rows(rows, linked_credit_ids=linked), now=now, report_day=report_day)
+    # FF-34-R005 C2: an open dispute's amount is set aside from overdue (BPF-REQ-053); both sides see it.
+    from core.invoice_disputes import disputed_amounts
+    disputed = await disputed_amounts(db, [row["id"] for row in enriched if row.get("id")])
+    for row in enriched:
+        if disputed.get(row.get("id")):
+            row["financial_projection"] = {**row["financial_projection"], "in_dispute": True,
+                                           "disputed_amount_cents": disputed[row["id"]]}
+    return enriched
 
 
 def project_provider_invoice(row):

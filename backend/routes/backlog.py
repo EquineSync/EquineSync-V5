@@ -92,7 +92,9 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
             if aging.get("state") not in {"current", "due", "past_due"}:
                 g["aging_status"] = "unavailable"; g["aging_review_count"] += 1
             elif aging["state"] == "past_due":
-                g["overdue_service_amount_cents"] += row["remaining_service_amount_cents"]
+                # FF-34-R005 C2: an open dispute's amount is not overdue; the undisputed rest is (BPF-REQ-053).
+                disputed = row.get("disputed_amount_cents") if type(row.get("disputed_amount_cents")) is int else 0
+                g["overdue_service_amount_cents"] += max(0, row["remaining_service_amount_cents"] - disputed)
     for row in expenses:
         if row.get("collection_hold"): held += 1; continue
         group(row["currency"])["expense_amount_cents"] += row["amount_cents"]
