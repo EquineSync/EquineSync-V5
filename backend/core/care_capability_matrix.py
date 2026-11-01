@@ -385,7 +385,9 @@ ACTIONS: Tuple[Action, ...] = (
            prerequisites=("environment_switch",), switch="core.care_note_review",
            switched_routes=_r("GET /api/care/legacy-notes", "POST /api/care/legacy-notes/release-all",
                               "POST /api/care/legacy-notes/{kind}/{item_id}/release",
-                              "POST /api/care/legacy-notes/{kind}/{item_id}/move"),
+                              "POST /api/care/legacy-notes/{kind}/{item_id}/move",
+                              "POST /api/care/legacy-notes/{kind}/{item_id}/resume-move",
+                              "POST /api/care/legacy-notes/{kind}/{item_id}/release-claim"),
            switched_authority="barn_scope.is_barn_management in the barn; every action audited before it applies",
            switched_writers=("care_legacy_note_reviews", "horse_staff_notes"),
            on_note="Founder Q4, 31 Oct 2026 18:21Z: release one, release all (the confirmed count is checked "

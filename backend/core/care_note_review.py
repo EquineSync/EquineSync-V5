@@ -36,6 +36,9 @@ from core import care_note_release as release
 REVIEWS = "care_legacy_note_reviews"  # one receipt per release-all request, so a resend replays its answer
 MAX_LIST = 500
 MOVABLE = {"event"}
+# A move claims its record before writing staff notes; a claim still pending this long after it was made is a move
+# that did not finish (a crash), listed for barn management to resume or send back to the list (lead, 1 Nov 2026).
+STALE_AFTER = timedelta(minutes=10)
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{6,128}$")
 _COLLECTIONS = {"check": "horse_daily_check_logs", "alert": "horse_ledger_alerts", "event": "task_events"}
 
@@ -153,16 +156,42 @@ async def _candidates(db, barn_id: str, horse_id: Optional[str]) -> List[tuple]:
     return out
 
 
+def _stale(marker: Dict[str, Any], now: Optional[datetime] = None) -> bool:
+    if marker.get("state") != "moved" or not marker.get("pending"):
+        return False
+    started = release._parse(marker.get("at"))
+    return started is None or (now or datetime.now(timezone.utc)) - started >= STALE_AFTER
+
+
+async def _stale_moves(db, barn_id: str, horse_id: Optional[str]) -> List[tuple]:
+    """Moves that claimed their record and never finished: hidden from the owner with no staff note yet. Listed
+    whatever the date (a moved note is never released by time)."""
+    out = []
+    for kind in sorted(MOVABLE):
+        query = {"barn_id": barn_id, f"{release.REVIEW_FIELD}.state": "moved", f"{release.REVIEW_FIELD}.pending": True}
+        if horse_id:
+            query["subject_horse_ids" if kind == "event" else "horse_id"] = horse_id
+        async for row in db[_COLLECTIONS[kind]].find(query, {"_id": 0}):
+            if _stale(row.get(release.REVIEW_FIELD) or {}):
+                out.append((kind, row))
+    return out
+
+
 async def legacy_items(db, user: Dict[str, Any], horse_id: Optional[str] = None) -> Dict[str, Any]:
     barn_id = _gate(user)
     rows = await _candidates(db, barn_id, horse_id)
-    ids = {h for kind, r in rows for h in ((r.get("subject_horse_ids") or []) if kind == "event" else [r.get("horse_id")]) if h}
+    stale = await _stale_moves(db, barn_id, horse_id)
+    ids = {h for kind, r in rows + stale
+           for h in ((r.get("subject_horse_ids") or []) if kind == "event" else [r.get("horse_id")]) if h}
     names = {h["id"]: h.get("name") async for h in db.horses.find({"id": {"$in": sorted(ids)}, "barn_id": barn_id},
                                                                   {"_id": 0, "id": 1, "name": 1})} if ids else {}
     items = sorted((_item(k, r, names) for k, r in rows), key=lambda i: i["at"] or "")
+    stale_items = [{**_item(k, r, names), "move_started": {"by": (r[release.REVIEW_FIELD].get("by") or {}).get("name"),
+                                                           "at": r[release.REVIEW_FIELD].get("at")}}
+                   for k, r in stale]
     auto = release.release_from() + timedelta(days=release.AUTO_RELEASE_DAYS)
     return {"items": items[:MAX_LIST], "total": len(items), "truncated": len(items) > MAX_LIST,
-            "releases_automatically_on": auto.isoformat()}
+            "releases_automatically_on": auto.isoformat(), "stale_moves": stale_items}
 
 
 async def _row(db, barn_id: str, kind: str, item_id: str) -> Dict[str, Any]:
@@ -281,6 +310,11 @@ async def release_all(db, user: Dict[str, Any], body: Dict[str, Any], request=No
     return {**result, "replayed": False}
 
 
+def _move_note_request_id(item_id: str, request_id: str) -> str:
+    """The staff-note request id a move writes under: derived from the record and the move, so a resend replays."""
+    return f"legacy-move.{item_id[:40]}.{request_id[:40]}"
+
+
 def _staff_note_text(kind: str, row: Dict[str, Any], texts: Dict[str, str]) -> str:
     when = _earliest(_texts_and_times(kind, row)[1]) or "an earlier date"
     lines = [f"Moved from the {str(row.get('category') or 'care').replace('_', ' ')} record of {when[:10]} "
@@ -341,7 +375,7 @@ async def move_to_staff_note(db, user: Dict[str, Any], kind: str, item_id: str, 
         note_ids = []
         for horse_id in horses:  # request ids derived from this move, so a resend replays the same notes
             written = await care_staff_notes.write(db, user=user, barn_id=barn_id, horse_id=horse_id,
-                                                   body={"request_id": f"legacy-move.{item_id[:40]}.{request_id[:40]}",
+                                                   body={"request_id": _move_note_request_id(item_id, request_id),
                                                          "text": text})
             note_ids.append(written["note"]["id"])
     except Exception:  # undo the claim: the note stays under review and may be moved or released again
@@ -352,3 +386,107 @@ async def move_to_staff_note(db, user: Dict[str, Any], kind: str, item_id: str, 
                                 {"$set": {f"{release.REVIEW_FIELD}.staff_note_ids": note_ids},
                                  "$unset": {f"{release.REVIEW_FIELD}.pending": ""}})
     return {"state": "moved", "staff_note_ids": note_ids, "replayed": resuming}
+
+
+async def _unfinished(db, barn_id: str, kind: str, item_id: str, body: Dict[str, Any]):
+    request_id = _request_id(body)
+    if kind not in MOVABLE:
+        raise HTTPException(404, "Not found")
+    row = await _row(db, barn_id, kind, item_id)
+    marker = row.get(release.REVIEW_FIELD) or {}
+    if not _stale(marker):
+        raise _bad(409, "legacy_note_move_not_stale",
+                   "This note has no unfinished move, or its move may still be finishing. Refresh in a few minutes.")
+    return request_id, row, marker
+
+
+async def _notes_already_written(db, barn_id: str, kind: str, item_id: str, marker: Dict[str, Any],
+                                 horses: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Staff notes the unfinished move wrote before it stopped, by horse (core.care_staff_notes keys them by the
+    writer, the horse and the derived request id)."""
+    from core import care_staff_notes
+    mover = (marker.get("by") or {}).get("user_id")
+    found = {}
+    for horse_id in horses:
+        key = care_staff_notes._key(barn_id, mover, horse_id, _move_note_request_id(item_id, marker.get("request_id")))
+        note = await db[care_staff_notes.COLLECTION].find_one({"_id": key, "archived": None}, {"_id": 0})
+        if note:
+            found[horse_id] = note
+    return found
+
+
+async def resume_move(db, user: Dict[str, Any], kind: str, item_id: str, body: Dict[str, Any], request=None,
+                      now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Finish a move that claimed its record and stopped: the staff notes it had not written yet are written (any it
+    did write are kept, not duplicated) and the marker finished. Nothing reaches the owner (founder, 1 Nov 2026
+    05:14Z). A horse no longer in the barn refuses: send the note back to the list instead."""
+    from core import audit, care_staff_notes
+    barn_id = _gate(user)
+    request_id, row, marker = await _unfinished(db, barn_id, kind, item_id, body)
+    if not care_staff_notes.enabled():
+        raise _bad(409, "legacy_note_staff_notes_off", "Staff notes are off for this barn, so a move cannot finish.")
+    horses = _horses(kind, row)
+    for horse_id in horses:
+        try:
+            await care_staff_notes._horse(db, user, barn_id, horse_id)
+        except HTTPException:
+            raise _bad(409, "legacy_note_horse_unavailable",
+                       "A horse this note names is no longer in the barn, so the move cannot finish; send it back "
+                       "to the list instead.")
+    await audit.record_required(action="care.legacy_note.move_resumed", user=user, barn_id=barn_id, request=request,
+                                resource_type=f"legacy_note.{kind}", resource_id=item_id,
+                                metadata={"horse_ids": horses, "move_request_id": marker.get("request_id"),
+                                          "request_id": request_id}, _db=db)
+    written = await _notes_already_written(db, barn_id, kind, item_id, marker, horses)
+    text = _staff_note_text(kind, row, _texts_and_times(kind, row)[0])
+    note_ids = []
+    for horse_id in horses:
+        if horse_id in written:
+            note_ids.append(written[horse_id]["id"])
+            continue
+        made = await care_staff_notes.write(db, user=user, barn_id=barn_id, horse_id=horse_id,
+                                            body={"request_id": _move_note_request_id(item_id, marker["request_id"]),
+                                                  "text": text})
+        note_ids.append(made["note"]["id"])
+    done = await db[_COLLECTIONS[kind]].update_one(
+        {"id": item_id, "barn_id": barn_id, f"{release.REVIEW_FIELD}.request_id": marker.get("request_id"),
+         f"{release.REVIEW_FIELD}.pending": True},
+        {"$set": {f"{release.REVIEW_FIELD}.staff_note_ids": note_ids,
+                  f"{release.REVIEW_FIELD}.resumed": {"by": _actor(user), "request_id": request_id,
+                                                      "at": (now or datetime.now(timezone.utc)).isoformat()}},
+         "$unset": {f"{release.REVIEW_FIELD}.pending": ""}})
+    if done.matched_count != 1:
+        raise _bad(409, "legacy_note_already_reviewed", "This note changed meanwhile. Refresh the list.")
+    return {"state": "moved", "staff_note_ids": note_ids}
+
+
+async def release_claim(db, user: Dict[str, Any], kind: str, item_id: str, body: Dict[str, Any], request=None,
+                        now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Send an unfinished move back to the list: the claim is dropped (the note is under review again for the owner
+    side) and any staff note the move had written is archived, so staff are not left a copy of a note that was not
+    kept from the owner. Nothing reaches the owner."""
+    from core import audit, care_staff_notes
+    barn_id = _gate(user)
+    request_id, row, marker = await _unfinished(db, barn_id, kind, item_id, body)
+    horses = _horses(kind, row)
+    await audit.record_required(action="care.legacy_note.move_claim_released", user=user, barn_id=barn_id,
+                                request=request, resource_type=f"legacy_note.{kind}", resource_id=item_id,
+                                metadata={"horse_ids": horses, "move_request_id": marker.get("request_id"),
+                                          "request_id": request_id}, _db=db)
+    done = await db[_COLLECTIONS[kind]].update_one(
+        {"id": item_id, "barn_id": barn_id, f"{release.REVIEW_FIELD}.request_id": marker.get("request_id"),
+         f"{release.REVIEW_FIELD}.pending": True},
+        {"$unset": {release.REVIEW_FIELD: ""}})
+    if done.matched_count != 1:
+        raise _bad(409, "legacy_note_already_reviewed", "This note changed meanwhile. Refresh the list.")
+    archived = 0
+    for horse_id, note in (await _notes_already_written(db, barn_id, kind, item_id, marker, horses)).items():
+        try:
+            await care_staff_notes.archive(db, user=user, barn_id=barn_id, horse_id=horse_id, note_id=note["id"],
+                                           body={"version": note.get("version"),
+                                                 "reason": "The move did not finish; the note went back to review."},
+                                           now=now)
+            archived += 1
+        except HTTPException:
+            pass  # a horse now out of the barn, or a note changed meanwhile: left for staff, never shown to an owner
+    return {"state": "under_review", "staff_notes_archived": archived}
