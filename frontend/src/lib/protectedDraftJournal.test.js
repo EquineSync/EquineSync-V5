@@ -142,6 +142,55 @@ test("committed mirror with lost response is recognized by exact ciphertext on r
   await next.seal();
 });
 
+// A server that withholds a young rider's name re-encrypts the stored copy under a fresh nonce (barn walk notes and
+// voice transcripts) and reports the write it came from, as core/input_recovery does.
+async function redactingServer(f) {
+  const key = await importDraftKey(rawKey);
+  const realPut = f.api.put.getMockImplementation();
+  f.api.put.mockImplementation(async (...args) => {
+    const result = await realPut(...args);
+    const value = await decryptDraft(key, binding, f.server.snapshot);
+    const redacted = value?._recovery_completed ? value : { ...value, sourceText: String(value.sourceText).replace("Mia Lowe", "the rider") };
+    if (!value?._recovery_completed) f.server.snapshot = { revision: f.server.revision, ...await encryptDraft(key, binding, f.server.revision, redacted) };
+    return result;
+  });
+  const reply = async () => ({ data: { draft_id: binding.draft_id, binding: clone(binding), key_b64: rawKey, revision: f.server.revision,
+    snapshot: clone(f.server.snapshot), snapshot_write_id: f.server.snapshot ? f.server.write_id : null } });
+  f.api.post.mockImplementation(async (path) => (path === "/recovery-drafts/open" ? reply() : { data: {} }));
+  f.api.get.mockImplementation(reply);
+  return realPut;
+}
+
+test("a lost response for a copy the server redacted is recognized by its write id on reopen, not raised as a conflict", async () => {
+  const f = fixture(); await redactingServer(f); await open(f.session);
+  const redactingPut = f.api.put.getMockImplementation();
+  f.api.put.mockImplementation(async (...args) => { await redactingPut(...args); throw new Error("response lost"); });
+  await f.session.write({ sourceText: "Mia Lowe left the gate open" });
+  await f.session.mirror(); await f.session.seal();
+  const next = new ProtectedDraftSession({ api: f.api, journal: f.journal });
+  const reopened = await open(next);
+  expect(next.conflicted).toBe(false);
+  expect(reopened.value.sourceText).toBe("the rider left the gate open");  // the account copy, as stored
+  expect(f.api.put).toHaveBeenCalledTimes(1);
+  f.api.put.mockImplementation(redactingPut);
+  await next.write({ sourceText: "the rider left the gate open. Fly spray is low." }); await next.synchronize();
+  expect(next.conflicted).toBe(false);
+  await next.seal();
+});
+
+test("a failed completion mirror after a redacted save resumes fresh on reopen without a conflict", async () => {
+  const f = fixture(); await redactingServer(f); await open(f.session);
+  await f.session.write({ sourceText: "Mia Lowe left the gate open", pendingCreate: { state: "unknown" } }); await f.session.synchronize();
+  const redactingPut = f.api.put.getMockImplementation();
+  f.api.put.mockRejectedValue(new Error("offline"));
+  await f.session.complete();
+  f.api.put.mockImplementation(redactingPut);
+  const next = new ProtectedDraftSession({ api: f.api, journal: f.journal });
+  const reopened = await open(next);
+  expect(reopened.conflict).toBeUndefined();
+  expect(reopened.restored).toBe(false);
+});
+
 test("two offline tabs keep distinct encrypted branches and explicit selection archives both", async () => {
   const f = fixture(); await open(f.session);
   const second = new ProtectedDraftSession({ api: f.api, journal: f.journal }); await open(second);

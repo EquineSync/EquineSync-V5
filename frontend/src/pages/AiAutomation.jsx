@@ -1249,6 +1249,9 @@ function AiWorkspace({ recoveryUser }) {
                     onText={(text) => { setSourceText((now) => (now.trim() ? `${now.trim()} ${text}` : text)); setCaptureOrigin(CAPTURE_ORIGIN); }}
                   />
                 )}
+                {TEXT_ONLY_SOURCE_TYPES.includes(sourceType) && (
+                  <p className="mt-1 text-[12px] text-equine-inkMuted" data-testid="ai-draft-name-hint">Young riders' names are withheld from this text. If this draft is restored later, they show as “the rider”.</p>
+                )}
               </div>
             </div>
             <button
