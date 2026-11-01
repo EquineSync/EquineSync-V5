@@ -276,7 +276,11 @@ def returned_credit(purchase: Dict[str, Any], *, lesson_id: str, at: str) -> Opt
                "$push": {"refund_due": {**entry, "refund_form": terms.get("refund_form"), "state": "due",
                                         "reason": "lesson_reopened"}}}
         sets = {}
-        if not purchase.get("expiry_notice_pending"):
+        # A notice still owed for an entry already settled (confirmed before the resend) is
+        # moot: the new entry takes the slot. One owed for a held entry, or whose entry cannot
+        # be found (it needs a person), is left as it is.
+        pending = _notice_entry(purchase) if purchase.get("expiry_notice_pending") else None
+        if not purchase.get("expiry_notice_pending") or (pending is not None and pending.get("state") != "due"):
             sets.update({"expiry_notice_pending": True, "expiry_notice_entry_id": entry["id"]})
         if purchase.get("status") == "refunded":
             sets.update({"status": "depleted", "refund_due_reopened_at": at})

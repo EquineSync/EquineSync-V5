@@ -1369,8 +1369,16 @@ def _expire_with_refund_terms_and_settle(ctx, form, settled_state):
         try:return await package_expiry.apply_expiry(client[db.name],pid)
         finally:client.close()
     assert asyncio.run(sweep())['outcome']=='refund_due'
-    db.trainer_package_purchases.update_one({'id':pid},{'$set':{'refund_due.0.state':settled_state,'refund_due_credits':0,
-        'refunded_credits':1,'status':'refunded'}})
+    entry_id=db.trainer_package_purchases.find_one({'id':pid})['refund_due'][0]['id']
+    if form=='account_credit':
+        # Settled through the real credit route (no Stripe call).
+        r=ctx['call']('POST',f"/trainer/package-purchases/{pid}/refund-due/credit",{'refund_due_entry_id':entry_id,'reason':'Expired'})
+        assert r.status_code==200,r.text
+    else:
+        # As the cash route leaves it after a $10.00 refund of proceeds (that route calls Stripe).
+        db.trainer_package_purchases.update_one({'id':pid},{'$set':{'refund_due.0.state':settled_state,'refund_due_credits':0,
+            'refunded_credits':1,'refunded_amount_cents':1000,'status':'refunded'}})
+    assert db.trainer_package_purchases.find_one({'id':pid})['status']=='refunded'
     return path, sweep
 
 
@@ -1400,11 +1408,14 @@ def test_a_lesson_undone_after_a_cash_settlement_reopens_the_purchase_for_confir
     preview=ctx['call']('GET',f"/trainer/package-purchases/{pid}/refund-preview?refund_due_entry_id={due['id']}")
     assert preview.status_code==200,preview.text  # the cash route accepts the reopened purchase
     assert (preview.json()['credits_to_refund'],preview.json()['source'])==(1,'refund_due')
+    # A partial refund of proceeds; the earlier $10.00 still counts against what was paid.
+    assert (preview.json()['refund_cents'],preview.json()['fee_refunded_cents'])==(1000,0)
 
 
 def test_a_lesson_undone_after_an_account_credit_settlement_is_confirmable_as_credit(ctx, monkeypatch):
     from core import trainer_credit_ledger as L
     monkeypatch.setenv('FINANCE_FEATURES','account_credit');monkeypatch.setattr(L,'CREDIT_VALUE_RULE','proceeds')
+    db0=ctx['db']
     db=ctx['db'];pid=ctx['purchase']
     path,sweep=_expire_with_refund_terms_and_settle(ctx,'account_credit','credited')
     assert ctx['call']('POST',path+'/reopen',{'reason':'wrong rider'}).status_code==200
@@ -1415,6 +1426,9 @@ def test_a_lesson_undone_after_an_account_credit_settlement_is_confirmable_as_cr
     assert (r.json()['credits'],r.json()['credit_cents'])==(1,1000)
     settled=db.trainer_package_purchases.find_one({'id':pid})
     assert (settled['status'],settled['refund_due_credits'],settled['refunded_credits'])==('refunded',0,2)
+    # Two credits issued from this purchase, each its own ledger entry; the wallet holds both.
+    assert db0[L.ENTRIES].count_documents({'source_ref':{'$regex':f'^trainer-package-refund-due:{pid}:'}})==2
+    assert db0[L.WALLETS].find_one({'trainer_user_id':ctx['trainer']})['balance_cents']==2000
 
 
 def test_reopen_before_expiry_returns_the_credit_and_the_later_expiry_takes_it(ctx):
