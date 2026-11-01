@@ -1346,8 +1346,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if restored+int(purchase.get("refunded_credits") or 0)+expired_after>int(purchase.get("lesson_credits_total") or 0):
                     coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Restoring this lesson would exceed the purchased balance.")
                 revised=[{**item,"restored":True,"restored_at":now} if item.get("id")==event_id_to_restore else item for item in events]
+                # Finance's operators are applied verbatim; their "$set" keys join this one (FU-FIN-02).
+                extra=dict(returned or {});extra_set=extra.pop("$set",{})
                 credit_update={"$set":{"lesson_credits_remaining":restored,"lesson_credit_events":revised,"updated_at":now,
-                    **({} if returned else {"status":"active","depleted_at":None})},**(returned or {})}
+                    **({} if returned else {"status":"active","depleted_at":None}),**extra_set},**extra}
                 changed=await db.trainer_package_purchases.update_one(barn_filter(user,{"id":purchase_id,
                     "lesson_credits_remaining":purchase["lesson_credits_remaining"],"financial_effect":None,"lesson_credit_events":events}),
                     credit_update,session=session)

@@ -257,7 +257,14 @@ def returned_credit(purchase: Dict[str, Any], *, lesson_id: str, at: str) -> Opt
     """Where a credit goes when a lesson that spent it is undone after expiry was
     applied: it is an expired credit, so it follows the purchase's own at-expiry
     terms instead of rejoining the balance. Returns the extra update operators, or
-    None when expiry has not been applied (the credit rejoins the balance)."""
+    None when expiry has not been applied (the credit rejoins the balance).
+
+    A returned refund-due credit is a new obligation (Training, 1 Nov, FU-FIN-02): the trainer
+    is told with the same refund-due notice, keyed on the new entry, unless one is still owed
+    for an earlier entry (its single slot is never overwritten; the trainer confirms every held
+    entry together anyway). A purchase already settled ("refunded") goes back to the held
+    refund-due state, "depleted", never "active": the credit is expired and must not be spent.
+    The caller applies these operators verbatim in its own transaction, merging "$set" keys."""
     if (purchase.get("expiry_applied_key") != expiry_key(purchase)
             or purchase.get("expiry_outcome") not in (FORFEITED, REFUND_DUE, NOTHING_LEFT)):
         return None  # before this expiry was applied: the credit rejoins the balance, as always
@@ -265,7 +272,15 @@ def returned_credit(purchase: Dict[str, Any], *, lesson_id: str, at: str) -> Opt
     entry = {"id": str(uuid.uuid4()), "at": at, "credits": 1, "lesson_id": lesson_id, "key": purchase.get("expiry_applied_key"),
              "terms_version": terms.get("terms_version"), "credit_expires_at": purchase.get("credit_expires_at")}
     if terms.get("at_expiry") == "refund":
-        return {"$inc": {"refund_due_credits": 1},
-                "$push": {"refund_due": {**entry, "refund_form": terms.get("refund_form"), "state": "due",
-                                         "reason": "lesson_reopened"}}}
+        ops = {"$inc": {"refund_due_credits": 1},
+               "$push": {"refund_due": {**entry, "refund_form": terms.get("refund_form"), "state": "due",
+                                        "reason": "lesson_reopened"}}}
+        sets = {}
+        if not purchase.get("expiry_notice_pending"):
+            sets.update({"expiry_notice_pending": True, "expiry_notice_entry_id": entry["id"]})
+        if purchase.get("status") == "refunded":
+            sets.update({"status": "depleted", "refund_due_reopened_at": at})
+        if sets:
+            ops["$set"] = sets
+        return ops
     return {"$inc": {"forfeited_credits": 1}, "$push": {"credit_forfeits": {**entry, "actor": "lesson_reopened"}}}
