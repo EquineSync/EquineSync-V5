@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
@@ -28,7 +28,19 @@ export default function Horses() {
   const [params,setParams] = useSearchParams();
   const canEditTemplates = ["admin","barn_owner","barn_manager"].includes(user?.role);
   const [horses, setHorses] = useState([]);
-  const [q, setQ] = useState("");
+  // The search is copied into the address (FF-09-R009 / FF-08-R009), so Back from a horse returns to the same
+  // list. The box itself stays local state: an address update runs in a transition, which cannot drive a text input.
+  const [q, setLocalQ] = useState(() => params.get("q") || "");
+  const written = useRef(params.get("q") || "");
+  useEffect(() => {  // a navigation (Back, a link) brings its own search; our own replace is already in the box
+    const fromAddress = params.get("q") || "";
+    if (fromAddress !== written.current) { written.current = fromAddress; setLocalQ(fromAddress); }
+  }, [params]);
+  const setQ = (value) => {
+    setLocalQ(value);
+    written.current = value;
+    setParams((p) => { const n = new URLSearchParams(p); if (value) n.set("q", value); else n.delete("q"); return n; }, { replace: true });
+  };
   const [addOpen, setAddOpen] = useState(false);
   const { usage, refresh: refreshUsage } = useSubscriptionUsage();
   // FD-2026-10-02-43: management and trainers name the owner as they add a

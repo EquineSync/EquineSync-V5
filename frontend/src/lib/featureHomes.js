@@ -3,7 +3,7 @@ import { OWNER_HORSE_PURPOSES } from "./ownerHorsePurposes";
 // This is a route map, not a permission grant. Existing route/API guards still
 // control access. Unknown/public routes deliberately receive no guessed link.
 const HOMES = [
-  "/today", "/my-work", "/community-help", "/horses", "/my-horses", "/riders", "/owners",
+  "/today", "/care", "/my-work", "/community-help", "/horses", "/my-horses", "/riders", "/owners",
   "/lessons", "/training", "/health", "/stall-rest", "/medications", "/turnout",
   "/stall-map", "/barn-locations", "/arena-schedule", "/waitlist", "/pasture-schedule",
   "/feed", "/inventory", "/equipment", "/health-reminders", "/health-documents",

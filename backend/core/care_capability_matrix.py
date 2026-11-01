@@ -325,7 +325,8 @@ ACTIONS: Tuple[Action, ...] = (
            "See one day's care work by horse, by location or by assignee", HELD,
            reason="Off here. The task board lists the day's care work; group it by horse or person by hand.",
            prerequisites=("environment_switch",), switch="core.care_views",
-           switched_routes=_r("GET /api/care/views", "PUT /api/care/views/preference"),
+           switched_routes=_r("GET /api/care/views", "GET /api/care/views/preference",
+                              "PUT /api/care/views/preference"),
            switched_authority="barn_scope.require_barn_staff; the preference is the reader's own and grants nothing",
            switched_writers=("care_view_preferences",),
            on_note="All three views list the same occurrences from one read (also FF-21-R010's views). A horse's "

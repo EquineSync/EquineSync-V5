@@ -455,6 +455,15 @@ export default function CareLedgerTab({ horseId }) {
     return () => { cancelled = true; };
   }, [horseId,read]);
 
+  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it once the ledger is shown.
+  const ledgerShown = !!data;
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (ledgerShown && (hash === "#care-plan" || hash === "#care-history")) {
+      document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: "start" });
+    }
+  }, [ledgerShown]);
+
   if (loading) return <div className="text-equine-platinum/60" data-testid="horse-ledger-loading">Loading Care Ledger…</div>;
   if (err) return <div className="text-equine-platinum/70" data-testid="horse-ledger-error">{err}</div>;
   if (!data) return null;
@@ -465,7 +474,7 @@ export default function CareLedgerTab({ horseId }) {
   const closeDrawer = () => setDrawer(null);
 
   return (
-    <div data-testid="horse-ledger-tab" className="space-y-4">
+    <div id="care-plan" data-testid="horse-ledger-tab" className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
           <div className="label-eyebrow">Care Ledger</div>
@@ -678,7 +687,7 @@ export default function CareLedgerTab({ horseId }) {
 
       {/* History — Phase HorseOps-1D. The owner reads it too (founder, 31 Oct 2026 15:21Z). */}
       {STAFF_ROLES.has(role) && !isOwner ? (
-        <HistorySection horseId={horseId} />
+        <div id="care-history"><HistorySection horseId={horseId} /></div>
       ) : null}
 
       {/* Owner requests — Phase HorseOps-1E. Manager/admin only. */}

@@ -4,6 +4,7 @@ import CareEditorStatus from "../CareEditorStatus";
 import React, { useCallback, useRef, useState } from "react";
 import { Check, X, AlertTriangle, Clock, CheckCircle2, Paperclip } from "lucide-react";
 import { fmtTime } from "../../lib/api";
+import { Link, useInRouterContext } from "react-router-dom";
 import { CATEGORY_META } from "../../lib/todayMeta";
 import { SyncDot } from "./SyncBadges";
 import FeedTaskInstructions from "../FeedTaskInstructions";
@@ -14,6 +15,15 @@ import useFeedInstructionReview from "../../hooks/useFeedInstructionReview";
  * mode swaps the icon for a checkbox. Preserves operational urgency
  * with the Critical badge and the one-thumb 44px tap target.
  */
+// A link to the horse's care plan: through the router where there is one (Back then records where it came from).
+function InstructionsLink({ horseId, label }) {
+  const routed = useInRouterContext();
+  const to = `/horses/${encodeURIComponent(horseId)}?tab=care#care-plan`;
+  const props = { className: "min-h-[44px] inline-flex items-center text-[12.5px] underline mr-3",
+                  "data-testid": `task-instructions-link-${horseId}` };
+  return routed ? <Link to={to} {...props}>View current instructions{label}</Link> : <a href={to} {...props}>View current instructions{label}</a>;
+}
+
 const TaskCard = ({
   task, horses, onComplete, onSkip, onSelectToggle,
   selected, bulkMode, syncStateForTask, onFeedReviewChange,
@@ -208,6 +218,11 @@ const TaskCard = ({
           </div>
         </div>
         <FeedTaskInstructions task={task} horses={horses} onReviewChange={reportFeedReview}/>
+        {/* FF-08-R009: the horse's current care plan, one tap from the task. */}
+        {(task.linked_horse_ids || []).filter((id) => horses[id]).slice(0, 3).map((id) => (
+          <InstructionsLink key={id} horseId={id}
+                            label={(task.linked_horse_ids || []).length > 1 ? ` for ${horses[id]?.name || "this horse"}` : ""} />
+        ))}
         {!completed && !bulkMode && <div className="mt-2"><CareEditorStatus editor={editor} />
           {(attachmentError || files.error) && <div role="alert">{attachmentError || files.error}</div>}
           {files.files.filter(file => !evidence.some(selectedFile => selectedFile.attachment_id === file.attachment_id)).map(file => <button type="button" key={file.attachment_id} className="underline text-sm mr-3" onClick={() => setEvidence(previous => [...previous, file])}>Use retained file: {file.name}</button>)}

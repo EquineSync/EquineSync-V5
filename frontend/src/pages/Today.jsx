@@ -16,6 +16,7 @@ import { SyncHeaderBadge } from "../components/today/SyncBadges";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import ScheduleConflictsCard from "../components/ScheduleConflictsCard";
 import CareWatch from "../components/CareWatch";
+import CareHomeLink from "../components/CareHomeLink";
 import LegacyNotesReview from "../components/LegacyNotesReview";
 import PendingWrites from "../components/PendingWrites";
 import LastSyncedBadge from "../components/today/LastSyncedBadge";
@@ -251,6 +252,7 @@ export default function Today() {
       />
 
       <nav aria-label="Care task views" className="flex flex-wrap gap-2 mb-4">
+        <CareHomeLink className="btn-secondary min-h-[44px] inline-flex items-center" />
         <Link to="/feed" className="btn-secondary min-h-[44px] inline-flex items-center">Feeding</Link>
         <Link to="/medications" className="btn-secondary min-h-[44px] inline-flex items-center">Medications</Link>
         <Link to="/turnout" className="btn-secondary min-h-[44px] inline-flex items-center">Turnout &amp; bring-in</Link>
