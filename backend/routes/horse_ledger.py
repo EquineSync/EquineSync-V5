@@ -1614,7 +1614,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     _BEDDING_CONDITIONS = {"clean", "damp", "soiled"}
 
     # Staff roles that may CREATE a daily check (hybrid gate). PATCH is
-    # restricted further to the original author or admin/barn_manager.
+    # restricted further to the original author or barn management (admin, barn owner or manager).
     # The barn's staff record daily checks (a barn owner running their own barn and a working student too, as
     # everywhere else in Care): barn_scope.DAILY_CHECK_ROLES, shared with the recovery and editor gates.
     _STAFF_CREATE_ROLES = set(barn_scope.DAILY_CHECK_ROLES)
