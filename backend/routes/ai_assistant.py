@@ -986,19 +986,20 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             # FF-38-R011 B2: barn staff's own typed or dictated walk notes, with young riders' names withheld
             # before anything is hashed, stored or sent.
             from core.ai_barn_walk import current_walk_actor, redact as redact_walk
+            from core.ai_minor_names import INTAKE_PROMPT_MAX, redact_intake
             if body.source_id or not body.source_text:
                 raise HTTPException(422, "Barn walk notes are typed or dictated text")
             user = await current_walk_actor(db, user)
             body = body.model_copy(update={"source_text": await redact_walk(db, user, body.source_text),
-                                           "prompt": await redact_walk(db, user, body.prompt) if body.prompt else body.prompt})
+                                           "prompt": await redact_intake(db, user, body.prompt, INTAKE_PROMPT_MAX) if body.prompt else body.prompt})
         elif body.source_type == "voice_transcript":
             # Young riders' names in a transcript (typed or dictated) are withheld before the text is hashed,
             # stored or sent, as for barn walk notes; a transcript is never an uploaded file.
-            from core.ai_minor_names import redact_intake
+            from core.ai_minor_names import INTAKE_PROMPT_MAX, redact_intake
             if body.source_id or not body.source_text:
                 raise HTTPException(422, "A voice transcript is typed or dictated text")
             body = body.model_copy(update={"source_text": await redact_intake(db, user, body.source_text),
-                                           "prompt": await redact_intake(db, user, body.prompt) if body.prompt else body.prompt})
+                                           "prompt": await redact_intake(db, user, body.prompt, INTAKE_PROMPT_MAX) if body.prompt else body.prompt})
         if body.capture_origin:
             from core import ai_features
             if not ai_features.enabled(ai_features.VOICE_CAPTURE) or body.source_type not in {"voice_transcript", "barn_walk"} or body.source_id:

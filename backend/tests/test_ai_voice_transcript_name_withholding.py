@@ -5,6 +5,7 @@ receipt or a saved ticket. A transcript is typed or dictated text, never an uplo
 reaches private storage before anything could be withheld. Care's exact-passage check still works: the kept
 transcript and the model's quotes are both the redacted text, so a quote naming the rider is refused."""
 import asyncio
+import json
 from copy import deepcopy
 
 import pytest
@@ -159,16 +160,38 @@ def test_a_workflow_transcript_saves_a_ticket_with_no_young_riders_name():
 
 
 def test_a_workflow_cannot_take_a_transcript_file():
+    """A confirmed, uploaded transcript file in the barn is refused by the intake rule (422), not by a missing
+    source (404): without the rule, this source would be read and sent as it is."""
     from test_ai_workflow_coordinator import Harness
 
     async def run():
         async with Harness() as h:
+            await h.db.ai_draft_sources.insert_one({
+                "id": "ai_src_voice_file", "barn_id": "barn-a", "user_id": "author", "source_type": "voice_transcript",
+                "status": "uploaded", "mime_type": "text/plain", "filename": "note.txt", "byte_size": 40,
+                "confirmed_byte_size": 40, "storage_key": "private/voice/note.txt", "sha256": "0" * 64})
             await h.create(source_type="voice_transcript")
             slot = h.w["sources"][0]
             ran = await h.http.post("/api/ai/workflows/" + h.w["id"] + "/commands", json={
                 "request_id": "voice_file_generate_1", "action": "generate",
-                "payload": {"source_slot_id": slot["id"], "expected_source_version": slot["version"], "source_id": "ai_src_x"}})
-            body = ran.json()
-            assert ran.status_code != 200 or body["command"]["state"] == "rejected", body
+                "payload": {"source_slot_id": slot["id"], "expected_source_version": slot["version"], "source_id": "ai_src_voice_file"}})
+            command = next(x for x in ran.json()["workflow"]["commands"] if x["request_id"] == "voice_file_generate_1")
+            assert command["state"] == "rejected" and command["error_code"] == "generation_admission_refused"
+            assert await h.db.ai_draft_jobs.count_documents({}) == 0
+            # The same confirmed source on the plain route: refused by the intake rule itself, not as missing.
+            plain = await h.http.post("/api/ai/draft-jobs", json={"source_type": "voice_transcript", "source_id": "ai_src_voice_file",
+                                                                  "idempotency_key": "voice-file-plain-1"})
+            assert plain.status_code == 422 and "typed or dictated" in plain.text, plain.text
             assert await h.db.ai_draft_jobs.count_documents({}) == 0
     asyncio.run(run())
+
+
+def test_redacted_instructions_must_still_fit_their_own_limit():
+    """The redacted model is copied without being validated again, so the 1200-character prompt limit is
+    checked on the redacted text: "Mia" becoming "the rider" cannot carry a prompt past it."""
+    db, extractor, client = setup()
+    prompt = ("Mia " * 300)[:1199]  # 1199 characters, under the limit; redacted, far over it
+    made = client.post("/api/ai/draft-jobs", json={"source_type": "voice_transcript", "source_text": TRANSCRIPT,
+                                                   "idempotency_key": "voice-long-prompt-1", "prompt": prompt})
+    assert made.status_code == 422 and "intake_too_long" in made.text
+    assert extractor.calls == [] and not db.ai_draft_jobs.rows and not db.ai_draft_sources.rows

@@ -484,7 +484,7 @@ class Coordinator:
             w = await self.load(workflow_id, user)
             slot = next((s for s in w["sources"] if s["id"] == payload.get("source_slot_id")), None)
             if slot and slot["source_type"] in INTAKE_REDACTED:
-                from core.ai_minor_names import redact_intake
+                from core.ai_minor_names import INTAKE_PROMPT_MAX, redact_intake
                 if slot["source_type"] == "barn_walk":
                     from core.ai_barn_walk import current_walk_actor
                     reader = await current_walk_actor(self.db, user)
@@ -492,7 +492,7 @@ class Coordinator:
                     reader = await current_actor(self.db, user)
                 payload["source_text"] = await redact_intake(self.db, reader, payload["source_text"])
                 if isinstance(payload.get("prompt"), str) and payload["prompt"]:
-                    payload["prompt"] = await redact_intake(self.db, reader, payload["prompt"])  # the person's instructions too
+                    payload["prompt"] = await redact_intake(self.db, reader, payload["prompt"], INTAKE_PROMPT_MAX)  # the instructions too
 
         def keys(allowed):
             if set(payload) - set(allowed):
