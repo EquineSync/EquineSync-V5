@@ -20,3 +20,10 @@ test('Today shows feed instructions without dispatching care; explicit completio
  fireEvent.click(screen.getByRole('button',{name:'Complete task'}));
  await waitFor(()=>expect(complete).toHaveBeenCalledTimes(1));expect(complete).toHaveBeenCalledWith(task,{evidence_attachments:[]});
 });
+
+test('FF-08-R009: a task links to each named horse\'s current care plan',()=>{
+  api.get.mockResolvedValue({data:{horse_id:'horse',meals:[]}});
+  render(<TaskCard task={task} horses={{horse:{name:'Juniper'}}} onComplete={jest.fn()} onSkip={jest.fn()} syncStateForTask={()=>null}/>);
+  expect(screen.getByTestId('task-instructions-link-horse')).toHaveAttribute('href','/horses/horse?tab=care#care-plan');
+  expect(screen.getByTestId('task-instructions-link-horse')).toHaveTextContent('View current instructions');
+});

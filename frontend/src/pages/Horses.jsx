@@ -28,7 +28,10 @@ export default function Horses() {
   const [params,setParams] = useSearchParams();
   const canEditTemplates = ["admin","barn_owner","barn_manager"].includes(user?.role);
   const [horses, setHorses] = useState([]);
-  const [q, setQ] = useState("");
+  // The search lives in the address (FF-09-R009 / FF-08-R009): Back from a horse returns to the same list.
+  const q = params.get("q") || "";
+  const setQ = (value) => setParams((p) => { const n = new URLSearchParams(p); if (value) n.set("q", value); else n.delete("q"); return n; },
+                                    { replace: true });
   const [addOpen, setAddOpen] = useState(false);
   const { usage, refresh: refreshUsage } = useSubscriptionUsage();
   // FD-2026-10-02-43: management and trainers name the owner as they add a

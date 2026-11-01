@@ -251,6 +251,7 @@ export default function Today() {
       />
 
       <nav aria-label="Care task views" className="flex flex-wrap gap-2 mb-4">
+        <Link to="/care" className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="today-care-link">Care</Link>
         <Link to="/feed" className="btn-secondary min-h-[44px] inline-flex items-center">Feeding</Link>
         <Link to="/medications" className="btn-secondary min-h-[44px] inline-flex items-center">Medications</Link>
         <Link to="/turnout" className="btn-secondary min-h-[44px] inline-flex items-center">Turnout &amp; bring-in</Link>

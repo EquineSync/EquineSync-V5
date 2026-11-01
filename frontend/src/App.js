@@ -54,6 +54,7 @@ import MonitoringProof from "./pages/MonitoringProof";
 import Reports from "./pages/Reports";
 import ReviewQueue from "./pages/ReviewQueue";
 import Today from "./pages/Today";
+import Care from "./pages/Care";
 import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
 import Rehab from "./pages/Rehab";
@@ -378,6 +379,8 @@ function App() {
               <Route path="/intake/guardian" element={<Navigate to="/role-intake/guardian" replace />} />
               <Route path="/intake/rider" element={<Navigate to="/role-intake/rider" replace />} />
               <Route path="/today" element={permit(<Today />, BN17D_DIRECT_ROUTE_ROLES.barnOperations)} />
+              {/* FF-09-R009: the Care home (care views by horse, location or person). */}
+              <Route path="/care" element={permit(<Care />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/my-work" element={permit(<MyWork />, ROLE_GROUPS.staff)} />
               <Route path="/community-help" element={permit(<CommunityHelp />, ROLE_GROUPS.communityHelp)} />
               <Route path="/barn-board" element={<Navigate to="/today" replace />} />
