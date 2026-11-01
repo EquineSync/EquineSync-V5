@@ -1393,6 +1393,11 @@ async def _h_charge_dispute(db, event):
     pi_id = _ref_id(obj.get("payment_intent"))
     barn_id = await _subscription_account_for_payment(db, pi_id, None)
     if not barn_id:
+        # FF-34-R005: a chargeback on an invoice, package or provider payment is Finance's case,
+        # matched to our own recorded payment (core/chargeback_intake.py); off, acknowledged as before.
+        from core import chargeback_intake
+        if chargeback_intake.enabled() and obj.get("object") == "dispute":
+            return await chargeback_intake.handle(db, event)
         raise _NotSubscriptionEvent("dispute on a charge that did not pay a subscription")
     closed = (event.get("type") or "").endswith(".closed")
     kind = ledger.KIND_DISPUTE_CLOSED if closed else ledger.KIND_DISPUTED
