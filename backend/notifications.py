@@ -651,10 +651,10 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         # (current_audience counts current principals only.)
         still = set(await oue.current_audience(db, event))
         return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
-    from core import message_notices
-    if event.get("event_type") == message_notices.EVENT_TYPE:
+    if event.get("event_type") == "message.received":
         # FF-28-R001: those who could read the message when it was sent and
         # still can (the read paths are asked again), never its sender.
+        from core import message_notices
         still = set(await message_notices.current_readers(db, event))
         return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
     recipients = set()

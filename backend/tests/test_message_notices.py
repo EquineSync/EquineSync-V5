@@ -34,8 +34,15 @@ PEOPLE = [
     ("far", "horse_owner", OTHER, {}),
     ("pending", "horse_owner", BARN, {"role_status": "pending_review"}),
     ("groom", "groom", BARN, {}),
-    ("vet", "veterinarian", OTHER, {}),
+    ("vet", "veterinarian", OTHER, {"subscription_plan_code": "service_provider_premium", "subscription_status": "active"}),
+    ("basicvet", "veterinarian", OTHER, {}),
+    # Several barns, one sign-in (core/active_barn): asked with the role
+    # their membership in the message's barn gives.
+    ("dual", "horse_owner", OTHER, {}),            # a trainer in BARN
+    ("flip", "trainer", OTHER, {}),                # an owner in BARN
+    ("private", "horse_owner", "ws-private", {"workspace": "private"}),  # an owner in BARN
 ]
+IN_BARN = {"dual": "trainer", "flip": "horse_owner", "private": "horse_owner"}
 PARTICIPANTS = {"owner", "peer", "teen", "kid", "mom", "far", "pending"}
 BODY = "Private body text that must never reach a notification"
 
@@ -59,6 +66,10 @@ async def seed(db):
         await db.account_memberships.insert_one({
             "id": f"member-{user['id']}", "user_id": user["id"], "account_id": user["barn_id"], "barn_id": user["barn_id"],
             "account_type": "facility", "role": user["role"], "role_status": "active", "membership_status": "active"})
+    for uid, role in IN_BARN.items():
+        await db.account_memberships.insert_one({
+            "id": f"member-{uid}-{BARN}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+            "account_type": "facility", "role": role, "role_status": "active", "membership_status": "active"})
     await db.student_profiles.insert_one({"id": "sp-kid", "barn_id": BARN, "user_id": "kid", "minor_status": "under_13"})
     await db.guardian_links.insert_one({"id": "gl-kid", "barn_id": BARN, "student_profile_id": "sp-kid", "guardian_user_id": "mom",
                                         "status": "active", "authority_scopes": ["COMMUNICATION"], "version": 1})
@@ -87,8 +98,19 @@ def on_mongo(mongo_url, _require_mongo):
                 app.include_router(router, prefix="/api")
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
                     async def inbox_lists(uid, mid):
-                        """Whether the participant inbox shows this message to them."""
-                        acting["user"] = await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0})
+                        """Whether the participant inbox shows this message to them,
+                        signed in and in the message's barn (as get_current_user
+                        puts them there from X-Active-Barn)."""
+                        from fastapi import HTTPException
+                        from core.active_barn import apply_active_barn
+                        user = await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0})
+                        try:
+                            await apply_active_barn(db, user, BARN)
+                        except HTTPException:
+                            return False
+                        if user["role"] not in inbox.PARTICIPANT_ROLES:
+                            return False
+                        acting["user"] = user
                         r = await api.get("/api/messages/inbox")
                         if r.status_code != 200:
                             return False
@@ -122,9 +144,39 @@ def test_told_are_exactly_those_the_read_paths_admit_never_the_sender(on_mongo):
         for uid in sorted(PARTICIPANTS):
             assert (uid in told) == await inbox_lists(uid, "m-all"), uid
         assert told & PARTICIPANTS == {"owner", "mom"}
-        # Staff named in their own barn read it on Messaging; a provider reads by id.
+        # Staff named in their own barn read it on Messaging; a Premium
+        # provider reads by id.
         assert {"groom", "vet"} <= told
         assert TRAINER["id"] not in told
+    on_mongo(scenario)
+
+
+def test_a_provider_without_premium_messaging_cannot_read_it_so_is_not_told(on_mongo):
+    async def scenario(db, inbox_lists):
+        row = message("m-basic", to_user_id="vet", participant_user_ids=["vet", "basicvet"])
+        await db.messages.insert_one(dict(row))
+        await notices.emit(db, row, TRAINER)
+        assert (await event_for(db, "m-basic"))["recipient_user_ids"] == ["vet"]
+    on_mongo(scenario)
+
+
+def test_someone_in_several_barns_is_asked_with_their_role_in_the_messages_barn(on_mongo):
+    async def scenario(db, inbox_lists):
+        # An owner at home and a trainer in BARN reads it on the staff page there.
+        # An owner whose home is a private workspace reads it in BARN's inbox.
+        row = message("m-multi", to_user_id="dual", participant_user_ids=["dual", "flip", "private"])
+        await db.messages.insert_one(dict(row))
+        await notices.emit(db, row, TRAINER)
+        told = set((await event_for(db, "m-multi"))["recipient_user_ids"])
+        assert told == {"dual", "flip", "private"}
+        assert await inbox_lists("flip", "m-multi") and await inbox_lists("private", "m-multi")
+        # A trainer at home who is an owner in BARN is asked as an owner: the
+        # participant inbox does not show a provider-visibility message.
+        hidden = message("m-multi-prov", to_user_id="flip", participant_user_ids=["flip", "dual"], visibility="provider")
+        await db.messages.insert_one(dict(hidden))
+        await notices.emit(db, hidden, TRAINER)
+        assert not await inbox_lists("flip", "m-multi-prov")
+        assert (await event_for(db, "m-multi-prov"))["recipient_user_ids"] == ["dual"]
     on_mongo(scenario)
 
 
@@ -183,8 +235,30 @@ def test_a_conversation_the_inbox_refuses_everyone_tells_no_participant(on_mongo
     on_mongo(scenario)
 
 
-def test_a_retry_adds_nothing_and_the_notice_is_title_and_subject_never_the_body(on_mongo, monkeypatch):
+@pytest.fixture
+def no_email(monkeypatch):
+    """Every way the dispatcher could email, recorded."""
+    sent = []
+
+    async def deliver(*args, **kwargs):
+        sent.append(args)
+        return "accepted"
+    monkeypatch.setattr(N, "_deliver_email", deliver)
+    monkeypatch.setattr(N, "_ledgered_email", deliver)
+    return sent
+
+
+async def wants_this_by_email(db, uid):
+    """A reader whose own rules ask for this event type by email too."""
+    await db.notification_preferences.insert_one({"user_id": uid, "inbox_enabled": True, "email_enabled": True,
+                                                  "email_rules": {notices.EVENT_TYPE: "*"}})
+
+
+@pytest.mark.parametrize("ledger", [False, True], ids=["plain", "ledger"])
+def test_a_retry_adds_nothing_and_the_notice_is_title_and_subject_never_the_body(on_mongo, monkeypatch, no_email, ledger):
     async def scenario(db, inbox_lists):
+        monkeypatch.setattr(N, "_ledger_on", lambda: ledger)
+        await wants_this_by_email(db, "owner")
         row = message("m-retry", to_user_id="owner", participant_user_ids=["owner", "groom", "vet"])
         await db.messages.insert_one(dict(row))
         await notices.emit(db, row, TRAINER)
@@ -192,30 +266,41 @@ def test_a_retry_adds_nothing_and_the_notice_is_title_and_subject_never_the_body
         assert await db.task_events.count_documents({"event_type": notices.EVENT_TYPE}) == 1
         await N.drain_once(db)
         await N.drain_once(db)                          # a second pass
-        monkeypatch.setattr(N, "_ledger_on", lambda: True)
-        event = await db.task_events.find_one({"id": notices.event_id("m-retry")}, {"_id": 0})
-        await N._dispatch_event(db, {**event, "inbox_delivered_at": None}, None)   # a re-dispatch with the ledger
-        await N._dispatch_event(db, {**event, "inbox_delivered_at": None}, None)
+        if ledger:
+            # A pass that delivered and then failed before recording it runs again.
+            event = await event_for(db, "m-retry")
+            await N._dispatch_event(db, {**event, "inbox_delivered_at": None}, None)
         links = {}
         for uid in ("owner", "groom", "vet"):
             rows = await bell(db, uid)
-            ledgered = [r for r in rows if r["id"].startswith("ntf_")]
-            assert len(rows) - len(ledgered) == 1 and len(ledgered) <= 1, (uid, rows)
-            for note in rows:
-                assert note["title"] == "New message from Tess Trainer"
-                assert note["summary"] == "Saddle fitting Friday"
-                assert note["conversation_id"] == "m-retry"
-                assert BODY not in str(note)
-            links[uid] = with_link(rows[0], await db.users.find_one({"id": uid}, {"_id": 0}))
+            assert len(rows) == 1, (uid, rows)
+            note = rows[0]
+            assert note["title"] == "New message from Tess Trainer"
+            assert note["summary"] == "Saddle fitting Friday"
+            assert note["conversation_id"] == "m-retry"
+            assert BODY not in str(note)
+            links[uid] = with_link(note, await db.users.find_one({"id": uid}, {"_id": 0}))
         assert links["owner"]["link"] == "/messaging?conversation=m-retry"
         assert links["owner"]["link_label"] == "Open conversation"
         assert links["groom"]["link"] == "/messaging"
         assert links["vet"]["link"] == "/dashboard/service-provider"
         assert await bell(db, TRAINER["id"]) == []
-        # Bell only: no email was asked for or recorded.
+        # Bell only: not emailed, even to a reader whose rules ask for it.
+        assert no_email == []
         assert await db[N.DELIVERY_COLLECTION].count_documents({}) == 0
-        dispatched = await db.task_events.find_one({"id": notices.event_id("m-retry")}, {"_id": 0})
-        assert "email" not in (dispatched.get("dispatched_channels") or [])
+        dispatched = await event_for(db, "m-retry")
+        assert dispatched["dispatched_channels"] == ["inbox"]
+    on_mongo(scenario)
+
+
+def test_the_subject_is_shown_as_the_inbox_shows_it(on_mongo):
+    async def scenario(db, inbox_lists):
+        secret = "cus_" + "A1b2C3d4E5f6G7h8"
+        row = message("m-redact", to_user_id="owner", participant_user_ids=["owner"], subject=f"Key {secret}")
+        await db.messages.insert_one(dict(row))
+        await notices.emit(db, row, TRAINER)
+        subject = (await event_for(db, "m-redact"))["payload_snapshot"]["subject"]
+        assert secret not in subject and subject == inbox.text(f"Key {secret}")
     on_mongo(scenario)
 
 

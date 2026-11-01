@@ -18,13 +18,18 @@ when the message is sent and again when the notice goes out:
 * staff through the staff Messaging page's rule (core/barn_scope
   .message_visible_to), for a message they are addressed by in a barn they
   belong to;
-* a service provider through their own messages list, which reads by id.
+* a service provider through their own messages list, which reads by id
+  behind the Premium messaging gate.
+
+The role, barn and workspace asked about are the ones the app would run
+their request with in the message's barn (core/active_barn), so someone who
+is an owner at home and a trainer elsewhere is asked as a trainer there.
 
 Only the people a message names are considered (never a whole barn or role),
 the sender is never told, and anyone the minor-communication rules held the
 message from is no longer named on it (core/minor_communication), so they
 are never told either. The notice names the sender as the inbox does and
-carries the subject only, never the body.
+carries the subject only, as the inbox shows it, never the body.
 """
 from __future__ import annotations
 
@@ -55,25 +60,27 @@ def addressees(message: Dict[str, Any]) -> List[str]:
     return sorted(named)
 
 
-async def _in_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:
-    """Their home barn, or a current facility membership there. Asked with
-    the user row as stored: a user with no membership rows is judged by a
-    membership built from that row, so it must not carry another barn."""
+async def _session(db, user: Dict[str, Any], barn_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The signed-in user as the app would run their request in this barn
+    (core/active_barn.apply_active_barn, which get_current_user calls): the
+    home barn as stored, or another barn with the role, workspace and
+    membership their current membership there gives. None where they do not
+    belong. A user with no membership rows is judged by a membership built
+    from their row, so it is never given another barn here."""
     if not barn_id:
-        return False
-    if (user.get("barn_id") or "primary") == barn_id:
-        return True
-    from core.message_recipients import current_facility_memberships
-    return bool(await current_facility_memberships(db, user, barn_id))
+        return None
+    from core.active_barn import apply_active_barn
+    session = dict(user)
+    try:
+        await apply_active_barn(db, session, barn_id)
+    except HTTPException:
+        return None
+    return session
 
 
-async def _participant_reads(db, user: Dict[str, Any], message: Dict[str, Any]) -> bool:
-    """The participant inbox's own checks, as if they had selected the
-    message's barn (which they can only do in a barn they belong to)."""
+async def _participant_reads(db, session: Dict[str, Any], message: Dict[str, Any]) -> bool:
+    """The participant inbox's own checks for this session."""
     from core import participant_inbox as inbox
-    if not await _in_barn(db, user, message.get("barn_id")):
-        return False
-    session = {**user, "barn_id": message.get("barn_id")}
     try:
         context = await inbox.current_context(db, session)
         if not context:
@@ -82,6 +89,19 @@ async def _participant_reads(db, user: Dict[str, Any], message: Dict[str, Any]) 
         return True
     except HTTPException:
         return False
+
+
+async def _provider_reads(db, user: Dict[str, Any]) -> bool:
+    """A provider's messages list reads by id what names them, behind the
+    Premium messaging gate (routes/provider_messaging; the non-raising half of
+    require_provider_capability)."""
+    from core.provider_entitlements import capability_granted, resolve_provider_entitlements
+    from core.provider_messaging import CAPABILITY
+    return capability_granted(await resolve_provider_entitlements(db, user), CAPABILITY)
+
+
+def _role(user: Dict[str, Any]) -> str:
+    return str(user.get("role") or "").strip().lower()
 
 
 async def readers(db, message: Dict[str, Any]) -> List[str]:
@@ -97,16 +117,20 @@ async def readers(db, message: Dict[str, Any]) -> List[str]:
     for user in await db.users.find({"id": {"$in": ids}}, {"_id": 0, "password_hash": 0}).to_list(len(ids)):
         if not principal_is_current(user):
             continue
-        role = str(user.get("role") or "").strip().lower()
-        if role in inbox.PARTICIPANT_ROLES:
-            admitted = await _participant_reads(db, user, message)
-        elif role in PROVIDER_ROLES:
-            admitted = True   # their messages list reads by id what names them (provider_messaging)
-        elif role in BARN_STAFF_ROLES:
-            admitted = (await _in_barn(db, user, message.get("barn_id"))
-                        and message_visible_to({**user, "barn_id": message.get("barn_id")}, message))
+        if _role(user) in PROVIDER_ROLES:
+            # Read from their own session, whichever barn the message is in.
+            admitted = await _provider_reads(db, user)
         else:
-            admitted = False
+            session = await _session(db, user, message.get("barn_id"))
+            role = _role(session or {})
+            if not session:
+                admitted = False
+            elif role in inbox.PARTICIPANT_ROLES:
+                admitted = await _participant_reads(db, session, message)
+            elif role in BARN_STAFF_ROLES:
+                admitted = message_visible_to(session, message)
+            else:
+                admitted = False
         if admitted:
             out.append(user["id"])
     return sorted(out)
@@ -122,7 +146,7 @@ async def current_readers(db, event: Dict[str, Any]) -> List[str]:
 async def emit(db, message: Dict[str, Any], sender: Dict[str, Any]) -> Optional[str]:
     """One notice event per message (a retried send adds nothing). Returns its
     id, or None when no one but the sender can read the message."""
-    from core.participant_inbox import safe_name
+    from core.participant_inbox import safe_name, text
     audience = await readers(db, message)
     if not audience:
         return None
@@ -133,7 +157,7 @@ async def emit(db, message: Dict[str, Any], sender: Dict[str, Any]) -> Optional[
         "actor_user_id": message.get("from_user_id"), "subject_horse_ids": [message["horse_id"]] if message.get("horse_id") else [],
         "recipient_user_ids": audience,
         "payload_snapshot": {"title": f"New message from {safe_name(sender.get('full_name'))}",
-                             "subject": str(message.get("subject") or "")[:MAX_SUBJECT] or "New message",
+                             "subject": text(message.get("subject"))[:MAX_SUBJECT] or "New message",
                              "message_id": message["id"], "conversation_id": message["id"], "priority": "routine"},
     }
     await db.task_events.update_one({"id": eid}, {"$setOnInsert": event}, upsert=True)
