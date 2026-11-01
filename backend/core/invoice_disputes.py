@@ -129,7 +129,8 @@ def view(row: Dict[str, Any]) -> Dict[str, Any]:
     """What either side reads: the case, never the payer's payment method or anything beyond the
     invoice they both already see."""
     keys = ("id", "kind", "status", "barn_invoice_id", "disputed_lines", "claimed_amount_cents", "reason",
-            "evidence", "responses", "outcome", "created_at", "updated_at", "closed_at", "closed_by_role", "version")
+            "evidence", "responses", "outcome", "platform_review", "created_at", "updated_at", "closed_at",
+            "closed_by_role", "version")
     return {key: row.get(key) for key in keys}
 
 
@@ -250,7 +251,10 @@ def _adjustment(invoice: Dict[str, Any], row: Dict[str, Any], entry_id: Any) -> 
 async def close(db, user: Dict[str, Any], invoice: Dict[str, Any], case_id: str, body: Dict[str, Any], *,
                 by: str = "issuer") -> Dict[str, Any]:
     """Close with an outcome. ``by`` is "issuer" (authority checked by the caller) or "platform"
-    (a platform admin, for an unauthorized-payment report only)."""
+    (a platform admin, for an unauthorized-payment report only).
+
+    The issuer is never the sole judge of an unauthorized-payment report (lead, 1 Nov): its close
+    resolves the case but leaves the platform review open, and only a platform admin closes that."""
     row = await issuer_case(db, case_id, invoice)
     if by == "platform" and row.get("kind") != "unauthorized_payment_report":
         raise HTTPException(403, "A platform review closes only an unauthorized-payment report")
@@ -261,11 +265,48 @@ async def close(db, user: Dict[str, Any], invoice: Dict[str, Any], case_id: str,
     at = _now()
     outcome = {"result": result, "note": note, "by_user_id": user["id"], "by": by, "at": at,
                **({"adjustment": _adjustment(invoice, row, body.get("adjustment_entry_id"))} if result == "adjusted" else {})}
+    if by == "platform" and row.get("status") == "resolved":
+        return await _close_review_after_issuer(db, row, invoice, outcome)
     done = await _apply(db, row, {"$set": {"status": "resolved", "outcome": outcome, "barn_invoice_hold": False,
                                            "closed_at": at, "closed_by_role": by, "updated_at": at},
                                   "$push": {"events": {"type": "closed", "actor": by, "at": at, "result": result}}})
-    await _close_review(db, row, at, by=by)
+    if by == "platform":
+        await _close_review(db, row, at, by=by)
+    elif row.get("kind") == "unauthorized_payment_report":
+        try:  # informational for the reviewer; the case is already resolved, so a failure must not undo that
+            await db[REVIEWS].update_one({"_id": row["id"], "state": "needs_review"},
+                                         {"$set": {"issuer_outcome": result, "issuer_closed_at": at}})
+        except Exception:
+            logger.exception("invoice dispute %s: issuer outcome not noted on its review", row["id"])
     await _notify(db, done, invoice, to="payer", event="closed")
+    return view(done)
+
+
+async def _close_review_after_issuer(db, row: Dict[str, Any], invoice: Dict[str, Any],
+                                     outcome: Dict[str, Any]) -> Dict[str, Any]:
+    """The platform decides a report the issuer already resolved. The issuer's outcome stays as
+    recorded; the platform's is added beside it and both sides are told.
+
+    If an earlier close recorded the platform's decision on the case but stopped before closing the
+    review, a retry finishes that recorded decision rather than refusing for good."""
+    from core import dispute_cases
+    review = await db[REVIEWS].find_one({"_id": row["id"]}, {"_id": 0, "state": 1})
+    if (review or {}).get("state") != "needs_review":
+        raise HTTPException(409, "This review is already closed")
+    at = outcome["at"]
+    if not row.get("platform_review"):
+        changed = await db[dispute_cases.COLLECTION].update_one(
+            {"id": row["id"], "version": row["version"], "status": "resolved", "platform_review": None},
+            {"$set": {"platform_review": outcome, "updated_at": at}, "$inc": {"version": 1},
+             "$push": {"events": {"type": "platform_review_closed", "actor": "platform", "at": at, "result": outcome["result"]}}})
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This dispute changed; review its current state")
+    else:
+        at = row["platform_review"]["at"]
+    await _close_review(db, row, at, by="platform")
+    done = await _current(db, row["id"])
+    await _notify(db, done, invoice, to="payer", event="review_closed")
+    await _notify(db, done, invoice, to="issuer", event="review_closed")
     return view(done)
 
 
@@ -296,10 +337,23 @@ async def cases_for_invoice(db, invoice_id: str, *, payer_user_id: Optional[str]
 
 
 async def _notify(db, row: Dict[str, Any], invoice: Dict[str, Any], *, to: str, event: str) -> None:
-    """Neutral notices (BPF-REQ-056): the issuer when a case opens, the payer when it is answered or closed."""
+    """Neutral notices (BPF-REQ-056): the issuer when a case opens, the payer when it is answered or closed,
+    and both when the platform closes its review of a report the issuer already resolved."""
     label = f"invoice {invoice.get('invoice_number') or invoice['id']}"
     amount = f"${(row.get('claimed_amount_cents') or 0) / 100:,.2f}"
-    if to == "issuer":
+    if event == "review_closed":
+        result = "no change" if (row.get("platform_review") or {}).get("result") == "no_change" else "adjusted"
+        summary = f"The platform review of the unauthorized-payment report on {label} was closed: {result}."
+        link = "/billing"
+        if to == "issuer":
+            try:
+                people = await issuer_people(db, invoice)
+            except Exception:  # the review is already closed; a lookup failure must not turn it into an error
+                logger.exception("invoice dispute %s: issuer lookup for the notice failed", row["id"])
+                people = []
+        else:
+            people = [row["payer_user_id"]]
+    elif to == "issuer":
         try:
             people = await issuer_people(db, invoice)
         except Exception:  # the case is already recorded; a lookup failure must not turn it into an error
