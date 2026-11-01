@@ -28,7 +28,6 @@ const ROLE_CARDS = [
     blurb: "Build a horse ledger and passport with care records, appointments, documents, reminders, and shared updates.",
     image: ownerJpg,
     imageWebp: ownerWebp,
-    span: "md:col-span-3",
   },
   {
     id: "barn_owner",
@@ -36,7 +35,6 @@ const ROLE_CARDS = [
     blurb: "Run a facility workspace for horses, stalls, staff tasks, owner updates, billing, and records.",
     image: barnJpg,
     imageWebp: barnWebp,
-    span: "md:col-span-3",
   },
   {
     id: "service_provider",
@@ -44,7 +42,6 @@ const ROLE_CARDS = [
     blurb: "Create a reviewed profile for vet, farrier, bodywork, and care services with scoped client access.",
     image: providerJpg,
     imageWebp: providerWebp,
-    span: "md:col-span-2",
   },
   {
     id: "trainer",
@@ -52,7 +49,6 @@ const ROLE_CARDS = [
     blurb: "Start with reviewed trainer intake, assigned-horse visibility, training notes, plans, and lesson workflows.",
     image: trainerJpg,
     imageWebp: trainerWebp,
-    span: "md:col-span-2",
   },
 ];
 
@@ -508,12 +504,12 @@ export default function Landing() {
             Four public paths. Invitation-only barn roles.
           </h2>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-6 gap-5 md:gap-6">
+        <div className="grid grid-cols-1 gap-5 md:gap-6">
           {ROLE_CARDS.map((card) => (
             <button
               key={card.id}
               onClick={() => goToEnrollment(card.id)}
-              className={`group relative overflow-hidden text-left ${card.span} col-span-1 bg-equine-navy/60 hover:bg-equine-navy border border-white/5 hover:border-equine-lavenderSoft/40 transition-all duration-500 rounded-2xl min-h-[280px] flex flex-col justify-end p-6 md:p-7`}
+              className="group relative overflow-hidden text-left bg-equine-navy/60 hover:bg-equine-navy border border-white/5 hover:border-equine-lavenderSoft/40 transition-all duration-500 rounded-2xl min-h-[300px] md:min-h-[340px] flex flex-col justify-center p-7 md:p-10"
               data-testid={`role-card-${card.id}`}
             >
               <picture className="contents">
@@ -524,15 +520,15 @@ export default function Landing() {
                   className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"
                 />
               </picture>
-              {/* Bottom-weighted scrim: a dark bed under the caption, clearing
-                  to 12% at the top so the photograph reads. The previous
-                  fully opaque `from-equine-navyDeep` stop hid the photograph
-                  completely along the bottom of every card. Tuned against the
-                  narrowest case, a 208px card at 768px wide, which crops these
-                  landscape photographs hardest; measured over all four images
-                  at 375 / 768 / 1024 / 1440 the labels and captions clear AA
-                  at every one. */}
-              <div className="absolute inset-0 bg-gradient-to-t from-equine-navyDeep/[0.98] via-equine-navyDeep/[0.91] via-[60%] to-equine-navyDeep/[0.12]" />
+              {/* The card is a full-width band, so its scrim runs left to
+                  right like the hero's: a dark bed under the caption, opening
+                  on the right where these landscape photographs have room to
+                  read. It only clears to transparent from `lg` up - below
+                  that the caption spans most of the card and there is no open
+                  side to give back. Measured over all four images at
+                  375 / 768 / 1024 / 1440 / 1920, every label, caption and
+                  call to action clears WCAG AA. */}
+              <div className="absolute inset-0 bg-gradient-to-r from-equine-navyDeep/[0.94] via-equine-navyDeep/[0.88] lg:via-equine-navyDeep/[0.84] via-[62%] lg:via-[55%] to-equine-navyDeep/[0.88] lg:to-transparent" />
               {/* Square brand mark as a quiet texture behind the caption.
                   Decorative, so it is hidden from assistive technology and
                   takes no pointer events. */}
@@ -540,13 +536,10 @@ export default function Landing() {
                 <Logo variant="icon" tone="dark" size={64} linkTo={null} />
               </div>
               <div className="relative">
-                {/* 24px until `lg`: between 768 and 1023 a md:col-span-2 card is only
-                    208px wide, where a 30px label wrapped to three lines and
-                    climbed into the light top of the scrim. */}
-                <div className="font-display text-2xl lg:text-3xl text-white group-hover:text-equine-lavenderSoft transition-colors">
+                <div className="font-display text-2xl md:text-3xl text-white group-hover:text-equine-lavenderSoft transition-colors">
                   {card.label}
                 </div>
-                <div className="mt-2 text-[13.5px] text-white/65 leading-relaxed max-w-xs">{card.blurb}</div>
+                <div className="mt-3 text-[14px] text-white/65 leading-relaxed max-w-md xl:max-w-lg">{card.blurb}</div>
                 <div className="mt-5 inline-flex items-center gap-1.5 text-[12px] tracking-wide text-white/80 group-hover:text-equine-lavenderSoft transition-colors">
                   Join as {card.label} <ArrowRight className="w-3.5 h-3.5" />
                 </div>
