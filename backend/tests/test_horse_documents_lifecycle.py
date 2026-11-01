@@ -29,7 +29,10 @@ def test_request_decline_correction_and_revocation(client, world):  # noqa: F811
     assert client.get(f"/api/horses/{hid}/documents", headers=mgr).json()["can_request"] is True
 
     # the owner's CVI upload fulfils the request and the managers are told
-    cvi = _upload(client, owner, hid, kind="cvi", expires_at="2026-12-01")
+    # Relative to today, well outside the 30-day expiring-soon window (a fixed
+    # "2026-12-01" turned expiring_soon on 1 Nov 2026 and failed every gate).
+    cvi_expires = (datetime.now(timezone.utc) + timedelta(days=200)).date().isoformat()
+    cvi = _upload(client, owner, hid, kind="cvi", expires_at=cvi_expires)
     assert cvi["request_id"] == rid and cvi["expiry_state"] == "valid"
     assert db.horse_document_requests.find_one({"id": rid})["status"] == "fulfilled"
     assert db.notifications.count_documents({"event_type": "document.request_fulfilled"}) >= 1
