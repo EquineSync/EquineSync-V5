@@ -38,7 +38,7 @@ async def _horses(db, horse_ids) -> Dict[str, Dict[str, Any]]:
     ids = sorted({h for h in horse_ids if h})
     if not ids:
         return {}
-    return {h["id"]: h for h in await db.horses.find({"id": {"$in": ids}}, {"_id": 0}).to_list(len(ids))}
+    return {h["id"]: h for h in await db.horses.find({"id": {"$in": ids}}, {"_id": 0}).to_list(None)}
 
 
 async def _document_requested(db, items, user) -> Dict[str, bool]:
@@ -47,7 +47,7 @@ async def _document_requested(db, items, user) -> Dict[str, bool]:
     from core import horse_documents as docs
     ids = _event_ids(items)
     rows = {r["id"]: r for r in await db[docs.REQUESTS_COLLECTION].find(
-        {"id": {"$in": ids}}, {"_id": 0, "id": 1, "status": 1, "horse_id": 1}).to_list(len(ids) or 1)}
+        {"id": {"$in": ids}}, {"_id": 0, "id": 1, "status": 1, "horse_id": 1}).to_list(None)}
     horses = await _horses(db, [r.get("horse_id") for r in rows.values() if r.get("status") == "open"])
     out = {}
     for n in items:
@@ -65,7 +65,7 @@ async def _care_help_requested(db, items, user) -> Dict[str, bool]:
     from core import care_help
     ids = _event_ids(items)
     rows = {r["id"]: r for r in await db[care_help.REQUESTS].find(
-        {"_id": {"$in": ids}}, {"_id": 0}).to_list(len(ids) or 1)}
+        {"_id": {"$in": ids}}, {"_id": 0}).to_list(None)}
     out = {}
     for n in items:
         row = rows.get(n.get("event_id"))
@@ -98,7 +98,7 @@ async def _break_glass_review_overdue(db, items, user) -> Dict[str, bool]:
         return {n["id"]: False for n in items}
     ids = _event_ids(items)
     rows = {r["id"]: r for r in await db[break_glass.COLLECTION].find(
-        {"id": {"$in": ids}}, {"_id": 0, "id": 1, "review_status": 1}).to_list(len(ids) or 1)}
+        {"id": {"$in": ids}}, {"_id": 0, "id": 1, "review_status": 1}).to_list(None)}
     return {n["id"]: (rows.get(n.get("event_id")) or {}).get("review_status") == break_glass.REVIEW_PENDING
             for n in items}
 
@@ -111,8 +111,10 @@ async def _provider_succession_requested(db, items, user) -> Dict[str, bool]:
     from core import provider_succession as ps
     from core.leasee_grants import is_owner_of
     ids = _event_ids(items)
+    # Uncapped: every horse in a handover shares its succession id, so one
+    # handover can hold more rows than notifications (all are this reader's).
     rows = await db[ps.REQUESTS].find({"succession_id": {"$in": ids}, "owner_user_id": user.get("id")},
-                                      {"_id": 0}).to_list(max(len(ids) * 100, 1))
+                                      {"_id": 0}).to_list(None)
     pending = [r for r in rows if ps.request_status(r) == ps.PENDING]
     horses = await _horses(db, [r.get("horse_id") for r in pending])
     owned = [r for r in pending if is_owner_of(user, horses.get(r.get("horse_id")) or {})]
@@ -141,6 +143,7 @@ async def annotate(db, items: List[Dict[str, Any]], user: Optional[Dict[str, Any
     for n in items:
         if n.get("event_type") in RESOLVERS and n.get("id"):
             by_type[n["event_type"]].append(n)
+    # A tracked notification with no id cannot be answered for: it says no.
     answers: Dict[str, bool] = {}
     for event_type, group in by_type.items():
         try:
@@ -148,7 +151,7 @@ async def annotate(db, items: List[Dict[str, Any]], user: Optional[Dict[str, Any
         except Exception:
             logger.exception("action state unreadable for %d %s notifications", len(group), event_type)
             answers.update({n["id"]: False for n in group})
-    return [{**n, "action_needed": bool(answers.get(n["id"]))} if n.get("event_type") in RESOLVERS and n.get("id") else n
+    return [{**n, "action_needed": bool(n.get("id") and answers.get(n["id"]))} if n.get("event_type") in RESOLVERS else n
             for n in items]
 
 

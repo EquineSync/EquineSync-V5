@@ -245,3 +245,27 @@ def test_two_hundred_notifications_cost_at_most_two_reads_per_type(on_mongo):
         needed = {n["id"] for n in annotated if n["action_needed"]}
         assert len(needed) == 100 and all(int("".join(c for c in nid.split("-")[1] if c.isdigit())) % 2 == 0 for nid in needed)
     on_mongo(scenario)
+
+
+def test_a_handover_with_more_horses_than_any_cap_answers_for_every_one(on_mongo):
+    """All horses in a handover share its id: one batch must read every row, not the first hundred."""
+    async def scenario(db, as_):
+        await db.horses.insert_many([{"id": f"h{i}", "barn_id": "barn-a", "owner_id": "own1"} for i in range(150)])
+        await db.provider_succession_requests.insert_many([
+            {"id": f"r{i}", "succession_id": "s1", "horse_id": f"h{i}", "owner_user_id": "own1", "status": "pending"}
+            for i in range(150)])
+        notes = [note(f"n{i}", OWNER, "provider_succession.requested", "s1", subject_horse_ids=[f"h{i}"]) for i in range(150)]
+        annotated = await actions.annotate(db, notes, OWNER)
+        assert sum(1 for n in annotated if n["action_needed"]) == 150
+    on_mongo(scenario)
+
+
+def test_duplicate_event_ids_each_get_their_own_answer(on_mongo):
+    async def scenario(db, as_):
+        await db.horses.insert_one({"id": "h1", "barn_id": "barn-a", "owner_id": "own1"})
+        await db.horse_document_requests.insert_one({"id": "req", "horse_id": "h1", "status": "open"})
+        notes = [note("a", OWNER, "document.requested", "req"), note("b", OWNER, "document.requested", "req"),
+                 {**note("c", OWNER, "document.requested", "req"), "id": None}]
+        annotated = await actions.annotate(db, notes, OWNER)
+        assert [n["action_needed"] for n in annotated] == [True, True, False]   # no id: cannot be answered for
+    on_mongo(scenario)
