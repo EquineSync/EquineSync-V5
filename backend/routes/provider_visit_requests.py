@@ -4,9 +4,11 @@ and a response deadline (FF-26-R003). See core/provider_visit_requests.py.
 All routes 404 unless ``PROVIDER_FEATURES`` names ``visit_requests``.
 
 The horse's owner, or the barn's management:
-  POST /provider-visit-requests
+  POST /provider-visit-requests                              optional operation_id; source (management only)
   GET  /me/provider-visit-requests
-  POST /me/provider-visit-requests/{request_id}/withdraw
+  GET  /provider-visit-requests/{request_id}                 the requester, or any of the barn's management
+                                                             for a request its management made
+  POST /me/provider-visit-requests/{request_id}/withdraw     likewise
 
 The provider:
   GET  /service-provider/visit-requests
@@ -34,6 +36,8 @@ class RequestIn(BaseModel):
     preferred_timing: Dict[str, Any]
     respond_by: str = Field(..., max_length=40)
     note: Optional[str] = Field(None, max_length=4000)
+    operation_id: Optional[str] = Field(None, max_length=120)
+    source: Optional[Dict[str, Any]] = None
 
 
 class AcceptIn(BaseModel):
@@ -62,12 +66,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/provider-visit-requests", status_code=201, dependencies=gated)
     async def create(body: RequestIn, request: Request, user=Depends(get_current_user)):
         row = await vr.create(db, user, body.model_dump())
-        await _audit("created", user, request, row)
+        if not row.get("replayed"):   # a retry under the same operation_id was recorded the first time
+            await _audit("created", user, request, row)
         return row
 
     @router.get("/me/provider-visit-requests", dependencies=gated)
     async def mine(user=Depends(get_current_user)):
         return {"items": await vr.mine(db, user)}
+
+    @router.get("/provider-visit-requests/{request_id}", dependencies=gated)
+    async def get_one(request_id: str, user=Depends(get_current_user)):
+        return await vr.get(db, user, request_id)
 
     @router.post("/me/provider-visit-requests/{request_id}/withdraw", dependencies=gated)
     async def withdraw(request_id: str, request: Request, user=Depends(get_current_user)):
