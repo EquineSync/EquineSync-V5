@@ -45,8 +45,8 @@ export const BUSINESS_PROOF_SIGNALS = [
 
 export const BUSINESS_STATUS = {
   visible_now: "Visible now",
-  provider_required: "Provider required",
-  gated: "Gated",
+  provider_required: "Needs setup",
+  gated: "Not yet available",
   planned: "Planned",
 };
 

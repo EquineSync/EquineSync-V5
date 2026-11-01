@@ -78,7 +78,7 @@ export default function OwnerUpdates() {
         <div className="flex items-start gap-3">
           <Upload className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
           <div className="text-[13px] text-equine-inkMuted leading-relaxed">
-            Media records are provider-required. This page tracks media URLs and owner-visibility metadata until live object storage credentials are configured.
+            Photos and video aren't switched on yet. For now this page keeps a record of each update and who can see it.
           </div>
         </div>
       </Card>

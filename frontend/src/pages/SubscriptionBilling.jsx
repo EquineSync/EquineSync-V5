@@ -320,7 +320,7 @@ function SubscriptionBillingWorkspace() {
         </Card>
       )}
 
-      <BusinessReadinessPanel title="Plan Fit & Billing Proof" testid="subscription-business-readiness" />
+      <BusinessReadinessPanel title="Plan and billing status" testid="subscription-business-readiness" />
 
       {/* RESUME CTA — primary placement when the subscription is canceled,
           past_due, unpaid, or incomplete_expired. Soft-warn, not blocking. */}
