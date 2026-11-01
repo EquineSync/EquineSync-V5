@@ -414,7 +414,7 @@ function App() {
               <Route path="/feed" element={permit(<Feed />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/inventory" element={permit(<Inventory />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/supply-inventory" element={<Navigate to="/inventory" replace />} />
-              <Route path="/equipment" element={permit(<Equipment />, ROLE_GROUPS.operations)} />
+              <Route path="/equipment" element={permit(<Equipment />, ROLE_GROUPS.equipment)} />
               <Route path="/health-reminders" element={permit(<HealthReminders />, ROLE_GROUPS.care)} />
               <Route path="/health-documents" element={permit(<HealthDocuments />, ROLE_GROUPS.care)} />
               <Route path="/health-care-logs" element={permit(<HealthCareLogs />, ROLE_GROUPS.care)} />

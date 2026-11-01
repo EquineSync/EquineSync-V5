@@ -89,7 +89,7 @@ export function MaintenanceHome() {
   if (caps === null) return <p className="text-sm text-equine-inkMuted">Checking whether maintenance is available…</p>;
   if (!caps.enabled) {
     // Switched off: /maintenance stays the Equipment page it has always been.
-    return ROLE_GROUPS.operations.includes(user?.role) ? <Equipment /> : <Navigate to="/" replace />;
+    return ROLE_GROUPS.equipment.includes(user?.role) ? <Equipment /> : <Navigate to="/" replace />;  // as /equipment
   }
   return <MaintenanceWork caps={caps} />;
 }
