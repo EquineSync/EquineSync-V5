@@ -37,6 +37,7 @@ module.exports = {
           icy:         '#A7B7E7',  // icy blue (primary accent)
           icyLight:    '#C2CDEC',  // light icy blue
           ice:         '#DCEEFA',  // ice blue (approved accent alias)
+          glacier:     '#BCC9D6',  // Glacier Silver Blue (Approved Brand Color System; sidebar options alternative)
           lilac:       '#B8AECF',  // smoky lilac (approved accent alias)
           lavender:    '#D8D2E3',  // frosted lavender gray (approved accent alias)
           lavenderSoft:'#C7B6D9',  // dusty lavender
