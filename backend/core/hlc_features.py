@@ -17,6 +17,8 @@ INBOX_GMAIL = "inbox_gmail"
 # FF-07-R004 gap 3: a transfer holds the previous owner's grants for the new
 # owner's review (core/transfer_grant_review.py).
 TRANSFER_GRANT_REVIEW = "transfer_grant_review"
+# FF-06-R004: the passport projection read (core/horse_passport_projection.py).
+PASSPORT_PROJECTION = "passport_projection"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

@@ -12,6 +12,7 @@ import { BookOpen, GitMerge, History } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
+import HorsePassportView from "./HorsePassportView";
 
 const FIELD_LABELS = {
   name: "Name", breed: "Breed", color: "Color", age: "Age", height_hands: "Height (hands)", microchip_number: "Microchip number",
@@ -50,6 +51,7 @@ export default function HorseIdentityPanel({ horseId, onChanged }) {
         <IdentityCard horse={data.horse} fields={data.identity_fields} />
         <PassportCard key={`${horseId}-PassportCard`} horseId={horseId} passport={data.passport} onSaved={changed} disabled={merged} />
       </div>
+      <HorsePassportView horseId={horseId} purpose="owner_view" />
       <CorrectionsCard key={`${horseId}-CorrectionsCard`} horseId={horseId} horse={data.horse} fields={data.identity_fields} corrections={data.corrections} onSaved={changed} disabled={merged} />
       <ReconcileCard key={`${horseId}-ReconcileCard`} horseId={horseId} horse={data.horse} candidates={data.duplicate_candidates} mergedFrom={data.merged_from} horses={horses} onSaved={changed} disabled={merged} />
     </div>
