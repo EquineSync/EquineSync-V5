@@ -24,6 +24,7 @@ Every write is audited and appended to the row's own history.
 """
 from __future__ import annotations
 from core.access_editor_commands import notify_final, notify_final_batch, acknowledge_noop
+from core.access_editor_commands import CURRENT as command_identity
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -163,7 +164,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # ---- grant -----------------------------------------------------------------------------
 
     @router.post("/horses/{horse_id}/ledger-access/review")
-    async def review_ledger_grant(horse_id: str, body: LedgerGrantIn, user=Depends(get_current_user)):
+    async def review_ledger_grant(horse_id: str, body: LedgerGrantIn, request: Request,
+                                  user=Depends(get_current_user)):
         """FF-07-R003: what granting this access would issue, before it is
         issued. Writes nothing. Issue it by sending the same terms with this
         projection_version to POST .../ledger-access."""
@@ -172,7 +174,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                             user_projection=USER_PROJECTION, now=_now())
         except hlg.ShareRefused as exc:
             raise HTTPException(exc.status, exc.detail) from None
-        return await hlg.review_share(db, checked)
+        review = await hlg.review_share(db, checked)
+        await hlg.record_review(user=user, checked=checked, review=review, request=request)
+        return review
 
     @router.post("/horses/{horse_id}/ledger-access")
     async def create_ledger_grant(horse_id: str, body: LedgerGrantIn, request: Request,
@@ -180,12 +184,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         try:
             checked = await hlg.check_share(db, horse_id=horse_id, user=user, body=body.model_dump(),
                                             user_projection=USER_PROJECTION, now=_now())
-            review = await hlg.require_reviewed(db, checked, body.projection_version)
+            if command_identity.get() is None:
+                review = await hlg.require_reviewed(db, checked, body.projection_version)
+            else:
+                # The editor command's before-claim check already composed the
+                # view and matched this version in this request; composing again
+                # after the claim could only turn a record landing in between
+                # into a held attempt.
+                review = {"purpose": checked["purpose"], "projection_version": body.projection_version,
+                          "generated_at": hlg.iso(_now())}
         except hlg.ShareRefused as exc:
             raise HTTPException(exc.status, exc.detail) from None
         horse, kind, grantee = checked["horse"], checked["kind"], checked["grantee"]
         doc = await hlg.grant(db, horse=horse, grantor=user, grantor_kind=kind, category=body.category,
-                              grantee=grantee, grantee_email=body.email, redactions=checked["redactions"],
+                              grantee=grantee, grantee_email=checked["email"], redactions=checked["redactions"],
                               ends_at=checked["ends_at"], note=body.note, request=request, review=review)
         if grantee:
             await notify_final(

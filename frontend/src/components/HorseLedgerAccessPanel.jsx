@@ -44,9 +44,11 @@ function ShareReview({ review, muted, text }) {
   return (
     <div className="space-y-2 text-[12.5px]" data-testid="ledger-share-review">
       <div className={text}>
-        {review.recipient?.has_account
-          ? `${review.recipient.full_name || review.recipient.user_id} (${nice(review.recipient.role)})`
-          : `${review.recipient?.email} (no account yet)`}
+        {!review.recipient?.has_account
+          ? `${review.recipient?.email} (no account yet)`
+          : review.recipient.full_name
+            ? `${review.recipient.full_name} (${nice(review.recipient.role)})`
+            : review.recipient.email || review.recipient.user_id}
         {" · "}{review.category_label}
       </div>
       {!review.recipient?.has_account && <div className={muted}>{review.recipient?.note}</div>}

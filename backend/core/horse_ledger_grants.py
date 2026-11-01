@@ -589,6 +589,13 @@ LIVE_VIEW_NOTE = ("The recipient sees these records as they stand when they open
                   "is included too.")
 
 
+# The body fields a share reads, with their limits: anything else in their
+# place (a number, a list, an operator object) is refused before any query.
+SHARE_TEXT_FIELDS = {"category": 40, "user_id": 128, "email": 254, "ends_at": 64, "note": 500,
+                     "purpose": PURPOSE_MAX, "projection_version": 80}
+REDACTIONS_MAX = 20
+
+
 class ShareRefused(Exception):
     """A share that cannot be reviewed or issued as asked (status, detail)."""
 
@@ -608,6 +615,14 @@ async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str
     from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
                                           membership_status_for_user)
     current = now or now_utc()
+    for field, limit in SHARE_TEXT_FIELDS.items():
+        value = body.get(field)
+        if value is not None and (not isinstance(value, str) or len(value) > limit):
+            raise ShareRefused(422, f"{field} must be text of at most {limit} characters")
+    redactions_in = body.get("redactions")
+    if redactions_in is not None and (not isinstance(redactions_in, list) or len(redactions_in) > REDACTIONS_MAX
+                                      or not all(isinstance(r, str) for r in redactions_in)):
+        raise ShareRefused(422, "redactions must be a list of redaction names")
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
     if not horse or (horse.get("barn_id") != user.get("barn_id") and not is_owner_of(user, horse)):
         raise ShareRefused(404, "Horse not found")
@@ -628,7 +643,7 @@ async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str
     purpose = purpose.strip() if isinstance(purpose, str) else ""
     if not PURPOSE_MIN <= len(purpose) <= PURPOSE_MAX:
         raise ShareRefused(422, f"Say what this access is for ({PURPOSE_MIN} to {PURPOSE_MAX} characters).")
-    ends_at = body.get("ends_at")
+    ends_at = body.get("ends_at") or None
     if ends_at:
         parsed = parse_iso(ends_at)
         if not parsed:
@@ -701,10 +716,18 @@ async def review_share(db, checked: Dict[str, Any]) -> Dict[str, Any]:
                                                          "redactions": checked["redactions"]})
     terms = share_terms(checked)
     grantee = checked.get("grantee")
-    recipient = ({"user_id": grantee.get("id"), "full_name": grantee.get("full_name"), "role": grantee.get("role"),
-                  "has_account": True} if grantee else
-                 {"email": checked.get("email"), "has_account": False,
-                  "note": "No account has this email yet. The access waits until that person joins the barn."})
+    if grantee and grantee.get("barn_id") and grantee.get("barn_id") == horse.get("barn_id"):
+        # A member of the horse's own barn is named as the barn already knows them.
+        recipient = {"user_id": grantee.get("id"), "full_name": grantee.get("full_name"), "role": grantee.get("role"),
+                     "has_account": True}
+    elif grantee:
+        # Anyone else is named only by what the grantor typed: a review is not a
+        # way to look up a stranger's name or role.
+        recipient = {"user_id": grantee.get("id") if not checked.get("email") else None,
+                     "email": checked.get("email"), "has_account": True}
+    else:
+        recipient = {"email": checked.get("email"), "has_account": False,
+                     "note": "No account has this email yet. The access waits until that person joins the barn."}
     return {"horse_id": horse.get("id"), "horse_name": horse.get("name"), "recipient": recipient,
             "category": checked["category"], "category_label": CATEGORY_LABELS.get(checked["category"]),
             "purpose": checked["purpose"], "redactions": list(checked["redactions"]),
@@ -714,6 +737,17 @@ async def review_share(db, checked: Dict[str, Any]) -> Dict[str, Any]:
             "listing_requirement": listing_requirement(checked["category"]),
             "projection": projection, "projection_version": projection_version(terms, projection),
             "generated_at": projection["generated_at"]}
+
+
+async def record_review(*, user: Dict[str, Any], checked: Dict[str, Any], review: Dict[str, Any], request=None) -> None:
+    """Every review is audited (by shape: who it named, never the records shown)."""
+    grantee, email = checked.get("grantee") or {}, checked.get("email")
+    await audit.record(
+        action="ledger_grant.reviewed", user=user, request=request, barn_id=checked["horse"].get("barn_id"),
+        resource_type="horse", resource_id=checked["horse"].get("id"),
+        metadata={"category": checked["category"], "grantee_user_id": grantee.get("id"),
+                  "grantee_email_domain": email.split("@")[-1] if email else None,
+                  "redactions": list(checked["redactions"]), "projection_version": review["projection_version"]})
 
 
 async def require_reviewed(db, checked: Dict[str, Any], version: Optional[str]) -> Dict[str, Any]:

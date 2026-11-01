@@ -47,7 +47,8 @@ def test_the_review_shows_everything_the_grant_would_issue_and_writes_nothing(_q
     r = _review(db, redactions=["owner_identity"])
     assert r.status_code == 200, r.text
     review = r.json()
-    assert review["recipient"] == {"user_id": "vet-1", "full_name": "Vic", "role": "veterinarian", "has_account": True}
+    # Vic's account is in another barn: named only by what the grantor typed.
+    assert review["recipient"] == {"user_id": "vet-1", "email": None, "has_account": True}
     assert review["category"] == "provider" and review["purpose"] == SHARE["purpose"]
     assert review["redactions"] == ["owner_identity"] and review["redacted_fields"]
     assert review["ends_at"] is None and review["duration"] == "open-ended"
@@ -58,8 +59,12 @@ def test_the_review_shows_everything_the_grant_would_issue_and_writes_nothing(_q
     assert projection["sections"]["medications"] == {"shown": 1, "truncated": False, "cap": 200}
     assert not any(f in projection["identity"] for f in review["redacted_fields"])
     assert review["projection_version"].startswith("lpv1:") and review["generated_at"] == projection["generated_at"]
-    # Nothing issued, nobody told, nothing audited.
-    assert db.horse_access_grants.rows == [] and db.notifications.rows == [] and _quiet_audit == []
+    # Nothing issued, nobody told; the review itself is audited by shape only.
+    assert db.horse_access_grants.rows == [] and db.notifications.rows == []
+    assert [a["action"] for a in _quiet_audit] == ["ledger_grant.reviewed"]
+    meta = _quiet_audit[0]["metadata"]
+    assert meta["grantee_user_id"] == "vet-1" and meta["projection_version"] == review["projection_version"]
+    assert "Bute" not in str(_quiet_audit) and SHARE["purpose"] not in str(_quiet_audit)
     assert "vet-1" not in (fd27._horse(db).get(hlg.HORSE_FIELD) or [])
 
 
@@ -151,3 +156,46 @@ def test_system_grants_need_no_review():
                                 grantee={"id": "vet-1", "email": "vet@x.test"}, grantee_email=None, redactions=[],
                                 ends_at=None, note=None))
     assert doc["status"] == "active" and doc["purpose"] is None and doc["projection_version"] is None
+
+
+def test_a_member_of_the_horses_barn_is_named_and_an_outsider_is_not():
+    db = fd27._db()
+    db.users.rows.append({"id": "vet-home", "role": "veterinarian", "barn_id": "barn-1", "email": "home@x.test",
+                          "full_name": "Hana"})
+    home = _review(db, user_id="vet-home").json()["recipient"]
+    assert home == {"user_id": "vet-home", "full_name": "Hana", "role": "veterinarian", "has_account": True}
+    away = _review(db, user_id=None, email="VET@x.test").json()["recipient"]
+    assert away == {"user_id": None, "email": "vet@x.test", "has_account": True}
+
+
+@pytest.mark.parametrize("bad", [
+    {"user_id": {"$regex": "^v"}}, {"user_id": {"$ne": None}}, {"email": {"$gt": ""}, "user_id": None},
+    {"redactions": [1]}, {"redactions": "owner_identity"}, {"purpose": ["x"]}, {"ends_at": 5},
+    {"projection_version": {"$exists": True}}, {"note": "x" * 501},
+])
+def test_a_wrongly_typed_share_is_refused_before_any_query(bad):
+    """The editor command passes the raw body: an operator object must never
+    reach a query (no user-id oracle) and a wrong type is a 422, never a 500."""
+    import asyncio
+    db = fd27._db()
+    seen = []
+    real = db.users.find_one
+
+    async def watch(query, *a, **k):
+        seen.append(query)
+        return await real(query, *a, **k)
+    db.users.find_one = watch
+    with pytest.raises(hlg.ShareRefused) as refused:
+        asyncio.run(hlg.check_share(db, horse_id="h-bella", user=fd27.OWNER, body={**SHARE, **bad}))
+    assert refused.value.status == 422 and seen == []
+
+
+def test_an_empty_end_is_open_ended_and_the_email_is_stored_as_reviewed():
+    db = fd27._db()
+    body = {"user_id": None, "email": "New@Clinic.test", "ends_at": ""}
+    review = _review(db, **body).json()
+    assert review["ends_at"] is None and review["duration"] == "open-ended"
+    issued = _issue(db, review["projection_version"], **body)
+    assert issued.status_code == 200, issued.text
+    grant = issued.json()["grant"]
+    assert grant["ends_at"] is None and grant["grantee_email"] == "new@clinic.test" and grant["status"] == "pending"

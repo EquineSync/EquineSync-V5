@@ -131,8 +131,10 @@ def test_owner_trainer_barn_owner_and_manager_may_grant_providers_and_nobody_els
     assert sorted(_horse(db)["ledger_viewer_user_ids"]) == ["farrier-1", "sp-1", "sp-2", "vet-1"]
     # The same provider twice on one horse is a duplicate, not a second grant.
     assert _grant(db, MANAGER, user_id="vet-1").status_code == 409
-    assert _quiet_audit[0]["action"] == "ledger_grant.created" and _quiet_audit[0]["metadata"]["category"] == "provider"
-    assert "vet@x.test" not in str(_quiet_audit[0]["metadata"])
+    # Each share is reviewed first (FF-07-R003), so the first created row follows its review row.
+    created = next(a for a in _quiet_audit if a["action"] == "ledger_grant.created")
+    assert created["metadata"]["category"] == "provider" and _quiet_audit[0]["action"] == "ledger_grant.reviewed"
+    assert "vet@x.test" not in str(created["metadata"]) and "vet@x.test" not in str(_quiet_audit[0]["metadata"])
     assert _grant(db, GROOM, user_id="vet-1").status_code == 403
     # An unassigned trainer in another barn cannot even see the horse.
     assert _grant(db, PRO_TRAINER, user_id="vet-1").status_code == 404
