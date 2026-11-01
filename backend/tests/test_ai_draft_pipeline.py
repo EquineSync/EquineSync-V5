@@ -87,6 +87,10 @@ class FakeCollection:
                 matches.append(out)
         return FakeCursor(matches)
 
+    async def count_documents(self, query, **kwargs):
+        # Young-rider name withholding counts the barn's riders before reading them.
+        return len(self.find(query).rows)
+
 
 class FakeCursor:
     def __init__(self, rows):
@@ -143,6 +147,13 @@ class FakeDb(dict):
         if name not in self:
             self[name] = FakeCollection()
         return dict.__getitem__(self, name)
+
+    def __getattr__(self, name):
+        # db.riders as well as db["riders"], as Motor allows (young-rider name withholding reads riders). Only
+        # riders: a wider rule would turn every getattr(db, x, None) probe into a collection.
+        if name != "riders":
+            raise AttributeError(name)
+        return self[name]
 
 
 class FakeStorage:

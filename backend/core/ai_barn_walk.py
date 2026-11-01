@@ -36,7 +36,6 @@ SOURCE_TYPE = "barn_walk"
 PROPOSALS = "ai_barn_walk_care_proposals"
 SCHEMA = "barn-walk-care-proposal:v1"
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"}
-SOURCE_MAX = 16000  # DraftJobCreateIn.source_text: the redacted notes must still fit
 QUOTE_MAX = 500
 CARE_COLLECTIONS = ("horse_daily_check_logs", "horse_ledger_audit", "horse_ledger_alerts", "horse_ledger_alert_events")
 
@@ -71,12 +70,9 @@ async def current_walk_actor(db, user, *, session=None):
 
 
 async def redact(db, actor, text):
-    """The notes with every young rider's name withheld, in full: never cut, so nothing after a name is lost."""
-    from core.ai_minor_names import barn_minor_names, redactor
-    words = redactor(await barn_minor_names(db, actor))(text, None)
-    if len(words) > SOURCE_MAX:
-        fail("These notes are too long once names are withheld. Shorten them.", 422)
-    return words
+    """The notes with every young rider's name withheld, in full (the shared intake rule)."""
+    from core.ai_minor_names import redact_intake
+    return await redact_intake(db, actor, text)
 
 
 def observations(result):
