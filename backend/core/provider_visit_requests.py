@@ -85,7 +85,7 @@ async def ensure_indexes(db) -> None:
     # An operation id is the barn's for a management request and the requester's for an owner's, so no one in
     # another barn (or another owner) can take an id the barn will use.
     await db[COLLECTION].create_index([("operation_scope", 1), ("operation_id", 1)], unique=True,
-                                      name="provider_visit_requests_operation",
+                                      name="provider_visit_requests_operation_scope",
                                       partialFilterExpression={"operation_id": {"$type": "string"}})
 
 
@@ -124,6 +124,12 @@ def _scope(requested_as: str, barn_id: Any, user: Dict[str, Any]) -> str:
     return f"barn:{barn_id}" if requested_as == MANAGEMENT else f"user:{user.get('id')}"
 
 
+def _scopes(user: Dict[str, Any], barn_id: Any) -> List[str]:
+    """Every scope this user's earlier request under an id can be in: their own, and their barn's while they are its
+    management (so a retry after the horses' ownership changed finds the request instead of making a second)."""
+    return [f"user:{user.get('id')}"] + ([f"barn:{barn_id}"] if _is_management(user, barn_id) else [])
+
+
 def _source(value: Any) -> Optional[Dict[str, str]]:
     if value is None:
         return None
@@ -142,11 +148,12 @@ def _same_request(row: Dict[str, Any], body: Dict[str, Any], ids: List[str], tim
             and row.get("note") == _text(body.get("note"), 2000, "note"))
 
 
-async def _replay(db, user: Dict[str, Any], scope: str, operation_id: str, body: Dict[str, Any], ids: List[str],
+async def _replay(db, user: Dict[str, Any], barn_id: Any, operation_id: str, body: Dict[str, Any], ids: List[str],
                   timing: Dict[str, Any], source: Optional[Dict[str, str]]) -> Optional[Dict[str, Any]]:
-    """The request already made under this operation id in this scope (the barn's, or the requester's), with the
-    same content; another request under the id is refused."""
-    row = await db[COLLECTION].find_one({"operation_scope": scope, "operation_id": operation_id}, {"_id": 0})
+    """The request already made under this operation id in a scope this user acts in (their own, or their barn's),
+    with the same content; another request under the id is refused."""
+    row = await db[COLLECTION].find_one({"operation_scope": {"$in": _scopes(user, barn_id)},
+                                         "operation_id": operation_id}, {"_id": 0})
     if not row:
         return None
     if not _may_act(user, row) or not _same_request(row, body, ids, timing, source):
@@ -184,7 +191,7 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
         raise HTTPException(422, "Only the barn's management names a source.")
     if operation_id:   # a retry returns what was made, without re-checking a deadline that has since moved on
         await ensure_indexes(db)
-        replayed = await _replay(db, user, scope, operation_id, body, ids, timing, source)
+        replayed = await _replay(db, user, barn_id, operation_id, body, ids, timing, source)
         if replayed:
             return replayed
     ends = await pv.timing_ends(db, timing, horses[0].get("barn_id"))
@@ -228,7 +235,7 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
     try:
         await db[COLLECTION].insert_one(dict(row))
     except DuplicateKeyError:   # the same operation raced in
-        replayed = await _replay(db, user, scope, operation_id, body, ids, timing, source) if operation_id else None
+        replayed = await _replay(db, user, barn_id, operation_id, body, ids, timing, source) if operation_id else None
         if not replayed:
             raise
         return replayed
@@ -256,8 +263,21 @@ async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The requests this user made that are still theirs to see: an owner's own, and a barn's while they are its
+    management (one who has left the barn or the role no longer sees the barn's)."""
     rows = await db[COLLECTION].find({"requested_by": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return [_view(r) for r in rows]
+    return [_view(r) for r in rows if _may_act(user, r)]
+
+
+async def _tell_requester(db, row: Dict[str, Any], event: str, title: str, summary: str, link: str) -> None:
+    """The requester hears the provider's answer while the request is still theirs: a barn's request is told to the
+    manager who sent it only while they are its management (the barn reads the outcome with ``get``)."""
+    if row.get("requested_as") == MANAGEMENT:
+        requester = await db.users.find_one({"id": row.get("requested_by")}, {"_id": 0, "id": 1, "role": 1,
+                                                                               "barn_id": 1})
+        if not requester or not _may_act(requester, row):
+            return
+    await _notify(db, row["requested_by"], row, event, title, summary, link)
 
 
 async def get(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
@@ -319,7 +339,7 @@ async def accept(db, user: Dict[str, Any], request_id: str, *, timing: Optional[
             await _cancel_unfinished(db, row)
             raise HTTPException(409, "This request closed before it was accepted.")
         return _view(current), False
-    await _notify(db, row["requested_by"], row, "provider_visit_request.accepted",
+    await _tell_requester(db, row, "provider_visit_request.accepted",
                   f"{row.get('provider_name') or 'Your provider'} accepted", f"{row['service']} is planned.",
                   "/providers/visit-requests")
     return _view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})), True
@@ -337,7 +357,7 @@ async def decline(db, user: Dict[str, Any], request_id: str, *, reason: Any) -> 
     if result.matched_count != 1:
         raise HTTPException(409, "This request is no longer open.")
     await _cancel_unfinished(db, row)
-    await _notify(db, row["requested_by"], row, "provider_visit_request.declined",
+    await _tell_requester(db, row, "provider_visit_request.declined",
                   f"{row.get('provider_name') or 'Your provider'} declined", text, "/providers/visit-requests")
     return _view(await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
 
