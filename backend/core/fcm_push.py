@@ -101,7 +101,12 @@ async def send_message(
 
     ``transport`` and ``bearer`` exist for tests, which stand in for Google's
     endpoint and the service account; production callers pass neither.
+
+    A push is drawn on the lock screen, so only a generic preview is sent
+    (core/lock_screen, FF-48-R003); anything else raises before any request.
     """
+    from core.lock_screen import require_generic
+    require_generic(title, body, data)
     if bearer is None:
         if not fcm_configured():
             return {"provider": PROVIDER, "provider_ok": False, "error": "fcm_not_configured"}

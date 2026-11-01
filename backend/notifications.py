@@ -50,6 +50,16 @@ PUSH_PROOF_TITLE = "EquineSync"
 PUSH_PROOF_BODY = "Urgent barn update. Please open EquineSync for details."
 PUSH_PROOF_DATA = {"type": "founder_push_proof", "privacy": "generic"}
 
+
+def _require_generic_push(title, body, data):
+    """FF-48-R003: a locked phone shows only a generic preview (core/lock_screen). Checked before anything is
+    sent or recorded, on every push path; a refusal names nothing it refused."""
+    from core.lock_screen import NotGeneric, require_generic
+    try:
+        require_generic(title, body, data)
+    except NotGeneric:
+        raise HTTPException(500, "push_not_generic") from None
+
 # FD-2026-10-09-53: SMS is EquineSync's urgent channel, matching the A2P
 # campaign registered for emergency notifications. Reminders, digests,
 # invites and support stay email and in-app; the wording promises no more.
@@ -1375,6 +1385,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         Same generic body, same record shape, no token in the record."""
         if not fcm_push.fcm_configured():
             raise HTTPException(503, "fcm_not_configured")
+        _require_generic_push(PUSH_PROOF_TITLE, PUSH_PROOF_BODY, PUSH_PROOF_DATA)
         now = _iso(_now())
         record = {
             "id": _new_id(),
@@ -1495,6 +1506,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "body": PUSH_PROOF_BODY,
             "data": PUSH_PROOF_DATA,
         }
+        _require_generic_push(payload["title"], payload["body"], payload["data"])
         now = _iso(_now())
         record = {
             "id": _new_id(),

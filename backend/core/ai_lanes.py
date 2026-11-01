@@ -238,10 +238,17 @@ DEVICE_CAPABILITIES = (
             "but not yet built or run on a device; dormant behind AI_FEATURES=voice_capture; "
             "always-listening and wake words stay rejected",
             state="built_unverified"),
+    # FF-48-R003: the boundaries are enforced, so nothing protected continues or shows while the phone is locked.
     _device("background_capture_continuation", "FF-48-R003",
-            "native capture lifecycle per platform with truthful paused/stopped state; depends on foreground capture"),
+            "not admitted on any platform: iOS dictation has no background audio mode and stops when the phone "
+            "locks or EquineSync leaves the screen, returning what it heard and saying why; web and Android have "
+            "no native capture; continuing in the background would need its own decision",
+            state="boundary_enforced"),
     _device("lock_screen_projection", "FF-48-R003",
-            "non-sensitive notification/widget projection with unlock and current-authority checks"),
+            "generic previews only (core/lock_screen): every push carries one fixed text and no record content, "
+            "refused before sending otherwise; no lock-screen widget, Live Activity or notification extension "
+            "exists; details are read after unlock, sign-in and the current authority check",
+            state="boundary_enforced"),
     _device("headset_interaction", "FF-48-R001", "headset control binding; depends on foreground capture"),
     # Founder decision 26 Oct 2026: Apple Watch and iOS HealthKit are the
     # initial-launch focus; other smartwatches and health sensors are deferred.
