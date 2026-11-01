@@ -793,10 +793,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return trainer_credit_ledger
 
     @router.post("/trainer/package-purchases/{purchase_id}/refund-due/credit")
-    async def credit_refund_due(purchase_id: str, body: RefundDueCreditIn, user=Depends(get_current_user)):
+    async def credit_refund_due(purchase_id: str, body: RefundDueCreditIn, request: Request,
+                                user=Depends(get_current_user)):
         """The trainer confirms expired credits held as account credit: the buyer's wallet
-        with this trainer is credited (the trainer's proceeds for those credits) and the
-        held entries are settled, in one transaction. No money moves and no fee applies."""
+        with this trainer is credited and the held entries are settled, in one
+        transaction. No money moves and no fee applies. Refused (409) until founder
+        question C14 decides what the credit is worth."""
         credit = _require_account_credit()
         _require_trainer(user)
         purchase = await db.trainer_package_purchases.find_one(
@@ -805,6 +807,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Purchase not found")
         if purchase.get("status") not in ("active", "depleted"):
             raise HTTPException(409, f"A {purchase.get('status')} purchase cannot be credited.")
+        if purchase.get("financial_effect"):
+            raise HTTPException(409, "A financial action needs confirmation. Check its saved receipt before another action.")
         held = [e for e in purchase.get("refund_due") or []
                 if e.get("state") == "due" and e.get("refund_form") == "account_credit"]
         if body.refund_due_entry_id not in {e.get("id") for e in held}:
@@ -820,7 +824,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             plan = refund_plan(purchase, credits, source="refund_due")
         except ValueError as ex:
             raise HTTPException(422, str(ex))
-        value = credit.credit_value_cents(plan)
+        try:
+            value = credit.credit_value_cents(plan)
+        except credit.Undecided as ex:
+            raise HTTPException(409, str(ex))
         ids = sorted(e["id"] for e in held)
         ts = _iso(_now())
         barn_id = purchase.get("barn_id") or user.get("barn_id") or "primary"
@@ -835,21 +842,36 @@ def build_router(*, db, get_current_user) -> APIRouter:
         }
         if int(purchase.get("lesson_credits_remaining") or 0) == 0 and remaining_due == 0:
             settled.update({"status": "refunded", "refunded_at": ts})
+        # Every field this write was decided from must still read the same: a lesson
+        # undone, a failed payment or a cash refund since the read makes it a 409.
+        pinned = {k: purchase[k] if k in purchase else {"$exists": False}
+                  for k in ("refund_due", "refund_due_credits", "refunded_credits", "lesson_credits_remaining",
+                            "status", "settlement_status")}
 
         async def apply(session):
             changed = await db.trainer_package_purchases.update_one(
-                {"id": purchase_id, "trainer_user_id": user["id"], "refund_due": purchase.get("refund_due"),
-                 "refund_due_credits": purchase.get("refund_due_credits"), "financial_effect": None},
+                {"id": purchase_id, "trainer_user_id": user["id"], "financial_effect": None, **pinned},
                 {"$set": settled, "$inc": {"refunded_credits": credits}}, session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "The purchase changed; review it before crediting again.")
-            return await credit.issue(
-                db, session, barn_id=barn_id, trainer_user_id=user["id"], payer_user_id=payer,
-                amount_cents=value, source_ref=f"trainer-package-refund-due:{purchase_id}:{','.join(ids)}",
-                reason=body.reason, at=ts, actor_id=user["id"], spend_scope=scope)
+            try:
+                return await credit.issue(
+                    db, session, barn_id=barn_id, trainer_user_id=user["id"], payer_user_id=payer,
+                    amount_cents=value, source_ref=f"trainer-package-refund-due:{purchase_id}:{','.join(ids)}",
+                    reason=body.reason, at=ts, actor_id=user["id"], spend_scope=scope, require_new=True)
+            except credit.DuplicateSource:
+                raise HTTPException(409, "This credit was already issued; review the purchase.")
         entry = await credit.in_transaction(db, apply)
-        await db.notifications.insert_one({
-            "id": str(uuid.uuid4()),
+        await audit.record(
+            action="trainer_package.account_credit", user=user, request=request,
+            resource_type="trainer_package_purchase", resource_id=purchase_id,
+            metadata={"credit_cents": value, "lesson_credits": credits, "refund_due_entry_ids": ids,
+                      "ledger_entry_id": entry["id"], "wallet_id": entry["wallet_id"]},
+            _db=db,
+        )
+        notice_id = f"trainer-package-account-credit-{entry['id']}"
+        notice = {
+            "id": notice_id,
             "user_id": payer,
             "event_id": entry["id"],
             "event_type": "trainer_package.account_credit",
@@ -863,7 +885,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "occurred_at": ts,
             "read_at": None,
             "created_at": ts,
-        })
+        }
+        try:
+            # The credit is committed; a lost notice must not turn it into an error the
+            # trainer retries into a 409. Keyed on the ledger entry, so it is written once.
+            await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)
+        except Exception:
+            logger.exception("trainer package %s: account-credit notice %s not written", purchase_id, notice_id)
         return {"ok": True, "credit_cents": value, "credits": credits, "entry_id": entry["id"],
                 "wallet_id": entry["wallet_id"], "refund_due_entry_ids": ids}
 
@@ -884,11 +912,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.put("/trainer/credit-settings")
     async def set_credit_settings(body: CreditSettingsIn, user=Depends(get_current_user)):
-        """The trainer chooses what account credit with them may be spent on (founder)."""
+        """The trainer chooses what account credit with them may be spent on (founder).
+        Refused (409) until C14 decides the choices."""
         credit = _require_account_credit()
         _require_trainer(user)
         try:
             scope = await credit.set_spend_scope(db, user["id"], body.spend_scope, _iso(_now()))
+        except credit.Undecided as ex:
+            raise HTTPException(409, str(ex))
         except ValueError as ex:
             raise HTTPException(422, str(ex))
         return {"spend_scope": scope}

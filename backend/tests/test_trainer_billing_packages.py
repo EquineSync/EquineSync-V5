@@ -1685,6 +1685,25 @@ def test_held_cash_refunds_are_confirmed_together_so_option_c_sees_the_whole_pac
     assert row["refunds"][0]["refund_due_entry_ids"] == ["due-a", "due-b"]
 
 
+def test_a_cash_refund_due_is_confirmed_beside_entries_already_taken_as_account_credit(monkeypatch):
+    """FF-14-R006 account credit: 5 expired credits were confirmed as account credit earlier
+    (state "credited", counted in refunded_credits); the 2 held as cash still refund as cash."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_held(
+        [{"id": "due-cr", "credits": 5, "refund_form": "account_credit", "state": "credited", "credit_cents": 7500},
+         {"id": "due-cash", "credits": 2}], refunded_credits=5))  # 3 of 10 used
+    client, _ = _client(_trainer(), db)
+    r = client.post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Expired", "refund_due_entry_id": "due-cash"})
+    assert r.status_code == 200, r.text
+    assert calls[0]["params"]["amount"] == 3000 and calls[0]["params"]["refund_application_fee"] is False
+    row = db.trainer_package_purchases.rows[0]
+    assert (row["refund_due_credits"], row["refunded_credits"], row["status"]) == (0, 7, "refunded")
+    assert [e["state"] for e in row["refund_due"]] == ["credited", "refunded"]
+
+
 def test_a_claim_fails_if_held_credits_changed_after_the_read():
     """The effect claim pins refund_due / refund_due_credits / forfeited_credits: a credit
     returned (or an expiry applied) between the route's read and its claim is a 409."""

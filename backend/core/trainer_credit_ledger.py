@@ -12,12 +12,18 @@ wallet balance and its entry always commit together. Each entry carries a
 ``source_ref`` with a unique index: issuing for the same source twice returns
 the first entry and moves nothing again. Spending is a later slice.
 
+Founder question C14 (open since 31 Oct) decides what a credit is worth and what
+it may be spent on. Until it is answered both are refused: ``credit_value_cents``
+and ``set_spend_scope`` raise ``Undecided``, so no credit can be issued and no
+scope saved. Answering C14 changes ``CREDIT_VALUE_RULE`` and ``SPEND_SCOPES`` here
+and nothing else.
+
 Behind ``FINANCE_FEATURES=account_credit`` (off unless named).
 """
 from __future__ import annotations
 
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core import finance_features
 
@@ -25,11 +31,26 @@ FEATURE = finance_features.ACCOUNT_CREDIT
 WALLETS = "trainer_credit_wallets"
 ENTRIES = "trainer_credit_entries"
 SETTINGS = "trainer_credit_settings"
-# What a trainer may let the credit be spent on (founder: the trainer chooses).
-# The exact choices await the founder (batched 31 Oct); spending is not built yet.
-SPEND_SCOPES = ("packages", "packages_and_invoices", "anything")
-DEFAULT_SPEND_SCOPE = "packages"
 _indexed: set = set()
+
+# ---- C14 seam: refused until the founder answers ----
+# What a credit confirmed from a refund due is worth: "proceeds" (C14 a, the
+# trainer's proceeds for the expired credits) or "cash_refund" (C14 b, what the cash
+# refund would have been, fee included on a whole unused package). None = undecided.
+CREDIT_VALUE_RULES = ("proceeds", "cash_refund")
+CREDIT_VALUE_RULE: Optional[str] = None
+# What a trainer may let the credit be spent on (founder: the trainer chooses). Empty =
+# undecided. The candidates put to the founder; the first answered becomes the default.
+CANDIDATE_SPEND_SCOPES = ("packages", "packages_and_invoices", "anything")
+SPEND_SCOPES: Tuple[str, ...] = ()
+
+
+class Undecided(Exception):
+    """A rule the founder has not decided yet (C14): the action is refused."""
+
+
+class DuplicateSource(Exception):
+    """``issue(require_new=True)`` found an entry already issued for this source."""
 
 
 def enabled(env=None) -> bool:
@@ -41,11 +62,17 @@ def wallet_id(barn_id: str, trainer_user_id: str, payer_user_id: str) -> str:
 
 
 def credit_value_cents(plan: Dict[str, Any]) -> int:
-    """What a refund due confirmed as account credit is worth, from its refund plan:
-    the trainer's proceeds for the expired credits. The platform fee was already
-    taken at purchase and is not refunded, and the trainer never owes value for a
-    fee they did not receive (founder question batched 31 Oct; one place to change)."""
-    return int(plan.get("proceeds_refunded_cents") or 0)
+    """What a refund due confirmed as account credit is worth, from its refund plan.
+    Raises ``Undecided`` until C14 sets ``CREDIT_VALUE_RULE``."""
+    if CREDIT_VALUE_RULE == "proceeds":
+        return int(plan["proceeds_refunded_cents"])
+    if CREDIT_VALUE_RULE == "cash_refund":
+        return int(plan["refund_cents"])
+    raise Undecided("Account credit can't be confirmed until its value is decided (founder question C14).")
+
+
+def default_spend_scope() -> Optional[str]:
+    return SPEND_SCOPES[0] if SPEND_SCOPES else None
 
 
 async def ensure_indexes(db) -> None:
@@ -66,21 +93,26 @@ async def in_transaction(db, apply):
 
 async def issue(db, session, *, barn_id: str, trainer_user_id: str, payer_user_id: str, amount_cents: int,
                 source_ref: str, reason: str, at: str, actor_id: Optional[str],
-                spend_scope: str = DEFAULT_SPEND_SCOPE) -> Dict[str, Any]:
+                spend_scope: Optional[str] = None, require_new: bool = False) -> Dict[str, Any]:
     """Add credit to the payer's wallet with this trainer, inside ``session``'s
     transaction. Returns the entry (the existing one when ``source_ref`` was
-    already issued). The entry keeps the trainer's spend scope at issue, so a later
-    change to the setting never widens or narrows credit already given."""
+    already issued, or ``DuplicateSource`` with ``require_new``, for callers whose own
+    writes in the transaction must not stand without new credit). The entry keeps
+    the trainer's spend scope at issue, so a later change to the setting never widens
+    or narrows credit already given; None means it was issued before C14 decided the
+    scopes, and the spending slice applies the founder's rule to it."""
     if type(amount_cents) is not int or amount_cents < 0:
         raise ValueError("credit amount must be a whole number of cents, 0 or more")
     prior = await db[ENTRIES].find_one({"source_ref": source_ref}, {"_id": 0}, session=session)
     if prior:
+        if require_new:
+            raise DuplicateSource(source_ref)
         return prior
     wid = wallet_id(barn_id, trainer_user_id, payer_user_id)
     entry = {"id": str(uuid.uuid4()), "wallet_id": wid, "barn_id": barn_id, "trainer_user_id": trainer_user_id,
              "payer_user_id": payer_user_id, "kind": "issue", "amount_cents": amount_cents,
              "source_ref": source_ref, "reason": reason, "actor_id": actor_id, "at": at,
-             "spend_scope": spend_scope if spend_scope in SPEND_SCOPES else DEFAULT_SPEND_SCOPE}
+             "spend_scope": spend_scope if spend_scope in SPEND_SCOPES else None}
     await db[ENTRIES].insert_one(dict(entry), session=session)
     await db[WALLETS].update_one(
         {"_id": wid},
@@ -110,13 +142,18 @@ async def entries(db, wid: str, *, limit: int = 100) -> List[Dict[str, Any]]:
     return await db[ENTRIES].find({"wallet_id": wid}, {"_id": 0}).sort("at", -1).to_list(length=limit)
 
 
-async def spend_scope(db, trainer_user_id: str) -> str:
+async def spend_scope(db, trainer_user_id: str) -> Optional[str]:
+    """The trainer's chosen scope, or the default; None while C14 is undecided."""
+    if not SPEND_SCOPES:
+        return None
     row = await db[SETTINGS].find_one({"_id": trainer_user_id}) or {}
     scope = row.get("spend_scope")
-    return scope if scope in SPEND_SCOPES else DEFAULT_SPEND_SCOPE
+    return scope if scope in SPEND_SCOPES else default_spend_scope()
 
 
 async def set_spend_scope(db, trainer_user_id: str, scope: str, at: str) -> str:
+    if not SPEND_SCOPES:
+        raise Undecided("What account credit may be spent on is not decided yet (founder question C14).")
     if scope not in SPEND_SCOPES:
         raise ValueError(f"spend scope is one of {', '.join(SPEND_SCOPES)}")
     await db[SETTINGS].update_one({"_id": trainer_user_id}, {"$set": {"spend_scope": scope, "updated_at": at}},
