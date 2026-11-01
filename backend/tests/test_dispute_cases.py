@@ -994,6 +994,10 @@ def test_another_writers_row_is_never_listed_here_and_this_modules_rows_still_ar
     db = seed(isolated_app_database)
     chargeback(db)
     mine = open_case(client).json()["id"]
+    # A chargeback with no source recorded is not this module's either (it never opens one).
+    db.dispute_cases.insert_one({"id": "dsp_cb_nosrc", "kind": "chargeback", "status": "received", "version": 1,
+                                 "opened_by": "processor", "respondent_user_id": VET, "links": [],
+                                 "created_at": "2030-01-05T00:00:00+00:00"})
     listed = client.get("/api/disputes", headers=h(VET)).json()["items"]
     assert [c["id"] for c in listed] == [mine]
 
@@ -1031,7 +1035,7 @@ def test_the_opener_of_another_writers_row_neither_reads_lists_nor_replays_it_he
     assert db.dispute_cases.count_documents({}) == 1
 
 
-def test_holds_and_reminder_skips_count_only_this_modules_cases(client, isolated_app_database, enabled):
+def test_line_holds_and_held_invoices_count_only_this_modules_cases(client, isolated_app_database, enabled):
     import asyncio
     import os
     from motor.motor_asyncio import AsyncIOMotorClient
