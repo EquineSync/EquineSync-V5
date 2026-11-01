@@ -400,8 +400,9 @@ async def build_digest_for_owner(db, owner_user_id: str,
 
 
 def _owner_update_line(item: dict) -> str:
+    from core.owner_update_email import update_title
     when = _fmt_short(_parse(item.get("published_at"))) if item.get("published_at") else ""
-    return f"New update about {item.get('horse_name') or 'your horse'}" + (f" · {when}" if when else "")
+    return update_title(item.get("horse_name"), bool(item.get("corrected"))) + (f" · {when}" if when else "")
 
 
 # ---------------------------------------------------------------------------
@@ -589,7 +590,15 @@ async def run_daily_digest_pass(db, mailer) -> dict:
         rows = await db.account_memberships.find(
             {"membership_status": "active", "account_type": "facility", "role": "horse_owner",
              "source": {"$ne": "users_mirror"}}, {"_id": 0, "user_id": 1}).to_list(2000)
-        extra = sorted({r["user_id"] for r in rows if r.get("user_id")} - known)
+        readers = {r["user_id"] for r in rows if r.get("user_id")}
+        if oue.TRAINING_UPDATES_AVAILABLE:
+            # Training updates reach current owners whatever their account role
+            # (a minor whose login came from a student profile is a rider).
+            recent = _iso(_now() - timedelta(days=oue.DIGEST_LOOKBACK_DAYS))
+            readers |= {u for u in await db[oue.TRAINING_UPDATES].distinct(
+                "audience_user_ids", {"delivery.notice": oue.TRAINING_NOTICE, "superseded_by": None,
+                                      "published_at": {"$gt": recent}}) if u}
+        extra = sorted(readers - known)
         if extra:
             more = [u for u in await db.users.find({"id": {"$in": extra}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(extra))
                     if principal_is_current(u)]
@@ -622,6 +631,8 @@ async def ensure_digest_indexes(db):
         unique=True,
         partialFilterExpression={"for_week": {"$exists": True}},
     )
+    # FF-29-R009 part (b2): the digest reads a reader's training updates by audience and time.
+    await db.training_owner_updates.create_index([("audience_user_ids", 1), ("published_at", 1)])
 
 
 # ---------------------------------------------------------------------------
