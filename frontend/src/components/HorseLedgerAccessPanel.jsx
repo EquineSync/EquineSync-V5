@@ -28,13 +28,57 @@ const LISTING_LABEL = {
 const OVERSIGHT_ROLES = new Set(["owner", "admin", "barn_manager"]);
 const endOfDayIso = (dateValue) => (dateValue ? new Date(`${dateValue}T23:59:59`).toISOString() : null);
 const nice = (s) => (s || "").replace(/_/g, " ");
+const EMPTY_GRANT = { category: "provider", target: "", redactions: [], ends_at: "", note: "", purpose: "" };
+const detailText = (detail, fallback) => (typeof detail === "string" ? detail : detail?.message || fallback);
+const SECTION_LABEL = {
+  medications: "Medications", vet_records: "Vet records", injuries: "Injuries", wellness: "Wellness",
+  farrier_history: "Farrier", provider_visit_notes: "Provider visit notes", daily_checks: "Daily checks",
+  alerts: "Open alerts", equipment: "Equipment", service_providers: "Service providers",
+};
+
+// FF-07-R003: what granting would issue, shown before it is issued. The
+// server composes the exact view and versions it; "Grant access" sends that
+// version, and the server refuses (409) if anything changed since.
+function ShareReview({ review, muted, text }) {
+  const sections = review.projection?.sections || {};
+  return (
+    <div className="space-y-2 text-[12.5px]" data-testid="ledger-share-review">
+      <div className={text}>
+        {review.recipient?.has_account
+          ? `${review.recipient.full_name || review.recipient.user_id} (${nice(review.recipient.role)})`
+          : `${review.recipient?.email} (no account yet)`}
+        {" · "}{review.category_label}
+      </div>
+      {!review.recipient?.has_account && <div className={muted}>{review.recipient?.note}</div>}
+      <div className={muted} data-testid="ledger-share-review-purpose">For: {review.purpose}</div>
+      <div className={muted} data-testid="ledger-share-review-duration">
+        {review.ends_at ? `Until ${fmtDate(review.ends_at)}` : "Open-ended: no end date. It lasts until you end it."}
+      </div>
+      <div className={muted} data-testid="ledger-share-review-hidden">
+        {review.redacted_fields?.length ? `Hidden from them: ${review.redacted_fields.map(nice).join(", ")}.` : "Nothing hidden."}
+      </div>
+      <ul className={`${muted} list-disc pl-5`} data-testid="ledger-share-review-sections">
+        {Object.entries(sections).map(([key, s]) => (
+          <li key={key}>{SECTION_LABEL[key] || nice(key)}: {s.shown}{s.truncated ? ` shown (the most recent ${s.cap})` : ""}</li>
+        ))}
+      </ul>
+      <ul className={`${muted} list-disc pl-5`} data-testid="ledger-share-review-limitations">
+        {(review.limitations || []).map((l) => <li key={l}>{l}</li>)}
+      </ul>
+      <div className={muted}>Reviewed {fmtDate(review.generated_at)}.</div>
+    </div>
+  );
+}
 
 export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [forbidden, setForbidden] = useState(false);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({ category: "provider", target: "", redactions: [], ends_at: "", note: "" });
+  const [form, setFormState] = useState(EMPTY_GRANT);
+  // The review is never part of the saved draft: it holds the horse's records.
+  const [review, setReview] = useState(null);
+  const setForm = (next) => { setFormState(next); setReview(null); };
   const [saving, setSaving] = useState(false);
   const [revokeFor, setRevokeFor] = useState(null);
   const [revokeReason, setRevokeReason] = useState("");
@@ -47,7 +91,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const [listing, setListingDraft] = useState("");
   const editor = useCareEditor({ name: "access_ledger", subjectId: horseId,
     form: { grant: form, revokeFor, revokeReason, removal, approveFor, successor, listing },
-    setForm: saved => { setForm(saved.grant || { category: "provider", target: "", redactions: [], ends_at: "", note: "" }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
+    setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
   const load = useCallback(() => {
@@ -103,20 +147,40 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
     }
   };
 
-  const submitGrant = async (e) => {
-    e.preventDefault();
+  const grantBody = () => {
     const target = form.target.trim();
-    if (!target) { toast.error("Enter the person's email or user id."); return; }
-    const body = { category: form.category, redactions: form.redactions, note: form.note || null, ends_at: endOfDayIso(form.ends_at) };
+    const body = { category: form.category, redactions: form.redactions, note: form.note || null,
+                   ends_at: endOfDayIso(form.ends_at), purpose: form.purpose.trim() };
     if (target.includes("@")) body.email = target; else body.user_id = target;
+    return body;
+  };
+
+  const submitReview = async (e) => {
+    e.preventDefault();
+    if (!form.target.trim()) { toast.error("Enter the person's email or user id."); return; }
+    if (form.purpose.trim().length < 3) { toast.error("Say what this access is for."); return; }
+    setSaving(true);
+    try {
+      const r = await api.post(`/horses/${horseId}/ledger-access/review`, grantBody(), editor.requestConfig);
+      setReview(r.data);
+    } catch (err) {
+      toast.error(detailText(err?.response?.data?.detail, "Could not prepare the review."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const submitGrant = async () => {
+    if (!review) return;
     const ok = await run(async () => {
-      const r = await editor.execute("create", body); if (!r) return null;
+      const r = await editor.execute("create", { ...grantBody(), projection_version: review.projection_version });
+      if (!r) { setReview(null); return null; }
       toast.success(r.data?.status === "pending"
         ? "Grant recorded; it activates when that email creates an account."
         : "Ledger access granted.");
       return r;
     });
-    if (ok) { setForm({ category: "provider", target: "", redactions: [], ends_at: "", note: "" }); setShowForm(false); }
+    if (ok) { setForm(EMPTY_GRANT); setShowForm(false); }
   };
 
   const submitRevoke = async (grant) => {
@@ -269,7 +333,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
       </div>
 
       {showForm && (
-        <form onSubmit={submitGrant} className={`${rowFrame} mb-3 space-y-2`} data-testid="ledger-grant-form">
+        <form onSubmit={submitReview} className={`${rowFrame} mb-3 space-y-2`} data-testid="ledger-grant-form">
           <PrivacyNudge context="ledger" tone={tone} />
           <label className={`text-[12px] ${muted} block`}>
             Who is this for
@@ -293,9 +357,13 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
             ))}
             <div className="mt-1" data-testid="ledger-no-hide-rule">{data.no_hide_rule}</div>
           </fieldset>
+          <label className={`text-[12px] ${muted} block`}>
+            What is this access for
+            <input disabled={editor.busy || editor.pending || editor.locked} value={form.purpose} maxLength={300} onChange={(e) => setForm({ ...form, purpose: e.target.value })} placeholder="e.g. pre-purchase exam with Dr Lee" className={input} data-testid="ledger-grant-purpose" />
+          </label>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <label className={`text-[12px] ${muted}`}>
-              Ends on (optional)
+              Ends on (optional; open-ended if blank)
               <input disabled={editor.busy || editor.pending || editor.locked} type="date" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} className={input} data-testid="ledger-grant-ends" />
             </label>
             <label className={`text-[12px] ${muted}`}>
@@ -303,9 +371,21 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
               <input disabled={editor.busy || editor.pending || editor.locked} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className={input} data-testid="ledger-grant-note" />
             </label>
           </div>
-          <button type="submit" disabled={saving || editor.disabled} className={`${button} ${text}`} data-testid="ledger-grant-submit">
-            {saving ? "Saving…" : "Grant"}
-          </button>
+          {review ? (
+            <>
+              <ShareReview review={review} muted={muted} text={text} />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button type="button" onClick={submitGrant} disabled={saving || editor.disabled} className={`${button} ${text}`} data-testid="ledger-grant-submit">
+                  {saving ? "Saving…" : "Grant access"}
+                </button>
+                <button type="button" onClick={() => setReview(null)} className={`${button} ${muted}`} data-testid="ledger-grant-edit">Edit</button>
+              </div>
+            </>
+          ) : (
+            <button type="submit" disabled={saving || editor.disabled} className={`${button} ${text}`} data-testid="ledger-grant-review">
+              {saving ? "Preparing…" : "Review"}
+            </button>
+          )}
         </form>
       )}
 

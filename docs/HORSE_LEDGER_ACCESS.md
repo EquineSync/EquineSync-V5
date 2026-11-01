@@ -42,7 +42,8 @@ The owner or the initiator may cancel an open request.
 | Route | Who | What |
 | --- | --- | --- |
 | `GET /horses/{id}/ledger-access` | owner, assigned trainer, barn owner, manager | grants with history, listing state, categories and what they need, the redaction allowlist, the no-hide rule, removal requests |
-| `POST /horses/{id}/ledger-access` | the same | grant by `category` and `user_id` or `email`, with `redactions`, optional `ends_at` and `note` |
+| `POST /horses/{id}/ledger-access/review` | the same | FF-07-R003: what the grant would issue, before it is issued; writes nothing (see below) |
+| `POST /horses/{id}/ledger-access` | the same | grant by `category` and `user_id` or `email`, with `redactions`, a `purpose`, the reviewed `projection_version`, optional `ends_at` and `note`; 409 `ledger_share_review_changed` if anything changed since the review |
 | `POST /horses/{id}/ledger-access/{grant}/revoke` | owner (any), trainer (own), barn owner, manager | end access with a reason; idempotent; not retroactive |
 | `PUT /horses/{id}/listing` | owner, barn owner, manager | `state` |
 | `GET /horses/{id}/ledger-view` | grantee; grantor with `?grant_id=` | the granted view |
@@ -52,6 +53,12 @@ The owner or the initiator may cancel an open request.
 | `POST /horses/{id}/custodian-removals/{r}/cancel` | owner or initiator | cancel |
 
 In the app, `frontend/src/components/HorseLedgerAccessPanel.jsx` is the one panel behind the owner's horse view (`/owner/horses/{id}`, a "Ledger access" section) and the staff horse profile (`/horses/{id}`, a "Ledger access" tab): listing control, the grant form with category, redaction checkboxes, and the no-hide rule, live and ended grants with preview and history, and the transfer-of-care requests with owner approval. The owner portal lists the horses the signed-in person may read under a grant. The care ledger tab (`CareLedgerTab.jsx`) no longer shows the owner "staff only" placeholders.
+
+## Review before issuing (FF-07-R003)
+
+A share is reviewed before it is issued. The review names the recipient (or the email still waiting for an account), the category and purpose, the redactions and the fields they hide, the resolved duration ("open-ended" when there is no end date), and the material limitations: the no-hide rule, that the recipient sees records as they stand when they open them, and that ending access cannot recall anything already seen or copied. It returns the exact projection the recipient would get, the moment it was composed, and a `projection_version`: one hash of the terms and that projection, without the moment. Issuing requires the purpose and that version; the server composes the view again and refuses (409) if the terms or the records changed since the review, so what is issued is what was reviewed. The grant keeps `purpose`, `projection_version` and `reviewed_generated_at`. The editor command checks all of this before it claims its receipt, so a stale review is rejected, never held.
+
+Grants made by the system for an owner's own decision elsewhere (a provider's accepted client request, a provider succession) are not shares and are issued without a review. A dated PDF of the reviewed projection is not built yet.
 
 ## What this does not do
 

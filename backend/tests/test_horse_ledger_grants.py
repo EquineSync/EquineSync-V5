@@ -92,9 +92,18 @@ def _client(db: _DB, user: Dict[str, Any]) -> TestClient:
     return TestClient(app)
 
 
-def _grant(db, by, horse="h-bella", **body):
+def _grant(db, by, horse="h-bella", review=True, **body):
+    """Grant as the panel does (FF-07-R003): review the share, then issue it
+    with the reviewed version. A refused review still sends the create, so
+    the create's own refusal is what the caller sees."""
     body.setdefault("category", "provider")
-    return _client(db, by).post(f"/api/horses/{horse}/ledger-access", json=body)
+    body.setdefault("purpose", "Synthetic share purpose")
+    client = _client(db, by)
+    if review:
+        r = client.post(f"/api/horses/{horse}/ledger-access/review", json=body)
+        if r.status_code == 200:
+            body = {**body, "projection_version": r.json()["projection_version"]}
+    return client.post(f"/api/horses/{horse}/ledger-access", json=body)
 
 
 def _horse(db, horse_id="h-bella"):
