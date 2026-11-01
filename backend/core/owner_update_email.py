@@ -9,8 +9,10 @@ apply. Invoices, direct messages, urgent alerts and mandatory notices keep
 their own rules and are never affected by this setting.
 
 This module covers the preference and "each update": publishing a care
-update emits one dispatcher event addressed to exactly the people who can
-read that update in the app (never more), and the dispatcher emails a
+update, or a training update whose record says owners are told by email
+(core/training_program_updates, FF-13-R007; QR-029, 2 Oct, lead ruling 31
+Oct; part b2), emits one dispatcher event addressed to exactly the people
+who can read that update in the app (never more), and the dispatcher emails a
 recipient only when their cadence is "each" now and has been since before
 the update was published, so switching to "each" never replays earlier
 updates. "Daily" (the default) is served by the owner daily digest's
@@ -71,6 +73,12 @@ EMAIL_TEMPLATE = "owner_update_notice"
 TENANT = "owner_update_email"
 # Part (b): the owner daily digest carries the "Owner updates" section.
 DAILY_DIGEST_AVAILABLE = True
+# Part (b2): published training owner updates (core/training_program_updates)
+# are sent too. Training's record says owners are told by email only while this
+# and the switch hold (FF-13-R007; QR-029, 2 Oct, lead ruling 31 Oct).
+TRAINING_UPDATES_AVAILABLE = True
+TRAINING_UPDATES = "training_owner_updates"
+TRAINING_NOTICE = "per_reader_choice"
 # On the dispatcher event: the readers the dispatcher will email one by one,
 # and the readers the daily digest took over while the event was held.
 EACH_EMAILED = "each_email_user_ids"
@@ -189,11 +197,45 @@ async def care_update_audience(db, doc: Dict[str, Any]) -> List[str]:
     return sorted(u["id"] for u in readers)
 
 
+async def training_update_audience(db, doc: Dict[str, Any]) -> List[str]:
+    """Who reads this training update in the app today
+    (core/training_program_updates.owner_updates): published to them, still a
+    current owner of the horse, able to be in the horse's barn (home barn or an
+    active facility membership there, as the app requires), and the current
+    revision, while training programs are on. Only an update whose record says
+    owners are told by email (fixed when it was published) has any."""
+    from core import training_features
+    if (not TRAINING_UPDATES_AVAILABLE or not training_features.enabled(training_features.PROGRAMS)
+            or doc.get("superseded_by") is not None or (doc.get("delivery") or {}).get("notice") != TRAINING_NOTICE):
+        return []
+    barn = doc.get("barn_id")
+    horse = await db.horses.find_one({"id": doc.get("horse_id"), "barn_id": barn}, {"_id": 0})
+    if not horse:
+        return []
+    from core.training_programs import owner_ids_of
+    owners = set(owner_ids_of(horse))
+    named = [uid for uid in _ids(doc.get("audience_user_ids")) if uid in owners]
+    if not named:
+        return []
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    users = await db.users.find({"id": {"$in": named}}, {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1}).to_list(len(named))
+    rows = await db.account_memberships.find(
+        {"user_id": {"$in": named}, "membership_status": "active", "account_type": "facility"},
+        {"_id": 0, "user_id": 1, "barn_id": 1, "account_id": 1, "source": 1}).to_list(len(named) * 10)
+    members = {m["user_id"] for m in rows if (m.get("barn_id") or m.get("account_id")) == barn and m.get("source") != "users_mirror"}
+    return sorted(u["id"] for u in users if principal_is_current(u)
+                  and (u["id"] in members or (u.get("barn_id") or "primary") == barn))
+
+
 async def current_audience(db, event: Dict[str, Any]) -> List[str]:
     """Who may still read the update when its email goes out: an update
-    archived, or a horse whose owners changed, since publishing reaches
-    no one it no longer reaches in the app."""
-    update_id = (event.get("payload_snapshot") or {}).get("owner_update_id")
+    archived or superseded, or a horse whose owners changed, since publishing
+    reaches no one it no longer reaches in the app."""
+    snap = event.get("payload_snapshot") or {}
+    if snap.get("training_update_id"):
+        doc = await db[TRAINING_UPDATES].find_one({"id": snap["training_update_id"], "barn_id": event.get("barn_id")}, {"_id": 0})
+        return await training_update_audience(db, doc) if doc else []
+    update_id = snap.get("owner_update_id")
     doc = await db.owner_updates.find_one({"id": update_id, "barn_id": event.get("barn_id")}, {"_id": 0}) if update_id else None
     return await care_update_audience(db, doc) if doc else []
 
@@ -219,7 +261,7 @@ async def each_email_taken(db, event_id: str, user_id: str, barn_id: Optional[st
 
 
 async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], since, until) -> List[Dict[str, Any]]:
-    """The care updates for this reader's daily digest, published in
+    """The care and training updates for this reader's daily digest, published in
     (since, until]: still readable by them now, published while their cadence
     was "daily" (or "each" and switched to "daily" before it was emailed),
     and not emailed one by one. Nothing while "off". Read when the digest is
@@ -227,24 +269,34 @@ async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], sinc
     current = choice(prefs)
     if current["cadence"] == OFF:
         return []
+    window = {"$gt": since, "$lte": until}
     named = {"$or": [{field: user_id} for field in OWNER_FIELDS]}
     horses = await db.horses.find(named, {"_id": 0, "id": 1}).to_list(200)
     leased = await db.horse_access_grants.find(
         {"grantee_user_id": user_id, "grant_type": "lessee", "status": "active"}, {"_id": 0, "horse_id": 1}).to_list(200)
     horse_ids = sorted({h["id"] for h in horses} | {g["horse_id"] for g in leased if g.get("horse_id")})
-    if not horse_ids:
-        return []
-    docs = await db.owner_updates.find(
-        {"horse_id": {"$in": horse_ids}, "status": "published", "visibility": "owner_facing",
-         "published_at": {"$gt": since, "$lte": until}}, {"_id": 0}).sort("published_at", 1).to_list(200)
+    candidates = []
+    if horse_ids:
+        for doc in await db.owner_updates.find(
+                {"horse_id": {"$in": horse_ids}, "status": "published", "visibility": "owner_facing", "published_at": window},
+                {"_id": 0}).sort("published_at", 1).to_list(200):
+            candidates.append(("care", doc))
+    if TRAINING_UPDATES_AVAILABLE:
+        # Published to this reader, current revision, and emailed by its record.
+        for doc in await db[TRAINING_UPDATES].find(
+                {"audience_user_ids": user_id, "superseded_by": None, "delivery.notice": TRAINING_NOTICE, "published_at": window},
+                {"_id": 0}).sort("published_at", 1).to_list(200):
+            candidates.append(("training", doc))
+    candidates.sort(key=lambda kd: str(kd[1].get("published_at") or ""))
     out: List[Dict[str, Any]] = []
-    for doc in docs:
+    for kind, doc in candidates:
         at = cadence_at(prefs, doc.get("published_at"))
         if at is None or at == OFF or (at == EACH and current["cadence"] != DAILY):
             continue
-        if user_id not in await care_update_audience(db, doc):
+        audience = care_update_audience if kind == "care" else training_update_audience
+        if user_id not in await audience(db, doc):
             continue
-        eid = event_id(doc["id"])
+        eid = event_id(doc["id"]) if kind == "care" else training_event_id(doc["id"])
         event = await db.task_events.find_one({"id": eid}, {"_id": 0, EACH_EMAILED: 1, "dispatched_at": 1}) or {}
         if user_id in (event.get(EACH_EMAILED) or []):
             # Noted for an email of its own. Taken over only while the email has not
@@ -258,13 +310,24 @@ async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], sinc
             if not claimed.modified_count:
                 continue
         horse = await db.horses.find_one({"id": doc.get("horse_id")}, {"_id": 0, "name": 1}) or {}
-        out.append({"owner_update_id": doc["id"], "horse_id": doc.get("horse_id"),
-                    "horse_name": horse.get("name") or "your horse", "published_at": doc.get("published_at")})
+        out.append({"owner_update_id": doc["id"], "source": kind, "horse_id": doc.get("horse_id"),
+                    "horse_name": horse.get("name") or "your horse", "published_at": doc.get("published_at"),
+                    "corrected": kind == "training" and (doc.get("revision") or 1) > 1})
     return out
 
 
 def event_id(update_id: str) -> str:
     return "oue_" + hashlib.sha256(f"owner_update\x1f{update_id}".encode()).hexdigest()[:32]
+
+
+def training_event_id(update_id: str) -> str:
+    return "oue_" + hashlib.sha256(f"training_owner_update\x1f{update_id}".encode()).hexdigest()[:32]
+
+
+def update_title(horse_name: Optional[str], corrected: bool) -> str:
+    """Titles only: the update's text is read in the app (a correction says so)."""
+    name = horse_name or "your horse"
+    return f"Updated: {name}" if corrected else f"New update about {name}"
 
 
 async def emit_care_update(db, doc: Dict[str, Any], actor_user_id: Optional[str]) -> Optional[str]:
@@ -283,6 +346,29 @@ async def emit_care_update(db, doc: Dict[str, Any], actor_user_id: Optional[str]
         "recipient_user_ids": audience,
         "payload_snapshot": {"title": f"New update about {horse.get('name') or 'your horse'}", "owner_update_id": doc["id"],
                              "priority": "routine"},
+    }
+    await db.task_events.update_one({"id": eid}, {"$setOnInsert": event}, upsert=True)
+    return eid
+
+
+async def emit_training_update(db, doc: Dict[str, Any], actor_user_id: Optional[str]) -> Optional[str]:
+    """Part (b2): the same for a published training owner update, only when its
+    record says owners are told by email (Training fixes that at publishing).
+    A correction is a new revision: its own event, titled as an update."""
+    if not enabled() or not TRAINING_UPDATES_AVAILABLE:
+        return None
+    audience = await training_update_audience(db, doc)
+    if not audience:
+        return None
+    horse = await db.horses.find_one({"id": doc.get("horse_id"), "barn_id": doc.get("barn_id")}, {"_id": 0, "name": 1}) or {}
+    eid = training_event_id(doc["id"])
+    event = {
+        "id": eid, "tenant_id": TENANT, "barn_id": doc.get("barn_id"), "event_type": EVENT_TYPE, "category": CATEGORY,
+        "occurred_at": doc.get("published_at") or datetime.now(timezone.utc).isoformat(),
+        "actor_user_id": actor_user_id, "subject_horse_ids": [doc.get("horse_id")],
+        "recipient_user_ids": audience,
+        "payload_snapshot": {"title": update_title(horse.get("name"), (doc.get("revision") or 1) > 1),
+                             "training_update_id": doc["id"], "priority": "routine"},
     }
     await db.task_events.update_one({"id": eid}, {"$setOnInsert": event}, upsert=True)
     return eid
