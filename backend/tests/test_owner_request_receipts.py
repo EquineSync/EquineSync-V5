@@ -14,8 +14,19 @@ from routes.horse_ledger import build_router
 
 
 OWNER = {"id": "owner", "barn_id": "receipt-barn", "role": "horse_owner"}
+# "guardian" is the verified guardian of a minor co-owner ("kid"): founder B7-5, a guardian link that stands, not the
+# horse record's guardian field alone.
 HORSE = {"id": "horse", "barn_id": "receipt-barn", "primary_owner_id": "owner",
-         "guardian_user_id": "guardian", "secondary_owner_ids": ["other-owner"]}
+         "guardian_user_id": "guardian", "secondary_owner_ids": ["other-owner", "kid"]}
+GUARDIANSHIP = {
+    "users": [{"id": "kid", "role": "rider", "barn_id": "receipt-barn", "account_status": "active",
+               "minor_status": "minor_13_to_17", "student_profile_id": "sp-kid"},
+              {"id": "guardian", "role": "parent", "barn_id": "receipt-barn", "account_status": "active"}],
+    "student_profiles": [{"id": "sp-kid", "barn_id": "receipt-barn", "minor_status": "minor_13_to_17",
+                          "linked_user_id": "kid"}],
+    "guardian_links": [{"id": "gl-kid", "student_profile_id": "sp-kid", "guardian_user_id": "guardian",
+                        "barn_id": "receipt-barn", "status": "active", "authority_scopes": ["COMMUNICATION"]}],
+}
 BODY = {"request_type": "question", "message": "Please check the water bucket.", "preferred_contact": "app"}
 PATH = "/api/horse-ledger/horse/owner-service-requests"
 
@@ -33,6 +44,8 @@ def local_case(case, *, lost_response=False):
         actor = deepcopy(OWNER)
         try:
             await db.horses.insert_one(deepcopy(HORSE))
+            for name, rows in GUARDIANSHIP.items():
+                await db[name].insert_many(deepcopy(rows))
 
             class LoseFirstInsertResponse:
                 lost = False
@@ -81,7 +94,7 @@ def test_concurrent_identical_retries_create_one_request_and_body_mismatch_is_re
         assert receipt["request"]["message"] == BODY["message"]
         assert "create_request_hash" not in receipt["request"]
         assert receipt["notification"] == {"status": "not_emitted", "reason": "owner_request_saved_only"}
-        assert set(await db.list_collection_names()) == {"horses", "service_requests"}
+        assert set(await db.list_collection_names()) - set(GUARDIANSHIP) == {"horses", "service_requests"}
     local_case(case)
 
 
