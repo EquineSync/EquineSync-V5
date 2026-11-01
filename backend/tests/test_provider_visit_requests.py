@@ -488,3 +488,28 @@ def test_a_managers_own_request_under_an_id_never_hides_the_barns_request_under_
                 source=GROUP)
     assert again.status_code == 201 and again.json()["id"] == barns["id"] and again.json()["replayed"] is True
     assert db.provider_visit_requests.count_documents({}) == 2
+
+
+def test_a_legacy_manager_with_no_stored_barn_hears_the_answer_as_their_requests_see_them(
+        client, isolated_app_database, enabled):
+    from core.tenancy import PRIMARY_BARN_ID
+    db = seed(isolated_app_database)
+    legacy = "vq-legacy-mgr"   # no barn_id stored: every request puts them in the primary barn
+    db.barns.insert_one({"id": PRIMARY_BARN_ID, "name": "Primary", "status": "active"})
+    db.users.insert_one({"id": legacy, "role": "barn_manager", "full_name": "Legacy Manager",
+                         "email": "vq-legacy@example.invalid", "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+    db.horses.insert_many([{"id": "vq-p1", "barn_id": PRIMARY_BARN_ID, "name": "Old", "owner_id": OWNER1},
+                           {"id": "vq-p2", "barn_id": PRIMARY_BARN_ID, "name": "Older", "owner_id": OWNER2}])
+    db.horse_provider_assignments.insert_many([
+        {"id": f"vq-hpa-{x}", "horse_id": x, "barn_id": PRIMARY_BARN_ID, "provider_user_id": VET,
+         "status": "active", "category": "vet"} for x in ("vq-p1", "vq-p2")])
+    ROLES[legacy] = ("barn_manager", PRIMARY_BARN_ID)
+    try:
+        out = ask(client, legacy, horses=("vq-p1", "vq-p2"), source=GROUP)
+        assert out.status_code == 201, out.text
+        assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_as"] == "management"
+        accept(client, out.json()["id"])
+        assert db.notifications.find_one({"user_id": legacy, "event_type": "provider_visit_request.accepted"})
+    finally:
+        ROLES.pop(legacy, None)

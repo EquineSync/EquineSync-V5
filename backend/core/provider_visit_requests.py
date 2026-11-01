@@ -283,6 +283,7 @@ async def _still_management(db, user_id: Any, barn_id: Any) -> bool:
     me = await db.users.find_one({"id": user_id}, {"_id": 0}) if isinstance(user_id, str) else None
     if not barn_id or not principal_is_current(me):
         return False
+    me["barn_id"] = resolve_barn_id(me)            # as core/auth does first: a legacy account's home is the primary
     try:
         await apply_active_barn(db, me, barn_id)   # on this copy only; refuses a barn they do not belong to
     except HTTPException:
