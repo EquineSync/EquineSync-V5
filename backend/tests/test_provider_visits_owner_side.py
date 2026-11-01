@@ -45,7 +45,7 @@ def seed(db):
                                            "membership_status": "active"})
     db.student_profiles.insert_one({"id": "s_os", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": KID})
     db.guardian_links.insert_one({"id": "gl_os", "barn_id": BARN, "guardian_user_id": GUARD,
-                                  "student_profile_id": "s_os", "status": "active"})
+                                  "student_profile_id": "s_os", "status": "active", "authority_scopes": ["COMMUNICATION"]})
     # Bella is owned through an owner record whose own person is REC; Pip is owned by a minor directly, with a payer
     # (account link) on the minor's record that is not an owner.
     db.owners.insert_many([{"id": "own-rec", "barn_id": BARN, "user_id": REC},

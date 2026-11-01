@@ -1,0 +1,127 @@
+"""A minor owner's guardian is on the horse's owner side only through a guardian link that still stands (lead, 1 Nov
+2026, after Providers' #894 review): suspended, disputed, expired, restricted, unscoped, pending, revoked or
+cross-barn links fail closed, for reads and acts alike. owner_side_basis says which basis applies and, for an acting
+caller, whether the guardian's link grants a required scope. Fake DB, no network."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi import HTTPException
+
+from core import care_item_instructions as cii
+
+from .test_community_help import PARENT, _seeded_db, _user
+
+BARN = "barn-1"
+HORSE = {"id": "horse-k", "barn_id": BARN, "owner_id": "minor-1"}
+PAST = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+FUTURE = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+VALID = {"id": "gl-1", "student_profile_id": "sp-minor-1", "guardian_user_id": "parent-1", "barn_id": BARN,
+         "status": "active", "authority_scopes": ["COMMUNICATION"]}
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def _world(monkeypatch, **link_changes):
+    db = _seeded_db()
+    db.seed("horses", [dict(HORSE)])
+    db.seed("users", [_user("minor-1", "rider")])
+    db.seed("student_profiles", [{"id": "sp-minor-1", "barn_id": BARN, "user_id": "minor-1"}])
+    link = {**VALID, **link_changes}
+    db.seed("guardian_links", [{k: v for k, v in link.items() if v is not None}])
+
+    async def resolve(db_, *, barn_id, user_ids):  # the message path resolved this guardian (status alone)
+        return ([{"user_id": "minor-1", "student_profile_id": "sp-minor-1", "guardian_user_ids": ["parent-1"]}]
+                if "minor-1" in list(user_ids) else [])
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+    return db
+
+
+def test_a_guardian_whose_link_stands_is_on_the_owner_side(monkeypatch):
+    db = _world(monkeypatch)
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) == cii.OWNER_SIDE_GUARDIAN
+    assert run(cii.speaks_for_horse(db, PARENT, HORSE, BARN)) is True
+    run(cii._require_owner_side(db, PARENT, HORSE, BARN))  # acts
+    assert run(cii.owner_side_basis(db, _user("parent-9", "parent"), HORSE, BARN)) is None
+    db = _world(monkeypatch, expires_at=FUTURE)  # a link that expires later still stands today
+    assert run(cii.speaks_for_horse(db, PARENT, HORSE, BARN)) is True
+
+
+INVALID = {
+    "suspended_at": {"suspended_at": PAST},
+    "suspended": {"suspended": True},
+    "disputed": {"disputed": True},
+    "expired": {"expires_at": PAST},
+    "restricted_scope": {"restricted_scopes": ["COMMUNICATION"]},
+    "restricted_other_scope": {"restricted_scopes": ["BILLING_PAYMENT"]},
+    "restricted_workflow": {"restricted_workflows": ["messaging"]},
+    "no_scopes": {"authority_scopes": []},
+    "scopes_missing": {"authority_scopes": None},
+    "pending": {"status": "pending"},
+    "revoked": {"status": "revoked"},
+    "other_barn": {"barn_id": "barn-2"},
+    "no_guardian_named": {"guardian_user_id": None},
+}
+
+
+@pytest.mark.parametrize("state", sorted(INVALID))
+def test_a_link_that_does_not_stand_fails_closed_for_reads_and_acts(monkeypatch, state):
+    db = _world(monkeypatch, **INVALID[state])
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) is None
+    assert run(cii.speaks_for_horse(db, PARENT, HORSE, BARN)) is False  # every owner-side read
+    with pytest.raises(HTTPException) as err:
+        run(cii._require_owner_side(db, PARENT, HORSE, BARN))  # every owner-side act
+    assert err.value.status_code == 403
+
+
+def test_without_a_student_profile_or_a_link_there_is_no_guardian(monkeypatch):
+    db = _world(monkeypatch)
+    db.student_profiles.rows.clear()
+    assert run(cii.speaks_for_horse(db, PARENT, HORSE, BARN)) is False
+    db = _world(monkeypatch)
+    db.guardian_links.rows.clear()
+    assert run(cii.speaks_for_horse(db, PARENT, HORSE, BARN)) is False
+
+
+def test_an_acting_caller_can_require_a_guardian_scope(monkeypatch):
+    db = _world(monkeypatch)
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope="COMMUNICATION")) == cii.OWNER_SIDE_GUARDIAN
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope="BILLING_PAYMENT")) is None
+    db = _world(monkeypatch, authority_scopes=["COMMUNICATION", "BILLING_PAYMENT"], restricted_scopes=["BILLING_PAYMENT"])
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope="BILLING_PAYMENT")) is None
+    # A required scope settles the restriction question for that scope; an unscoped read refuses any restriction.
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN, guardian_scope="COMMUNICATION")) == cii.OWNER_SIDE_GUARDIAN
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) is None
+
+
+def test_the_basis_names_owners_and_record_people_too(monkeypatch):
+    db = _world(monkeypatch)
+    db.seed("horses", [{"id": "horse-a", "barn_id": BARN, "owner_id": "adult-1"},
+                       {"id": "horse-b", "barn_id": BARN, "owner_id": "own-rec-b"}])
+    db.seed("owners", [{"id": "own-rec-b", "barn_id": "barn-old", "user_id": "rec-person"}])
+    horse_a = next(h for h in db.horses.rows if h["id"] == "horse-a")
+    horse_b = next(h for h in db.horses.rows if h["id"] == "horse-b")
+    assert run(cii.owner_side_basis(db, _user("adult-1", "horse_owner"), horse_a, BARN)) == cii.OWNER_SIDE_OWNER
+    assert run(cii.owner_side_basis(db, _user("rec-person", "horse_owner"), horse_b, BARN)) == cii.OWNER_SIDE_RECORD
+    assert run(cii.owner_side_basis(db, _user("rec-person", "horse_owner"), horse_a, BARN)) is None
+
+
+def test_a_suspended_guardian_cannot_read_the_ledger_over_http(monkeypatch):
+    from .test_owner_sees_every_care_item import GUARDIAN, _ledger, ledger_client
+    for suspended, expected in ((False, 200), (True, 403)):
+        db = _ledger()
+        db.horses.rows[0]["primary_owner_id"] = "minor-1"
+        db.student_profiles.rows.append({"id": "sp-minor-1", "barn_id": "barn-1", "user_id": "minor-1"})
+        db.guardian_links.rows.append({"id": "gl-1", "student_profile_id": "sp-minor-1", "guardian_user_id": "guardian-1",
+                                       "barn_id": "barn-1", "status": "active", "authority_scopes": ["COMMUNICATION"],
+                                       **({"suspended_at": PAST} if suspended else {})})
+
+        async def resolve(db_, *, barn_id, user_ids):
+            return ([{"user_id": "minor-1", "student_profile_id": "sp-minor-1", "guardian_user_ids": ["guardian-1"]}]
+                    if "minor-1" in list(user_ids) else [])
+        monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+        assert ledger_client(db, GUARDIAN).get("/api/horse-ledger/h-bella/daily-checks").status_code == expected

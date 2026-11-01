@@ -542,6 +542,23 @@ def guardian_link_barn_proven(link: Dict[str, Any], *, student: Dict[str, Any], 
     return _legacy_link_barn_proven(link, student=student, barn_id=barn_id)
 
 
+def guardian_link_stands(link: Dict[str, Any], *, student: Dict[str, Any], required_scope: Optional[str] = None,
+                         as_of: Optional[datetime] = None) -> bool:
+    """A guardian link that still gives its guardian a say for this student, outside any one workflow: it passes
+    the central link checks (barn provenance, active, not expired, suspended or disputed, a guardian named) and
+    carries authority. With ``required_scope`` the link must grant that scope and not restrict it; without one it
+    must carry some scope and restrict none, because a restriction's reach is not known here (fail closed)."""
+    barn_id = str(student.get("barn_id") or "")
+    if _link_failure_reason(link, student=student, barn_id=barn_id, workflow="", required_scope=required_scope or "",
+                            as_of=as_of or datetime.now(timezone.utc)):
+        return False
+    if not _clean_scope_set(link.get("authority_scopes")):
+        return False
+    if required_scope is None and (_clean_scope_set(link.get("restricted_scopes")) or _clean_id_list(link.get("restricted_workflows"))):
+        return False
+    return True
+
+
 def _public_code_for_workflow(workflow: str, internal_reason: str) -> str:
     if internal_reason == INTERNAL_AUTHORIZATION_STATE_CHANGED_RETRY_REQUIRED:
         return PUBLIC_CODE_AUTHORIZATION_CHANGED_RETRY

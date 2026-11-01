@@ -142,8 +142,13 @@ def test_only_the_owner_side_submits(on):
 def test_a_minor_owner_is_answered_for_by_their_verified_guardian(on, monkeypatch):
     db = _db()
 
+    db.seed("student_profiles", [{"id": "sp-owner-1", "barn_id": "barn-1", "user_id": "owner-1"}])
+    db.seed("guardian_links", [{"id": "gl-1", "student_profile_id": "sp-owner-1", "guardian_user_id": "parent-1",
+                                "barn_id": "barn-1", "status": "active", "authority_scopes": ["COMMUNICATION"]}])
+
     async def resolve(db_, *, barn_id, user_ids):
-        return [{"user_id": "owner-1", "guardian_user_ids": ["parent-1"]}] if "owner-1" in list(user_ids) else []
+        return ([{"user_id": "owner-1", "student_profile_id": "sp-owner-1", "guardian_user_ids": ["parent-1"]}]
+                if "owner-1" in list(user_ids) else [])
     monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
     assert _post(db, OWNER, category="care_change", details="x").status_code == 403
     assert _post(db, PARENT, category="care_change", details="x").status_code == 200
