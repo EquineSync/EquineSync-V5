@@ -317,6 +317,81 @@ describe("expired credits held for the trainer's confirmation", () => {
     expect(list).toHaveTextContent("Spending account credit is not available yet");
   });
 
+  test("a balance reload keeps the sheet and its inputs, disables confirming meanwhile, and re-prices the held cash", async () => {
+    let release, sale = held([CASH]);
+    const previews = [];
+    api.get.mockImplementation((url, config) => {
+      if (url.startsWith("/editor-sources/")) return Promise.resolve({ data: { source_version: "source-v1" } });
+      if (url === "/trainer/package-purchases") {
+        const snapshot = sale;
+        return release === undefined ? Promise.resolve({ data: [snapshot] }) : new Promise((resolve) => { release = () => resolve({ data: [snapshot] }); });
+      }
+      if (url === "/trainer/credit-wallets") return Promise.reject({ response: { status: 404 } });
+      if (url.endsWith("/refund-preview")) {
+        previews.push(config.params);
+        const cents = sale.refund_due_credits * 1500;
+        return Promise.resolve({ data: { refund_cents: cents, proceeds_refunded_cents: cents, disclosure: "Synthetic" } });
+      }
+      return Promise.resolve({ data: [] });
+    });
+    const view = render(<TrainerPackagesPanel purchaseRefreshVersion={0} />);
+    await userEvent.click(await screen.findByTestId("trainer-package-due-review-tpp_h"));
+    expect(await screen.findByTestId("trainer-package-due-cash-preview-tpp_h")).toHaveTextContent("Buyer receives $30.00");
+    await userEvent.type(screen.getByTestId("trainer-package-due-reason-tpp_h"), "Kept through a reload");
+
+    // A lesson undo returns one more credit as a second held cash entry; the reload is slow.
+    sale = held([CASH, { id: "due-cash-2", credits: 1, state: "due", refund_form: "cash" }]);
+    release = null;
+    view.rerender(<TrainerPackagesPanel purchaseRefreshVersion={1} />);
+    expect(await screen.findByTestId("trainer-package-due-stale-tpp_h")).toBeInTheDocument();
+    expect(screen.getByTestId("trainer-package-due-reason-tpp_h")).toHaveValue("Kept through a reload");
+    expect(screen.getByTestId("trainer-package-due-cash-submit-tpp_h")).toBeDisabled();
+    expect(screen.queryByTestId("trainer-package-due-cash-preview-tpp_h")).toBeNull();
+
+    await waitFor(() => expect(typeof release).toBe("function"));
+    release();
+    await waitFor(() => expect(screen.getByTestId("trainer-package-due-cash-preview-tpp_h")).toHaveTextContent("Buyer receives $45.00"));
+    expect(screen.queryByTestId("trainer-package-due-stale-tpp_h")).toBeNull();
+    expect(screen.getByTestId("trainer-package-due-reason-tpp_h")).toHaveValue("Kept through a reload");
+    expect(previews.every((p) => p.refund_due_entry_id === "due-cash")).toBe(true);
+  });
+
+  test("a credit request with no answer says the outcome is unknown and re-reads the purchase", async () => {
+    serve({ sale: held([CREDIT]), wallets: { status: 200, data: { wallets: [], spend_scope: null } } });
+    api.post.mockRejectedValue(new Error("Network Error"));
+    render(<TrainerPackagesPanel />);
+    await userEvent.click(await screen.findByTestId("trainer-package-due-review-tpp_h"));
+    await userEvent.type(await screen.findByTestId("trainer-package-due-reason-tpp_h"), "Expired");
+    await waitFor(() => expect(screen.getByTestId("trainer-package-due-credit-submit-tpp_h")).toBeEnabled());
+    const reads = api.get.mock.calls.filter(([url]) => url === "/trainer/package-purchases").length;
+    await userEvent.click(screen.getByTestId("trainer-package-due-credit-submit-tpp_h"));
+    expect(await screen.findByTestId("trainer-package-due-credit-error-tpp_h")).toHaveTextContent("couldn't confirm whether the account credit was recorded");
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/trainer/package-purchases").length).toBeGreaterThan(reads));
+  });
+
+  test("a purchase on hold shows its held refund without a confirm control", async () => {
+    serve({ sale: held([CASH], { financial_projection: { hold: true } }) });
+    render(<TrainerPackagesPanel />);
+    expect(await screen.findByTestId("trainer-package-due-hold-tpp_h")).toHaveTextContent("needs review");
+    expect(screen.queryByTestId("trainer-package-due-review-tpp_h")).toBeNull();
+  });
+
+  test("only one refund sheet is open at a time", async () => {
+    const active = { id: "tpp_a", package_name: "Five lessons", price: 80, status: "active", lesson_credits_total: 5,
+      lesson_credits_remaining: 5, stripe_payment_intent_id: "pi_a" };
+    api.get.mockImplementation((url) => {
+      if (url.startsWith("/editor-sources/")) return Promise.resolve({ data: { source_version: "source-v1" } });
+      if (url === "/trainer/package-purchases") return Promise.resolve({ data: [active, held([CASH])] });
+      if (url === "/trainer/credit-wallets") return Promise.reject({ response: { status: 404 } });
+      if (url.endsWith("/refund-preview")) return Promise.resolve({ data: { refund_cents: 3000, proceeds_refunded_cents: 3000, disclosure: "Synthetic" } });
+      return Promise.resolve({ data: [] });
+    });
+    render(<TrainerPackagesPanel />);
+    await userEvent.click(await screen.findByTestId("trainer-package-due-review-tpp_h"));
+    expect(await screen.findByTestId("trainer-package-due-sheet-tpp_h")).toBeInTheDocument();
+    expect(screen.getByTestId("trainer-package-refund-tpp_a")).toBeDisabled();
+  });
+
   test("nothing is offered for entries already settled", async () => {
     serve({ sale: held([{ ...CASH, state: "refunded" }, { ...CREDIT, state: "credited", credit_cents: 7500 }], { status: "refunded" }) });
     render(<TrainerPackagesPanel />);

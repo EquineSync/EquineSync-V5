@@ -10,11 +10,13 @@ import { centsToMoney } from "../lib/trainerPackagePricing";
 
 // The account-credit wallets at `path`: status "loading" | "on" | "off" (switch off,
 // the API answers 404) | "error".
-export function useCreditWallets(path, refreshVersion = 0) {
+export function useCreditWallets(path, refreshVersion = 0, config = undefined) {
   const [state, setState] = useState({ status: "loading", wallets: [], spend_scope: null });
   useEffect(() => {
     let live = true;
-    api.get(path)
+    // Nothing from an earlier read (another barn or session) stays on screen meanwhile.
+    setState({ status: "loading", wallets: [], spend_scope: null });
+    (config ? api.get(path, config) : api.get(path))
       .then((r) => {
         if (!live) return;
         if (!Array.isArray(r.data?.wallets)) throw new Error("Account credit unavailable");
@@ -22,7 +24,7 @@ export function useCreditWallets(path, refreshVersion = 0) {
       })
       .catch((err) => { if (live) setState({ status: err?.response?.status === 404 ? "off" : "error", wallets: [], spend_scope: null }); });
     return () => { live = false; };
-  }, [path, refreshVersion]);
+  }, [path, refreshVersion, config]);
   return state;
 }
 
