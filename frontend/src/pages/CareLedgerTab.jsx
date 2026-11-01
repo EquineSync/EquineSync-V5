@@ -637,7 +637,7 @@ export default function CareLedgerTab({ horseId }) {
         ) : null}
       </SectionShell>
 
-      {/* Daily Checks — Phase HorseOps-1C. Staff-only, owner UI gets nothing. */}
+      {/* Daily Checks — Phase HorseOps-1C. The owner reads them too (founder, 31 Oct 2026 15:21Z). */}
       {STAFF_ROLES.has(role) && !isOwner ? (
         <>
         {/* G1 A9 (D-V11): the horse's certificates; staff read, the owner or a provider adds */}
@@ -656,7 +656,7 @@ export default function CareLedgerTab({ horseId }) {
         </>
       ) : null}
 
-      {/* Alerts — Phase HorseOps-1D. Staff-only, owner UI gets nothing. */}
+      {/* Alerts — Phase HorseOps-1D. The owner reads them too (founder, 31 Oct 2026 15:21Z). */}
       {STAFF_ROLES.has(role) && !isOwner ? (
         <AlertsSection
           horseId={horseId}
@@ -676,7 +676,7 @@ export default function CareLedgerTab({ horseId }) {
 
       {canEdit && !isOwner ? <CareChecklistPanel horseId={horseId} /> : null}
 
-      {/* History — Phase HorseOps-1D. Staff-only. */}
+      {/* History — Phase HorseOps-1D. The owner reads it too (founder, 31 Oct 2026 15:21Z). */}
       {STAFF_ROLES.has(role) && !isOwner ? (
         <HistorySection horseId={horseId} />
       ) : null}
@@ -962,7 +962,7 @@ export function CareProfileSectionDrawer({ section, title, eyebrow, horseId, ini
         const testid = `horse-ledger-${section}-field-${f.name}`;
         if (f.name === "staff_only_warnings") return (
           <div key={f.name}>
-            {String(form[f.name] || "").trim() ? (
+            {String(initial?.[f.name] || "").trim() ? (  // text written while the field was staff-only, not new typing
               <p className="mb-2 rounded border border-equine-lilac/30 bg-equine-lilac/10 px-3 py-2 text-[12.5px] text-equine-ivory"
                  role="note" data-testid="handling-warnings-move-banner">
                 This field was once staff-only; the owner can now read it. Move anything the barn keeps from the owner
@@ -1432,8 +1432,8 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Daily checks</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
-          Staff only
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45" data-testid="owner-reads-section">
+          The owner can read these
         </span>
       </div>
 
@@ -1822,8 +1822,8 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Alerts</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
-          Staff only
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45" data-testid="owner-reads-section">
+          The owner can read these
         </span>
       </div>
 
@@ -1978,8 +1978,8 @@ function HistorySection({ horseId }) {
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">History</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
-          Staff only
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45" data-testid="owner-reads-section">
+          The owner can read these
         </span>
       </div>
       {error ? (

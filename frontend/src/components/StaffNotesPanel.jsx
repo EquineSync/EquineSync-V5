@@ -88,8 +88,11 @@ export default function StaffNotesPanel({ horseId, userId, role, className = "" 
   const shown = !!horseId && !state.hidden && !!(state.rows || state.failed);
   // A care-note hint links here (owner transparency T3): the panel renders after its list loads, so the browser's own
   // jump to #staff-notes finds nothing; scroll once it is on the page.
+  const scrolled = useRef(false);  // once per arrival, not on every later reload of the list
   useEffect(() => {
-    if (shown && window.location.hash === "#staff-notes") document.getElementById("staff-notes")?.scrollIntoView?.({ block: "start" });
+    if (!shown || scrolled.current || window.location.hash !== "#staff-notes") return;
+    scrolled.current = true;
+    document.getElementById("staff-notes")?.scrollIntoView?.({ block: "start" });
   }, [shown]);
 
   if (!shown) return null;

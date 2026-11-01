@@ -24,6 +24,16 @@ export function forgetStaffNotesAvailability() {
   checked.clear();
 }
 
+// Already on that page (a drawer open over it): only the hash would change, behind the drawer. Reload instead, like
+// arriving from any other page; the leave guards still ask about unsaved input first.
+export function openStaffNotes(event, reload = () => window.location.reload()) {
+  const target = new URL(event.currentTarget.href);
+  if (target.pathname !== window.location.pathname || target.search !== window.location.search) return;
+  event.preventDefault();
+  window.history.replaceState(window.history.state, "", target.pathname + target.search + target.hash);
+  reload();
+}
+
 export default function OwnerReadsHint({ horseId = null }) {
   const { user } = useAuth() || {};
   const barnId = activeBarn?.get?.() || user?.barn_id || null;
@@ -39,7 +49,7 @@ export default function OwnerReadsHint({ horseId = null }) {
       The horse's owner can read this.
       {canWriteStaffNote && (
         <> <a href={`/horses/${encodeURIComponent(horseId)}?tab=care#staff-notes`} className="underline text-equine-lilac"
-              data-testid="owner-reads-staff-note-link">Keep it from the owner? Write a staff note instead.</a></>
+              onClick={(event) => openStaffNotes(event)} data-testid="owner-reads-staff-note-link">Keep it from the owner? Write a staff note instead.</a></>
       )}
     </span>
   );

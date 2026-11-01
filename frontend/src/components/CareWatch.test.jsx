@@ -33,6 +33,7 @@ test("a manager acknowledges a miss with reason and action; stall-rest restricti
   expect(await screen.findByTestId("care-stall-rest-h1")).toHaveTextContent("hand walk 10 min/day · cold hose");
   await userEvent.click(screen.getByTestId("care-miss-ack-m1"));
   expect(screen.getByTestId("care-miss-confirm-m1")).toBeDisabled();
+  expect(screen.getByTestId("owner-reads-hint")).toHaveTextContent("The horse's owner can read this.");
   await userEvent.type(screen.getByTestId("care-miss-reason-m1"), "Short-staffed");
   await userEvent.type(screen.getByTestId("care-miss-action-m1"), "Given at 21:00");
   await userEvent.click(screen.getByTestId("care-miss-confirm-m1"));

@@ -5,7 +5,7 @@ let mockActor={id:'groom-1',role:'groom',barn_id:'barn'};
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));
 jest.mock('../lib/api',()=>({api:{get:jest.fn()},activeBarn:{get:()=>mockActor?.barn_id}}));
 import {api} from '../lib/api';
-import OwnerReadsHint,{forgetStaffNotesAvailability} from './OwnerReadsHint';
+import OwnerReadsHint,{forgetStaffNotesAvailability,openStaffNotes} from './OwnerReadsHint';
 
 const err=(status)=>Object.assign(new Error('x'),{response:{status}});
 beforeEach(()=>{jest.clearAllMocks();forgetStaffNotesAvailability();mockActor={id:'groom-1',role:'groom',barn_id:'barn'};});
@@ -60,4 +60,22 @@ test('without a horse or a signed-in person it says so and asks nothing',async()
   await new Promise(r=>setTimeout(r,0));
   expect(screen.getAllByTestId('owner-reads-hint')).toHaveLength(2);
   expect(api.get).not.toHaveBeenCalled();
+});
+
+test('on the staff-notes page already, the link reloads it rather than changing only the hash behind a drawer',()=>{
+  window.history.replaceState(null,'','/horses/h1?tab=care');
+  const same={currentTarget:{href:'http://localhost/horses/h1?tab=care#staff-notes'},preventDefault:jest.fn()};
+  const reload=jest.fn();
+  openStaffNotes(same,reload);
+  expect(same.preventDefault).toHaveBeenCalled();
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(window.location.hash).toBe('#staff-notes');
+
+  window.history.replaceState(null,'','/today');  // from another page the browser follows the link itself
+  const other={currentTarget:{href:'http://localhost/horses/h1?tab=care#staff-notes'},preventDefault:jest.fn()};
+  const notCalled=jest.fn();
+  openStaffNotes(other,notCalled);
+  expect(other.preventDefault).not.toHaveBeenCalled();
+  expect(notCalled).not.toHaveBeenCalled();
+  window.history.replaceState(null,'','/');
 });

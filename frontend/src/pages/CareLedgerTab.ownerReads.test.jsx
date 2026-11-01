@@ -1,6 +1,6 @@
 // Owner transparency T3: care-note inputs say the owner can read them; the old staff-only warnings field says so too.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 let mockActor = { id: "staff", barn_id: "barn", role: "barn_manager" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
 jest.mock("../lib/api", () => ({ api: { post: jest.fn(), get: jest.fn() }, activeBarn: { get: () => "barn" }, fmtDateTime: (s) => s }));
@@ -49,7 +49,8 @@ test("handling warnings no longer claim to be staff-only, and ask for a move whe
   expect(screen.getByTestId("handling-warnings-move-banner")).toHaveTextContent("the owner can now read it");
   unmount();
   drawer({});
-  expect(screen.queryByTestId("handling-warnings-move-banner")).toBeNull();
+  fireEvent.change(screen.getByTestId("horse-ledger-feeding-field-staff_only_warnings"), { target: { value: "New note" } });
+  expect(screen.queryByTestId("handling-warnings-move-banner")).toBeNull();  // only text written while it was staff-only
 });
 
 test("daily-check notes and observations carry the hint", () => {
