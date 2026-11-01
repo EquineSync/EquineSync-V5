@@ -202,4 +202,5 @@ def test_calendar_export_says_it_is_one_way_and_claims_no_sync():
     assert '"ready_for": ["one_way_ics_export"]' in placeholder
     assert not re.search(r"\bsync|_sync", placeholder)
     assert '"message": CALENDAR_EXPORT_DIRECTION' in source
-
+    # Preparing the calendar card says the same, not the other providers' "live sync" line.
+    assert '"message": CALENDAR_EXPORT_DIRECTION if provider == "google_calendar"' in source

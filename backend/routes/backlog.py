@@ -2261,7 +2261,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return {
             "provider": provider,
             "status": "configuration_ready",
-            "message": "Credentials and webhook configuration are required before live sync is enabled.",
+            # Google Calendar has no live sync to configure: its only direction is the export.
+            "message": CALENDAR_EXPORT_DIRECTION if provider == "google_calendar"
+            else "Credentials and webhook configuration are required before live sync is enabled.",
         }
 
     # RF static source marker: @router.post("/integrations/google-calendar/export")

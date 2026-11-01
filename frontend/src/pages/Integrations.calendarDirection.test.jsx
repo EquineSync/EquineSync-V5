@@ -14,6 +14,8 @@ import Integrations from "./Integrations";
 
 const DIRECTION = "One-way export: import this .ics file into your calendar. Changes made in your calendar do not come back to EquineSync, and later changes here need a new export.";
 
+afterEach(() => jest.restoreAllMocks());
+
 beforeEach(() => {
   jest.clearAllMocks();
   api.get.mockImplementation(async (url) => ({
@@ -27,6 +29,7 @@ beforeEach(() => {
   } });
   global.URL.createObjectURL = jest.fn(() => "blob:calendar");
   global.URL.revokeObjectURL = jest.fn();
+  jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});  // jsdom has no navigation
 });
 
 test("the calendar card says the export is one-way before anything is exported", async () => {
