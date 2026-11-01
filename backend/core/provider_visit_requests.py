@@ -3,8 +3,9 @@ behind PROVIDER_FEATURES=visit_requests (accepting also needs provider_visits).
 
 A visit request is never an access request (core/provider_client_requests.py
 handles those): the provider must already hold a grant on every requested
-horse. The horse's owner, or the barn's management in the horse's barn, asks
-a provider for a service, with preferred timing (the visit timing shapes:
+horse. The horse's owner side (a direct owner, an owner-record person or a
+minor owner's verified guardian), or the barn's management in the horse's
+barn, asks a provider for a service, with preferred timing (the visit timing shapes:
 exact, window or day) and a date by which to answer. The provider accepts,
 which plans the visit (core/provider_visits.plan, once, under the operation id
 ``visit-request-<id>``, optionally with adjusted timing), or declines with a
@@ -23,8 +24,9 @@ Providers, Care and the lead, 1 Nov 2026). A request made by the barn's
 management (``requested_as`` ``management``) belongs to the barn's management:
 only current barn management of its barn reads it (``get``), retries it or
 withdraws it, the manager who sent it included; an owner's own request (one
-whose requester owns every horse on it, or made before ``requested_as`` was
-recorded) stays the owner's alone. ``create`` takes an optional
+whose requester is the owner side of every horse on it, ``is_owner_request``:
+a direct owner, an owner-record person or a minor owner's verified guardian;
+or one made before ``requested_as`` was recorded) stays the owner's alone. ``create`` takes an optional
 ``operation_id``, scoped to the barn for a management request and to the
 requester for an owner's (the same id returns the same request; another
 request under it is refused) and, for a management request, a ``source``
@@ -55,7 +57,6 @@ from fastapi import HTTPException
 from core import provider_features
 from core import provider_visits as pv
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core.leasee_grants import is_owner_of
 from core.minor_communication import resolve_minor_recipients
 from core.provider_access import grant_redactions, is_provider_user, provider_grants, require_provider_horse_access
 from core.tenancy import resolve_barn_id
@@ -119,8 +120,28 @@ def _is_management(user: Dict[str, Any], barn_id: Any) -> bool:
     return bool(barn_id) and role in MANAGEMENT_ROLES and resolve_barn_id(user) == barn_id
 
 
-def _may_request(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    return is_owner_of(user, horse) or _is_management(user, horse.get("barn_id"))
+async def _speaks(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    # The owner side as everywhere else (founder, 31 Oct 2026; lead, 1 Nov): a direct owner, an owner-record
+    # person, or a minor owner's verified guardian (core/care_item_instructions.speaks_for_horse).
+    from core.care_item_instructions import speaks_for_horse   # at call time: test harnesses stub core modules
+    return await speaks_for_horse(db, user, horse, horse.get("barn_id") or "")
+
+
+async def _may_request(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    return _is_management(user, horse.get("barn_id")) or await _speaks(db, user, horse)
+
+
+async def is_owner_request(db, user: Dict[str, Any], horses: List[Dict[str, Any]], barn_id: Any = None) -> bool:
+    """Whether a request about these horses is the user's own (an owner's): they are on the owner side of every one.
+    ``create`` decides with this, and Care's group visits call it before sending, so the two never disagree.
+    ``user`` is the request's user as core/auth leaves it (its barn and role put in place by active_barn); ``horses``
+    are the full horse documents; ``barn_id`` is accepted for the caller's clarity and must be the horses' barn."""
+    if not horses or (barn_id is not None and any(h.get("barn_id") != barn_id for h in horses)):
+        return False
+    for horse in horses:
+        if not await _speaks(db, user, horse):
+            return False
+    return True
 
 
 def _may_act(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
@@ -188,11 +209,10 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
     ids = list(dict.fromkeys(body.get("horse_ids") or []))
     if not 1 <= len(ids) <= pv.MAX_HORSES or not all(isinstance(h, str) for h in ids):
         raise HTTPException(422, f"Choose 1 to {pv.MAX_HORSES} horses.")
-    fields = {"_id": 0, "id": 1, "name": 1, "barn_id": 1, "owner_id": 1, "primary_owner_id": 1, "owner_user_id": 1,
-              "owner_user_ids": 1, "secondary_owner_ids": 1}
-    horses = [await db.horses.find_one({"id": h}, fields) for h in ids]
-    if any(not h or not _may_request(user, h) for h in horses):
-        raise HTTPException(404, "Horse not found")
+    horses = [await db.horses.find_one({"id": h}, {"_id": 0}) for h in ids]   # whole: the owner side reads owners
+    for horse in horses:
+        if not horse or not await _may_request(db, user, horse):
+            raise HTTPException(404, "Horse not found")
     if len({h.get("barn_id") for h in horses}) != 1:
         raise HTTPException(422, "One visit covers horses in one barn.")
     if body.get("category") not in pv.CATEGORIES:
@@ -200,9 +220,9 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
     service = _text(body.get("service"), 200, "service", required=True)
     timing = pv.normalize_timing(body.get("preferred_timing"))
     barn_id = horses[0].get("barn_id")
-    # A manager asking only about horses they own asks as an owner; otherwise it is the barn's request.
-    requested_as = MANAGEMENT if _is_management(user, barn_id) and not all(is_owner_of(user, h) for h in horses) \
-        else OWNER
+    # A manager asking only about horses they are the owner side of asks as an owner; otherwise it is the barn's.
+    own = await is_owner_request(db, user, horses, barn_id)
+    requested_as = MANAGEMENT if _is_management(user, barn_id) and not own else OWNER
     scope = _scope(requested_as, barn_id, user)
     if source and requested_as != MANAGEMENT:
         raise HTTPException(422, "Only the barn's management names a source.")

@@ -513,3 +513,81 @@ def test_a_legacy_manager_with_no_stored_barn_hears_the_answer_as_their_requests
         assert db.notifications.find_one({"user_id": legacy, "event_type": "provider_visit_request.accepted"})
     finally:
         ROLES.pop(legacy, None)
+
+
+# --- the owner side asks (founder 31 Oct 2026; lead 1 Nov: owner-record people are owners) -------------------------
+
+def test_an_owner_through_an_owner_record_asks_as_an_owner(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "vq-rec-1", "barn_id": BARN, "user_id": OWNER1})
+    db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": "vq-rec-1"}})
+    out = ask(client, OWNER1)
+    assert out.status_code == 201, out.text
+    assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_as"] == "owner"
+
+
+def test_a_minor_owners_verified_guardian_asks_for_them_and_a_leasee_does_not(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    kid, guard, lessee = "vq-kid", "vq-guard", "vq-lessee"
+    for uid, role, extra in ((kid, "horse_owner", {"minor_status": "minor_13_to_17", "student_profile_id": "s_vq"}),
+                             (guard, "parent", {}), (lessee, "horse_owner", {})):
+        ROLES[uid] = (role, BARN)
+        db.users.insert_one({"id": uid, "barn_id": BARN, "role": role, "full_name": uid.title(),
+                             "email": uid + "@example.invalid", "email_verified": True,
+                             "account_status": "active", "role_status": "active", **extra})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.student_profiles.insert_one({"id": "s_vq", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": kid})
+    db.guardian_links.insert_one({"id": "gl_vq", "barn_id": BARN, "guardian_user_id": guard,
+                                  "student_profile_id": "s_vq", "status": "active",
+                                  "authority_scopes": ["COMMUNICATION"], "version": 1})
+    db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": kid, "lessee_user_ids": [lessee]}})
+    db.horse_access_grants.insert_one({"id": "vq-lease", "barn_id": BARN, "horse_id": "vq-h1", "grant_type": "lessee",
+                                       "grantee_user_id": lessee, "status": "active", "scope": ["read", "request"],
+                                       "ends_at": later(days=30)})
+    try:
+        assert ask(client, guard).status_code == 201                 # the minor's guardian decides for them
+        assert ask(client, kid).status_code == 403                   # the minor never sends one
+        assert ask(client, lessee).status_code == 404                # a leasee reads, and does not ask
+    finally:
+        for uid in (kid, guard, lessee):
+            ROLES.pop(uid, None)
+
+
+def test_a_manager_who_owns_through_an_owner_record_asks_as_an_owner(client, isolated_app_database, enabled,
+                                                                     two_managers):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "vq-rec-m", "barn_id": BARN, "user_id": MANAGER})
+    db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": "vq-rec-m"}})
+    rid = ask(client, MANAGER).json()["id"]
+    assert db.provider_visit_requests.find_one({"id": rid})["requested_as"] == "owner"
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER2)).status_code == 404
+    assert ask(client, MANAGER, source=GROUP).status_code == 422
+
+
+def test_is_owner_request_is_the_rule_create_uses(client, isolated_app_database, enabled):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import provider_visit_requests as vr
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "vq-rec-m", "barn_id": BARN, "user_id": MANAGER})
+    db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": "vq-rec-m"}})
+
+    async def go():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        mdb = motor[db.name]
+        try:
+            h1 = await mdb.horses.find_one({"id": "vq-h1"}, {"_id": 0})
+            h2 = await mdb.horses.find_one({"id": "vq-h2"}, {"_id": 0})
+            far = await mdb.horses.find_one({"id": "vq-h3"}, {"_id": 0})
+            manager = {"id": MANAGER, "role": "barn_manager", "barn_id": BARN}
+            return (await vr.is_owner_request(mdb, manager, [h1], BARN),
+                    await vr.is_owner_request(mdb, manager, [h1, h2], BARN),
+                    await vr.is_owner_request(mdb, manager, [h1], OTHER),
+                    await vr.is_owner_request(mdb, manager, [], BARN),
+                    await vr.is_owner_request(mdb, manager, [far], None))
+        finally:
+            motor.close()
+    assert asyncio.run(go()) == (True, False, False, False, False)
