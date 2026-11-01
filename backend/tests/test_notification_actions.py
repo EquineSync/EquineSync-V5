@@ -190,3 +190,58 @@ def test_an_unreadable_record_never_claims_an_action(on_mongo, monkeypatch):
         [item] = (await api.get("/api/notifications")).json()["items"]
         assert item["action_needed"] is False
     on_mongo(scenario)
+
+
+class _Counting:
+    """Counts every read the resolvers make, through db[name] or db.name."""
+    def __init__(self, db):
+        self._db, self.calls = db, 0
+
+    def __getitem__(self, name):
+        return _CountedCollection(self, self._db[name])
+
+    def __getattr__(self, name):
+        return _CountedCollection(self, getattr(self._db, name))
+
+
+class _CountedCollection:
+    def __init__(self, counter, collection):
+        self._counter, self._collection = counter, collection
+
+    def find(self, *args, **kwargs):
+        self._counter.calls += 1
+        return self._collection.find(*args, **kwargs)
+
+    def find_one(self, *args, **kwargs):
+        self._counter.calls += 1
+        return self._collection.find_one(*args, **kwargs)
+
+
+def test_two_hundred_notifications_cost_at_most_two_reads_per_type(on_mongo):
+    """Opening Action needed reads each type's records in one batch, not one by one."""
+    reader = {"id": "own1", "role": "horse_owner", "barn_id": "barn-a", "platform_role": "super_admin"}
+
+    async def scenario(db, as_):
+        await db.horses.insert_many([{"id": f"h{i}", "barn_id": "barn-a", "owner_id": "own1"} for i in range(40)])
+        notes = []
+        for i in range(40):
+            waiting = i % 2 == 0
+            await db.horse_document_requests.insert_one({"id": f"doc{i}", "horse_id": f"h{i}", "status": "open" if waiting else "fulfilled"})
+            await db.care_help_requests.insert_one({"_id": f"help{i}", "id": f"help{i}", "recipients": [{"user_id": "own1"}],
+                                                    "responsibility": None if waiting else {"user_id": "x"}, "closure": None})
+            await db.trainer_package_purchases.insert_one({"id": f"p{i}", "trainer_user_id": "own1", "refund_due": [
+                {"id": f"due{i}", "state": "due" if waiting else "refunded", "refund_form": "cash"}]})
+            await db.break_glass_grants.insert_one({"id": f"g{i}", "review_status": "pending" if waiting else "reviewed"})
+            await db.provider_succession_requests.insert_one({"id": f"r{i}", "succession_id": "s1", "horse_id": f"h{i}",
+                                                              "owner_user_id": "own1", "status": "pending" if waiting else "accepted"})
+            notes += [note(f"n-doc{i}", reader, "document.requested", f"doc{i}"),
+                      note(f"n-help{i}", reader, "care.help_requested", f"help{i}"),
+                      note(f"n-due{i}", reader, "trainer_package.expiry_refund_due", f"due{i}"),
+                      note(f"n-g{i}", reader, "break_glass_review_overdue", f"g{i}"),
+                      note(f"n-s{i}", reader, "provider_succession.requested", "s1", subject_horse_ids=[f"h{i}"])]
+        counted = _Counting(db)
+        annotated = await actions.annotate(counted, notes, reader)
+        assert counted.calls <= 2 * len(actions.TRACKED)
+        needed = {n["id"] for n in annotated if n["action_needed"]}
+        assert len(needed) == 100 and all(int("".join(c for c in nid.split("-")[1] if c.isdigit())) % 2 == 0 for nid in needed)
+    on_mongo(scenario)
