@@ -112,14 +112,16 @@ async def main() -> int:
     if not url or not name:
         print("Set MONGO_URL and DB_NAME", file=sys.stderr)
         return 2
-    client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=5000)
-    try:
+    client = None
+    try:  # the client parses the URL, and a malformed one can quote part of it: built inside, reported by type only
+        client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=5000)
         print(json.dumps(await count(client[name]), indent=2, sort_keys=True))
     except Exception as exc:  # the keyring not configured, among others; never echo a value
         print(f"Count failed: {type(exc).__name__}", file=sys.stderr)
         return 1
     finally:
-        client.close()
+        if client is not None:
+            client.close()
     return 0
 
 

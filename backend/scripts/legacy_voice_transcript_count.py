@@ -3,25 +3,37 @@
 (promotion checklist; AI group follow-up from the reviews of #852, 1 Nov 2026).
 
 Since #852, a voice transcript's text and instructions have every young rider's name replaced by "the rider"
-before they are hashed, stored or sent, and a transcript is typed or dictated text only. Records made before
-#852 reached an environment still hold the text as typed: the job's draft output, the sealed inline source,
-an uploaded transcript file, and a workflow generate command's draft body. This script tells the founder how
-many there are, per barn, so they can decide on a backfill or a purge.
+before they are hashed, stored or sent, and a transcript is typed or dictated text only. Since #851, a care
+handoff's quote is redacted as it is recorded on a daily check. Records made before those changes reached an
+environment still hold the text as typed. This script tells the founder how many there are, per barn, so they
+can decide on a backfill or a purge.
 
-FOUNDER-RUN ONLY, never an app route. It needs MONGO_URL and DB_NAME, and ``--cutoff``: the time #852 was
-deployed in that environment (its deploy's finish time, ISO 8601 with a zone). It never writes, never
-decrypts and never reads a text field: every query projects identifiers, timestamps and presence flags only.
-It prints barn ids and counts, nothing else.
+FOUNDER-RUN ONLY, never an app route. It needs MONGO_URL and DB_NAME, and two cutoffs, each the finish time of
+the deploy that brought the change to that environment (ISO 8601 with a zone): ``--cutoff`` for #852 and
+``--care-cutoff`` for #851. It never writes, never decrypts and never reads a text field: every query projects
+identifiers, timestamps and presence flags only, reads from a secondary where there is one, and is bounded in
+time. It prints barn ids and counts; on failure, only the error's type name.
 
-    MONGO_URL=... DB_NAME=... python backend/scripts/legacy_voice_transcript_count.py --cutoff 2026-11-02T18:00:00Z
+    MONGO_URL=... DB_NAME=... python backend/scripts/legacy_voice_transcript_count.py \\
+        --cutoff 2026-11-02T18:00:00Z --care-cutoff 2026-11-02T18:00:00Z
 
-Per barn, records created before the cutoff (``*_after`` counts the same records after it, for comparison;
-they should hold withheld names already):
+Per barn, records created before their cutoff (``<name>_after`` counts the same kind after it, for comparison;
+``<name>_undated`` those with no readable ``created_at``):
 - ``jobs``: voice-transcript draft jobs; ``jobs_with_draft_output`` of those hold a draft the model wrote from
-  the raw text; ``jobs_removed`` are already deleted or discarded;
-- ``inline_sources``: typed transcripts kept as sealed inline sources;
-- ``uploaded_files``: transcript files uploaded to private AI storage (not accepted since #852);
-- ``workflow_commands``: workflow generate commands whose kept draft body is a voice transcript.
+  the raw text; ``jobs_removed`` are themselves deleted or discarded (the text is still stored either way; a
+  job whose source or workflow review was removed is counted as not removed here);
+- ``inline_sources``: typed transcripts kept sealed (``inline_original``); ``uploaded_files``: transcript files
+  uploaded to private AI storage (not accepted since #852); ``sources_without_text``: an inline source sealed
+  before custody existed, or an upload never completed;
+- ``workflow_generate_commands``: workflow generate commands whose kept draft body holds a transcript's text or
+  instructions;
+- ``workflows_with_output``: workflows with a transcript source and generated units (the model's output, which
+  can repeat the raw text); ``workflow_review_commands``: their review and confirm commands, which keep the
+  reviewed fields;
+- ``care_handoff_checks`` (split at ``--care-cutoff``): daily checks recorded from a transcript care handoff,
+  which keep the quote in the check's notes and provenance; each may also have audit and alert copies;
+- ``reviewer_notes_raw`` (no cutoff): workflow confirm commands of any source type that kept the reviewer's
+  note as typed, before #862 kept only its hash.
 """
 from __future__ import annotations
 
@@ -32,15 +44,18 @@ import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 
-JOBS, SOURCES, COMMANDS = "ai_draft_jobs", "ai_draft_sources", "ai_workflow_commands"
 VOICE = "voice_transcript"
-FIELDS = ("jobs", "jobs_with_draft_output", "jobs_removed", "inline_sources", "uploaded_files", "workflow_commands")
+CARE_HANDOFF_KINDS = ["feed_completed", "observation"]  # core/ai_care_handoffs.KINDS
+FIELDS = ("jobs", "jobs_with_draft_output", "jobs_removed", "inline_sources", "uploaded_files", "sources_without_text",
+          "workflow_generate_commands", "workflows_with_output", "workflow_review_commands", "care_handoff_checks",
+          "reviewer_notes_raw")
+MAX_TIME_MS = 300_000
 
 
 def _when(value):
     """A stored created_at (ISO string or datetime) as an aware datetime, or None when it can't be read."""
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)  # BSON dates come back naive UTC
     if isinstance(value, str):
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -54,49 +69,80 @@ def _present(field):
     return {"$ne": [{"$ifNull": [f"${field}", None]}, None]}
 
 
-def _rows(db, collection, match, flags):
+def _string(field):
+    return {"$eq": [{"$type": f"${field}"}, "string"]}
+
+
+def _rows(db, collection, match, flags=None, keep=("barn_id", "created_at")):
     """Identifiers, created_at and presence flags only: no text field leaves the database."""
     return db[collection].aggregate([
         {"$match": match},
-        {"$project": {"_id": 0, "barn_id": 1, "created_at": 1, **{name: expr for name, expr in flags.items()}}},
-    ])
+        {"$project": {"_id": 0, **{k: 1 for k in keep}, **(flags or {})}},
+    ], maxTimeMS=MAX_TIME_MS)
 
 
-def count(db, cutoff):
+def count(db, cutoff, care_cutoff):
     out = defaultdict(lambda: defaultdict(int))
 
-    def bump(row, name):
+    def bump(row, name, limit=cutoff):
+        """Counts the row on its side of the cutoff; True when it is before it."""
         when = _when(row.get("created_at"))
-        if when is None:
-            key = f"{name}_undated"
-        else:
-            key = name if when < cutoff else f"{name}_after"
+        key = f"{name}_undated" if when is None else name if when < limit else f"{name}_after"
         out[row.get("barn_id") or "unknown"][key] += 1
-        return when is not None and when < cutoff
+        return when is not None and when < limit
 
     removed = {"$or": [_present("deleted_at"), _present("discarded_at"), {"$in": ["$status", ["deleted", "discarded"]]}]}
-    for row in _rows(db, JOBS, {"source_type": VOICE}, {"has_draft": _present("draft_result"), "removed": removed}):
+    for row in _rows(db, "ai_draft_jobs", {"source_type": VOICE}, {"has_draft": _present("draft_result"), "removed": removed}):
         if bump(row, "jobs"):
-            if row.get("has_draft"):
-                out[row.get("barn_id") or "unknown"]["jobs_with_draft_output"] += 1
-            if row.get("removed"):
-                out[row.get("barn_id") or "unknown"]["jobs_removed"] += 1
-    for row in _rows(db, SOURCES, {"source_type": VOICE}, {"uploaded": _present("storage_key")}):
-        bump(row, "uploaded_files" if row.get("uploaded") else "inline_sources")
-    for row in _rows(db, COMMANDS, {"action": "generate", "draft_body.source_type": VOICE}, {}):
-        bump(row, "workflow_commands")
+            barn = out[row.get("barn_id") or "unknown"]
+            for flag, key in (("has_draft", "jobs_with_draft_output"), ("removed", "jobs_removed")):
+                if row.get(flag):
+                    barn[key] += 1
+
+    for row in _rows(db, "ai_draft_sources", {"source_type": VOICE},
+                     {"sealed": _present("inline_original"), "stored": _present("storage_key"),
+                      "uploaded": {"$eq": ["$status", "uploaded"]}}):
+        if row.get("stored"):
+            bump(row, "uploaded_files" if row.get("uploaded") else "sources_without_text")
+        else:
+            bump(row, "inline_sources" if row.get("sealed") else "sources_without_text")
+
+    for row in _rows(db, "ai_workflow_commands", {"action": "generate", "draft_body.source_type": VOICE,
+                                                  "$or": [{"draft_body.source_text": {"$type": "string"}},
+                                                          {"draft_body.prompt": {"$type": "string"}}]}):
+        bump(row, "workflow_generate_commands")
+
+    voice_workflows = []
+    for row in _rows(db, "ai_workflows", {"sources.source_type": VOICE},
+                     {"has_units": {"$gt": [{"$size": {"$ifNull": ["$units", []]}}, 0]}}, keep=("id", "barn_id", "created_at")):
+        voice_workflows.append(row.get("id"))
+        if row.get("has_units"):
+            bump(row, "workflows_with_output")
+    if voice_workflows:
+        for row in _rows(db, "ai_workflow_commands", {"workflow_id": {"$in": voice_workflows},
+                                                      "action": {"$in": ["review_units", "confirm"]}}):
+            bump(row, "workflow_review_commands")
+
+    for row in _rows(db, "horse_daily_check_logs", {"ai_care_review.kind": {"$in": CARE_HANDOFF_KINDS},
+                                                    "ai_care_review.source_job_id": {"$exists": True}}):
+        bump(row, "care_handoff_checks", care_cutoff)
+
+    for row in _rows(db, "ai_workflow_commands", {"action": "confirm", "reviewer_note": {"$type": "string"}},
+                     {"blank": {"$eq": [{"$trim": {"input": "$reviewer_note"}}, ""]}}):
+        if not row.get("blank"):
+            out[row.get("barn_id") or "unknown"]["reviewer_notes_raw"] += 1
 
     barns = {barn: dict(sorted(counts.items())) for barn, counts in sorted(out.items())}
     totals = defaultdict(int)
     for counts in barns.values():
         for key, value in counts.items():
             totals[key] += value
-    return {"cutoff": cutoff.isoformat(), "barns": barns,
+    return {"cutoff": cutoff.isoformat(), "care_cutoff": care_cutoff.isoformat(), "barns": barns,
             "totals": {**{k: totals.get(k, 0) for k in FIELDS}, **{k: v for k, v in sorted(totals.items()) if k not in FIELDS}}}
 
 
 def parse_cutoff(value):
-    """The deploy time: a zone is required, so a local wall-clock time can't shift the split by hours."""
+    """A deploy time: a zone is required, so a local wall-clock time can't shift the split by hours."""
     try:
         when = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except (AttributeError, ValueError):
@@ -110,20 +156,24 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--cutoff", required=True, type=parse_cutoff,
                         help="when #852 was deployed in this environment (ISO 8601 with a zone)")
+    parser.add_argument("--care-cutoff", required=True, type=parse_cutoff,
+                        help="when #851 was deployed in this environment (ISO 8601 with a zone)")
     args = parser.parse_args(argv)
     url, name = os.environ.get("MONGO_URL"), os.environ.get("DB_NAME")
     if not url or not name:
         print("Set MONGO_URL and DB_NAME", file=sys.stderr)
         return 2
-    from pymongo import MongoClient
-    client = MongoClient(url, serverSelectionTimeoutMS=8000)
-    try:
-        print(json.dumps(count(client[name], args.cutoff), indent=2, sort_keys=True))
+    client = None
+    try:  # the client parses the URL, and a malformed one can quote part of it: built inside, reported by type only
+        from pymongo import MongoClient
+        client = MongoClient(url, serverSelectionTimeoutMS=8000, readPreference="secondaryPreferred")
+        print(json.dumps(count(client[name], args.cutoff, args.care_cutoff), indent=2, sort_keys=True))
     except Exception as exc:  # never echo a value
         print(f"Count failed: {type(exc).__name__}", file=sys.stderr)
         return 1
     finally:
-        client.close()
+        if client is not None:
+            client.close()
     return 0
 
 
