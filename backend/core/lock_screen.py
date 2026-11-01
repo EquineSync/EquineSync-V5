@@ -4,7 +4,8 @@ A push notification is drawn on the lock screen, where anyone holding the phone 
 EquineSync sends carries one of the generic previews below and nothing taken from a record: no horse, rider,
 medical, financial or assistant content, no names, amounts or ids. The person unlocks the phone and opens
 EquineSync, which signs them in and checks their current authority before it shows anything; the details are
-read there, never in the notification.
+read there, never in the notification. Text messages and email are outside this contract (their own rules
+apply); this covers what EquineSync's own push notifications put on a locked phone.
 
 ``core.fcm_push.send_message`` calls ``require_generic`` before it contacts Google, so a caller that tries to put
 record content in a notification is refused, not sent. EquineSync has no lock-screen widget, Live Activity or
@@ -32,10 +33,10 @@ class NotGeneric(ValueError):
 def require_generic(title: str, body: str, data: Optional[Mapping[str, str]] = None) -> None:
     """Refuses any title, body or data that is not one of the generic previews. The message names the field
     only, never its value."""
-    if title != TITLE:
+    if not isinstance(title, str) or title != TITLE:
         raise NotGeneric("title")
-    if body not in PREVIEWS:
+    if not isinstance(body, str) or body not in PREVIEWS:
         raise NotGeneric("body")
     for key, value in (data or {}).items():
-        if key not in DATA or value not in DATA[key]:
+        if key not in DATA or not isinstance(value, str) or value not in DATA[key]:
             raise NotGeneric("data")

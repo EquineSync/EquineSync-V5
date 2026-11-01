@@ -221,6 +221,7 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     # drawn on the lock screen but a push's generic preview (no widget, Live Activity or notification extension).
     dictation = (root / "ios/App/App/Voice/DictationPlugin.swift").read_text()
     assert "UIApplication.willResignActiveNotification" in dictation and 'interrupt(reason: "left_screen")' in dictation
+    assert "UIApplication.shared.applicationState != .active" in dictation  # a lock during start is caught too
     assert "NSSupportsLiveActivities" not in plist and "NSExtension" not in plist
     for kit in ("WidgetKit", "ActivityKit", "UNNotificationContentExtension", "UNNotificationServiceExtension",
                 ".appex", "com.apple.product-type.app-extension"):

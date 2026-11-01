@@ -59,3 +59,42 @@ async def test_a_generic_update_is_sent_as_written(monkeypatch):
                                          transport=httpx.MockTransport(handler), bearer="test-bearer")
     assert result["provider_ok"] is True
     assert seen["message"]["notification"] == {"title": "EquineSync", "body": body}
+
+
+@pytest.mark.parametrize("value", [["update"], {"type": "update"}, 7])
+def test_a_data_value_that_is_not_text_is_refused_not_crashed_on(value):
+    with pytest.raises(lock_screen.NotGeneric):
+        lock_screen.require_generic("EquineSync", PUSH_PROOF_BODY, {"type": value})
+
+
+@pytest.mark.parametrize("provider", ["fcm", "expo"])
+def test_both_proof_paths_refuse_the_same_way_before_sending_or_recording(monkeypatch, tmp_path, provider):
+    """Were the proof text ever changed to record content, both paths answer 500 push_not_generic, send nothing
+    and record no send."""
+    import notifications
+    from test_fcm_push_notifications import EXPO_TOKEN, FCM_TOKEN, MANAGER, _DB, _client
+    key = tmp_path / "sa.json"
+    key.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("FCM_PROJECT_ID", "equinesync-pilot")
+    monkeypatch.setenv("FCM_SERVICE_ACCOUNT_FILE", str(key))
+    sent = []
+
+    async def fake_send(*args, **kwargs):
+        sent.append(kwargs)
+        return {"provider": "fcm", "provider_ok": True}
+
+    class NoPost(httpx.AsyncClient):
+        async def post(self, *args, **kwargs):
+            sent.append(kwargs)
+            raise AssertionError("the Expo proof reached the network")
+
+    monkeypatch.setattr(fcm_push, "send_message", fake_send)
+    monkeypatch.setattr(notifications.httpx, "AsyncClient", NoPost)
+    db = _DB()
+    client = _client(db, MANAGER)
+    token = {"provider": "fcm", "push_token": FCM_TOKEN} if provider == "fcm" else {"expo_push_token": EXPO_TOKEN}
+    assert client.post("/api/notifications/push-token", json={**token, "platform": "ios"}).status_code == 200
+    monkeypatch.setattr(notifications, "PUSH_PROOF_BODY", "Biscuit's colic check is overdue")
+    r = client.post("/api/notifications/push-proof/send-me")
+    assert r.status_code == 500 and r.json()["detail"] == "push_not_generic" and "Biscuit" not in r.text
+    assert sent == [] and db[notifications.PUSH_SEND_COLLECTION].rows == []

@@ -71,7 +71,8 @@ export default function DictationButton({ disabled, onText, onActiveChange }) {
       if (event.type === "interrupted") {
         if (event.text) onText(event.text);
         // FF-48-R003: say what actually stopped it; dictation never carries on in the background.
-        setMessage(`${STOPPED[event.reason] || STOPPED.other} What it heard is in the box; nothing has been sent.`);
+        const why = Object.prototype.hasOwnProperty.call(STOPPED, event.reason) ? STOPPED[event.reason] : STOPPED.other;
+        setMessage(`${why} What it heard is in the box; nothing has been sent.`);
         done(current);
       }
     };

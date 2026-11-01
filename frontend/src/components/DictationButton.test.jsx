@@ -96,6 +96,7 @@ test.each([
   ["time_limit", "after 5 minutes"],
   ["analyzer_error", "speech recognition stopped working"],
   ["something_new", "Dictation stopped. What it heard"],
+  ["constructor", "Dictation stopped. What it heard"],
 ])("a stop for %s says why", async (reason, words) => {
   render(<DictationButton onText={jest.fn()} />);
   fireEvent.click(await screen.findByTestId("dictation-start"));
