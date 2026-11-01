@@ -152,3 +152,50 @@ test("a ledger-less invoice saves its historical reconciliation with its own con
   expect(mockExecute).toHaveBeenCalledWith("reconcile_legacy", expect.objectContaining({ target_id: "inv",
     payload: expect.objectContaining({ entries: [expect.objectContaining({ kind: "external_payment", amount_cents: 10000 })], confirmed: true }) }));
 });
+
+// FF-34-R001 slice B (lead, 1 Nov): discount and reversal; waiver and write-off wait for FF-34-R002.
+test("waiver and write-off are listed but cannot be chosen until a second approver exists", async () => {
+  render(<InvoiceFinancialReview invoice={invoice} />);
+  const select = await screen.findByLabelText("Adjustment type");
+  for (const name of ["Waiver (needs a second approver; not available yet)", "Write-off (needs a second approver; not available yet)"]) {
+    expect(within(select).getByRole("option", { name })).toBeDisabled();
+  }
+  expect(within(select).getByRole("option", { name: "Discount" })).toBeEnabled();
+});
+
+test("a reversal picks the entry recorded in error, takes its whole amount, and is previewed before it is confirmed", async () => {
+  const entries = [
+    { id: "pay-1", kind: "external_payment", amount_cents: 4000, currency: "USD", evidence_reference: "check-40" },
+    { id: "proc-1", kind: "processor_payment", amount_cents: 2000, currency: "USD", evidence_reference: "pi_1", payment_basis: "verified_processor_terminal_event" },
+    { id: "cr-1", kind: "credit", amount_cents: 500, currency: "USD", evidence_reference: "memo" },
+    { id: "rev-1", kind: "reversal", amount_cents: 500, currency: "USD", evidence_reference: "undo-memo", related_entry_id: "cr-1" },
+  ];
+  api.get.mockImplementation(async (url, config) => {
+    if (url.endsWith("historical-disclosures")) return { data: [] };
+    if (url.endsWith("financial-adjustment-preview")) {
+      previews.push(config.params);
+      return { data: { kind: "reversal", amount_cents: 4000, currency: "USD", preview_token: "token-rev", moves_money: false,
+        effect: "Undoes one entry recorded in error, as if it had not been recorded. The original stays in the history.",
+        external_funds: "EquineSync moves no money. This is a bookkeeping correction.", status_before: "open", status_after: "open",
+        before: { remaining_service_cents: 6000, returned_fee_due_cents: 0 }, after: { remaining_service_cents: 10000, returned_fee_due_cents: 0 } } };
+    }
+    return { data: { ...ledger, entries } };
+  });
+  render(<InvoiceFinancialReview invoice={invoice} />);
+  await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "reversal");
+  expect(screen.queryByLabelText("Original payment allocation")).toBeNull();
+  const target = screen.getByLabelText("Entry to reverse");
+  // Processor-confirmed entries, reversals and entries already reversed are not offered.
+  expect(within(target).getAllByRole("option").map(o => o.value)).toEqual(["", "pay-1"]);
+  expect(previews).toEqual([]);
+  await userEvent.selectOptions(target, "pay-1");
+  expect(form().getByLabelText("Amount in cents (the whole entry)")).toHaveValue("4000");
+  expect(await screen.findByTestId("adjustment-effect-inv")).toHaveTextContent("Remaining service amount: 60.00 → 100.00 USD");
+  expect(previews.at(-1)).toEqual(expect.objectContaining({ kind: "reversal", amount_cents: "4000", related_entry_id: "pay-1" }));
+  await userEvent.type(form().getByLabelText("Evidence reference"), "wrong-invoice-note");
+  await userEvent.type(form().getByLabelText("Reason"), "Recorded against the wrong invoice");
+  await userEvent.click(confirm());
+  await userEvent.click(form().getByRole("button", { name: "Record adjustment" }));
+  expect(mockExecute).toHaveBeenCalledWith("adjust", expect.objectContaining({ payload: expect.objectContaining({
+    kind: "reversal", amount_cents: 4000, related_entry_id: "pay-1", preview_token: "token-rev", confirmed: true }) }));
+});

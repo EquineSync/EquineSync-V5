@@ -1412,6 +1412,22 @@ def test_a_lesson_undone_after_a_cash_settlement_reopens_the_purchase_for_confir
     assert (preview.json()['refund_cents'],preview.json()['fee_refunded_cents'])==(1000,0)
 
 
+def test_a_lesson_undo_refuses_expiry_operators_that_would_override_its_own(ctx, monkeypatch):
+    """Training, 1 Nov: Finance's $set keys and the undo's own may never overlap; an overlap fails
+    loudly (nothing is written) instead of one side silently overriding the other."""
+    import pytest
+    from core import trainer_package_expiry as package_expiry
+    db=ctx['db'];pid=ctx['purchase']
+    lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
+    assert ctx['call']('POST',path+'/complete',{}).status_code==200
+    before=db.trainer_package_purchases.find_one({'id':pid},{'_id':0})
+    monkeypatch.setattr(package_expiry,'returned_credit',lambda purchase,**kw:{'$set':{'updated_at':'overridden'}})
+    with pytest.raises(RuntimeError, match="both set \\['updated_at'\\]"):
+        ctx['call']('POST',path+'/reopen',{'reason':'wrong rider'})
+    assert db.trainer_package_purchases.find_one({'id':pid},{'_id':0})==before
+    assert db.lessons.find_one({'id':lesson['id']})['completed'] is True
+
+
 def test_a_lesson_undone_after_an_account_credit_settlement_is_confirmable_as_credit(ctx, monkeypatch):
     from core import trainer_credit_ledger as L
     monkeypatch.setenv('FINANCE_FEATURES','account_credit');monkeypatch.setattr(L,'CREDIT_VALUE_RULE','proceeds')

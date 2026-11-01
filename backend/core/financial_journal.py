@@ -12,7 +12,22 @@ from core import invoice_financial_commands as commands
 
 VERSION = 'invoice-allocation-ledger-v1'
 MAX_CENTS = 9007199254740991
-KINDS = {'external_payment', 'credit', 'external_refund', 'payment_returned', 'returned_fee', 'returned_fee_payment', 'waive_returned_fee'}
+KINDS = {'external_payment', 'credit', 'external_refund', 'payment_returned', 'returned_fee', 'returned_fee_payment', 'waive_returned_fee',
+         'discount', 'reversal'}
+# FF-34-R001 slice B (lead, 1 Nov 2026). A waiver or write-off needs an approver over a threshold
+# (BPF-PERM-009); thresholds and the second approver are FF-34-R002, not built, so both are
+# refused until it lands (the lead logs this for the founder with R002).
+AWAITING_SECOND_APPROVER = {'waiver', 'write_off'}
+AWAITING_SECOND_APPROVER_DETAIL = ('A waiver or write-off needs a second approver over a threshold (FF-34-R002), '
+                                   'which is not available yet. Nothing was recorded.')
+# A discount reduces what is owed, never all of it and never past this share of the issued amount
+# in total: a whole-balance discount is a write-off by another name and waits for R002 too (lead,
+# 1 Nov). The one place this limit is set.
+DISCOUNT_MAX_SHARE_BPS = 5000
+DISCOUNT_LIMIT_DETAIL = ('A discount cannot settle the whole balance or exceed half of the issued amount in total; '
+                         'that is a write-off, which needs a second approver (FF-34-R002).')
+# Processor-confirmed entries moved real money and are corrected through the processor, never reversed.
+PROCESSOR_BASIS = 'verified_processor_terminal_event'
 PAYMENT_EVIDENCE_CONFLICT = 'Payment evidence must identify one unique payment.'
 ALLOCATABLE_STATUSES = {"open", "overdue", "paid", "refunded", "partially_refunded"}
 
@@ -35,6 +50,10 @@ EFFECTS = {
                              'EquineSync moves no money. The payment already happened outside EquineSync.'),
     'waive_returned_fee': ('Waives the returned-payment fee. It is not recorded as cash received.',
                            'EquineSync moves no money. This is a bookkeeping waiver.'),
+    'discount': ('Reduces what the payer owes as a discount. It is not cash received.',
+                 'EquineSync moves no money. This is a bookkeeping discount.'),
+    'reversal': ('Undoes one entry recorded in error, as if it had not been recorded. The original stays in the history.',
+                 'EquineSync moves no money. This is a bookkeeping correction.'),
 }
 
 
@@ -78,16 +97,19 @@ def position(row):
     from core.billing_projection import cents
     issued = integer(ledger.get('issued_cents'))
     if issued != cents(row.get('total')): raise ValueError('Issued amount differs from allocation evidence.')
-    paid, credit, refunded, returned, fee, fee_waived, fee_paid = 0, 0, 0, 0, 0, 0, 0
+    paid, credit, discount, refunded, returned, fee, fee_waived, fee_paid = 0, 0, 0, 0, 0, 0, 0, 0
     entries, ids, references = ledger.get('entries'), set(), set()
     if not isinstance(entries, list): raise ValueError('Allocation entries are invalid.')
     payments, credit_notes = {}, set()
+    reversed_ids = _reversed(entries)
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get('id') or entry['id'] in ids or entry.get('currency') != ledger['currency']:
             raise ValueError('Duplicate or invalid allocation evidence.')
         ids.add(entry['id'])
         value = integer(entry.get('amount_cents'))
         kind = entry.get('kind')
+        if kind == 'reversal' or entry['id'] in reversed_ids:
+            continue  # a reversal and the entry it undoes leave the position as if neither was recorded
         if kind in {'external_payment', 'processor_payment'}:
             if not entry.get('evidence_reference') or entry['evidence_reference'] in references:
                 raise ValueError(PAYMENT_EVIDENCE_CONFLICT)
@@ -99,6 +121,10 @@ def position(row):
                 if entry['credit_note_id'] in credit_notes: raise ValueError('A credit note cannot be allocated twice.')
                 credit_notes.add(entry['credit_note_id'])
             credit += value
+        elif kind == 'discount':
+            discount += value
+            if discount * 10000 > issued * DISCOUNT_MAX_SHARE_BPS or issued - credit - discount - paid + returned <= 0:
+                raise ValueError(DISCOUNT_LIMIT_DETAIL)
         elif kind in {'external_refund', 'processor_refund', 'payment_returned'}:
             parent = payments.get(entry.get('related_entry_id'))
             if not parent or parent['returned'] + parent['refunded'] + value > parent['amount']:
@@ -109,14 +135,37 @@ def position(row):
         elif kind == 'waive_returned_fee': fee_waived += value
         elif kind == 'returned_fee_payment': fee_paid += value
         else: raise ValueError('Unsupported allocation entry.')
-        if credit > issued or paid - returned + credit > issued or fee_waived + fee_paid > fee:
+        if credit + discount > issued or paid - returned + credit + discount > issued or fee_waived + fee_paid > fee:
             raise ValueError('Allocations exceed the issued obligation or available fee.')
         if max(paid, credit, refunded, returned, fee) > MAX_CENTS: raise ValueError('Allocation totals exceed supported exact amounts.')
-    return {'issued_cents': issued, 'paid_cents': paid, 'credited_cents': credit,
-            'refunded_cents': refunded, 'returned_cents': returned,
-            'remaining_service_cents': issued - credit - paid + returned,
+    return {'issued_cents': issued, 'paid_cents': paid, 'credited_cents': credit, 'discounted_cents': discount,
+            'refunded_cents': refunded, 'returned_cents': returned, 'reversed_count': len(reversed_ids),
+            'remaining_service_cents': issued - credit - discount - paid + returned,
             'returned_fee_due_cents': fee - fee_waived - fee_paid, 'currency': ledger['currency'],
             'entry_count': len(entries)}
+
+
+def _reversed(entries):
+    """The ids of entries undone by a reversal, checked in order. A reversal undoes exactly one
+    earlier entry recorded here from reviewed evidence, for its exact amount, once; never another
+    reversal, never a processor-confirmed entry (real money: corrected through the processor), and
+    never an entry another entry still relies on (a refund or return against a payment)."""
+    earlier, reversed_ids = {}, set()
+    for entry in entries:
+        if not isinstance(entry, dict): raise ValueError('Duplicate or invalid allocation evidence.')
+        if entry.get('kind') == 'reversal':
+            target = earlier.get(entry.get('related_entry_id'))
+            if (not target or target.get('kind') in {'reversal', 'processor_payment', 'processor_refund'}
+                    or target.get('payment_basis') == PROCESSOR_BASIS or target['id'] in reversed_ids
+                    or entry.get('amount_cents') != target.get('amount_cents')):
+                raise ValueError('A reversal must undo one earlier recorded entry, for its exact amount, once.')
+            reversed_ids.add(target['id'])
+        if entry.get('id'): earlier[entry['id']] = entry
+    for entry in entries:
+        if (entry.get('kind') != 'reversal' and entry.get('id') not in reversed_ids
+                and entry.get('related_entry_id') in reversed_ids):
+            raise ValueError('That entry has a refund or return recorded against it; reverse that first.')
+    return reversed_ids
 
 
 def initialize(row):
@@ -155,6 +204,8 @@ def preview(invoice, body):
     status change, and what happens to money. Writes nothing. The write re-checks everything
     (authority, credit-note ownership, the current invoice), so a preview is never a promise."""
     kind = body.get('kind')
+    if kind in AWAITING_SECOND_APPROVER:
+        raise HTTPException(409, AWAITING_SECOND_APPROVER_DETAIL)
     if kind not in KINDS:
         raise HTTPException(422, 'Choose one supported adjustment type')
     try: amount = integer(body.get('amount_cents'))
@@ -197,6 +248,8 @@ async def _record(db, user, invoice, body, *, authorize):
     from core.finance_editor_commands import assert_source_record
     assert_source_record("invoices", invoice)
     kind = body.get('kind')
+    if kind in AWAITING_SECOND_APPROVER:
+        raise HTTPException(409, AWAITING_SECOND_APPROVER_DETAIL)
     if kind not in KINDS or not body.get('confirmed'):
         raise HTTPException(422, 'Confirm one supported financial adjustment')
     try: amount = integer(body.get('amount_cents'))
@@ -249,8 +302,10 @@ async def _record(db, user, invoice, body, *, authorize):
         {'$set': {'financial_ledger': ledger, 'status': status, 'financial_projection_version': VERSION, 'returned_payment_fee_due_cents': projected['returned_fee_due_cents']}} )
     if result.matched_count != 1: raise HTTPException(409, 'The allocation outcome requires receipt review; do not repeat it')
     await commands.finish(db, invoice, command)
+    # A reversal is audited with what it undid and why (lead, 1 Nov).
+    reversal = {'reverses_entry_id': body.get('related_entry_id'), 'reason': body['reason']} if kind == 'reversal' else {}
     await evidence.record_audit(db, invoice, action='invoice.' + kind, user=user,
-        metadata={'command_id':command['id'], 'entry_id':key, 'request_id':request_id})
+        metadata={'command_id':command['id'], 'entry_id':key, 'request_id':request_id, **reversal})
     return {'state': 'completed', 'invoice_id': invoice['id'], 'entry_id': key}
 
 
