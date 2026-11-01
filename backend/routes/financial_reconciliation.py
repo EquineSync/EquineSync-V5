@@ -59,6 +59,33 @@ class ProcessorRefundIn(Strict):
     confirmed: bool
 
 
+class DisputeLineIn(Strict):
+    index: int = Field(ge=0, le=500, strict=True)
+    amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
+
+
+class DisputeOpenIn(Strict):
+    """FF-34-R005 C2: the payer disputes named lines of their invoice."""
+    kind: Literal['invoice_dispute', 'unauthorized_payment_report']
+    lines: list[DisputeLineIn] = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=3, max_length=1000)
+    evidence_references: list[str] = Field(default_factory=list, max_length=10)
+
+
+class DisputeEvidenceIn(Strict):
+    reference: str = Field(min_length=1, max_length=500)
+
+
+class DisputeResponseIn(Strict):
+    message: str = Field(min_length=3, max_length=2000)
+
+
+class DisputeCloseIn(Strict):
+    outcome: Literal['no_change', 'adjusted']
+    adjustment_entry_id: Optional[str] = Field(None, max_length=128)
+    note: str = Field(min_length=3, max_length=2000)
+
+
 class DisclosureIn(Strict):
     request_id: str = Field(min_length=8, max_length=128)
     recipient_id: str = Field(min_length=1, max_length=100)
@@ -191,6 +218,111 @@ def build_router(*, db, get_current_user, payment_guard):
             else: await disclosure.require_issuer(db, user, current)
             await payment_guard(user=user, request=request, invoice_doc=current, action='invoice.refund')
         return await refunds.refund(db, user, row, body.model_dump(mode='json'), authorize=authority, client=stripe_client)
+
+    # ---------------- invoice disputes (FF-34-R005 C2, FINANCE_FEATURES=invoice_disputes) ----------------
+    from core import invoice_disputes as disputes
+
+    async def payer_invoice(user, invoice_id):
+        """The payer's own invoice, read exactly as their bill reads it: a trainer program's invoice
+        through its payer check (agreement and acceptance), any other through the personal-bill rule."""
+        disputes.require_enabled()
+        row = await db.invoices.find_one(barn_filter(user, {'id': invoice_id, 'owner_id': user.get('id')}), {'_id': 0})
+        if not row:
+            raise HTTPException(404, 'Invoice unavailable')
+        if tba.program_bound(row):
+            from core.trainer_invoice_payments import require_payer
+            await require_payer(db, user, row)
+            return row
+        caps = await br.capabilities(db, user)
+        if not caps.get('my_bills') or not await br.can_read_personal(db, user, row):
+            raise HTTPException(404, 'Invoice unavailable')
+        return row
+
+    async def issuer_acting(user, invoice_id):
+        """The issuer acting on a dispute: the same authority that records an adjustment."""
+        disputes.require_enabled()
+        row = await invoice_for_issuer(user, invoice_id)
+        if tba.program_bound(row): await tba.require_action(db, user, row['trainer_program_id'], 'approve_adjustment')
+        else: await disclosure.require_issuer(db, user, row)
+        return row
+
+    @router.post('/billing/my-invoices/{invoice_id}/disputes')
+    async def open_dispute(invoice_id: str, body: DisputeOpenIn, request: Request, user=Depends(get_current_user)):
+        invoice = await payer_invoice(user, invoice_id)
+        result = await disputes.open_case(db, user, invoice, body.model_dump(mode='json'))
+        from core import audit
+        await audit.record(action='invoice.dispute_opened', user=user, request=request, resource_type='invoice',
+                           resource_id=invoice_id, metadata={'case_id': result['id'], 'kind': result['kind']}, _db=db)
+        return result
+
+    @router.get('/billing/my-invoices/{invoice_id}/disputes')
+    async def my_disputes(invoice_id: str, response: Response, user=Depends(get_current_user)):
+        await payer_invoice(user, invoice_id)
+        response.headers['Cache-Control'] = 'no-store'
+        return await disputes.cases_for_invoice(db, invoice_id, payer_user_id=user['id'])
+
+    @router.post('/billing/invoice-disputes/{case_id}/evidence')
+    async def dispute_evidence(case_id: str, body: DisputeEvidenceIn, user=Depends(get_current_user)):
+        disputes.require_enabled()
+        return await disputes.add_evidence(db, user, case_id, body.reference)
+
+    @router.post('/billing/invoice-disputes/{case_id}/withdraw')
+    async def withdraw_dispute(case_id: str, request: Request, user=Depends(get_current_user)):
+        disputes.require_enabled()
+        result = await disputes.withdraw(db, user, case_id)
+        from core import audit
+        await audit.record(action='invoice.dispute_withdrawn', user=user, request=request, resource_type='invoice',
+                           resource_id=result['barn_invoice_id'], metadata={'case_id': case_id}, _db=db)
+        return result
+
+    @router.get('/invoices/{invoice_id}/disputes')
+    async def invoice_disputes(invoice_id: str, response: Response, user=Depends(get_current_user)):
+        disputes.require_enabled()
+        await invoice_for_issuer(user, invoice_id)
+        response.headers['Cache-Control'] = 'no-store'
+        return await disputes.cases_for_invoice(db, invoice_id)
+
+    @router.post('/invoices/{invoice_id}/disputes/{case_id}/respond')
+    async def respond_dispute(invoice_id: str, case_id: str, body: DisputeResponseIn, user=Depends(get_current_user)):
+        invoice = await issuer_acting(user, invoice_id)
+        return await disputes.respond(db, user, invoice, case_id, body.message)
+
+    @router.post('/invoices/{invoice_id}/disputes/{case_id}/close')
+    async def close_dispute(invoice_id: str, case_id: str, body: DisputeCloseIn, request: Request, user=Depends(get_current_user)):
+        invoice = await issuer_acting(user, invoice_id)
+        result = await disputes.close(db, user, invoice, case_id, body.model_dump(mode='json'))
+        from core import audit
+        await audit.record(action='invoice.dispute_closed', user=user, request=request, resource_type='invoice',
+                           resource_id=invoice_id, metadata={'case_id': case_id, 'outcome': body.outcome}, _db=db)
+        return result
+
+    # Unauthorized-payment reports also get a platform review (lead, 1 Nov): a platform admin may close one.
+    PLATFORM_CLOSERS = ('super_admin', 'platform_admin', 'billing_admin')
+
+    def require_platform_closer(user):
+        disputes.require_enabled()
+        from core.permissions import has_platform_role
+        if not has_platform_role(user, *PLATFORM_CLOSERS):
+            raise HTTPException(403, 'A platform billing role is required')
+
+    @router.get('/platform/invoice-dispute-reviews')
+    async def dispute_reviews(response: Response, user=Depends(get_current_user)):
+        require_platform_closer(user)
+        response.headers['Cache-Control'] = 'no-store'
+        return await disputes.platform_reviews(db)
+
+    @router.post('/platform/invoice-dispute-reviews/{case_id}/close')
+    async def platform_close_dispute(case_id: str, body: DisputeCloseIn, request: Request, user=Depends(get_current_user)):
+        require_platform_closer(user)
+        case = await disputes._current(db, case_id)
+        invoice = await db.invoices.find_one({'id': case.get('barn_invoice_id'), 'barn_id': case.get('barn_id')}, {'_id': 0})
+        if not invoice:
+            raise HTTPException(404, 'Invoice unavailable')
+        result = await disputes.close(db, user, invoice, case_id, body.model_dump(mode='json'), by='platform')
+        from core import audit
+        await audit.record(action='invoice.dispute_closed_by_platform', user=user, request=request, resource_type='invoice',
+                           resource_id=invoice['id'], metadata={'case_id': case_id, 'outcome': body.outcome}, _db=db)
+        return result
 
     from core.finance_editor_commands import register
     register(router, db, get_current_user, "reconciliation")
