@@ -4,6 +4,8 @@ database per test."""
 import argparse
 import asyncio
 import json
+import os
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,12 +38,15 @@ def seed(db):
         {"id": "j6", "barn_id": "barn-b", "user_id": "u-mgr", "source_type": "voice_transcript"},
     ])
     db.inventory.insert_many([
-        {"id": "i1", "barn_id": "barn-a", "ai_assisted": True, "source_type": "voice_transcript", "name": RAW, "created_at": BEFORE},
+        # Saved after the cutoff from a job made before it: written from the raw text, so counted before.
+        {"id": "i1", "barn_id": "barn-a", "ai_assisted": True, "source_type": "voice_transcript", "name": RAW,
+         "source_draft_job_id": "j1", "created_at": AFTER},
         {"id": "i2", "barn_id": "barn-a", "ai_assisted": True, "source_type": "invoice", "name": RAW, "created_at": BEFORE},
         {"id": "i3", "barn_id": "barn-a", "name": "typed by hand", "source_type": "voice_transcript", "created_at": BEFORE},
     ])
     db.ai_work_repair_tickets.insert_many([
-        {"id": "t1", "barn_id": "barn-a", "ai_assisted": True, "source_type": "voice_transcript", "name": RAW, "created_at": AFTER},
+        {"id": "t1", "barn_id": "barn-a", "ai_assisted": True, "source_type": "voice_transcript", "name": RAW,
+         "source_draft_job_id": "j3", "created_at": AFTER},
     ])
     db.ai_draft_sources.insert_many([
         {"id": "s1", "barn_id": "barn-a", "source_type": "voice_transcript", "created_at": BEFORE, "status": "inline_ready",
@@ -71,7 +76,9 @@ def seed(db):
         {"_id": "c2", "workflow_id": "wf3", "barn_id": "barn-a", "action": "generate", "created_at": BEFORE,
          "draft_body": {"source_type": "invoice", "source_text": RAW}},
         {"_id": "c3", "workflow_id": "wf1", "barn_id": "barn-a", "action": "confirm", "created_at": BEFORE,
-         "outcomes": [{"state": "saved", "saved_record": {"name": RAW}}], "reviewer_note": "Checked with Mia Lowe"},
+         "outcomes": [{"unit_id": "u1", "state": "completed",
+                       "receipt": {"saved_record": {"id": "i9", "collection": "inventory", "name": RAW}}}],
+         "reviewer_note": "Checked with Mia Lowe"},
         {"_id": "c4", "workflow_id": "wf1", "barn_id": "barn-a", "action": "generate", "created_at": BEFORE,
          "draft_body": {"source_type": "voice_transcript", "source_id": "s2", "source_text": None, "prompt": None}},
         {"_id": "c5", "workflow_id": "wf1", "barn_id": "barn-a", "action": "review_units", "created_at": BEFORE},  # keeps no text
@@ -80,6 +87,12 @@ def seed(db):
         {"_id": "c7", "workflow_id": "wf3", "barn_id": "barn-a", "action": "confirm", "created_at": BEFORE, "reviewer_note": "  "},
         {"_id": "c8", "workflow_id": "wf3", "barn_id": "barn-a", "action": "confirm", "created_at": AFTER,
          "reviewer_note_metadata": {"reviewer_note_present": True}},  # since #862: hash only
+        # A cancel after the cutoff copies a saved unit's receipt; the workflow began before it, so counted before.
+        {"_id": "c9", "workflow_id": "wf1", "barn_id": "barn-a", "action": "cancel", "created_at": AFTER,
+         "outcomes": [{"unit_id": "u1", "state": "completed",
+                       "receipt": {"saved_record": {"id": "i9", "collection": "inventory", "name": RAW}}}]},
+        {"_id": "c10", "workflow_id": "wf1", "barn_id": "barn-a", "action": "confirm", "created_at": BEFORE,
+         "outcomes": [{"unit_id": "u1", "state": "failed", "error_code": "stale"}]},  # saved nothing: keeps no name
     ])
     db.horse_daily_check_logs.insert_many([
         {"id": "d1", "barn_id": "barn-a", "created_at": BEFORE, "notes": RAW,
@@ -99,7 +112,7 @@ def test_counts_each_kind_of_record_per_barn_on_each_side_of_its_cutoff(mongo_db
     assert a == {"jobs": 2, "jobs_after": 1, "jobs_with_draft_output": 1, "jobs_with_save_receipt": 1, "jobs_removed": 1,
                  "saved_records": 1, "saved_records_after": 1,
                  "inline_sources": 1, "uploaded_files": 1, "sources_without_text": 2,
-                 "workflow_generate_commands": 1, "workflows_with_output": 1, "workflow_confirm_commands": 1,
+                 "workflow_generate_commands": 1, "workflows_with_output": 1, "workflow_outcome_commands": 2,
                  "care_handoff_checks": 1, "care_handoff_checks_after": 1, "reviewer_notes_raw": 2}
     assert b == {"jobs": 1, "jobs_removed": 1, "jobs_undated": 1, "inline_sources_after": 1}
     assert result["totals"]["jobs"] == 3 and result["totals"]["jobs_undated"] == 1
@@ -142,10 +155,11 @@ def test_no_text_field_ever_leaves_the_database_and_every_read_is_bounded(mongo_
         assert options.get("maxTimeMS") == counter.MAX_TIME_MS
         assert [next(iter(stage)) for stage in pipeline] == ["$match", "$project"]
         plain = {k for k, v in pipeline[1]["$project"].items() if v in (0, 1)}
-        assert plain <= {"_id", "barn_id", "created_at", "id"}, (name, plain)
+        ids = {"barn_id", "created_at", "id", "source_draft_job_id", "workflow_id"}
+        assert plain <= {"_id"} | ids, (name, plain)
         for row in rows:  # what actually came back: identifiers and timestamps, every computed field a boolean
             for key, value in row.items():
-                assert key in {"barn_id", "created_at", "id"} or isinstance(value, bool), (name, key)
+                assert key in ids or isinstance(value, bool), (name, key)
     assert sum(len(rows) for *_, rows in recording.calls) > 0
 
 
@@ -189,6 +203,27 @@ def test_the_recovery_count_reports_a_malformed_url_by_type_only(monkeypatch, ca
     assert printed.out == "" and printed.err.startswith("Count failed: ")
     for fragment in ("etPw", "ES_Admin", "example.invalid"):
         assert fragment not in printed.err
+
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+@pytest.mark.parametrize("script, args", [
+    ("legacy_voice_transcript_count.py", ["--cutoff", "2026-11-02T18:00:00Z", "--care-cutoff", "2026-11-01T12:00:00Z"]),
+    ("intake_recovery_raw_drafts_count.py", []),
+])
+@pytest.mark.parametrize("url", [f"mongodb://ES_Admin:{SECRET}@db.example.invalid/",
+                                 "mongodb://db.example.invalid/?readPreference=TopSecretPref"])
+def test_run_as_the_founder_runs_it_a_bad_url_prints_only_the_error_type(script, args, url):
+    """A fresh interpreter, as the founder runs it: nothing the app imports has already read a good URL."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MONGO", "DB_NAME"))}
+    env.update(MONGO_URL=url, DB_NAME="equinesync", PYTHONWARNINGS="default")
+    run = subprocess.run([sys.executable, str(SCRIPTS / script), *args], capture_output=True, text=True, timeout=120,
+                         cwd=str(SCRIPTS.parent), env=env)
+    assert run.returncode == 1 and run.stdout == ""
+    assert run.stderr.strip().startswith("Count failed: ") and len(run.stderr.strip().splitlines()) == 1, run.stderr[-300:]
+    for fragment in ("etPw", "ES_Admin", "example.invalid", "TopSecretPref"):
+        assert fragment not in run.stderr
 
 
 @pytest.mark.parametrize("value", ["2026-11-02T18:00:00", "2026-11-02", "yesterday"])
