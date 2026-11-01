@@ -37,7 +37,9 @@ SETTINGS = "trainer_credit_settings"
 _indexed: set = set()
 # On a purchase: the buyer notices owed for credit issued from it (FU-FIN-01). Pushed inside the
 # credit's transaction, pulled once written; Training's expiry sweep resends what is left
-# (core/package_expiry_sweep.py -> trainer_package_expiry.apply_expiry).
+# (core/package_expiry_sweep.py -> trainer_package_expiry.apply_expiry). That sweep runs only
+# while TRAINING_FEATURES names packages, which is also the only way credit is ever held for
+# confirmation; a notice owed while packages is off waits for it to be on again.
 NOTICES_OWED = "account_credit_notices_owed"
 
 # ---- C14 seam: refused until the founder answers ----
@@ -169,6 +171,10 @@ async def _write_notice(db, notice: Dict[str, Any]) -> None:
     await db.notifications.update_one({"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
 
 
+async def _pull_owed(db, purchase_id: str, entry_id: str) -> None:
+    await db.trainer_package_purchases.update_one({"id": purchase_id}, {"$pull": {NOTICES_OWED: {"entry_id": entry_id}}})
+
+
 async def send_notice(db, owed: Dict[str, Any], *, at: str) -> bool:
     """Tell the buyer about one issued credit, once: the notice is keyed on the ledger entry,
     so a resend after a lost write never duplicates it. Then the purchase's owed record for
@@ -180,8 +186,7 @@ async def send_notice(db, owed: Dict[str, Any], *, at: str) -> bool:
     notice = _notice_doc(owed, at)
     try:
         await _write_notice(db, notice)
-        await db.trainer_package_purchases.update_one(
-            {"id": owed["purchase_id"]}, {"$pull": {NOTICES_OWED: {"entry_id": owed["entry_id"]}}})
+        await _pull_owed(db, owed["purchase_id"], owed["entry_id"])
     except Exception:
         logger.exception("trainer package %s: account-credit notice for %s not written; it is retried",
                          owed["purchase_id"], owed["entry_id"])
@@ -190,8 +195,10 @@ async def send_notice(db, owed: Dict[str, Any], *, at: str) -> bool:
 
 
 async def resend_owed(db, purchase: Dict[str, Any], *, at: str) -> bool:
-    """Send every notice still owed on ``purchase``; True when none is left owed."""
-    results = [await send_notice(db, owed, at=at) for owed in list(purchase.get(NOTICES_OWED) or [])]
+    """Send every notice still owed on ``purchase``; True when none is left owed. The purchase
+    that holds a record is the one it is pulled from and linked to, whatever the record says."""
+    results = [await send_notice(db, {**owed, "purchase_id": purchase["id"]} if isinstance(owed, dict) else owed, at=at)
+               for owed in list(purchase.get(NOTICES_OWED) or [])]
     return all(results)
 
 

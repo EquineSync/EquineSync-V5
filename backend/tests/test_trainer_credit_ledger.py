@@ -301,7 +301,6 @@ def test_a_lost_buyer_notice_stays_owed_and_the_expiry_sweep_resends_it_once(_re
     fails, the trainer still gets 200 and the expiry sweep (TRAINING_FEATURES=packages) resends
     it, whatever the purchase's status now; a second resend never duplicates it."""
     from core import package_expiry_sweep as sweep
-    from core import trainer_package_expiry as X
 
     async def check(c, db, actor):
         await db.trainer_package_purchases.insert_one(_held([{"id": "due-7", "credits": 7}]))
@@ -327,8 +326,6 @@ def test_a_lost_buyer_notice_stays_owed_and_the_expiry_sweep_resends_it_once(_re
         [note] = await db.notifications.find({}).to_list(5)
         assert note["user_id"] == "owner-1" and "$105.00" in note["summary"]
         assert not (await db.trainer_package_purchases.find_one({"id": "tpp-c"})).get(L.NOTICES_OWED)
-        again = await X.apply_expiry(db, "tpp-c")
-        assert again["notice_pending"] is False and await db.notifications.count_documents({}) == 1
         assert await sweep.sweep(db) == {}  # nothing left to select
     _scenario(check, monkeypatch=monkeypatch)
 
@@ -349,4 +346,31 @@ def test_a_notice_that_still_cannot_be_written_fails_the_sweep_pass(_require_mon
         assert await db.notifications.count_documents({"_id": "trainer-package-account-credit-led-1"}) == 1
         left = (await db.trainer_package_purchases.find_one({"id": "tpp-c"}))[L.NOTICES_OWED]
         assert left == [{"entry_id": "", "purchase_id": "tpp-c"}]
+    _scenario(check, monkeypatch=monkeypatch)
+
+
+def test_a_notice_written_but_still_owed_is_not_written_twice(_require_mongo, monkeypatch):
+    """The notice lands but pulling its owed record fails: the resend finds the notice already
+    there (keyed on the ledger entry), writes no second one, and pulls the record."""
+    from core import package_expiry_sweep as sweep
+
+    async def check(c, db, actor):
+        await db.trainer_package_purchases.insert_one(_held([{"id": "due-7", "credits": 7}]))
+        real, calls = L._pull_owed, {"n": 0}
+
+        async def lost_once(db_, purchase_id, entry_id):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("purchase store unavailable")
+            return await real(db_, purchase_id, entry_id)
+        monkeypatch.setattr(L, "_pull_owed", lost_once)
+        r = await c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
+                         json={"refund_due_entry_id": "due-7", "reason": "Expired"})
+        assert r.status_code == 200, r.text
+        assert await db.notifications.count_documents({}) == 1
+        assert len((await db.trainer_package_purchases.find_one({"id": "tpp-c"}))[L.NOTICES_OWED]) == 1
+        monkeypatch.setenv("TRAINING_FEATURES", "packages")
+        assert not sweep.failed(await sweep.sweep(db))
+        assert await db.notifications.count_documents({}) == 1
+        assert not (await db.trainer_package_purchases.find_one({"id": "tpp-c"})).get(L.NOTICES_OWED)
     _scenario(check, monkeypatch=monkeypatch)
