@@ -207,6 +207,7 @@ def test_a_past_cancelled_or_logged_relationship_grants_no_plan_authority(client
     _enrollment(db, "e_ended", "ended", _day(-60), _day(-1), ended_from_state="accepted")
     _enrollment(db, "e_lapsed", "accepted", _day(-60), _day(-1))
     _enrollment(db, "e_not_started", "accepted", _day(1), None)
+    _enrollment(db, "e_withdrawn", "ended", _day(-10), _day(3), ended_from_state="proposed")
     _enrollment(db, "e_proposed", "proposed", _day(-1), None)
     db.training.insert_one({"id": "t_log", "barn_id": BARN, "trainer_id": "trainer_tp", "horse_id": "h_duke", "date": _day(0)})
     assert block(client, "trainer_tp", horse_names="Duke").json()["detail"]["code"] == "plan_authority_scope"
