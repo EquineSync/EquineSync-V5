@@ -71,12 +71,14 @@ _OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "comple
 # What "Show notes" adds to an event: only text typed when it happened. The task's title and payload were written
 # when the task was made, often long before, so they keep the held view's rules.
 _OWNER_EVENT_NOTE_KEYS = ("notes", "reason")
+_OWNER_EVENT_TYPED_AT = ("completed_at", "reassigned_at", "corrected_at")
 
 
 def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict[str, Any]:
     """One task event as the owner side sees it. show_notes: the owner side tapped "Show notes" (owner transparency
     T4, founder Q1-Q4, 31 Oct 2026 18:21Z): the event's note and reason as written when core.care_note_release
-    releases them; under review otherwise. A completion is dated by the earlier of the device and server times."""
+    releases them; under review otherwise. The earliest of the server time and the time the text was typed (a
+    device's completed_at, a recovered reassignment or a replayed correction) dates it."""
     already = event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES
     if already:
         return event
@@ -88,7 +90,7 @@ def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict
         from core import care_note_release
         texts = {k: raw[k] for k in _OWNER_EVENT_NOTE_KEYS if isinstance(raw.get(k), str) and raw[k].strip()}
         if texts and care_note_release.enabled():
-            written = (event.get("occurred_at"),) + ((raw["completed_at"],) if raw.get("completed_at") else ())
+            written = (event.get("occurred_at"),) + tuple(raw[k] for k in _OWNER_EVENT_TYPED_AT if raw.get(k))
             if care_note_release.releasable(event, written):
                 snap.update(texts)
             else:

@@ -295,7 +295,8 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                                     task=task, actor_user_id=user["id"], event_id=event_id,
                                     extra={"completion_id": row["completion_id"], "correction_id": key,
                                            "before": row["before"]["outcome"], "after": row["after"]["outcome"],
-                                           "reason": row["reason"]})
+                                           "reason": row["reason"],
+                                           "corrected_at": row["corrected_at"]})  # when typed (owner T4)
         except DuplicateKeyError:
             pass  # a resend of this correction wrote it first
     await db[CORRECTIONS].update_one({"_id": key, "state": "applying"},

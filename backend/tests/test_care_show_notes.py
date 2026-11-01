@@ -115,6 +115,8 @@ def test_older_text_is_under_review_until_released_or_fourteen_days(released, mo
 @pytest.mark.parametrize("typed_earlier", [{"checked_at": BEFORE}, {"queued_at": BEFORE}])
 def test_a_queued_check_typed_before_the_release_is_legacy(released, typed_earlier):
     db = _dated(_ledger(), AFTER)
+    db.horse_daily_check_logs.rows[0].pop("ai_care_review")  # only the device time makes it legacy here
+    assert _read(db, LINKED, "daily-checks", notes=1)[0]["notes"] == "not finishing hay"
     db.horse_daily_check_logs.rows[0].update(typed_earlier)  # typed offline, received after
     check, text = _read(db, LINKED, "daily-checks", notes=1)
     assert check["notes_state"] == "under_review" and "not finishing hay" not in text
@@ -192,11 +194,23 @@ def test_a_released_event_adds_its_note_and_reason_only(monkeypatch, released):
     assert "PRIVATE" not in str(seen) and "cost" not in str(seen) and "payload" not in seen["custom"]["payload_snapshot"]
 
 
-def test_a_completion_typed_on_the_device_before_the_release_is_legacy(monkeypatch, released):
-    events = [_ev("late", "task.skipped", "stall_clean", AFTER, title="Stall", notes="PRIVATE typed offline",
-                  completed_at=BEFORE)]
-    seen = _timeline(monkeypatch, OLIVE, events, notes=1)
+@pytest.mark.parametrize("typed", [{"notes": "PRIVATE typed offline", "completed_at": BEFORE},
+                                   {"reason": "PRIVATE reason typed earlier", "reassigned_at": BEFORE},
+                                   {"reason": "PRIVATE correction typed earlier", "corrected_at": BEFORE}])
+def test_text_typed_before_the_release_is_legacy_whenever_the_server_got_it(monkeypatch, released, typed):
+    seen = _timeline(monkeypatch, OLIVE, [_ev("late", "task.skipped", "stall_clean", AFTER, title="Stall", **typed)],
+                     notes=1)
     assert seen["late"]["notes_state"] == "under_review" and "PRIVATE" not in str(seen)
+
+
+def test_writers_record_when_the_text_was_typed():
+    """The three event writers that carry owner-readable text keep its typing time (T4)."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    assert "'completed_at': completion.get('completed_at')" in (root / "core/turnout_recording.py").read_text()
+    assert '"completed_at": completion.get("completed_at")' in (root / "task_engine.py").read_text()
+    assert '"reassigned_at": landed.get("reassigned_at")' in (root / "core/care_task_reassignment.py").read_text()
+    assert '"corrected_at": row["corrected_at"]' in (root / "core/care_task_outcomes.py").read_text()
 
 
 def test_an_event_without_typed_text_does_not_say_under_review(monkeypatch, released):
