@@ -144,3 +144,76 @@ def test_people_are_named_from_candidates_not_typed():
     fd27._horse(db)["removed_custodian_user_ids"] = ["mgr-1"]
     again = fd27._client(db, fd27.OWNER).get("/api/horses/h-bella/ledger-access").json()["custodian_candidates"]
     assert "mgr-1" not in {c["id"] for c in again["targets"]} | {c["id"] for c in again["successors"]}
+
+
+def test_ending_a_pending_grant_inside_an_approval_never_carries_the_commands_completion(monkeypatch):
+    """An email-only grant's revoke is final on its own; inside an approval
+    it is one step, so it must not carry the command's completion proof."""
+    db = fd27._db()
+    pending = fd27._grant(db, fd27.TRAINER, user_id=None, email="new@clinic.test").json()["grant"]["id"]
+    row = _requested(db)
+    finals = []
+    real = hlg.access_update
+
+    async def watch(db_, collection, query, updates, *, final_result=None, **kw):
+        finals.append((collection, final_result))
+        return await real(db_, collection, query, updates, final_result=final_result, **kw)
+    monkeypatch.setattr(hlg, "access_update", watch)
+    assert _approve(db, row["id"], end_issued_grant_ids=[pending]).status_code == 200
+    assert next(g for g in db.horse_access_grants.rows if g["id"] == pending)["status"] == "revoked"
+    assert all(final is None for collection, final in finals if collection == hlg.COLLECTION)
+
+
+def test_a_failure_after_the_claim_leaves_it_approving_and_approving_again_finishes_it(monkeypatch):
+    db = fd27._db()
+    issued = fd27._grant(db, fd27.TRAINER, user_id="vet-1").json()["grant"]["id"]
+    row = _requested(db)
+    real = hlg.revoke
+    calls = {"n": 0}
+
+    async def fail_once(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("store unavailable")
+        return await real(*a, **k)
+    monkeypatch.setattr(hlg, "revoke", fail_once)
+    client = fd27._client(db, fd27.OWNER)
+    with pytest.raises(RuntimeError):
+        client.post(f"/api/horses/h-bella/custodian-removals/{row['id']}/approve",
+                    json={"successor_user_id": "trainer-2", "end_issued_grant_ids": [issued]})
+    stored = next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])
+    assert stored["status"] == "approving" and stored["ended_grant_ids"] == [issued]
+    # Cancel cannot undo a part-done approval; approving again finishes it as approved.
+    assert client.post(f"/api/horses/h-bella/custodian-removals/{row['id']}/cancel", json={}).status_code == 409
+    again = _approve(db, row["id"], successor_user_id="mgr-1")   # the stored successor wins
+    assert again.status_code == 200, again.text
+    done = again.json()["removal"]
+    assert done["status"] == "approved" and done["successor_user_id"] == "trainer-2"
+    assert fd27._horse(db)["removed_custodian_user_ids"] == ["trainer-1"] and fd27._horse(db)["trainer_id"] == "trainer-2"
+    assert next(g for g in db.horse_access_grants.rows if g["id"] == issued)["status"] == "revoked"
+
+
+@pytest.mark.parametrize("successor_change", ["other_barn", "removed", "ended"])
+def test_care_passes_only_to_a_current_custodian_of_the_barn(successor_change):
+    db = fd27._db()
+    row = _requested(db)
+    theo = next(u for u in db.users.rows if u["id"] == "trainer-2")
+    if successor_change == "other_barn":
+        theo["barn_id"] = "barn-9"
+    elif successor_change == "removed":
+        fd27._horse(db)["removed_custodian_user_ids"] = ["trainer-2"]
+    else:
+        theo["account_status"] = "deleted"
+    assert _approve(db, row["id"]).status_code == 422
+    assert next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])["status"] == "pending_owner_approval"
+    if successor_change == "ended":
+        assert "trainer-2" not in {c["id"] for c in fd27._client(db, fd27.OWNER).get(
+            "/api/horses/h-bella/ledger-access").json()["custodian_candidates"]["successors"]}
+
+
+def test_an_initiator_who_lost_their_place_cannot_read_the_impact():
+    db = fd27._db()
+    row = _requested(db, target="trainer-1", by=fd27.MANAGER)
+    assert _impact(db, row["id"], by=fd27.MANAGER).status_code == 200
+    fd27._horse(db)["removed_custodian_user_ids"] = ["mgr-1"]
+    assert _impact(db, row["id"], by=fd27.MANAGER).status_code in (403, 404)

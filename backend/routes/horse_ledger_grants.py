@@ -359,6 +359,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, f"No account matches the {what} user id")
         return who
 
+    async def _require_eligible_successor(horse: Dict[str, Any], successor: Dict[str, Any], target_id: str) -> None:
+        """FF-07-R006: care passes only to a current trainer, barn owner or
+        manager account of this horse's barn, never one removed from it."""
+        from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                              membership_status_for_user)
+        status = await db.users.find_one({"id": successor["id"]}, PRINCIPAL_STATUS_PROJECTION) or {}
+        if (successor.get("role") or "").strip().lower() not in hlg.CUSTODIAN_ROLES or successor["id"] == target_id \
+                or successor.get("barn_id") != horse.get("barn_id") or hlg.is_removed_custodian(successor, horse) \
+                or membership_status_for_user(status) == MEMBERSHIP_STATUS_ENDED:
+            raise HTTPException(422, "The new authorized party must be a current trainer, barn owner, or manager "
+                                     "account of this horse's barn, other than the custodian being removed.")
+
     @router.post("/horses/{horse_id}/custodian-removals")
     async def request_custodian_removal(horse_id: str, body: RemovalIn, request: Request,
                                         user=Depends(get_current_user)):
@@ -387,10 +399,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         successor = None
         if body.successor_user_id:
             successor = await _custodian_user(horse, body.successor_user_id, "successor")
-            if (successor.get("role") or "").strip().lower() not in hlg.CUSTODIAN_ROLES \
-                    or successor["id"] == target["id"]:
-                raise HTTPException(422, "The successor must be a barn owner, barn manager, or trainer account "
-                                         "other than the custodian being removed.")
+            await _require_eligible_successor(horse, successor, target["id"])
         doc = await hlg.request_removal(db, horse=horse, initiator=user, initiator_role=initiator_role,
                                         target=target, target_role=target_role, reason=body.reason,
                                         successor=successor, request=request)
@@ -413,13 +422,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not hlg.is_owner_of(user, horse):
             raise HTTPException(403, "Only the horse's owner may approve the transfer of care.")
         row = await _load_removal(horse_id, removal_id)
-        if row.get("status") not in hlg.REMOVAL_OPEN:
+        if row.get("status") == hlg.REMOVAL_APPROVING:
+            # A part-done approval is finished as it was approved (FF-07-R006).
+            successor = await _custodian_user(horse, row.get("successor_user_id"), "successor")
+        elif row.get("status") not in hlg.REMOVAL_OPEN:
             raise HTTPException(409, f"This request is {row.get('status')}.")
-        successor = await _custodian_user(horse, body.successor_user_id, "successor")
-        if (successor.get("role") or "").strip().lower() not in hlg.CUSTODIAN_ROLES \
-                or successor["id"] == row.get("target_user_id"):
-            raise HTTPException(422, "The new authorized party must be a barn owner, barn manager, or trainer "
-                                     "account other than the custodian being removed.")
+        else:
+            successor = await _custodian_user(horse, body.successor_user_id, "successor")
+            await _require_eligible_successor(horse, successor, row.get("target_user_id"))
         try:
             updated = await hlg.approve_removal(db, row=row, owner=user, horse=horse, successor=successor,
                                                 end_grant_ids=body.end_issued_grant_ids, request=request)
@@ -445,13 +455,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                 "title":title,"summary":summary,"task_id":None,"subject_horse_ids":[horse_id],"occurred_at":stamp,"created_at":stamp,"read_at":None})
         # The people whose access the removed custodian gave, and the owner just ended, are told too.
         ended = await db[hlg.COLLECTION].find({"id": {"$in": list(updated.get("ended_grant_ids") or [])}},
-                                              {"_id": 0, "id": 1, "grantee_user_id": 1}).to_list(50)
+                                              {"_id": 0, "id": 1, "grantee_user_id": 1, "grant_type": 1}).to_list(50)
         for g in ended:
             if g.get("grantee_user_id"):
                 stamp = _now().isoformat()
-                notices.append({"user_id": g["grantee_user_id"], "event_id": g["id"], "event_type": "ledger_grant.revoked",
-                                "category": "ledger_access",
-                                "title": f"Access to {horse.get('name') or 'a horse'} ended",
+                lease = g.get("grant_type") != hlg.GRANT_TYPE
+                notices.append({"user_id": g["grantee_user_id"], "event_id": g["id"],
+                                "event_type": "leasee_grant.revoked" if lease else "ledger_grant.revoked",
+                                "category": "leasee_access" if lease else "ledger_access",
+                                "title": f"{'Leasee access' if lease else 'Access'} to {horse.get('name') or 'a horse'} ended",
                                 "summary": "The horse's owner ended this access when care passed to someone else.",
                                 "task_id": None, "subject_horse_ids": [horse_id], "occurred_at": stamp,
                                 "created_at": stamp, "read_at": None})
@@ -463,7 +475,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """FF-07-R006: what approving this request would do, before anyone approves it."""
         horse = await _load_horse_for_grantor(horse_id, user)
         row = await _load_removal(horse_id, removal_id)
-        if not (hlg.is_owner_of(user, horse) or row.get("initiated_by_user_id") == user.get("id")):
+        owner = hlg.is_owner_of(user, horse)
+        initiator = row.get("initiated_by_user_id") == user.get("id") and hlg.may_view(user, horse) \
+            and not hlg.is_removed_custodian(user, horse)
+        if not (owner or initiator):
             raise HTTPException(403, "Only the horse's owner or the person who opened this request may see its impact.")
         impact = await hlg.removal_impact(db, row=row, horse=horse)
         for g in impact["issued_grants"]:

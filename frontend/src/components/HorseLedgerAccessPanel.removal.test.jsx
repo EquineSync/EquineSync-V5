@@ -75,3 +75,16 @@ test("a stale request says why and cannot be approved", async () => {
   expect(await screen.findByTestId("custodian-removal-stale")).toHaveTextContent("no longer holds");
   expect(screen.getByTestId("custodian-removal-approve-confirm")).toBeDisabled();
 });
+
+test("a proposed successor the picker cannot show is never submitted unseen", async () => {
+  const { toast } = require("sonner");
+  api.get.mockImplementation((url) => Promise.resolve(url.endsWith("/impact") ? impact()
+    : panel({ custodian_removals: [{ ...removal, successor_user_id: "someone-elsewhere" }] })));
+  render(<HorseLedgerAccessPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("custodian-removal-approve-hcr_1"));
+  await screen.findByTestId("custodian-removal-impact");
+  expect(screen.getByTestId("custodian-removal-successor")).toHaveValue("");
+  await userEvent.click(screen.getByTestId("custodian-removal-approve-confirm"));
+  expect(mockExecute).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledWith("Name the new authorized party.");
+});

@@ -20,7 +20,7 @@ import { StatusPill } from "./Primitives";
 
 const STATUS_TONE = { active: "success", pending: "warning", revoked: "neutral", expired: "neutral" };
 const REMOVAL_TONE = {
-  pending_owner_approval: "warning", blocked_account_standing: "critical", approved: "success", cancelled: "neutral",
+  pending_owner_approval: "warning", blocked_account_standing: "critical", approving: "warning", approved: "success", cancelled: "neutral",
 };
 const LISTING_LABEL = {
   not_listed: "Not listed", for_sale: "For sale", for_lease: "For lease", for_sale_or_lease: "For sale or lease",
@@ -92,6 +92,18 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   // FF-07-R006: the impact of approving, and which access the removed person gave ends with it.
   const [impact, setImpact] = useState(null);
   const [endGrants, setEndGrants] = useState([]);
+  // The impact is read whenever an approval form is open without it (a restored
+  // draft included); a late answer for another request is ignored.
+  useEffect(() => {
+    if (!approveFor) return undefined;
+    let active = true;
+    api.get(`/horses/${horseId}/custodian-removals/${approveFor}/impact`, editor.requestConfig)
+      .then((r) => { if (active && r.data?.removal_id === approveFor) setImpact(r.data); })
+      .catch((err) => { if (active) toast.error(detailText(err?.response?.data?.detail, "Could not load what approving would do.")); });
+    return () => { active = false; };
+    // The request config is stable for this editor; the form identity is the trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approveFor, horseId]);
 
   const [listing, setListingDraft] = useState("");
   const editor = useCareEditor({ name: "access_ledger", subjectId: horseId,
@@ -131,7 +143,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const live = items.filter((g) => g.status === "active" || g.status === "pending");
   const past = items.filter((g) => g.status === "revoked" || g.status === "expired");
   const removals = data.custodian_removals || [];
-  const openRemovals = removals.filter((r) => r.status === "pending_owner_approval" || r.status === "blocked_account_standing");
+  const openRemovals = removals.filter((r) => r.status === "pending_owner_approval" || r.status === "blocked_account_standing" || r.status === "approving");
   const closedRemovals = removals.filter((r) => r.status === "approved" || r.status === "cancelled");
   const candidates = data.custodian_candidates;
   const PeoplePick = ({ value, onChange, people, placeholder, testid, optional }) => (candidates ? (
@@ -219,7 +231,8 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   };
 
   const submitApprove = async (row) => {
-    const sid = (successor || row.successor_user_id || "").trim();
+    // Only the person the picker shows: never a proposed id it could not show.
+    const sid = (successor || "").trim();
     if (!sid) { toast.error("Name the new authorized party."); return; }
     if (impact?.stale) { toast.error(impact.stale_message); return; }
     const ok = await run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: sid,
@@ -228,14 +241,10 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
     if (ok) { setApproveFor(null); setSuccessor(""); setImpact(null); setEndGrants([]); }
   };
 
-  const openApprove = async (row) => {
-    setApproveFor(row.id); setSuccessor(row.successor_user_id || ""); setImpact(null); setEndGrants([]);
-    try {
-      const r = await api.get(`/horses/${horseId}/custodian-removals/${row.id}/impact`, editor.requestConfig);
-      setImpact(r.data);
-    } catch (err) {
-      toast.error(detailText(err?.response?.data?.detail, "Could not load what approving would do."));
-    }
+  const openApprove = (row) => {
+    // Prefill only a proposed successor the picker can show.
+    const proposed = (candidates?.successors || []).some((p) => p.id === row.successor_user_id) ? row.successor_user_id : "";
+    setApproveFor(row.id); setSuccessor(proposed); setImpact(null); setEndGrants([]);
   };
 
   const cancelRemoval = (row) => run(() => editor.execute("cancel_removal", { removal_id: row.id }), "Request cancelled.");
@@ -310,6 +319,11 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
           {isOwner && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
             <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => openApprove(row)} data-testid={`custodian-removal-approve-${row.id}`}>
               approve transfer of care
+            </button>
+          )}
+          {isOwner && row.status === "approving" && (
+            <button type="button" disabled={saving || editor.disabled} className={`text-[11px] ${muted} underline`} onClick={() => run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: row.successor_user_id }), "Transfer of care finished.")} data-testid={`custodian-removal-finish-${row.id}`}>
+              finish transfer of care
             </button>
           )}
           {(isOwner || row.initiated_by_user_id === user?.id) && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
