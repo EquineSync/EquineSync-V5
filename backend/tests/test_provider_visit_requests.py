@@ -358,3 +358,16 @@ def test_the_barns_management_follows_its_request_to_the_visit(client, isolated_
     assert read.status_code == 200 and read.json()["visit_id"] == visit_id and read.json()["status"] == "accepted"
     for uid in (OWNER1, OUTSIDER, VET):
         assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(uid)).status_code == 404, uid
+
+
+def test_a_late_retry_gets_its_request_back_after_the_times_have_passed(client, isolated_app_database, enabled,
+                                                                        monkeypatch):
+    from core import provider_visit_requests as vr
+    db = seed(isolated_app_database)
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    first = ask(client, MANAGER, preferred_timing=timing, operation_id="cgv-op-late1", source=GROUP).json()
+    real_now = vr._now
+    monkeypatch.setattr(vr, "_now", lambda: real_now() + timedelta(days=40))   # timing and deadline both passed
+    again = ask(client, MANAGER, preferred_timing=timing, operation_id="cgv-op-late1", source=GROUP)
+    assert again.status_code == 201 and again.json()["id"] == first["id"] and again.json()["replayed"] is True
+    assert db.provider_visit_requests.count_documents({}) == 1
