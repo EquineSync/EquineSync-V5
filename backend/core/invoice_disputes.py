@@ -273,8 +273,11 @@ async def close(db, user: Dict[str, Any], invoice: Dict[str, Any], case_id: str,
     if by == "platform":
         await _close_review(db, row, at, by=by)
     elif row.get("kind") == "unauthorized_payment_report":
-        await db[REVIEWS].update_one({"_id": row["id"], "state": "needs_review"},
-                                     {"$set": {"issuer_outcome": result, "issuer_closed_at": at}})
+        try:  # informational for the reviewer; the case is already resolved, so a failure must not undo that
+            await db[REVIEWS].update_one({"_id": row["id"], "state": "needs_review"},
+                                         {"$set": {"issuer_outcome": result, "issuer_closed_at": at}})
+        except Exception:
+            logger.exception("invoice dispute %s: issuer outcome not noted on its review", row["id"])
     await _notify(db, done, invoice, to="payer", event="closed")
     return view(done)
 
@@ -282,18 +285,24 @@ async def close(db, user: Dict[str, Any], invoice: Dict[str, Any], case_id: str,
 async def _close_review_after_issuer(db, row: Dict[str, Any], invoice: Dict[str, Any],
                                      outcome: Dict[str, Any]) -> Dict[str, Any]:
     """The platform decides a report the issuer already resolved. The issuer's outcome stays as
-    recorded; the platform's is added beside it and both sides are told."""
+    recorded; the platform's is added beside it and both sides are told.
+
+    If an earlier close recorded the platform's decision on the case but stopped before closing the
+    review, a retry finishes that recorded decision rather than refusing for good."""
     from core import dispute_cases
     review = await db[REVIEWS].find_one({"_id": row["id"]}, {"_id": 0, "state": 1})
     if (review or {}).get("state") != "needs_review":
         raise HTTPException(409, "This review is already closed")
     at = outcome["at"]
-    changed = await db[dispute_cases.COLLECTION].update_one(
-        {"id": row["id"], "version": row["version"], "status": "resolved", "platform_review": None},
-        {"$set": {"platform_review": outcome, "updated_at": at}, "$inc": {"version": 1},
-         "$push": {"events": {"type": "platform_review_closed", "actor": "platform", "at": at, "result": outcome["result"]}}})
-    if changed.matched_count != 1:
-        raise HTTPException(409, "This dispute changed; review its current state")
+    if not row.get("platform_review"):
+        changed = await db[dispute_cases.COLLECTION].update_one(
+            {"id": row["id"], "version": row["version"], "status": "resolved", "platform_review": None},
+            {"$set": {"platform_review": outcome, "updated_at": at}, "$inc": {"version": 1},
+             "$push": {"events": {"type": "platform_review_closed", "actor": "platform", "at": at, "result": outcome["result"]}}})
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This dispute changed; review its current state")
+    else:
+        at = row["platform_review"]["at"]
     await _close_review(db, row, at, by="platform")
     done = await _current(db, row["id"])
     await _notify(db, done, invoice, to="payer", event="review_closed")

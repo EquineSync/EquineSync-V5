@@ -184,6 +184,41 @@ def test_the_issuer_closing_a_report_never_closes_its_platform_review(monkeypatc
     asyncio.run(scenario(run, monkeypatch))
 
 
+def test_the_platform_may_adjust_after_the_issuer_and_an_unfinished_close_is_finished_on_retry(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "invoice_disputes")
+        await db.invoices.insert_one(_barn_invoice())
+        holder["actor"] = actors["guardian"]
+        first = (await c.post(PAYER, json=_open([{"index": 0, "amount_cents": 6000}], kind="unauthorized_payment_report"))).json()
+        second = (await c.post(PAYER, json=_open([{"index": 1, "amount_cents": 4000}], kind="unauthorized_payment_report"))).json()
+        holder["actor"] = actors["facility"]
+        for case in (first, second):
+            assert (await c.post(f"{BASE}/disputes/{case['id']}/close",
+                                 json={"outcome": "no_change", "note": "Card on file"})).status_code == 200
+        credit = await c.post(f"{BASE}/financial-adjustments",
+                              json=body(request_id="credit-platform", kind="credit", amount_cents=6000, reason="Unauthorized charge"))
+        assert credit.status_code == 200, credit.text
+        from tests.privileged_session_support import proven_verdict
+        holder["actor"] = {**actors["facility"], "id": "platform-1", "platform_role": "billing_admin",
+                           "_privileged_session": proven_verdict()}
+        adjusted = await c.post(f"/api/platform/invoice-dispute-reviews/{first['id']}/close",
+                                json={"outcome": "adjusted", "adjustment_entry_id": credit.json()["entry_id"], "note": "Credited"})
+        assert adjusted.status_code == 200, adjusted.text
+        assert (adjusted.json()["platform_review"]["adjustment"]["kind"], adjusted.json()["outcome"]["result"]) == ("credit", "no_change")
+        # A close that recorded its decision on the case but stopped before the review: the retry finishes it.
+        recorded = {"result": "no_change", "note": "Matched", "by_user_id": "platform-1", "by": "platform",
+                    "at": "2026-11-01T20:00:00+00:00"}
+        await db.dispute_cases.update_one({"id": second["id"]}, {"$set": {"platform_review": recorded}, "$inc": {"version": 1}})
+        retried = await c.post(f"/api/platform/invoice-dispute-reviews/{second['id']}/close",
+                               json={"outcome": "adjusted", "adjustment_entry_id": credit.json()["entry_id"], "note": "Retry"})
+        assert retried.status_code == 200, retried.text
+        assert retried.json()["platform_review"] == recorded  # the recorded decision stands
+        review = await db[D.REVIEWS].find_one({"_id": second["id"]})
+        assert (review["state"], review["closed_at"]) == ("closed", recorded["at"])
+        assert (await c.get("/api/platform/invoice-dispute-reviews")).json() == []
+    asyncio.run(scenario(run, monkeypatch))
+
+
 def test_the_payer_may_withdraw_and_lines_are_checked(monkeypatch):
     async def run(c, db, actors, holder):
         monkeypatch.setenv("FINANCE_FEATURES", "invoice_disputes")
