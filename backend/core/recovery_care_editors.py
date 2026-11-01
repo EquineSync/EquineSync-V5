@@ -98,7 +98,6 @@ FORMS["profile"] = set().union(*PROFILE_FIELDS.values())
 FIELDS = {_PREFIX + name: {"form", "baseVersion", "pendingCreate", "acknowledged", "submittedAction"} for name in FORMS}
 FORM_FIELDS = {_PREFIX + name: fields for name, fields in FORMS.items()}
 MANAGERS = {"admin", "barn_manager"}  # parity with horse_ledger mutator gate
-CHECK_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
 PROFILE_SECTIONS = {"feeding", "hay_access", "stall_bedding", "turnout", "handling_behavior", "riding_training"}
 
 
@@ -163,7 +162,8 @@ async def authorize(db, user, context):
         elif name in {"correction", "reconcile", "passport"}: require_capability(user, "barn:manage")
         elif name in {"stall_start", "stall_end"}: require_capability(user, "stall_rest:manage")
         elif name == "alert_close":
-            if role not in CHECK_ROLES: deny()
+            from core.barn_scope import DAILY_CHECK_ROLES  # read when used: harnesses stub barn_scope
+            if role not in DAILY_CHECK_ROLES: deny()
         elif role not in MANAGERS: deny()
     if name == "profile":
         if record not in PROFILE_SECTIONS: deny("Unknown care profile section.", 422)

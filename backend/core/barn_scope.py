@@ -19,6 +19,9 @@ from fastapi import HTTPException
 BARN_STAFF_ROLES = frozenset({"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"})
 BARN_MANAGEMENT_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
 BARN_LEAD_ROLES = BARN_MANAGEMENT_ROLES | {"trainer"}
+# Who records a horse's daily checks and closes its care alerts: the barn's staff, plus the vet and staff roles that
+# gate always admitted. One set for the ledger, its recovery drafts, the alert-close editor and AI care handoffs.
+DAILY_CHECK_ROLES = BARN_STAFF_ROLES | {"vet", "staff"}
 
 
 def role_of(user: Optional[Dict[str, Any]]) -> str:

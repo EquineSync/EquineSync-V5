@@ -104,7 +104,8 @@ async def authorize_recovery(db, user, context):
     if context.get("source_version") != SCHEMA: raise HTTPException(422, "Invalid care handoff context.")
     job_id, candidate_id = split_record(context.get("record_id"))
     actor, job = await load_job(db, user, job_id)
-    if actor.get("role") not in {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}:
+    from core.barn_scope import DAILY_CHECK_ROLES
+    if actor.get("role") not in DAILY_CHECK_ROLES:
         raise HTTPException(403, "Insufficient role for daily checks.")
     horse = await db.horses.find_one({"id": context.get("subject_id"), "barn_id": resolve_barn_id(actor)})
     if not horse or actor["id"] in (horse.get("removed_custodian_user_ids") or []): raise HTTPException(404, "Horse not found.")
