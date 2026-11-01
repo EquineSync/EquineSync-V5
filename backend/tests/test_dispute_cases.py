@@ -958,3 +958,48 @@ def test_cases_sharing_a_timestamp_at_a_batch_edge_are_not_skipped(
         None if row["id"].startswith("dsp_h") else "opener"))
     got = client.get("/api/disputes?limit=2", headers=h(OWNER)).json()["items"]
     assert [c["id"] for c in got] == ["dsp_t2", "dsp_t1"]
+
+
+# --- rows another writer keeps in the store (Finance's chargebacks, FF-34-R005; agreed 1 Nov 2026) ----------------
+
+def chargeback(db, cid="dsp_cb_1", status="received"):
+    """A row shaped as Finance's charge.dispute.* writer leaves it: source processor, no bare invoice_id, verified
+    links only, opened by the processor and answered by the invoice's provider."""
+    db.dispute_cases.insert_one({
+        "id": cid, "kind": "chargeback", "status": status, "version": 1, "opened_by": "processor",
+        "respondent_user_id": VET, "source": "processor", "barn_id": BARN,
+        "subject": {"type": "payment_intent", "id": "pi_cb_1", "label": "Card payment"},
+        "links": [{"type": "stripe_dispute", "id": "dp_cb_1", "verified": True, "asserted_by": None}],
+        "evidence": [], "responses": [], "information_requests": [], "events": [],
+        "protective_hold": False, "created_at": "2030-01-02T00:00:00+00:00"})
+    return cid
+
+
+def test_another_writers_row_is_never_read_or_moved_through_these_routes(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = chargeback(db)
+    for uid in (VET, OWNER):
+        assert client.get(f"/api/disputes/{cid}", headers=h(uid)).status_code == 404
+    for path, body in (("acknowledge", None), ("review", None), ("request-information", {"text": "Which card?"}),
+                       ("response", {"text": "Delivered"}), ("evidence", {"note": "Receipt attached"}),
+                       ("outcome", {**PARTIAL}), ("close", None), ("withdraw", None)):
+        assert step(client, VET, cid, path, body).status_code == 404, path
+    row = db.dispute_cases.find_one({"id": cid})
+    assert row["status"] == "received" and row["version"] == 1 and row["events"] == [] and row["evidence"] == []
+
+
+def test_another_writers_row_is_never_listed_here_and_this_modules_rows_still_are(client, isolated_app_database,
+                                                                                  enabled):
+    db = seed(isolated_app_database)
+    chargeback(db)
+    mine = open_case(client).json()["id"]
+    listed = client.get("/api/disputes", headers=h(VET)).json()["items"]
+    assert [c["id"] for c in listed] == [mine]
+
+
+def test_the_module_says_its_routes_serve_only_its_own_rows():
+    from core import dispute_cases as dc
+    assert dc.ROUTES_ACT_ONLY_ON_PROVIDER_ROWS is True
+    assert set(dc.OWN_SOURCES) == {"provider_invoice", "provider_visit"}
+    assert dc.is_own_row({}) and dc.is_own_row({"source": "provider_visit"})       # a row from before source
+    assert not dc.is_own_row({"source": "processor"}) and not dc.is_own_row({"source": "barn_invoice"})
