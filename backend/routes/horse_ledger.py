@@ -2471,14 +2471,39 @@ def build_router(*, db, get_current_user) -> APIRouter:
         sec = horse.get("secondary_owner_ids") or []
         return isinstance(sec, list) and uid in sec
 
-    def _is_horse_guardian_for(user, horse) -> bool:
+    async def _is_horse_guardian_for(user, horse) -> bool:
+        """A verified guardian of a minor who owns the horse, through a guardian link that still stands. Being named
+        on the horse record (guardian_user_id / guardian_user_ids) is not enough (founder B7-5; lead, 1 Nov 2026)."""
+        from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+        basis = await cii.owner_side_basis(db, user, horse, horse.get("barn_id") or "")
+        return basis == cii.OWNER_SIDE_GUARDIAN
+
+    async def _guardian_horse_ids(user, barn_id: str) -> List[str]:
+        """The barn's horses owned (directly or through an owner record) by minors this person holds a guardian link
+        to, kept only where that link stands (_is_horse_guardian_for)."""
+        from core import leasee_grants as owners
+        from core import minor_safety
         uid = user.get("id")
         if not uid:
-            return False
-        if horse.get("guardian_user_id") == uid:
-            return True
-        guardians = horse.get("guardian_user_ids") or []
-        return isinstance(guardians, list) and uid in guardians
+            return []
+        links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
+            {"guardian_user_id": uid, "status": "active"}, {"_id": 0, "student_profile_id": 1}).to_list(50)
+        student_ids = sorted({l.get("student_profile_id") for l in links if l.get("student_profile_id")})
+        if not student_ids:
+            return []
+        minors = sorted({s.get("user_id") for s in await db[minor_safety.STUDENT_PROFILE_COLLECTION].find(
+            {"id": {"$in": student_ids}}, {"_id": 0, "user_id": 1}).to_list(50) if s.get("user_id")})
+        if not minors:
+            return []
+        records = [r.get("id") for r in await db.owners.find(
+            {"$or": [{"user_id": {"$in": minors}}, {"owner_user_id": {"$in": minors}},
+                     {"linked_user_id": {"$in": minors}}, {"user_ids": {"$in": minors}}]},
+            {"_id": 0, "id": 1}).to_list(200) if r.get("id")]
+        named = minors + records
+        fields = list(owners.OWNER_FIELDS) + list(owners.OWNER_LIST_FIELDS)
+        candidates = await db.horses.find({"barn_id": barn_id, "$or": [{f: {"$in": named}} for f in fields]},
+                                          {"_id": 0}).to_list(200)
+        return [h["id"] for h in candidates if await _is_horse_guardian_for(user, h)]
 
     async def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()
@@ -2489,7 +2514,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if role == "horse_owner":
             return _is_horse_owner_for(user, horse)
         if role == "parent":
-            return _is_horse_guardian_for(user, horse)
+            return await _is_horse_guardian_for(user, horse)
         return False
 
     def _owner_safe_horse_projection(horse: Dict[str, Any]) -> Dict[str, Any]:
@@ -2504,7 +2529,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "discipline": horse.get("discipline") or data.get("discipline"),
         })
 
-    def _owner_safe_horse_clauses(user: Dict[str, Any], leased_ids: List[str]) -> List[Dict[str, Any]]:
+    def _owner_safe_horse_clauses(user: Dict[str, Any], leased_ids: List[str],
+                                  guarded_ids: List[str]) -> List[Dict[str, Any]]:
         uid = user.get("id")
         if not uid:
             return []
@@ -2514,8 +2540,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"secondary_owner_ids": uid},
             {"owner_user_id": uid},
             {"owner_user_ids": uid},
-            {"guardian_user_id": uid},
-            {"guardian_user_ids": uid},
+            # A minor owner's verified guardian, through a link that still stands; never the horse record's own
+            # guardian fields alone (founder B7-5; lead, 1 Nov 2026).
+            {"id": {"$in": guarded_ids}},
             {"rider_user_id": uid},
             {"rider_user_ids": uid},
             # FD-08: an active leasee grant (core/leasee_grants.py) reads like
@@ -2528,7 +2555,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         role = (user.get("role") or "").strip().lower()
         if role not in {"horse_owner", "parent", "rider"}:
             raise HTTPException(403, "Owner-safe horse list is owner/guardian/rider only.")
-        clauses = _owner_safe_horse_clauses(user, await fd08.leased_horse_ids(db, user))
+        clauses = _owner_safe_horse_clauses(user, await fd08.leased_horse_ids(db, user),
+                                            await _guardian_horse_ids(user, resolve_barn_id(user)))
         if not clauses:
             return {"items": []}
         rows = await db.horses.find(
