@@ -685,7 +685,9 @@ class Coordinator:
                             )
                         await self.validate_unit(w, u, user, session)
                     c["plan"] = deepcopy(selections)
-                    c["reviewer_note"] = payload.get("reviewer_note")
+                    # Only the note's presence, hash and length are kept, as the plain route does: the raw text
+                    # (which may name anyone) is never stored in the command or the saved record.
+                    c["reviewer_note_metadata"] = policy()._private_text_metadata("reviewer_note", payload.get("reviewer_note"))
                     for i in selections:
                         u = self.unit(w, i["unit_id"])
                         u.update(state="pending", command_id=c["request_id"])
@@ -1404,9 +1406,9 @@ class Coordinator:
                 "reviewed_item_index": u["source_item_index"],
                 "reviewer_user_id": user["id"],
                 "reviewer_role": user["role"],
-                **p._private_text_metadata(
-                    "reviewer_note", command.get("reviewer_note")
-                ),
+                # A command confirmed before the note was hashed at confirmation still holds the raw note.
+                **(command.get("reviewer_note_metadata")
+                   or p._private_text_metadata("reviewer_note", command.get("reviewer_note"))),
                 "created_at": stamp,
                 "updated_at": stamp,
                 "deleted_at": None,
