@@ -44,6 +44,12 @@ ROWS = [
     msg("private", 4, from_user_id="trainer", to_user_id="owner", participant_user_ids=["owner"]),
     {**msg("far", 5, from_user_id="elsewhere", to_user_id="elsewhere"), "barn_id": "other-barn"},
     msg("look-alike", 6, from_user_id="owner", to_user_id="trainer", inbox_root_id="other-root"),
+    # Another barn's row that names the same root: never part of this barn's conversation.
+    {**msg("far-reply", 7, from_user_id="elsewhere", to_user_id="manager", inbox_root_id="root"), "barn_id": "other-barn"},
+    # A conversation whose first message the groom cannot read, with a reply to the groom.
+    msg("hidden-root", 8, from_user_id="trainer", to_user_id="owner", participant_user_ids=["owner"]),
+    msg("hidden-reply", 9, from_user_id="owner", to_user_id="groom", participant_user_ids=["owner", "groom"],
+        participant_reply_v1=True, inbox_root_id="hidden-root", inbox_parent_id="hidden-root"),
 ]
 
 
@@ -98,6 +104,20 @@ def test_management_opens_the_message_and_every_reply_oldest_first(on_mongo):
     on_mongo(scenario)
 
 
+def test_another_barns_row_naming_the_same_root_never_joins(on_mongo):
+    async def scenario(get, inbox):
+        assert "far-reply" not in ids(await get("manager", "root"))
+    on_mongo(scenario)
+
+
+def test_a_readable_reply_opens_its_conversation_showing_only_what_the_reader_can_read(on_mongo):
+    async def scenario(get, inbox):
+        r = await get("groom", "hidden-reply")
+        assert r.json()["conversation_id"] == "hidden-root" and ids(r) == ["hidden-reply"]
+        assert (await get("groom", "hidden-root")).status_code == 404
+    on_mongo(scenario)
+
+
 def test_a_reply_opens_its_conversation(on_mongo):
     async def scenario(get, inbox):
         r = await get("manager", "reply-2")
@@ -129,16 +149,15 @@ def test_anything_not_shown_is_one_404_that_says_nothing_about_why(on_mongo, uid
         r = await get(uid, mid)
         assert r.status_code == 404
         assert r.json() == {"detail": "This conversation is not available here."}
+        assert r.headers["cache-control"] == "no-store, private"
         assert "Body of" not in r.text
     on_mongo(scenario)
 
 
-def test_a_staff_bell_notice_opens_the_conversation(on_mongo):
-    async def scenario(get, inbox):
-        note = {"event_type": "message.received", "conversation_id": "root"}
-        for role in ("barn_manager", "groom", "trainer", "horse_owner"):
-            linked = with_link(note, {"role": role})
-            assert linked["link"] == "/messaging?conversation=root" and linked["link_label"] == "Open conversation", role
-        assert with_link(note, {"role": "veterinarian"})["link"] == "/dashboard/service-provider"
-        assert with_link({"event_type": "message.received"}, {"role": "groom"})["link"] == "/messaging"
-    on_mongo(scenario)
+def test_a_staff_bell_notice_opens_the_conversation():
+    note = {"event_type": "message.received", "conversation_id": "root"}
+    for role in ("barn_manager", "groom", "trainer", "horse_owner"):
+        linked = with_link(note, {"role": role})
+        assert linked["link"] == "/messaging?conversation=root" and linked["link_label"] == "Open conversation", role
+    assert with_link(note, {"role": "veterinarian"})["link"] == "/dashboard/service-provider"
+    assert with_link({"event_type": "message.received"}, {"role": "groom"})["link"] == "/messaging"

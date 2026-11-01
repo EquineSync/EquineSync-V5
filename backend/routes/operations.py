@@ -1592,7 +1592,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # A reply opens its conversation. Staff only: participants read
         # through the participant inbox. Anything not shown is one 404.
         from fastapi.responses import JSONResponse
-        unavailable = HTTPException(404, "This conversation is not available here.")
+        from core.participant_replies import MAX_REPLIES
+        unavailable = HTTPException(404, "This conversation is not available here.", headers={"Cache-Control": "no-store, private"})
         if not barn_scope.is_barn_staff(user):
             raise unavailable
         clause = barn_scope.message_visibility_clause(user)
@@ -1602,7 +1603,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         root_id = row.get("inbox_root_id") or row["id"]
         thread = {"$or": [{"id": root_id}, {"inbox_root_id": root_id}]}
         rows = await db.messages.find(barn_filter(user, {"$and": [thread, clause]} if clause else thread),
-                                      {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(200)
+                                      {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(MAX_REPLIES + 1)
         if not rows:
             raise unavailable
         items = message_corrections.annotate(user, rows, [message_response_projection(r) for r in rows])

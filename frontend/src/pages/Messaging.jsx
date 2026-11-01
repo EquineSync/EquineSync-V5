@@ -19,23 +19,24 @@ export default function Messaging() {
 // FF-28-R001: /messaging?conversation=<id> (a bell notice's link) opens that
 // conversation above the inbox: the message and its replies, each under the
 // inbox's own rule (GET /messages/{id}/conversation). Shown only where the
-// page runs in the router, which the app always does.
-function OpenConversation({ requestContext, refresh, renderMessage }) {
+// page runs in the router, which the app always does. A locked session
+// (protected-draft onLock) clears it with the inbox and reads nothing more.
+function OpenConversation({ requestContext, refresh, sealed, renderMessage }) {
   const [params] = useSearchParams();
   const id = params.get("conversation");
   const [state, setState] = useState({ id: null, status: "idle", messages: [] });
   const heading = useRef(null);
   useEffect(() => {
-    if (!id) { setState({ id: null, status: "idle", messages: [] }); return undefined; }
+    if (!id || sealed) { setState({ id: null, status: "idle", messages: [] }); return undefined; }
     let live = true;
     setState(current => current.id === id ? current : { id, status: "loading", messages: [] });
     api.get(`/messages/${encodeURIComponent(id)}/conversation`, requestContext)
       .then(r => { if (live) setState({ id, status: "ready", messages: Array.isArray(r.data?.messages) ? r.data.messages : [] }); })
       .catch(() => { if (live) setState({ id, status: "unavailable", messages: [] }); });
     return () => { live = false; };
-  }, [id, requestContext, refresh]);
+  }, [id, requestContext, refresh, sealed]);
   useEffect(() => { if (state.status === "ready" || state.status === "unavailable") heading.current?.focus(); }, [state.id, state.status]);
-  if (!id) return null;
+  if (!id || sealed) return null;
   return (
     <Card className="mb-6" data-testid="message-conversation">
       <div className="flex items-center justify-between gap-3 mb-2">
@@ -52,6 +53,7 @@ function OpenConversation({ requestContext, refresh, renderMessage }) {
 function MessagingWorkspace({ user }) {
   const inRouter = useInRouterContext();
   const [refresh, setRefresh] = useState(0);
+  const [sealed, setSealed] = useState(0);
   const [messages, setMessages] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
   const [recipientsReady, setRecipientsReady] = useState(true);
@@ -72,7 +74,7 @@ function MessagingWorkspace({ user }) {
     onLeaveSubmit: () => send(),
     command: (request_id, requestContext) => api.post("/messages", { ...form, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext),
     receiptPath: id => `/messages/send-receipts/${id}`,
-    onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); },
+    onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); setSealed(n => n + 1); },
     onError: err => { if (form.horse_id && [403, 404, 409].includes(err?.response?.status)) setRecipientRefresh(value => value + 1); const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : detail?.message || "The message could not be sent."); },
     onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; load(); },
   });
@@ -172,7 +174,7 @@ function MessagingWorkspace({ user }) {
   return (
     <div data-testid="messaging-page">
       <PageHeader eyebrow="Communication" title="Messaging" subtitle="Internal messages and announcements with role-based visibility." />
-      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} renderMessage={renderMessage} />}
+      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-1">

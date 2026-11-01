@@ -8,11 +8,12 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: () => "today", activeBarn: { get: () => "barn" } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager", role: "barn_manager", full_name: "Viewing Manager" } }) }));
+const mockDraft = {};
 jest.mock("../hooks/useCommunicationDraft", () => {
   const requestContext = { _expectedUser: "manager", _expectedBarn: "barn" };
-  return { __esModule: true, default: () => ({ requestContext, recovery: { ready: true }, busy: false, pending: false }) };
+  return { __esModule: true, default: (options) => { mockDraft.onLock = options.onLock; return { requestContext, recovery: { ready: true }, busy: false, pending: false }; } };
 });
-jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true }) }));
+jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, clearDisplay: () => {} }) }));
 jest.mock("../components/MessageCareRecipients", () => () => null);
 
 import { api } from "../lib/api";
@@ -83,4 +84,16 @@ test("Show all messages closes it; acknowledging inside it reads the conversatio
   expect(api.get.mock.calls.filter(([p]) => p === "/messages/root/conversation").length).toBeGreaterThanOrEqual(2);
   await userEvent.click(screen.getByTestId("message-conversation-close"));
   expect(screen.queryByTestId("message-conversation")).not.toBeInTheDocument();
+});
+
+test("a locked session clears the conversation with the inbox and reads nothing more", async () => {
+  serve({ conversation: { conversation_id: "root", messages: [message("root")] } });
+  await open("/messaging?conversation=root");
+  await screen.findByTestId("conversation-message-row-root");
+  const reads = api.get.mock.calls.length;
+  await act(async () => { mockDraft.onLock(); });
+  expect(screen.queryByTestId("message-conversation")).not.toBeInTheDocument();
+  expect(screen.queryByText("Body root")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("message-row-other")).not.toBeInTheDocument();
+  expect(api.get.mock.calls.length).toBe(reads);
 });
