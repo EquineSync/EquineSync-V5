@@ -8,6 +8,9 @@ Two things every HLC grant and transfer notice now shares:
   old is told and their verified guardians are copied; an under-13 or
   unknown-age rider is not told directly, their verified guardians are told
   in their place. With no guardian left, nothing reaches the minor alone.
+  A guardian counts only through their own link to the minor that still
+  stands (``minor_safety.guardian_link_stands``: not suspended, disputed,
+  expired, restricted or without authority), not on an active status alone.
 - **One notice per stage and person.** A transfer notice is keyed on the
   transfer, the stage and the recipient, so a retry of the same stage never
   sends it twice and never adds recipients.
@@ -38,11 +41,21 @@ async def routed(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
     ids = list(dict.fromkeys(str(u) for u in user_ids if u))
     if not ids:
         return []
-    resolved = await resolve_minor_recipients(db, barn_id=barn_id or "", user_ids=ids)
+    resolved = [await _standing_guardians_only(db, item)
+                for item in await resolve_minor_recipients(db, barn_id=barn_id or "", user_ids=ids)]
     out, policy = apply_recipient_list_rules(ids, resolved)
     guardians = set(policy.get("guardian_copies_added") or [])
     skip = {str(u) for u in exclude if u}
     return [(u, u in guardians) for u in out if u not in skip]
+
+
+async def _standing_guardians_only(db, minor: Dict[str, Any]) -> Dict[str, Any]:
+    """The minor's resolved guardians, keeping only those whose own link to the
+    minor's student profile stands. No scope is asked for a notice; any
+    restriction refuses the link (lead, 1 Nov 2026, after #899)."""
+    from core.care_item_instructions import guardian_stands_for_minor
+    kept = [g for g in minor.get("guardian_user_ids") or [] if await guardian_stands_for_minor(db, g, minor)]
+    return {**minor, "guardian_user_ids": kept}
 
 
 async def recipients(db, *, barn_id: Optional[str], user_ids: Iterable[Any],

@@ -16,6 +16,8 @@ import asyncio
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
 for p in (BACKEND, BACKEND / "tests"):
@@ -71,9 +73,20 @@ def test_a_canceled_transfer_tells_the_other_party(monkeypatch):
     hct._run(check, monkeypatch)
 
 
-def _rules(monkeypatch, table):
-    async def resolve(db, *, barn_id, user_ids):
-        return [{"user_id": u, **table[u]} for u in user_ids if u in table]
+def _rules(monkeypatch, db, table, **link_changes):
+    """The minor rules for ``table``'s riders, as the message path resolves them
+    (link status alone). Each guardian gets a real link to the rider's student
+    profile, valid unless ``link_changes`` says otherwise, so the notice path's
+    own link check runs."""
+    for uid, rule in table.items():
+        db.student_profiles.rows.append({"id": f"sp-{uid}", "barn_id": "barn-1", "user_id": uid})
+        for gid in rule.get("guardian_user_ids") or []:
+            link = {"id": f"gl-{uid}-{gid}", "student_profile_id": f"sp-{uid}", "guardian_user_id": gid,
+                    "barn_id": "barn-1", "status": "active", "authority_scopes": ["COMMUNICATION"], **link_changes}
+            db.guardian_links.rows.append({k: v for k, v in link.items() if v is not None})
+
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": u, "student_profile_id": f"sp-{u}", **table[u]} for u in user_ids if u in table]
     monkeypatch.setattr(mc, "resolve_minor_recipients", resolve)
 
 
@@ -82,7 +95,7 @@ def test_grant_notices_follow_the_minor_rules(monkeypatch):
     db.users.rows += [{"id": "teen-1", "role": "rider", "barn_id": "barn-1", "email": "teen@x.test"},
                       {"id": "kid-1", "role": "rider", "barn_id": "barn-1", "email": "kid@x.test"},
                       {"id": "lone-1", "role": "rider", "barn_id": "barn-1", "email": "lone@x.test"}]
-    _rules(monkeypatch, {
+    _rules(monkeypatch, db, {
         "teen-1": {"rule": mc.RULE_GUARDIAN_COPY, "guardian_user_ids": ["mom-1"], "minor_status": "minor_13_17"},
         "kid-1": {"rule": mc.RULE_GUARDIAN_ONLY, "guardian_user_ids": ["dad-1"], "minor_status": "minor_under_13"},
         "lone-1": {"rule": mc.RULE_GUARDIAN_ONLY, "guardian_user_ids": [], "minor_status": "minor_under_13"},
@@ -99,7 +112,7 @@ def test_grant_notices_follow_the_minor_rules(monkeypatch):
 
 def test_the_helper_never_tells_the_actor_or_repeats_people(monkeypatch):
     db = fd08t._db()
-    _rules(monkeypatch, {"teen-1": {"rule": mc.RULE_GUARDIAN_COPY, "guardian_user_ids": ["mom-1"]}})
+    _rules(monkeypatch, db, {"teen-1": {"rule": mc.RULE_GUARDIAN_COPY, "guardian_user_ids": ["mom-1"]}})
     ids = asyncio.run(hlc_notices.recipients(db, barn_id="barn-1", user_ids=["teen-1", "teen-1", "olive"],
                                              exclude=["olive"]))
     assert ids == ["teen-1", "mom-1"]
@@ -151,7 +164,7 @@ def test_a_retry_never_back_fills_a_transfer_accepted_before_these_notices(monke
 def test_a_guardian_told_in_a_minors_place_reads_guardian_wording(monkeypatch):
     db = fd08t._db()
     db.users.rows.append({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "email": "kid@x.test"})
-    _rules(monkeypatch, {"kid-1": {"rule": mc.RULE_GUARDIAN_ONLY, "guardian_user_ids": ["dad-1"]}})
+    _rules(monkeypatch, db, {"kid-1": {"rule": mc.RULE_GUARDIAN_ONLY, "guardian_user_ids": ["dad-1"]}})
     assert fd08t._grant(db, fd08t.OWNER, user_id="kid-1").status_code == 200
     note = next(n for n in db.notifications.rows if n["event_type"] == "leasee_grant.granted")
     assert note["user_id"] == "dad-1" and note["summary"] == hlc_notices.GUARDIAN_SUMMARY
@@ -161,7 +174,7 @@ def test_a_guardian_told_in_a_minors_place_reads_guardian_wording(monkeypatch):
 
 def test_in_a_batch_a_persons_own_notice_wins_over_a_guardian_copy(monkeypatch):
     db = fd08t._db()
-    _rules(monkeypatch, {"teen-1": {"rule": mc.RULE_GUARDIAN_COPY, "guardian_user_ids": ["mom-1"]}})
+    _rules(monkeypatch, db, {"teen-1": {"rule": mc.RULE_GUARDIAN_COPY, "guardian_user_ids": ["mom-1"]}})
     common = {"event_type": "horse_ledger_access.removal", "event_id": "g-1", "summary": "Yours."}
     out = asyncio.run(hlc_notices.route_notice_batch(db, horse={"barn_id": "barn-1"}, notices=[
         {**common, "user_id": "teen-1", "title": "Teen's"}, {**common, "user_id": "mom-1", "title": "Mom's"}]))
@@ -212,3 +225,51 @@ def test_the_single_step_acceptance_sends_its_notices_too(monkeypatch):
         row = await db.horse_transfer_requests.find_one({"id": tid})
         assert row["acceptance_notices"] == "sent" and "continuity" not in row
     hct._run(check, monkeypatch, staged=False)
+
+
+# A guardian whose own link does not stand (lead, 1 Nov 2026, after #899): status "active" alone is not enough.
+LINKS_THAT_DO_NOT_STAND = {
+    "disputed": {"disputed": True},
+    "suspended": {"suspended": True},
+    "expired": {"expires_at": "2026-01-01T00:00:00+00:00"},
+    "restricted": {"restricted_scopes": ["BILLING_PAYMENT"]},
+    "unscoped": {"authority_scopes": None},
+}
+
+
+@pytest.mark.parametrize("state", sorted(LINKS_THAT_DO_NOT_STAND))
+def test_a_guardian_whose_link_does_not_stand_is_told_nothing(monkeypatch, state):
+    db = fd08t._db()
+    db.users.rows += [{"id": "kid-1", "role": "rider", "barn_id": "barn-1", "email": "kid@x.test"},
+                      {"id": "teen-1", "role": "rider", "barn_id": "barn-1", "email": "teen@x.test"}]
+    _rules(monkeypatch, db, {"kid-1": {"rule": mc.RULE_GUARDIAN_ONLY, "guardian_user_ids": ["dad-1"]},
+                             "teen-1": {"rule": mc.RULE_GUARDIAN_COPY, "guardian_user_ids": ["mom-1"]}},
+           **LINKS_THAT_DO_NOT_STAND[state])
+    for uid in ("kid-1", "teen-1"):
+        assert fd08t._grant(db, fd08t.OWNER, user_id=uid).status_code == 200
+    told = sorted(n["user_id"] for n in db.notifications.rows if n["event_type"] == "leasee_grant.granted")
+    # Not in the kid's place, not copied on the teen's; the teen is still told, and nothing reaches the kid alone.
+    assert told == ["teen-1"]
+    assert all(g["status"] == "active" for g in db.horse_access_grants.rows
+               if g["grantee_user_id"] in ("kid-1", "teen-1"))
+
+
+def test_a_guardian_whose_link_stands_still_gets_the_guardian_summary(monkeypatch):
+    db = fd08t._db()
+    db.users.rows.append({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "email": "kid@x.test"})
+    _rules(monkeypatch, db, {"kid-1": {"rule": mc.RULE_GUARDIAN_ONLY, "guardian_user_ids": ["dad-1"]}},
+           expires_at="2099-01-01T00:00:00+00:00")
+    assert fd08t._grant(db, fd08t.OWNER, user_id="kid-1").status_code == 200
+    (note,) = [n for n in db.notifications.rows if n["event_type"] == "leasee_grant.granted"]
+    assert note["user_id"] == "dad-1"
+    assert (note["title"], note["summary"]) == (hlc_notices.GUARDIAN_TITLE, hlc_notices.GUARDIAN_SUMMARY)
+
+
+def test_a_legacy_link_counts_only_once_its_barn_is_proven(monkeypatch):
+    for proven, told in ((False, []), (True, ["dad-1"])):
+        db = fd08t._db()
+        db.users.rows.append({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "email": "kid@x.test"})
+        _rules(monkeypatch, db, {"kid-1": {"rule": mc.RULE_GUARDIAN_ONLY, "guardian_user_ids": ["dad-1"]}},
+               barn_id=None, barn_scope_verified=True if proven else None)
+        assert fd08t._grant(db, fd08t.OWNER, user_id="kid-1").status_code == 200
+        assert [n["user_id"] for n in db.notifications.rows if n["event_type"] == "leasee_grant.granted"] == told
