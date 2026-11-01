@@ -14,7 +14,7 @@
 | Purpose | Who |
 | --- | --- |
 | `owner_view` | the owner side (an owner, an owner record's people, a minor owner's verified guardian, as `care_item_instructions.speaks_for_horse`) and the management of the horse's barn |
-| `grant_review` | a person holding an in-effect ledger grant on the horse: the identity fields only, which the granted view already shares; no passport record, life status or merge link |
+| `grant_review` | a person holding an in-effect ledger grant on the horse: exactly the identity values the granted view already shares (the horse's own fields, under its keys), known or unknown; no passport record or passport-only value, no source or correction time, no disputes, no life status or merge link |
 
 Anyone else, a removed custodian, or a person asking for a purpose they do not hold, gets 404, so a refusal never says the horse exists. A transfer's new owner before acceptance is Family 07's share to govern (the transfer's own previews), so this read opens no path for them.
 

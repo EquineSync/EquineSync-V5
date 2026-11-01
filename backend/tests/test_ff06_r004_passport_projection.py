@@ -153,6 +153,11 @@ def test_a_grantee_reads_the_identity_fields_only():
     for private in ("passport_record", "passport_recorded", "life", "merged_into_horse_id", "corrections_count"):
         assert private not in body, private
     assert "P-77" not in str(body) and "s3://" not in str(body)
+    # Nothing beyond the granted view: no source, correction time or dispute
+    # (Bella's name and microchip are disputed on the owner side).
+    assert all(f["source"] is None and f["as_of"] is None and f["disputed"] is False and f["disputed_reason"] is None
+               for f in body["fields"].values())
+    assert "barn" not in str(body["fields"]) and "passport record" not in str(body)
     # The grant reads grant_review only, never the owner's view.
     assert _read(db, fd27.VET, "owner_view").status_code == 404
 
@@ -210,3 +215,30 @@ def test_off_by_default_and_purposes_are_closed(monkeypatch):
     monkeypatch.setenv(hlc_features.ENV_VAR, "")
     assert _read(db, fd27.OWNER).status_code == 404
     assert _read(db, fd27.OWNER, horse="nope").status_code == 404
+
+
+def test_a_grantee_never_gets_a_value_only_the_passport_or_a_correction_carries():
+    db = _seeded()
+    _vet_grant(db)
+    bella = fd27._horse(db)
+    bella.pop("microchip_number")           # only the passport record carries a chip now
+    bella["date_of_birth"] = "2014-01-01"   # set by a correction; the granted view shares dob
+    bella["dob"] = "2015-04-02"
+    f = _read(db, fd27.VET, "grant_review").json()["fields"]
+    assert f["microchip_number"] == {"value": None, "state": "unknown", "source": None, "as_of": None,
+                                     "disputed": False, "disputed_reason": None}
+    assert f["date_of_birth"]["value"] == "2015-04-02"
+
+
+def test_a_passport_only_microchip_is_checked_and_a_cleared_one_stays_cleared():
+    db = _seeded()
+    bella = fd27._horse(db)
+    bella.pop("microchip_number")
+    db.horses.rows.append({"id": "h-other", "barn_id": "barn-1", "name": "Duchess", "microchip_number": " 985000222 "})
+    f = _read(db, fd27.OWNER).json()["fields"]["microchip_number"]
+    assert f["value"] == "985000222" and f["source"] == "passport" and f["disputed"] is True
+    # A correction that cleared the chip on purpose is not undone by the old passport record.
+    db.horse_corrections.rows.append({"id": "c-2", "horse_id": "h-bella", "barn_id": "barn-1", "status": "applied",
+                                      "updates": {"microchip_number": ""}, "created_at": "2026-10-20T00:00:00+00:00"})
+    f = _read(db, fd27.OWNER).json()["fields"]["microchip_number"]
+    assert f["state"] == "unknown" and f["source"] == "correction" and f["as_of"] == "2026-10-20T00:00:00+00:00"
