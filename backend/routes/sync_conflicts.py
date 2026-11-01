@@ -25,7 +25,6 @@ from core.field_reliability import SYNC_CONFLICTS, SYNC_CONFLICT_DECISIONS, now_
 from core.tenancy import barn_filter, resolve_barn_id
 
 _LIST_ROLES = {"admin", "barn_manager", "barn_owner", "groom", "working_student", "trainer", "staff", "vet"}
-_RESOLVE_ROLES = {"admin", "barn_manager"}
 
 
 class ResolveIn(BaseModel):
@@ -99,8 +98,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/sync-conflicts/{conflict_id}/resolve")
     async def resolve_conflict(conflict_id: str, body: ResolveIn, request: Request, user=Depends(get_current_user)):
-        if _role(user) not in _RESOLVE_ROLES:
-            raise HTTPException(403, "Only an admin or barn manager can resolve a sync conflict.")
+        from core import barn_scope  # barn management resolves: admin, barn owner or manager (lead, 31 Oct)
+        if not barn_scope.is_barn_management(user):
+            raise HTTPException(403, "Only barn management (an admin, barn owner or barn manager) can resolve a sync conflict.")
         if body.decision not in SYNC_CONFLICT_DECISIONS:
             raise HTTPException(422, f"decision must be one of {list(SYNC_CONFLICT_DECISIONS)}")
         conflict = await db[SYNC_CONFLICTS].find_one(barn_filter(user, {"id": conflict_id}), {"_id": 0})

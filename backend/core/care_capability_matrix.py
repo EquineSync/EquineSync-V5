@@ -181,7 +181,8 @@ ACTIONS: Tuple[Action, ...] = (
               "PATCH /api/horse-ledger/{horse_id}/daily-checks/{check_id}",
               "PATCH /api/horse-ledger/{horse_id}/alerts/{alert_id}",
               "POST /api/editor-commands/care_editor_alert_close/close"),
-           "horse_ledger._require_check_creator (staff roles); amend: the author, admin or barn_manager",
+           "horse_ledger._require_check_creator (barn_scope.DAILY_CHECK_ROLES); amend and reopen: the author or "
+           "barn_scope.is_barn_management",
            ("horse_daily_check_logs", "horse_ledger_alerts", "horse_ledger_alert_events", "horse_ledger_audit")),
     Action("missed_care", "FF-09", ("FF-09-R007",), "Sweep and acknowledge missed care", CURRENT,
            _r("POST /api/care/missed/sweep", "POST /api/care/missed/{miss_id}/acknowledge",
