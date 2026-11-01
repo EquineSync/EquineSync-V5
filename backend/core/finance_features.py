@@ -14,6 +14,7 @@ ENV_VAR = "FINANCE_FEATURES"
 REFERRAL_CREDIT = "referral_credit"
 SERVICE_PLAN_INVOICES = "service_plan_invoices"
 ACCOUNT_CREDIT = "account_credit"  # FF-14-R006: payer-to-trainer account credit
+CHARGEBACKS = "chargebacks"  # FF-34-R005: non-subscription charge.dispute.* recorded as cases
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
