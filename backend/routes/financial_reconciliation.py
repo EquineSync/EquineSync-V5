@@ -26,6 +26,9 @@ class AdjustmentIn(ExternalPaymentMetadata):
     evidence_reference: str = Field(min_length=3, max_length=500)
     related_entry_id: Optional[str] = Field(None, max_length=128)
     credit_note_id: Optional[str] = Field(None, max_length=128)
+    # FF-34-R001: the token of the preview the reviewer confirmed; a changed invoice is a 409.
+    # The app always sends it; it is enforced whenever present.
+    preview_token: Optional[str] = Field(None, min_length=64, max_length=64)
     confirmed: bool
 
 
@@ -128,6 +131,16 @@ def build_router(*, db, get_current_user, payment_guard):
         return await journal.receipt(db, user, row, request_id)
 
     from fastapi import Request
+
+    @router.get('/invoices/{invoice_id}/financial-adjustment-preview')
+    async def adjustment_preview(invoice_id: str, response: Response, kind: str, amount_cents: int,
+                                 related_entry_id: Optional[str] = None, credit_note_id: Optional[str] = None,
+                                 evidence_reference: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-34-R001: the monetary and nonmonetary effect of one adjustment, before it is confirmed."""
+        row = await invoice_for_issuer(user, invoice_id)
+        response.headers['Cache-Control'] = 'no-store'
+        return journal.preview(row, {'kind': kind, 'amount_cents': amount_cents, 'related_entry_id': related_entry_id,
+                                     'credit_note_id': credit_note_id, 'evidence_reference': evidence_reference})
 
     @router.post('/invoices/{invoice_id}/financial-adjustments')
     async def adjust(invoice_id: str, body: AdjustmentIn, request: Request, user=Depends(get_current_user)):
