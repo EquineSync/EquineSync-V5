@@ -1,0 +1,146 @@
+"""FF-07-R006: owner-approved custodian removal with an impact preview, an
+effect time, a hold for stale requests, guarded writes, and the choice to end
+the access the removed custodian gave.
+
+- GET .../custodian-removals/{id}/impact shows, before approval, the
+  target's current custody, whether the request is stale, the effect (on
+  approval; forward access ends; nothing authored or owed is removed), the
+  grants the target issued on this horse, their open tasks for it, and the
+  trainer hand-over. Read only.
+- Approval records effective_at; a request whose target no longer holds the
+  custody it named is refused (409 removal_stale_rereview) and nothing moves;
+  approve and cancel write only while the request is still open as read.
+- Approval may end listed grants the target issued; anything else is refused
+  (422) before anything moves; the ended grantees are told.
+- The panel names people from custodian_candidates instead of raw ids.
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+for p in (BACKEND, BACKEND / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import test_horse_ledger_grants as fd27  # noqa: E402
+from core import horse_ledger_grants as hlg  # noqa: E402
+
+_quiet_audit = fd27._quiet_audit
+
+
+def _requested(db, target="trainer-1", by=fd27.OWNER):
+    r = fd27._removal(db, by, target_user_id=target, reason="Moving to a dressage program")
+    assert r.status_code == 200, r.text
+    return r.json()["removal"]
+
+
+def _impact(db, rid, by=fd27.OWNER):
+    return fd27._client(db, by).get(f"/api/horses/h-bella/custodian-removals/{rid}/impact")
+
+
+def _approve(db, rid, by=fd27.OWNER, **body):
+    return fd27._client(db, by).post(f"/api/horses/h-bella/custodian-removals/{rid}/approve",
+                                     json={"successor_user_id": "trainer-2", **body})
+
+
+def test_the_impact_shows_what_approval_would_do_and_writes_nothing():
+    db = fd27._db()
+    issued = fd27._grant(db, fd27.TRAINER, user_id="vet-1").json()["grant"]["id"]
+    db.tasks.rows += [
+        {"id": "t-open", "linked_horse_ids": ["h-bella"], "assignee_user_id": "trainer-1", "status": "pending",
+         "title": "Lunge", "scheduled_at": "2026-11-03T09:00:00+00:00"},
+        {"id": "t-done", "linked_horse_ids": ["h-bella"], "assignee_user_id": "trainer-1", "status": "completed"},
+        {"id": "t-other", "linked_horse_ids": ["h-duke"], "assignee_user_id": "trainer-1", "status": "pending"}]
+    row = _requested(db)
+    db.written.clear()
+    r = _impact(db, row["id"])
+    assert r.status_code == 200, r.text
+    impact = r.json()
+    assert impact["target"]["current_role"] == "trainer" and impact["stale"] is False
+    assert "On approval" in impact["effect"] and "nothing they authored" in impact["effect"]
+    assert [g["id"] for g in impact["issued_grants"]] == [issued]
+    assert impact["issued_grants"][0]["grantee"]["full_name"] == "Vic"
+    assert [t["id"] for t in impact["open_tasks"]] == ["t-open"] and impact["open_tasks_note"]
+    assert impact["trainer_handover"]
+    assert db.written == set()
+    # The owner and the person who opened it may look; nobody else.
+    assert _impact(db, row["id"], by=fd27.GROOM).status_code == 403
+    assert _impact(db, row["id"], by=fd27.TRAINER_2).status_code == 403
+
+
+def test_approval_records_its_effect_time_and_may_end_the_access_the_custodian_gave(_quiet_audit):
+    db = fd27._db()
+    issued = fd27._grant(db, fd27.TRAINER, user_id="vet-1").json()["grant"]["id"]
+    kept = fd27._grant(db, fd27.TRAINER, user_id="farrier-1").json()["grant"]["id"]
+    by_owner = fd27._grant(db, fd27.OWNER, user_id="sp-1").json()["grant"]["id"]
+    row = _requested(db)
+    # Only access this person gave on this horse can be ended with the approval.
+    refused = _approve(db, row["id"], end_issued_grant_ids=[by_owner])
+    assert refused.status_code == 422
+    assert fd27._horse(db).get("removed_custodian_user_ids") in (None, [])
+    assert next(r for r in db.custodian_removal_requests.rows if r["id"] == row["id"])["status"] == "pending_owner_approval"
+    r = _approve(db, row["id"], end_issued_grant_ids=[issued])
+    assert r.status_code == 200, r.text
+    done = r.json()["removal"]
+    assert done["status"] == "approved" and done["effective_at"] == done["approved_at"]
+    assert done["ended_grant_ids"] == [issued]
+    grants = {g["id"]: g for g in db.horse_access_grants.rows}
+    assert grants[issued]["status"] == "revoked" and grants[issued]["revoke_reason"] == hlg.REMOVAL_GRANT_END_REASON
+    assert grants[kept]["status"] == "active" and grants[by_owner]["status"] == "active"
+    told = [n for n in db.notifications.rows if n["event_type"] == "ledger_grant.revoked"]
+    assert [n["user_id"] for n in told] == ["vet-1"]
+    approved = next(a for a in _quiet_audit if a["action"] == "custodian_removal.approved")
+    assert approved["metadata"]["ended_grant_ids"] == [issued] and approved["metadata"]["effective_at"]
+
+
+@pytest.mark.parametrize("change", ["trainer_replaced", "manager_left"])
+def test_a_stale_request_is_held_and_nothing_moves(change):
+    db = fd27._db()
+    if change == "trainer_replaced":
+        row = _requested(db)
+        fd27._horse(db)["trainer_id"] = "trainer-2"       # already replaced by someone else
+    else:
+        row = _requested(db, target="mgr-1")
+        next(u for u in db.users.rows if u["id"] == "mgr-1")["barn_id"] = "barn-9"   # left the barn
+    impact = _impact(db, row["id"]).json()
+    assert impact["stale"] is True and impact["stale_message"]
+    before = dict(fd27._horse(db))
+    r = _approve(db, row["id"])
+    assert r.status_code == 409 and r.json()["detail"]["code"] == hlg.STALE_CODE
+    assert fd27._horse(db) == before
+    assert next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])["status"] == "pending_owner_approval"
+    # The owner may still cancel it.
+    assert fd27._client(db, fd27.OWNER).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/cancel",
+                                             json={}).status_code == 200
+
+
+def test_approve_and_cancel_never_both_apply():
+    db = fd27._db()
+    row = _requested(db)
+    stale_read = next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"]).copy()
+    assert fd27._client(db, fd27.OWNER).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/cancel",
+                                             json={}).status_code == 200
+    horse = fd27._horse(db)
+    successor = next(u for u in db.users.rows if u["id"] == "trainer-2")
+    with pytest.raises(hlg.RemovalConflict):
+        asyncio.run(hlg.approve_removal(db, row=stale_read, owner=fd27.OWNER, horse=horse, successor=successor))
+    assert not fd27._horse(db).get("removed_custodian_user_ids")
+    assert next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])["status"] == "cancelled"
+
+
+def test_people_are_named_from_candidates_not_typed():
+    db = fd27._db()
+    listing = fd27._client(db, fd27.OWNER).get("/api/horses/h-bella/ledger-access").json()
+    candidates = listing["custodian_candidates"]
+    targets = {c["id"] for c in candidates["targets"]}
+    assert {"trainer-1", "mgr-1", "admin-1"} <= targets and "trainer-2" not in targets and "groom-1" not in targets
+    assert {"trainer-1", "trainer-2", "mgr-1"} <= {c["id"] for c in candidates["successors"]}
+    fd27._horse(db)["removed_custodian_user_ids"] = ["mgr-1"]
+    again = fd27._client(db, fd27.OWNER).get("/api/horses/h-bella/ledger-access").json()["custodian_candidates"]
+    assert "mgr-1" not in {c["id"] for c in again["targets"]} | {c["id"] for c in again["successors"]}

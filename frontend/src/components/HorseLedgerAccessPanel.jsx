@@ -89,6 +89,9 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const [removal, setRemoval] = useState({ target_user_id: "", reason: "", successor_user_id: "" });
   const [approveFor, setApproveFor] = useState(null);
   const [successor, setSuccessor] = useState("");
+  // FF-07-R006: the impact of approving, and which access the removed person gave ends with it.
+  const [impact, setImpact] = useState(null);
+  const [endGrants, setEndGrants] = useState([]);
 
   const [listing, setListingDraft] = useState("");
   const editor = useCareEditor({ name: "access_ledger", subjectId: horseId,
@@ -130,6 +133,15 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const removals = data.custodian_removals || [];
   const openRemovals = removals.filter((r) => r.status === "pending_owner_approval" || r.status === "blocked_account_standing");
   const closedRemovals = removals.filter((r) => r.status === "approved" || r.status === "cancelled");
+  const candidates = data.custodian_candidates;
+  const PeoplePick = ({ value, onChange, people, placeholder, testid, optional }) => (candidates ? (
+    <select disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => onChange(e.target.value)} className={input} data-testid={testid}>
+      <option value="">{placeholder}{optional ? " (optional)" : ""}</option>
+      {(people || []).map((p) => <option key={p.id} value={p.id}>{p.full_name || p.id} ({nice(p.role)})</option>)}
+    </select>
+  ) : (
+    <input disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => onChange(e.target.value)} placeholder={`${placeholder} (user id)`} className={input} data-testid={testid} />
+  ));
   const categories = data.categories || [];
   const chosen = categories.find((c) => c.key === form.category);
 
@@ -196,7 +208,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
 
   const submitRemoval = async (e) => {
     e.preventDefault();
-    if (!removal.target_user_id.trim()) { toast.error("Enter the custodian's user id."); return; }
+    if (!removal.target_user_id.trim()) { toast.error("Choose the custodian to remove."); return; }
     if (removal.reason.trim().length < 5) { toast.error("State why this custodian is being removed."); return; }
     const ok = await run(() => editor.execute("request_removal", {
       target_user_id: removal.target_user_id.trim(),
@@ -209,9 +221,21 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const submitApprove = async (row) => {
     const sid = (successor || row.successor_user_id || "").trim();
     if (!sid) { toast.error("Name the new authorized party."); return; }
-    const ok = await run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: sid }),
+    if (impact?.stale) { toast.error(impact.stale_message); return; }
+    const ok = await run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: sid,
+                                                                   end_issued_grant_ids: endGrants }),
       "Transfer of care approved.");
-    if (ok) { setApproveFor(null); setSuccessor(""); }
+    if (ok) { setApproveFor(null); setSuccessor(""); setImpact(null); setEndGrants([]); }
+  };
+
+  const openApprove = async (row) => {
+    setApproveFor(row.id); setSuccessor(row.successor_user_id || ""); setImpact(null); setEndGrants([]);
+    try {
+      const r = await api.get(`/horses/${horseId}/custodian-removals/${row.id}/impact`, editor.requestConfig);
+      setImpact(r.data);
+    } catch (err) {
+      toast.error(detailText(err?.response?.data?.detail, "Could not load what approving would do."));
+    }
   };
 
   const cancelRemoval = (row) => run(() => editor.execute("cancel_removal", { removal_id: row.id }), "Request cancelled.");
@@ -284,7 +308,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={REMOVAL_TONE[row.status] || "neutral"}>{nice(row.status)}</StatusPill>
           {isOwner && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
-            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setApproveFor(row.id); setSuccessor(row.successor_user_id || ""); }} data-testid={`custodian-removal-approve-${row.id}`}>
+            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => openApprove(row)} data-testid={`custodian-removal-approve-${row.id}`}>
               approve transfer of care
             </button>
           )}
@@ -296,10 +320,36 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
         </div>
       </div>
       {approveFor === row.id && (
-        <div className="mt-3 flex flex-col sm:flex-row gap-2">
-          <input disabled={editor.busy || editor.pending || editor.locked} value={successor} onChange={(e) => setSuccessor(e.target.value)} placeholder="New authorized party (trainer, barn owner, or manager user id)" className={input} data-testid="custodian-removal-successor" />
-          <button type="button" disabled={saving || editor.disabled} onClick={() => submitApprove(row)} className={`${button} ${text}`} data-testid="custodian-removal-approve-confirm">Approve</button>
-          <button type="button" onClick={() => editor.guardLeave(() => setApproveFor(null))} className={`${button} ${muted}`}>Back</button>
+        <div className="mt-3 space-y-2">
+          {impact && (
+            <div className={`text-[12.5px] ${muted} space-y-1`} data-testid="custodian-removal-impact">
+              {impact.stale && <div className="text-equine-rose/80" data-testid="custodian-removal-stale">{impact.stale_message}</div>}
+              <div>{impact.effect}</div>
+              {impact.trainer_handover && <div>{impact.trainer_handover}</div>}
+              {impact.issued_grants?.length > 0 && (
+                <fieldset data-testid="custodian-removal-issued-grants">
+                  <legend>{impact.issued_grants_note}</legend>
+                  {impact.issued_grants.map((g) => (
+                    <label key={g.id} className="flex items-center gap-2 py-1 min-h-11">
+                      <input type="checkbox" checked={endGrants.includes(g.id)} onChange={() => setEndGrants((ids) => (ids.includes(g.id) ? ids.filter((i) => i !== g.id) : [...ids, g.id]))} data-testid={`custodian-removal-end-${g.id}`} />
+                      End {nice(g.category || g.grant_type)} access for {named(g.grantee, g.grantee_email || g.grantee_user_id)}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+              {impact.open_tasks?.length > 0 && (
+                <div data-testid="custodian-removal-open-tasks">
+                  {impact.open_tasks_note}
+                  <ul className="list-disc pl-5">{impact.open_tasks.map((t) => <li key={t.id}>{t.title || "Task"}{t.scheduled_at ? ` · ${fmtDate(t.scheduled_at)}` : ""}</li>)}</ul>
+                </div>
+              )}
+            </div>
+          )}
+          <div className="flex flex-col sm:flex-row gap-2">
+            {PeoplePick({ value: successor, onChange: setSuccessor, people: candidates?.successors, placeholder: "New authorized party", testid: "custodian-removal-successor" })}
+            <button type="button" disabled={saving || editor.disabled || !impact || impact.stale} onClick={() => submitApprove(row)} className={`${button} ${text}`} data-testid="custodian-removal-approve-confirm">Approve</button>
+            <button type="button" onClick={() => editor.guardLeave(() => { setApproveFor(null); setImpact(null); setEndGrants([]); })} className={`${button} ${muted}`}>Back</button>
+          </div>
         </div>
       )}
     </li>
@@ -420,9 +470,9 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
       </div>
       {showRemoval && (
         <form onSubmit={submitRemoval} className={`${rowFrame} mb-3 space-y-2`} data-testid="custodian-removal-form">
-          <input disabled={editor.busy || editor.pending || editor.locked} value={removal.target_user_id} onChange={(e) => setRemoval({ ...removal, target_user_id: e.target.value })} placeholder="Custodian to remove (user id)" className={input} data-testid="custodian-removal-target" />
+          {PeoplePick({ value: removal.target_user_id, onChange: (v) => setRemoval({ ...removal, target_user_id: v }), people: candidates?.targets, placeholder: "Custodian to remove", testid: "custodian-removal-target" })}
           <input disabled={editor.busy || editor.pending || editor.locked} value={removal.reason} onChange={(e) => setRemoval({ ...removal, reason: e.target.value })} placeholder="Why (required)" className={input} data-testid="custodian-removal-reason" />
-          <input disabled={editor.busy || editor.pending || editor.locked} value={removal.successor_user_id} onChange={(e) => setRemoval({ ...removal, successor_user_id: e.target.value })} placeholder="Proposed new authorized party (user id, optional)" className={input} data-testid="custodian-removal-successor-proposed" />
+          {PeoplePick({ value: removal.successor_user_id, onChange: (v) => setRemoval({ ...removal, successor_user_id: v }), people: candidates?.successors, placeholder: "Proposed new authorized party", optional: true, testid: "custodian-removal-successor-proposed" })}
           <button type="submit" disabled={saving || editor.disabled} className={`${button} ${text}`} data-testid="custodian-removal-submit">
             {saving ? "Saving…" : "Request"}
           </button>

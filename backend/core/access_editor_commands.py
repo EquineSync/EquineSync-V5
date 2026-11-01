@@ -62,6 +62,20 @@ def register(router, db, get_current_user, group, namespace):
                     checked = await hlg.check_share(db, horse_id=context['subject_id'], user=user, body=body)
                     await hlg.require_reviewed(db, checked, body.get('projection_version'))
                 except hlg.ShareRefused as exc: raise HTTPException(exc.status, exc.detail) from None
+            if name=='access_ledger' and action=='approve_removal':
+                # FF-07-R006: a stale request or a wrong grant choice is refused
+                # before the receipt is claimed, never held as an unknown attempt.
+                from core import horse_ledger_grants as hlg
+                horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
+                row = await db[hlg.REMOVAL_COLLECTION].find_one({'id': body.get('removal_id'), 'horse_id': context['subject_id']}, {'_id': 0})
+                if horse and row and row.get('status') in hlg.REMOVAL_OPEN:
+                    if await hlg.current_custody(db, row, horse) != row.get('target_role'):
+                        raise HTTPException(409, {'code': hlg.STALE_CODE, 'message': hlg.STALE_MESSAGE})
+                    ids = body.get('end_issued_grant_ids') or []
+                    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+                        raise HTTPException(422, 'end_issued_grant_ids must be a list of grant ids')
+                    try: await hlg.grants_to_end(db, row=row, horse=horse, ids=ids)
+                    except ValueError as exc: raise HTTPException(422, str(exc)) from None
             if name=='access_lease' and action in {'create','terms'}:
                 # FF-07-R002: input and state checks before the receipt is
                 # claimed, so a mistake comes back rejected, never held pending.

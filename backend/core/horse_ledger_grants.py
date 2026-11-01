@@ -161,6 +161,15 @@ REMOVAL_BLOCKED = "blocked_account_standing"
 REMOVAL_APPROVED = "approved"
 REMOVAL_CANCELLED = "cancelled"
 REMOVAL_STATUSES = (REMOVAL_PENDING, REMOVAL_BLOCKED, REMOVAL_APPROVED, REMOVAL_CANCELLED)
+REMOVAL_OPEN = (REMOVAL_PENDING, REMOVAL_BLOCKED)
+# FF-07-R006: a request whose custodian no longer holds the custody it named
+# (the trainer was replaced, the manager left the barn) stays open but is held:
+# approval refuses it until the owner reviews it again (or cancels it).
+STALE_CODE = "removal_stale_rereview"
+STALE_MESSAGE = ("This person no longer holds the role this request named, so nothing was removed. Review the "
+                 "request again, or cancel it.")
+REMOVAL_GRANT_END_REASON = "Ended with the transfer of care"
+TASK_TERMINAL_STATUSES = ("completed", "skipped", "cancelled")
 REMOVAL_REASON_MIN = 5
 ACCOUNT_STANDING_REMEDY = (
     "This horse owner's platform access rests on the horse's attachment to this facility. Before the removal "
@@ -850,7 +859,7 @@ def new_removal_request(*, horse: Dict[str, Any], initiator: Dict[str, Any], ini
 REMOVAL_VIEW_KEYS = ("id", "barn_id", "horse_id", "owner_user_id", "target_user_id", "target_role",
                      "initiated_by_user_id", "initiated_by_role", "reason", "successor_user_id", "successor_role",
                      "status", "account_standing", "history", "created_at", "updated_at", "approved_at",
-                     "approved_by_user_id", "cancelled_at")
+                     "approved_by_user_id", "cancelled_at", "effective_at", "ended_grant_ids")
 
 
 def removal_view(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -882,8 +891,102 @@ async def request_removal(db, *, horse: Dict[str, Any], initiator: Dict[str, Any
     return doc
 
 
+class RemovalStale(Exception):
+    """The custodian no longer holds the custody the request named."""
+
+
+class RemovalConflict(Exception):
+    """The request changed (approved, cancelled, held) since it was read."""
+
+
+async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """FF-07-R006: who may be named instead of typing an id. ``targets``: the
+    people who hold custody of this horse now (its assigned trainer, the
+    barn's owners and managers), never one already removed. ``successors``:
+    the barn's trainer, owner and manager accounts."""
+    removed = set(horse.get(REMOVED_FIELD) or [])
+    projection = {"_id": 0, "id": 1, "full_name": 1, "role": 1, "barn_id": 1}
+    people = await db.users.find({"barn_id": horse.get("barn_id"), "role": {"$in": list(CUSTODIAN_ROLES)}},
+                                 projection).to_list(500)
+    trainer_ids = {horse.get(f) for f in fd08.TRAINER_FIELDS if horse.get(f)}
+    outside = [t for t in trainer_ids if t not in {p.get("id") for p in people}]
+    if outside:
+        people += await db.users.find({"id": {"$in": sorted(outside)}}, projection).to_list(len(outside))
+    def entry(p):
+        return {"id": p.get("id"), "full_name": p.get("full_name"), "role": p.get("role")}
+    targets = [entry(p) for p in people if p.get("id") not in removed and custodian_role_of(p, horse)]
+    successors = [entry(p) for p in people if p.get("id") not in removed and p.get("barn_id") == horse.get("barn_id")]
+    key = lambda e: (str(e.get("full_name") or ""), str(e.get("id")))
+    return {"targets": sorted(targets, key=key), "successors": sorted(successors, key=key)}
+
+
+async def removal_impact(db, *, row: Dict[str, Any], horse: Dict[str, Any]) -> Dict[str, Any]:
+    """FF-07-R006: what approving this removal would do, before it is done.
+    Read only."""
+    target = await db.users.find_one({"id": row.get("target_user_id")}, {"_id": 0, "id": 1, "full_name": 1,
+                                                                          "role": 1, "barn_id": 1}) or {}
+    current = await current_custody(db, row, horse)
+    issued = await db[COLLECTION].find(
+        {"horse_id": horse.get("id"), "granted_by_user_id": row.get("target_user_id"),
+         "status": {"$in": [STATUS_ACTIVE, STATUS_PENDING]}}, {"_id": 0}).to_list(200)
+    grants = [{"id": g.get("id"), "grant_type": g.get("grant_type"), "category": g.get("category"),
+               "status": effective_status(g), "grantee_user_id": g.get("grantee_user_id"),
+               "grantee_email": g.get("grantee_email"), "ends_at": g.get("ends_at")}
+              for g in issued if effective_status(g) in (STATUS_ACTIVE, STATUS_PENDING)]
+    tasks = await db.tasks.find(
+        {"linked_horse_ids": horse.get("id"), "assignee_user_id": row.get("target_user_id"),
+         "status": {"$nin": list(TASK_TERMINAL_STATUSES)}},
+        {"_id": 0, "id": 1, "title": 1, "scheduled_at": 1, "status": 1}).sort("scheduled_at", 1).to_list(200)
+    trainer_handover = row.get("target_role") == "trainer"
+    return {
+        "removal_id": row.get("id"),
+        "target": {"user_id": target.get("id"), "full_name": target.get("full_name"),
+                   "requested_role": row.get("target_role"), "current_role": current},
+        "stale": current != row.get("target_role"),
+        "stale_message": STALE_MESSAGE if current != row.get("target_role") else None,
+        "effect": "On approval. Their forward access to this horse's ledger ends at that moment; nothing they "
+                  "authored, and no invoice or payment made or due, is removed.",
+        "issued_grants": grants,
+        "issued_grants_note": "Access they gave others stays unless you choose to end it with the approval.",
+        "open_tasks": tasks,
+        "open_tasks_note": ("These open tasks stay assigned to them; reassign them from the task list (each move "
+                            "keeps its reason)." if tasks else None),
+        "trainer_handover": ("The horse's trainer assignment passes to the new authorized party if they are a "
+                             "trainer." if trainer_handover else None),
+    }
+
+
+async def current_custody(db, row: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """The custody the request's target holds of this horse now."""
+    target = await db.users.find_one({"id": row.get("target_user_id")}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
+    return custodian_role_of(target, horse) if target else None
+
+
+async def grants_to_end(db, *, row: Dict[str, Any], horse: Dict[str, Any], ids: Iterable[str]) -> List[Dict[str, Any]]:
+    """The grants an approval may end: current access the removed person gave
+    on this horse. Raises ValueError for anything else."""
+    rows = []
+    for gid in dict.fromkeys(g for g in ids if g):
+        g = await db[COLLECTION].find_one({"id": gid, "horse_id": horse.get("id"),
+                                           "granted_by_user_id": row.get("target_user_id")}, {"_id": 0})
+        if not g or effective_status(g) not in (STATUS_ACTIVE, STATUS_PENDING):
+            raise ValueError("Only current access this person gave on this horse can be ended with the approval.")
+        rows.append(g)
+    return rows
+
+
+async def _claim_removal(db, row: Dict[str, Any], updates: Dict[str, Any], **kwargs) -> None:
+    """Writes only while the request is still in the status it was read in."""
+    guard = {"id": row["id"], "status": row.get("status")}
+    if not await db[REMOVAL_COLLECTION].find_one(guard, {"_id": 0, "id": 1}):
+        raise RemovalConflict("This request changed since you opened it. Reload and review it again.")
+    result = await access_update(db, REMOVAL_COLLECTION, guard, {"$set": updates}, **kwargs)
+    if result is not None and not getattr(result, "matched_count", 1):
+        raise RemovalConflict("This request changed since you opened it. Reload and review it again.")
+
+
 async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse: Dict[str, Any],
-                          successor: Dict[str, Any], request=None,
+                          successor: Dict[str, Any], request=None, end_grant_ids: Iterable[str] = (),
                           now: Optional[datetime] = None) -> Dict[str, Any]:
     """The owner approves the transfer of care to the successor. Re-checks
     account standing (the owner may have fixed it since the request), then:
@@ -895,16 +998,27 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
     if standing.get("dependent_on_facility"):
         history = list(row.get("history") or []) + [_history("blocked", owner.get("id"), current,
                                                               basis=standing.get("basis"))]
-        await access_update(db, REMOVAL_COLLECTION,
-            {"id": row["id"]},
-            {"$set": {"status": REMOVAL_BLOCKED, "account_standing": standing, "history": history,
-                      "updated_at": iso(current)}})
+        await _claim_removal(db, row, {"status": REMOVAL_BLOCKED, "account_standing": standing, "history": history,
+                                       "updated_at": iso(current)})
         await audit.record(
             action="custodian_removal.blocked", user=owner, request=request, barn_id=horse.get("barn_id"),
             resource_type="custodian_removal_request", resource_id=row["id"],
             metadata={"horse_id": horse.get("id"), "basis": standing.get("basis")},
         )
         raise PermissionError(ACCOUNT_STANDING_REMEDY)
+    # FF-07-R006: never apply a removal against custody that has since changed.
+    if await current_custody(db, row, horse) != row.get("target_role"):
+        raise RemovalStale(STALE_MESSAGE)
+    ending = await grants_to_end(db, row=row, horse=horse, ids=end_grant_ids)
+    end_ids = [g["id"] for g in ending]
+    history = list(row.get("history") or []) + [_history("approved", owner.get("id"), current,
+                                                          successor_user_id=successor.get("id"),
+                                                          successor_role=_role(successor), ended_grant_ids=end_ids)]
+    # The request is claimed first, so a concurrent cancel and approve can never both apply.
+    await _claim_removal(db, row, {
+        "status": REMOVAL_APPROVED, "approved_at": iso(current), "approved_by_user_id": owner.get("id"),
+        "effective_at": iso(current), "successor_user_id": successor.get("id"), "successor_role": _role(successor),
+        "account_standing": standing, "ended_grant_ids": end_ids, "history": history, "updated_at": iso(current)})
     removed = list(horse.get(REMOVED_FIELD) or [])
     if row["target_user_id"] not in removed:
         removed.append(row["target_user_id"])
@@ -916,20 +1030,16 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
         if not any(horse.get(f) for f in fd08.TRAINER_FIELDS):
             horse_set["trainer_id"] = successor.get("id")
     await access_update(db, "horses", {"id": horse["id"]}, {"$set": horse_set})
-    history = list(row.get("history") or []) + [_history("approved", owner.get("id"), current,
-                                                          successor_user_id=successor.get("id"),
-                                                          successor_role=_role(successor))]
-    await access_update(db, REMOVAL_COLLECTION,
-        {"id": row["id"]},
-        {"$set": {"status": REMOVAL_APPROVED, "approved_at": iso(current), "approved_by_user_id": owner.get("id"),
-                  "successor_user_id": successor.get("id"), "successor_role": _role(successor),
-                  "account_standing": standing, "history": history, "updated_at": iso(current)}})
+    for g in ending:
+        end = revoke if g.get("grant_type") == GRANT_TYPE else fd08.revoke
+        await end(db, grant_row=g, actor=owner, reason=REMOVAL_GRANT_END_REASON, request=request, now=current)
     await audit.record(
         action="custodian_removal.approved", user=owner, request=request, barn_id=horse.get("barn_id"),
         resource_type="custodian_removal_request", resource_id=row["id"],
         metadata={"horse_id": horse.get("id"), "target_user_id": row.get("target_user_id"),
                   "target_role": row.get("target_role"), "successor_user_id": successor.get("id"),
-                  "successor_role": _role(successor), "retroactive": False},
+                  "successor_role": _role(successor), "retroactive": False, "effective_at": iso(current),
+                  "ended_grant_ids": end_ids},
     )
     return await db[REMOVAL_COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
 
@@ -938,10 +1048,8 @@ async def cancel_removal(db, *, row: Dict[str, Any], actor: Dict[str, Any], reas
                          now: Optional[datetime] = None) -> Dict[str, Any]:
     current = now or now_utc()
     history = list(row.get("history") or []) + [_history("cancelled", actor.get("id"), current, reason=reason)]
-    await access_update(db, REMOVAL_COLLECTION,
-        {"id": row["id"]},
-        {"$set": {"status": REMOVAL_CANCELLED, "cancelled_at": iso(current), "history": history,
-                  "updated_at": iso(current)}}, final_result={"id":row["id"],"status":REMOVAL_CANCELLED})
+    await _claim_removal(db, row, {"status": REMOVAL_CANCELLED, "cancelled_at": iso(current), "history": history,
+                                   "updated_at": iso(current)}, final_result={"id": row["id"], "status": REMOVAL_CANCELLED})
     await audit.record(
         action="custodian_removal.cancelled", user=actor, request=request, barn_id=row.get("barn_id"),
         resource_type="custodian_removal_request", resource_id=row["id"],
