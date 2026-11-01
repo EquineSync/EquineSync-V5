@@ -7,87 +7,126 @@ that record's own domain when the list is read: nothing is stored, a record
 handled elsewhere stops needing action at once, and reading a notification
 never settles it.
 
-Each resolver answers for one event type, from the record named by the
-notification's ``event_id``, and only for this reader. A type with no resolver
+Each resolver answers for one event type, from the records named by the
+notifications' ``event_id``, and only for this reader. A type with no resolver
 is never shown as needing action (rather than guessed), and a resolver that
-cannot read its record answers no. The Action needed view considers the
+cannot read its records answers no. The Action needed view considers the
 reader's 200 most recent tracked notifications.
+
+Resolvers work on every notification of their type at once: each reads its
+records with one ``$in`` query and at most one more for the horses it checks
+ownership against, so a page costs at most two queries per tracked type
+however many notifications it holds.
 """
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-Resolver = Callable[[Any, Dict[str, Any], Dict[str, Any]], Awaitable[bool]]
+# (db, notifications of one type, reader) -> {notification id: needs action}
+BatchResolver = Callable[[Any, List[Dict[str, Any]], Dict[str, Any]], Awaitable[Dict[str, bool]]]
 
 
-async def _document_requested(db, n, user) -> bool:
+def _event_ids(items: List[Dict[str, Any]]) -> List[str]:
+    return sorted({str(n["event_id"]) for n in items if n.get("event_id")})
+
+
+async def _horses(db, horse_ids) -> Dict[str, Dict[str, Any]]:
+    ids = sorted({h for h in horse_ids if h})
+    if not ids:
+        return {}
+    return {h["id"]: h for h in await db.horses.find({"id": {"$in": ids}}, {"_id": 0}).to_list(None)}
+
+
+async def _document_requested(db, items, user) -> Dict[str, bool]:
     """An owner asked for a horse document: until the request is fulfilled,
     for a reader who still owns the horse (core/horse_documents)."""
     from core import horse_documents as docs
-    row = await db[docs.REQUESTS_COLLECTION].find_one({"id": n.get("event_id")}, {"_id": 0, "status": 1, "horse_id": 1})
-    if not row or row.get("status") != "open":
-        return False
-    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0}) or {}
-    return user.get("id") in docs.owner_user_ids(horse)
+    ids = _event_ids(items)
+    rows = {r["id"]: r for r in await db[docs.REQUESTS_COLLECTION].find(
+        {"id": {"$in": ids}}, {"_id": 0, "id": 1, "status": 1, "horse_id": 1}).to_list(None)}
+    horses = await _horses(db, [r.get("horse_id") for r in rows.values() if r.get("status") == "open"])
+    out = {}
+    for n in items:
+        row = rows.get(n.get("event_id")) or {}
+        out[n["id"]] = (row.get("status") == "open"
+                        and user.get("id") in docs.owner_user_ids(horses.get(row.get("horse_id")) or {}))
+    return out
 
 
-async def _care_help_requested(db, n, user) -> bool:
+async def _care_help_requested(db, items, user) -> Dict[str, bool]:
     """Someone asked for help: until someone says they are handling it or it is
     closed, for a reader it was sent to (core/care_help). "Seen" is a separate
     fact there and does not stand in for either: the first recipient's
     acknowledgement leaves it waiting for everyone it was sent to."""
     from core import care_help
-    row = await db[care_help.REQUESTS].find_one({"_id": n.get("event_id")}, {"_id": 0})
-    if not row or row.get("responsibility") or row.get("closure"):
-        return False
-    return any((r or {}).get("user_id") == user.get("id") for r in row.get("recipients") or [])
+    ids = _event_ids(items)
+    rows = {r["id"]: r for r in await db[care_help.REQUESTS].find(
+        {"_id": {"$in": ids}}, {"_id": 0}).to_list(None)}
+    out = {}
+    for n in items:
+        row = rows.get(n.get("event_id"))
+        out[n["id"]] = bool(row) and not row.get("responsibility") and not row.get("closure") and any(
+            (r or {}).get("user_id") == user.get("id") for r in row.get("recipients") or [])
+    return out
 
 
-async def _trainer_refund_due(db, n, user) -> bool:
+async def _trainer_refund_due(db, items, user) -> Dict[str, bool]:
     """Expired package credits to return as cash: until that entry is no longer
     due, for the package's trainer (core/trainer_package_expiry). An
     account-credit entry cannot be confirmed yet (routes/trainer_billing_packages),
     so it is not claimed as something the trainer can act on."""
-    purchase = await db.trainer_package_purchases.find_one(
-        {"refund_due.id": n.get("event_id"), "trainer_user_id": user.get("id")}, {"_id": 0, "refund_due": 1})
-    entry = next((e for e in (purchase or {}).get("refund_due") or [] if e.get("id") == n.get("event_id")), None)
-    return bool(entry) and entry.get("state") == "due" and entry.get("refund_form") == "cash"
+    ids = _event_ids(items)
+    entries: Dict[str, Dict[str, Any]] = {}
+    async for purchase in db.trainer_package_purchases.find(
+            {"refund_due.id": {"$in": ids}, "trainer_user_id": user.get("id")}, {"_id": 0, "refund_due": 1}):
+        for entry in purchase.get("refund_due") or []:
+            if entry.get("id") in ids:
+                entries[entry["id"]] = entry
+    return {n["id"]: (entries.get(n.get("event_id")) or {}).get("state") == "due"
+            and (entries.get(n.get("event_id")) or {}).get("refund_form") == "cash" for n in items}
 
 
-async def _break_glass_review_overdue(db, n, user) -> bool:
+async def _break_glass_review_overdue(db, items, user) -> Dict[str, bool]:
     """An emergency access needs its review: while the review is pending, for a
     reader who still holds the operator role (core/break_glass)."""
     from core import break_glass
     if user.get("platform_role") != break_glass.OPERATOR_ROLE:
-        return False
-    row = await db[break_glass.COLLECTION].find_one({"id": n.get("event_id")}, {"_id": 0, "review_status": 1})
-    return bool(row) and row.get("review_status") == break_glass.REVIEW_PENDING
+        return {n["id"]: False for n in items}
+    ids = _event_ids(items)
+    rows = {r["id"]: r for r in await db[break_glass.COLLECTION].find(
+        {"id": {"$in": ids}}, {"_id": 0, "id": 1, "review_status": 1}).to_list(None)}
+    return {n["id"]: (rows.get(n.get("event_id")) or {}).get("review_status") == break_glass.REVIEW_PENDING
+            for n in items}
 
 
-async def _provider_succession_requested(db, n, user) -> bool:
+async def _provider_succession_requested(db, items, user) -> Dict[str, bool]:
     """A provider is handing over: one notice per horse (all share the
-    succession id), so this one waits while its own horse's request is pending
+    succession id), so each waits while its own horse's request is pending
     and the reader still owns that horse, as decide() requires
     (core/provider_succession: a sale ends the request)."""
     from core import provider_succession as ps
     from core.leasee_grants import is_owner_of
-    query = {"succession_id": n.get("event_id"), "owner_user_id": user.get("id")}
-    horses = [h for h in n.get("subject_horse_ids") or [] if h]
-    if horses:
-        query["horse_id"] = {"$in": horses}
-    for row in await db[ps.REQUESTS].find(query, {"_id": 0}).to_list(100):
-        if ps.request_status(row) != ps.PENDING:
-            continue
-        horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
-        if horse and is_owner_of(user, horse):
-            return True
-    return False
+    ids = _event_ids(items)
+    # Uncapped: every horse in a handover shares its succession id, so one
+    # handover can hold more rows than notifications (all are this reader's).
+    rows = await db[ps.REQUESTS].find({"succession_id": {"$in": ids}, "owner_user_id": user.get("id")},
+                                      {"_id": 0}).to_list(None)
+    pending = [r for r in rows if ps.request_status(r) == ps.PENDING]
+    horses = await _horses(db, [r.get("horse_id") for r in pending])
+    owned = [r for r in pending if is_owner_of(user, horses.get(r.get("horse_id")) or {})]
+    out = {}
+    for n in items:
+        mine = [r for r in owned if r.get("succession_id") == n.get("event_id")]
+        subject = {h for h in n.get("subject_horse_ids") or [] if h}
+        out[n["id"]] = any(not subject or r.get("horse_id") in subject for r in mine)
+    return out
 
 
-RESOLVERS: Dict[str, Resolver] = {
+RESOLVERS: Dict[str, BatchResolver] = {
     "document.requested": _document_requested,
     "care.help_requested": _care_help_requested,
     "trainer_package.expiry_refund_due": _trainer_refund_due,
@@ -97,22 +136,28 @@ RESOLVERS: Dict[str, Resolver] = {
 TRACKED = frozenset(RESOLVERS)
 
 
+async def annotate(db, items: List[Dict[str, Any]], user: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each tracked notification gains ``action_needed``; others are unchanged.
+    One batch per tracked type; a type whose records cannot be read answers no."""
+    by_type: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for n in items:
+        if n.get("event_type") in RESOLVERS and n.get("id"):
+            by_type[n["event_type"]].append(n)
+    # A tracked notification with no id cannot be answered for: it says no.
+    answers: Dict[str, bool] = {}
+    for event_type, group in by_type.items():
+        try:
+            answers.update(await RESOLVERS[event_type](db, group, user or {}))
+        except Exception:
+            logger.exception("action state unreadable for %d %s notifications", len(group), event_type)
+            answers.update({n["id"]: False for n in group})
+    return [{**n, "action_needed": bool(n.get("id") and answers.get(n["id"]))} if n.get("event_type") in RESOLVERS else n
+            for n in items]
+
+
 async def action_needed(db, notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Optional[bool]:
     """True or False for a tracked type; None when its domain is not tracked."""
-    resolver = RESOLVERS.get(str(notification.get("event_type") or ""))
-    if resolver is None:
+    if notification.get("event_type") not in RESOLVERS:
         return None
-    try:
-        return bool(await resolver(db, notification, user or {}))
-    except Exception:
-        logger.exception("action state unreadable for notification=%s", notification.get("id"))
-        return False
-
-
-async def annotate(db, items: List[Dict[str, Any]], user: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Each tracked notification gains ``action_needed``; others are unchanged."""
-    out = []
-    for item in items:
-        needed = await action_needed(db, item, user)
-        out.append(item if needed is None else {**item, "action_needed": needed})
-    return out
+    [annotated] = await annotate(db, [notification], user)
+    return annotated.get("action_needed")
