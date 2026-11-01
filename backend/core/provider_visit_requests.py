@@ -124,10 +124,12 @@ def _scope(requested_as: str, barn_id: Any, user: Dict[str, Any]) -> str:
     return f"barn:{barn_id}" if requested_as == MANAGEMENT else f"user:{user.get('id')}"
 
 
-def _scopes(user: Dict[str, Any], barn_id: Any) -> List[str]:
-    """Every scope this user's earlier request under an id can be in: their own, and their barn's while they are its
-    management (so a retry after the horses' ownership changed finds the request instead of making a second)."""
-    return [f"user:{user.get('id')}"] + ([f"barn:{barn_id}"] if _is_management(user, barn_id) else [])
+def _scopes(user: Dict[str, Any], barn_id: Any, first: str) -> List[str]:
+    """Every scope this user's earlier request under an id can be in, the one this request computes first: their
+    own, and their barn's while they are its management (so a retry after the horses' ownership changed finds the
+    request instead of making a second)."""
+    every = [f"user:{user.get('id')}"] + ([f"barn:{barn_id}"] if _is_management(user, barn_id) else [])
+    return [first] + [s for s in every if s != first]
 
 
 def _source(value: Any) -> Optional[Dict[str, str]]:
@@ -148,12 +150,15 @@ def _same_request(row: Dict[str, Any], body: Dict[str, Any], ids: List[str], tim
             and row.get("note") == _text(body.get("note"), 2000, "note"))
 
 
-async def _replay(db, user: Dict[str, Any], barn_id: Any, operation_id: str, body: Dict[str, Any], ids: List[str],
-                  timing: Dict[str, Any], source: Optional[Dict[str, str]]) -> Optional[Dict[str, Any]]:
-    """The request already made under this operation id in a scope this user acts in (their own, or their barn's),
-    with the same content; another request under the id is refused."""
-    row = await db[COLLECTION].find_one({"operation_scope": {"$in": _scopes(user, barn_id)},
-                                         "operation_id": operation_id}, {"_id": 0})
+async def _replay(db, user: Dict[str, Any], barn_id: Any, scope: str, operation_id: str, body: Dict[str, Any],
+                  ids: List[str], timing: Dict[str, Any], source: Optional[Dict[str, str]]) -> Optional[Dict[str, Any]]:
+    """The request already made under this operation id in a scope this user acts in (this request's own scope
+    first, then their other), with the same content; another request under the id is refused."""
+    row = None
+    for where in _scopes(user, barn_id, scope):
+        row = await db[COLLECTION].find_one({"operation_scope": where, "operation_id": operation_id}, {"_id": 0})
+        if row:
+            break
     if not row:
         return None
     if not _may_act(user, row) or not _same_request(row, body, ids, timing, source):
@@ -191,7 +196,7 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
         raise HTTPException(422, "Only the barn's management names a source.")
     if operation_id:   # a retry returns what was made, without re-checking a deadline that has since moved on
         await ensure_indexes(db)
-        replayed = await _replay(db, user, barn_id, operation_id, body, ids, timing, source)
+        replayed = await _replay(db, user, barn_id, scope, operation_id, body, ids, timing, source)
         if replayed:
             return replayed
     ends = await pv.timing_ends(db, timing, horses[0].get("barn_id"))
@@ -235,7 +240,8 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
     try:
         await db[COLLECTION].insert_one(dict(row))
     except DuplicateKeyError:   # the same operation raced in
-        replayed = await _replay(db, user, barn_id, operation_id, body, ids, timing, source) if operation_id else None
+        replayed = await _replay(db, user, barn_id, scope, operation_id, body, ids, timing, source) \
+            if operation_id else None
         if not replayed:
             raise
         return replayed
@@ -269,14 +275,27 @@ async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [_view(r) for r in rows if _may_act(user, r)]
 
 
+async def _still_management(db, user_id: Any, barn_id: Any) -> bool:
+    """Whether this person is, now, management of the barn, on the basis a request uses (core/active_barn): their
+    home barn and role, or an active facility membership in that barn with a management role; a current account."""
+    me = await db.users.find_one({"id": user_id}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "barn_id": 1}) \
+        if isinstance(user_id, str) else None
+    if not barn_id or not principal_is_current(me):
+        return False
+    if _is_management(me, barn_id):
+        return True
+    rows = await db.account_memberships.find({"user_id": user_id, "membership_status": "active",
+                                              "account_type": "facility"}, {"_id": 0}).to_list(100)
+    return any((m.get("barn_id") or m.get("account_id")) == barn_id
+               and (m.get("role") or "").strip().lower() in MANAGEMENT_ROLES for m in rows)
+
+
 async def _tell_requester(db, row: Dict[str, Any], event: str, title: str, summary: str, link: str) -> None:
     """The requester hears the provider's answer while the request is still theirs: a barn's request is told to the
     manager who sent it only while they are its management (the barn reads the outcome with ``get``)."""
-    if row.get("requested_as") == MANAGEMENT:
-        requester = await db.users.find_one({"id": row.get("requested_by")}, {"_id": 0, "id": 1, "role": 1,
-                                                                               "barn_id": 1})
-        if not requester or not _may_act(requester, row):
-            return
+    if row.get("requested_as") == MANAGEMENT and not await _still_management(db, row.get("requested_by"),
+                                                                             row.get("barn_id")):
+        return
     await _notify(db, row["requested_by"], row, event, title, summary, link)
 
 

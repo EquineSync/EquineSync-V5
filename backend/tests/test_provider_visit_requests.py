@@ -445,3 +445,42 @@ def test_a_late_retry_gets_its_request_back_after_the_times_have_passed(client, 
     again = ask(client, MANAGER, preferred_timing=timing, operation_id="cgv-op-late1", source=GROUP)
     assert again.status_code == 201 and again.json()["id"] == first["id"] and again.json()["replayed"] is True
     assert db.provider_visit_requests.count_documents({}) == 1
+
+
+def test_a_manager_working_in_a_barn_that_is_not_their_home_hears_the_answer(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    away = "vq-away-mgr"   # home barn OTHER as an owner; a management membership in BARN
+    db.users.insert_one({"id": away, "barn_id": OTHER, "role": "horse_owner", "full_name": "Away Manager",
+                         "email": "vq-away@example.invalid", "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_many([
+        {"id": "m-away-home", "user_id": away, "account_id": OTHER, "barn_id": OTHER, "account_type": "facility",
+         "role": "horse_owner", "role_status": "active", "membership_status": "active"},
+        {"id": "m-away-barn", "user_id": away, "account_id": BARN, "barn_id": BARN, "account_type": "facility",
+         "role": "barn_manager", "role_status": "active", "membership_status": "active"}])
+    ROLES[away] = ("horse_owner", BARN)        # signs in at home, works in BARN through the active-barn header
+    try:
+        out = ask(client, away, horses=("vq-h1", "vq-h2"), source=GROUP)
+        assert out.status_code == 201, out.text
+        assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_as"] == "management"
+        accept(client, out.json()["id"])
+        assert db.notifications.find_one({"user_id": away, "event_type": "provider_visit_request.accepted"})
+    finally:
+        ROLES.pop(away, None)
+
+
+def test_a_managers_own_request_under_an_id_never_hides_the_barns_request_under_it(client, isolated_app_database,
+                                                                                  enabled, two_managers):
+    db = seed(isolated_app_database)
+    db.horses.insert_one({"id": "vq-h4", "barn_id": BARN, "name": "Own", "owner_id": MANAGER})
+    db.horse_provider_assignments.insert_one({"id": "vq-hpa-vq-h4", "horse_id": "vq-h4", "barn_id": BARN,
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    own = ask(client, MANAGER, horses=("vq-h4",), preferred_timing=timing, operation_id="cgv-op-shad1").json()
+    barns = ask(client, MANAGER2, horses=("vq-h1", "vq-h2"), preferred_timing=timing, operation_id="cgv-op-shad1",
+                source=GROUP).json()
+    assert own["id"] != barns["id"]
+    again = ask(client, MANAGER, horses=("vq-h1", "vq-h2"), preferred_timing=timing, operation_id="cgv-op-shad1",
+                source=GROUP)
+    assert again.status_code == 201 and again.json()["id"] == barns["id"] and again.json()["replayed"] is True
+    assert db.provider_visit_requests.count_documents({}) == 2
