@@ -145,6 +145,45 @@ def test_an_unauthorized_payment_report_is_reviewed_by_the_platform_too(monkeypa
     asyncio.run(scenario(run, monkeypatch))
 
 
+def test_the_issuer_closing_a_report_never_closes_its_platform_review(monkeypatch):
+    """Lead, 1 Nov: the review exists so the issuer is not the sole judge; only a platform admin closes it."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "invoice_disputes")
+        await db.invoices.insert_one(_barn_invoice())
+        holder["actor"] = actors["guardian"]
+        report = (await c.post(PAYER, json=_open([{"index": 0, "amount_cents": 6000}], kind="unauthorized_payment_report"))).json()
+        holder["actor"] = actors["facility"]
+        issuer_closed = await c.post(f"{BASE}/disputes/{report['id']}/close", json={"outcome": "no_change", "note": "Card on file"})
+        assert issuer_closed.status_code == 200, issuer_closed.text
+        assert (issuer_closed.json()["status"], issuer_closed.json()["closed_by_role"]) == ("resolved", "issuer")
+        review = await db[D.REVIEWS].find_one({"_id": report["id"]})
+        assert (review["state"], review["issuer_outcome"]) == ("needs_review", "no_change")
+        # The issuer has no way to close the review itself.
+        assert (await c.post(f"/api/platform/invoice-dispute-reviews/{report['id']}/close",
+                             json={"outcome": "no_change", "note": "Done"})).status_code == 403
+        from tests.privileged_session_support import proven_verdict
+        holder["actor"] = {**actors["facility"], "id": "platform-1", "platform_role": "billing_admin",
+                           "_privileged_session": proven_verdict()}
+        assert [r["case_id"] for r in (await c.get("/api/platform/invoice-dispute-reviews")).json()] == [report["id"]]
+        decided = await c.post(f"/api/platform/invoice-dispute-reviews/{report['id']}/close",
+                               json={"outcome": "no_change", "note": "The payment matched the payer's own saved card."})
+        assert decided.status_code == 200, decided.text
+        case = decided.json()
+        # The issuer's outcome stays as recorded; the platform's sits beside it.
+        assert (case["status"], case["closed_by_role"], case["outcome"]["by"]) == ("resolved", "issuer", "issuer")
+        assert (case["platform_review"]["by"], case["platform_review"]["result"]) == ("platform", "no_change")
+        row = await db.dispute_cases.find_one({"id": report["id"]})
+        assert [e["type"] for e in row["events"]] == ["opened", "closed", "platform_review_closed"]
+        assert (await db[D.REVIEWS].find_one({"_id": report["id"]}))["state"] == "closed"
+        assert (await c.get("/api/platform/invoice-dispute-reviews")).json() == []
+        told = {n["user_id"] async for n in db.notifications.find({"event_type": "billing.invoice_dispute.review_closed"})}
+        assert told == {"guardian", "facility"}
+        again = await c.post(f"/api/platform/invoice-dispute-reviews/{report['id']}/close",
+                             json={"outcome": "no_change", "note": "Again"})
+        assert again.status_code == 409
+    asyncio.run(scenario(run, monkeypatch))
+
+
 def test_the_payer_may_withdraw_and_lines_are_checked(monkeypatch):
     async def run(c, db, actors, holder):
         monkeypatch.setenv("FINANCE_FEATURES", "invoice_disputes")
