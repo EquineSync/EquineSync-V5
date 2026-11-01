@@ -118,3 +118,55 @@ def test_routes_record_a_discount_and_an_audited_reversal_and_refuse_a_write_off
         assert discount.status_code == 200, discount.text
         assert journal.position(await db.invoices.find_one({"id": "invoice"}, {"_id": 0}))["remaining_service_cents"] == 8000
     asyncio.run(scenario(run, monkeypatch))
+
+
+# ---- Review of #881 ----
+
+def test_a_discount_is_carried_through_the_projection_so_the_balance_still_adds_up():
+    """A discount reduces the remaining balance; the projection carries it, so the owner's
+    balance identity (issued - credit - discount - payment + return) still holds and the
+    invoice stays payable (frontend/src/lib/invoiceFinancialProjection.js)."""
+    from core.billing_projection import project_invoice
+    row = ledger_row(entry("d1", "discount", 2000), entry("c1", "credit", 1000))
+    p = project_invoice(row)
+    assert (p["recorded_discount_cents"], p["recorded_credit_cents"], p["remaining_service_amount_cents"]) == (2000, 1000, 7000)
+    assert (p["issued_amount_cents"] - p["recorded_credit_cents"] - p["recorded_discount_cents"]
+            - p["recorded_payment_cents"] + p["recorded_return_cents"]) == p["remaining_service_amount_cents"]
+    assert p["state"] == "payable" and p["collectable"] is True
+
+
+def test_a_credit_applied_from_a_credit_note_is_not_reversed():
+    noted = {**entry("c1", "credit", 1000), "credit_note_id": "note-1"}
+    with pytest.raises(ValueError, match="reversal must undo"):
+        journal.position(ledger_row(noted, reversal("r1", "c1", 1000)))
+
+
+def test_only_a_refund_or_return_keeps_its_payment_from_being_reversed():
+    pinned_by_mistake = {**entry("c1", "credit", 500), "related_entry_id": "p1"}  # a credit naming a payment
+    undone = journal.position(ledger_row(entry("p1", "external_payment", 4000), pinned_by_mistake, reversal("r1", "p1", 4000)))
+    assert (undone["paid_cents"], undone["credited_cents"]) == (0, 500)
+
+
+def test_a_reversed_payments_evidence_can_be_recorded_again_on_every_path():
+    row = ledger_row(entry("p1", "external_payment", 4000), reversal("r1", "p1", 4000))
+    journal.reject_duplicate_payment_reference(row, "p1")  # the editor preflight agrees with position()
+    corrected = journal.position(ledger_row(entry("p1", "external_payment", 4000), reversal("r1", "p1", 4000),
+                                            {**entry("p2", "external_payment", 5000), "evidence_reference": "p1"}))
+    assert corrected["paid_cents"] == 5000
+    with pytest.raises(HTTPException):
+        journal.reject_duplicate_payment_reference(ledger_row(entry("p1", "external_payment", 4000)), "p1")
+
+
+def test_a_reversed_external_refund_no_longer_blocks_a_processor_refund():
+    from core import financial_processor_refunds as refunds
+    processor = {**entry("pp1", "processor_payment", 10000), "charged_cents": 10700, "payment_basis": journal.PROCESSOR_BASIS,
+                 "evidence_reference": "pi_1"}
+    mistaken = entry("f1", "external_refund", 1000, "pp1")
+    row = ledger_row(processor, mistaken)
+    row["status"] = "paid"
+    with pytest.raises(HTTPException) as caught:
+        refunds.quote(row, "pp1", 1070)
+    assert "external refund or return evidence" in caught.value.detail
+    row = ledger_row(processor, mistaken, reversal("r1", "f1", 1000))
+    row["status"] = "paid"
+    assert refunds.quote(row, "pp1", 1070)["service_refund_cents"] == 1000

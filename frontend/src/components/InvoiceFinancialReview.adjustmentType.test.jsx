@@ -169,6 +169,7 @@ test("a reversal picks the entry recorded in error, takes its whole amount, and 
     { id: "proc-1", kind: "processor_payment", amount_cents: 2000, currency: "USD", evidence_reference: "pi_1", payment_basis: "verified_processor_terminal_event" },
     { id: "cr-1", kind: "credit", amount_cents: 500, currency: "USD", evidence_reference: "memo" },
     { id: "rev-1", kind: "reversal", amount_cents: 500, currency: "USD", evidence_reference: "undo-memo", related_entry_id: "cr-1" },
+    { id: "cr-note", kind: "credit", amount_cents: 700, currency: "USD", evidence_reference: "note", credit_note_id: "note-1" },
   ];
   api.get.mockImplementation(async (url, config) => {
     if (url.endsWith("historical-disclosures")) return { data: [] };
@@ -185,13 +186,20 @@ test("a reversal picks the entry recorded in error, takes its whole amount, and 
   await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "reversal");
   expect(screen.queryByLabelText("Original payment allocation")).toBeNull();
   const target = screen.getByLabelText("Entry to reverse");
-  // Processor-confirmed entries, reversals and entries already reversed are not offered.
+  // Processor-confirmed entries, reversals, entries already reversed and note-backed credits are not offered.
   expect(within(target).getAllByRole("option").map(o => o.value)).toEqual(["", "pay-1"]);
   expect(previews).toEqual([]);
   await userEvent.selectOptions(target, "pay-1");
   expect(form().getByLabelText("Amount in cents (the whole entry)")).toHaveValue("4000");
   expect(await screen.findByTestId("adjustment-effect-inv")).toHaveTextContent("Remaining service amount: 60.00 → 100.00 USD");
   expect(previews.at(-1)).toEqual(expect.objectContaining({ kind: "reversal", amount_cents: "4000", related_entry_id: "pay-1" }));
+  // Leaving reversal clears the entry and its amount; coming back starts again.
+  await userEvent.selectOptions(screen.getByLabelText("Adjustment type"), "credit");
+  expect(form().getByLabelText("Amount in cents")).toHaveValue("");
+  await userEvent.selectOptions(screen.getByLabelText("Adjustment type"), "reversal");
+  expect(screen.getByLabelText("Entry to reverse")).toHaveValue("");
+  await userEvent.selectOptions(screen.getByLabelText("Entry to reverse"), "pay-1");
+  await screen.findByTestId("adjustment-effect-inv");
   await userEvent.type(form().getByLabelText("Evidence reference"), "wrong-invoice-note");
   await userEvent.type(form().getByLabelText("Reason"), "Recorded against the wrong invoice");
   await userEvent.click(confirm());

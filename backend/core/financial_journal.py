@@ -28,6 +28,7 @@ DISCOUNT_LIMIT_DETAIL = ('A discount cannot settle the whole balance or exceed h
                          'that is a write-off, which needs a second approver (FF-34-R002).')
 # Processor-confirmed entries moved real money and are corrected through the processor, never reversed.
 PROCESSOR_BASIS = 'verified_processor_terminal_event'
+REFUND_KINDS = {'external_refund', 'processor_refund', 'payment_returned'}
 PAYMENT_EVIDENCE_CONFLICT = 'Payment evidence must identify one unique payment.'
 ALLOCATABLE_STATUSES = {"open", "overdue", "paid", "refunded", "partially_refunded"}
 
@@ -64,7 +65,10 @@ def reject_duplicate_payment_reference(invoice, reference):
     enforce uniqueness if another writer changes the invoice after review.
     """
     entries = (invoice.get('financial_ledger') or {}).get('entries', [])
-    if any(entry.get('kind') in {'external_payment', 'processor_payment'}
+    # A reversed payment no longer holds its evidence, as in position(): it may be recorded again, corrected.
+    try: reversed_ids = _reversed(entries)
+    except ValueError: reversed_ids = set()  # position() refuses the ledger itself
+    if any(entry.get('kind') in {'external_payment', 'processor_payment'} and entry.get('id') not in reversed_ids
            and entry.get('evidence_reference') == reference for entry in entries):
         raise HTTPException(409, PAYMENT_EVIDENCE_CONFLICT)
 
@@ -148,8 +152,11 @@ def position(row):
 def _reversed(entries):
     """The ids of entries undone by a reversal, checked in order. A reversal undoes exactly one
     earlier entry recorded here from reviewed evidence, for its exact amount, once; never another
-    reversal, never a processor-confirmed entry (real money: corrected through the processor), and
-    never an entry another entry still relies on (a refund or return against a payment)."""
+    reversal, never a processor-confirmed entry (real money: corrected through the processor), never
+    a credit applied from a credit note (it stays with its note), and never a payment a refund or
+    return still stands against. A manual returned-payment fee is not linked to its return: after
+    reversing a return, the fee is still due until it is reversed or waived in its own step (the
+    preview shows the fee due)."""
     earlier, reversed_ids = {}, set()
     for entry in entries:
         if not isinstance(entry, dict): raise ValueError('Duplicate or invalid allocation evidence.')
@@ -157,12 +164,14 @@ def _reversed(entries):
             target = earlier.get(entry.get('related_entry_id'))
             if (not target or target.get('kind') in {'reversal', 'processor_payment', 'processor_refund'}
                     or target.get('payment_basis') == PROCESSOR_BASIS or target['id'] in reversed_ids
+                    # A credit applied from a credit note stays with its note; releasing a note is not built.
+                    or (target.get('kind') == 'credit' and target.get('credit_note_id'))
                     or entry.get('amount_cents') != target.get('amount_cents')):
                 raise ValueError('A reversal must undo one earlier recorded entry, for its exact amount, once.')
             reversed_ids.add(target['id'])
         if entry.get('id'): earlier[entry['id']] = entry
     for entry in entries:
-        if (entry.get('kind') != 'reversal' and entry.get('id') not in reversed_ids
+        if (entry.get('kind') in REFUND_KINDS and entry.get('id') not in reversed_ids
                 and entry.get('related_entry_id') in reversed_ids):
             raise ValueError('That entry has a refund or return recorded against it; reverse that first.')
     return reversed_ids

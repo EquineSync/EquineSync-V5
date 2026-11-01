@@ -38,7 +38,7 @@ INVOICE_FIELDS = (
 PROVIDER_FIELDS = INVOICE_FIELDS + ("provider_user_id", "provider_name", "billed_by")
 PROJECTION_FIELDS = (
     "currency", "issuer_kind", "issuer_id", "recorded_payment_cents",
-    "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents",
+    "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents",
     "returned_payment_fee_due_cents", "collection_hold", "payment_basis",
 )
 

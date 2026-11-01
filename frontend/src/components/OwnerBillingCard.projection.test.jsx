@@ -129,3 +129,26 @@ test("server due-today classification shows the issuer zone rather than viewer c
  show([{...payable,aging_projection:{version:"facility-invoice-aging-v1",basis:"issuance_snapshot",issuer_timezone:"America/Chicago",due_date:payable.due_date,state:"due"}}]);
  const row=await screen.findByTestId("owner-invoice-good");expect(row).toHaveTextContent("Due today · America/Chicago · timezone saved at issuance");expect(row).not.toHaveTextContent("Past due");
 });
+
+
+// FF-34-R001 slice B: a discount reduces the remaining balance; the projection carries it, so the
+// balance still adds up and the invoice stays payable.
+test("a discounted invoice stays payable and explains its discount", async () => {
+  const discounted = partiallyPaid();
+  Object.assign(discounted.financial_projection, { recorded_discount_cents: 9500, remaining_service_amount_cents: 50000,
+    quote: { proceeds_cents: 50000, platform_service_fee_cents: 2500, buyer_price_cents: 52500 } });
+  show([discounted]);
+  expect(await screen.findByTestId("owner-balance")).toHaveTextContent("$525.00");
+  await userEvent.click(screen.getByTestId("invoice-expand-good"));
+  const detail = screen.getByTestId("owner-invoice-balance-good");
+  expect(detail).toHaveTextContent("Discounts$95.00");
+  expect(detail).toHaveTextContent("Remaining service amount$500.00");
+});
+
+test("a projection whose discount does not add up is not offered for payment", async () => {
+  const wrong = partiallyPaid();
+  Object.assign(wrong.financial_projection, { recorded_discount_cents: 100 });  // remaining was not reduced by it
+  show([wrong]);
+  await screen.findByTestId("owner-invoice-good");
+  expect(screen.queryByTestId("owner-balance")?.textContent || "").not.toContain("$624.75");
+});

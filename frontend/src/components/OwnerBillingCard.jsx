@@ -140,6 +140,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
             {[
               ["Recorded payments", financial.recorded_payment_cents],
               ["Applied credits", financial.recorded_credit_cents],
+              ["Discounts", financial.recorded_discount_cents],
               ["Returned payments", financial.recorded_return_cents],
               ["Recorded refunds", financial.recorded_refund_cents],
               ["Returned-payment fee still due", financial.returned_payment_fee_due_cents],
