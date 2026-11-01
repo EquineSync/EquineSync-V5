@@ -160,7 +160,7 @@ def test_the_timeline_says_whether_notes_can_be_shown(monkeypatch):
     db = timeline_db()
     client = timeline_client(db, OLIVE, monkeypatch)
     monkeypatch.delenv("CARE_NOTES_RELEASE_FROM", raising=False)
-    assert client.get("/api/horses/h-olive/timeline").json()["notes_available"] is False
+    assert "notes_available" not in client.get("/api/horses/h-olive/timeline").json()  # dormant: shaped as before
     monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", RELEASE_FROM)
     assert client.get("/api/horses/h-olive/timeline").json()["notes_available"] is True
 
@@ -185,6 +185,6 @@ def test_the_lists_say_whether_notes_can_be_shown(monkeypatch):
     for user, offered in ((LINKED, False), (OWNER, True)):
         for path in ("daily-checks", "alerts"):
             body = ledger_client(db, user).get(f"/api/horse-ledger/h-bella/{path}").json()
-            assert body["notes_available"] is offered, (user["id"], path)
+            assert body.get("notes_available", False) is offered, (user["id"], path)  # said only when true
     monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", RELEASE_FROM)
     assert ledger_client(db, LINKED).get("/api/horse-ledger/h-bella/daily-checks").json()["notes_available"] is True

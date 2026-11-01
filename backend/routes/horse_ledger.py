@@ -976,11 +976,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     def _notes_offer(reader) -> Dict[str, Any]:
         """Whether this reader has notes to show (the "Show notes" control): the direct owner always (FD-28),
-        the owner side once the release is on. Staff read notes in their own views."""
-        if reader is None:
-            return {}
+        the owner side once the release is on. Said only when true; staff read notes in their own views."""
         from core import care_note_release
-        return {"notes_available": reader == "owner" or care_note_release.enabled()}
+        if reader == "owner" or (reader == "owner_side" and care_note_release.enabled()):
+            return {"notes_available": True}
+        return {}
 
     def _owner_side_rows(rows, fields, note_fields, show_notes, written_at):
         from core import care_note_release

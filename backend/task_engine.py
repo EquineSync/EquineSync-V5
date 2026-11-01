@@ -1518,8 +1518,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         if not owner:
             return {"items": items}
         from core import care_note_release
-        return {"items": [owner_timeline_view(e, show_notes=notes and wide) for e in items],
-                "notes_available": wide and care_note_release.enabled()}
+        out = {"items": [owner_timeline_view(e, show_notes=notes and wide) for e in items]}
+        if wide and care_note_release.enabled():
+            out["notes_available"] = True  # said only when true: a dormant response is shaped as before
+        return out
 
     @router.get("/staff/{user_id}/activity")
     async def staff_activity(user_id: str, user=Depends(get_current_user),
