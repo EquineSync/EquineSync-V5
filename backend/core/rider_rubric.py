@@ -193,15 +193,26 @@ def _clean(body: Dict[str, Any], current: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _require_staff_trainers(db, barn_id: str, user_ids: List[str]) -> None:
-    """A named assessor is a current trainer in this barn; anyone else (a delegate, a groom, a parent) is refused."""
-    if not user_ids:
-        return
-    found = await db.users.find({"id": {"$in": user_ids}, "barn_id": barn_id, "role": "trainer",
-                                 "account_status": {"$nin": ["deleted", "disabled", "suspended"]}},
-                                {"_id": 0, "id": 1}).to_list(len(user_ids))
-    missing = sorted(set(user_ids) - {u["id"] for u in found})
+    """A named assessor is a current trainer in this barn: by their home barn, or through an active
+    membership here (FD-50, a trainer who works in several barns). Anyone else (a delegate, a groom,
+    a parent, an ended account) is refused."""
+    from core.active_barn import apply_active_barn
+    missing = []
+    for uid in user_ids:
+        person = await db.users.find_one({"id": uid}, {"_id": 0})
+        if (not person or person.get("disabled")
+                or str(person.get("account_status") or "active").lower() in {"deleted", "disabled", "suspended"}):
+            missing.append(uid)
+            continue
+        try:
+            await apply_active_barn(db, person, barn_id)  # their role here: home, or this barn's membership
+        except HTTPException:
+            missing.append(uid)
+            continue
+        if person.get("barn_id") != barn_id or (person.get("role") or "").strip().lower() != "trainer":
+            missing.append(uid)
     if missing:
-        raise HTTPException(422, f"Only this barn's current trainers are named as assessors: {', '.join(missing)}.")
+        raise HTTPException(422, f"Only this barn's current trainers are named as assessors: {', '.join(sorted(missing))}.")
 
 
 async def update_settings(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
