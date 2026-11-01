@@ -9,7 +9,8 @@ Selected: a purchase that is active or depleted, has no expiry_applied_key yet, 
 expiring terms whose expiry has passed, has expiring terms with no readable expiry date, or had
 terms that could not be read at activation (the last two are recorded for review); and, so a
 lost notice is resent, any purchase whose refund-due notice is still pending, whatever its status
-(a confirmed refund can move it on before the notice is written). apply_expiry writes the key on
+(a confirmed refund can move it on before the notice is written), and likewise any purchase with
+a buyer's account-credit notice still owed (Finance, FU-FIN-01). apply_expiry writes the key on
 every terminal outcome, so a finished purchase is never selected again unless its refund-due
 notice is pending. Any writer that later changes a purchase's credit_expires_at or terms_version
 must unset expiry_applied_key, or this sweep will not reconsider it. It must leave
@@ -59,6 +60,8 @@ async def sweep(db, *, now: Optional[datetime] = None, page: int = PAGE, limit: 
             # The trainer's refund-due notice has not been written yet, in any status:
             # apply_expiry resends it before anything else.
             {"expiry_notice_pending": True},
+            # A buyer's account-credit notice is still owed (Finance FU-FIN-01), in any status.
+            {"account_credit_notices_owed.0": {"$exists": True}},
         ],
     }
     cursor = db.trainer_package_purchases.find(query, {"_id": 0, "id": 1}).sort(

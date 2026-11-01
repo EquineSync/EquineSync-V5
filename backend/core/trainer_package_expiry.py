@@ -98,12 +98,21 @@ async def apply_expiry(db, purchase_id: str, *, now: Optional[datetime] = None) 
     """Apply the purchase's own at-expiry terms once. See the module docstring for the outcomes.
 
     A refund-due notice still owed is settled first, whatever the key, status or terms say
-    now: a later terms change (which unsets expiry_applied_key) never strands it."""
+    now: a later terms change (which unsets expiry_applied_key) never strands it. Buyer
+    notices owed for account credit issued from the purchase are resent first too; one that
+    still fails sets ``notice_pending`` on the result but does not stop the rest."""
     now = now or datetime.now(timezone.utc)
     at = now.isoformat()
     purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
     if not purchase:
         return _result(NOT_DUE, purchase_id)
+    credit_notices_owed = False
+    from core import trainer_credit_ledger as credit
+    if purchase.get(credit.NOTICES_OWED):
+        # Buyer notices for account credit already issued (FU-FIN-01). Each is keyed on its own
+        # ledger entry, so an owed one never blocks the rest of this call; it is reported.
+        credit_notices_owed = not await credit.resend_owed(db, purchase, at=at)
+        purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0}) or purchase
     if purchase.get("expiry_notice_pending"):
         entry = _notice_entry(purchase)
         if not (entry and await _notify_refund_due(db, purchase, entry, at=at)):
@@ -111,7 +120,10 @@ async def apply_expiry(db, purchase_id: str, *, now: Optional[datetime] = None) 
             # (which could overwrite its reference) until it is written. The caller retries.
             return _result(CONFLICT, purchase_id, notice_pending=True)
         purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0}) or purchase
-    return await _apply(db, purchase, now)
+    result = await _apply(db, purchase, now)
+    if credit_notices_owed:
+        result["notice_pending"] = True
+    return result
 
 
 async def _apply(db, purchase: Dict[str, Any], now: datetime) -> Dict[str, Any]:
