@@ -654,6 +654,9 @@ async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str
     user_id, email = body.get("user_id"), (body.get("email") or "").strip().lower() or None
     if not user_id and not email:
         raise ShareRefused(422, "user_id or email is required")
+    if user_id and email:
+        # One recipient, named one way: what is reviewed is who receives it.
+        raise ShareRefused(422, "Give the recipient's user id or their email, not both")
     query = {"id": user_id} if user_id else {"email": email}
     projection = {**(user_projection or {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1, "full_name": 1}),
                   **PRINCIPAL_STATUS_PROJECTION}
@@ -742,10 +745,15 @@ async def review_share(db, checked: Dict[str, Any]) -> Dict[str, Any]:
 async def record_review(*, user: Dict[str, Any], checked: Dict[str, Any], review: Dict[str, Any], request=None) -> None:
     """Every review is audited (by shape: who it named, never the records shown)."""
     grantee, email = checked.get("grantee") or {}, checked.get("email")
+    # The row holds an account id only where the review showed one (a member of
+    # the horse's barn, or an id the grantor typed): an email never becomes a
+    # stranger's id in the barn's audit log.
+    shown = review.get("recipient") or {}
     await audit.record(
         action="ledger_grant.reviewed", user=user, request=request, barn_id=checked["horse"].get("barn_id"),
         resource_type="horse", resource_id=checked["horse"].get("id"),
-        metadata={"category": checked["category"], "grantee_user_id": grantee.get("id"),
+        metadata={"category": checked["category"], "grantee_user_id": shown.get("user_id"),
+                  "grantee_has_account": bool(grantee),
                   "grantee_email_domain": email.split("@")[-1] if email else None,
                   "redactions": list(checked["redactions"]), "projection_version": review["projection_version"]})
 

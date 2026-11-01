@@ -168,6 +168,26 @@ def test_a_member_of_the_horses_barn_is_named_and_an_outsider_is_not():
     assert away == {"user_id": None, "email": "vet@x.test", "has_account": True}
 
 
+def test_an_emailed_outsiders_account_id_never_reaches_the_audit_log(_quiet_audit):
+    db = fd27._db()
+    assert _review(db, user_id=None, email="vet@x.test").status_code == 200
+    row = _quiet_audit[-1]
+    assert row["action"] == "ledger_grant.reviewed" and "vet-1" not in str(row)
+    assert row["metadata"]["grantee_has_account"] is True and row["metadata"]["grantee_email_domain"] == "x.test"
+    # A typed id, or a member of the barn, is recorded as shown.
+    _review(db, user_id="vet-1")
+    assert _quiet_audit[-1]["metadata"]["grantee_user_id"] == "vet-1"
+
+
+def test_a_share_names_its_recipient_one_way():
+    db = fd27._db()
+    both = _review(db, email="someone@else.test")
+    assert both.status_code == 422 and "not both" in both.text
+    issued = fd27._client(db, fd27.OWNER).post("/api/horses/h-bella/ledger-access",
+                                               json={**SHARE, "email": "someone@else.test", "projection_version": "lpv1:x"})
+    assert issued.status_code == 422 and db.horse_access_grants.rows == []
+
+
 @pytest.mark.parametrize("bad", [
     {"user_id": {"$regex": "^v"}}, {"user_id": {"$ne": None}}, {"email": {"$gt": ""}, "user_id": None},
     {"redactions": [1]}, {"redactions": "owner_identity"}, {"purpose": ["x"]}, {"ends_at": 5},

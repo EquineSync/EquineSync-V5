@@ -167,8 +167,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def review_ledger_grant(horse_id: str, body: LedgerGrantIn, request: Request,
                                   user=Depends(get_current_user)):
         """FF-07-R003: what granting this access would issue, before it is
-        issued. Writes nothing. Issue it by sending the same terms with this
-        projection_version to POST .../ledger-access."""
+        issued. Issues nothing; the review itself is audited. Issue it by
+        sending the same terms with this projection_version to POST
+        .../ledger-access."""
         try:
             checked = await hlg.check_share(db, horse_id=horse_id, user=user, body=body.model_dump(),
                                             user_projection=USER_PROJECTION, now=_now())
