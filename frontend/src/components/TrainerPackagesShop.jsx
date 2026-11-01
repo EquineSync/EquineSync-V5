@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { describeTerms, purchaseExpiry } from "../lib/packageExpiry";
+import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
@@ -30,6 +31,8 @@ export default function TrainerPackagesShop({ className = "" }) {
   const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
   const [choosing, setChoosing] = useState(null);
   const [rail, setRail] = useState("card");
+  // FF-14-R006: account credit held with trainers (only while the API offers it).
+  const wallets = useCreditWallets("/trainer-credit-wallets");
 
   const load = useCallback(() => {
     api.get("/trainer-packages").then((r) => setPackages(r.data)).catch(() => setPackages([]));
@@ -144,6 +147,7 @@ export default function TrainerPackagesShop({ className = "" }) {
           </div>
         </div>
       )}
+      <CreditWalletList title="Your account credit with trainers" wallets={wallets.wallets} nameKey="trainer_name" fallbackName="Trainer" testId="shop-credit-wallets" />
     </Card>
   );
 }
