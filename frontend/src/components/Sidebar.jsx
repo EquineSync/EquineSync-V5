@@ -144,13 +144,20 @@ export default function Sidebar({ onNavigate }) {
   useEffect(() => { setOpenSections(readOpenSections(storageKey) ?? defaultOpen()); }, [storageKey, defaultOpen]);
   const headerRefs = useRef({});
   const panelRefs = useRef({});
+  const justOpened = useRef(null);
+  // A header opened near the bottom (the mobile drawer) brings its options into view; no timer is left behind.
+  useEffect(() => {
+    if (!justOpened.current) return;
+    panelRefs.current[justOpened.current]?.scrollIntoView?.({ block: "nearest" });
+    justOpened.current = null;
+  }, [openSections]);
   const isOpen = (label) => label === currentSection || openSections.includes(label);
   const toggle = (label) => {
     const next = toggleSection(openSections, label, { current: currentSection });
     if (next === openSections) return;
     setOpenSections(next);
     writeOpenSections(storageKey, next);
-    if (next.includes(label)) requestAnimationFrame(() => panelRefs.current[label]?.scrollIntoView?.({ block: "nearest" }));
+    if (next.includes(label)) justOpened.current = label;
   };
   const closeFromPanel = (event, label) => {
     if (event.key !== "Escape") return;
