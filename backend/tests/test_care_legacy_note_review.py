@@ -533,3 +533,39 @@ def test_the_unfinished_move_routes_take_only_a_movable_kind(_require_mongo, on)
                 assert (await client.post(f"/api/care/legacy-notes/check/c-old/{action}",
                                           json={"request_id": "fix-000016"})).status_code == 404, action
     run(check)
+
+
+
+def test_a_sent_back_move_that_wrote_nothing_is_not_revived_by_its_resend(_require_mongo, on):
+    """Follow-up (a), lead 1 Nov 2026: the send-back is remembered apart from the record, so the original move's
+    late resend is refused even when it had written no staff note."""
+    async def check(db):
+        await seed(db)
+        await crashed_move(db, wrote_first=False)
+        async with app_for(db, MANAGER) as client:
+            assert (await client.post("/api/care/legacy-notes/event/e-turnout/release-claim",
+                                      json={"request_id": "fix-000020"})).status_code == 200
+        async with app_for(db, MOVER) as client:
+            again = await client.post("/api/care/legacy-notes/event/e-turnout/move", json={"request_id": "mov-crashed1"})
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "legacy_note_move_sent_back"
+        event = await db.task_events.find_one({"id": "e-turnout"}, {"_id": 0})
+        assert "notes_review" not in event and not await db.horse_staff_notes.count_documents({})
+        assert set(event) == {"id", "tenant_id", "barn_id", "subject_horse_ids", "event_type", "category",
+                              "actor_user_id", "occurred_at", "payload_snapshot"}  # nothing new on the record
+        async with app_for(db, MOVER) as client:  # a new move is still welcome
+            assert (await client.post("/api/care/legacy-notes/event/e-turnout/move",
+                                      json={"request_id": "mov-fresh01"})).status_code == 200
+    run(check)
+
+
+def test_a_lease_is_ones_own_only_for_the_same_person(_require_mongo, on):
+    """Follow-up (b): a resume whose request id happens to equal the move's own does not share a fresh lease held by
+    someone else."""
+    async def check(db):
+        await seed(db)
+        await crashed_move(db, lease_at=datetime.now(timezone.utc).isoformat())  # mgr0 is finishing it right now
+        async with app_for(db, MANAGER) as client:
+            r = await client.post("/api/care/legacy-notes/event/e-turnout/resume-move", json={"request_id": "mov-crashed1"})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "legacy_note_move_in_hand"
+        assert (await db.task_events.find_one({"id": "e-turnout"}))["notes_review"]["lease"]["user_id"] == "mgr0"
+    run(check)

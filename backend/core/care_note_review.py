@@ -249,6 +249,13 @@ async def release_one(db, user: Dict[str, Any], kind: str, item_id: str, body: D
     return {"state": "released", "replayed": False}
 
 
+def _sent_back_key(barn_id: str, kind: str, item_id: str, move_rid: str) -> str:
+    """A move sent back to the list is remembered here, not on the record (an owner view returns a record's other
+    fields), so a late resend of it is refused even when it had written no staff note."""
+    raw = json.dumps(["care_legacy_note_sent_back", barn_id, kind, item_id, move_rid])
+    return "clns_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
 def _review_key(barn_id: str, user_id: str, request_id: str) -> str:
     raw = json.dumps(["care_legacy_note_release_all", barn_id, user_id, request_id])
     return "clnr_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
@@ -333,7 +340,8 @@ async def _take_lease(db, barn_id: str, kind: str, item_id: str, move_rid: str, 
     Every writer is recorded, so the notes a move wrote can always be found (review of #871)."""
     done = await db[_COLLECTIONS[kind]].update_one(
         {"id": item_id, "barn_id": barn_id, _rf("request_id"): move_rid, _rf("pending"): True,
-         "$or": [{_rf("lease"): {"$exists": False}}, {_rf("lease.request_id"): holder_rid},
+         "$or": [{_rf("lease"): {"$exists": False}},
+                 {_rf("lease.request_id"): holder_rid, _rf("lease.user_id"): user.get("id")},  # own: same id, same person
                  {_rf("lease.at"): {"$lt": (now - STALE_AFTER).isoformat()}}]},
         {"$set": {_rf("lease"): {"request_id": holder_rid, "user_id": user.get("id"), "at": now.isoformat()}},
          "$addToSet": {_rf("writers"): user.get("id")}})
@@ -420,8 +428,10 @@ async def move_to_staff_note(db, user: Dict[str, Any], kind: str, item_id: str, 
             return {**replay, "staff_note_ids": marker.get("staff_note_ids") or []}
         if not _is_item(kind, row):
             raise _bad(409, "legacy_note_nothing_to_review", "This record has no older note to review.")
-        if await _move_notes(db, barn_id, item_id, {"by": {"user_id": user.get("id")}, "request_id": request_id},
-                             horses, archived=True):  # a move sent back to the list never comes back by a resend
+        sent_back = await db[REVIEWS].find_one({"_id": _sent_back_key(barn_id, kind, item_id, request_id)}, {"_id": 1})
+        if sent_back or await _move_notes(db, barn_id, item_id, {"by": {"user_id": user.get("id")},
+                                                                 "request_id": request_id}, horses, archived=True):
+            # a move sent back to the list never comes back by a resend
             raise _bad(409, "legacy_note_move_sent_back", "This move was sent back to the list. Start a new one.")
     if not horses:
         raise _bad(409, "legacy_note_no_horse", "This record names no horse to keep a staff note on.")
@@ -533,6 +543,14 @@ async def release_claim(db, user: Dict[str, Any], kind: str, item_id: str, body:
         await _drop_lease(db, barn_id, kind, item_id, request_id)
         raise
     marker = (await _row(db, barn_id, kind, item_id)).get(release.REVIEW_FIELD) or {}
+    from pymongo.errors import DuplicateKeyError
+    try:  # remembered first, so a resend of the dropped move is refused however it races this send-back
+        await db[REVIEWS].insert_one({"_id": _sent_back_key(barn_id, kind, item_id, marker.get("request_id")),
+                                      "barn_id": barn_id, "kind": kind, "item_id": item_id,
+                                      "move_request_id": marker.get("request_id"), "by": _actor(user),
+                                      "at": now.isoformat()})
+    except DuplicateKeyError:
+        pass
     done = await db[_COLLECTIONS[kind]].update_one(
         {"id": item_id, "barn_id": barn_id, _rf("request_id"): marker.get("request_id"), _rf("pending"): True,
          _rf("lease.request_id"): request_id},
