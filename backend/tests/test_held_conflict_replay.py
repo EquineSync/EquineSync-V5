@@ -182,5 +182,7 @@ def test_barn_management_resolves_a_held_conflict_and_other_staff_do_not(client,
     for other in (world["groom"], student):
         refused = client.post(url, json={"decision": "keep_existing"}, headers=other)
         assert refused.status_code == 403 and "barn management" in refused.text
+    other_barn_owner, _ = _staff(client, world["db"], "barn-elsewhere", "barn_owner")
+    assert client.post(url, json={"decision": "keep_existing"}, headers=other_barn_owner).status_code == 404
     resolved = client.post(url, json={"decision": "keep_existing"}, headers=owner)
     assert resolved.status_code == 200, resolved.text

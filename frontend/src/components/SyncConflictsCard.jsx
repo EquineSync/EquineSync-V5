@@ -1,12 +1,12 @@
 // WS-D4 (FD-2026-09-20-06): queued field writes the server held on arrival
 // because a matching record already existed. Nothing was duplicated; a staff
-// member decides. Admin and barn manager resolve; other staff see the list.
+// member decides. Barn management (admin, barn owner, barn manager) resolves; other staff see the list.
 import React, { useCallback, useEffect, useState } from "react";
 import { api, fmtDateTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 
 const KIND_LABEL = { daily_check: "Daily check", medication_log: "Medication note", incident: "Incident report" };
-const RESOLVER_ROLES = new Set(["admin", "barn_manager"]);
+const RESOLVER_ROLES = new Set(["admin", "barn_owner", "barn_manager"]);  // barn_scope.is_barn_management
 
 export default function SyncConflictsCard({ horseId = null, title = "Held for review" }) {
   const { user } = useAuth();

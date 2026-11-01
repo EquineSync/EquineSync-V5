@@ -2,7 +2,7 @@
 
 A queued field write that matched an existing record on arrival was not
 written as a second record; it sits here until a staff member decides.
-Listing is any in-barn staff role; resolving is admin or barn manager.
+Listing is any in-barn staff role; resolving is barn management (admin, barn owner or barn manager).
 
 Decisions:
   keep_existing   the held payload is discarded; the existing record stands.
