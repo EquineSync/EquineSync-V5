@@ -17,6 +17,8 @@ import { Card, StatusPill } from "./Primitives";
 import { MIN_TRAINER_PROCEEDS_CENTS, centsToMoney, dollarsToCents, packagePricing } from "../lib/trainerPackagePricing";
 import { purchaseLabel } from "./TrainerPackagesShop";
 import { describeTerms, expiryToSend, purchaseExpiry } from "../lib/packageExpiry";
+import { RefundDueSheet, refundDue } from "./TrainerRefundDue";
+import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
@@ -42,9 +44,13 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
   // the platform service fee is refunded or retained, and the trainer reads
   // that disclosure before committing. The buyer gets the same sentence.
   const [refunding, setRefunding] = useState(null);
+  // FF-14-R006: expired credits held as a refund due, confirmed one purchase at a time.
+  const [confirming, setConfirming] = useState(null);
+  const [walletVersion, setWalletVersion] = useState(0);
+  const wallets = useCreditWallets("/trainer/credit-wallets", walletVersion + purchaseRefreshVersion);
   const proceedsCents = dollarsToCents(form.proceeds);
   const preview = packagePricing(proceedsCents);
-  const editor = useFinanceEditor({ adapter: "trainer_package", form, setForm, emptyForm: EMPTY_FORM, label: "Lesson package", onRestore: () => setOpen(true), onLock: () => { packageGeneration.current+=1; purchaseGeneration.current+=1; setPackages(null); setPurchases([]); setRefunding(null); setPurchaseRead({status:"error",version:null}); }, onSuccess: () => { setOpen(false); load(); } });
+  const editor = useFinanceEditor({ adapter: "trainer_package", form, setForm, emptyForm: EMPTY_FORM, label: "Lesson package", onRestore: () => setOpen(true), onLock: () => { packageGeneration.current+=1; purchaseGeneration.current+=1; setPackages(null); setPurchases([]); setRefunding(null); setConfirming(null); setPurchaseRead({status:"error",version:null}); }, onSuccess: () => { setOpen(false); load(); } });
 
   const { capture, requestConfig, setError: setRecoveryError } = editor;
   const loadPackages = useCallback(() => {
@@ -75,6 +81,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
   useEffect(() => { loadPurchases(); }, [loadPurchases, purchaseRefreshVersion]);
   const purchasesCurrent = purchaseRead.status === "ready" && purchaseRead.version === purchaseRefreshVersion;
   const refundPurchase = refunding && purchases.find(p => p.id === refunding.id);
+  const confirmPurchase = confirming && purchases.find(p => p.id === confirming.id);
   const refundCurrent = purchasesCurrent && refundPurchase?.status === "active" && !refundPurchase.financial_projection?.hold && (refundPurchase.lesson_credits_remaining ?? 0) > 0 && Boolean(refundPurchase.stripe_payment_intent_id);
 
   const submit = async (e) => {
@@ -198,7 +205,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                     <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
                     </> : <span className="text-equine-platinum/65">Current balance unavailable</span>}
                     {purchasesCurrent && s.status === "active" && !s.financial_projection?.hold && (s.lesson_credits_remaining ?? 0) > 0 && s.stripe_payment_intent_id && (
-                      <button type="button" disabled={Boolean(refunding)} onClick={() => setRefunding((cur) => cur || s)} className="btn-secondary text-[12px] !py-1.5 !px-2.5 inline-flex items-center gap-1 disabled:opacity-40" data-testid={`trainer-package-refund-${s.id}`}>
+                      <button type="button" disabled={Boolean(refunding || confirming)} onClick={() => setRefunding((cur) => cur || s)} className="btn-secondary text-[12px] !py-1.5 !px-2.5 inline-flex items-center gap-1 disabled:opacity-40" data-testid={`trainer-package-refund-${s.id}`}>
                         <Undo2 className="w-3.5 h-3.5" /> Refund
                       </button>
                     )}
@@ -207,8 +214,19 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                 {purchasesCurrent && purchaseExpiry(s) && (
                   <div className={`text-[12px] mt-1 ${purchaseExpiry(s).expired ? "text-equine-amber" : "text-equine-platinum/55"}`} data-testid={`trainer-package-sale-expiry-${s.id}`}>
                     {purchaseExpiry(s).text}
-                    {/* The at-expiry step and its confirmation screen are not built yet (Finance, FF-14-R006 part 2). */}
-                    {purchaseExpiry(s).expired && !purchaseExpiry(s).review && (s.lesson_credits_remaining ?? 0) > 0 && s.credit_expiry?.at_expiry === "refund" && ` Refund due as ${s.credit_expiry.refund_form === "cash" ? "cash" : "account credit"}: not handled yet.`}
+                    {/* Before the expiry is applied the credits are still on the purchase; once applied they are held below for confirmation. */}
+                    {purchaseExpiry(s).expired && !purchaseExpiry(s).review && (s.lesson_credits_remaining ?? 0) > 0 && s.credit_expiry?.at_expiry === "refund" && ` Refund due as ${s.credit_expiry.refund_form === "cash" ? "cash" : "account credit"} once the expiry is applied; you then confirm it here.`}
+                  </div>
+                )}
+                {purchasesCurrent && refundDue(s).held && (
+                  <div className="text-[12px] mt-1 text-equine-amber flex flex-wrap items-center gap-2" data-testid={`trainer-package-sale-due-${s.id}`}>
+                    <span>Expired credits to return: {[refundDue(s).cashCredits > 0 && `${refundDue(s).cashCredits} as cash`, refundDue(s).creditCredits > 0 && `${refundDue(s).creditCredits} as account credit`].filter(Boolean).join(", ")}. Waiting for your confirmation.</span>
+                    <button type="button" disabled={Boolean(refunding || confirming)} onClick={() => setConfirming((cur) => cur || s)} className="btn-secondary text-[12px] !py-1 !px-2.5 disabled:opacity-40" data-testid={`trainer-package-due-review-${s.id}`}>Review and confirm</button>
+                  </div>
+                )}
+                {purchasesCurrent && refundDue(s).creditedCredits > 0 && (
+                  <div className="text-[12px] text-equine-platinum/55 mt-1" data-testid={`trainer-package-sale-credited-${s.id}`}>
+                    {refundDue(s).creditedCredits} expired credit{refundDue(s).creditedCredits === 1 ? "" : "s"} returned as account credit ({centsToMoney(refundDue(s).creditedCents)})
                   </div>
                 )}
                 {purchasesCurrent && s.refunded_amount_cents > 0 && (
@@ -221,7 +239,11 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
           </div>
         </div>
       )}
-      {refunding && <p role="status" className="text-[12px] text-equine-platinum/65 mt-3">Finish or cancel the current refund before opening another.</p>}
+      {(refunding || confirming) && <p role="status" className="text-[12px] text-equine-platinum/65 mt-3">Finish or cancel the current refund before opening another.</p>}
+      {confirming && (purchasesCurrent && confirmPurchase && refundDue(confirmPurchase).held
+        ? <RefundDueSheet key={confirmPurchase.id} purchase={confirmPurchase} accountCredit={wallets.status} onDone={() => { setConfirming(null); setWalletVersion((v) => v + 1); load(); }} onCancel={() => setConfirming(null)} />
+        : <p role="status" className="text-[12px] text-equine-platinum/65 mt-2" data-testid="trainer-package-due-stale">This refund is no longer waiting, or the current balance is unavailable. <button type="button" onClick={() => setConfirming(null)} className="btn-secondary text-[12px] ml-1">Close</button></p>)}
+      <CreditWalletList title="Account credit your clients hold" wallets={wallets.wallets} nameKey="payer_name" fallbackName="A client" spendScope={wallets.spend_scope} showScope testId="trainer-credit-wallets" />
       {refunding && <RefundSheet purchase={refundPurchase || refunding} balanceCurrent={Boolean(refundCurrent)} onDone={() => { setRefunding(null); load(); }} onCancel={() => setRefunding(null)} />}
     </Card>
   );

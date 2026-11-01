@@ -122,3 +122,25 @@ test("the buyer reads a package's expiry terms before buying, and each purchase'
   expect(screen.queryByTestId("shop-package-terms-tpkg_1")).not.toBeInTheDocument();  // never-expiring packages read as before
   expect(await screen.findByTestId("shop-purchase-expiry-tpp_x")).toHaveTextContent(/^Expired /);
 });
+
+// FF-14-R006: the payer sees account credit held with each trainer, only while the API offers it.
+test("account credit with trainers is listed when the API offers it, and absent when it answers 404", async () => {
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => url === "/trainer-credit-wallets"
+    ? Promise.resolve({ data: { wallets: [
+        { wallet_id: "barn|t1|me", trainer_user_id: "t1", trainer_name: "Avery Trainer", balance_cents: 10500 },
+        { wallet_id: "barn|t2|me", trainer_user_id: "t2", trainer_name: "Spent Trainer", balance_cents: 0 }] } })
+    : base(url));
+  const { unmount } = render(<TrainerPackagesShop />);
+  const list = await screen.findByTestId("shop-credit-wallets");
+  expect(list).toHaveTextContent("Avery Trainer");
+  expect(list).toHaveTextContent("$105.00");
+  expect(list).not.toHaveTextContent("Spent Trainer");  // nothing held, nothing listed
+  unmount();
+
+  api.get.mockImplementation((url) => url === "/trainer-credit-wallets" ? Promise.reject({ response: { status: 404 } }) : base(url));
+  render(<TrainerPackagesShop />);
+  await screen.findByTestId("shop-package-tpkg_1");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer-credit-wallets"));
+  expect(screen.queryByTestId("shop-credit-wallets")).toBeNull();
+});

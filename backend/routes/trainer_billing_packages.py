@@ -897,12 +897,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"ok": True, "credit_cents": value, "credits": credits, "entry_id": entry["id"],
                 "wallet_id": entry["wallet_id"], "refund_due_entry_ids": ids}
 
+    async def _named(wallets, key, name_key):
+        """Each wallet with the other party's display name, for the balance lists."""
+        ids = sorted({w[key] for w in wallets if w.get(key)})
+        rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(length=len(ids) or 1) if ids else []
+        names = {r["id"]: r.get("full_name") for r in rows}
+        return [{**w, name_key: names.get(w.get(key))} for w in wallets]
+
     @router.get("/trainer/credit-wallets")
     async def trainer_credit_wallets(user=Depends(get_current_user)):
         """What this trainer's clients hold as account credit with them."""
         credit = _require_account_credit()
         _require_trainer(user)
-        return {"wallets": await credit.wallets(db, trainer_user_id=user["id"]),
+        wallets = await credit.wallets(db, trainer_user_id=user["id"])
+        return {"wallets": await _named(wallets, "payer_user_id", "payer_name"),
                 "spend_scope": await credit.spend_scope(db, user["id"])}
 
     @router.get("/trainer-credit-wallets")
@@ -910,7 +918,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """The account credit this person holds with each trainer."""
         credit = _require_account_credit()
         billing_access.require_not_minor(user)
-        return {"wallets": await credit.wallets(db, payer_user_id=user["id"])}
+        wallets = await credit.wallets(db, payer_user_id=user["id"])
+        return {"wallets": await _named(wallets, "trainer_user_id", "trainer_name")}
 
     @router.put("/trainer/credit-settings")
     async def set_credit_settings(body: CreditSettingsIn, user=Depends(get_current_user)):

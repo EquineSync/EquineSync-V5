@@ -251,11 +251,13 @@ def test_the_trainer_chooses_the_spend_scope_and_issued_credit_keeps_its_own(_re
                              json={"refund_due_entry_id": "d2", "reason": "x"})).status_code == 200
         scopes = [e["spend_scope"] for e in await db[L.ENTRIES].find({}, {"_id": 0}).sort("source_ref", 1).to_list(5)]
         assert scopes == ["packages", "packages_and_invoices"]
+        await db.users.insert_many([{"id": "owner-1", "full_name": "Olive Owner"}, {"id": "trainer-1", "full_name": "Tess Trainer"}])
         mine = (await c.get("/api/trainer/credit-wallets")).json()
         assert mine["spend_scope"] == "packages_and_invoices" and mine["wallets"][0]["balance_cents"] == 3000
+        assert mine["wallets"][0]["payer_name"] == "Olive Owner"
         actor["value"] = OWNER
         held = (await c.get("/api/trainer-credit-wallets")).json()["wallets"]
-        assert [(w["trainer_user_id"], w["balance_cents"]) for w in held] == [("trainer-1", 3000)]
+        assert [(w["trainer_user_id"], w["trainer_name"], w["balance_cents"]) for w in held] == [("trainer-1", "Tess Trainer", 3000)]
     # Once C14 names the scopes (the candidates stand in here), the first is the default.
     _scenario(check, monkeypatch=monkeypatch, scopes=L.CANDIDATE_SPEND_SCOPES)
 
