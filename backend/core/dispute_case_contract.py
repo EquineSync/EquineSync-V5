@@ -13,7 +13,9 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-REQUIRED_TEXT = ("id", "kind", "status", "opened_by", "respondent_user_id")
+# ``source`` too: Providers' routes serve a row with no source as Providers' own (#884), so every
+# writer names where its row came from.
+REQUIRED_TEXT = ("id", "kind", "status", "source", "opened_by", "respondent_user_id")
 APPEND_ONLY = ("evidence", "responses", "information_requests", "events")
 
 

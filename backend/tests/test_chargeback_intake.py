@@ -170,14 +170,15 @@ def test_the_founder_script_counts_dropped_dispute_events_read_only(monkeypatch)
 def test_every_finance_written_case_meets_the_store_row_contract():
     import pytest
     from core.dispute_case_contract import validate_row
-    good = {"id": "chargeback-du_1", "kind": "chargeback", "status": "received", "version": 1, "opened_by": "processor",
+    good = {"id": "chargeback-du_1", "kind": "chargeback", "status": "received", "source": "processor", "version": 1,
+            "opened_by": "processor",
             "respondent_user_id": "trainer-1", "links": [{"type": "stripe_dispute", "id": "du_1", "verified": True, "asserted_by": "processor"}],
             "evidence": [], "responses": [], "information_requests": [], "events": []}
     assert validate_row(good) is good
     for broken in ({**good, "kind": "fraud"}, {**good, "version": 0}, {**good, "respondent_user_id": ""},
                    {**good, "links": [{"type": "guess", "id": "x", "verified": True, "asserted_by": "processor"}]},
                    {**good, "links": [{"type": "stripe_dispute", "id": "du_1", "verified": "yes", "asserted_by": "processor"}]},
-                   {k: v for k, v in good.items() if k != "events"}):
+                   {k: v for k, v in good.items() if k != "events"}, {k: v for k, v in good.items() if k != "source"}):
         with pytest.raises(ValueError):
             validate_row(broken)
 
