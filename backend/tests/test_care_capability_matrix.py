@@ -143,7 +143,8 @@ SWITCHED = {"record_preparation": ("CARE_PREPARATION_ENABLED", "routes.care_prep
             "care_views": ("CARE_VIEWS_ENABLED", "routes.care_views"),
             "typed_owner_requests": ("CARE_OWNER_REQUESTS_ENABLED", "routes.care_owner_requests"),
             "owner_wellness_pulse": ("CARE_WELLNESS_PULSE_ENABLED", "routes.care_wellness_pulse"),
-            "staff_notes": ("CARE_STAFF_NOTES_ENABLED", "routes.care_staff_notes")}
+            "staff_notes": ("CARE_STAFF_NOTES_ENABLED", "routes.care_staff_notes"),
+            "legacy_note_review": ("CARE_NOTES_REVIEW_ENABLED", "routes.care_note_review")}
 
 
 @pytest.mark.parametrize("row_id", sorted(SWITCHED))

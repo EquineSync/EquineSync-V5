@@ -939,6 +939,16 @@ if _care_staff_notes.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# Owner transparency T5 legacy-note review (routes/care_note_review.py): barn management releases or moves the
+# notes written before CARE_NOTES_RELEASE_FROM; mounts only when CARE_NOTES_REVIEW_ENABLED is true.
+from core import care_note_review as _care_note_review  # noqa: E402
+if _care_note_review.enabled():
+    from routes.care_note_review import build_router as build_care_note_review_router  # noqa: E402
+    api_router.include_router(build_care_note_review_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-11-R002 typed owner care requests (routes/care_owner_requests.py):
 # mounts only when CARE_OWNER_REQUESTS_ENABLED is true for this environment.
 from core import care_owner_requests as _care_owner_requests  # noqa: E402

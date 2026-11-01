@@ -68,10 +68,8 @@ _OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "comple
                          "voided_completion_id", "evidence_attachment_count")  # media ids are client-typed strings
 
 
-# What "Show notes" adds to an event: only text typed when it happened. The task's title and payload were written
-# when the task was made, often long before, so they keep the held view's rules.
-_OWNER_EVENT_NOTE_KEYS = ("notes", "reason")
-_OWNER_EVENT_TYPED_AT = ("completed_at", "reassigned_at", "corrected_at")
+# What "Show notes" adds to an event: only text typed when it happened (core.care_note_release.event_texts). The
+# task's title and payload were written when the task was made, often long before, so they keep the held view's rules.
 
 
 def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict[str, Any]:
@@ -79,23 +77,25 @@ def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict
     T4, founder Q1-Q4, 31 Oct 2026 18:21Z): the event's note and reason as written when core.care_note_release
     releases them; under review otherwise. The earliest of the server time and the time the text was typed (a
     device's completed_at, a recovered reassignment or a replayed correction) dates it."""
+    # The barn's review of a legacy note is staff-side: the owner is never told a note was released or kept as a
+    # staff note (founder, 1 Nov 2026 05:14Z). The rule below reads the marker; the view never carries it.
+    shown = {k: v for k, v in event.items() if k != "notes_review"}
     already = event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES
     if already:
-        return event
+        return shown
     raw = event.get("payload_snapshot") or {}
     snap = {k: raw[k] for k in _OWNER_SNAPSHOT_FACTS if k in raw}
     if event.get("category") not in OWNER_VISIBLE_CATEGORIES:
         snap["title"] = None  # a title owners never saw may name people; the category label stands in
     if show_notes:
         from core import care_note_release
-        texts = {k: raw[k] for k in _OWNER_EVENT_NOTE_KEYS if isinstance(raw.get(k), str) and raw[k].strip()}
+        texts = care_note_release.event_texts(event)
         if texts and care_note_release.enabled():
-            written = (event.get("occurred_at"),) + tuple(raw[k] for k in _OWNER_EVENT_TYPED_AT if raw.get(k))
-            if care_note_release.releasable(event, written):
+            if care_note_release.releasable(event, care_note_release.event_written_at(event)):
                 snap.update(texts)
-            else:
-                event = {**event, "notes_state": care_note_release.UNDER_REVIEW}
-    return {**event, "payload_snapshot": snap}
+            elif care_note_release.held_state(event):
+                shown["notes_state"] = care_note_release.held_state(event)
+    return {**shown, "payload_snapshot": snap}
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -379,6 +379,20 @@ ACTIONS: Tuple[Action, ...] = (
            switched_writers=("horse_staff_notes",),
            on_note="Founder, 31 Oct 2026 15:21Z: notes held from the owner are written outside care notes. No "
                    "owner, AI, digest, export or provider path reads them. Each note keeps its history."),
+    Action("legacy_note_review", "FF-11", ("FF-11-R005",),
+           "The barn reviews notes written before owners could read them", HELD,
+           reason="Off here. Notes written before the release instant stay under review for the owner side.",
+           prerequisites=("environment_switch",), switch="core.care_note_review",
+           switched_routes=_r("GET /api/care/legacy-notes", "POST /api/care/legacy-notes/release-all",
+                              "POST /api/care/legacy-notes/{kind}/{item_id}/release",
+                              "POST /api/care/legacy-notes/{kind}/{item_id}/move"),
+           switched_authority="barn_scope.is_barn_management in the barn; every action audited before it applies",
+           switched_writers=("care_legacy_note_reviews", "horse_staff_notes"),
+           on_note="Founder Q4, 31 Oct 2026 18:21Z: release one, release all (the confirmed count is checked "
+                   "again), or move a task event's note to a staff note without telling the owner (founder, 1 Nov "
+                   "2026 05:14Z); check and alert notes the owner already "
+                   "reads are released, never moved. Unreviewed notes release on their own 14 days after "
+                   "CARE_NOTES_RELEASE_FROM, which must be set too."),
     Action("recommended_item_instructions", "FF-11", ("FF-11-R003",),
            "Care instructions from a recommended supplement, medication or feed", HELD,
            reason="Off here. A recommendation's care instructions stay on the recommendation; barn staff "

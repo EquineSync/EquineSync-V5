@@ -16,6 +16,7 @@ import { SyncHeaderBadge } from "../components/today/SyncBadges";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import ScheduleConflictsCard from "../components/ScheduleConflictsCard";
 import CareWatch from "../components/CareWatch";
+import LegacyNotesReview from "../components/LegacyNotesReview";
 import PendingWrites from "../components/PendingWrites";
 import LastSyncedBadge from "../components/today/LastSyncedBadge";
 import TodayGroup from "../components/today/TodayGroup";
@@ -308,6 +309,7 @@ export default function Today() {
       <ScheduleConflictsCard className="mb-6" />
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
       <CareWatch recoveryMissId={new URLSearchParams(window.location.search).get("missId")} />
+      <LegacyNotesReview />
 
       {loading && !data ? (
         <div className="grid place-items-center py-24 text-equine-inkSoft text-[13px]">
