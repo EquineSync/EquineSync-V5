@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from core import audit, hlc_features
 from core import horse_transfer_continuity as continuity
 from core import transfer_grant_review  # FF-07-R004 gap 3
+from core import hlc_notices  # FF-07-R008: stage notices, minor rules applied
 from core.tenancy import barn_filter, resolve_barn_id
 from routes.admin_portal._helpers import _redact_stripe_in_string
 from routes.horse_ledger import build_owner_safe_transfer_care_summary
@@ -242,6 +243,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             snapshot["care_summary"] = await build_owner_safe_transfer_care_summary(db, horse)
         return _scrub_strings(snapshot)
 
+    async def _horse_name(transfer: Dict[str, Any]) -> str:
+        horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0, "name": 1})
+        return (horse or {}).get("name") or "a horse"
+
+    async def _notify(transfer: Dict[str, Any], stage: str, user_ids, title: str, summary: str,
+                      actor: Dict[str, Any]) -> None:
+        """FF-07-R008: the people a stage concerns are told once, in-app, with
+        the minor rules applied; never the person acting."""
+        await hlc_notices.send_transfer_notice(db, transfer=transfer, stage=stage, user_ids=user_ids, title=title,
+                                               summary=summary, actor_id=actor.get("id"))
+
     @router.post("")
     async def create_transfer(body: TransferCreate, user=Depends(get_current_user)):
         categories = _require_safe_categories(body.categories)
@@ -313,6 +325,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             },
             _db=db,
         )
+        name = horse.get("name") or "a horse"
+        if requires_barn_approval:
+            await _notify(doc, "created", [body.new_owner_user_id], f"Ownership of {name} is being transferred to you",
+                          "The current owner started the transfer. The barn approves it first, then you can accept.", user)
+            await _notify(doc, "barn_approval_needed", await hlc_notices.barn_management_ids(db, source_barn_id),
+                          f"A transfer of {name} needs the barn's approval",
+                          "The owner started a transfer to another barn. Review it in Transfers.", user)
+        else:
+            await _notify(doc, "created", [body.new_owner_user_id], f"Ownership of {name} is being transferred to you",
+                          "The current owner started the transfer. Review it and accept it in Transfers.", user)
         return _transfer_projection(doc)
 
     @router.get("/pending")
@@ -477,6 +499,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _db=db,
         )
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
+        name = await _horse_name(transfer)
+        await _notify(updated, "canceled", [transfer.get("to_owner_user_id"), transfer.get("from_owner_user_id")],
+                      f"The transfer of {name} was canceled", "Ownership has not changed.", user)
         return _transfer_projection(updated)
 
     @router.post("/{transfer_id}/barn-approve")
@@ -520,6 +545,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _db=db,
         )
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
+        name = await _horse_name(transfer)
+        await _notify(updated, "barn_approved", [transfer.get("to_owner_user_id")],
+                      f"The transfer of {name} is ready for you to accept",
+                      "The barn approved it. Review it and accept it in Transfers.", user)
+        await _notify(updated, "barn_approved", [transfer.get("from_owner_user_id")],
+                      f"The barn approved the transfer of {name}", "The new owner can accept it now.", user)
         return _transfer_projection(updated)
 
     @router.post("/{transfer_id}/accept")
@@ -609,7 +640,21 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         await transfer_grant_review.hold_prior_owner_grants(
             db, horse=horse, transfer_id=transfer_id, new_owner_id=user["id"], issued_before=now)
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
+        await _notify_accepted(updated, user)
         return _transfer_projection(updated)
+
+    async def _notify_accepted(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
+        name = await _horse_name(transfer)
+        await _notify(transfer, "accepted", [transfer.get("from_owner_user_id")], f"{name} has a new owner",
+                      "The new owner accepted the transfer.", user)
+        barns = [transfer.get("source_barn_id")]
+        if transfer.get("destination_barn_id") and transfer.get("destination_barn_id") not in barns:
+            barns.append(transfer.get("destination_barn_id"))
+        managers: List[str] = []
+        for barn in barns:
+            managers += await hlc_notices.barn_management_ids(db, barn)
+        await _notify(transfer, "accepted_barn", managers, f"{name} has a new owner",
+                      "The transfer was accepted. Care records and grants follow the transfer's terms.", user)
 
     async def _finish_grant_hold(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
         """FF-07-R004 gap 3: an accepted transfer's new owner coming back (a
@@ -665,6 +710,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             },
             _db=db,
         )
+        await _notify_accepted(updated, user)
         return _view(user, updated)
 
     async def _staged_transfer(transfer_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
