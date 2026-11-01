@@ -1,3 +1,13 @@
+// Registered surface for "Data export and portability" in
+// docs/trust_workflow/PRODUCT_STATUS_REGISTRY.csv, where its status is
+// `gated`. Not being reachable from App.js is the intended state, not an
+// oversight: docs/REPORT_EXPORTS.md records that "This work does not mount
+// AdvancedReports". Do not delete it as dead code. Two backend modules read
+// this file as evidence and would raise FileNotFoundError without it -
+// core/rf4_feature_completion_certification.py and
+// core/rf17_feature_shell_ux_truth.py, whose advanced_reports_manifest_truth
+// check asserts this page calls its exports manifests rather than native
+// Excel or PDF binaries.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, BarChart3, Download, FileSpreadsheet, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
