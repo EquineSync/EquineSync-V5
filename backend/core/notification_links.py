@@ -45,6 +45,8 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return "/community-help", "Open community help"
     if et == "care.missed":
         return ("/today", "Open Today") if role in STAFF_ROLES else _horse_page(notification, role)
+    if et.startswith("provider_visit.group_"):   # a barn's group visit, told to the horse's owner side
+        return _horse_page(notification, role)
     if et.startswith("task."):
         return ("/today", "Open Today") if role in STAFF_ROLES else _horse_page(notification, role)
     if et.startswith("incident."):
