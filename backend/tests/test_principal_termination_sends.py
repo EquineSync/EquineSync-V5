@@ -121,7 +121,8 @@ def test_held_email_is_not_released_to_a_principal_terminated_during_the_hold(te
         emails = []
 
         async def fake_email(_db, uid, _event, _mailer, to_email=None):
-            emails.append(uid)
+            if _event.get("id") == ev_id:  # the swap is process-wide: count only this test's event
+                emails.append(uid)
         real = N._deliver_email
         N._deliver_email = fake_email
         try:
