@@ -368,8 +368,9 @@ def test_rows_from_another_writer_are_refused_not_a_500(client, isolated_app_dat
     db = seed(isolated_app_database)
     db.dispute_cases.insert_one({"id": "dsp_cb", "kind": "chargeback", "status": "submitted", "opened_by": OWNER,
                                  "respondent_user_id": VET, "invoice_id": "pinv_dc1"})
-    assert step(client, VET, "dsp_cb", "acknowledge").json()["status"] == "received"
-    assert step(client, OWNER, "dsp_cb", "evidence", {"note": "x"}).status_code == 200
+    # A chargeback is never this module's row (Finance writes them, FF-34-R005): refused, not a 500.
+    assert step(client, VET, "dsp_cb", "acknowledge").status_code == 404
+    assert step(client, OWNER, "dsp_cb", "evidence", {"note": "x"}).status_code == 404
     db.dispute_cases.insert_one({"id": "dsp_ai", "kind": "invoice_dispute", "status": "awaiting_information",
                                  "version": 1, "opened_by": OWNER, "respondent_user_id": VET})
     assert step(client, OWNER, "dsp_ai", "information", {"text": "x"}).status_code == 409
@@ -1003,3 +1004,51 @@ def test_the_module_says_its_routes_serve_only_its_own_rows():
     assert set(dc.OWN_SOURCES) == {"provider_invoice", "provider_visit"}
     assert dc.is_own_row({}) and dc.is_own_row({"source": "provider_visit"})       # a row from before source
     assert not dc.is_own_row({"source": "processor"}) and not dc.is_own_row({"source": "barn_invoice"})
+
+
+def barn_invoice_case(db, cid="dsp_bi_1", operation_id="op-barn-0001"):
+    """A row shaped as Finance's barn-invoice writer leaves it (C2): source barn_invoice, its own barn_invoice_id,
+    opened by the payer, who is also a party here."""
+    db.dispute_cases.insert_one({
+        "id": cid, "kind": "invoice_dispute", "status": "submitted", "version": 1, "opened_by": OWNER,
+        "respondent_user_id": "dc-trainer", "source": "barn_invoice", "barn_invoice_id": "inv_barn_1",
+        "barn_id": BARN, "operation_id": operation_id, "summary": "Finance's own case",
+        "links": [], "evidence": [], "responses": [], "information_requests": [], "events": [],
+        "protective_hold": True, "created_at": "2030-01-03T00:00:00+00:00"})
+    return cid
+
+
+def test_the_opener_of_another_writers_row_neither_reads_lists_nor_replays_it_here(client, isolated_app_database,
+                                                                                  enabled):
+    db = seed(isolated_app_database)
+    cid = barn_invoice_case(db)
+    assert client.get(f"/api/disputes/{cid}", headers=h(OWNER)).status_code == 404
+    assert client.get("/api/disputes", headers=h(OWNER)).json()["items"] == []
+    for path in ("evidence", "withdraw"):
+        assert step(client, OWNER, cid, path, {"note": "x"} if path == "evidence" else None).status_code == 404
+    replay = open_case(client, operation_id="op-barn-0001")      # the same operation id as Finance's row
+    assert replay.status_code == 404 and "Finance's own case" not in replay.text
+    assert db.dispute_cases.count_documents({}) == 1
+
+
+def test_holds_and_reminder_skips_count_only_this_modules_cases(client, isolated_app_database, enabled):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import dispute_cases as dc
+    db = seed(isolated_app_database)
+    # Another writer's row that happens to name a provider invoice and hold it: it holds nothing here.
+    db.dispute_cases.insert_one({"id": "dsp_other", "kind": "chargeback", "status": "received", "version": 1,
+                                 "opened_by": "processor", "respondent_user_id": VET, "source": "processor",
+                                 "invoice_id": "pinv_dc1", "protective_hold": True, "lines": [{"index": 1,
+                                 "disputed_amount": 50}], "links": [], "created_at": "2030-01-04T00:00:00+00:00"})
+
+    async def go():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            mdb = motor[db.name]
+            return await dc.held_invoice_ids(mdb, ["pinv_dc1"]), await dc.disputed_amounts(mdb, "pinv_dc1")
+        finally:
+            motor.close()
+    assert asyncio.run(go()) == (set(), {})
+    assert not dc.is_own_row({"kind": "chargeback", "source": "provider_invoice"})

@@ -351,8 +351,9 @@ async def open_case(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
 async def _replay_if_party(db, user, earlier: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
     """A retry returns the earlier case only to someone who is still a party to it (a lapsed
     designee replaying their own request reads nothing)."""
-    if not await _party_now(db, earlier, user):
-        # The same 404 a fresh create gives this person, so a replay never tells them a case exists.
+    if not is_own_row(earlier) or not await _party_now(db, earlier, user):
+        # The same 404 a fresh create gives this person, so a replay never tells them a case exists; another
+        # writer's row under the same operation id is never returned here.
         raise HTTPException(404, "Invoice not found")
     return _replay(earlier, body)
 
@@ -499,8 +500,12 @@ def _party_given(row: Dict[str, Any], uid: Optional[str], access: Optional[str],
 
 def is_own_row(row: Dict[str, Any]) -> bool:
     """A case this module opened (a provider invoice or visit, or a row from before ``source`` was recorded), not
-    another writer's: every other writer names its own ``source``."""
-    return row.get("source") is None or row.get("source") in OWN_SOURCES
+    another writer's: every other writer names its own ``source`` (core/dispute_case_contract requires it), and
+    a chargeback is never opened here."""
+    return row.get("kind") != "chargeback" and (row.get("source") is None or row.get("source") in OWN_SOURCES)
+
+
+_OWN_QUERY = {"kind": {"$ne": "chargeback"}, "$or": [{"source": {"$in": list(OWN_SOURCES)}}, {"source": None}]}
 
 
 async def get(db, user, case_id: str) -> Dict[str, Any]:
@@ -533,9 +538,7 @@ async def mine(db, user, *, limit: int = 100, before: Optional[str] = None) -> L
     # Keep reading older rows (newest first, id breaking ties) until the page is full, for up to MINE_BATCHES
     # batches; past that the page can still come back short, with older readable cases left for `before`.
     for _ in range(MINE_BATCHES):
-        # Only this module's rows: its own sources, or none recorded.
-        query: Dict[str, Any] = {"$and": [{"$or": who}, {"$or": [{"source": {"$in": list(OWN_SOURCES)}},
-                                                                {"source": None}]}]}
+        query: Dict[str, Any] = {"$and": [{"$or": who}, _OWN_QUERY]}   # only this module's rows (is_own_row)
         if before:
             query["created_at"] = {"$lt": before}
         if after:
@@ -911,7 +914,9 @@ async def disputed_amounts(db, invoice_id: str) -> Dict[int, float]:
     releases the hold, so the flag alone says what is still held."""
     out: Dict[int, float] = {}
     async for row in db[COLLECTION].find({"invoice_id": invoice_id, "protective_hold": True},
-                                         {"_id": 0, "lines": 1}):
+                                         {"_id": 0, "lines": 1, "source": 1, "kind": 1}):
+        if not is_own_row(row):   # another writer's row holds nothing here
+            continue
         for line in row.get("lines") or []:
             if isinstance(line, dict) and isinstance(line.get("index"), int):
                 amount = _money(line.get("disputed_amount")) or 0.0
@@ -924,8 +929,8 @@ async def held_invoice_ids(db, invoice_ids: List[str]) -> Set[str]:
     if not invoice_ids:
         return set()
     rows = await db[COLLECTION].find({"invoice_id": {"$in": list(invoice_ids)}, "protective_hold": True},
-                                     {"_id": 0, "invoice_id": 1}).to_list(None)
-    return {row.get("invoice_id") for row in rows}
+                                     {"_id": 0, "invoice_id": 1, "source": 1, "kind": 1}).to_list(None)
+    return {row.get("invoice_id") for row in rows if is_own_row(row)}   # another writer's row holds nothing here
 
 
 # --- service complaint remedies (FF-46-R010) ---------------------------------------------------
