@@ -176,8 +176,10 @@ def test_refusals_and_the_switch(_require_mongo, monkeypatch):
     async def check(c, db, actor):
         await db.trainer_package_purchases.insert_one(
             _held([{"id": "due-cash", "credits": 2, "refund_form": "cash"}, {"id": "due-cr", "credits": 1}]))
-        post = lambda eid: c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
-                                  json={"refund_due_entry_id": eid, "reason": "x"})
+
+        def post(eid):
+            return c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
+                          json={"refund_due_entry_id": eid, "reason": "x"})
         assert (await post("due-cash")).status_code == 409  # a cash refund is not credited
         assert (await post("nope")).status_code == 409
         actor["value"] = {**TRAINER, "id": "other-trainer"}
@@ -231,6 +233,7 @@ def test_issue_is_idempotent_on_its_source(_require_mongo):
                 await L.in_transaction(db, apply)
             assert await db[L.ENTRIES].count_documents({}) == 1
             assert (await db[L.WALLETS].find_one({}))["balance_cents"] == 500
+
             async def again(session):
                 return await L.issue(db, session, barn_id="b", trainer_user_id="t", payer_user_id="p",
                                      amount_cents=500, source_ref="src-1", reason="r", at="x", actor_id="t",
