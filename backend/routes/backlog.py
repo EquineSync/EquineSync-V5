@@ -1130,6 +1130,14 @@ def _calendar_event(*, source: str, record: Dict[str, Any], title: str, start: O
     }
 
 
+# FF-40-R003: the calendar export is one-way. Nothing reads a calendar back and
+# there is no two-way sync, so the export says exactly that.
+CALENDAR_EXPORT_DIRECTION = (
+    "One-way export: import this .ics file into your calendar. Changes made in your "
+    "calendar do not come back to EquineSync, and later changes here need a new export."
+)
+
+
 def _events_to_ics(events: List[Dict[str, Any]]) -> str:
     lines = [
         "BEGIN:VCALENDAR",
@@ -2229,7 +2237,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return [
             {"provider": "stripe", "status": "credentials_required", "ready_for": ["checkout", "autopay", "webhooks"]},
             {"provider": "quickbooks", "status": "credentials_required", "ready_for": ["expense_export", "invoice_sync"]},
-            {"provider": "google_calendar", "status": "credentials_required", "ready_for": ["lesson_sync", "show_calendar"]},
+            {"provider": "google_calendar", "status": "credentials_required", "ready_for": ["one_way_ics_export"]},
             {"provider": "push_notifications", "status": "app_token_required", "ready_for": ["owner_updates", "task_alerts"]},
             {"provider": "wearables", "status": "partner_required", "ready_for": ["vitals", "activity"]},
             {"provider": "qr_horse_id", "status": "internal_ready", "ready_for": ["horse_profile_link", "stall_card"]},
@@ -2343,7 +2351,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "event_count": len(events),
             "events": events,
             "ics": _events_to_ics(events),
-            "message": "Import this ICS file manually, or use the event manifest when OAuth calendar sync is configured.",
+            "message": CALENDAR_EXPORT_DIRECTION,
         }
         await write_audit(
             action="calendar_export_requested",
