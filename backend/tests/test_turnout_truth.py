@@ -325,3 +325,21 @@ def test_bound_receipt_requires_exact_committed_task_receipt_event_triple(_requi
             assert (await client.post('/api/tasks/turnout/complete', json=body)).status_code == 409
             assert await db.task_completions.count_documents({}) == 1
     run(check)
+
+
+@pytest.mark.parametrize('route', ['complete', 'skip'])
+def test_a_turnout_event_keeps_when_its_note_was_typed(_require_mongo, route):
+    """Owner transparency T4: an offline turnout note is dated by the device, on completion and on skip alike."""
+    async def check(db):
+        _, task, app = await fixture(db)
+        typed = '2026-10-19T17:55:00+00:00'
+        body = {'client_completion_id': f'typed-offline-{route}', 'turnout_source_version': recovery_turnout.source_version(task),
+                'notes': 'Rugged and out', 'completed_at': typed}
+        body.update({'outcome': 'done', 'payload_actual': {'horse_results': [{'horse_id': 'horse', 'moved': True, 'gear_outcome': 'as_instructed'}]}}
+                    if route == 'complete' else {'refused': False, 'reason': 'Paddock flooded'})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            response = await client.post(f'/api/tasks/turnout/{route}', json=body)
+            assert response.status_code == 200, response.text
+        event = await db.task_events.find_one({'task_id': 'turnout'})
+        assert event['payload_snapshot']['completed_at'] == typed and event['payload_snapshot']['notes'] == 'Rugged and out'
+    run(check)

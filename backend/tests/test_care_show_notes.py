@@ -6,10 +6,12 @@ FD-28 already shows; a rider who only rides keeps the curated view. Fake DB, no 
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
 
+import task_engine
 from core import care_note_release
 from test_owner_sees_every_care_item import (LINKED, _ev, _ledger, ledger_client, timeline_client, timeline_db)
 from test_owner_sees_everything import OWNER
@@ -203,14 +205,23 @@ def test_text_typed_before_the_release_is_legacy_whenever_the_server_got_it(monk
     assert seen["late"]["notes_state"] == "under_review" and "PRIVATE" not in str(seen)
 
 
-def test_writers_record_when_the_text_was_typed():
-    """The three event writers that carry owner-readable text keep its typing time (T4)."""
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1]
-    assert "'completed_at': completion.get('completed_at')" in (root / "core/turnout_recording.py").read_text()
-    assert '"completed_at": completion.get("completed_at")' in (root / "task_engine.py").read_text()
-    assert '"reassigned_at": landed.get("reassigned_at")' in (root / "core/care_task_reassignment.py").read_text()
-    assert '"corrected_at": row["corrected_at"]' in (root / "core/care_task_outcomes.py").read_text()
+def test_an_offline_skip_typed_before_the_release_is_legacy_when_it_syncs_after(monkeypatch, released):
+    """Follow-up (a), lead 1 Nov: a skip typed offline before the instant and synced after it stays under review."""
+    from task_engine import SkipBody, TaskEngine
+    from test_community_help import GROOM, _seeded_db
+    monkeypatch.setattr(task_engine, "now_utc", lambda: datetime(2026, 11, 2, 9, tzinfo=timezone.utc))  # it syncs after
+
+    def skipped(ccid, **typed):
+        db = _seeded_db()
+        asyncio.run(TaskEngine(db).skip_task("task-feed", SkipBody(client_completion_id=ccid, reason="Away at a show",
+                                                                   notes="PRIVATE typed in the barn", **typed), GROOM))
+        event = next(e for e in db.task_events.rows if e["event_type"] == "task.skipped")
+        return task_engine.owner_timeline_view({**event, "category": "stall_clean"}, show_notes=True)
+
+    offline = skipped("skip-offline", completed_at=BEFORE)  # typed before the instant, on the device
+    assert offline["payload_snapshot"].get("notes") is None and offline["notes_state"] == "under_review"
+    online = skipped("skip-online")  # typed and received after the instant
+    assert online["payload_snapshot"]["notes"] == "PRIVATE typed in the barn" and "notes_state" not in online
 
 
 def test_an_event_without_typed_text_does_not_say_under_review(monkeypatch, released):
