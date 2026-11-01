@@ -84,9 +84,9 @@ def test_the_case_follows_the_latest_stage_and_out_of_order_events_never_take_it
         case = await db.dispute_cases.find_one({"id": "chargeback-du_1"}, {"_id": 0})
         assert (case["status"], case["processor"]["status"]) == ("externally_confirmed", "won")
         assert [e["processor_status"] for e in case["events"]] == ["won", "needs_response"]  # both kept, once each
-        assert (await H.process_event(db, created))[0] == 200         # a redelivery of the same event id
+        await C.handle(db, created)                                    # the same event again, past the webhook log
         case = await db.dispute_cases.find_one({"id": "chargeback-du_1"}, {"_id": 0})
-        assert len(case["events"]) == 2 and case["version"] == 2
+        assert len(case["events"]) == 2 and case["version"] == 2       # applied once (processor_event_ids)
         notes = sorted(n["id"] for n in await db.notifications.find({}).to_list(5))
         assert notes == ["chargeback-du_1-externally_confirmed"]     # no notice for a stage already passed
     _scenario(check, monkeypatch)
@@ -153,12 +153,16 @@ def test_the_founder_script_counts_dropped_dispute_events_read_only(monkeypatch)
             {"stripe_event_id": "evt_d", "event_type": "charge.refunded", "processing_status": "not_subscription_event",
              "object_id": "ch_1", "event_created_at": "2026-10-03T00:00:00+00:00"},
             {"stripe_event_id": "evt_e", "event_type": "charge.dispute.created", "processing_status": "not_subscription_event",
-             "object_id": "du_old", "event_created_at": "2026-09-01T00:00:00+00:00"}])
+             "object_id": "du_old", "event_created_at": "2026-09-01T00:00:00+00:00"},
+            {"stripe_event_id": "evt_f", "event_type": "charge.dispute.created", "processing_status": "unknown_event",
+             "object_id": "du_unknown", "event_created_at": "2026-08-20T00:00:00+00:00"}])
         before = await db.billing_events.count_documents({})
         result = await script.inventory(db, "2026-09-18")
         assert (result["dropped_event_count"], result["dispute_count"]) == (2, 1)
         assert result["disputes"][0]["dispute_id"] == "du_a" and len(result["disputes"][0]["events"]) == 2
-        assert (await script.inventory(db, None))["dispute_count"] == 2
+        everything = await script.inventory(db, None)
+        assert everything["dispute_count"] == 3                     # an unknown_event (before handling) is counted too
+        assert everything["log_coverage_starts"] == "2026-08-20T00:00:00+00:00"
         assert await db.billing_events.count_documents({}) == before
     _scenario(check, monkeypatch)
 
@@ -176,3 +180,91 @@ def test_every_finance_written_case_meets_the_store_row_contract():
                    {k: v for k, v in good.items() if k != "events"}):
         with pytest.raises(ValueError):
             validate_row(broken)
+
+
+# ---- Review of #883 ----
+
+def test_while_providers_routes_are_unguarded_a_chargeback_is_kept_for_review(monkeypatch):
+    """Providers' /disputes routes act on any row they can read until Providers' guard lands, so
+    while Providers' disputes are on a matched chargeback is kept for review, never a case a party
+    could move. With Providers' guard marker set, the case is recorded."""
+    from core import dispute_cases
+
+    async def check(db):
+        await _paid_invoice(db)
+        monkeypatch.setenv("PROVIDER_FEATURES", "disputes")
+        await H.process_event(db, _event("charge.dispute.created", _dispute()))
+        assert (await db[C.REVIEWS].find_one({"_id": "du_1"}))["reason"] == "case_routes_not_yet_guarded"
+        assert await db.dispute_cases.count_documents({}) == 0
+        monkeypatch.setattr(dispute_cases, C.PROVIDER_GUARD_MARKER, True, raising=False)
+        await H.process_event(db, _event("charge.dispute.created", _dispute("du_2")))
+        assert await db.dispute_cases.count_documents({"id": "chargeback-du_2"}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_a_notice_lost_before_is_written_when_the_event_is_redelivered(monkeypatch):
+    import pytest
+
+    async def check(db):
+        await _paid_invoice(db)
+        real, calls = C._notify, {"n": 0}
+
+        async def lost_once(db_, case, payment):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("notification store unavailable")
+            return await real(db_, case, payment)
+        monkeypatch.setattr(C, "_notify", lost_once)
+        event = _event("charge.dispute.created", _dispute())
+        with pytest.raises(RuntimeError):
+            await C.handle(db, event)                 # the webhook answers 502 and the processor redelivers
+        assert await db.dispute_cases.count_documents({}) == 1 and await db.notifications.count_documents({}) == 0
+        await C.handle(db, event)
+        assert await db.notifications.count_documents({"_id": "chargeback-du_1-received"}) == 1
+        await C.handle(db, event)
+        assert await db.notifications.count_documents({}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_an_unknown_charged_amount_is_kept_for_review_and_a_provider_invoice_is_matched(monkeypatch):
+    async def check(db):
+        await db.trainer_package_purchases.insert_one({"id": "tpp-legacy", "stripe_payment_intent_id": "pi_legacy",
+                                                       "trainer_user_id": "trainer-1"})  # no charged amount recorded
+        await H.process_event(db, _event("charge.dispute.created", _dispute("du_legacy", pi="pi_legacy", amount=100)))
+        assert (await db[C.REVIEWS].find_one({"_id": "du_legacy"}))["reason"] == "charge_amount_unknown"
+        await db.provider_invoices.insert_one({"id": "pinv-1", "stripe_payment_intent_id": "pi_prov", "provider_user_id": "farrier-1",
+                                               "owner_id": "owner-1", "currency": "USD", "amount_charged_cents": 8560,
+                                               "invoice_number": "P-12"})
+        await H.process_event(db, _event("charge.dispute.created", _dispute("du_prov", pi="pi_prov", amount=8560)))
+        case = await db.dispute_cases.find_one({"id": "chargeback-du_prov"}, {"_id": 0})
+        assert (case["subject"]["type"], case["respondent_user_id"], case["source"]) == ("provider_invoice", "farrier-1", "processor")
+        assert "invoice_id" not in case
+    _scenario(check, monkeypatch)
+
+
+def test_a_close_with_a_status_not_yet_known_is_still_a_close_and_an_older_event_in_a_stage_changes_nothing(monkeypatch):
+    async def check(db):
+        await _paid_invoice(db)
+        await H.process_event(db, _event("charge.dispute.created", _dispute(status="under_review"), created=NOW + timedelta(days=2)))
+        await H.process_event(db, _event("charge.dispute.created", _dispute(status="warning_under_review", amount=9000), created=NOW))
+        case = await db.dispute_cases.find_one({"id": "chargeback-du_1"}, {"_id": 0})
+        assert (case["processor"]["status"], case["claimed_amount_cents"]) == ("under_review", 10500)  # the older one did not win
+        await H.process_event(db, _event("charge.dispute.closed", _dispute(status="a_status_stripe_adds_later"),
+                                         created=NOW + timedelta(days=5)))
+        assert (await db.dispute_cases.find_one({"id": "chargeback-du_1"}))["status"] == "externally_confirmed"
+    _scenario(check, monkeypatch)
+
+
+def test_switched_on_a_subscription_charge_dispute_keeps_its_own_path(monkeypatch):
+    from core import subscription_payment_ledger as ledger
+
+    async def check(db):
+        await db.subscriptions.insert_one({"id": "sub_a", "barn_id": "barn_a", "stripe_subscription_id": "sub_a",
+                                           "stripe_customer_id": "cus_a", "status": "active"})
+        await db.subscription_invoices.insert_one({"stripe_invoice_id": "in_1", "barn_id": "barn_a"})
+        await db.payments.insert_one({"stripe_payment_intent_id": "pi_sub", "stripe_invoice_id": "in_1", "barn_id": "barn_a"})
+        status, body = await H.process_event(db, _event("charge.dispute.created", _dispute("du_sub", pi="pi_sub", amount=4999)))
+        assert status == 200 and body["handled"] is True
+        assert await db[ledger.COLLECTION].count_documents({"kind": ledger.KIND_DISPUTED}) == 1
+        assert await db.dispute_cases.count_documents({}) == 0 and await db[C.REVIEWS].count_documents({}) == 0
+    _scenario(check, monkeypatch)

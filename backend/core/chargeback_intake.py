@@ -20,8 +20,12 @@ the bare ``invoice_id`` Providers' holds and action routes read, and its ``sourc
 * **Idempotent and ordered.** One case per dispute (``chargeback-<dispute id>``); each event is
   kept once in its history; the case status follows the dispute's latest state and never goes
   back: a later lifecycle stage wins, and within a stage the later event.
-* **Scoped notice.** The issuer of the disputed payment is told (lead, 1 Nov); the payer sees
-  the case on their billing card in slice C3.
+* **Scoped notice.** The issuer of the disputed payment is told (lead, 1 Nov), once per case
+  status; a lost notice is written when the event is redelivered. The payer sees the case on
+  their billing card in slice C3.
+* **Never moved by a party.** Providers' /disputes routes would let a party act on any row; until
+  Providers' guard lands (``PROVIDER_GUARD_MARKER``) a chargeback is kept for review whenever
+  Providers' disputes are on.
 
 Behind ``FINANCE_FEATURES=chargebacks``; off, these events are acknowledged as before.
 """
@@ -58,6 +62,11 @@ REASONS = {
     "debit_not_authorized": "The account holder told their bank they did not authorise this debit.",
 }
 DEFAULT_REASON = "The payer's card issuer opened a dispute about this payment."
+# Providers' /disputes routes act on any row they can read until Providers' guard lands (a
+# processor-owned case must never be moved by a party). Providers sets this marker in
+# core/dispute_cases.py when its party and action routes refuse rows it does not own; until
+# then, while Providers' disputes are on, a matched chargeback is kept for review, not a case.
+PROVIDER_GUARD_MARKER = "ROUTES_ACT_ONLY_ON_PROVIDER_ROWS"
 
 
 def enabled(env=None) -> bool:
@@ -125,7 +134,9 @@ def _review_reason(payments: List[Dict[str, Any]], amount: Any, currency: Any) -
     if str(currency or "").upper() != payment["currency"] or payment["currency"] != "USD":
         return "currency_differs"
     charged = payment.get("charged_cents")
-    if type(amount) is not int or amount <= 0 or (type(charged) is int and amount > charged):
+    if type(charged) is not int or charged <= 0:
+        return "charge_amount_unknown"
+    if type(amount) is not int or amount <= 0 or amount > charged:
         return "amount_differs_from_payment"
     return None
 
@@ -160,8 +171,13 @@ async def handle(db, event: Dict[str, Any]) -> Tuple[Optional[str], tuple]:
     if reason:
         await _review(db, dispute, event, reason, payments)
         return None, ("chargeback_review", dispute["id"], reason)
+    from core import dispute_cases
+    if dispute_cases.enabled() and not getattr(dispute_cases, PROVIDER_GUARD_MARKER, False):
+        await _review(db, dispute, event, "case_routes_not_yet_guarded", payments)
+        return None, ("chargeback_review", dispute["id"], "case_routes_not_yet_guarded")
     payment = payments[0]
-    status = STATUS.get(dispute.get("status"), "received")
+    closed = str(event.get("type") or "").endswith(".closed")
+    status = STATUS.get(dispute.get("status"), "externally_confirmed" if closed else "received")
     case = await _record_case(db, dispute, event, payment, status)
     return payment.get("barn_id"), ("chargeback", dispute["id"], case.get("status"))
 
@@ -200,7 +216,10 @@ async def _record_case(db, dispute, event, payment, status) -> Dict[str, Any]:
             await _notify(db, row, payment)
             return row
         if event.get("id") in (current.get("processor_event_ids") or []):
-            return current  # this event was already applied
+            # Already applied; a notice lost before (the process stopped, or its write failed and
+            # the webhook was retried) is written now. Keyed per status, so never twice.
+            await _notify(db, current, payment)
+            return current
         newer = _is_newer(current, status, event.get("created"))
         update: Dict[str, Any] = {"$push": {"events": entry}, "$addToSet": {"processor_event_ids": event.get("id")},
                                   "$inc": {"version": 1}, "$set": {"updated_at": at}}
@@ -242,7 +261,6 @@ async def _notify(db, case: Dict[str, Any], payment: Dict[str, Any]) -> None:
               "event_type": "billing.chargeback", "category": "billing", "title": "A payment is being disputed",
               "summary": summary, "link": payment.get("link") or "/billing", "link_label": "Review",
               "task_id": None, "subject_horse_ids": [], "occurred_at": _now(), "read_at": None, "created_at": _now()}
-    try:
-        await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)
-    except Exception:
-        logger.exception("chargeback %s: issuer notice not written", case.get("id"))
+    # A failure raises: the webhook answers 502 and the processor redelivers the event, which
+    # finds it already applied and writes the notice then.
+    await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)
