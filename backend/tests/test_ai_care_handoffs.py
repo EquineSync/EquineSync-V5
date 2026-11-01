@@ -288,3 +288,18 @@ def test_a_named_young_rider_never_reaches_the_check(setup):
     assert "the rider" in minor["notes"] and minor["payload"]["general"]["observation"] == minor["notes"]
     assert minor["ai_care_review"]["actual_snapshot"]["notes"] == minor["notes"]
     assert adult["notes"] == "Dana Adult checked his water"  # an adult's name is not withheld
+
+
+
+def test_a_barn_too_large_to_check_names_is_refused_before_any_receipt(setup, monkeypatch):
+    """The name check refuses a barn with more riders than it can cover (core.ai_minor_names.MAX_RIDERS). That
+    refusal comes in preflight, before the receipt is claimed, so nothing is left pending and nothing is written."""
+    from core import ai_minor_names
+    db, user, client = setup
+    monkeypatch.setattr(ai_minor_names, "MAX_RIDERS", 1)
+    db.riders.rows = [{"id": f"r{i}", "barn_id": "barn", "full_name": f"Rider {i}", "age": 10} for i in range(2)]
+    response = client.post(PATH, json=command(preview(client)))
+    assert response.status_code == 422, response.text
+    assert not db.registered_editor_command_receipts.rows and not db.horse_daily_check_logs.rows
+    monkeypatch.setattr(ai_minor_names, "MAX_RIDERS", 5000)  # back within the limit, the same request records
+    assert client.post(PATH, json=command(preview(client))).status_code == 200

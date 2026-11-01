@@ -143,6 +143,24 @@ def test_trainer_navigation_avoids_admin_only_routes():
         assert text not in trainer
 
 
+def test_incidents_is_in_every_menu_whose_role_the_route_admits():
+    # Reliability's staging smoke (1 Nov): /incidents had no menu entry. The route admits CARE_WORKFLOW_ROLES and
+    # the API reads the barn's incidents for barn staff (an owner reads only their own, from their horse's page),
+    # so the item goes on exactly those roles' menus, with no route or API widened.
+    src = _read(ROLE_NAV)
+    for name in ("FACILITY_ADMIN_NAVIGATION", "MANAGER_NAVIGATION", "TRAINER_NAVIGATION", "BARN_OWNER_NAVIGATION",
+                 "STAFF_NAVIGATION"):
+        assert 'item("/incidents", "Incidents", "shield")' in _section(src, name)
+    for name in ("OWNER_NAVIGATION", "INDIVIDUAL_OWNER_NAVIGATION", "GUARDIAN_NAVIGATION", "RIDER_NAVIGATION",
+                 "SERVICE_PROVIDER_NAVIGATION", "PLATFORM_NAVIGATION"):
+        assert '"/incidents"' not in _section(src, name)
+    app = _read(FRONTEND / "App.js")
+    assert '<Route path="/incidents" element={permit(<Incidents />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />' in app
+    permissions = _read(FRONTEND / "lib" / "permissions.js")
+    assert ('export const CARE_WORKFLOW_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", '
+            '"working_student"]') in permissions
+
+
 def test_staff_navigation_excludes_admin_and_financial_surfaces():
     src = _read(ROLE_NAV)
     staff = _section(src, "STAFF_NAVIGATION")

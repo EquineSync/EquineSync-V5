@@ -16,6 +16,12 @@ from core.ai_cited_summaries import fail, text
 
 THE_RIDER = "the rider"
 MAX_RIDERS = 5000
+# Draft sources whose free text is redacted at intake, before it is hashed, stored or sent: barn walk notes
+# (FF-38-R011 B2) and voice transcripts (Care's review, 31 Oct 2026). Typed or dictated text only: an uploaded
+# file reaches private storage before the server could withhold anything, so these sources take no file.
+INTAKE_REDACTED = frozenset({"barn_walk", "voice_transcript"})
+INTAKE_MAX = 16000  # DraftJobCreateIn.source_text: the redacted text must still fit
+INTAKE_PROMPT_MAX = 1200  # DraftJobCreateIn.prompt: the redacted instructions must still fit
 
 # Letters that do not decompose into a base letter plus an accent.
 _FOLD = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE",
@@ -212,6 +218,17 @@ async def barn_minor_names(db, reader, max_riders=None):
                                              "age": 1, "birthdate": 1}).to_list((max_riders or MAX_RIDERS))
     adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
     return [r for r in riders if r.get("id") not in adults]
+
+
+async def redact_intake(db, reader, value, limit=INTAKE_MAX):
+    """``value`` with every young rider's name in ``reader``'s barn withheld, in full: never cut, so nothing
+    after a name is lost. Refused, not shortened, if "the rider" makes it longer than ``limit`` (the field's own
+    limit: the validated model is copied without being checked again)."""
+    from fastapi import HTTPException
+    words = redactor(await barn_minor_names(db, reader))(value, None)
+    if len(words) > limit:
+        raise HTTPException(422, {"code": "intake_too_long", "message": "This text is too long once young riders' names are withheld. Shorten it."})
+    return words
 
 
 def scrub(value, clean, key=None):

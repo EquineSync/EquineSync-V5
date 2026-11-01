@@ -270,7 +270,7 @@ async def _owner_updates_for(db, owner_user_id: str, now: datetime) -> List[dict
         return []
     floor = now - timedelta(days=oue.DIGEST_LOOKBACK_DAYS)
     last = await db.notification_digest_log.find_one(
-        {"owner_user_id": owner_user_id, "for_date": {"$exists": True}},
+        {"owner_user_id": owner_user_id, "for_date": {"$exists": True}, "kind": {"$ne": "weekly"}},
         {"_id": 0, "sent_at": 1, "window_until": 1}, sort=[("sent_at", -1)])
     since = now - timedelta(hours=24)
     anchor = (last or {}).get("window_until") or (last or {}).get("sent_at")
@@ -547,17 +547,17 @@ async def send_digest_to_owner(db, mailer, owner_user_id: str,
                 "delivery_recipient_policy": resolution["policy"]}
     try:
         send_res = await _send_to_all(mailer, resolution["deliveries"], subject=subject, html=html, text=text)
-        await db.notification_digest_log.insert_one({
-            "id": __import__("uuid").uuid4().hex,
-            "owner_user_id": owner_user_id,
-            "sent_at": _iso(_now()),
-            "for_date": payload["for_date"],
-            # Where this digest's window ended: the next one starts here, so an
-            # update published while this one was sending is not skipped.
-            "window_until": payload.get("generated_at"),
-            "updates_count": payload["updates_count"],
-            "result": send_res,
-        })
+        # One row per owner and day (the unique index): a second send the same day
+        # (send-me after the daily pass) updates it rather than failing after the
+        # email went, and moves the window on so the next digest does not repeat it.
+        # Where the window ended: the next digest starts there, so an update
+        # published while this one was sending is not skipped.
+        await db.notification_digest_log.update_one(
+            {"owner_user_id": owner_user_id, "for_date": payload["for_date"]},
+            {"$set": {"sent_at": _iso(_now()), "updates_count": payload["updates_count"], "result": send_res},
+             "$max": {"window_until": payload.get("generated_at") or ""},
+             "$setOnInsert": {"id": __import__("uuid").uuid4().hex}},
+            upsert=True)
         return {"sent": True, "updates_count": payload["updates_count"], "result": send_res}
     except Exception:
         logger.exception("digest send failed for owner=%s", owner_user_id)
@@ -837,15 +837,16 @@ async def send_weekly_recap_to_owner(db, mailer, owner_user_id: str,
                 "delivery_recipient_policy": resolution["policy"]}
     try:
         send_res = await _send_to_all(mailer, resolution["deliveries"], subject=subject, html=html, text=text)
-        await db.notification_digest_log.insert_one({
-            "id": __import__("uuid").uuid4().hex,
-            "owner_user_id": owner_user_id,
-            "sent_at": _iso(_now()),
-            "for_week": payload["for_week"],
-            "kind": "weekly",
-            "updates_count": payload["updates_count"],
-            "result": send_res,
-        })
+        # The daily index is unique on (owner, for_date) and not partial: a weekly
+        # row without for_date counted as null, so every week after an owner's
+        # first failed to record after the email went. Its own for_date key keeps
+        # weekly rows apart from the daily ones; one row per owner and week.
+        await db.notification_digest_log.update_one(
+            {"owner_user_id": owner_user_id, "for_week": payload["for_week"], "kind": "weekly"},
+            {"$set": {"sent_at": _iso(_now()), "updates_count": payload["updates_count"], "result": send_res,
+                      "for_date": f"week:{payload['for_week']}"},
+             "$setOnInsert": {"id": __import__("uuid").uuid4().hex}},
+            upsert=True)
         return {"sent": True, "updates_count": payload["updates_count"], "result": send_res}
     except Exception:
         logger.exception("weekly recap send failed for owner=%s", owner_user_id)

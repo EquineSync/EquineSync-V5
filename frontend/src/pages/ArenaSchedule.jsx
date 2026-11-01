@@ -71,6 +71,7 @@ export default function ArenaSchedule() {
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
   const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const savingId = actionEditor.busy ? "pending" : null;
+  const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
 
   const [note, setNote] = useState("");
   const [baseVersion, setBaseVersion] = useState("");
@@ -86,6 +87,10 @@ export default function ArenaSchedule() {
     setError(null);
     const current = capture();
     try {
+      // Row actions are checked against the version of the list shown: a block added elsewhere on this page must
+      // not leave them refused as "the module changed" (found on staging, 31 Oct). The version is read before the
+      // list, so a change between the two reads is refused, never overwritten.
+      if (canManage) await actionRef.current.refreshSource?.();
       const [shareRes, moduleRes] = await Promise.all([
         api.get("/arena-schedule-share", requestConfig),
         canManage
