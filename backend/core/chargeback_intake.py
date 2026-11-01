@@ -178,7 +178,10 @@ async def handle(db, event: Dict[str, Any]) -> Tuple[Optional[str], tuple]:
     if reason:
         await _review(db, dispute, event, reason, payments)
         return None, ("chargeback_review", dispute["id"], reason)
-    if not await recipients(db, payments[0]):
+    # Only before a case exists: a later event for a recorded case is always applied (the dispute
+    # can close after the barn's last manager has gone); _notify then logs that nobody is told.
+    case_exists = await db.dispute_cases.find_one({"id": f"chargeback-{dispute['id']}"}, {"_id": 0, "id": 1})
+    if not case_exists and not await recipients(db, payments[0]):
         await _review(db, dispute, event, "no_issuer_to_notify", payments)
         return None, ("chargeback_review", dispute["id"], "no_issuer_to_notify")
     from core import dispute_cases
@@ -258,27 +261,38 @@ def _is_newer(current: Dict[str, Any], status: str, created: Any) -> bool:
 
 
 async def barn_billing_authority(db, barn_id: str) -> List[str]:
-    """Who may review this barn's invoice finances now (lead, 1 Nov): the same rule as
-    core.barn_grants.has_invoice_authority, management by role and staff the barn has named,
-    applied to each person's role in this barn, current accounts only."""
+    """Who may review this barn's invoice finances now (lead, 1 Nov), resolved exactly as a request
+    is: each person's role in this barn comes from core.active_barn.apply_active_barn (the user
+    row in their home barn; an active facility membership elsewhere), then
+    core.barn_grants.has_invoice_authority (management by role, staff the barn has named). Current
+    adult accounts only."""
+    from fastapi import HTTPException
     from core import barn_grants
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    roles: Dict[str, str] = {}
+    from core.account_memberships import principal_is_current
+    from core.active_barn import apply_active_barn
+    from core.barn_scope import BARN_MANAGEMENT_ROLES, BARN_STAFF_ROLES
+    from core.billing_access import is_minor_account
+    roles = sorted(set(BARN_STAFF_ROLES) | set(BARN_MANAGEMENT_ROLES))  # nobody else can hold invoice authority
+    candidates = set()
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1}) or {}
     if barn.get("owner_user_id"):
-        roles[barn["owner_user_id"]] = "barn_owner"
-    for row in await db.users.find({"barn_id": barn_id}, {"_id": 0, "id": 1, "role": 1}).to_list(500):
-        if row.get("id") and row.get("role"):
-            roles.setdefault(row["id"], row["role"])
-    for row in await db.account_memberships.find({"barn_id": barn_id, "membership_status": "active"},
-                                                 {"_id": 0, "user_id": 1, "role": 1}).to_list(500):
-        if row.get("user_id") and row.get("role"):
-            roles[row["user_id"]] = row["role"]  # the membership is the person's role in this barn
-    people = await db.users.find({"id": {"$in": sorted(roles)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(roles) or 1)
+        candidates.add(barn["owner_user_id"])  # still resolved below: being named owner grants nothing alone
+    for row in await db.users.find({"barn_id": barn_id, "role": {"$in": roles}}, {"_id": 0, "id": 1}).to_list(None):
+        candidates.add(row.get("id"))
+    for row in await db.account_memberships.find(
+            {"barn_id": barn_id, "membership_status": "active", "account_type": "facility",
+             "source": {"$ne": "users_mirror"}, "role": {"$in": roles}}, {"_id": 0, "user_id": 1}).to_list(None):
+        candidates.add(row.get("user_id"))
+    candidates.discard(None)
     out = []
-    for person in people:
-        if principal_is_current(person) and await barn_grants.has_invoice_authority(
-                db, {**person, "barn_id": barn_id, "role": roles[person["id"]]}):
+    for person in await db.users.find({"id": {"$in": sorted(candidates)}}, {"_id": 0}).to_list(None):
+        if not principal_is_current(person) or is_minor_account(person):
+            continue
+        try:
+            await apply_active_barn(db, person, barn_id)  # mutates this copy only, as for a request
+        except HTTPException:
+            continue  # not a member of this barn
+        if await barn_grants.has_invoice_authority(db, person):
             out.append(person["id"])
     return sorted(out)
 

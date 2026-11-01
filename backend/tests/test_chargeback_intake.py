@@ -274,38 +274,52 @@ def test_switched_on_a_subscription_charge_dispute_keeps_its_own_path(monkeypatc
 # ---- Lead, 1 Nov: a barn's invoice tells the barn's current billing authority ----
 
 async def _barn_people(db):
-    """barn-1: its owner; a manager (membership); a groom the barn named for invoices; a groom it did
-    not; a manager whose account ended; and the staff member who issued the invoice, who has left."""
+    """barn-1, resolved as a request would be (core.active_barn): the owner; a manager whose home is
+    another barn, here by facility membership; a groom the barn named for invoices; a groom it did
+    not; a manager whose account ended; the staff member who issued the invoice, since demoted to
+    rider; Bob, a manager here who also accepted a horse_owner invite to his own barn; Alice, a
+    horse_owner here holding a barn_manager invite row for her own barn (which the app ignores);
+    and a minor working student the barn named."""
     await db.barns.insert_one({"id": "barn-1", "owner_user_id": "owner-u"})
-    users = [("owner-u", "barn_owner", "active"), ("manager-u", "rider", "active"), ("groom-named", "groom", "active"),
-             ("groom-plain", "groom", "active"), ("manager-gone", "barn_manager", "disabled"), ("issuer-left", "barn_manager", "active")]
-    await db.users.insert_many([{"id": uid, "role": role, "barn_id": "elsewhere" if uid == "manager-u" else "barn-1",
-                                 "account_status": status} for uid, role, status in users])
+    users = [("owner-u", "barn_owner", "barn-1", {}), ("manager-u", "rider", "elsewhere", {}),
+             ("groom-named", "groom", "barn-1", {}), ("groom-plain", "groom", "barn-1", {}),
+             ("manager-gone", "barn_manager", "barn-1", {"account_status": "disabled"}),
+             ("issuer-left", "rider", "barn-1", {}), ("bob", "barn_manager", "barn-1", {}),
+             ("alice", "horse_owner", "barn-1", {}), ("minor-ws", "working_student", "barn-1", {"minor_status": "minor"})]
+    await db.users.insert_many([{"id": uid, "role": role, "barn_id": home, "account_status": "active", **extra}
+                                for uid, role, home, extra in users])
+    facility = {"membership_status": "active", "account_type": "facility"}
     await db.account_memberships.insert_many([
-        {"user_id": "manager-u", "barn_id": "barn-1", "role": "barn_manager", "membership_status": "active"},
-        {"user_id": "groom-named", "barn_id": "barn-1", "role": "groom", "membership_status": "active"},
-        {"user_id": "issuer-left", "barn_id": "barn-1", "role": "rider", "membership_status": "active"}])  # demoted here
-    await db.barn_privilege_grants.insert_one({"barn_id": "barn-1", "kind": "invoice_authority", "grantee_user_id": "groom-named",
-                                               "status": "active", "id": "g1"})
+        {"user_id": "manager-u", "barn_id": "barn-1", "role": "barn_manager", **facility},
+        {"user_id": "bob", "barn_id": "barn-1", "role": "horse_owner", "source": "invite", **facility},
+        {"user_id": "alice", "barn_id": "barn-1", "role": "barn_manager", "source": "invite", **facility}])
+    await db.barn_privilege_grants.insert_many([
+        {"barn_id": "barn-1", "kind": "invoice_authority", "grantee_user_id": "groom-named", "status": "active", "id": "g1"},
+        {"barn_id": "barn-1", "kind": "invoice_authority", "grantee_user_id": "minor-ws", "status": "active", "id": "g3"}])
+
+
+EXPECTED = ["bob", "groom-named", "manager-u", "owner-u"]
 
 
 def test_a_barn_invoice_chargeback_tells_whoever_holds_the_barns_billing_authority_now(monkeypatch):
     async def check(db):
         await _paid_invoice(db, created_by_user_id="issuer-left", created_by_role="barn_manager", issuer_kind=None)
         await _barn_people(db)
-        assert await C.barn_billing_authority(db, "barn-1") == ["groom-named", "manager-u", "owner-u"]
+        # Bob keeps his home role (manager) despite his own-barn invite row; Alice keeps hers (owner of a
+        # horse) despite hers; the demoted issuer, the disabled manager, the unnamed groom and the minor are out.
+        assert await C.barn_billing_authority(db, "barn-1") == EXPECTED
         status, body = await H.process_event(db, _event("charge.dispute.created", _dispute()))
         assert status == 200 and body["handled"] is True
         case = await db.dispute_cases.find_one({"id": "chargeback-du_1"}, {"_id": 0})
         assert (case["respondent_user_id"], case["respondent_barn_id"]) == ("barn:barn-1", "barn-1")
         told = sorted(n["user_id"] for n in await db.notifications.find({}).to_list(10))
-        assert told == ["groom-named", "manager-u", "owner-u"]  # not the issuer who left, nor staff without authority
+        assert told == EXPECTED  # not the issuer who left, nor staff without authority
         # Resolved at notice time: someone named later is told at the next stage.
         await db.barn_privilege_grants.insert_one({"barn_id": "barn-1", "kind": "invoice_authority",
                                                    "grantee_user_id": "groom-plain", "status": "active", "id": "g2"})
         await H.process_event(db, _event("charge.dispute.closed", _dispute(status="won"), created=NOW + timedelta(days=9)))
         closed = sorted(n["user_id"] for n in await db.notifications.find({"id": {"$regex": "externally_confirmed"}}).to_list(10))
-        assert closed == ["groom-named", "groom-plain", "manager-u", "owner-u"]
+        assert closed == sorted(EXPECTED + ["groom-plain"])
     _scenario(check, monkeypatch)
 
 
@@ -325,4 +339,21 @@ def test_a_barn_with_nobody_holding_billing_authority_keeps_the_chargeback_for_r
         await H.process_event(db, _event("charge.dispute.created", _dispute()))
         assert (await db[C.REVIEWS].find_one({"_id": "du_1"}))["reason"] == "no_issuer_to_notify"
         assert await db.dispute_cases.count_documents({}) == 0
+    _scenario(check, monkeypatch)
+
+
+def test_a_later_event_for_a_recorded_case_is_applied_after_the_last_authority_has_gone(monkeypatch):
+    """Review of #885: the empty-set check is for a new case only. A dispute can close after the
+    barn's last manager has left; the case still follows it (nobody is told; logged)."""
+    async def check(db):
+        await _paid_invoice(db, created_by_user_id="mgr", created_by_role="barn_manager", issuer_kind=None)
+        await db.barns.insert_one({"id": "barn-1"})
+        await db.users.insert_one({"id": "mgr", "role": "barn_manager", "barn_id": "barn-1", "account_status": "active"})
+        await H.process_event(db, _event("charge.dispute.created", _dispute()))
+        assert (await db.dispute_cases.find_one({"id": "chargeback-du_1"}))["status"] == "received"
+        await db.users.update_one({"id": "mgr"}, {"$set": {"account_status": "disabled"}})
+        await H.process_event(db, _event("charge.dispute.closed", _dispute(status="lost"), created=NOW + timedelta(days=60)))
+        case = await db.dispute_cases.find_one({"id": "chargeback-du_1"})
+        assert (case["status"], case["processor"]["status"]) == ("externally_confirmed", "lost")
+        assert await db[C.REVIEWS].count_documents({}) == 0
     _scenario(check, monkeypatch)
