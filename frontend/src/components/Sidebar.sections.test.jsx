@@ -39,7 +39,11 @@ test("the founder's three choices start at the recommended defaults", () => {
 
 test.each(Object.keys(ACTORS))("%s keeps exactly its menu: every link is there, and all show once the headers are open", async (name) => {
   mockActor = actor(name);
+  const errors = jest.spyOn(console, "error");
   draw();
+  // Sections may hold two entries for one destination: every row still has its own key.
+  expect(errors.mock.calls.filter(([message]) => String(message).includes("same key"))).toEqual([]);
+  errors.mockRestore();
   const sections = getRoleNavigation(mockActor);
   const expected = sections.flatMap((section) => section.items.map((item) => item.to)).sort();
   expect(hrefs(screen.getAllByRole("link", { hidden: true }))).toEqual(expected);
@@ -118,6 +122,17 @@ test("Escape inside open options closes them and returns focus to the header", a
   await userEvent.keyboard("{Escape}");
   expect(header).toHaveAttribute("aria-expanded", "false");
   expect(header).toHaveFocus();
+});
+
+test("inside the mobile drawer, Escape is left to the drawer and the section stays open", async () => {
+  mockActor = actor("barn_manager");
+  render(<MemoryRouter initialEntries={["/somewhere-unlisted"]}><div role="dialog"><Sidebar /></div></MemoryRouter>);
+  const header = sectionHeader("Operations");
+  await userEvent.click(header);
+  within(document.getElementById(header.getAttribute("aria-controls"))).getAllByRole("link")[0].focus();
+  await userEvent.keyboard("{Escape}");
+  expect(header).toHaveAttribute("aria-expanded", "true");
+  expect(JSON.parse(window.localStorage.getItem(navStorageKey(mockActor)))).toEqual(["Operations"]);
 });
 
 test("following a link still closes the mobile drawer", async () => {

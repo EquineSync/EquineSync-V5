@@ -161,6 +161,8 @@ export default function Sidebar({ onNavigate }) {
   };
   const closeFromPanel = (event, label) => {
     if (event.key !== "Escape") return;
+    // In the mobile drawer Escape closes the drawer itself (its dialog listens first); the section stays as it was.
+    if (event.currentTarget.closest('[role="dialog"]')) return;
     if (label !== currentSection) toggle(label);
     headerRefs.current[label]?.focus();
   };
@@ -219,6 +221,7 @@ export default function Sidebar({ onNavigate }) {
               id={panelId}
               hidden={!open}
               ref={(el) => { panelRefs.current[sec.label] = el; }}
+              role="list"
               onKeyDown={(event) => closeFromPanel(event, sec.label)}
               data-testid={`${panelId}-panel`}
               className={`list-none mt-1 mb-2 mx-1 p-1.5 rounded-xl ${tone} space-y-0.5`}
@@ -227,7 +230,7 @@ export default function Sidebar({ onNavigate }) {
               const Icon = ICONS[item.icon] || LayoutDashboard;
               const isActive = item === activeItem;
               return (
-                <li key={`${sec.label}:${item.to}`}>
+                <li key={`${sec.label}:${item.label}:${item.to}`}>
                 <Link
                   key={`${sec.label}:${item.label}:${item.to}`}
                   to={item.to}
