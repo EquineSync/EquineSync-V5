@@ -65,7 +65,7 @@ export default function RiderAssessments() {
     <PageHeader eyebrow="Program" title="Rider assessments"
       subtitle="Sign what a rider showed against the barn's rubric. A record is never edited: a correction is a new version with a reason." />
     {!rubric ? <p role="status">Loading the rubric…</p> : <>
-      <label className="block text-[12px] text-equine-platinum/70 mb-5 max-w-md">Rider
+      <label className="block text-[12px] text-equine-inkMuted mb-5 max-w-md">Rider
         <select className={input} value={riderId} onChange={(e) => { selected.current = e.target.value; setRiderId(e.target.value); load(e.target.value); }} data-testid="assessment-rider">
           <option value="">Choose a rider</option>
           {riders.map((r) => <option key={r.id} value={r.id}>{r.full_name}</option>)}
@@ -87,7 +87,7 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
       <h2 className="font-display text-2xl text-equine-ivory">Standing</h2>
       {view.standing.length === 0 ? <p className="mt-2 text-[13px]">Nothing assessed yet.</p> : <ul className="mt-2 space-y-1 text-[13px]">
         {view.standing.map((s) => <li key={`${s.discipline}-${s.level}`} data-testid={`standing-${s.discipline}-${s.level}`}>
-          {disciplineLabel(s.discipline)} level {s.level}: {s.achieved ? `Achieved, ${dayLabel(s.achieved_on)}` : `Not yet (${s.secure_days.length} of 2 secure days)`}
+          {disciplineLabel(s.discipline)} level {s.level}: {s.achieved ? `Achieved, ${dayLabel(s.achieved_on)}` : "Not yet"}
           {s.phases_not_yet_achieved?.length ? ` · needs ${s.phases_not_yet_achieved.map(disciplineLabel).join(", ")}` : ""}
         </li>)}</ul>}
     </Card>
@@ -98,7 +98,7 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
       {current.length === 0 ? <p className="mt-2 text-[13px]">No assessments yet.</p> : <ul className="mt-2 space-y-4">
         {current.map((a) => <li key={a.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`assessment-${a.id}`}>
           <p className="text-equine-ivory">{disciplineLabel(a.discipline)} level {a.level}, {dayLabel(a.date)}{a.height_cm ? ` · ${a.height_cm} cm` : ""}</p>
-          <p className="text-[12px] text-equine-platinum/60">{a.assessor_name || "Assessor"}{a.version > 1 ? ` · version ${a.version}: ${a.correction_reason}` : ""}</p>
+          <p className="text-[12px] text-equine-inkMuted">{a.assessor_name || "Assessor"}{a.version > 1 ? ` · version ${a.version}: ${a.correction_reason}` : ""}</p>
           <ul className="mt-1 text-[13px]">{a.criteria.map((c) => <li key={c.index}>{c.text}: {RATING_LABELS[c.rating]}{c.note ? `. ${c.note}` : ""}</li>)}</ul>
           {correcting === a.id
             ? <CorrectForm record={a} onDone={(message = "") => { setCorrecting(null); setNotice(message); reload(); }}
@@ -107,7 +107,7 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
         </li>)}
       </ul>}
       {view.capped && <p className="mt-2 text-[12px]">Only the most recent records are listed.</p>}
-      <p className="mt-3 text-[12px] text-equine-platinum/60">{view.note}</p>
+      <p className="mt-3 text-[12px] text-equine-inkMuted">{view.note}</p>
     </Card>
   </div>;
 }
@@ -165,7 +165,7 @@ function RecordForm({ rubric, horses, riderId, onSaved, requestConfig }) {
     </div>
     {levelRow && <div className="mt-4"><Ratings criteria={levelRow.criteria} ratings={ratings} setRatings={setRatings} /></div>}
     {discipline && rubric.eventing_rule && discipline === "eventing" && <p className="mt-2 text-[12px]">{rubric.eventing_rule}</p>}
-    <p className="mt-3 text-[12px] text-equine-platinum/60">{rubric.achieved_rule}</p>
+    <p className="mt-3 text-[12px] text-equine-inkMuted">{rubric.achieved_rule}</p>
     <button type="button" className="btn-primary mt-3" disabled={!ready || busy} onClick={save}>Sign assessment</button>
     {message && <p role="status" className="mt-2 text-[13px]">{message}</p>}
   </Card>;

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useInRouterContext, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api, fmtDate, activeBarn } from "../lib/api";
 import usePrivateAttachments from "../hooks/usePrivateAttachments";
@@ -15,7 +16,44 @@ export default function Messaging() {
   const { user } = useAuth();
   return <MessagingWorkspace key={JSON.stringify([user?.id, activeBarn?.get?.() || user?.barn_id, user?.role])} user={user} />;
 }
+// FF-28-R001: /messaging?conversation=<id> (a bell notice's link) opens that
+// conversation above the inbox: the message and its replies, each under the
+// inbox's own rule (GET /messages/{id}/conversation). Shown only where the
+// page runs in the router, which the app always does. A locked session
+// (protected-draft onLock) clears it with the inbox and reads nothing more.
+function OpenConversation({ requestContext, refresh, sealed, renderMessage }) {
+  const [params] = useSearchParams();
+  const id = params.get("conversation");
+  const [state, setState] = useState({ id: null, status: "idle", messages: [] });
+  const heading = useRef(null);
+  useEffect(() => {
+    if (!id || sealed) { setState({ id: null, status: "idle", messages: [] }); return undefined; }
+    let live = true;
+    setState(current => current.id === id ? current : { id, status: "loading", messages: [] });
+    api.get(`/messages/${encodeURIComponent(id)}/conversation`, requestContext)
+      .then(r => { if (live) setState({ id, status: "ready", messages: Array.isArray(r.data?.messages) ? r.data.messages : [] }); })
+      .catch(() => { if (live) setState({ id, status: "unavailable", messages: [] }); });
+    return () => { live = false; };
+  }, [id, requestContext, refresh, sealed]);
+  useEffect(() => { if (state.status === "ready" || state.status === "unavailable") heading.current?.focus(); }, [state.id, state.status]);
+  if (!id || sealed) return null;
+  return (
+    <Card className="mb-6" data-testid="message-conversation">
+      <div className="flex items-center justify-between gap-3 mb-2">
+        <h2 ref={heading} tabIndex={-1} className="font-display text-2xl focus:outline-none">Conversation</h2>
+        <Link to="/messaging" className="text-[12px] underline" data-testid="message-conversation-close">Show all messages</Link>
+      </div>
+      {state.status === "loading" && <p className="text-[13px] text-equine-platinum/60" data-testid="message-conversation-loading">Opening the conversation…</p>}
+      {state.status === "unavailable" && <p role="status" className="text-[13px]" data-testid="message-conversation-unavailable">This conversation is not available here. It may be in another barn, or no longer shared with you.</p>}
+      {state.status === "ready" && state.messages.map(m => renderMessage(m, "conversation-"))}
+    </Card>
+  );
+}
+
 function MessagingWorkspace({ user }) {
+  const inRouter = useInRouterContext();
+  const [refresh, setRefresh] = useState(0);
+  const [sealed, setSealed] = useState(0);
   const [messages, setMessages] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
   const [recipientsReady, setRecipientsReady] = useState(true);
@@ -36,7 +74,7 @@ function MessagingWorkspace({ user }) {
     onLeaveSubmit: () => send(),
     command: (request_id, requestContext) => api.post("/messages", { ...form, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext),
     receiptPath: id => `/messages/send-receipts/${id}`,
-    onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); },
+    onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); setSealed(n => n + 1); },
     onError: err => { if (form.horse_id && [403, 404, 409].includes(err?.response?.status)) setRecipientRefresh(value => value + 1); const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : detail?.message || "The message could not be sent."); },
     onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; load(); },
   });
@@ -59,6 +97,8 @@ function MessagingWorkspace({ user }) {
     return api.get("/messages", requestContext).then(r => { if (version === generation.current) setMessages(Array.isArray(r.data) ? r.data : []); });
   }, [requestContext]);
   useEffect(() => { load(); }, [load]);
+  // After an acknowledgment or a correction, the open conversation reads again too.
+  const reload = useCallback(() => { setRefresh(n => n + 1); return load(); }, [load]);
 
   const send = async (e) => {
     e?.preventDefault();
@@ -86,7 +126,7 @@ function MessagingWorkspace({ user }) {
 
   const acknowledge = async (m) => {
     const version = generation.current;
-    try { await api.post(`/messages/${m.id}/read`, undefined, draft.requestContext); if (version === generation.current) load(); }
+    try { await api.post(`/messages/${m.id}/read`, undefined, draft.requestContext); if (version === generation.current) reload(); }
     catch (err) { if (version === generation.current) toast.error(err?.response?.data?.detail || "Could not acknowledge."); }
   };
   const openAttachment = async (m, a) => {
@@ -104,9 +144,37 @@ function MessagingWorkspace({ user }) {
   const ackedByMe = (m) => (m.read_by || []).some((r) => r.user_id === user?.id && ackedVersion(r) >= (m.correction_version || 1));
   const readLabel = (m, r) => ackedVersion(r) < (m.correction_version || 1) ? `${r.name} (an earlier version)` : r.name;
 
+  const renderMessage = (m, scope = "") => (
+    <div key={`${scope}${m.id}`} className="py-4 hairline" data-testid={`${scope}message-row-${m.id}`}>
+      <div className="flex items-center justify-between mb-1">
+        <div className="text-equine-ivory">{m.subject}</div>
+        <StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill>
+      </div>
+      <div className="text-[12.5px] text-equine-platinum/60">From {typeof m.from_name === "string" && m.from_name.trim() ? m.from_name.trim() : "Member"} · {fmtDate(m.created_at)}</div>
+      <div className="text-equine-silver/80 text-[14px] mt-2">{m.body}</div>
+      <CorrectionLineage versions={m.correction_versions} correctedAt={m.corrected_at} formatTime={fmtDate} testId={`${scope}message-lineage-${m.id}`} />
+      {correcting === `${scope}${m.id}` && <MessageCorrectionEditor message={m} post={(path, body) => api.post(path, body, draft.requestContext)}
+        onSaved={() => { setCorrecting(null); reload(); }} onStale={reload} onCancel={() => setCorrecting(null)} />}
+      {(m.attachments || []).length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2" data-testid={`${scope}message-attachments-${m.id}`}>
+          {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-lilac">{a.filename}</button>)}
+        </div>
+      )}
+      <div className="mt-2 flex items-center justify-between gap-3 flex-wrap">
+        <div className="text-[12px] text-equine-platinum/50" data-testid={`${scope}message-read-by-${m.id}`}>
+          {(m.read_by || []).length > 0 ? `Read by ${m.read_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
+        </div>
+        {!mine(m) && !ackedByMe(m) && <button type="button" onClick={() => acknowledge(m)} data-testid={`${scope}message-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Acknowledge</button>}
+        {!mine(m) && ackedByMe(m) && <span className="text-[12px] text-equine-sage" data-testid={`${scope}message-acked-${m.id}`}>Acknowledged</span>}
+        {m.can_correct === true && correcting !== `${scope}${m.id}` && <button type="button" onClick={() => setCorrecting(`${scope}${m.id}`)} data-testid={`${scope}message-correct-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Correct</button>}
+      </div>
+    </div>
+  );
+
   return (
     <div data-testid="messaging-page">
       <PageHeader eyebrow="Communication" title="Messaging" subtitle="Internal messages and announcements with role-based visibility." />
+      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-1">
@@ -151,32 +219,7 @@ function MessagingWorkspace({ user }) {
 
         <Card className="lg:col-span-2">
           <h2 className="font-display text-2xl mb-4">Inbox</h2>
-          {messages.map((m) => (
-            <div key={m.id} className="py-4 hairline">
-              <div className="flex items-center justify-between mb-1">
-                <div className="text-equine-ivory">{m.subject}</div>
-                <StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill>
-              </div>
-              <div className="text-[12.5px] text-equine-platinum/60">From {typeof m.from_name === "string" && m.from_name.trim() ? m.from_name.trim() : "Member"} · {fmtDate(m.created_at)}</div>
-              <div className="text-equine-silver/80 text-[14px] mt-2">{m.body}</div>
-              <CorrectionLineage versions={m.correction_versions} correctedAt={m.corrected_at} formatTime={fmtDate} testId={`message-lineage-${m.id}`} />
-              {correcting === m.id && <MessageCorrectionEditor message={m} post={(path, body) => api.post(path, body, draft.requestContext)}
-                onSaved={() => { setCorrecting(null); load(); }} onStale={load} onCancel={() => setCorrecting(null)} />}
-              {(m.attachments || []).length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-2" data-testid={`message-attachments-${m.id}`}>
-                  {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`message-attachment-${a.id}`} className="text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-lilac">{a.filename}</button>)}
-                </div>
-              )}
-              <div className="mt-2 flex items-center justify-between gap-3 flex-wrap">
-                <div className="text-[12px] text-equine-platinum/50" data-testid={`message-read-by-${m.id}`}>
-                  {(m.read_by || []).length > 0 ? `Read by ${m.read_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
-                </div>
-                {!mine(m) && !ackedByMe(m) && <button type="button" onClick={() => acknowledge(m)} data-testid={`message-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Acknowledge</button>}
-                {!mine(m) && ackedByMe(m) && <span className="text-[12px] text-equine-sage" data-testid={`message-acked-${m.id}`}>Acknowledged</span>}
-                {m.can_correct === true && correcting !== m.id && <button type="button" onClick={() => setCorrecting(m.id)} data-testid={`message-correct-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Correct</button>}
-              </div>
-            </div>
-          ))}
+          {messages.map((m) => renderMessage(m))}
         </Card>
       </div>
     </div>

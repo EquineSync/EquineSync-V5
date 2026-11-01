@@ -310,8 +310,17 @@ def test_another_barns_staff_cannot_confirm_delivery(on):
 
 
 def _minor_owner(owner_id="owner-1", guardians=("parent-1",)):
+    """A minor owner whose guardians are verified: each holds a guardian link that stands (active, scoped, same barn)."""
     async def resolve(db_, *, barn_id, user_ids):
-        return [{"user_id": owner_id, "guardian_user_ids": list(guardians)}] if owner_id in list(user_ids) else []
+        if owner_id not in list(user_ids):
+            return []
+        sp = f"sp-{owner_id}"
+        if not await db_.student_profiles.find_one({"id": sp}):
+            db_.seed("student_profiles", [{"id": sp, "barn_id": BARN, "user_id": owner_id}])
+            db_.seed("guardian_links", [{"id": f"gl-{sp}-{g}", "student_profile_id": sp, "guardian_user_id": g,
+                                         "barn_id": BARN, "status": "active", "authority_scopes": ["COMMUNICATION"]}
+                                        for g in guardians])
+        return [{"user_id": owner_id, "student_profile_id": sp, "guardian_user_ids": list(guardians)}]
     return resolve
 
 
