@@ -554,14 +554,19 @@ export default function Signup() {
 
   return (
     <div className="min-h-screen w-full bg-equine-navyDeep text-white font-sans" data-testid="signup-page">
-      <header className="px-6 md:px-12 py-6 max-w-5xl mx-auto flex items-center justify-between">
-        <Logo onNavy />
+      <header className="px-6 md:px-12 py-6 max-w-5xl mx-auto flex items-center justify-end">
         <Link to="/" className="text-[12px] tracking-wide text-white/60 hover:text-white" data-testid="signup-back-landing">
           ← Back to home
         </Link>
       </header>
 
       <div className="max-w-2xl mx-auto px-6 pb-20">
+        {/* Primary Logo: reassurance at the point where people hand over
+            account details. The header's compact lockup is dropped rather than
+            kept alongside it, so the page carries a single mark. */}
+        <div className="mb-10 flex justify-center">
+          <Logo onNavy variant="stacked" align="center" size={132} wordmarkSize={32} taglineSize={16} />
+        </div>
         {/* Step indicator */}
         <div className="flex items-center justify-between mb-10" data-testid="signup-step-indicator">
           {STEPS.map((label, i) => (

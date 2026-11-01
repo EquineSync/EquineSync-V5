@@ -10,38 +10,48 @@ import {
 import { api } from "../lib/api";
 import LeadForm from "../components/LeadForm";
 import { PUBLIC_CAPABILITY_MATRIX } from "../lib/businessWorkflow";
+import heroJpg from "../assets/landing/hero.jpg";
+import heroWebp from "../assets/landing/hero.webp";
+import ownerJpg from "../assets/landing/owner.jpg";
+import ownerWebp from "../assets/landing/owner.webp";
+import barnJpg from "../assets/landing/barn.jpg";
+import barnWebp from "../assets/landing/barn.webp";
+import providerJpg from "../assets/landing/provider.jpg";
+import providerWebp from "../assets/landing/provider.webp";
+import trainerJpg from "../assets/landing/trainer.jpg";
+import trainerWebp from "../assets/landing/trainer.webp";
 
 const ROLE_CARDS = [
   {
     id: "horse_owner",
     label: "Individual Horse Owner",
     blurb: "Build a horse ledger and passport with care records, appointments, documents, reminders, and shared updates.",
-    image:
-      "https://images.unsplash.com/photo-1600715151005-e6d44b9ef840?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NTN8MHwxfHNlYXJjaHwzfHxsdXh1cnklMjBlcXVlc3RyaWFuJTIwaG9yc2UlMjByaWRlcnxlbnwwfHx8fDE3ODEzNDE1NDl8MA&ixlib=rb-4.1.0&q=85",
+    image: ownerJpg,
+    imageWebp: ownerWebp,
     span: "md:col-span-3",
   },
   {
     id: "barn_owner",
     label: "Barn Owner / Manager",
     blurb: "Run a facility workspace for horses, stalls, staff tasks, owner updates, billing, and records.",
-    image:
-      "https://images.unsplash.com/photo-1576692192914-9abed71b3ef9?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODF8MHwxfHNlYXJjaHwxfHxtb2Rlcm4lMjBob3JzZSUyMGJhcm58ZW58MHx8fHwxNzgxMzQxNTQ5fDA&ixlib=rb-4.1.0&q=85",
+    image: barnJpg,
+    imageWebp: barnWebp,
     span: "md:col-span-3",
   },
   {
     id: "service_provider",
     label: "Service Provider",
     blurb: "Create a reviewed profile for vet, farrier, bodywork, and care services with scoped client access.",
-    image:
-      "https://images.unsplash.com/photo-1649127616601-6f0a3ea26eae?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2Njl8MHwxfHNlYXJjaHwxfHxlcXVlc3RyaWFuJTIwZmFycmllcnxlbnwwfHx8fDE3ODEzNDE1NjF8MA&ixlib=rb-4.1.0&q=85",
+    image: providerJpg,
+    imageWebp: providerWebp,
     span: "md:col-span-2",
   },
   {
     id: "trainer",
     label: "Trainer",
     blurb: "Start with reviewed trainer intake, assigned-horse visibility, training notes, plans, and lesson workflows.",
-    image:
-      "https://images.unsplash.com/photo-1594768816441-1dd241ffaa67?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxOTB8MHwxfHNlYXJjaHwxfHxlcXVlc3RyaWFuJTIwdHJhaW5lcnxlbnwwfHx8fDE3ODEzNDE1NDl8MA&ixlib=rb-4.1.0&q=85",
+    image: trainerJpg,
+    imageWebp: trainerWebp,
     span: "md:col-span-2",
   },
 ];
@@ -350,12 +360,30 @@ export default function Landing() {
 
       {/* Hero */}
       <section className="relative overflow-hidden min-h-[75vh] flex flex-col justify-center">
-        <img
-          src="https://images.unsplash.com/photo-1550785330-003a9afa3bd9?auto=format&fit=crop&w=2400&q=85"
-          alt="Equestrian"
-          className="absolute inset-0 w-full h-full object-cover opacity-45"
-        />
-        <div className="absolute inset-0 bg-gradient-to-b from-equine-navyDeep/90 via-equine-navy/68 to-equine-navyDeep/92" />
+        {/* Decorative: the headline carries the meaning, so alt is empty. */}
+        <picture className="contents">
+          <source srcSet={heroWebp} type="image/webp" />
+          <img src={heroJpg} alt="" className="absolute inset-0 w-full h-full object-cover" />
+        </picture>
+        {/* Two scrims instead of one flat veil. The vertical layer keeps the
+            top and bottom edges legible; the horizontal layer lays a dark bed
+            under the text column so the photograph can stay open on the right.
+            The horizontal layer only falls away to transparent from `lg` up:
+            below that the headline and paragraph span nearly the full width,
+            with no open side to give back, so it stays a near-even 0.76 veil.
+            `lg` and not `md` because at 768px the paragraph still reaches 93%
+            of the width and the falloff left it at 3.92:1. The 80% stop is
+            deliberate too - at 1024px the text reaches 78%, where a 62% stop
+            measured 3.63:1.
+            Measured in the browser over the real glyph rectangles, worst case
+            per breakpoint (375 / 1024 / 1440): eyebrow 5.02/6.32/6.13,
+            headline 8.87/9.33/9.74, accent phrase 4.22/4.93/4.88, body
+            5.20/6.27/6.26 - all clearing AA, where the single flat veil this
+            replaces left the body paragraph at 4.22:1 on desktop and 3.16:1 on
+            a phone. Photo transmission near the right edge rises from 14%
+            everywhere to 57-84% at 1440. */}
+        <div className="absolute inset-0 bg-gradient-to-b from-equine-navyDeep/[0.35] via-equine-navyDeep/[0.05] to-equine-navyDeep/[0.53]" />
+        <div className="absolute inset-0 bg-gradient-to-r from-equine-navyDeep/[0.93] via-equine-navyDeep/[0.76] lg:via-equine-navyDeep/[0.80] via-[62%] lg:via-[80%] to-equine-navyDeep/[0.76] lg:to-transparent" />
         <div className="relative max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-28">
           <div className="max-w-3xl">
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-6">
@@ -409,10 +437,10 @@ export default function Landing() {
       </section>
 
       {/* Product suite */}
-      <section className="border-b border-white/10 bg-equine-paper text-equine-ink">
+      <section className="border-b border-equine-hairline bg-equine-tertiary text-equine-ink">
         <div className="max-w-7xl mx-auto px-6 md:px-12 py-20">
           <div className="max-w-3xl mb-12">
-            <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderDeep font-semibold mb-4">
+            <div className="text-[11px] tracking-[0.28em] uppercase text-equine-navy font-semibold mb-4">
               What <span className="normal-case">EquineSync</span> Offers
             </div>
             <h2 className="es-hero text-4xl md:text-5xl font-medium text-equine-ink">
@@ -428,9 +456,9 @@ export default function Landing() {
             {PRODUCT_AREAS.map((area) => (
               <div
                 key={area.title}
-                className="rounded-2xl border border-equine-cloud bg-white p-6 shadow-[0_18px_55px_-42px_rgba(35,39,52,0.65)]"
+                className="rounded-2xl border border-equine-hairline bg-white p-6 shadow-[0_18px_55px_-42px_rgba(35,39,52,0.65)]"
               >
-                <area.Icon className="w-5 h-5 text-equine-lavenderDeep mb-5" strokeWidth={1.6} />
+                <area.Icon className="w-5 h-5 text-equine-navy mb-5" strokeWidth={1.6} />
                 <h3 className="font-display text-2xl text-equine-ink">{area.title}</h3>
                 <p className="mt-3 text-[13.5px] leading-relaxed text-equine-inkMuted">{area.body}</p>
               </div>
@@ -488,14 +516,34 @@ export default function Landing() {
               className={`group relative overflow-hidden text-left ${card.span} col-span-1 bg-equine-navy/60 hover:bg-equine-navy border border-white/5 hover:border-equine-lavenderSoft/40 transition-all duration-500 rounded-2xl min-h-[280px] flex flex-col justify-end p-6 md:p-7`}
               data-testid={`role-card-${card.id}`}
             >
-              <img
-                src={card.image}
-                alt={card.label}
-                className="absolute inset-0 w-full h-full object-cover opacity-30 group-hover:opacity-45 group-hover:scale-105 transition-all duration-700"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-equine-navyDeep via-equine-navyDeep/40 to-transparent" />
+              <picture className="contents">
+                <source srcSet={card.imageWebp} type="image/webp" />
+                <img
+                  src={card.image}
+                  alt=""
+                  className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"
+                />
+              </picture>
+              {/* Bottom-weighted scrim: a dark bed under the caption, clearing
+                  to 12% at the top so the photograph reads. The previous
+                  fully opaque `from-equine-navyDeep` stop hid the photograph
+                  completely along the bottom of every card. Tuned against the
+                  narrowest case, a 208px card at 768px wide, which crops these
+                  landscape photographs hardest; measured over all four images
+                  at 375 / 768 / 1024 / 1440 the labels and captions clear AA
+                  at every one. */}
+              <div className="absolute inset-0 bg-gradient-to-t from-equine-navyDeep/[0.98] via-equine-navyDeep/[0.91] via-[60%] to-equine-navyDeep/[0.12]" />
+              {/* Square brand mark as a quiet texture behind the caption.
+                  Decorative, so it is hidden from assistive technology and
+                  takes no pointer events. */}
+              <div className="pointer-events-none absolute bottom-5 right-5 opacity-10" aria-hidden="true">
+                <Logo variant="icon" tone="dark" size={64} linkTo={null} />
+              </div>
               <div className="relative">
-                <div className="font-display text-2xl md:text-3xl text-white group-hover:text-equine-lavenderSoft transition-colors">
+                {/* 24px until `lg`: between 768 and 1023 a md:col-span-2 card is only
+                    208px wide, where a 30px label wrapped to three lines and
+                    climbed into the light top of the scrim. */}
+                <div className="font-display text-2xl lg:text-3xl text-white group-hover:text-equine-lavenderSoft transition-colors">
                   {card.label}
                 </div>
                 <div className="mt-2 text-[13.5px] text-white/65 leading-relaxed max-w-xs">{card.blurb}</div>
@@ -684,6 +732,11 @@ export default function Landing() {
 
       {/* Footer */}
       <footer className="border-t border-white/10 py-10 px-6 md:px-12">
+        {/* Primary Logo closes the page the way the header opens it. Unlinked:
+            the header already carries the home link, and this is a sign-off. */}
+        <div className="max-w-7xl mx-auto mb-8 flex justify-center">
+          <Logo onNavy variant="stacked" align="center" size={120} wordmarkSize={30} taglineSize={15} linkTo={null} />
+        </div>
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-[12px] tracking-wide text-white/40">
           <div>© EquineSync · Built by horse owners and equestrians for the people and facilities who care for horses</div>
           <div className="flex gap-6">
