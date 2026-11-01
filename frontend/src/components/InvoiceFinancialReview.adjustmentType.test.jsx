@@ -1,0 +1,101 @@
+// FF-34-R001: the adjustment type is chosen explicitly, and its monetary and nonmonetary
+// effect is shown before it can be confirmed.
+import React from "react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import InvoiceFinancialReview from "./InvoiceFinancialReview";
+import { api } from "../lib/api";
+
+const mockExecute = jest.fn(), mockSetError = jest.fn();
+const mockCapture = () => () => true, mockRequestConfig = { _expectedUser: "issuer" };
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() } }));
+jest.mock("../hooks/useFinanceEditor", () => ({ __esModule: true, default: () => (
+  { locked: false, disabled: false, capture: mockCapture, requestConfig: mockRequestConfig, execute: mockExecute, setError: mockSetError }) }));
+jest.mock("./FinanceRecovery", () => () => null);
+jest.mock("./InvoiceFinancialEvidence", () => () => null);
+
+const invoice = { id: "inv", owner_id: "owner", status: "open" };
+const ledger = { has_ledger: true, projection: { issued_amount_cents: 10000, remaining_service_amount_cents: 10000, currency: "USD" },
+  entries: [{ id: "pay-1", kind: "external_payment", amount_cents: 4000, currency: "USD", evidence_reference: "check-40" }] };
+const creditEffect = cents => ({ kind: "credit", amount_cents: cents, currency: "USD", moves_money: false, preview_token: `token-${cents}`,
+  effect: "Applies a credit, reducing what the payer owes. It is not cash received.",
+  external_funds: "EquineSync moves no money. This is a bookkeeping credit.", status_before: "open", status_after: cents === 6000 ? "paid" : "open",
+  before: { remaining_service_cents: 6000, returned_fee_due_cents: 0 }, after: { remaining_service_cents: 6000 - cents, returned_fee_due_cents: 0 } });
+
+let previews;
+beforeEach(() => {
+  jest.clearAllMocks();
+  previews = [];
+  api.get.mockImplementation(async (url, config) => {
+    if (url.endsWith("historical-disclosures")) return { data: [] };
+    if (url.endsWith("financial-adjustment-preview")) {
+      previews.push(config.params);
+      if (config.params.amount_cents === "999999") throw { response: { status: 409, data: { detail: "Allocations exceed the issued obligation or available fee." } } };
+      return { data: creditEffect(Number(config.params.amount_cents)) };
+    }
+    return { data: ledger };
+  });
+});
+const form = () => within(screen.getByLabelText("Adjustment type").closest("form"));
+const confirm = () => screen.getByLabelText("I reviewed this amount and its exact supporting record.");
+
+test("no adjustment type is preselected, and nothing can be recorded until one is chosen", async () => {
+  render(<InvoiceFinancialReview invoice={invoice} />);
+  expect(await screen.findByLabelText("Adjustment type")).toHaveValue("");
+  expect(screen.queryByLabelText("Payment method")).toBeNull();
+  expect(confirm()).toBeDisabled();
+  expect(form().getByRole("button", { name: "Record adjustment" })).toBeDisabled();
+  fireEvent.submit(screen.getByLabelText("Adjustment type").closest("form"));
+  expect(mockSetError).toHaveBeenCalledWith("Choose the adjustment type.");
+  expect(previews).toEqual([]);
+  expect(mockExecute).not.toHaveBeenCalled();
+});
+
+test("a chosen credit shows what it records, that no money moves, and the balance before and after, before it can be confirmed", async () => {
+  render(<InvoiceFinancialReview invoice={invoice} />);
+  await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "credit");
+  expect(confirm()).toBeDisabled();  // nothing previewed yet
+  await userEvent.type(form().getByLabelText("Amount in cents"), "2500");
+  const effect = await screen.findByTestId("adjustment-effect-inv");
+  expect(effect).toHaveTextContent("Applies a credit, reducing what the payer owes. It is not cash received. EquineSync moves no money.");
+  expect(effect).toHaveTextContent("Remaining service amount: 60.00 → 35.00 USD");
+  expect(previews.at(-1)).toEqual({ kind: "credit", amount_cents: "2500", related_entry_id: undefined, credit_note_id: undefined, evidence_reference: undefined });
+  await userEvent.type(form().getByLabelText("Evidence reference"), "credit-memo-7");
+  await userEvent.type(form().getByLabelText("Reason"), "Agreed goodwill credit");
+  await userEvent.click(confirm());
+  await userEvent.click(form().getByRole("button", { name: "Record adjustment" }));
+  expect(mockExecute).toHaveBeenCalledWith("adjust", expect.objectContaining({ target_id: "inv",
+    payload: expect.objectContaining({ kind: "credit", amount_cents: 2500, preview_token: "token-2500", confirmed: true }) }));
+});
+
+test("a change after the preview clears the confirmation, and the new amount is previewed with its status change", async () => {
+  render(<InvoiceFinancialReview invoice={invoice} />);
+  await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "credit");
+  await userEvent.type(form().getByLabelText("Amount in cents"), "2500");
+  await screen.findByText(/60.00 → 35.00/);
+  await userEvent.click(confirm());
+  expect(confirm()).toBeChecked();
+  fireEvent.change(form().getByLabelText("Amount in cents"), { target: { value: "6000" } });
+  expect(confirm()).not.toBeChecked();
+  expect(await screen.findByTestId("adjustment-effect-inv")).toHaveTextContent("60.00 → 0.00 USD · Invoice becomes paid");
+  expect(previews.at(-1).amount_cents).toBe("6000");
+});
+
+test("an adjustment the API would refuse shows why and cannot be confirmed", async () => {
+  render(<InvoiceFinancialReview invoice={invoice} />);
+  await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "credit");
+  await userEvent.type(form().getByLabelText("Amount in cents"), "999999");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Allocations exceed the issued obligation or available fee.");
+  expect(screen.queryByTestId("adjustment-effect-inv")).toBeNull();
+  expect(confirm()).toBeDisabled();
+});
+
+test("a refund is previewed only once its original payment is chosen", async () => {
+  render(<InvoiceFinancialReview invoice={invoice} />);
+  await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "external_refund");
+  await userEvent.type(form().getByLabelText("Amount in cents"), "1000");
+  expect(screen.getByText("Enter the amount and the original payment to see this adjustment's effect.")).toBeInTheDocument();
+  expect(previews).toEqual([]);
+  await userEvent.selectOptions(form().getByLabelText("Original payment allocation"), "pay-1");
+  await waitFor(() => expect(previews.at(-1)).toEqual(expect.objectContaining({ kind: "external_refund", amount_cents: "1000", related_entry_id: "pay-1" })));
+});

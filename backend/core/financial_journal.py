@@ -14,6 +14,28 @@ VERSION = 'invoice-allocation-ledger-v1'
 MAX_CENTS = 9007199254740991
 KINDS = {'external_payment', 'credit', 'external_refund', 'payment_returned', 'returned_fee', 'returned_fee_payment', 'waive_returned_fee'}
 PAYMENT_EVIDENCE_CONFLICT = 'Payment evidence must identify one unique payment.'
+ALLOCATABLE_STATUSES = {"open", "overdue", "paid", "refunded", "partially_refunded"}
+
+# FF-34-R001: what each adjustment type records, and what happens to money, said before it is
+# confirmed. None of these moves money: each records reviewed evidence of money that moved
+# outside EquineSync, or a bookkeeping decision. (A processor refund, which does move money,
+# has its own previewed path: core/financial_processor_refunds.py.)
+EFFECTS = {
+    'external_payment': ('Records a payment the payer made outside EquineSync.',
+                         'EquineSync moves no money. The payment already happened outside EquineSync.'),
+    'credit': ('Applies a credit, reducing what the payer owes. It is not cash received.',
+               'EquineSync moves no money. This is a bookkeeping credit.'),
+    'external_refund': ('Records a refund paid back outside EquineSync, against one recorded payment.',
+                        'EquineSync moves no money. The refund already happened outside EquineSync.'),
+    'payment_returned': ('Records that one recorded payment was returned unpaid, so it is owed again.',
+                         'EquineSync moves no money. This records a return that already happened.'),
+    'returned_fee': ('Adds the returned-payment fee to what the payer owes.',
+                     'EquineSync moves no money. The fee is added to the balance.'),
+    'returned_fee_payment': ('Records payment of the returned-payment fee made outside EquineSync.',
+                             'EquineSync moves no money. The payment already happened outside EquineSync.'),
+    'waive_returned_fee': ('Waives the returned-payment fee. It is not recorded as cash received.',
+                           'EquineSync moves no money. This is a bookkeeping waiver.'),
+}
 
 
 def reject_duplicate_payment_reference(invoice, reference):
@@ -109,6 +131,58 @@ def initialize(row):
     return {'version': VERSION, 'currency': str(row.get('currency', 'USD')).upper(), 'issued_cents': cents(row.get('total')), 'entries': []}
 
 
+PREVIEW_CHANGED = 'The invoice changed after this adjustment was previewed. Review its effect again.'
+
+
+def preview_token(invoice, body):
+    """Binds a confirmation to the preview it was shown (FF-34-R001): the exact invoice that was
+    projected plus the entry's own inputs. Any change to either is a different token."""
+    from core.editor_commands import version
+    entry = {k: body.get(k) or None for k in ('kind', 'related_entry_id', 'credit_note_id')}
+    entry['amount_cents'] = body.get('amount_cents')
+    entry['evidence_reference'] = (str(body.get('evidence_reference') or '').strip() or None) if body.get('kind') == 'external_payment' else None
+    return hashlib.sha256(json.dumps([version(invoice), entry], sort_keys=True).encode()).hexdigest()
+
+
+def _balance_view(p):
+    return {k: p[k] for k in ('remaining_service_cents', 'returned_fee_due_cents', 'paid_cents', 'credited_cents',
+                              'refunded_cents', 'returned_cents')}
+
+
+def preview(invoice, body):
+    """What one adjustment would do, before it is confirmed (FF-34-R001): the invoice's exact
+    position now and after the entry, under the same allocation rules the write enforces, its
+    status change, and what happens to money. Writes nothing. The write re-checks everything
+    (authority, credit-note ownership, the current invoice), so a preview is never a promise."""
+    kind = body.get('kind')
+    if kind not in KINDS:
+        raise HTTPException(422, 'Choose one supported adjustment type')
+    try: amount = integer(body.get('amount_cents'))
+    except ValueError as error: raise HTTPException(422, str(error)) from None
+    if amount <= 0:
+        raise HTTPException(422, 'Enter an exact positive amount')
+    if kind == 'returned_fee':
+        from core.platform_service_fee import RETURNED_PAYMENT_FEE_CENTS
+        if amount != RETURNED_PAYMENT_FEE_CENTS: raise HTTPException(422, 'Use the governed returned-payment fee amount')
+    if invoice.get('status') not in ALLOCATABLE_STATUSES:
+        raise HTTPException(409, 'This invoice is not available for financial allocations')
+    ledger = initialize(invoice)
+    try: before = position({**invoice, 'financial_ledger': ledger})
+    except ValueError as error: raise HTTPException(409, str(error)) from None
+    reference = str(body.get('evidence_reference') or '').strip() or 'preview-evidence-reference'
+    entry = {'id': 'preview-entry', 'kind': kind, 'amount_cents': amount, 'currency': ledger['currency'],
+             'evidence_reference': reference, 'related_entry_id': body.get('related_entry_id') or None}
+    if body.get('credit_note_id'): entry['credit_note_id'] = body['credit_note_id']
+    after_ledger = deepcopy(ledger); after_ledger['entries'].append(entry)
+    try: after = position({**invoice, 'financial_ledger': after_ledger})
+    except ValueError as error: raise HTTPException(409, str(error)) from None
+    effect, money = EFFECTS[kind]
+    return {'kind': kind, 'amount_cents': amount, 'currency': ledger['currency'], 'effect': effect,
+            'external_funds': money, 'moves_money': False, 'preview_token': preview_token(invoice, body),
+            'status_before': invoice.get('status'), 'status_after': 'paid' if after['remaining_service_cents'] == 0 else 'open',
+            'before': _balance_view(before), 'after': _balance_view(after)}
+
+
 async def record(db, user, invoice, body, *, authorize):
     from core.trainer_program_commands import invoice_authority_lock
     async with invoice_authority_lock(db, user, invoice, action="record", request_id=body["request_id"]):
@@ -137,10 +211,13 @@ async def _record(db, user, invoice, body, *, authorize):
     if existing_entry:
         if existing_entry.get('payload_hash') != fingerprint: raise HTTPException(409, 'This adjustment request contains different content')
         return {'state': 'completed', 'invoice_id': invoice['id'], 'entry_id': key}
+    # Checked after the replay above: a completed request's own entry changes the invoice.
+    if body.get('preview_token') is not None and body['preview_token'] != preview_token(invoice, body):
+        raise HTTPException(409, PREVIEW_CHANGED)
     if kind == 'external_payment':
         metadata = external_payment_metadata(body, required=True)
     if invoice.get('financial_command'): raise HTTPException(409, commands.BUSY)
-    if invoice.get("status") not in {"open", "overdue", "paid", "refunded", "partially_refunded"}:
+    if invoice.get("status") not in ALLOCATABLE_STATUSES:
         raise HTTPException(409, "This invoice is not available for financial allocations")
     if kind == 'returned_fee':
         from core.platform_service_fee import RETURNED_PAYMENT_FEE_CENTS

@@ -15,7 +15,11 @@ jest.mock("../hooks/useFinanceEditor", () => ({ __esModule: true, default: optio
 jest.mock("./FinanceRecovery", () => () => null);
 const invoice = { id: "invoice", owner_id: "owner", status: "open" };
 const ledger = { has_ledger: true, projection: { issued_amount_cents: 69500, remaining_service_amount_cents: 59500, currency: "USD" }, entries: [] };
-beforeEach(() => { jest.clearAllMocks(); api.get.mockImplementation(async url => ({ data: url.endsWith("historical-disclosures") ? [] : ledger })); });
+// FF-34-R001: the effect of the adjustment is read before it can be confirmed.
+const effect = { kind: "external_payment", amount_cents: 10000, currency: "USD", effect: "Records a payment the payer made outside EquineSync.",
+  external_funds: "EquineSync moves no money. The payment already happened outside EquineSync.", moves_money: false, status_before: "open", status_after: "open",
+  before: { remaining_service_cents: 59500, returned_fee_due_cents: 0 }, after: { remaining_service_cents: 49500, returned_fee_due_cents: 0 } };
+beforeEach(() => { jest.clearAllMocks(); api.get.mockImplementation(async url => ({ data: url.endsWith("historical-disclosures") ? [] : url.endsWith("financial-adjustment-preview") ? effect : ledger })); });
 const show = async () => { render(<InvoiceFinancialReview invoice={invoice} reviewRequest={1} />); await screen.findByText(/Remaining service amount: 595.00/); };
 const fill = async () => {
   await userEvent.selectOptions(screen.getByLabelText("Payment method"), "check");
@@ -23,6 +27,7 @@ const fill = async () => {
   await userEvent.type(screen.getByLabelText("Amount in cents"), "10000");
   await userEvent.type(screen.getByLabelText("Evidence reference"), "Synthetic receipt 100");
   await userEvent.type(within(screen.getByRole("button", { name: "Record payment" }).closest("form")).getByLabelText("Reason"), "Reviewed synthetic check");
+  await screen.findByText(/Remaining service amount: 595.00 → 495.00 USD/);
 };
 
 test("payment requires explicit review and sends method and received date with one confirmed command", async () => {

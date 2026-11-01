@@ -27,6 +27,7 @@ test("payment rejection cannot clear or rewrite an independently restored timezo
     if (path === "/invoices") return { data: [invoice] };
     if (path.startsWith("/editor-sources/")) return { data: { source_version: "reviewed-financial-source", review: [] } };
     if (path.endsWith("/financial-ledger")) return { data: { has_ledger: true, projection: { issued_amount_cents: 2500, remaining_service_amount_cents: 2500, currency: "USD" }, entries: [] } };
+    if (path.endsWith("/financial-adjustment-preview")) return { data: { kind: "external_payment", currency: "USD", effect: "Records a payment the payer made outside EquineSync.", external_funds: "EquineSync moves no money.", status_before: "open", status_after: "open", before: { remaining_service_cents: 2500, returned_fee_due_cents: 0 }, after: { remaining_service_cents: 1500, returned_fee_due_cents: 0 } } };
     return { data: [] };
   });
   api.post.mockImplementation(async (path, body) => {
@@ -37,6 +38,8 @@ test("payment rejection cannot clear or rewrite an independently restored timezo
   render(<MemoryRouter><Billing /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
   await userEvent.click(screen.getByTestId("invoice-expand-combined"));
+  // FF-34-R001: expanding the invoice preselects no adjustment type; the reviewer chooses one.
+  await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "external_payment");
   const method = await screen.findByLabelText("Payment method");
   await waitFor(() => expect(method).not.toBeDisabled());
   const form = within(method.closest("form"));
@@ -45,6 +48,7 @@ test("payment rejection cannot clear or rewrite an independently restored timezo
   fireEvent.change(form.getByLabelText("Amount in cents"), { target: { value: "1000" } });
   fireEvent.change(form.getByLabelText("Evidence reference"), { target: { value: "synthetic-check" } });
   fireEvent.change(form.getByLabelText("Reason"), { target: { value: "Synthetic combined verification" } });
+  await screen.findByTestId("adjustment-effect-combined");
   await userEvent.click(form.getByRole("checkbox", { name: "I reviewed this amount and its exact supporting record." }));
   await userEvent.click(form.getByRole("button", { name: "Record payment" }));
   await screen.findByText("This payment was not recorded by this action. Review the current saved information before trying again.");
