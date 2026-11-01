@@ -1349,6 +1349,88 @@ def test_reopen_after_expiry_returns_the_credit_to_the_forfeit_not_the_balance(c
     assert purchase['credit_forfeits'][1]['lesson_id']==lesson['id']
 
 
+def _expire_with_refund_terms_and_settle(ctx, form, settled_state):
+    """A two-credit refund-terms package: one lesson delivered, the other credit expired and held
+    as refund due, then settled (as the cash or credit route leaves it). Returns the lesson path."""
+    import asyncio, motor.motor_asyncio
+    from datetime import datetime, timedelta, timezone
+    from core import trainer_package_expiry as package_expiry
+    db=ctx['db'];pid=ctx['purchase']
+    db.trainer_package_purchases.update_one({'id':pid},{'$set':{'lesson_credits_total':2,'lesson_credits_remaining':2,
+        'amount_cents':2140,'trainer_proceeds_cents':2000,'platform_service_fee_cents':140,'stripe_payment_intent_id':'pi_settled',
+        'credit_expires_at':(datetime.now(timezone.utc)+timedelta(days=30)).isoformat(),
+        'credit_expiry':{'expires':True,'expires_after_days':30,'at_expiry':'refund','refund_form':form,'terms_version':1}}})
+    lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
+    assert ctx['call']('POST',path+'/complete',{}).status_code==200
+    db.trainer_package_purchases.update_one({'id':pid},{'$set':{'credit_expires_at':(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat()}})
+
+    async def sweep():
+        client=motor.motor_asyncio.AsyncIOMotorClient(os.environ['MONGO_URL'])
+        try:return await package_expiry.apply_expiry(client[db.name],pid)
+        finally:client.close()
+    assert asyncio.run(sweep())['outcome']=='refund_due'
+    entry_id=db.trainer_package_purchases.find_one({'id':pid})['refund_due'][0]['id']
+    if form=='account_credit':
+        # Settled through the real credit route (no Stripe call).
+        r=ctx['call']('POST',f"/trainer/package-purchases/{pid}/refund-due/credit",{'refund_due_entry_id':entry_id,'reason':'Expired'})
+        assert r.status_code==200,r.text
+    else:
+        # As the cash route leaves it after a $10.00 refund of proceeds (that route calls Stripe).
+        db.trainer_package_purchases.update_one({'id':pid},{'$set':{'refund_due.0.state':settled_state,'refund_due_credits':0,
+            'refunded_credits':1,'refunded_amount_cents':1000,'status':'refunded'}})
+    assert db.trainer_package_purchases.find_one({'id':pid})['status']=='refunded'
+    return path, sweep
+
+
+def _reopened_due(ctx):
+    purchase=ctx['db'].trainer_package_purchases.find_one({'id':ctx['purchase']})
+    [due]=[e for e in purchase['refund_due'] if e['state']=='due']
+    return purchase, due
+
+
+def test_a_lesson_undone_after_a_cash_settlement_reopens_the_purchase_for_confirmation(ctx):
+    """FU-FIN-02 (Training, 1 Nov): the obligation is the open due entry, not the status. The
+    settled purchase goes back to the held refund-due state, never active, and the trainer is
+    told again, keyed on the new entry, until the notice is written."""
+    import asyncio
+    db=ctx['db'];pid=ctx['purchase']
+    path,sweep=_expire_with_refund_terms_and_settle(ctx,'cash','refunded')
+    assert ctx['call']('POST',path+'/reopen',{'reason':'wrong rider'}).status_code==200
+    purchase,due=_reopened_due(ctx)
+    assert (purchase['status'],purchase['lesson_credits_remaining'],purchase['refund_due_credits'])==('depleted',0,1)
+    assert (due['reason'],due['refund_form'])==('lesson_reopened','cash') and purchase['refund_due_reopened_at']
+    # Training's own update still lands beside Finance's operators (their "$set" keys merge).
+    assert [e['restored'] for e in purchase['lesson_credit_events']]==[True]
+    assert (purchase['expiry_notice_pending'],purchase['expiry_notice_entry_id'])==(True,due['id'])
+    assert asyncio.run(sweep())['notice_pending'] is False  # the hourly sweep writes the owed notice
+    assert db.notifications.count_documents({'id':f"trainer-package-expiry-due-{due['id']}",'user_id':ctx['trainer']})==1
+    assert db.trainer_package_purchases.find_one({'id':pid})['expiry_notice_pending'] is False
+    preview=ctx['call']('GET',f"/trainer/package-purchases/{pid}/refund-preview?refund_due_entry_id={due['id']}")
+    assert preview.status_code==200,preview.text  # the cash route accepts the reopened purchase
+    assert (preview.json()['credits_to_refund'],preview.json()['source'])==(1,'refund_due')
+    # A partial refund of proceeds; the earlier $10.00 still counts against what was paid.
+    assert (preview.json()['refund_cents'],preview.json()['fee_refunded_cents'])==(1000,0)
+
+
+def test_a_lesson_undone_after_an_account_credit_settlement_is_confirmable_as_credit(ctx, monkeypatch):
+    from core import trainer_credit_ledger as L
+    monkeypatch.setenv('FINANCE_FEATURES','account_credit');monkeypatch.setattr(L,'CREDIT_VALUE_RULE','proceeds')
+    db0=ctx['db']
+    db=ctx['db'];pid=ctx['purchase']
+    path,sweep=_expire_with_refund_terms_and_settle(ctx,'account_credit','credited')
+    assert ctx['call']('POST',path+'/reopen',{'reason':'wrong rider'}).status_code==200
+    purchase,due=_reopened_due(ctx)
+    assert (purchase['status'],purchase['expiry_notice_entry_id'])==('depleted',due['id'])
+    r=ctx['call']('POST',f"/trainer/package-purchases/{pid}/refund-due/credit",{'refund_due_entry_id':due['id'],'reason':'Undone lesson'})
+    assert r.status_code==200,r.text
+    assert (r.json()['credits'],r.json()['credit_cents'])==(1,1000)
+    settled=db.trainer_package_purchases.find_one({'id':pid})
+    assert (settled['status'],settled['refund_due_credits'],settled['refunded_credits'])==('refunded',0,2)
+    # Two credits issued from this purchase, each its own ledger entry; the wallet holds both.
+    assert db0[L.ENTRIES].count_documents({'source_ref':{'$regex':f'^trainer-package-refund-due:{pid}:'}})==2
+    assert db0[L.WALLETS].find_one({'trainer_user_id':ctx['trainer']})['balance_cents']==2000
+
+
 def test_reopen_before_expiry_returns_the_credit_and_the_later_expiry_takes_it(ctx):
     """Training's case: undo while the credit is still unexpired behaves exactly as
     today; when the purchase later expires, that credit goes with the rest."""

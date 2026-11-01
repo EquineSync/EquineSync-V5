@@ -184,6 +184,31 @@ def test_a_credit_returned_after_expiry_follows_the_terms():
     assert X.returned_credit(stale, lesson_id="l5", at=at) is None
 
 
+def test_a_returned_refund_due_credit_owes_a_notice_and_reopens_a_settled_purchase():
+    """FU-FIN-02 (Training, 1 Nov): the notice is keyed on the new entry unless one is still owed
+    (its single slot is never overwritten); a settled purchase goes back to "depleted"."""
+    at = NOW.isoformat()
+    applied = _applied(at_expiry="refund", refund_form="cash", expiry_outcome=X.REFUND_DUE, remaining=0)
+    due = X.returned_credit({**applied, "status": "depleted"}, lesson_id="l1", at=at)
+    entry_id = due["$push"]["refund_due"]["id"]
+    assert due["$set"] == {"expiry_notice_pending": True, "expiry_notice_entry_id": entry_id}
+    settled = X.returned_credit({**applied, "status": "refunded"}, lesson_id="l2", at=at)
+    assert settled["$set"]["status"] == "depleted" and settled["$set"]["refund_due_reopened_at"] == at
+    held = {**applied, "status": "depleted", "expiry_notice_pending": True, "expiry_notice_entry_id": "earlier",
+            "refund_due": [{"id": "earlier", "credits": 2, "state": "due", "refund_form": "cash"}]}
+    owed = X.returned_credit(held, lesson_id="l3", at=at)
+    assert "$set" not in owed  # the owed notice for a held entry keeps its slot
+    missing = X.returned_credit({**held, "refund_due": []}, lesson_id="l3", at=at)
+    assert "$set" not in missing  # an owed notice whose entry is missing needs a person
+    moot = X.returned_credit({**held, "status": "refunded", "refund_due": [{**held["refund_due"][0], "state": "refunded"}]},
+                             lesson_id="l3", at=at)
+    new_id = moot["$push"]["refund_due"]["id"]
+    assert moot["$set"]["expiry_notice_entry_id"] == new_id and moot["$set"]["status"] == "depleted"
+    # A forfeit package records a forfeit, owes no notice and never reopens.
+    forfeit = X.returned_credit({**_applied(expiry_outcome=X.FORFEITED), "status": "refunded"}, lesson_id="l4", at=at)
+    assert set(forfeit) == {"$inc", "$push"} and forfeit["$inc"] == {"forfeited_credits": 1}
+
+
 def test_credits_beside_expired_ones_never_refund_the_fee():
     """Review finding: with expired credits out of `consumed`, remaining credits next
     to forfeited ones must not read as a full unused package (Option C keeps the fee)."""
