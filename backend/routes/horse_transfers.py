@@ -247,10 +247,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0, "name": 1})
         return (horse or {}).get("name") or "a horse"
 
-    async def _notify(transfer: Dict[str, Any], stage: str, user_ids, title: str, summary: str,
+    async def _titled(transfer: Dict[str, Any], template: str) -> str:
+        return template.format(name=await _horse_name(transfer))
+
+    def _transfer_admins(barn_id):
+        # Only the roles that may see and act on transfers here are told about them.
+        return hlc_notices.barn_management_ids(db, barn_id, TRANSFER_ADMIN_ROLES)
+
+    async def _notify(transfer: Dict[str, Any], stage: str, user_ids, title, summary: str,
                       actor: Dict[str, Any]) -> None:
         """FF-07-R008: the people a stage concerns are told once, in-app, with
-        the minor rules applied; never the person acting."""
+        the minor rules applied; never the person acting. ``user_ids`` and
+        ``title`` may be awaitables, so their lookups fail inside the guard and
+        never turn a committed stage into an error."""
         await hlc_notices.send_transfer_notice(db, transfer=transfer, stage=stage, user_ids=user_ids, title=title,
                                                summary=summary, actor_id=actor.get("id"))
 
@@ -329,7 +338,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if requires_barn_approval:
             await _notify(doc, "created", [body.new_owner_user_id], f"Ownership of {name} is being transferred to you",
                           "The current owner started the transfer. The barn approves it first, then you can accept.", user)
-            await _notify(doc, "barn_approval_needed", await hlc_notices.barn_management_ids(db, source_barn_id),
+            await _notify(doc, "barn_approval_needed", _transfer_admins(source_barn_id),
                           f"A transfer of {name} needs the barn's approval",
                           "The owner started a transfer to another barn. Review it in Transfers.", user)
         else:
@@ -499,9 +508,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _db=db,
         )
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
-        name = await _horse_name(transfer)
         await _notify(updated, "canceled", [transfer.get("to_owner_user_id"), transfer.get("from_owner_user_id")],
-                      f"The transfer of {name} was canceled", "Ownership has not changed.", user)
+                      _titled(transfer, "The transfer of {name} was canceled"), "Ownership has not changed.", user)
         return _transfer_projection(updated)
 
     @router.post("/{transfer_id}/barn-approve")
@@ -545,12 +553,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _db=db,
         )
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
-        name = await _horse_name(transfer)
-        await _notify(updated, "barn_approved", [transfer.get("to_owner_user_id")],
-                      f"The transfer of {name} is ready for you to accept",
+        await _notify(updated, "barn_approved_to", [transfer.get("to_owner_user_id")],
+                      _titled(transfer, "The transfer of {name} is ready for you to accept"),
                       "The barn approved it. Review it and accept it in Transfers.", user)
-        await _notify(updated, "barn_approved", [transfer.get("from_owner_user_id")],
-                      f"The barn approved the transfer of {name}", "The new owner can accept it now.", user)
+        await _notify(updated, "barn_approved_from", [transfer.get("from_owner_user_id")],
+                      _titled(transfer, "The barn approved the transfer of {name}"), "The new owner can accept it now.", user)
         return _transfer_projection(updated)
 
     @router.post("/{transfer_id}/accept")
@@ -644,16 +651,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return _transfer_projection(updated)
 
     async def _notify_accepted(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
-        name = await _horse_name(transfer)
-        await _notify(transfer, "accepted", [transfer.get("from_owner_user_id")], f"{name} has a new owner",
-                      "The new owner accepted the transfer.", user)
-        barns = [transfer.get("source_barn_id")]
-        if transfer.get("destination_barn_id") and transfer.get("destination_barn_id") not in barns:
-            barns.append(transfer.get("destination_barn_id"))
-        managers: List[str] = []
-        for barn in barns:
-            managers += await hlc_notices.barn_management_ids(db, barn)
-        await _notify(transfer, "accepted_barn", managers, f"{name} has a new owner",
+        """Safe to repeat: a retry by the new owner sends only what is missing."""
+        await _notify(transfer, "accepted", [transfer.get("from_owner_user_id")],
+                      _titled(transfer, "{name} has a new owner"), "The new owner accepted the transfer.", user)
+
+        async def managers() -> List[str]:
+            barns = [transfer.get("source_barn_id")]
+            if transfer.get("destination_barn_id") and transfer.get("destination_barn_id") not in barns:
+                barns.append(transfer.get("destination_barn_id"))
+            out: List[str] = []
+            for barn in barns:
+                out += await _transfer_admins(barn)
+            return out
+        await _notify(transfer, "accepted_barn", managers(), _titled(transfer, "{name} has a new owner"),
                       "The transfer was accepted. Care records and grants follow the transfer's terms.", user)
 
     async def _finish_grant_hold(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
@@ -662,6 +672,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         to repeat and only reaches grants issued before the acceptance."""
         if transfer.get("status") != "accepted" or user.get("id") != transfer.get("to_owner_user_id"):
             return
+        # FF-07-R008: notices a failure kept from the acceptance are sent now (never twice).
+        await _notify_accepted(transfer, user)
         horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0})
         # Only while this transfer is still the horse's latest: a later transfer's
         # new owner reviews from then on.

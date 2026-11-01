@@ -46,7 +46,7 @@ def test_each_transfer_stage_tells_the_people_it_concerns_once(monkeypatch):
         approved = await as_user("mgr-a").post(f"/api/horse-transfers/{tid}/barn-approve", json={})
         assert approved.status_code == 200, approved.text
         told = await _told(db, tid)
-        assert ("horse_transfer.barn_approved", "nina") in told and ("horse_transfer.barn_approved", "olive") in told
+        assert ("horse_transfer.barn_approved_to", "nina") in told and ("horse_transfer.barn_approved_from", "olive") in told
         accepted = await hct._accept(as_user, tid)
         assert accepted.status_code == 200, accepted.text
         told = await _told(db, tid)
@@ -103,3 +103,36 @@ def test_the_helper_never_tells_the_actor_or_repeats_people(monkeypatch):
     ids = asyncio.run(hlc_notices.recipients(db, barn_id="barn-1", user_ids=["teen-1", "teen-1", "olive"],
                                              exclude=["olive"]))
     assert ids == ["teen-1", "mom-1"]
+
+
+
+def test_only_people_who_can_act_on_transfers_are_told_and_a_retry_resends_what_was_lost(monkeypatch):
+    async def check(as_user, db):
+        await db.users.insert_one(hct._u("bo-a", "barn_owner", "barn-a"))   # cannot see transfers here
+        created = await as_user("olive").post("/api/horse-transfers", json={"horse_id": "h-1", "new_owner_user_id": "nina"})
+        tid = created.json()["id"]
+        assert "bo-a" not in {u for _e, u in await _told(db, tid)}
+        assert (await as_user("mgr-a").post(f"/api/horse-transfers/{tid}/barn-approve", json={})).status_code == 200
+        accepted = await hct._accept(as_user, tid)
+        assert accepted.status_code == 200, accepted.text
+        # The acceptance notices were lost (a failure after the commit): the new owner's retry resends them, once.
+        await db.notifications.delete_many({"event_id": tid, "event_type": {"$regex": "^horse_transfer.accepted"}})
+        again = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={"request_id": "accept-0001"})
+        assert again.status_code == 200, again.text
+        told = await _told(db, tid)
+        assert ("horse_transfer.accepted", "olive") in told
+        assert {u for e, u in told if e == "horse_transfer.accepted_barn"} == {"mgr-a", "mgr-b"}
+        once = len(told)
+        await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={"request_id": "accept-0001"})
+        assert len(await _told(db, tid)) == once
+    hct._run(check, monkeypatch)
+
+
+def test_a_guardian_told_in_a_minors_place_reads_guardian_wording(monkeypatch):
+    db = fd08t._db()
+    db.users.rows.append({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "email": "kid@x.test"})
+    _rules(monkeypatch, {"kid-1": {"rule": mc.RULE_GUARDIAN_ONLY, "guardian_user_ids": ["dad-1"]}})
+    assert fd08t._grant(db, fd08t.OWNER, user_id="kid-1").status_code == 200
+    note = next(n for n in db.notifications.rows if n["event_type"] == "leasee_grant.granted")
+    assert note["user_id"] == "dad-1" and note["summary"] == hlc_notices.GUARDIAN_SUMMARY
+    assert "granted you" not in note["summary"]
