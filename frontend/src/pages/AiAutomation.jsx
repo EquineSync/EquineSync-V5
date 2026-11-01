@@ -112,6 +112,9 @@ const OFFICIAL_SAVE_LANES = {
   },
 };
 
+// Mirrors backend core/ai_minor_names.INTAKE_REDACTED: these sources take no file.
+const TEXT_ONLY_SOURCE_TYPES = ["barn_walk", "voice_transcript"];
+
 const DESTINATION_BY_SOURCE_TYPE = {
   invoice: "Inventory, expenses, billing, or horse records",
   service_invoice: "Service history, expenses, billing, or horse records",
@@ -617,8 +620,9 @@ function AiWorkspace({ recoveryUser }) {
   const onSourceTypeChange = (nextType) => {
     setSourceType(nextType);
     setPrompt(defaultPromptFor(nextType));
-    // A barn walk (B2) is typed or dictated text only: a file chosen earlier is dropped, never uploaded.
-    if (nextType === "barn_walk") { setFile(null); setAttachment(null); }
+    // Barn walk notes and voice transcripts are typed or dictated text only, so young riders' names can be
+    // withheld before anything is kept: a file chosen earlier is dropped, never uploaded.
+    if (TEXT_ONLY_SOURCE_TYPES.includes(nextType)) { setFile(null); setAttachment(null); }
   };
 
   // FF-38-R013: an enforced, fully used job allowance is a known refusal.
@@ -1217,7 +1221,7 @@ function AiWorkspace({ recoveryUser }) {
               />
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {sourceType !== "barn_walk" && <div>
+              {!TEXT_ONLY_SOURCE_TYPES.includes(sourceType) && <div>
                 <label className="block text-[12px] uppercase tracking-[0.18em] text-equine-inkMuted mb-2">Private file source</label>
                 <input
                   className="block w-full text-[13px] text-equine-ink"

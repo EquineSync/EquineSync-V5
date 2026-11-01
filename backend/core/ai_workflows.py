@@ -18,6 +18,7 @@ from pymongo.errors import DuplicateKeyError
 from core.tenancy import resolve_barn_id, make_require_active_facility
 from core.active_barn import apply_active_barn
 from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES, can
+from core.ai_minor_names import INTAKE_REDACTED
 
 WORKFLOWS = "ai_workflows"
 COMMANDS = "ai_workflow_commands"
@@ -478,16 +479,20 @@ class Coordinator:
         body = Command.model_validate(body).model_dump()
         action, payload = body["action"], body["payload"]
         if action == "generate" and isinstance(payload.get("source_text"), str):
-            # FF-38-R011 B2: walk notes and instructions are redacted before the command is hashed or stored, so no young
+            # Walk notes and voice transcripts, with their instructions, are redacted before the command is hashed or stored, so no young
             # rider's name is kept in the receipt or its draft body (the draft job redacts again; both agree).
             w = await self.load(workflow_id, user)
             slot = next((s for s in w["sources"] if s["id"] == payload.get("source_slot_id")), None)
-            if slot and slot["source_type"] == "barn_walk":
-                from core.ai_barn_walk import current_walk_actor, redact
-                walker = await current_walk_actor(self.db, user)
-                payload["source_text"] = await redact(self.db, walker, payload["source_text"])
+            if slot and slot["source_type"] in INTAKE_REDACTED:
+                from core.ai_minor_names import redact_intake
+                if slot["source_type"] == "barn_walk":
+                    from core.ai_barn_walk import current_walk_actor
+                    reader = await current_walk_actor(self.db, user)
+                else:
+                    reader = await current_actor(self.db, user)
+                payload["source_text"] = await redact_intake(self.db, reader, payload["source_text"])
                 if isinstance(payload.get("prompt"), str) and payload["prompt"]:
-                    payload["prompt"] = await redact(self.db, walker, payload["prompt"])  # the person's instructions too
+                    payload["prompt"] = await redact_intake(self.db, reader, payload["prompt"])  # the person's instructions too
 
         def keys(allowed):
             if set(payload) - set(allowed):

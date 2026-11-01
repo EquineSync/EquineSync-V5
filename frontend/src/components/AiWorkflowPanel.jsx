@@ -36,7 +36,8 @@ function Cleanup({ cleanup }) {
 // Workflow recovery is separate from the legacy whole-job atomic save. The
 // record binding is stable across revisions; command identities survive restore.
 function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guidedMigration, barnWalk }) {
-  // Barn walk notes (B2) only while switched on; a walk is typed or dictated text, never a file.
+  // Barn walk notes (B2) only while switched on. A walk or a voice transcript is typed or dictated text, never a file,
+  // so young riders' names are withheld before anything is kept.
   const types = barnWalk ? [...TYPES, ["barn_walk", "Barn walk notes"]] : TYPES;
   const [workflow, setWorkflow] = useState(null);
   const [title, setTitle] = useState("");
@@ -299,7 +300,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         <AiExtractionFailure job={source.job} />
         {source.capabilities?.can_generate && <fieldset disabled={!recovery.ready || Boolean(generating) || uploading}>
           <label className="block">Source text for {source.label}<textarea maxLength={16000} className={input} value={local.source_text || ""} onChange={(event) => { delete files.current[source.client_id]; changeSource(source, { source_text: event.target.value, attachment: null }); }} /></label>
-          {source.source_type !== "barn_walk" && <label className="block">File for {source.label}<input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.json,.txt" onChange={(event) => { const file = event.target.files?.[0]; if (file) { files.current[source.client_id] = file; changeSource(source, { source_text: "", attachment: { name: file.name, size: file.size, type: file.type, status: "selected" } }); } }} /></label>}
+          {!["barn_walk", "voice_transcript"].includes(source.source_type) && <label className="block">File for {source.label}<input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.json,.txt" onChange={(event) => { const file = event.target.files?.[0]; if (file) { files.current[source.client_id] = file; changeSource(source, { source_text: "", attachment: { name: file.name, size: file.size, type: file.type, status: "selected" } }); } }} /></label>}
           {local.attachment && <p>{local.attachment.name}: {human(local.attachment.status)}. File bytes are not retained in private recovery.</p>}
           <label className="block">{source.source_type === "care_evidence" ? "How can the assistant help with" : "Instructions for"} {source.label}<textarea maxLength={1200} className={input} value={local.prompt || ""} onChange={(event) => changeSource(source, { prompt: event.target.value })} /></label>
           <button className={button} onClick={() => generate(source)}>{source.attempt_count ? "Request another extraction" : "Request extraction"}</button>
