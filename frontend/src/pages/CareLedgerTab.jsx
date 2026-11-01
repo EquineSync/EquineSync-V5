@@ -33,6 +33,7 @@ import SyncConflictsCard from "../components/SyncConflictsCard";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import StaffNotesPanel from "../components/StaffNotesPanel";
+import OwnerReadsHint from "../components/OwnerReadsHint";
 import CareChecklistPanel from "../components/CareChecklistPanel";
 import CarePlanSnapshot from "../components/CarePlanSnapshot";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
@@ -233,7 +234,11 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
   );
 };
 
-const Field = ({ label, name, value, onChange, type = "text", placeholder, testid }) => (
+// ownerReads: a care-note input whose text the horse's owner reads (owner transparency T3); horseId powers its
+// staff-note link. The hint sits after the label, outside the field's accessible name.
+const withOwnerHint = (field, ownerReads, horseId) => (ownerReads ? <div>{field}<OwnerReadsHint horseId={horseId} /></div> : field);
+
+const Field = ({ label, name, value, onChange, type = "text", placeholder, testid, ownerReads = false, horseId = null }) => withOwnerHint(
   <label className="block">
     <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">{label}</span>
     <input
@@ -245,10 +250,9 @@ const Field = ({ label, name, value, onChange, type = "text", placeholder, testi
       data-testid={testid}
       className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none"
     />
-  </label>
-);
+  </label>, ownerReads, horseId);
 
-const TextArea = ({ label, name, value, onChange, placeholder, testid, rows = 3 }) => (
+const TextArea = ({ label, name, value, onChange, placeholder, testid, rows = 3, ownerReads = false, horseId = null }) => withOwnerHint(
   <label className="block">
     <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">{label}</span>
     <textarea
@@ -259,8 +263,7 @@ const TextArea = ({ label, name, value, onChange, placeholder, testid, rows = 3 
       data-testid={testid}
       className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none resize-y"
     />
-  </label>
-);
+  </label>, ownerReads, horseId);
 
 const Select = ({ label, name, value, onChange, options, testid }) => (
   <label className="block">
@@ -634,7 +637,7 @@ export default function CareLedgerTab({ horseId }) {
         ) : null}
       </SectionShell>
 
-      {/* Daily Checks — Phase HorseOps-1C. Staff-only, owner UI gets nothing. */}
+      {/* Daily Checks — Phase HorseOps-1C. The owner reads them too (founder, 31 Oct 2026 15:21Z). */}
       {STAFF_ROLES.has(role) && !isOwner ? (
         <>
         {/* G1 A9 (D-V11): the horse's certificates; staff read, the owner or a provider adds */}
@@ -653,7 +656,7 @@ export default function CareLedgerTab({ horseId }) {
         </>
       ) : null}
 
-      {/* Alerts — Phase HorseOps-1D. Staff-only, owner UI gets nothing. */}
+      {/* Alerts — Phase HorseOps-1D. The owner reads them too (founder, 31 Oct 2026 15:21Z). */}
       {STAFF_ROLES.has(role) && !isOwner ? (
         <AlertsSection
           horseId={horseId}
@@ -673,7 +676,7 @@ export default function CareLedgerTab({ horseId }) {
 
       {canEdit && !isOwner ? <CareChecklistPanel horseId={horseId} /> : null}
 
-      {/* History — Phase HorseOps-1D. Staff-only. */}
+      {/* History — Phase HorseOps-1D. The owner reads it too (founder, 31 Oct 2026 15:21Z). */}
       {STAFF_ROLES.has(role) && !isOwner ? (
         <HistorySection horseId={horseId} />
       ) : null}
@@ -780,7 +783,7 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
                 { name: "prep_instructions", kind: "textarea", label: "Prep instructions" },
                 { name: "horse_preferences", kind: "textarea", label: "Horse preferences" },
                 { name: "sensitivities", kind: "textarea", label: "Sensitivities" },
-                { name: "staff_only_warnings", kind: "textarea", label: "Staff-only warnings" },
+                { name: "staff_only_warnings", kind: "textarea", label: "Handling warnings" },
               ]}
             />;
 
@@ -897,7 +900,7 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
 // Care-profile section drawer (feeding, hay_access, stall_bedding, etc.)
 // Renders a field list from a config and PATCHes /care-profile.
 // ---------------------------------------------------------------------
-function CareProfileSectionDrawer({ section, title, eyebrow, horseId, initial, fields, onClose, onSaved }) {
+export function CareProfileSectionDrawer({ section, title, eyebrow, horseId, initial, fields, onClose, onSaved }) {
   const [form, setForm] = useState(() => {
     const init = {};
     for (const f of fields) {
@@ -957,11 +960,24 @@ function CareProfileSectionDrawer({ section, title, eyebrow, horseId, initial, f
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       {fields.map((f) => {
         const testid = `horse-ledger-${section}-field-${f.name}`;
-        if (f.kind === "textarea") return <TextArea key={f.name} label={f.label} name={f.name} value={form[f.name]} onChange={setField} testid={testid} />;
+        if (f.name === "staff_only_warnings") return (
+          <div key={f.name}>
+            {String(initial?.[f.name] || "").trim() ? (  // text written while the field was staff-only, not new typing
+              <p className="mb-2 rounded border border-equine-lilac/30 bg-equine-lilac/10 px-3 py-2 text-[12.5px] text-equine-ivory"
+                 role="note" data-testid="handling-warnings-move-banner">
+                This field was once staff-only; the owner can now read it. Move anything the barn keeps from the owner
+                into a staff note, then clear it here.
+              </p>
+            ) : null}
+            <TextArea label={f.label} name={f.name} value={form[f.name]} onChange={setField} testid={testid} ownerReads horseId={horseId} />
+          </div>
+        );
+        if (f.kind === "textarea") return <TextArea key={f.name} label={f.label} name={f.name} value={form[f.name]} onChange={setField} testid={testid} ownerReads horseId={horseId} />;
         if (f.kind === "select")   return <Select   key={f.name} label={f.label} name={f.name} value={form[f.name]} onChange={setField} options={f.options} testid={testid} />;
         if (f.kind === "toggle")   return <Toggle   key={f.name} label={f.label} name={f.name} value={!!form[f.name]} onChange={setField} testid={testid} />;
         if (f.kind === "schedule") return <SchedulePresetPicker key={f.name} section={section} value={form[f.name]} onPreset={setSchedulePreset} testid={testid} />;
-        return <Field key={f.name} label={f.label} name={f.name} value={form[f.name]} onChange={setField} type={f.kind} testid={testid} />;
+        return <Field key={f.name} label={f.label} name={f.name} value={form[f.name]} onChange={setField} type={f.kind} testid={testid}
+                      ownerReads={!f.kind || f.kind === "text"} horseId={horseId} />;
       })}
     </fieldset></Drawer>
   );
@@ -1030,7 +1046,7 @@ function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
       <Field  label="Label"    name="label"    value={form.label}    onChange={setField} testid="horse-ledger-equipment-field-label" />
       <Field  label="Brand"    name="brand"    value={form.brand}    onChange={setField} testid="horse-ledger-equipment-field-brand" />
       <Field  label="Size"     name="size"     value={form.size}     onChange={setField} testid="horse-ledger-equipment-field-size" />
-      <TextArea label="Fit notes" name="fit_notes" value={form.fit_notes} onChange={setField} testid="horse-ledger-equipment-field-fit_notes" />
+      <TextArea label="Fit notes" name="fit_notes" value={form.fit_notes} onChange={setField} testid="horse-ledger-equipment-field-fit_notes" ownerReads horseId={horseId} />
       {mode === "edit" ? (
         <Select label="Status" name="status" value={form.status} onChange={setField}
                 options={["active", "retired"]}
@@ -1162,7 +1178,7 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
               value={form.is_primary_for_horse} onChange={setField}
               testid="horse-ledger-assignment-field-is_primary_for_horse" />
       <TextArea label="Notes" name="notes" value={form.notes} onChange={setField}
-                testid="horse-ledger-assignment-field-notes" />
+                testid="horse-ledger-assignment-field-notes" ownerReads horseId={horseId} />
       {mode === "edit" ? (
         <Select label="Status" name="status" value={form.status} onChange={setField}
                 options={["active", "archived"]}
@@ -1416,8 +1432,8 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Daily checks</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
-          Staff only
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45" data-testid="owner-reads-section">
+          The owner can read these
         </span>
       </div>
 
@@ -1584,7 +1600,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
         <TextArea label="Exception (if any)" name="exception"
                   value={payload.hay_access.exception}
                   onChange={(_, v) => setPL("hay_access", "exception", v)}
-                  testid="daily-check-payload-hay_access-exception" />
+                  testid="daily-check-payload-hay_access-exception" ownerReads horseId={horseId} />
       </>
     );
     if (checkType === "water") return (
@@ -1612,7 +1628,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
         <Field label="Missed reason" name="missed_reason"
                value={payload.feed.missed_reason}
                onChange={(_, v) => setPL("feed", "missed_reason", v)}
-               testid="daily-check-payload-feed-missed_reason" />
+               testid="daily-check-payload-feed-missed_reason" ownerReads horseId={horseId} />
         <Field label="Amount" name="amount_value" type="number"
                value={payload.feed.amount_value}
                onChange={(_, v) => setPL("feed", "amount_value", v)}
@@ -1645,7 +1661,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
       <TextArea label="Observation" name="observation"
                 value={payload.general.observation}
                 onChange={(_, v) => setPL("general", "observation", v)}
-                testid="daily-check-payload-general-observation" />
+                testid="daily-check-payload-general-observation" ownerReads horseId={horseId} />
     );
   };
 
@@ -1719,9 +1735,9 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
               options={["ok", "needs_attention", "missed", "not_applicable"]}
               testid="daily-check-drawer-status" />
       {renderPayloadFields()}
-      <TextArea label="Notes (the horse's owner sees these)"
+      <TextArea label="Notes"
                 name="notes" value={notes} onChange={(_, v) => setNotes(v)}
-                testid="daily-check-drawer-notes" rows={3} />
+                testid="daily-check-drawer-notes" rows={3} ownerReads horseId={horseId} />
       </fieldset>
     </Drawer>
   );
@@ -1806,8 +1822,8 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Alerts</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
-          Staff only
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45" data-testid="owner-reads-section">
+          The owner can read these
         </span>
       </div>
 
@@ -1931,12 +1947,14 @@ function AlertCloseDrawer({ horseId, alert, onClose, onSaved }) {
     >
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       <TextArea
-        label="Resolution note (the horse's owner sees this)"
+        label="Resolution note"
         name="resolution_note"
         value={note}
         onChange={(_, v) => setNote(v)}
         testid="alert-close-resolution_note"
         rows={4}
+        ownerReads
+        horseId={horseId}
       />
     </fieldset></Drawer>
   );
@@ -1960,8 +1978,8 @@ function HistorySection({ horseId }) {
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">History</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
-          Staff only
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45" data-testid="owner-reads-section">
+          The owner can read these
         </span>
       </div>
       {error ? (

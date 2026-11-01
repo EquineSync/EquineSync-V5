@@ -8,6 +8,7 @@ import { ClipboardList } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate } from "../lib/api";
 import { Card } from "./Primitives";
+import OwnerReadsHint from "./OwnerReadsHint";
 
 const SECTIONS = { feeding: "Feeding", hay_access: "Hay", turnout: "Turnout", stall_bedding: "Stall & bedding", handling_behavior: "Behavior & handling", riding_training: "Riding & training" };
 const FIELDS = {
@@ -18,7 +19,9 @@ const FIELDS = {
   handling_behavior: ["handling_notes", "staff_only_warnings"],
   riding_training: ["exercise_restrictions", "weekly_work_plan", "conditioning_plan"],
 };
-const humanize = (v) => String(v || "").replace(/_/g, " ");
+// staff_only_warnings keeps its stored name; the owner reads it (founder, 31 Oct 2026 15:21Z), so no screen calls it staff-only.
+const FIELD_NAMES = { staff_only_warnings: "handling warnings" };
+const humanize = (v) => FIELD_NAMES[v] || String(v || "").replace(/_/g, " ");
 const show = (v) => (v == null || v === "" ? "—" : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v));
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
 
@@ -101,8 +104,8 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
         <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="care-plan-change-form">
           <label className="block"><div className="label-eyebrow mb-1.5">Section</div><select disabled={editor.busy || editor.pending || editor.locked} value={section} onChange={(e) => { setSection(e.target.value); setField((FIELDS[e.target.value] || [])[0]); }} data-testid="care-plan-section" className={input}>{Object.entries(SECTIONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Field</div><select disabled={editor.busy || editor.pending || editor.locked} value={field} onChange={(e) => setField(e.target.value)} data-testid="care-plan-field" className={input}>{fields.map((f) => <option key={f} value={f}>{humanize(f)}</option>)}</select></label>
-          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">New value</div><input disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => setValue(e.target.value)} data-testid="care-plan-value" className={input} /></label>
-          <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="care-plan-reason" className={input} /></label>
+          <div className="md:col-span-2"><label className="block"><div className="label-eyebrow mb-1.5">New value</div><input disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => setValue(e.target.value)} data-testid="care-plan-value" className={input} /></label><OwnerReadsHint horseId={horseId} /></div>
+          <div className="md:col-span-2"><label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="care-plan-reason" className={input} /></label><OwnerReadsHint horseId={horseId} /></div>
           <label className="block"><div className="label-eyebrow mb-1.5">Effective from</div><input disabled={editor.busy || editor.pending || editor.locked} type="date" value={effective} onChange={(e) => setEffective(e.target.value)} data-testid="care-plan-effective" className={input} /></label>
           <div className="flex items-end gap-3">
             <label className="flex items-center gap-2 text-[12.5px] text-equine-platinum/70 pb-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} data-testid="care-plan-notify" /> Tell the owner</label>

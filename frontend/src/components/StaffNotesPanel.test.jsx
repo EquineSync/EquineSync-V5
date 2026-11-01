@@ -103,3 +103,20 @@ test('an id already used for other text renews the id, keeps the text and reload
   await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
 });
+
+test('a care-note hint lands here: the panel is the staff-notes anchor and scrolls into view',async()=>{
+  const scroll=jest.fn();Element.prototype.scrollIntoView=scroll;
+  window.history.replaceState(null,'','/horses/h1?tab=care#staff-notes');
+  api.get.mockResolvedValue({data:{items:[]}});
+  const {rerender}=render(<StaffNotesPanel horseId='h1' userId='groom-1' role='groom'/>);
+  await waitFor(()=>expect(scroll).toHaveBeenCalledTimes(1));
+  expect(document.getElementById('staff-notes')).toBe(screen.getByTestId('staff-notes'));
+  rerender(<StaffNotesPanel horseId={null} userId='groom-1' role='groom'/>);  // the panel leaves and comes back
+  expect(screen.queryByTestId('staff-notes')).toBeNull();
+  rerender(<StaffNotesPanel horseId='h1' userId='groom-1' role='groom'/>);
+  await screen.findByTestId('staff-notes');
+  await new Promise(r=>setTimeout(r,0));
+  expect(scroll).toHaveBeenCalledTimes(1);  // once per arrival, not on every reload
+  window.history.replaceState(null,'','/');
+  delete Element.prototype.scrollIntoView;
+});
