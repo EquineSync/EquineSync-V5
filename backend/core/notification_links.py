@@ -11,6 +11,7 @@ than a wrong one.
 from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlencode
 
 STAFF_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}
 OWNER_ROLES = {"horse_owner", "parent", "rider"}
@@ -56,6 +57,17 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return ("/dashboard/service-provider", "Open dashboard") if role in PROVIDER_ROLES else ("/owner-portal", "Open owner portal")
     if et.startswith(("provider.kyc.", "practice.membership.")):
         return "/billing", "Open billing"
+    if et == "message.received":
+        # FF-28-R001: the participant inbox opens the conversation itself (as
+        # its own conversationHref builds it); staff and providers read
+        # messages on one page.
+        conversation = notification.get("conversation_id")
+        if role in OWNER_ROLES:
+            return (f"/messaging?{urlencode({'conversation': conversation})}", "Open conversation") if conversation \
+                else ("/messaging", "Open messages")
+        if role in PROVIDER_ROLES:
+            return "/dashboard/service-provider", "Open messages"
+        return "/messaging", "Open messages"
     return None
 
 
