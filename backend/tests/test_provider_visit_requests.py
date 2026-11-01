@@ -276,3 +276,240 @@ def test_a_decline_cancels_a_visit_an_unfinished_accept_left(client, isolated_ap
     orphan(db, rid)
     client.post(f"/api/service-provider/visit-requests/{rid}/decline", headers=h(VET), json={"reason": "Booked up"})
     assert db.provider_visits.find_one({"id": "pvisit_orphan"})["status"] == "cancelled"
+
+
+# --- a barn's request (Care's grouped provider visits, FF-10; contract agreed 1 Nov 2026) --------------------------
+
+MANAGER2 = "vq-manager2"
+GROUP = {"kind": "care_group_visit", "id": "cgv_test_1"}
+
+
+@pytest.fixture
+def two_managers():
+    ROLES[MANAGER2] = ("barn_manager", BARN)   # seed() makes the user and membership for every role
+    yield
+    ROLES.pop(MANAGER2, None)
+
+
+def test_a_retried_request_under_one_operation_id_is_one_request(client, isolated_app_database, enabled,
+                                                                  two_managers):
+    db = seed(isolated_app_database)
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    first = ask(client, MANAGER, horses=("vq-h1", "vq-h2"), preferred_timing=timing, operation_id="cgv-op-0001",
+                source=GROUP)
+    assert first.status_code == 201 and first.json()["replayed"] is False and first.json()["source"] == GROUP
+    again = ask(client, MANAGER2, horses=("vq-h2", "vq-h1"), preferred_timing=timing, operation_id="cgv-op-0001",
+                source=GROUP)                                       # another manager of the barn retries it
+    assert again.status_code == 201 and again.json()["replayed"] is True and again.json()["id"] == first.json()["id"]
+    assert db.provider_visit_requests.count_documents({}) == 1
+    assert db.notifications.count_documents({"event_type": "provider_visit_request.created"}) == 1
+    assert db.audit_log.count_documents({"action": "provider_visit_request.created"}) == 1
+    other = ask(client, MANAGER, horses=("vq-h1",), preferred_timing=timing, operation_id="cgv-op-0001", source=GROUP)
+    assert other.status_code == 409                                  # different content under the same id
+
+
+def test_an_operation_id_is_the_barns_or_the_owners_and_no_one_else_can_take_it(client, isolated_app_database,
+                                                                                 enabled):
+    db = seed(isolated_app_database)
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    mine = ask(client, OWNER1, operation_id="cgv-op-squat", preferred_timing=timing)   # an owner takes the id first
+    assert mine.status_code == 201
+    barns = ask(client, MANAGER, horses=("vq-h1", "vq-h2"), operation_id="cgv-op-squat", preferred_timing=timing,
+                source=GROUP)                                           # the barn's own scope: unaffected
+    assert barns.status_code == 201 and barns.json()["id"] != mine.json()["id"] and barns.json()["replayed"] is False
+    assert ask(client, OWNER1, operation_id="cgv-op-squat", preferred_timing=timing).json()["replayed"] is True
+    assert db.provider_visit_requests.count_documents({}) == 2
+
+
+def test_a_retry_with_another_note_is_another_request(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    assert ask(client, MANAGER, operation_id="cgv-op-note1", preferred_timing=timing, note="Trot-up").status_code == 201
+    assert ask(client, MANAGER, operation_id="cgv-op-note1", preferred_timing=timing, note="Lunge").status_code == 409
+
+
+@pytest.mark.parametrize("leaves", ["the_barn", "the_role", "the_role_with_a_stale_mirror"])
+def test_a_manager_who_has_left_no_longer_acts_on_or_hears_about_the_barns_request(
+        client, isolated_app_database, enabled, two_managers, leaves):
+    db = seed(isolated_app_database)
+    rid = ask(client, MANAGER2, horses=("vq-h1", "vq-h2"), source=GROUP).json()["id"]
+    if leaves == "the_barn":       # their membership ends and they belong to another barn
+        db.account_memberships.update_one({"user_id": MANAGER2}, {"$set": {"membership_status": "ended",
+                                                                          "role_status": "ended"}})
+        db.users.update_one({"id": MANAGER2}, {"$set": {"barn_id": OTHER}})
+        ROLES[MANAGER2] = ("barn_manager", OTHER)
+    elif leaves == "the_role":     # still in the barn, no longer management
+        db.users.update_one({"id": MANAGER2}, {"$set": {"role": "groom"}})
+        db.account_memberships.update_one({"user_id": MANAGER2}, {"$set": {"role": "groom"}})
+        ROLES[MANAGER2] = ("groom", BARN)
+    else:                          # demoted on the account; the mirrored membership row still says manager
+        db.users.update_one({"id": MANAGER2}, {"$set": {"role": "groom"}})
+        db.account_memberships.update_one({"user_id": MANAGER2}, {"$set": {"source": "users_mirror"}})
+        ROLES[MANAGER2] = ("groom", BARN)
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER2)).status_code == 404
+    assert client.get("/api/me/provider-visit-requests", headers=h(MANAGER2)).json()["items"] == []
+    assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(MANAGER2)).status_code == 409
+    accept(client, rid)
+    assert not db.notifications.find_one({"user_id": MANAGER2, "event_type": "provider_visit_request.accepted"})
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER)).json()["status"] == "accepted"
+
+
+def test_a_request_from_before_requested_as_stays_the_requesters(client, isolated_app_database, enabled,
+                                                                 two_managers):
+    db = seed(isolated_app_database)
+    rid = ask(client, MANAGER).json()["id"]
+    db.provider_visit_requests.update_one({"id": rid}, {"$unset": {"requested_as": ""}})   # a row from before
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER2)).status_code == 404
+    assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(MANAGER2)).status_code == 409
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER)).status_code == 200
+    assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(MANAGER)).status_code == 200
+
+
+def test_a_retry_after_the_horses_ownership_changed_finds_the_same_request(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": MANAGER}})              # the manager's own horse
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    first = ask(client, MANAGER, horses=("vq-h1",), preferred_timing=timing, operation_id="own-op-move1").json()
+    assert db.provider_visit_requests.find_one({"id": first["id"]})["requested_as"] == "owner"
+    db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": OWNER1}})               # sold meanwhile
+    again = ask(client, MANAGER, horses=("vq-h1",), preferred_timing=timing, operation_id="own-op-move1")
+    assert again.status_code == 201 and again.json()["id"] == first["id"] and again.json()["replayed"] is True
+    assert db.provider_visit_requests.count_documents({}) == 1
+    other = ask(client, MANAGER, horses=("vq-h1", "vq-h2"), preferred_timing=timing, operation_id="own-op-move1")
+    assert other.status_code == 409                               # the id is taken for another request
+
+
+def test_a_manager_asking_only_about_their_own_horse_asks_as_an_owner(client, isolated_app_database, enabled,
+                                                                      two_managers):
+    db = seed(isolated_app_database)
+    db.horses.insert_one({"id": "vq-h4", "barn_id": BARN, "name": "Own", "owner_id": MANAGER})
+    db.horse_provider_assignments.insert_one({"id": "vq-hpa-vq-h4", "horse_id": "vq-h4", "barn_id": BARN,
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    rid = ask(client, MANAGER, horses=("vq-h4",)).json()["id"]
+    assert db.provider_visit_requests.find_one({"id": rid})["requested_as"] == "owner"
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER2)).status_code == 404
+    assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(MANAGER2)).status_code == 409
+    assert ask(client, MANAGER, horses=("vq-h4",), source=GROUP).status_code == 422     # no source on an owner's
+    both = ask(client, MANAGER, horses=("vq-h4", "vq-h1")).json()["id"]               # with another's horse: the barn's
+    assert db.provider_visit_requests.find_one({"id": both})["requested_as"] == "management"
+
+
+def test_only_management_names_a_source_and_only_a_known_kind(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    assert ask(client, OWNER1, source=GROUP).status_code == 422
+    assert ask(client, MANAGER, source={"kind": "elsewhere", "id": "x"}).status_code == 422
+    assert ask(client, MANAGER, source={"kind": "care_group_visit"}).status_code == 422
+    rid = ask(client, MANAGER, source=GROUP).json()["id"]
+    listed = client.get("/api/service-provider/visit-requests", headers=h(VET)).json()["items"]
+    assert next(r for r in listed if r["id"] == rid)["source"] == GROUP     # the provider sees where it came from
+    note = db.notifications.find_one({"event_type": "provider_visit_request.created", "event_id": rid})
+    assert "group visit" in note["summary"]
+
+
+def test_any_current_manager_withdraws_the_barns_request_and_no_one_else(client, isolated_app_database, enabled,
+                                                                         two_managers):
+    db = seed(isolated_app_database)
+    rid = ask(client, MANAGER, horses=("vq-h1", "vq-h2"), source=GROUP).json()["id"]
+    for uid in (OWNER1, OUTSIDER):        # an owner on the request, another barn's manager
+        assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(uid)).status_code == 409
+    out = client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(MANAGER2))
+    assert out.status_code == 200 and out.json()["status"] == "withdrawn"
+    assert db.provider_visit_requests.find_one({"id": rid})["withdrawn_by"] == MANAGER2
+    assert db.notifications.count_documents({"event_type": "provider_visit_request.withdrawn"}) == 1
+
+
+def test_an_owners_request_stays_the_owners_even_for_management(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    rid = ask(client, OWNER1).json()["id"]
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER)).status_code == 404
+    assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(MANAGER)).status_code == 409
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(OWNER1)).status_code == 200
+
+
+def test_the_barns_management_follows_its_request_to_the_visit(client, isolated_app_database, enabled,
+                                                               two_managers):
+    seed(isolated_app_database)
+    rid = ask(client, MANAGER, horses=("vq-h1", "vq-h2"), source=GROUP).json()["id"]
+    assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER2)).json()["visit_id"] is None
+    visit_id = accept(client, rid).json()["visit_id"]
+    read = client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER2))
+    assert read.status_code == 200 and read.json()["visit_id"] == visit_id and read.json()["status"] == "accepted"
+    for uid in (OWNER1, OUTSIDER, VET):
+        assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(uid)).status_code == 404, uid
+
+
+def test_a_late_retry_gets_its_request_back_after_the_times_have_passed(client, isolated_app_database, enabled,
+                                                                        monkeypatch):
+    from core import provider_visit_requests as vr
+    db = seed(isolated_app_database)
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    first = ask(client, MANAGER, preferred_timing=timing, operation_id="cgv-op-late1", source=GROUP).json()
+    real_now = vr._now
+    monkeypatch.setattr(vr, "_now", lambda: real_now() + timedelta(days=40))   # timing and deadline both passed
+    again = ask(client, MANAGER, preferred_timing=timing, operation_id="cgv-op-late1", source=GROUP)
+    assert again.status_code == 201 and again.json()["id"] == first["id"] and again.json()["replayed"] is True
+    assert db.provider_visit_requests.count_documents({}) == 1
+
+
+def test_a_manager_working_in_a_barn_that_is_not_their_home_hears_the_answer(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    away = "vq-away-mgr"   # home barn OTHER as an owner; a management membership in BARN
+    db.users.insert_one({"id": away, "barn_id": OTHER, "role": "horse_owner", "full_name": "Away Manager",
+                         "email": "vq-away@example.invalid", "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_many([
+        {"id": "m-away-home", "user_id": away, "account_id": OTHER, "barn_id": OTHER, "account_type": "facility",
+         "role": "horse_owner", "role_status": "active", "membership_status": "active"},
+        {"id": "m-away-barn", "user_id": away, "account_id": BARN, "barn_id": BARN, "account_type": "facility",
+         "role": "barn_manager", "role_status": "active", "membership_status": "active"}])
+    ROLES[away] = ("horse_owner", BARN)        # signs in at home, works in BARN through the active-barn header
+    try:
+        out = ask(client, away, horses=("vq-h1", "vq-h2"), source=GROUP)
+        assert out.status_code == 201, out.text
+        assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_as"] == "management"
+        accept(client, out.json()["id"])
+        assert db.notifications.find_one({"user_id": away, "event_type": "provider_visit_request.accepted"})
+    finally:
+        ROLES.pop(away, None)
+
+
+def test_a_managers_own_request_under_an_id_never_hides_the_barns_request_under_it(client, isolated_app_database,
+                                                                                  enabled, two_managers):
+    db = seed(isolated_app_database)
+    db.horses.insert_one({"id": "vq-h4", "barn_id": BARN, "name": "Own", "owner_id": MANAGER})
+    db.horse_provider_assignments.insert_one({"id": "vq-hpa-vq-h4", "horse_id": "vq-h4", "barn_id": BARN,
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    own = ask(client, MANAGER, horses=("vq-h4",), preferred_timing=timing, operation_id="cgv-op-shad1").json()
+    barns = ask(client, MANAGER2, horses=("vq-h1", "vq-h2"), preferred_timing=timing, operation_id="cgv-op-shad1",
+                source=GROUP).json()
+    assert own["id"] != barns["id"]
+    again = ask(client, MANAGER, horses=("vq-h1", "vq-h2"), preferred_timing=timing, operation_id="cgv-op-shad1",
+                source=GROUP)
+    assert again.status_code == 201 and again.json()["id"] == barns["id"] and again.json()["replayed"] is True
+    assert db.provider_visit_requests.count_documents({}) == 2
+
+
+def test_a_legacy_manager_with_no_stored_barn_hears_the_answer_as_their_requests_see_them(
+        client, isolated_app_database, enabled):
+    from core.tenancy import PRIMARY_BARN_ID
+    db = seed(isolated_app_database)
+    legacy = "vq-legacy-mgr"   # no barn_id stored: every request puts them in the primary barn
+    db.barns.insert_one({"id": PRIMARY_BARN_ID, "name": "Primary", "status": "active"})
+    db.users.insert_one({"id": legacy, "role": "barn_manager", "full_name": "Legacy Manager",
+                         "email": "vq-legacy@example.invalid", "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+    db.horses.insert_many([{"id": "vq-p1", "barn_id": PRIMARY_BARN_ID, "name": "Old", "owner_id": OWNER1},
+                           {"id": "vq-p2", "barn_id": PRIMARY_BARN_ID, "name": "Older", "owner_id": OWNER2}])
+    db.horse_provider_assignments.insert_many([
+        {"id": f"vq-hpa-{x}", "horse_id": x, "barn_id": PRIMARY_BARN_ID, "provider_user_id": VET,
+         "status": "active", "category": "vet"} for x in ("vq-p1", "vq-p2")])
+    ROLES[legacy] = ("barn_manager", PRIMARY_BARN_ID)
+    try:
+        out = ask(client, legacy, horses=("vq-p1", "vq-p2"), source=GROUP)
+        assert out.status_code == 201, out.text
+        assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_as"] == "management"
+        accept(client, out.json()["id"])
+        assert db.notifications.find_one({"user_id": legacy, "event_type": "provider_visit_request.accepted"})
+    finally:
+        ROLES.pop(legacy, None)
