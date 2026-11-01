@@ -1,0 +1,145 @@
+"""Recipient notices for horse sharing and transfers (FF-07-R008).
+
+Two things every HLC grant and transfer notice now shares:
+
+- **Minor communication rules.** The recipients pass through
+  ``minor_communication.resolve_minor_recipients`` and
+  ``apply_recipient_list_rules``: an adult is told directly; a 13 to 17 year
+  old is told and their verified guardians are copied; an under-13 or
+  unknown-age rider is not told directly, their verified guardians are told
+  in their place. With no guardian left, nothing reaches the minor alone.
+  A guardian counts only through their own link to the minor that still
+  stands (``minor_safety.guardian_link_stands``: not suspended, disputed,
+  expired, restricted or without authority), not on an active status alone.
+- **One notice per stage and person.** A transfer notice is keyed on the
+  transfer, the stage and the recipient, so a retry of the same stage never
+  sends it twice and never adds recipients.
+
+In-app inbox notices only; nothing here sends email or SMS.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, List, Optional
+
+logger = logging.getLogger(__name__)
+
+CATEGORY_TRANSFER = "horse_transfer"
+# What a guardian reads when told in a minor's place or copied: the original
+# text speaks to the minor ("granted you"), which a guardian does not hold.
+GUARDIAN_TITLE = "An update for a young rider you look after"
+GUARDIAN_SUMMARY = ("You are told this as the guardian of a young rider it concerns. Open the app with them to "
+                    "see the details.")
+
+
+async def routed(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
+                 exclude: Iterable[Any] = ()) -> List[tuple]:
+    """(person, as_guardian) for everyone a notice reaches once the minor rules
+    apply (see above), without anyone in ``exclude`` (the person acting)."""
+    from core.minor_communication import apply_recipient_list_rules, resolve_minor_recipients
+    ids = list(dict.fromkeys(str(u) for u in user_ids if u))
+    if not ids:
+        return []
+    resolved = [await _standing_guardians_only(db, item)
+                for item in await resolve_minor_recipients(db, barn_id=barn_id or "", user_ids=ids)]
+    out, policy = apply_recipient_list_rules(ids, resolved)
+    guardians = set(policy.get("guardian_copies_added") or [])
+    skip = {str(u) for u in exclude if u}
+    return [(u, u in guardians) for u in out if u not in skip]
+
+
+async def _standing_guardians_only(db, minor: Dict[str, Any]) -> Dict[str, Any]:
+    """The minor's resolved guardians, keeping only those whose own link to the
+    minor's student profile stands. No scope is asked for a notice; any
+    restriction refuses the link (lead, 1 Nov 2026, after #899)."""
+    from core.care_item_instructions import guardian_stands_for_minor
+    kept = [g for g in minor.get("guardian_user_ids") or [] if await guardian_stands_for_minor(db, g, minor)]
+    return {**minor, "guardian_user_ids": kept}
+
+
+async def recipients(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
+                     exclude: Iterable[Any] = ()) -> List[str]:
+    return [u for u, _g in await routed(db, barn_id=barn_id, user_ids=user_ids, exclude=exclude)]
+
+
+async def barn_management_ids(db, barn_id: Optional[str], roles: Iterable[str]) -> List[str]:
+    """The current accounts of a barn that hold one of ``roles``: the caller
+    names the roles that may see and act on what the notice is about."""
+    if not barn_id:
+        return []
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    rows = await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(set(roles))}},
+                               PRINCIPAL_STATUS_PROJECTION).to_list(200)
+    return [r["id"] for r in rows if principal_is_current(r)]
+
+
+async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user_ids: Any,
+                               title: Any, summary: str, actor_id: Optional[str] = None,
+                               barn_id: Optional[str] = None, occurred_at: Optional[str] = None) -> Optional[List[str]]:
+    """One inbox notice per recipient for this transfer stage, after the minor
+    rules; repeating the stage adds nothing. ``user_ids`` and ``title`` may be
+    awaitables (the lookups run inside the guard). A failure, the lookups
+    included, is logged and never undoes the stage it reports. Returns the
+    recipients notified, or None when it could not finish."""
+    import inspect
+    try:
+        if inspect.isawaitable(user_ids):
+            user_ids = await user_ids
+        if inspect.isawaitable(title):
+            title = await title
+        people = await routed(db, barn_id=barn_id or transfer.get("source_barn_id"), user_ids=user_ids,
+                              exclude=[actor_id] if actor_id else [])
+        stamp = occurred_at or datetime.now(timezone.utc).isoformat()
+        for uid, as_guardian in people:
+            key = f"htn:{transfer.get('id')}:{stage}:{uid}"
+            await db.notifications.update_one({"id": key}, {"$setOnInsert": {
+                "id": key, "user_id": uid, "event_type": f"horse_transfer.{stage}", "category": CATEGORY_TRANSFER,
+                "title": GUARDIAN_TITLE if as_guardian else title,
+                "summary": GUARDIAN_SUMMARY if as_guardian else summary,
+                "event_id": transfer.get("id"), "task_id": None, "subject_horse_ids": [transfer.get("horse_id")],
+                "occurred_at": stamp, "created_at": stamp, "read_at": None}}, upsert=True)
+        return [u for u, _g in people]
+    except Exception:  # the stage stands; a notice failure is logged, never undoes it
+        for pending in (user_ids, title):
+            if inspect.iscoroutine(pending):
+                pending.close()  # a lookup never started: no "never awaited" noise
+        logger.exception("transfer %s %s notices not finished", transfer.get("id"), stage)
+        return None
+
+
+async def notify_grant(db, *, horse: Dict[str, Any], user_ids: Iterable[Any], result: Dict[str, Any],
+                       collection: str, **notice) -> List[str]:
+    """A grant, terms or removal notice through the minor rules. When the rules
+    leave nobody to tell (an under-13 rider with no verified guardian), the
+    command's completion is acknowledged on its own record instead, so the
+    action is never held waiting for a notice that cannot be sent."""
+    from core.access_editor_commands import acknowledge_noop, notify_final_batch
+    people = await routed(db, barn_id=horse.get("barn_id"), user_ids=user_ids)
+    if not people:
+        await acknowledge_noop(db, collection, result)
+        return []
+    # One batch (an editor command keeps one plan), each person with the text for them.
+    stamp = notice["now"].isoformat()
+    batch = [{"user_id": uid, "event_type": notice["event_type"], "category": notice.get("category", "ledger_access"),
+              "title": GUARDIAN_TITLE if as_guardian else notice["title"],
+              "summary": GUARDIAN_SUMMARY if as_guardian else notice["summary"],
+              "event_id": notice["resource_id"], "task_id": None, "subject_horse_ids": [], "occurred_at": stamp,
+              "created_at": stamp, "read_at": None} for uid, as_guardian in people]
+    await notify_final_batch(db, batch, result=result)
+    return [u for u, _g in people]
+
+
+async def route_notice_batch(db, *, horse: Dict[str, Any], notices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The same rules for a batch of prepared notices: each one goes to the
+    people its recipient's rule names (themselves, and/or their guardians)."""
+    chosen: Dict[tuple, Dict[str, Any]] = {}
+    for notice in notices:
+        for uid, as_guardian in await routed(db, barn_id=horse.get("barn_id"), user_ids=[notice.get("user_id")]):
+            key = (uid, notice.get("event_type"), notice.get("event_id"))
+            entry = {**notice, "user_id": uid,
+                     **({"title": GUARDIAN_TITLE, "summary": GUARDIAN_SUMMARY, "_guardian": True} if as_guardian else {})}
+            # A person's own notice wins over a guardian copy of someone else's.
+            if key not in chosen or (chosen[key].get("_guardian") and not as_guardian):
+                chosen[key] = entry
+    return [{k: v for k, v in n.items() if k != "_guardian"} for n in chosen.values()]

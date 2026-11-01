@@ -209,7 +209,8 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
              "updated_at": transfer.get("updated_at"), "continuity": {"$exists": False}},
             {"$set": {"status": "accepted", "accepted_at": now, "updated_at": now,
                       "acceptance_reason_provided": bool(reason), "archive_id": archive_id,
-                      "continuity": continuity}},
+                      "continuity": continuity,
+                      "acceptance_notices": "due"}},  # FF-07-R008: cleared once they are sent
             session=session)
         if claimed.matched_count != 1:
             raise _changed("This transfer changed while you were accepting it. Review it again.")
