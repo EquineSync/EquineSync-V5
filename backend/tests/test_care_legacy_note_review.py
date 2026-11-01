@@ -261,3 +261,75 @@ def test_a_move_needs_staff_notes_on(_require_mongo, on, monkeypatch):
         assert r.status_code == 409 and r.json()["detail"]["code"] == "legacy_note_staff_notes_off"
         assert (await db.task_events.find_one({"id": "e-turnout"})).get("notes_review") is None
     run(check)
+
+
+def test_a_move_naming_a_horse_no_longer_in_the_barn_is_refused_whole(_require_mongo, on):
+    """Review 1 (blocking): every horse is checked before anything is written; never a partial move."""
+    async def check(db):
+        await seed(db)
+        await db.horses.update_one({"id": "h2"}, {"$set": {"barn_id": "elsewhere"}})  # left the barn
+        async with app_for(db, MANAGER) as client:
+            for _ in range(2):  # and again: still nothing half-done
+                r = await client.post("/api/care/legacy-notes/event/e-turnout/move", json={"request_id": "mov-000003"})
+                assert r.status_code == 409 and r.json()["detail"]["code"] == "legacy_note_horse_unavailable"
+            assert (await client.post("/api/care/legacy-notes/event/e-turnout/release",
+                                      json={"request_id": "rel-000005"})).status_code == 200  # it can still be released
+        assert not await db.horse_staff_notes.count_documents({})
+        assert not await db.audit_log.count_documents({"action": "care.legacy_note.moved"})
+    run(check)
+
+
+def test_a_release_all_already_being_applied_is_not_applied_twice(_require_mongo, on):
+    from core import care_note_review
+    async def check(db):
+        await seed(db)
+        key = care_note_review._review_key("barn", "mgr", "all-000004")
+        await db[care_note_review.REVIEWS].insert_one({"_id": key, "state": "pending", "result": None})  # a twin in flight
+        async with app_for(db, MANAGER) as client:
+            r = await client.post("/api/care/legacy-notes/release-all", json={"request_id": "all-000004", "expected_count": 4})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "legacy_note_release_in_progress"
+        assert not await db.audit_log.count_documents({}) and (await client_count(db)) == 4
+    run(check)
+
+
+async def client_count(db):
+    async with app_for(db, MANAGER) as client:
+        return (await client.get("/api/care/legacy-notes")).json()["total"]
+
+
+def test_a_device_time_with_an_offset_is_still_listed(_require_mongo, on):
+    """22:00Z the day before the instant, written by a device as +05:00: the owner side holds it, so the list has it."""
+    async def check(db):
+        await seed(db)
+        await db.task_events.insert_one(_ev("e-offset", "task.skipped", "stall_clean", AFTER, notes="Typed offline",
+                                            completed_at="2026-11-01T03:00:00+05:00"))
+        async with app_for(db, MANAGER) as client:
+            ids = {i["id"] for i in (await client.get("/api/care/legacy-notes")).json()["items"]}
+        assert "e-offset" in ids
+        event = await db.task_events.find_one({"id": "e-offset"}, {"_id": 0})
+        assert task_engine.owner_timeline_view(event, show_notes=True)["notes_state"] == "under_review"
+    run(check)
+
+
+def test_after_the_fourteen_days_nothing_is_left_to_review(_require_mongo, on, monkeypatch):
+    from core import care_note_review
+    monkeypatch.setattr(care_note_review, "_auto_released", lambda now=None: True)
+    async def check(db):
+        await seed(db)
+        async with app_for(db, MANAGER) as client:
+            body = (await client.get("/api/care/legacy-notes")).json()
+        assert body["total"] == 0 and body["items"] == []
+    run(check)
+
+
+def test_events_no_owner_sees_are_not_listed_and_event_labels_read_as_words(_require_mongo, on):
+    async def check(db):
+        await seed(db)
+        await db.task_events.insert_many([
+            {**_ev("e-nohorse", "task.skipped", "stall_clean", BEFORE, (), notes="No horse"), "subject_horse_ids": []},
+            {**_ev("e-tenant", "task.skipped", "stall_clean", BEFORE, notes="Other stream"), "tenant_id": "internal"}])
+        async with app_for(db, MANAGER) as client:
+            items = (await client.get("/api/care/legacy-notes")).json()["items"]
+        assert not {"e-nohorse", "e-tenant"} & {i["id"] for i in items}
+        assert next(i for i in items if i["id"] == "e-turnout")["texts"] == {"Notes": "PRIVATE older event note"}
+    run(check)

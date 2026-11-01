@@ -81,14 +81,25 @@ def _texts_and_times(kind: str, row: Dict[str, Any]):
 
 
 def _on_timeline(event: Dict[str, Any]) -> bool:
-    """A task event the owner timeline shows with its text held: not a completion owners always read in full."""
+    """A task event the owner timeline shows with its text held: not a completion owners always read in full, and
+    not one no owner sees (no horse, or another tenant's stream)."""
     import task_engine
+    if (event.get("tenant_id") or task_engine.DEFAULT_TENANT_ID) != task_engine.DEFAULT_TENANT_ID:
+        return False
+    if not event.get("subject_horse_ids"):
+        return False
     if event.get("event_type") not in task_engine.OWNER_TIMELINE_EVENT_TYPES:
         return False
     if event.get("category") not in task_engine.CATEGORIES:
         return False
     return not (event.get("event_type") == "task.completed"
                 and event.get("category") in task_engine.OWNER_VISIBLE_CATEGORIES)
+
+
+def _auto_released(now: Optional[datetime] = None) -> bool:
+    """Past the 14 days, the owner side reads every unreviewed note on its own: nothing is left to review."""
+    start = release.release_from()
+    return start is not None and (now or datetime.now(timezone.utc)) >= start + timedelta(days=release.AUTO_RELEASE_DAYS)
 
 
 def _is_item(kind: str, row: Dict[str, Any]) -> bool:
@@ -108,6 +119,8 @@ def _earliest(times) -> Optional[str]:
 
 def _item(kind: str, row: Dict[str, Any], names: Dict[str, str]) -> Dict[str, Any]:
     texts, times = _texts_and_times(kind, row)
+    if kind == "event":
+        texts = {k.capitalize(): v for k, v in texts.items()}
     horses = list(row.get("subject_horse_ids") or []) if kind == "event" else [row.get("horse_id")]
     return {"kind": kind, "id": row["id"], "horses": [{"id": h, "name": names.get(h)} for h in horses if h],
             "at": _earliest(times), "texts": texts, "movable": kind in MOVABLE,
@@ -115,9 +128,11 @@ def _item(kind: str, row: Dict[str, Any], names: Dict[str, str]) -> Dict[str, An
 
 
 async def _candidates(db, barn_id: str, horse_id: Optional[str]) -> List[tuple]:
-    """Rows that may hold legacy text. The query only narrows by time (UTC ISO strings, as the app stores them);
-    _is_item decides."""
-    start = release.release_from().astimezone(timezone.utc).isoformat()
+    """Rows that may hold legacy text. The query only narrows by time and _is_item decides exactly. Stamps are ISO
+    strings; a device may send one with an offset up to +14:00, so the string bound is the instant plus 14 hours,
+    floored to the second (a whole-second "Z" stamp never sorts past a fractional instant)."""
+    bound = release.release_from().astimezone(timezone.utc).replace(microsecond=0) + timedelta(hours=14)
+    start = bound.isoformat()
     unreviewed = {release.REVIEW_FIELD: {"$exists": False}}
     checks = {"barn_id": barn_id, **unreviewed, "$or": [{"created_at": {"$lt": start}}, {"checked_at": {"$lt": start}},
               {"queued_at": {"$lt": start}}, {"ai_care_review": {"$exists": True}}]}
@@ -129,6 +144,8 @@ async def _candidates(db, barn_id: str, horse_id: Optional[str]) -> List[tuple]:
         checks["horse_id"] = alerts["horse_id"] = horse_id
         events["subject_horse_ids"] = horse_id
     out = []
+    if _auto_released():
+        return out
     for kind, query in (("check", checks), ("alert", alerts), ("event", events)):
         async for row in db[_COLLECTIONS[kind]].find(query, {"_id": 0}):
             if _is_item(kind, row):
@@ -193,8 +210,13 @@ async def release_one(db, user: Dict[str, Any], kind: str, item_id: str, body: D
                                 resource_type=f"legacy_note.{kind}", resource_id=item_id,
                                 metadata={"horse_ids": _horses(kind, row)}, _db=db)
     stamp = (now or datetime.now(timezone.utc)).isoformat()
-    await _mark(db, barn_id, kind, item_id, {"state": "released", "by": _actor(user), "at": stamp,
-                                             "request_id": request_id})
+    try:
+        await _mark(db, barn_id, kind, item_id, {"state": "released", "by": _actor(user), "at": stamp,
+                                                 "request_id": request_id})
+    except HTTPException:  # someone reviewed it in the same moment: the audit says this one did not apply
+        await audit.record(action="care.legacy_note.release_not_applied", user=user, barn_id=barn_id,
+                           request=request, resource_type=f"legacy_note.{kind}", resource_id=item_id, _db=db)
+        raise
     return {"state": "released", "replayed": False}
 
 
@@ -215,7 +237,7 @@ async def release_all(db, user: Dict[str, Any], body: Dict[str, Any], request=No
         raise _bad(422, "legacy_note_count_invalid", "expected_count must be the number of notes you confirmed.")
     key = _review_key(barn_id, user.get("id"), request_id)
     prior = await db[REVIEWS].find_one({"_id": key}, {"_id": 0})
-    if prior:
+    if prior and prior.get("result"):
         return {**prior["result"], "replayed": True}
     ids = body.get("ids")
     if ids is not None and (not isinstance(ids, list) or not all(isinstance(i, str) for i in ids)):
@@ -228,10 +250,23 @@ async def release_all(db, user: Dict[str, Any], body: Dict[str, Any], request=No
                    f"The list changed: {len(rows)} notes now, not {expected}. Refresh and confirm again.")
     if len(rows) > MAX_LIST:
         raise _bad(422, "legacy_note_too_many", f"Release at most {MAX_LIST} notes at once; filter by horse first.")
-    await audit.record_required(action="care.legacy_note.released_all", user=user, barn_id=barn_id, request=request,
-                                resource_type="legacy_note", resource_id=request_id,
-                                metadata={"count": expected, "horse_id": horse_id,
-                                          "items": [f"{k}:{r['id']}" for k, r in rows]}, _db=db)
+    from pymongo.errors import DuplicateKeyError
+    try:  # the receipt is claimed first: an identical send in the same moment replays instead of applying twice
+        await db[REVIEWS].insert_one({"_id": key, "barn_id": barn_id, "user_id": user.get("id"),
+                                      "request_id": request_id, "state": "pending", "result": None})
+    except DuplicateKeyError:
+        claimed = await db[REVIEWS].find_one({"_id": key}, {"_id": 0}) or {}
+        if claimed.get("result"):
+            return {**claimed["result"], "replayed": True}
+        raise _bad(409, "legacy_note_release_in_progress", "This release is still being applied. Refresh shortly.")
+    try:
+        await audit.record_required(action="care.legacy_note.released_all", user=user, barn_id=barn_id,
+                                    request=request, resource_type="legacy_note", resource_id=request_id,
+                                    metadata={"count": expected, "horse_id": horse_id,
+                                              "items": [f"{k}:{r['id']}" for k, r in rows]}, _db=db)
+    except Exception:  # not audited, so nothing applies; the same request may be sent again
+        await db[REVIEWS].delete_one({"_id": key, "state": "pending"})
+        raise
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     released = changed = 0
     for kind, row in rows:
@@ -242,12 +277,7 @@ async def release_all(db, user: Dict[str, Any], body: Dict[str, Any], request=No
         except HTTPException:
             changed += 1  # reviewed by someone else in the same moment: counted, never double-written
     result = {"released": released, "changed_meanwhile": changed}
-    from pymongo.errors import DuplicateKeyError
-    try:
-        await db[REVIEWS].insert_one({"_id": key, "barn_id": barn_id, "user_id": user.get("id"),
-                                      "request_id": request_id, "at": stamp, "result": result})
-    except DuplicateKeyError:
-        pass
+    await db[REVIEWS].update_one({"_id": key}, {"$set": {"state": "done", "at": stamp, "result": result}})
     return {**result, "replayed": False}
 
 
@@ -260,8 +290,13 @@ def _staff_note_text(kind: str, row: Dict[str, Any], texts: Dict[str, str]) -> s
 
 async def move_to_staff_note(db, user: Dict[str, Any], kind: str, item_id: str, body: Dict[str, Any],
                              request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Copy a legacy note into a staff note on each horse it names, then mark the record moved: the owner side never
-    reads it. The record keeps its text for staff."""
+    """Copy a legacy note into a staff note on each horse it names, so the owner side never reads it, and tell the
+    owner nothing (founder, 1 Nov 2026 05:14Z). The record keeps its text for staff.
+
+    All or nothing: every horse is checked before anything is written (a horse archived or out of the barn refuses
+    the move; the note can still be released). The record is then claimed with a pending "moved" marker, so a
+    concurrent release or move wins or loses before any staff note exists; the notes are written and the marker
+    finished. A resend of the same request finishes a pending claim and otherwise replays."""
     from core import audit, care_staff_notes
     barn_id = _gate(user)
     request_id = _request_id(body)
@@ -271,25 +306,49 @@ async def move_to_staff_note(db, user: Dict[str, Any], kind: str, item_id: str, 
     if not care_staff_notes.enabled():
         raise _bad(409, "legacy_note_staff_notes_off", "Staff notes are off for this barn, so a note cannot be moved.")
     row = await _row(db, barn_id, kind, item_id)
-    replay = _replay_or_conflict(row, request_id, "moved")
-    if replay:
-        return replay
-    if not _is_item(kind, row):
-        raise _bad(409, "legacy_note_nothing_to_review", "This record has no older note to review.")
+    marker = row.get(release.REVIEW_FIELD) or {}
+    resuming = marker.get("state") == "moved" and marker.get("request_id") == request_id and marker.get("pending")
+    if not resuming:
+        replay = _replay_or_conflict(row, request_id, "moved")
+        if replay:
+            return {**replay, "staff_note_ids": marker.get("staff_note_ids") or []}
+        if not _is_item(kind, row):
+            raise _bad(409, "legacy_note_nothing_to_review", "This record has no older note to review.")
     horses = _horses(kind, row)
     if not horses:
         raise _bad(409, "legacy_note_no_horse", "This record names no horse to keep a staff note on.")
+    for horse_id in horses:  # every horse first: never a partial move
+        try:
+            await care_staff_notes._horse(db, user, barn_id, horse_id)
+        except HTTPException:
+            raise _bad(409, "legacy_note_horse_unavailable",
+                       "A horse this note names is no longer in the barn, so it cannot be moved; it can be released.")
     text = _staff_note_text(kind, row, _texts_and_times(kind, row)[0])
-    await audit.record_required(action="care.legacy_note.moved", user=user, barn_id=barn_id, request=request,
-                                resource_type=f"legacy_note.{kind}", resource_id=item_id,
-                                metadata={"horse_ids": horses}, _db=db)
-    note_ids = []
-    for horse_id in horses:  # request ids derived from this move, so a resend replays the same notes
-        written = await care_staff_notes.write(db, user=user, barn_id=barn_id, horse_id=horse_id,
-                                               body={"request_id": f"legacy-move.{item_id[:40]}.{request_id[:40]}",
-                                                     "text": text})
-        note_ids.append(written["note"]["id"])
     stamp = (now or datetime.now(timezone.utc)).isoformat()
-    await _mark(db, barn_id, kind, item_id, {"state": "moved", "staff_note_ids": note_ids, "by": _actor(user),
-                                             "at": stamp, "request_id": request_id})
-    return {"state": "moved", "staff_note_ids": note_ids, "replayed": False}
+    if not resuming:
+        await audit.record_required(action="care.legacy_note.moved", user=user, barn_id=barn_id, request=request,
+                                    resource_type=f"legacy_note.{kind}", resource_id=item_id,
+                                    metadata={"horse_ids": horses}, _db=db)
+        try:
+            await _mark(db, barn_id, kind, item_id, {"state": "moved", "pending": True, "staff_note_ids": [],
+                                                     "by": _actor(user), "at": stamp, "request_id": request_id})
+        except HTTPException:
+            await audit.record(action="care.legacy_note.move_not_applied", user=user, barn_id=barn_id,
+                               request=request, resource_type=f"legacy_note.{kind}", resource_id=item_id, _db=db)
+            raise
+    collection = db[_COLLECTIONS[kind]]
+    try:
+        note_ids = []
+        for horse_id in horses:  # request ids derived from this move, so a resend replays the same notes
+            written = await care_staff_notes.write(db, user=user, barn_id=barn_id, horse_id=horse_id,
+                                                   body={"request_id": f"legacy-move.{item_id[:40]}.{request_id[:40]}",
+                                                         "text": text})
+            note_ids.append(written["note"]["id"])
+    except Exception:  # undo the claim: the note stays under review and may be moved or released again
+        await collection.update_one({"id": item_id, "barn_id": barn_id, f"{release.REVIEW_FIELD}.request_id": request_id,
+                                     f"{release.REVIEW_FIELD}.pending": True}, {"$unset": {release.REVIEW_FIELD: ""}})
+        raise
+    await collection.update_one({"id": item_id, "barn_id": barn_id, f"{release.REVIEW_FIELD}.request_id": request_id},
+                                {"$set": {f"{release.REVIEW_FIELD}.staff_note_ids": note_ids},
+                                 "$unset": {f"{release.REVIEW_FIELD}.pending": ""}})
+    return {"state": "moved", "staff_note_ids": note_ids, "replayed": resuming}

@@ -20,6 +20,7 @@ export default function LegacyNotesReview() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [confirmAll, setConfirmAll] = useState(false);
+  const [confirmMove, setConfirmMove] = useState(null);  // a move cannot be undone: it asks first
   const epoch = useRef(0);
   const read = useCareRead(() => { epoch.current += 1; setState({ data: null, hidden: true, failed: false }); });
 
@@ -47,7 +48,7 @@ export default function LegacyNotesReview() {
     } catch (err) {
       setMessage(detail(err));
     } finally {
-      setBusy(false); setConfirmAll(false);
+      setBusy(false); setConfirmAll(false); setConfirmMove(null);
       await load();
     }
   };
@@ -78,7 +79,7 @@ export default function LegacyNotesReview() {
             <>
               <span className="text-[13px]">Release all {total} notes to the owners?</span>
               <button type="button" className="btn-primary" disabled={busy} data-testid="legacy-notes-release-all-confirm"
-                      onClick={() => act("/care/legacy-notes/release-all", { expected_count: total },
+                      onClick={() => act("/care/legacy-notes/release-all", { expected_count: total, ids: items.map((i) => i.id) },
                         (d) => `${d.released} released${d.changed_meanwhile ? `, ${d.changed_meanwhile} already reviewed by someone else` : ""}.`)}>
                 Yes, release all {total}</button>
               <button type="button" className="btn-secondary" disabled={busy} onClick={() => setConfirmAll(false)}>Cancel</button>
@@ -102,11 +103,20 @@ export default function LegacyNotesReview() {
                       data-testid={`legacy-note-release-${item.id}`}
                       onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/release`, {}, () => "Released to the owner.")}>
                 Release</button>
-              {item.movable && (
+              {item.movable && confirmMove !== item.id && (
                 <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy}
-                        data-testid={`legacy-note-move-${item.id}`}
-                        onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/move`, {}, () => "Moved to a staff note; the owner will not see it.")}>
+                        data-testid={`legacy-note-move-${item.id}`} onClick={() => setConfirmMove(item.id)}>
                   Move to a staff note</button>
+              )}
+              {item.movable && confirmMove === item.id && (
+                <>
+                  <span className="text-[12.5px] self-center">Keep it from the owner as a staff note? This cannot be undone.</span>
+                  <button type="button" className="btn-primary text-[12px] !py-1.5 !px-3" disabled={busy}
+                          data-testid={`legacy-note-move-confirm-${item.id}`}
+                          onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/move`, {}, () => "Moved to a staff note; the owner will not see it.")}>
+                    Yes, move it</button>
+                  <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy} onClick={() => setConfirmMove(null)}>Cancel</button>
+                </>
               )}
             </div>
           </li>

@@ -36,6 +36,8 @@ test('lists the notes; a check note is released, only a task note can be moved',
   await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/care/legacy-notes/check/c1/release',expect.objectContaining({request_id:expect.stringMatching(/^legacy-/)})));
   api.post.mockResolvedValueOnce({data:{state:'moved'}});
   fireEvent.click(await screen.findByTestId('legacy-note-move-e1'));
+  expect(api.post).toHaveBeenCalledTimes(1);  // a move asks first: it cannot be undone
+  fireEvent.click(screen.getByTestId('legacy-note-move-confirm-e1'));
   await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/care/legacy-notes/event/e1/move',expect.anything()));
   expect(await screen.findByTestId('legacy-notes-message')).toHaveTextContent('the owner will not see it');
 });
@@ -47,6 +49,6 @@ test('release all asks first and sends the count it showed; a changed list says 
   expect(api.post).not.toHaveBeenCalled();  // nothing until confirmed
   api.post.mockRejectedValueOnce(err(409,{code:'legacy_note_count_changed',message:'The list changed: 3 notes now, not 2. Refresh and confirm again.'}));
   fireEvent.click(screen.getByTestId('legacy-notes-release-all-confirm'));
-  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/care/legacy-notes/release-all',expect.objectContaining({expected_count:2})));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/care/legacy-notes/release-all',expect.objectContaining({expected_count:2,ids:['e1','c1']})));
   expect(await screen.findByTestId('legacy-notes-message')).toHaveTextContent('The list changed');
 });
