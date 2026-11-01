@@ -2133,9 +2133,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def incident_resolve_authority(body, user, context):
         from core.permissions import require as require_cap
         require_cap(user, "incident:resolve")
-    care_editors.bind(router, db, get_current_user, "incident", "escalate", escalate_incident, model=IncidentEscalateIn, arguments={"incident_id": "subject_id"})
+    # The direct routes' require_capability is a route dependency, which does not run when the editor calls the
+    # callback: each action checks its own capability here (1 Nov 2026; before, escalate was covered only because
+    # the editor's authorize checks incident:evidence and the two named the same roles).
+    async def incident_escalate_authority(body, user, context):
+        from core.permissions import require as require_cap
+        require_cap(user, "incident:escalate")
+    async def incident_evidence_authority(body, user, context):
+        from core.permissions import require as require_cap
+        require_cap(user, "incident:evidence")
+    care_editors.bind(router, db, get_current_user, "incident", "escalate", escalate_incident, model=IncidentEscalateIn, arguments={"incident_id": "subject_id"}, validator=incident_escalate_authority)
     care_editors.bind(router, db, get_current_user, "incident", "resolve", resolve_incident, model=IncidentResolveIn, arguments={"incident_id": "subject_id"}, validator=incident_resolve_authority)
-    care_editors.bind(router, db, get_current_user, "incident", "evidence", add_incident_evidence, model=IncidentEvidenceIn, arguments={"incident_id": "subject_id"})
+    care_editors.bind(router, db, get_current_user, "incident", "evidence", add_incident_evidence, model=IncidentEvidenceIn, arguments={"incident_id": "subject_id"}, validator=incident_evidence_authority)
     care_editors.bind(router, db, get_current_user, "incident", "preserve", preserve_incident_evidence, arguments={"incident_id": "subject_id"}, validator=incident_resolve_authority,
                       project_result=lambda row: {"ok": True, "id": row["id"], "preserved_evidence_count": row.get("preserved_evidence_count", 0)})
 

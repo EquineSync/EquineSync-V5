@@ -1,0 +1,82 @@
+"""Incident escalate/evidence through the care editor need the same capability as the direct routes.
+
+The direct routes declare require_capability("incident:escalate" / "incident:evidence"). The care-editor commands
+(POST /editor-commands/care_editor_incident/escalate|evidence) call the same callbacks directly, so the route
+dependency does not run there; the editor's authorize (core/recovery_care_editors) requires incident:evidence for
+every incident action, and each action now also checks its own capability (lead, 1 Nov). Real app and MongoDB."""
+from __future__ import annotations
+
+import pytest
+
+from core.auth import create_token
+from core.recovery_care_editors import SOURCE_VERSION
+
+BARN = "barn_inc_ed"
+USERS = {"mgr_ie": "barn_manager", "groom_ie": "groom", "owner_ie": "horse_owner", "rider_ie": "rider",
+         "parent_ie": "parent", "farrier_ie": "farrier", "bowner_ie": "barn_owner"}
+
+
+def h(user):
+    return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}", "Content-Type": "application/json"}
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Incident Barn", "status": "active", "timezone": "UTC"})
+    for uid, role in USERS.items():
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active",
+                             "date_of_birth": "1990-01-01"})
+    db.horses.insert_one({"id": "h_ie", "barn_id": BARN, "name": "Juniper", "owner_id": "owner_ie",
+                          "primary_owner_id": "owner_ie", "owner_ids": ["owner_ie"]})
+    # The owner's own report about their own horse: the reader clause lets them see it.
+    db.incidents.insert_one({"id": "inc_ie", "barn_id": BARN, "horse_id": "h_ie", "type": "injury", "title": "Cut",
+                             "description": "Small cut", "severity": "minor", "status": "open",
+                             "occurred_at": "2026-10-31T10:00:00+00:00", "reported_by_user_id": "owner_ie",
+                             "evidence_count": 0})
+    return db
+
+
+def command(client, user, action, data, rid):
+    source = client.get("/api/editor-sources/care_editor_incident", headers=h(user), params={"subject_id": "inc_ie"})
+    base = source.json().get("source_version") if source.status_code == 200 else "none"
+    return client.post(f"/api/editor-commands/care_editor_incident/{action}", headers=h(user), json={
+        "request_id": rid, "context": {"subject_id": "inc_ie", "record_id": None, "source_version": SOURCE_VERSION},
+        "base_version": base, "data": data})
+
+
+ESCALATE = {"level": "manager", "note": "SMOKE"}
+EVIDENCE = {"kind": "statement", "text": "SMOKE statement"}
+
+
+@pytest.mark.parametrize("user", ["owner_ie", "rider_ie", "parent_ie", "farrier_ie", "bowner_ie"])
+def test_roles_without_the_capability_cannot_escalate_or_add_evidence_through_the_editor(client, db, user):
+    for action, data in (("escalate", ESCALATE), ("evidence", EVIDENCE)):
+        r = command(client, user, action, data, f"ie-{user}-{action}")
+        assert r.status_code == 403, (user, action, r.status_code, r.text[:200])
+    row = db.incidents.find_one({"id": "inc_ie"})
+    assert row.get("evidence_count", 0) == 0 and not row.get("escalations")
+
+
+@pytest.mark.parametrize("user", ["groom_ie", "mgr_ie"])
+def test_staff_with_the_capability_still_escalate_and_add_evidence_through_the_editor(client, db, user):
+    r = command(client, user, "escalate", ESCALATE, f"ie-{user}-escalate")
+    assert r.status_code == 200, r.text[:300]
+    r = command(client, user, "evidence", EVIDENCE, f"ie-{user}-evidence")
+    assert r.status_code == 200, r.text[:300]
+    assert db.incidents.find_one({"id": "inc_ie"})["evidence_count"] == 1
+
+
+def test_escalate_through_the_editor_checks_its_own_capability_not_only_evidence(client, db, monkeypatch):
+    # The editor's authorize checks incident:evidence for every incident action; until 1 Nov escalate had no check of
+    # its own, so it was only safe while the two capabilities named the same roles. Make them differ: a groom keeps
+    # evidence but loses escalate, and is refused on both paths.
+    from core import permissions
+    monkeypatch.setitem(permissions.CAPABILITIES, "incident:escalate", set(permissions.STAFF_ROLES) - {"groom"})
+    direct = client.post("/api/incidents/inc_ie/escalate", headers=h("groom_ie"), json=ESCALATE)
+    assert direct.status_code == 403
+    r = command(client, "groom_ie", "escalate", ESCALATE, "ie-groom-escalate-narrowed")
+    assert r.status_code == 403, r.text[:300]
+    assert not db.incidents.find_one({"id": "inc_ie"}).get("escalations")
+    assert command(client, "groom_ie", "evidence", EVIDENCE, "ie-groom-evidence-narrowed").status_code == 200
