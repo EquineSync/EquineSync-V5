@@ -307,7 +307,9 @@ async def tell_owner_side(db, request: Dict[str, Any], event: str, *, revision: 
     try:
         title_t, summary_t = GROUP_EVENTS[event]
         provider = request.get("provider_name") or "Your provider"
-        skip = {request.get("requested_by"), request.get("provider_user_id")}   # each has their own notice
+        # The provider never; the requester only where they get their own notice (accepted, declined).
+        skip = {request.get("provider_user_id")} | ({request.get("requested_by")} if event in ("planned", "declined")
+                                                    else set())
         now = _now().isoformat()
         from pymongo.errors import DuplicateKeyError
         for hid in request.get("horse_ids") or []:
@@ -342,8 +344,12 @@ async def visit_changed(db, visit: Dict[str, Any], event: str) -> int:
     op = visit.get("operation_id") or ""
     if not enabled() or not isinstance(op, str) or not op.startswith("visit-request-"):
         return 0
-    request = await db[COLLECTION].find_one({"id": op[len("visit-request-"):], "visit_id": visit.get("id")},
-                                            {"_id": 0})
+    try:
+        request = await db[COLLECTION].find_one({"id": op[len("visit-request-"):], "visit_id": visit.get("id")},
+                                                {"_id": 0})
+    except Exception:   # the provider's change is saved; a lost notice is logged, never a failed change
+        logging.getLogger(__name__).exception("Group-visit lookup failed for visit %s", visit.get("id"))
+        return 0
     return await tell_owner_side(db, request, event, revision=visit.get("revision")) if request else 0
 
 
@@ -427,6 +433,7 @@ async def accept(db, user: Dict[str, Any], request_id: str, *, timing: Optional[
     """Plan the visit once (a retry or a second accept returns the same visit). Returns (view, newly accepted)."""
     row = await _own_open(db, user, request_id)
     if row.get("status") == ACCEPTED:
+        await tell_owner_side(db, row, "planned")   # a retry heals an accept that stopped before telling (deduped)
         return _view(row), False
     if status_of(row) != OPEN:
         await _cancel_unfinished(db, row)

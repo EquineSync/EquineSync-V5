@@ -157,3 +157,44 @@ def test_a_failed_notice_never_fails_the_providers_accept(client, isolated_app_d
     rid = ask(client)
     assert accept(client, rid)
     assert db.provider_visit_requests.find_one({"id": rid})["status"] == "accepted"
+
+
+def test_a_requester_who_owns_a_horse_on_the_group_hears_changes_they_get_no_other_notice_of(
+        client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "gn-h1"}, {"$set": {"owner_id": MANAGER, "lessee_user_ids": []}})
+    vid = accept(client, ask(client))                           # the barn's request (Pip is not the manager's)
+    assert (MANAGER, "gn-h1") not in told(db, "planned")         # told as the requester instead
+    out = client.post(f"/api/service-provider/visits/{vid}/reschedule", headers=h(VET), json={
+        "timing": {"mode": "day", "day": later(days=8)[:10]}, "expected_revision": visit(db, vid)["revision"]})
+    assert out.status_code == 200, out.text
+    assert (MANAGER, "gn-h1") in told(db, "rescheduled")
+
+
+def test_a_failed_lookup_never_fails_the_providers_reschedule(client, isolated_app_database, on, monkeypatch):
+    from core import provider_visit_requests as vr
+    db = seed(isolated_app_database)
+    vid = accept(client, ask(client))
+    monkeypatch.setattr(vr, "COLLECTION", None)                 # the request lookup now raises
+    out = client.post(f"/api/service-provider/visits/{vid}/reschedule", headers=h(VET), json={
+        "timing": {"mode": "day", "day": later(days=8)[:10]}, "expected_revision": visit(db, vid)["revision"]})
+    assert out.status_code == 200, out.text
+
+
+def test_a_retried_accept_tells_the_owner_side_an_earlier_accept_did_not(client, isolated_app_database, on,
+                                                                        monkeypatch):
+    from core import provider_visit_requests as vr
+    db = seed(isolated_app_database)
+    rid = ask(client)
+    real = vr.tell_owner_side
+
+    async def stopped(*a, **k):                                  # the accept stopped before telling anyone
+        return 0
+    monkeypatch.setattr(vr, "tell_owner_side", stopped)
+    accept(client, rid)
+    assert told(db, "planned") == []
+    monkeypatch.setattr(vr, "tell_owner_side", real)
+    accept(client, rid)                                          # the retry
+    assert len(told(db, "planned")) == 3
+    accept(client, rid)
+    assert len(told(db, "planned")) == 3                         # and once only
