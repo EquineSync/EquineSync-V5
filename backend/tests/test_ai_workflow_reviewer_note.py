@@ -15,8 +15,13 @@ def test_a_workflow_reviewer_note_is_stored_only_as_its_hash():
             await h.create()
             await h.generate()
             await h.review()
-            confirmed = await h.cmd("confirm", {**h.selection(), "reviewer_note": NOTE})
+            selection = {**h.selection(), "reviewer_note": NOTE}
+            confirmed = await h.cmd("confirm", selection, "confirm_with_note_1")
             assert confirmed["command"]["state"] == "completed"
+            # The identical request replays its receipt: the request hash still covers the note.
+            replayed = await h.cmd("confirm", selection, "confirm_with_note_1")
+            assert replayed["command"]["request_sha256"] == confirmed["command"]["request_sha256"]
+            assert replayed["command"]["state"] == "completed"
             commands = await h.db.ai_workflow_commands.find({}).to_list(None)
             assert commands and "Mia" not in str(commands) and all("reviewer_note" not in c for c in commands)
             confirm = next(c for c in commands if c["action"] == "confirm")
