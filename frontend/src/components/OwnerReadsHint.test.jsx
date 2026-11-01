@@ -3,8 +3,11 @@ import React from 'react';
 import {fireEvent,render,screen,waitFor} from '@testing-library/react';
 let mockActor={id:'groom-1',role:'groom',barn_id:'barn'};
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));
+jest.mock('sonner',()=>({toast:{error:jest.fn()}}));
 jest.mock('../lib/api',()=>({api:{get:jest.fn()},activeBarn:{get:()=>mockActor?.barn_id}}));
 import {api} from '../lib/api';
+import {toast} from 'sonner';
+import {registerRecoveryLifecycle,setRecoveryLeaveHandler} from '../lib/recoveryLifecycle';
 import OwnerReadsHint,{forgetStaffNotesAvailability,openStaffNotes} from './OwnerReadsHint';
 
 const err=(status)=>Object.assign(new Error('x'),{response:{status}});
@@ -96,8 +99,45 @@ test('the rendered link uses that handler',async()=>{
   render(<OwnerReadsHint horseId='h1'/>);
   const link=await screen.findByTestId('owner-reads-staff-note-link');
   expect(fireEvent.click(link,{button:0,metaKey:true})).toBe(true);  // a modified click is left to the browser
+  window.history.replaceState(null,'','/horses/h1?tab=care');  // jsdom followed that fragment link itself
   expect(fireEvent.click(link,{button:0})).toBe(false);  // a plain one is taken by openStaffNotes
   await waitFor(()=>expect(window.location.hash).toBe('#staff-notes'));
   quiet.mockRestore();
   window.history.replaceState(null,'','/');
+});
+
+const sameEvent=()=>({currentTarget:{href:'http://localhost/horses/h1?tab=care#staff-notes'},button:0,preventDefault:jest.fn()});
+
+test('the reload waits for the app leave dialog; nothing changes until the leave is confirmed',async()=>{
+  window.history.replaceState(null,'','/horses/h1?tab=care');
+  let confirm=null;
+  const off=setRecoveryLeaveHandler((action)=>{confirm=action;return new Promise(()=>{});});
+  const reload=jest.fn();
+  try{
+    openStaffNotes(sameEvent(),reload);
+    await new Promise(r=>setTimeout(r,0));
+    expect(confirm).toEqual(expect.any(Function));
+    expect(reload).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe('');
+    await confirm();  // the person chose to leave
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(window.location.hash).toBe('#staff-notes');
+  }finally{off();window.history.replaceState(null,'','/');}
+});
+
+test('private input that cannot be sealed keeps the page as it is, and the link says why',async()=>{
+  window.history.replaceState(null,'','/horses/h1?tab=care');
+  const off=registerRecoveryLifecycle({seal:async()=>false});
+  const reload=jest.fn();
+  try{
+    await expect(openStaffNotes(sameEvent(),reload)).rejects.toThrow('Private recovery needs attention');
+    expect(reload).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe('');
+
+    api.get.mockResolvedValue({data:{items:[]}});
+    render(<OwnerReadsHint horseId='h1'/>);
+    fireEvent.click(await screen.findByTestId('owner-reads-staff-note-link'),{button:0});
+    await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Private recovery needs attention')));
+    expect(window.location.hash).toBe('');
+  }finally{off();window.history.replaceState(null,'','/');}
 });

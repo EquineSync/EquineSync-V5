@@ -6,6 +6,7 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
+import { toast } from "sonner";
 import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
 
 const checked = new Map();  // "user|barn|horse" -> Promise<boolean>
@@ -56,7 +57,10 @@ export default function OwnerReadsHint({ horseId = null }) {
       The horse's owner can read this.
       {canWriteStaffNote && (
         <> <a href={`/horses/${encodeURIComponent(horseId)}?tab=care#staff-notes`} className="underline text-equine-lilac"
-              onClick={(event) => openStaffNotes(event)} data-testid="owner-reads-staff-note-link">Keep it from the owner? Write a staff note instead.</a></>
+              onClick={(event) => {
+                // A leave that could not seal private input stays here and says so (the dialog shows it when one is open).
+                openStaffNotes(event)?.catch?.((failure) => toast.error(failure?.message || "Could not leave this page."));
+              }} data-testid="owner-reads-staff-note-link">Keep it from the owner? Write a staff note instead.</a></>
       )}
     </span>
   );
