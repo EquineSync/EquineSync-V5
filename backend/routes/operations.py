@@ -1577,6 +1577,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # FF-28-R011: sent-message corrections, dormant (COMMS_FEATURES=message_corrections).
     from core import message_corrections
     message_corrections.register_routes(router, db, get_current_user)
+    # FF-28-R001: the staff Messaging page opens one conversation.
+    from core import staff_conversation
+    staff_conversation.register_routes(router, db, get_current_user)
 
     @router.get("/messages")
     async def list_messages(user=Depends(get_current_user)):
