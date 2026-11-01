@@ -115,8 +115,10 @@ def test_only_people_who_can_act_on_transfers_are_told_and_a_retry_resends_what_
         assert (await as_user("mgr-a").post(f"/api/horse-transfers/{tid}/barn-approve", json={})).status_code == 200
         accepted = await hct._accept(as_user, tid)
         assert accepted.status_code == 200, accepted.text
-        # The acceptance notices were lost (a failure after the commit): the new owner's retry resends them, once.
+        # The acceptance notices were lost (a failure after the commit leaves them due): the new
+        # owner's retry resends them, once.
         await db.notifications.delete_many({"event_id": tid, "event_type": {"$regex": "^horse_transfer.accepted"}})
+        await db.horse_transfer_requests.update_one({"id": tid}, {"$set": {"acceptance_notices": "due"}})
         again = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={"request_id": "accept-0001"})
         assert again.status_code == 200, again.text
         told = await _told(db, tid)
@@ -125,6 +127,24 @@ def test_only_people_who_can_act_on_transfers_are_told_and_a_retry_resends_what_
         once = len(told)
         await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={"request_id": "accept-0001"})
         assert len(await _told(db, tid)) == once
+        assert (await db.horse_transfer_requests.find_one({"id": tid}))["acceptance_notices"] == "sent"
+    hct._run(check, monkeypatch)
+
+
+def test_a_retry_never_back_fills_a_transfer_accepted_before_these_notices(monkeypatch):
+    async def check(as_user, db):
+        created = await as_user("olive").post("/api/horse-transfers", json={"horse_id": "h-1", "new_owner_user_id": "nina"})
+        tid = created.json()["id"]
+        assert (await as_user("mgr-a").post(f"/api/horse-transfers/{tid}/barn-approve", json={})).status_code == 200
+        assert (await hct._accept(as_user, tid)).status_code == 200
+        row = await db.horse_transfer_requests.find_one({"id": tid})
+        assert row["acceptance_notices"] == "sent"
+        # As if accepted before FF-07-R008: no marker, no acceptance notices.
+        await db.horse_transfer_requests.update_one({"id": tid}, {"$unset": {"acceptance_notices": ""}})
+        await db.notifications.delete_many({"event_id": tid, "event_type": {"$regex": "^horse_transfer.accepted"}})
+        again = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={"request_id": "accept-0001"})
+        assert again.status_code == 200, again.text
+        assert not any(e.startswith("horse_transfer.accepted") for e, _u in await _told(db, tid))
     hct._run(check, monkeypatch)
 
 
@@ -135,4 +155,60 @@ def test_a_guardian_told_in_a_minors_place_reads_guardian_wording(monkeypatch):
     assert fd08t._grant(db, fd08t.OWNER, user_id="kid-1").status_code == 200
     note = next(n for n in db.notifications.rows if n["event_type"] == "leasee_grant.granted")
     assert note["user_id"] == "dad-1" and note["summary"] == hlc_notices.GUARDIAN_SUMMARY
+    assert note["title"] == hlc_notices.GUARDIAN_TITLE
     assert "granted you" not in note["summary"]
+
+
+def test_in_a_batch_a_persons_own_notice_wins_over_a_guardian_copy(monkeypatch):
+    db = fd08t._db()
+    _rules(monkeypatch, {"teen-1": {"rule": mc.RULE_GUARDIAN_COPY, "guardian_user_ids": ["mom-1"]}})
+    common = {"event_type": "horse_ledger_access.removal", "event_id": "g-1", "summary": "Yours."}
+    out = asyncio.run(hlc_notices.route_notice_batch(db, horse={"barn_id": "barn-1"}, notices=[
+        {**common, "user_id": "teen-1", "title": "Teen's"}, {**common, "user_id": "mom-1", "title": "Mom's"}]))
+    by = {n["user_id"]: n for n in out}
+    assert sorted(by) == ["mom-1", "teen-1"]
+    assert by["mom-1"]["title"] == "Mom's" and by["mom-1"]["summary"] == "Yours."
+    assert by["teen-1"]["title"] == "Teen's"
+    assert all("_guardian" not in n for n in out)
+
+
+def test_a_failed_send_stays_due_and_the_retry_dates_it_at_the_acceptance(monkeypatch):
+    async def check(as_user, db):
+        created = await as_user("olive").post("/api/horse-transfers", json={"horse_id": "h-1", "new_owner_user_id": "nina"})
+        tid = created.json()["id"]
+        assert (await as_user("mgr-a").post(f"/api/horse-transfers/{tid}/barn-approve", json={})).status_code == 200
+        real = hlc_notices.barn_management_ids
+
+        async def down(*_a, **_k):
+            raise RuntimeError("lookup down")
+        hlc_notices.barn_management_ids = down
+        try:
+            accepted = await hct._accept(as_user, tid)
+        finally:
+            hlc_notices.barn_management_ids = real
+        assert accepted.status_code == 200, accepted.text        # the acceptance stands
+        row = await db.horse_transfer_requests.find_one({"id": tid})
+        assert row["acceptance_notices"] == "due"
+        assert not any(e == "horse_transfer.accepted_barn" for e, _u in await _told(db, tid))
+        again = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={"request_id": "accept-0001"})
+        assert again.status_code == 200, again.text
+        barn = await db.notifications.find({"event_id": tid, "event_type": "horse_transfer.accepted_barn"}).to_list(10)
+        assert {n["user_id"] for n in barn} == {"mgr-a", "mgr-b"}
+        assert all(n["occurred_at"] == row["accepted_at"] for n in barn)
+        assert (await db.horse_transfer_requests.find_one({"id": tid}))["acceptance_notices"] == "sent"
+    hct._run(check, monkeypatch)
+
+
+def test_the_single_step_acceptance_sends_its_notices_too(monkeypatch):
+    async def check(as_user, db):
+        created = await as_user("olive").post("/api/horse-transfers", json={"horse_id": "h-1", "new_owner_user_id": "nina"})
+        tid = created.json()["id"]
+        assert (await as_user("mgr-a").post(f"/api/horse-transfers/{tid}/barn-approve", json={})).status_code == 200
+        accepted = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={})
+        assert accepted.status_code == 200, accepted.text
+        told = await _told(db, tid)
+        assert ("horse_transfer.accepted", "olive") in told
+        assert {u for e, u in told if e == "horse_transfer.accepted_barn"} == {"mgr-a", "mgr-b"}
+        row = await db.horse_transfer_requests.find_one({"id": tid})
+        assert row["acceptance_notices"] == "sent" and "continuity" not in row
+    hct._run(check, monkeypatch, staged=False)

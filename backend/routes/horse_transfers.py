@@ -255,13 +255,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return hlc_notices.barn_management_ids(db, barn_id, TRANSFER_ADMIN_ROLES)
 
     async def _notify(transfer: Dict[str, Any], stage: str, user_ids, title, summary: str,
-                      actor: Dict[str, Any]) -> None:
+                      actor: Dict[str, Any], occurred_at: Optional[str] = None) -> Optional[List[str]]:
         """FF-07-R008: the people a stage concerns are told once, in-app, with
         the minor rules applied; never the person acting. ``user_ids`` and
         ``title`` may be awaitables, so their lookups fail inside the guard and
         never turn a committed stage into an error."""
-        await hlc_notices.send_transfer_notice(db, transfer=transfer, stage=stage, user_ids=user_ids, title=title,
-                                               summary=summary, actor_id=actor.get("id"))
+        return await hlc_notices.send_transfer_notice(db, transfer=transfer, stage=stage, user_ids=user_ids,
+                                                      title=title, summary=summary, actor_id=actor.get("id"),
+                                                      occurred_at=occurred_at)
 
     @router.post("")
     async def create_transfer(body: TransferCreate, user=Depends(get_current_user)):
@@ -613,6 +614,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "updated_at": now,
                 "acceptance_reason_provided": bool(body.reason),
                 "archive_id": archive_id,
+                "acceptance_notices": "due",  # FF-07-R008: cleared once they are sent
             }},
         )
         if result.matched_count == 0:
@@ -651,9 +653,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return _transfer_projection(updated)
 
     async def _notify_accepted(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
-        """Safe to repeat: a retry by the new owner sends only what is missing."""
-        await _notify(transfer, "accepted", [transfer.get("from_owner_user_id")],
-                      _titled(transfer, "{name} has a new owner"), "The new owner accepted the transfer.", user)
+        """Sent at acceptance; a retry by the new owner sends only what is
+        missing, and only while this transfer's acceptance notices are still
+        due (never for a transfer accepted before these notices existed).
+        Dated at the acceptance, not the retry."""
+        if transfer.get("acceptance_notices") != "due":
+            return
+        when = transfer.get("accepted_at")
+        sent = await _notify(transfer, "accepted", [transfer.get("from_owner_user_id")],
+                             _titled(transfer, "{name} has a new owner"), "The new owner accepted the transfer.", user,
+                             occurred_at=when)
 
         async def managers() -> List[str]:
             barns = [transfer.get("source_barn_id")]
@@ -663,8 +672,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             for barn in barns:
                 out += await _transfer_admins(barn)
             return out
-        await _notify(transfer, "accepted_barn", managers(), _titled(transfer, "{name} has a new owner"),
-                      "The transfer was accepted. Care records and grants follow the transfer's terms.", user)
+        sent_barn = await _notify(transfer, "accepted_barn", managers(), _titled(transfer, "{name} has a new owner"),
+                                  "The transfer was accepted. Care records and grants follow the transfer's terms.",
+                                  user, occurred_at=when)
+        if sent is not None and sent_barn is not None:
+            await db[TRANSFER_REQUEST_COLLECTION].update_one(
+                {"id": transfer["id"], "acceptance_notices": "due"}, {"$set": {"acceptance_notices": "sent"}})
 
     async def _finish_grant_hold(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
         """FF-07-R004 gap 3: an accepted transfer's new owner coming back (a

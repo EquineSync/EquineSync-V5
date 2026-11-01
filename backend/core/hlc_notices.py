@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 CATEGORY_TRANSFER = "horse_transfer"
 # What a guardian reads when told in a minor's place or copied: the original
 # text speaks to the minor ("granted you"), which a guardian does not hold.
+GUARDIAN_TITLE = "An update for a young rider you look after"
 GUARDIAN_SUMMARY = ("You are told this as the guardian of a young rider it concerns. Open the app with them to "
                     "see the details.")
 
@@ -62,32 +63,36 @@ async def barn_management_ids(db, barn_id: Optional[str], roles: Iterable[str]) 
 
 async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user_ids: Any,
                                title: Any, summary: str, actor_id: Optional[str] = None,
-                               barn_id: Optional[str] = None) -> List[str]:
+                               barn_id: Optional[str] = None, occurred_at: Optional[str] = None) -> Optional[List[str]]:
     """One inbox notice per recipient for this transfer stage, after the minor
     rules; repeating the stage adds nothing. ``user_ids`` and ``title`` may be
     awaitables (the lookups run inside the guard). A failure, the lookups
     included, is logged and never undoes the stage it reports. Returns the
-    recipients notified."""
+    recipients notified, or None when it could not finish."""
+    import inspect
     try:
-        import inspect
         if inspect.isawaitable(user_ids):
             user_ids = await user_ids
         if inspect.isawaitable(title):
             title = await title
         people = await routed(db, barn_id=barn_id or transfer.get("source_barn_id"), user_ids=user_ids,
                               exclude=[actor_id] if actor_id else [])
-        stamp = datetime.now(timezone.utc).isoformat()
+        stamp = occurred_at or datetime.now(timezone.utc).isoformat()
         for uid, as_guardian in people:
             key = f"htn:{transfer.get('id')}:{stage}:{uid}"
             await db.notifications.update_one({"id": key}, {"$setOnInsert": {
                 "id": key, "user_id": uid, "event_type": f"horse_transfer.{stage}", "category": CATEGORY_TRANSFER,
-                "title": title, "summary": GUARDIAN_SUMMARY if as_guardian else summary,
+                "title": GUARDIAN_TITLE if as_guardian else title,
+                "summary": GUARDIAN_SUMMARY if as_guardian else summary,
                 "event_id": transfer.get("id"), "task_id": None, "subject_horse_ids": [transfer.get("horse_id")],
                 "occurred_at": stamp, "created_at": stamp, "read_at": None}}, upsert=True)
         return [u for u, _g in people]
     except Exception:  # the stage stands; a notice failure is logged, never undoes it
+        for pending in (user_ids, title):
+            if inspect.iscoroutine(pending):
+                pending.close()  # a lookup never started: no "never awaited" noise
         logger.exception("transfer %s %s notices not finished", transfer.get("id"), stage)
-        return []
+        return None
 
 
 async def notify_grant(db, *, horse: Dict[str, Any], user_ids: Iterable[Any], result: Dict[str, Any],
@@ -104,7 +109,8 @@ async def notify_grant(db, *, horse: Dict[str, Any], user_ids: Iterable[Any], re
     # One batch (an editor command keeps one plan), each person with the text for them.
     stamp = notice["now"].isoformat()
     batch = [{"user_id": uid, "event_type": notice["event_type"], "category": notice.get("category", "ledger_access"),
-              "title": notice["title"], "summary": GUARDIAN_SUMMARY if as_guardian else notice["summary"],
+              "title": GUARDIAN_TITLE if as_guardian else notice["title"],
+              "summary": GUARDIAN_SUMMARY if as_guardian else notice["summary"],
               "event_id": notice["resource_id"], "task_id": None, "subject_horse_ids": [], "occurred_at": stamp,
               "created_at": stamp, "read_at": None} for uid, as_guardian in people]
     await notify_final_batch(db, batch, result=result)
@@ -114,12 +120,13 @@ async def notify_grant(db, *, horse: Dict[str, Any], user_ids: Iterable[Any], re
 async def route_notice_batch(db, *, horse: Dict[str, Any], notices: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The same rules for a batch of prepared notices: each one goes to the
     people its recipient's rule names (themselves, and/or their guardians)."""
-    out: List[Dict[str, Any]] = []
-    seen = set()
+    chosen: Dict[tuple, Dict[str, Any]] = {}
     for notice in notices:
         for uid, as_guardian in await routed(db, barn_id=horse.get("barn_id"), user_ids=[notice.get("user_id")]):
             key = (uid, notice.get("event_type"), notice.get("event_id"))
-            if key not in seen:
-                seen.add(key)
-                out.append({**notice, "user_id": uid, **({"summary": GUARDIAN_SUMMARY} if as_guardian else {})})
-    return out
+            entry = {**notice, "user_id": uid,
+                     **({"title": GUARDIAN_TITLE, "summary": GUARDIAN_SUMMARY, "_guardian": True} if as_guardian else {})}
+            # A person's own notice wins over a guardian copy of someone else's.
+            if key not in chosen or (chosen[key].get("_guardian") and not as_guardian):
+                chosen[key] = entry
+    return [{k: v for k, v in n.items() if k != "_guardian"} for n in chosen.values()]
