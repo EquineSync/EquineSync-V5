@@ -469,6 +469,10 @@ export default function CareLedgerTab({ horseId }) {
   if (!data) return null;
 
   const isOwner = data.view === "owner";
+  // FF-08-R002 (QR-094): someone with turnout plan authority who is not a barn manager changes only the fields the
+  // server names for this horse (today the turnout group and turnout location).
+  const planOnly = !canEdit && !isOwner && data.plan_fields_editor === true;
+  const planEdits = (section) => planOnly && (data.plan_fields?.[section] || []).length > 0;
 
   const openDrawer = (kind, extra = {}) => setDrawer({ kind, ...extra });
   const closeDrawer = () => setDrawer(null);
@@ -537,7 +541,7 @@ export default function CareLedgerTab({ horseId }) {
 
       {/* Stall & Bedding — owners never see this section */}
       <SectionShell id="stall_bedding" title={SECTION_LABELS.stall_bedding}
-                    canEdit={canEdit && !isOwner}
+                    canEdit={(canEdit && !isOwner) || planEdits("stall_bedding")}
                     onEdit={() => openDrawer("stall_bedding")}>
         {data.stall_bedding?.structured ? (
           <>
@@ -553,7 +557,7 @@ export default function CareLedgerTab({ horseId }) {
 
       {/* Turnout */}
       <SectionShell id="turnout" title={SECTION_LABELS.turnout}
-                    canEdit={canEdit && !isOwner}
+                    canEdit={(canEdit && !isOwner) || planEdits("turnout")}
                     onEdit={() => openDrawer("turnout")}>
         <StructuredLegacyEnvelope envelope={data.turnout} renderStructured={renderTurnoutStructured} />
       </SectionShell>
@@ -780,6 +784,9 @@ function ManagerPulse() {
 // All drawers POST/PATCH to backend; on success they refetch the tab.
 // ---------------------------------------------------------------------
 function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
+  // A plan-only editor (FF-08-R002) is offered just the plan fields the server named for the section.
+  const planned = (section, fields) => (data.plan_fields_editor === true && data.view !== "owner"
+    ? fields.filter((f) => (data.plan_fields?.[section] || []).includes(f.name)) : fields);
   if (drawer.kind === "alert_close") return <AlertCloseDrawer key={`${horseId}-${drawer.alert.id}`} horseId={horseId} alert={drawer.alert} onClose={onClose} onSaved={onSaved} />;
   if (drawer.kind === "feeding")
     return <CareProfileSectionDrawer key={`${horseId}-${drawer.kind}`} section="feeding" title="Feeding" eyebrow="Edit · Care Ledger"
@@ -815,7 +822,7 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
   if (drawer.kind === "stall_bedding")
     return <CareProfileSectionDrawer key={`${horseId}-${drawer.kind}`} section="stall_bedding" title="Stall & Bedding" eyebrow="Edit · Care Ledger"
               horseId={horseId} initial={data.stall_bedding?.structured} onClose={onClose} onSaved={onSaved}
-              fields={[
+              fields={planned("stall_bedding", [
                 { name: "stall_number", kind: "text", label: "Stall number" },
                 { name: "barn_aisle_section", kind: "text", label: "Aisle / section" },
                 { name: "stall_type", kind: "select", label: "Stall type", options: ["box", "tie", "mare_motel"] },
@@ -825,13 +832,13 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
                 { name: "dust_sensitivity", kind: "toggle", label: "Dust sensitivity" },
                 { name: "stall_safety_notes", kind: "textarea", label: "Stall safety notes" },
                 { name: "automatic_waterer_present", kind: "toggle", label: "Automatic waterer present" },
-              ]}
+              ])}
             />;
 
   if (drawer.kind === "turnout")
     return <CareProfileSectionDrawer key={`${horseId}-${drawer.kind}`} section="turnout" title="Turnout" eyebrow="Edit · Care Ledger"
               horseId={horseId} initial={data.turnout?.structured} onClose={onClose} onSaved={onSaved}
-              fields={[
+              fields={planned("turnout", [
                 { name: "schedule", kind: "schedule", label: "Schedule" },
                 { name: "pasture_paddock_assignment", kind: "text", label: "Paddock / pasture" },
                 { name: "turnout_group", kind: "text", label: "Turnout group" },
@@ -842,7 +849,7 @@ function EditDrawerRouter({ drawer, horseId, data, onClose, onSaved }) {
                 { name: "required_apparel", kind: "text", label: "Required apparel" },
                 { name: "injury_risk_notes", kind: "textarea", label: "Injury risk notes" },
                 { name: "catching_notes", kind: "textarea", label: "Catching notes" },
-              ]}
+              ])}
             />;
 
   if (drawer.kind === "handling_behavior")
@@ -957,7 +964,8 @@ export function CareProfileSectionDrawer({ section, title, eyebrow, horseId, ini
     try {
       if (!await editor.execute("save", { [section]: payload })) return;
     } catch (e) {
-      setError(e?.response?.data?.detail || "Could not save.");
+      const detail = e?.response?.data?.detail;
+      setError((detail && typeof detail === "object" ? detail.message : detail) || "Could not save.");
     } finally {
       setSaving(false);
     }
