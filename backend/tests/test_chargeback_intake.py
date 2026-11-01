@@ -194,12 +194,30 @@ def test_while_providers_routes_are_unguarded_a_chargeback_is_kept_for_review(mo
     async def check(db):
         await _paid_invoice(db)
         monkeypatch.setenv("PROVIDER_FEATURES", "disputes")
+        # Explicit both ways: main now carries Providers' guard (#884), so the unguarded state is set here.
+        monkeypatch.setattr(dispute_cases, C.PROVIDER_GUARD_MARKER, False, raising=False)
         await H.process_event(db, _event("charge.dispute.created", _dispute()))
         assert (await db[C.REVIEWS].find_one({"_id": "du_1"}))["reason"] == "case_routes_not_yet_guarded"
         assert await db.dispute_cases.count_documents({}) == 0
         monkeypatch.setattr(dispute_cases, C.PROVIDER_GUARD_MARKER, True, raising=False)
         await H.process_event(db, _event("charge.dispute.created", _dispute("du_2")))
         assert await db.dispute_cases.count_documents({"id": "chargeback-du_2"}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_with_providers_guard_on_main_a_matched_chargeback_records_a_case_while_their_disputes_are_on(monkeypatch):
+    """#884 is on main: Providers' routes serve only their own rows, so with PROVIDER_FEATURES=disputes
+    on a matched chargeback is a case (the marker as shipped, not patched)."""
+    from core import dispute_cases
+
+    async def check(db):
+        assert getattr(dispute_cases, C.PROVIDER_GUARD_MARKER, False) is True
+        await _paid_invoice(db)
+        monkeypatch.setenv("PROVIDER_FEATURES", "disputes")
+        status, body = await H.process_event(db, _event("charge.dispute.created", _dispute()))
+        assert status == 200 and body["handled"] is True
+        assert await db.dispute_cases.count_documents({"id": "chargeback-du_1"}) == 1
+        assert await db[C.REVIEWS].count_documents({}) == 0
     _scenario(check, monkeypatch)
 
 
