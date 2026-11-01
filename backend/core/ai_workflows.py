@@ -480,7 +480,9 @@ class Coordinator:
         action, payload = body["action"], body["payload"]
         if action == "generate" and isinstance(payload.get("source_text"), str):
             # Walk notes and voice transcripts, with their instructions, are redacted before the command is hashed or stored, so no young
-            # rider's name is kept in the receipt or its draft body (the draft job redacts again; both agree).
+            # rider's name is kept in the receipt or its draft body. The draft job redacts again, on purpose: a command
+            # stored before this rule may still hold raw text when it is resumed. Both copies withhold every name; they
+            # differ only for a rider named like "the rider" itself, whose second pass reads "the the rider".
             w = await self.load(workflow_id, user)
             slot = next((s for s in w["sources"] if s["id"] == payload.get("source_slot_id")), None)
             if slot and slot["source_type"] in INTAKE_REDACTED:

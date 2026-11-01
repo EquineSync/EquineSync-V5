@@ -149,8 +149,9 @@ class FakeDb(dict):
         return dict.__getitem__(self, name)
 
     def __getattr__(self, name):
-        # db.riders as well as db["riders"], as Motor allows (young-rider name withholding reads riders).
-        if name.startswith("_"):
+        # db.riders as well as db["riders"], as Motor allows (young-rider name withholding reads riders). Only
+        # riders: a wider rule would turn every getattr(db, x, None) probe into a collection.
+        if name != "riders":
             raise AttributeError(name)
         return self[name]
 
