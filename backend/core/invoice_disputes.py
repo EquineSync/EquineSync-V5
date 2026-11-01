@@ -130,7 +130,7 @@ def view(row: Dict[str, Any]) -> Dict[str, Any]:
     invoice they both already see."""
     keys = ("id", "kind", "status", "barn_invoice_id", "disputed_lines", "claimed_amount_cents", "reason",
             "evidence", "responses", "outcome", "platform_review", "created_at", "updated_at", "closed_at",
-            "closed_by_role", "version")
+            "closed_by_role", "withdrawn_at", "version")
     return {key: row.get(key) for key in keys}
 
 
@@ -215,11 +215,45 @@ async def add_evidence(db, user: Dict[str, Any], case_id: str, reference: Any) -
 async def withdraw(db, user: Dict[str, Any], case_id: str) -> Dict[str, Any]:
     row = await payer_case(db, user, case_id)
     at = _now()
+    if row.get("status") == "resolved" and row.get("kind") == "unauthorized_payment_report":
+        return view(await _withdraw_under_review(db, row, at))
     done = await _apply(db, row, {"$set": {"status": "withdrawn", "barn_invoice_hold": False, "closed_at": at,
                                            "closed_by_role": "payer", "updated_at": at},
                                   "$push": {"events": {"type": "withdrawn", "actor": "payer", "at": at}}})
     await _close_review(db, row, at, by="payer_withdrew")
     return view(done)
+
+
+async def _review_state(db, row: Dict[str, Any]) -> Optional[str]:
+    """The report's review state. A report recorded without its review (a failure between the two
+    writes when it opened) gets one now, so its hold can still be lifted."""
+    await db[REVIEWS].update_one({"_id": row["id"]}, {"$setOnInsert": {
+        "case_id": row["id"], "barn_invoice_id": row["barn_invoice_id"], "barn_id": row.get("barn_id"),
+        "state": "needs_review", "claimed_amount_cents": row.get("claimed_amount_cents"), "created_at": row["created_at"]}},
+        upsert=True)
+    review = await db[REVIEWS].find_one({"_id": row["id"]}, {"_id": 0, "state": 1})
+    return (review or {}).get("state")
+
+
+async def _withdraw_under_review(db, row: Dict[str, Any], at: str) -> Dict[str, Any]:
+    """The payer withdraws a report the issuer already resolved while its platform review is open:
+    the issuer's outcome stays, the hold lifts and the review closes. A retry after a stop part-way
+    finishes the recorded withdrawal."""
+    from core import dispute_cases
+    if await _review_state(db, row) != "needs_review":
+        raise HTTPException(409, "This report is no longer under review")
+    if not row.get("withdrawn_at"):
+        changed = await db[dispute_cases.COLLECTION].update_one(
+            {"id": row["id"], "version": row["version"], "status": "resolved", "platform_review": None,
+             "barn_invoice_hold": True},
+            {"$set": {"barn_invoice_hold": False, "withdrawn_at": at, "updated_at": at}, "$inc": {"version": 1},
+             "$push": {"events": {"type": "withdrawn", "actor": "payer", "at": at}}})
+        if changed.matched_count != 1:
+            raise HTTPException(409, "This dispute changed; review its current state")
+    else:
+        at = row["withdrawn_at"]
+    await _close_review(db, row, at, by="payer_withdrew")
+    return await _current(db, row["id"])
 
 
 async def issuer_case(db, case_id: str, invoice: Dict[str, Any]) -> Dict[str, Any]:
@@ -254,7 +288,9 @@ async def close(db, user: Dict[str, Any], invoice: Dict[str, Any], case_id: str,
     (a platform admin, for an unauthorized-payment report only).
 
     The issuer is never the sole judge of an unauthorized-payment report (lead, 1 Nov): its close
-    resolves the case but leaves the platform review open, and only a platform admin closes that."""
+    resolves the case but leaves the platform review open, and only a platform admin closes that.
+    The overdue hold on a report lifts only when that review closes or the payer withdraws, never on
+    the issuer's close alone; an ordinary dispute, which has no review, lifts it on the issuer's close."""
     row = await issuer_case(db, case_id, invoice)
     if by == "platform" and row.get("kind") != "unauthorized_payment_report":
         raise HTTPException(403, "A platform review closes only an unauthorized-payment report")
@@ -267,7 +303,8 @@ async def close(db, user: Dict[str, Any], invoice: Dict[str, Any], case_id: str,
                **({"adjustment": _adjustment(invoice, row, body.get("adjustment_entry_id"))} if result == "adjusted" else {})}
     if by == "platform" and row.get("status") == "resolved":
         return await _close_review_after_issuer(db, row, invoice, outcome)
-    done = await _apply(db, row, {"$set": {"status": "resolved", "outcome": outcome, "barn_invoice_hold": False,
+    hold = {} if by == "issuer" and row.get("kind") == "unauthorized_payment_report" else {"barn_invoice_hold": False}
+    done = await _apply(db, row, {"$set": {"status": "resolved", "outcome": outcome, **hold,
                                            "closed_at": at, "closed_by_role": by, "updated_at": at},
                                   "$push": {"events": {"type": "closed", "actor": by, "at": at, "result": result}}})
     if by == "platform":
@@ -290,14 +327,17 @@ async def _close_review_after_issuer(db, row: Dict[str, Any], invoice: Dict[str,
     If an earlier close recorded the platform's decision on the case but stopped before closing the
     review, a retry finishes that recorded decision rather than refusing for good."""
     from core import dispute_cases
-    review = await db[REVIEWS].find_one({"_id": row["id"]}, {"_id": 0, "state": 1})
-    if (review or {}).get("state") != "needs_review":
+    if await _review_state(db, row) != "needs_review":
         raise HTTPException(409, "This review is already closed")
+    if row.get("withdrawn_at"):  # a withdrawal that stopped part-way: finish it, record no decision
+        await _close_review(db, row, row["withdrawn_at"], by="payer_withdrew")
+        raise HTTPException(409, "The payer withdrew this report")
     at = outcome["at"]
     if not row.get("platform_review"):
         changed = await db[dispute_cases.COLLECTION].update_one(
-            {"id": row["id"], "version": row["version"], "status": "resolved", "platform_review": None},
-            {"$set": {"platform_review": outcome, "updated_at": at}, "$inc": {"version": 1},
+            {"id": row["id"], "version": row["version"], "status": "resolved", "platform_review": None,
+             "withdrawn_at": None},
+            {"$set": {"platform_review": outcome, "barn_invoice_hold": False, "updated_at": at}, "$inc": {"version": 1},
              "$push": {"events": {"type": "platform_review_closed", "actor": "platform", "at": at, "result": outcome["result"]}}})
         if changed.matched_count != 1:
             raise HTTPException(409, "This dispute changed; review its current state")
