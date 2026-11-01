@@ -9,9 +9,10 @@ HLC_FEATURES=passport_projection:
   record, life status, generated_at, the purpose and the notice that profile
   edits are not ownership or medical clearance;
 - the owner side and the barn's management read owner_view; an in-effect
-  ledger grant reads grant_review (without the passport's document and
-  notes); a staged transfer's named new owner reads transfer_review;
-  everyone else, and every other purpose, gets 404; nothing is written.
+  ledger grant reads grant_review: the identity fields only, which the granted
+  view already shares (no passport record, life status or merge link);
+  everyone else gets 404, any other purpose 422; nothing is written. A
+  transfer's new owner before acceptance is Family 07's share, not this read's.
 """
 from __future__ import annotations
 
@@ -76,8 +77,11 @@ def test_the_owner_reads_every_field_as_value_or_unknown_with_source_as_of_and_d
     body = r.json()
     assert body["purpose"] == "owner_view" and body["generated_at"]
     f = body["fields"]
+    # Still the value the reasoned correction set: credited to it, with its time.
     assert f["breed"] == {"value": "Hanoverian", "state": "known", "source": "correction",
                           "as_of": "2026-10-05T00:00:00+00:00", "disputed": False, "disputed_reason": None}
+    # Profile values carry no per-field time: none is invented.
+    assert f["name"]["source"] == "profile" and f["name"]["as_of"] is None
     assert f["color"]["state"] == "unknown" and f["color"]["value"] is None
     assert f["tattoo_number"]["state"] == "unknown"
     assert f["name"]["disputed"] is True and "h-bella-2" not in str(body)
@@ -89,10 +93,35 @@ def test_the_owner_reads_every_field_as_value_or_unknown_with_source_as_of_and_d
     assert db.written == set()  # a read writes nothing
 
 
+def test_a_plain_profile_edit_after_a_correction_is_not_credited_to_it():
+    db = _seeded()
+    fd27._horse(db)["breed"] = "Warmblood"  # PATCH /horses/{id} writes no correction row
+    f = _read(db, fd27.OWNER).json()["fields"]["breed"]
+    assert f["value"] == "Warmblood" and f["source"] == "profile" and f["as_of"] is None
+
+
+def test_other_sources_aliases_and_a_shared_microchip():
+    db = _seeded()
+    bella = fd27._horse(db)
+    bella.pop("microchip_number")
+    bella["dob"] = "2015-04-02"
+    chip = _read(db, fd27.OWNER).json()["fields"]
+    assert chip["microchip_number"]["value"] == "985000222" and chip["microchip_number"]["source"] == "passport"
+    assert chip["date_of_birth"]["value"] == "2015-04-02"
+    bella["microchip_number"] = "985000222"
+    db.horses.rows.append({"id": "h-other", "barn_id": "barn-1", "name": "Duchess", "microchip_number": "985000222"})
+    f = _read(db, fd27.OWNER).json()["fields"]["microchip_number"]
+    assert f["disputed"] is True and "same microchip" in f["disputed_reason"]
+
+
 def test_management_reads_owner_view_and_others_do_not():
     db = _seeded()
-    assert _read(db, fd27.MANAGER).status_code == 200
-    for who in (fd27.GROOM, fd27.VET, fd27.BUYER, {**fd27.MANAGER, "id": "mgr-9", "barn_id": "barn-9"}):
+    managed = _read(db, fd27.MANAGER)
+    assert managed.status_code == 200 and managed.json()["passport_record"]["document_url"]
+    lessee = {"id": "lessee-9", "role": "horse_owner", "barn_id": "barn-1"}
+    fd27._horse(db)["lessee_user_ids"] = ["lessee-9"]
+    for who in (fd27.GROOM, fd27.TRAINER, fd27.VET, fd27.BUYER, lessee,
+                {**fd27.MANAGER, "id": "mgr-9", "barn_id": "barn-9"}):
         assert _read(db, who).status_code == 404, who["id"]
     fd27._horse(db)["removed_custodian_user_ids"] = [fd27.MANAGER["id"]]
     assert _read(db, fd27.MANAGER).status_code == 404
@@ -107,19 +136,40 @@ def test_an_owner_records_person_reads_owner_view():
     assert _read(db, lee).status_code == 200
 
 
-def test_a_grantee_reads_grant_review_without_the_passport_document():
-    db = _seeded()
-    assert _read(db, fd27.VET, "grant_review").status_code == 404
+def _vet_grant(db, **over):
     db.horse_access_grants.rows.append({"id": "g-1", "horse_id": "h-bella", "barn_id": "barn-1", "grant_type": "ledger_view",
                                         "category": "provider", "grantee_user_id": "vet-1", "status": "active",
-                                        "redactions": ["owner_identity"]})
+                                        "redactions": ["owner_identity"], **over})
+
+
+def test_a_grantee_reads_the_identity_fields_only():
+    db = _seeded()
+    assert _read(db, fd27.VET, "grant_review").status_code == 404
+    _vet_grant(db)
     r = _read(db, fd27.VET, "grant_review")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["redactions_applied"] == ["owner_identity"]
-    assert "document_url" not in body["passport_record"] and "notes" not in body["passport_record"]
+    assert body["fields"]["breed"]["value"] == "Hanoverian"
+    for private in ("passport_record", "passport_recorded", "life", "merged_into_horse_id", "corrections_count"):
+        assert private not in body, private
+    assert "P-77" not in str(body) and "s3://" not in str(body)
     # The grant reads grant_review only, never the owner's view.
     assert _read(db, fd27.VET, "owner_view").status_code == 404
+
+
+@pytest.mark.parametrize("over", [{"status": "revoked"}, {"ends_at": "2020-01-01T00:00:00+00:00"},
+                                  {"horse_id": "h-duke"}])
+def test_an_ended_expired_or_other_horse_grant_reads_nothing(over):
+    db = _seeded()
+    _vet_grant(db, **over)
+    assert _read(db, fd27.VET, "grant_review").status_code == 404
+
+
+def test_a_removed_custodian_reads_no_purpose():
+    db = _seeded()
+    _vet_grant(db)
+    fd27._horse(db)["removed_custodian_user_ids"] = ["vet-1"]
+    assert _read(db, fd27.VET, "grant_review").status_code == 404
 
 
 def test_a_prospective_grant_reads_nothing_once_the_listing_no_longer_admits_it():
@@ -133,14 +183,14 @@ def test_a_prospective_grant_reads_nothing_once_the_listing_no_longer_admits_it(
     assert _read(db, fd27.BUYER, "grant_review").status_code == 404
 
 
-def test_a_transfers_named_new_owner_reads_transfer_review_while_it_is_open():
+def test_a_transfers_new_owner_gets_no_passport_before_acceptance():
+    """Family 07 governs what a transfer's recipient sees before acceptance;
+    this read opens no path for it."""
     db = _seeded()
     db.horse_transfer_requests.rows.append({"id": "t-1", "horse_id": "h-bella", "to_owner_user_id": "buyer-1",
                                             "status": "pending_acceptance"})
-    assert _read(db, fd27.BUYER, "transfer_review").status_code == 200
+    assert _read(db, fd27.BUYER, "transfer_review").status_code == 422
     assert _read(db, fd27.BUYER, "owner_view").status_code == 404
-    db.horse_transfer_requests.rows[0]["status"] = "canceled"
-    assert _read(db, fd27.BUYER, "transfer_review").status_code == 404
 
 
 def test_life_status_comes_from_life_facts_when_they_are_on(monkeypatch):

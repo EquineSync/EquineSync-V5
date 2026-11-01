@@ -37,3 +37,12 @@ test("a refused or switched-off read shows nothing", async () => {
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(container).toBeEmptyDOMElement();
 });
+
+test("a grantee's view has no passport record line and undated profile values say so", async () => {
+  api.get.mockResolvedValue({ data: { purpose: "grant_review", generated_at: "2026-11-01", notice: "n",
+    fields: { name: field({ value: "Bella", state: "known" }) } } });
+  render(<HorsePassportView horseId="h1" purpose="grant_review" />);
+  expect(await screen.findByTestId("horse-passport-field-name")).toHaveTextContent("Profile (date not recorded)");
+  expect(screen.queryByTestId("horse-passport-record")).toBeNull();
+  expect(screen.queryByTestId("horse-passport-life")).toBeNull();
+});

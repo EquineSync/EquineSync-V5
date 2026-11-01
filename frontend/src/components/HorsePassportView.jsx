@@ -12,6 +12,7 @@ const LABELS = {
   microchip_number: "Microchip", tattoo_number: "Tattoo", registry_numbers: "Registry numbers",
   date_of_birth: "Date of birth", sex: "Sex",
 };
+const SOURCE_LABEL = { correction: "Corrected", passport: "From the passport record", profile: "Profile" };
 const LIFE_LABEL = { alive: "Alive", retired: "Retired", missing: "Missing", deceased: "Deceased", unknown: "Not recorded" };
 const show = (value) => (Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : String(value));
 
@@ -38,23 +39,23 @@ export default function HorsePassportView({ horseId, purpose = "owner_view" }) {
           <div key={key} data-testid={`horse-passport-field-${key}`}>
             <dt className="text-equine-platinum/60 text-[11.5px]">{LABELS[key] || key}</dt>
             <dd className="text-equine-ivory break-words">
-              {f.state === "known" ? show(f.value) : f.state === "withheld" ? "Not shared" : "Unknown"}
+              {f.state === "known" ? show(f.value) : "Unknown"}
               {f.disputed && <> <StatusPill tone="warning">Disputed</StatusPill></>}
             </dd>
             {f.state === "known" && (
               <div className="text-[11px] text-equine-platinum/50">
-                {f.source === "correction" ? "Corrected" : "Recorded"}{f.as_of ? ` ${fmtDate(f.as_of)}` : ""}
+                {SOURCE_LABEL[f.source] || "Recorded"}{f.as_of ? ` ${fmtDate(f.as_of)}` : " (date not recorded)"}
               </div>
             )}
             {f.disputed && f.disputed_reason && <div className="text-[11px] text-equine-platinum/60" data-testid={`horse-passport-dispute-${key}`}>{f.disputed_reason}</div>}
           </div>
         ))}
       </dl>
-      <div className="mt-3 text-[12.5px] text-equine-platinum/70" data-testid="horse-passport-record">
+      {"passport_recorded" in data && <div className="mt-3 text-[12.5px] text-equine-platinum/70" data-testid="horse-passport-record">
         {data.passport_recorded
           ? `Passport ${data.passport_record?.passport_number || "recorded"}${data.passport_record?.issued_by ? `, issued by ${data.passport_record.issued_by}` : ""}${data.passport_record?.updated_at ? ` (updated ${fmtDate(data.passport_record.updated_at)})` : ""}.`
           : "No passport record yet."}
-      </div>
+      </div>}
       {data.life?.available && (
         <div className="mt-1 text-[12.5px] text-equine-platinum/70" data-testid="horse-passport-life">
           Life status: {LIFE_LABEL[data.life.life_status] || data.life.life_status}{data.life.meaning ? `. ${data.life.meaning}` : ""}
