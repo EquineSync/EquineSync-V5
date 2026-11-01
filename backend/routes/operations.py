@@ -1577,37 +1577,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # FF-28-R011: sent-message corrections, dormant (COMMS_FEATURES=message_corrections).
     from core import message_corrections
     message_corrections.register_routes(router, db, get_current_user)
+    # FF-28-R001: the staff Messaging page opens one conversation.
+    from core import staff_conversation
+    staff_conversation.register_routes(router, db, get_current_user)
 
     @router.get("/messages")
     async def list_messages(user=Depends(get_current_user)):
         # Audit finding 2 (2 Oct 2026): the inbox was the barn's every message.
         rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
         return message_corrections.annotate(user, rows, [message_response_projection(row) for row in rows])
-
-    @router.get("/messages/{message_id}/conversation")
-    async def staff_conversation(message_id: str, user=Depends(get_current_user)):
-        # FF-28-R001: the staff Messaging page opens one conversation (a bell
-        # notice's /messaging?conversation=<id>): the message and the replies
-        # in it, each under the inbox's own rule (message_visibility_clause).
-        # A reply opens its conversation. Staff only: participants read
-        # through the participant inbox. Anything not shown is one 404.
-        from fastapi.responses import JSONResponse
-        from core.participant_replies import MAX_REPLIES
-        unavailable = HTTPException(404, "This conversation is not available here.", headers={"Cache-Control": "no-store, private"})
-        if not barn_scope.is_barn_staff(user):
-            raise unavailable
-        clause = barn_scope.message_visibility_clause(user)
-        row = await db.messages.find_one(barn_filter(user, {"id": message_id}), {"_id": 0})
-        if not row or not barn_scope.message_visible_to(user, row):
-            raise unavailable
-        root_id = row.get("inbox_root_id") or row["id"]
-        thread = {"$or": [{"id": root_id}, {"inbox_root_id": root_id}]}
-        rows = await db.messages.find(barn_filter(user, {"$and": [thread, clause]} if clause else thread),
-                                      {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(MAX_REPLIES + 1)
-        if not rows:
-            raise unavailable
-        items = message_corrections.annotate(user, rows, [message_response_projection(r) for r in rows])
-        return JSONResponse({"conversation_id": root_id, "messages": items}, headers={"Cache-Control": "no-store, private"})
 
     @router.get("/messages/recipient-contexts")
     async def message_recipient_contexts(q: Optional[str] = None, user=Depends(get_current_user)):
