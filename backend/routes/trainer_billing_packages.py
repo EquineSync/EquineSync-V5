@@ -828,6 +828,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             value = credit.credit_value_cents(plan)
         except credit.Undecided as ex:
             raise HTTPException(409, str(ex))
+        if value <= 0:  # as the cash route refuses a refund of nothing
+            raise HTTPException(409, "These expired credits have no value left to credit; review the purchase.")
         ids = sorted(e["id"] for e in held)
         ts = _iso(_now())
         barn_id = purchase.get("barn_id") or user.get("barn_id") or "primary"

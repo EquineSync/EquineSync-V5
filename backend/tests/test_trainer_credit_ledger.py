@@ -161,6 +161,47 @@ def test_a_purchase_changed_after_the_read_is_not_credited(_require_mongo, monke
     _scenario(check, monkeypatch=monkeypatch)
 
 
+def test_writes_landing_between_the_read_and_the_transaction_are_not_overwritten(_require_mongo, monkeypatch):
+    """Each case changes only fields the in-transaction filter pins (not the ones the
+    route checks before it): a cash refund claimed meanwhile (financial_effect), and a
+    lesson undone after expiry, which returns a credit as a new held entry
+    (returned_credit's $inc/$push) and touches neither remaining nor status."""
+    returned = {"id": "due-back", "credits": 1, "state": "due", "refund_form": "account_credit"}
+    cases = {
+        "cash refund claimed": {"$set": {"financial_effect": {"id": "fx-1", "state": "pending"}}},
+        "lesson undone after expiry": {"$inc": {"refund_due_credits": 1}, "$push": {"refund_due": returned}},
+    }
+    real = L.spend_scope
+    for name, meanwhile in cases.items():
+        async def check(c, db, actor):
+            await db.trainer_package_purchases.insert_one(_held([{"id": "due-7", "credits": 7}]))
+
+            async def lands_meanwhile(db_, trainer):
+                await db.trainer_package_purchases.update_one({"id": "tpp-c"}, meanwhile)
+                return await real(db_, trainer)
+            monkeypatch.setattr(L, "spend_scope", lands_meanwhile)
+            r = await c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
+                             json={"refund_due_entry_id": "due-7", "reason": "x"})
+            assert r.status_code == 409, (name, r.text)
+            row = await db.trainer_package_purchases.find_one({"id": "tpp-c"})
+            assert row["refund_due"][0]["state"] == "due" and row["refunded_credits"] == 0, name
+            assert row["refund_due_credits"] == (8 if "undone" in name else 7), name
+            assert await db[L.ENTRIES].count_documents({}) == 0 and await db[L.WALLETS].count_documents({}) == 0
+        _scenario(check, monkeypatch=monkeypatch)
+
+
+def test_credit_worth_nothing_is_refused(_require_mongo, monkeypatch):
+    async def check(c, db, actor):
+        await db.trainer_package_purchases.insert_one(
+            _held([{"id": "due-7", "credits": 7}], amount_cents=0, trainer_proceeds_cents=0, platform_service_fee_cents=0))
+        r = await c.post("/api/trainer/package-purchases/tpp-c/refund-due/credit",
+                         json={"refund_due_entry_id": "due-7", "reason": "x"})
+        assert r.status_code == 409, r.text
+        assert (await db.trainer_package_purchases.find_one({"id": "tpp-c"}))["refund_due"][0]["state"] == "due"
+        assert await db[L.ENTRIES].count_documents({}) == 0
+    _scenario(check, monkeypatch=monkeypatch)
+
+
 def test_a_cash_refund_in_flight_blocks_crediting(_require_mongo, monkeypatch):
     async def check(c, db, actor):
         await db.trainer_package_purchases.insert_one(
