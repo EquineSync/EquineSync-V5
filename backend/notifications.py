@@ -1495,6 +1495,8 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "body": PUSH_PROOF_BODY,
             "data": PUSH_PROOF_DATA,
         }
+        from core.lock_screen import require_generic  # FF-48-R003: a locked phone shows only a generic preview
+        require_generic(payload["title"], payload["body"], payload["data"])
         now = _iso(_now())
         record = {
             "id": _new_id(),
