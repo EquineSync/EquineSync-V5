@@ -49,6 +49,7 @@ def test_a_refund_preview_reopens_the_balance_against_its_payment():
     ({"kind": "external_refund", "amount_cents": 100}, 409),              # no payment to refund
     ({"kind": "external_payment", "amount_cents": 100, "evidence_reference": "pay-1"}, 409),  # duplicate evidence
     ({"kind": "returned_fee", "amount_cents": 100}, 422),                 # not the governed fee
+    ({"kind": "external_payment", "amount_cents": 100, "evidence_reference": "x-1", "credit_note_id": "cn"}, 422),  # a note is for a credit
 ])
 def test_a_preview_refuses_what_the_write_would_refuse(body, code):
     row = with_entries(entry("pay-1", "external_payment", 1000))
@@ -105,4 +106,23 @@ def test_a_confirmation_is_bound_to_the_invoice_it_previewed(monkeypatch):
         assert changed.status_code == 409
         kinds = [e["kind"] for e in (await db.invoices.find_one({"id": "invoice"}))["financial_ledger"]["entries"]]
         assert kinds == ["external_payment", "credit"]
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_payment_confirmation_is_bound_to_its_evidence_reference(monkeypatch):
+    """For a payment the evidence reference is part of the previewed entry: the same token with
+    another reference is a different entry. The raw value is sent to both sides and normalised
+    once, on the server."""
+    from tests.test_financial_allocation_and_disclosure import body
+
+    async def run(c, db, actors, holder):
+        await db.invoices.insert_one(invoice(total=695))
+        holder["actor"] = actors["facility"]
+        params = {"kind": "external_payment", "amount_cents": 3000, "evidence_reference": "  external-bank-receipt-1 "}
+        token = (await c.get("/api/invoices/invoice/financial-adjustment-preview", params=params)).json()["preview_token"]
+        other = await c.post("/api/invoices/invoice/financial-adjustments",
+                             json=body(evidence_reference="external-bank-receipt-2", preview_token=token))
+        assert other.status_code == 409
+        same = await c.post("/api/invoices/invoice/financial-adjustments", json=body(preview_token=token))
+        assert same.status_code == 200, same.text
     asyncio.run(scenario(run, monkeypatch))

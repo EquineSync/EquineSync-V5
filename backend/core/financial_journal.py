@@ -164,6 +164,8 @@ def preview(invoice, body):
     if kind == 'returned_fee':
         from core.platform_service_fee import RETURNED_PAYMENT_FEE_CENTS
         if amount != RETURNED_PAYMENT_FEE_CENTS: raise HTTPException(422, 'Use the governed returned-payment fee amount')
+    if body.get('credit_note_id') and kind != 'credit':
+        raise HTTPException(422, 'Only a credit can use a credit note')
     if invoice.get('status') not in ALLOCATABLE_STATUSES:
         raise HTTPException(409, 'This invoice is not available for financial allocations')
     ledger = initialize(invoice)

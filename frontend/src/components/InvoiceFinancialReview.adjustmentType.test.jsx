@@ -9,8 +9,11 @@ import { api } from "../lib/api";
 const mockExecute = jest.fn(), mockSetError = jest.fn();
 const mockCapture = () => () => true, mockRequestConfig = { _expectedUser: "issuer" };
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() } }));
-jest.mock("../hooks/useFinanceEditor", () => ({ __esModule: true, default: () => (
-  { locked: false, disabled: false, capture: mockCapture, requestConfig: mockRequestConfig, execute: mockExecute, setError: mockSetError }) }));
+let mockOptions;
+jest.mock("../hooks/useFinanceEditor", () => ({ __esModule: true, default: options => {
+  if (options.adapter === "financial_reconciliation") mockOptions = options;
+  return { locked: false, disabled: false, capture: mockCapture, requestConfig: mockRequestConfig, execute: mockExecute, setError: mockSetError };
+} }));
 jest.mock("./FinanceRecovery", () => () => null);
 jest.mock("./InvoiceFinancialEvidence", () => () => null);
 
@@ -98,4 +101,54 @@ test("a refund is previewed only once its original payment is chosen", async () 
   expect(previews).toEqual([]);
   await userEvent.selectOptions(form().getByLabelText("Original payment allocation"), "pay-1");
   await waitFor(() => expect(previews.at(-1)).toEqual(expect.objectContaining({ kind: "external_refund", amount_cents: "1000", related_entry_id: "pay-1" })));
+});
+
+
+test("after a rejection or reviewed current values, the effect is read again for the same inputs", async () => {
+  render(<InvoiceFinancialReview invoice={invoice} />);
+  await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "credit");
+  await userEvent.type(form().getByLabelText("Amount in cents"), "2500");
+  await screen.findByTestId("adjustment-effect-inv");
+  const before = previews.length;
+  const { act } = require("@testing-library/react");
+  act(() => { mockOptions.onRestore({ form: mockOptions.form }); });  // what onRejected and acceptReviewedSource do
+  await waitFor(() => expect(previews.length).toBe(before + 1));
+  expect(await screen.findByTestId("adjustment-effect-inv")).toBeInTheDocument();
+  expect(confirm()).toBeEnabled();
+});
+
+test("choosing another type drops a credit note chosen for a credit", async () => {
+  api.get.mockImplementation(async (url, config) => {
+    if (url.endsWith("historical-disclosures")) return { data: [] };
+    if (url.endsWith("financial-adjustment-preview")) { previews.push(config.params); return { data: creditEffect(Number(config.params.amount_cents)) }; }
+    return { data: { ...ledger, credit_notes: [{ id: "cn-1", total: 10, currency: "USD" }] } };
+  });
+  render(<InvoiceFinancialReview invoice={invoice} />);
+  await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "credit");
+  await userEvent.selectOptions(form().getByLabelText("Existing credit note (optional)"), "cn-1");
+  await userEvent.selectOptions(screen.getByLabelText("Adjustment type"), "returned_fee_payment");
+  await userEvent.type(form().getByLabelText("Amount in cents"), "100");
+  await waitFor(() => expect(previews.at(-1)).toEqual(expect.objectContaining({ kind: "returned_fee_payment", credit_note_id: undefined })));
+});
+
+test("a ledger-less invoice saves its historical reconciliation with its own confirmation, though it cannot be previewed", async () => {
+  api.get.mockImplementation(async url => {
+    if (url.endsWith("historical-disclosures")) return { data: [] };
+    if (url.endsWith("financial-adjustment-preview")) throw { response: { status: 409, data: { detail: "This legacy balance needs explicit source reconciliation before allocation." } } };
+    return { data: { has_ledger: false, projection: { issued_amount_cents: 10000, remaining_service_amount_cents: 0, currency: "USD" }, entries: [] } };
+  });
+  render(<InvoiceFinancialReview invoice={{ ...invoice, status: "paid" }} />);
+  await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "external_payment");
+  await userEvent.type(form().getByLabelText("Amount in cents"), "10000");
+  await userEvent.type(form().getByLabelText("Evidence reference"), "historic-check-1");
+  await userEvent.type(form().getByLabelText("Reason"), "Reconcile the paid legacy invoice");
+  expect(await screen.findByRole("alert")).toHaveTextContent("needs explicit source reconciliation");
+  expect(confirm()).toBeDisabled();  // a single adjustment still needs its preview
+  await userEvent.click(screen.getByText("Reconcile historical allocations"));
+  await userEvent.click(screen.getByRole("button", { name: "Add to historical allocations" }));
+  const legacy = screen.getByLabelText("I reviewed these historical allocations and their exact supporting records.");
+  await userEvent.click(legacy);
+  await userEvent.click(screen.getByRole("button", { name: "Save reviewed historical ledger" }));
+  expect(mockExecute).toHaveBeenCalledWith("reconcile_legacy", expect.objectContaining({ target_id: "inv",
+    payload: expect.objectContaining({ entries: [expect.objectContaining({ kind: "external_payment", amount_cents: 10000 })], confirmed: true }) }));
 });
