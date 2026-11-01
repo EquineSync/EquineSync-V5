@@ -276,18 +276,18 @@ async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def _still_management(db, user_id: Any, barn_id: Any) -> bool:
-    """Whether this person is, now, management of the barn, on the basis a request uses (core/active_barn): their
-    home barn and role, or an active facility membership in that barn with a management role; a current account."""
-    me = await db.users.find_one({"id": user_id}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "barn_id": 1}) \
-        if isinstance(user_id, str) else None
+    """Whether this person is, now, management of the barn, on exactly the basis a request of theirs would use: the
+    stored account, put in that barn by core/active_barn.apply_active_barn (home barn, or an active facility
+    membership there), then the same management check; a current account."""
+    from core.active_barn import apply_active_barn
+    me = await db.users.find_one({"id": user_id}, {"_id": 0}) if isinstance(user_id, str) else None
     if not barn_id or not principal_is_current(me):
         return False
-    if _is_management(me, barn_id):
-        return True
-    rows = await db.account_memberships.find({"user_id": user_id, "membership_status": "active",
-                                              "account_type": "facility"}, {"_id": 0}).to_list(100)
-    return any((m.get("barn_id") or m.get("account_id")) == barn_id
-               and (m.get("role") or "").strip().lower() in MANAGEMENT_ROLES for m in rows)
+    try:
+        await apply_active_barn(db, me, barn_id)   # on this copy only; refuses a barn they do not belong to
+    except HTTPException:
+        return False
+    return _is_management(me, barn_id)
 
 
 async def _tell_requester(db, row: Dict[str, Any], event: str, title: str, summary: str, link: str) -> None:

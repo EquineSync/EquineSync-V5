@@ -328,7 +328,7 @@ def test_a_retry_with_another_note_is_another_request(client, isolated_app_datab
     assert ask(client, MANAGER, operation_id="cgv-op-note1", preferred_timing=timing, note="Lunge").status_code == 409
 
 
-@pytest.mark.parametrize("leaves", ["the_barn", "the_role"])
+@pytest.mark.parametrize("leaves", ["the_barn", "the_role", "the_role_with_a_stale_mirror"])
 def test_a_manager_who_has_left_no_longer_acts_on_or_hears_about_the_barns_request(
         client, isolated_app_database, enabled, two_managers, leaves):
     db = seed(isolated_app_database)
@@ -338,9 +338,13 @@ def test_a_manager_who_has_left_no_longer_acts_on_or_hears_about_the_barns_reque
                                                                           "role_status": "ended"}})
         db.users.update_one({"id": MANAGER2}, {"$set": {"barn_id": OTHER}})
         ROLES[MANAGER2] = ("barn_manager", OTHER)
-    else:                          # still in the barn, no longer management
+    elif leaves == "the_role":     # still in the barn, no longer management
         db.users.update_one({"id": MANAGER2}, {"$set": {"role": "groom"}})
         db.account_memberships.update_one({"user_id": MANAGER2}, {"$set": {"role": "groom"}})
+        ROLES[MANAGER2] = ("groom", BARN)
+    else:                          # demoted on the account; the mirrored membership row still says manager
+        db.users.update_one({"id": MANAGER2}, {"$set": {"role": "groom"}})
+        db.account_memberships.update_one({"user_id": MANAGER2}, {"$set": {"source": "users_mirror"}})
         ROLES[MANAGER2] = ("groom", BARN)
     assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(MANAGER2)).status_code == 404
     assert client.get("/api/me/provider-visit-requests", headers=h(MANAGER2)).json()["items"] == []
