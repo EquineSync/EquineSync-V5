@@ -468,13 +468,13 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto px-6 md:px-12 py-20">
           <div className="max-w-3xl mb-10">
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
-              Capability posture
+              What you can use today
             </div>
             <h2 className="es-hero text-4xl md:text-5xl font-medium text-white">
-              Clear about what is ready, gated, and provider-required.
+              Straight answers about what's ready now, and what still needs setting up.
             </h2>
             <p className="mt-5 text-[15px] md:text-base leading-relaxed text-white/65 max-w-2xl">
-              EquineSync can sell the horse ledger and operating system vision while staying honest about which workflows need provider proof, deeper lifecycle controls, or later approval.
+              We would rather tell you plainly what EquineSync does today than promise what it might do later. Here is where each part of the platform stands.
             </p>
           </div>
 
