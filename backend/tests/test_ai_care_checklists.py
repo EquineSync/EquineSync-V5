@@ -46,6 +46,9 @@ class Collection(FakeCollection):
                         for k, v in projection.items():
                             if v == 0: out.pop(k, None)
                 return out
+    async def count_documents(self, query, **kwargs):
+        return sum(1 for r in self.rows if matches(r, query))
+
     def find(self, query, projection=None, **kwargs):
         rows = [deepcopy(r) for r in self.rows if matches(r, query)]
         dropped = [k for k, v in (projection or {}).items() if v == 0]

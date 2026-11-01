@@ -204,9 +204,14 @@ def register(router, *, db, get_current_user, load_horse, require_creator, exper
                 changed = await store.horse_care_profiles.update_one({"horse_id": horse["id"]}, {"$inc": {"_care_handoff_revision": 1}})
                 if changed.matched_count != 1: raise HTTPException(409, "Care instructions changed.")
             kind = item["kind"]
+            # Names are withheld on AI paths (founder B21; lead, 1 Nov 2026): the quote was verified against the
+            # retained transcript above, and the check stores it with every young rider's name withheld, as a barn
+            # walk does, because the owner and a grant recipient read a confirmed check's notes as the care fact.
+            from core.ai_minor_names import barn_minor_names, redactor
+            words = redactor(await barn_minor_names(db, actor))(item["source_quote"], None)
             daily = {"check_type": "feed" if kind == "feed_completed" else "general",
-                     "status": "ok" if kind == "feed_completed" else "needs_attention", "notes": item["source_quote"],
-                     "payload": {"feed": {"given": True}} if kind == "feed_completed" else {"general": {"observation": item["source_quote"]}}}
+                     "status": "ok" if kind == "feed_completed" else "needs_attention", "notes": words,
+                     "payload": {"feed": {"given": True}} if kind == "feed_completed" else {"general": {"observation": words}}}
             provenance = {"source_job_id": job["id"], "source_output_version": output, "source_sha256": job.get("source_sha256"),
                           "candidate_id": item["candidate_id"], "source_version": base, "reviewed_by_user_id": actor["id"],
                           "request_id": request_id, "kind": kind, "planned_snapshot": plan,

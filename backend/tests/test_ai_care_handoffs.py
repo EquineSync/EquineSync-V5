@@ -235,6 +235,7 @@ def test_owner_and_granted_daily_read_get_the_check_but_never_its_ai_review(setu
     assert staff["ai_care_review"]["time_basis"] == "recorded_at_confirmation_actual_time_unspecified"
     staff_encoded = json.dumps(staff["ai_care_review"])
     assert "private-warning" not in staff_encoded and "private-schedule" not in staff_encoded and "hidden" not in staff_encoded
+    assert "private-turnout" not in staff_encoded
     user.update(id="owner", role="horse_owner"); db.horses.rows[0]["owner_id"] = "owner"
     response = client.get("/api/horse-ledger/valencia/daily-checks"); assert response.status_code == 200, response.text
     encoded = json.dumps(response.json())
@@ -257,3 +258,33 @@ def test_a_removed_source_or_rejected_workflow_output_is_not_readable_here_eithe
         db.ai_draft_jobs.rows[0].update(workflow_id="wf-1", review_status="rejected")
     response = client.get("/api/ai/care-handoffs/job")
     assert response.status_code == 404 and "Fed Valencia" not in response.text
+
+
+
+def test_a_named_young_rider_never_reaches_the_check(setup):
+    """Lead, 1 Nov 2026: names are withheld on AI paths (founder B21). The quote is verified against the retained
+    transcript as dictated, then stored with every young rider's name withheld, in the notes, the observation and
+    the review's actual snapshot alike, because the owner and a grant recipient read a confirmed check's notes."""
+    db, user, client = setup
+    text = "Mia Lowe left the blanket off Clover again. Dana Adult checked his water."
+    source, job = db.ai_draft_sources.rows[0], db.ai_draft_jobs.rows[0]
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    source.update(sha256=digest, byte_size=len(text.encode()))
+    source["inline_original"] = seal(source, "job", text)
+    job["source_sha256"] = digest
+    job["draft_result"] = normalize_draft_payload({"draft_care_candidates": [
+        {"kind": "observation", "horse_name": "Clover", "source_quote": "Mia Lowe left the blanket off Clover again"},
+        {"kind": "observation", "horse_name": "Clover", "source_quote": "Dana Adult checked his water"}]},
+        source_type="voice_transcript")
+    db.riders.rows = [{"id": "r-mia", "barn_id": "barn", "full_name": "Mia Lowe", "age": 11},
+                      {"id": "r-adult", "barn_id": "barn", "full_name": "Dana Adult", "minor_status": "adult",
+                       "birthdate": "1990-01-01"}]
+    for index, request_id in ((0, "care-command-minor"), (1, "care-command-adult")):
+        view = preview(client, index, "clover")
+        response = client.post(PATH, json=command(view, request_id=request_id))
+        assert response.status_code == 200, response.text
+    minor, adult = sorted(db.horse_daily_check_logs.rows, key=lambda r: "Dana" in str(r))
+    assert "Mia" not in str(minor) and "Lowe" not in str(minor)  # notes, observation, actual_snapshot
+    assert "the rider" in minor["notes"] and minor["payload"]["general"]["observation"] == minor["notes"]
+    assert minor["ai_care_review"]["actual_snapshot"]["notes"] == minor["notes"]
+    assert adult["notes"] == "Dana Adult checked his water"  # an adult's name is not withheld
