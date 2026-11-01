@@ -24,7 +24,7 @@ SECRET = "S3cr/etPw"
 def seed(db):
     db.ai_draft_jobs.insert_many([
         {"id": "j1", "barn_id": "barn-a", "user_id": "u-groom", "source_type": "voice_transcript", "created_at": BEFORE,
-         "draft_result": {"items": [{"name": RAW}]}},
+         "draft_result": {"items": [{"name": RAW}]}, "save_receipt": {"saved_records": [{"name": RAW}]}},
         {"id": "j2", "barn_id": "barn-a", "user_id": "u-groom", "source_type": "voice_transcript", "created_at": BEFORE,
          "draft_result": None, "deleted_at": "2026-10-21T00:00:00+00:00"},
         {"id": "j3", "barn_id": "barn-a", "user_id": "u-groom", "source_type": "voice_transcript", "created_at": AFTER},
@@ -34,6 +34,14 @@ def seed(db):
         {"id": "j5", "barn_id": "barn-b", "user_id": "u-mgr", "source_type": "voice_transcript",
          "created_at": datetime(2026, 11, 2, 15, 0), "status": "discarded"},
         {"id": "j6", "barn_id": "barn-b", "user_id": "u-mgr", "source_type": "voice_transcript"},
+    ])
+    db.inventory.insert_many([
+        {"id": "i1", "barn_id": "barn-a", "ai_assisted": True, "source_type": "voice_transcript", "name": RAW, "created_at": BEFORE},
+        {"id": "i2", "barn_id": "barn-a", "ai_assisted": True, "source_type": "invoice", "name": RAW, "created_at": BEFORE},
+        {"id": "i3", "barn_id": "barn-a", "name": "typed by hand", "source_type": "voice_transcript", "created_at": BEFORE},
+    ])
+    db.ai_work_repair_tickets.insert_many([
+        {"id": "t1", "barn_id": "barn-a", "ai_assisted": True, "source_type": "voice_transcript", "name": RAW, "created_at": AFTER},
     ])
     db.ai_draft_sources.insert_many([
         {"id": "s1", "barn_id": "barn-a", "source_type": "voice_transcript", "created_at": BEFORE, "status": "inline_ready",
@@ -63,10 +71,10 @@ def seed(db):
         {"_id": "c2", "workflow_id": "wf3", "barn_id": "barn-a", "action": "generate", "created_at": BEFORE,
          "draft_body": {"source_type": "invoice", "source_text": RAW}},
         {"_id": "c3", "workflow_id": "wf1", "barn_id": "barn-a", "action": "confirm", "created_at": BEFORE,
-         "plan": [{"fields": {"name": RAW}}], "reviewer_note": "Checked with Mia Lowe"},
+         "outcomes": [{"state": "saved", "saved_record": {"name": RAW}}], "reviewer_note": "Checked with Mia Lowe"},
         {"_id": "c4", "workflow_id": "wf1", "barn_id": "barn-a", "action": "generate", "created_at": BEFORE,
          "draft_body": {"source_type": "voice_transcript", "source_id": "s2", "source_text": None, "prompt": None}},
-        {"_id": "c5", "workflow_id": "wf1", "barn_id": "barn-a", "action": "review_units", "created_at": AFTER},
+        {"_id": "c5", "workflow_id": "wf1", "barn_id": "barn-a", "action": "review_units", "created_at": BEFORE},  # keeps no text
         {"_id": "c6", "workflow_id": "wf3", "barn_id": "barn-a", "action": "confirm", "created_at": BEFORE,
          "reviewer_note": "Invoice checked with Mia"},  # a raw note on another source type still counts
         {"_id": "c7", "workflow_id": "wf3", "barn_id": "barn-a", "action": "confirm", "created_at": BEFORE, "reviewer_note": "  "},
@@ -88,10 +96,10 @@ def test_counts_each_kind_of_record_per_barn_on_each_side_of_its_cutoff(mongo_db
     seed(mongo_db)
     result = counter.count(mongo_db, CUTOFF, CARE_CUTOFF)
     a, b = result["barns"]["barn-a"], result["barns"]["barn-b"]
-    assert a == {"jobs": 2, "jobs_after": 1, "jobs_with_draft_output": 1, "jobs_removed": 1,
+    assert a == {"jobs": 2, "jobs_after": 1, "jobs_with_draft_output": 1, "jobs_with_save_receipt": 1, "jobs_removed": 1,
+                 "saved_records": 1, "saved_records_after": 1,
                  "inline_sources": 1, "uploaded_files": 1, "sources_without_text": 2,
-                 "workflow_generate_commands": 1, "workflows_with_output": 1,
-                 "workflow_review_commands": 1, "workflow_review_commands_after": 1,
+                 "workflow_generate_commands": 1, "workflows_with_output": 1, "workflow_confirm_commands": 1,
                  "care_handoff_checks": 1, "care_handoff_checks_after": 1, "reviewer_notes_raw": 2}
     assert b == {"jobs": 1, "jobs_removed": 1, "jobs_undated": 1, "inline_sources_after": 1}
     assert result["totals"]["jobs"] == 3 and result["totals"]["jobs_undated"] == 1
@@ -101,7 +109,7 @@ def test_counts_each_kind_of_record_per_barn_on_each_side_of_its_cutoff(mongo_db
 def test_the_output_holds_barn_ids_and_counts_only(mongo_db):
     seed(mongo_db)
     text = json.dumps(counter.count(mongo_db, CUTOFF, CARE_CUTOFF))
-    for leaked in ("Mia", "rider", "u-groom", "u-mgr", "j1", "s2", "c1", "wf1", "d1", "ai/barn-a", "sealed"):
+    for leaked in ("Mia", "rider", "u-groom", "u-mgr", "j1", "s2", "c1", "wf1", "d1", "i1", "t1", "ai/barn-a", "sealed"):
         assert leaked not in text
 
 
@@ -116,8 +124,9 @@ class Recording:
 
         class Collection:
             def aggregate(self, pipeline, **options):
-                recorder.calls.append((name, pipeline, options))
-                return recorder.db[name].aggregate(pipeline, **options)
+                rows = list(recorder.db[name].aggregate(pipeline, **options))
+                recorder.calls.append((name, pipeline, options, rows))
+                return iter(rows)
 
             def __getattr__(self, attr):  # the script reads with aggregate only; anything else is a failure here
                 raise AssertionError(f"unexpected {name}.{attr}")
@@ -128,14 +137,16 @@ def test_no_text_field_ever_leaves_the_database_and_every_read_is_bounded(mongo_
     seed(mongo_db)
     recording = Recording(mongo_db)
     counter.count(recording, CUTOFF, CARE_CUTOFF)
-    assert len(recording.calls) == 7
-    for name, pipeline, options in recording.calls:
+    assert len(recording.calls) == 9
+    for name, pipeline, options, rows in recording.calls:
         assert options.get("maxTimeMS") == counter.MAX_TIME_MS
         assert [next(iter(stage)) for stage in pipeline] == ["$match", "$project"]
-        project = pipeline[1]["$project"]
-        plain = {k for k, v in project.items() if v in (0, 1)}
+        plain = {k for k, v in pipeline[1]["$project"].items() if v in (0, 1)}
         assert plain <= {"_id", "barn_id", "created_at", "id"}, (name, plain)
-        assert all(isinstance(v, dict) for k, v in project.items() if k not in plain)  # computed presence flags only
+        for row in rows:  # what actually came back: identifiers and timestamps, every computed field a boolean
+            for key, value in row.items():
+                assert key in {"barn_id", "created_at", "id"} or isinstance(value, bool), (name, key)
+    assert sum(len(rows) for *_, rows in recording.calls) > 0
 
 
 def test_main_prints_the_counts_as_json(mongo_db, mongo_url, monkeypatch, capsys):
@@ -156,6 +167,17 @@ def test_a_malformed_url_reports_only_the_error_type(monkeypatch, capsys):
     assert printed.out == "" and printed.err.startswith("Count failed: ")
     for fragment in ("etPw", "ES_Admin", "example.invalid"):
         assert fragment not in printed.err
+
+
+def test_a_bad_url_option_is_never_echoed_in_a_warning(monkeypatch, capsys, recwarn):
+    import intake_recovery_raw_drafts_count as recovery_counter
+    monkeypatch.setenv("MONGO_URL", "mongodb://db.example.invalid/?readPreference=TopSecretPref")
+    monkeypatch.setenv("DB_NAME", "equinesync")
+    counter.main(["--cutoff", "2026-11-02T18:00:00Z", "--care-cutoff", "2026-11-01T12:00:00Z"])
+    asyncio.run(recovery_counter.main())
+    printed = capsys.readouterr()
+    assert "TopSecretPref" not in printed.out + printed.err
+    assert not any("TopSecretPref" in str(w.message) for w in recwarn)
 
 
 def test_the_recovery_count_reports_a_malformed_url_by_type_only(monkeypatch, capsys):

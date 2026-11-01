@@ -114,7 +114,10 @@ async def main() -> int:
         return 2
     client = None
     try:  # the client parses the URL, and a malformed one can quote part of it: built inside, reported by type only
-        client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=5000)
+        import warnings
+        with warnings.catch_warnings():  # pymongo warns about a bad URL option by quoting its value
+            warnings.simplefilter("ignore")
+            client = AsyncIOMotorClient(url, serverSelectionTimeoutMS=5000)
         print(json.dumps(await count(client[name]), indent=2, sort_keys=True))
     except Exception as exc:  # the keyring not configured, among others; never echo a value
         print(f"Count failed: {type(exc).__name__}", file=sys.stderr)

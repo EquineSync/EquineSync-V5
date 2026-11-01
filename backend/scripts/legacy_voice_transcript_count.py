@@ -20,20 +20,26 @@ time. It prints barn ids and counts; on failure, only the error's type name.
 Per barn, records created before their cutoff (``<name>_after`` counts the same kind after it, for comparison;
 ``<name>_undated`` those with no readable ``created_at``):
 - ``jobs``: voice-transcript draft jobs; ``jobs_with_draft_output`` of those hold a draft the model wrote from
-  the raw text; ``jobs_removed`` are themselves deleted or discarded (the text is still stored either way; a
-  job whose source or workflow review was removed is counted as not removed here);
+  the raw text; ``jobs_with_save_receipt`` keep the saved records' names in their receipt; ``jobs_removed`` are
+  themselves deleted or discarded (the text is still stored either way; a job whose source or workflow review
+  was removed is counted as not removed here);
+- ``saved_records``: inventory items and repair tickets saved officially from a transcript (their names were
+  written from the model's output; the review receipts in ``ai_draft_reviews`` repeat those names);
 - ``inline_sources``: typed transcripts kept sealed (``inline_original``); ``uploaded_files``: transcript files
   uploaded to private AI storage (not accepted since #852); ``sources_without_text``: an inline source sealed
   before custody existed, or an upload never completed;
 - ``workflow_generate_commands``: workflow generate commands whose kept draft body holds a transcript's text or
   instructions;
-- ``workflows_with_output``: workflows with a transcript source and generated units (the model's output, which
-  can repeat the raw text); ``workflow_review_commands``: their review and confirm commands, which keep the
-  reviewed fields;
+- ``workflows_with_output``: workflows with a transcript source and generated units (the model's output and the
+  reviewed fields, which can repeat the raw text); ``workflow_confirm_commands``: their confirm commands, whose
+  outcomes keep the saved records' names (a review command keeps no text);
 - ``care_handoff_checks`` (split at ``--care-cutoff``): daily checks recorded from a transcript care handoff,
   which keep the quote in the check's notes and provenance; each may also have audit and alert copies;
 - ``reviewer_notes_raw`` (no cutoff): workflow confirm commands of any source type that kept the reviewer's
   note as typed, before #862 kept only its hash.
+
+Each line counts the records that hold that kind of copy, so one record can appear on two lines (a confirm
+command with a raw note is in ``workflow_confirm_commands`` and ``reviewer_notes_raw``).
 """
 from __future__ import annotations
 
@@ -41,14 +47,16 @@ import argparse
 import json
 import os
 import sys
+import warnings
 from collections import defaultdict
 from datetime import datetime, timezone
 
 VOICE = "voice_transcript"
 CARE_HANDOFF_KINDS = ["feed_completed", "observation"]  # core/ai_care_handoffs.KINDS
-FIELDS = ("jobs", "jobs_with_draft_output", "jobs_removed", "inline_sources", "uploaded_files", "sources_without_text",
-          "workflow_generate_commands", "workflows_with_output", "workflow_review_commands", "care_handoff_checks",
-          "reviewer_notes_raw")
+SAVED_COLLECTIONS = ("inventory", "ai_work_repair_tickets")  # routes/ai_assistant.AI_OFFICIAL_SAVE_COLLECTIONS
+FIELDS = ("jobs", "jobs_with_draft_output", "jobs_with_save_receipt", "jobs_removed", "saved_records", "inline_sources",
+          "uploaded_files", "sources_without_text", "workflow_generate_commands", "workflows_with_output",
+          "workflow_confirm_commands", "care_handoff_checks", "reviewer_notes_raw")
 MAX_TIME_MS = 300_000
 
 
@@ -92,12 +100,18 @@ def count(db, cutoff, care_cutoff):
         return when is not None and when < limit
 
     removed = {"$or": [_present("deleted_at"), _present("discarded_at"), {"$in": ["$status", ["deleted", "discarded"]]}]}
-    for row in _rows(db, "ai_draft_jobs", {"source_type": VOICE}, {"has_draft": _present("draft_result"), "removed": removed}):
+    for row in _rows(db, "ai_draft_jobs", {"source_type": VOICE},
+                     {"has_draft": _present("draft_result"), "has_receipt": _present("save_receipt"), "removed": removed}):
         if bump(row, "jobs"):
             barn = out[row.get("barn_id") or "unknown"]
-            for flag, key in (("has_draft", "jobs_with_draft_output"), ("removed", "jobs_removed")):
+            for flag, key in (("has_draft", "jobs_with_draft_output"), ("has_receipt", "jobs_with_save_receipt"),
+                              ("removed", "jobs_removed")):
                 if row.get(flag):
                     barn[key] += 1
+
+    for collection in SAVED_COLLECTIONS:
+        for row in _rows(db, collection, {"ai_assisted": True, "source_type": VOICE}):
+            bump(row, "saved_records")
 
     for row in _rows(db, "ai_draft_sources", {"source_type": VOICE},
                      {"sealed": _present("inline_original"), "stored": _present("storage_key"),
@@ -119,9 +133,8 @@ def count(db, cutoff, care_cutoff):
         if row.get("has_units"):
             bump(row, "workflows_with_output")
     if voice_workflows:
-        for row in _rows(db, "ai_workflow_commands", {"workflow_id": {"$in": voice_workflows},
-                                                      "action": {"$in": ["review_units", "confirm"]}}):
-            bump(row, "workflow_review_commands")
+        for row in _rows(db, "ai_workflow_commands", {"workflow_id": {"$in": voice_workflows}, "action": "confirm"}):
+            bump(row, "workflow_confirm_commands")
 
     for row in _rows(db, "horse_daily_check_logs", {"ai_care_review.kind": {"$in": CARE_HANDOFF_KINDS},
                                                     "ai_care_review.source_job_id": {"$exists": True}}):
@@ -166,7 +179,9 @@ def main(argv=None) -> int:
     client = None
     try:  # the client parses the URL, and a malformed one can quote part of it: built inside, reported by type only
         from pymongo import MongoClient
-        client = MongoClient(url, serverSelectionTimeoutMS=8000, readPreference="secondaryPreferred")
+        with warnings.catch_warnings():  # pymongo warns about a bad URL option by quoting its value
+            warnings.simplefilter("ignore")
+            client = MongoClient(url, serverSelectionTimeoutMS=8000, readPreference="secondaryPreferred")
         print(json.dumps(count(client[name], args.cutoff, args.care_cutoff), indent=2, sort_keys=True))
     except Exception as exc:  # never echo a value
         print(f"Count failed: {type(exc).__name__}", file=sys.stderr)
