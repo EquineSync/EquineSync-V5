@@ -195,8 +195,10 @@ def _clean(body: Dict[str, Any], current: Dict[str, Any]) -> Dict[str, Any]:
 async def _require_staff_trainers(db, barn_id: str, user_ids: List[str]) -> None:
     """A named assessor is a current trainer in this barn: by their home barn, or through an active
     membership here (FD-50, a trainer who works in several barns). Anyone else (a delegate, a groom,
-    a parent, an ended account) is refused."""
+    a parent, an ended account, a platform admin) is refused: the same test rider_assessments._basis
+    makes when they assess."""
     from core.active_barn import apply_active_barn
+    from core.permissions import can, is_platform_admin
     missing = []
     for uid in user_ids:
         person = await db.users.find_one({"id": uid}, {"_id": 0})
@@ -204,12 +206,14 @@ async def _require_staff_trainers(db, barn_id: str, user_ids: List[str]) -> None
                 or str(person.get("account_status") or "active").lower() in {"deleted", "disabled", "suspended"}):
             missing.append(uid)
             continue
+        person["barn_id"] = resolve_barn_id(person)  # as get_current_user does: a legacy record's barn is the primary
         try:
             await apply_active_barn(db, person, barn_id)  # their role here: home, or this barn's membership
         except HTTPException:
             missing.append(uid)
             continue
-        if person.get("barn_id") != barn_id or (person.get("role") or "").strip().lower() != "trainer":
+        if (person.get("barn_id") != barn_id or person.get("role") != "trainer" or not can(person, "training:write")
+                or is_platform_admin(person)):
             missing.append(uid)
     if missing:
         raise HTTPException(422, f"Only this barn's current trainers are named as assessors: {', '.join(sorted(missing))}.")
