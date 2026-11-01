@@ -54,3 +54,33 @@ test("a manager resolves and preserves; a sealed incident shows the seal and mar
   await userEvent.click(screen.getByTestId("incident-resolve-submit"));
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("resolve", { resolution: "Caught, vet stitched the cut" }));
 });
+
+test("a barn owner reads the incident (who to call, escalations, evidence) but is offered no action the server refuses", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_owner" } });
+  api.get.mockResolvedValue({ data: detail({
+    escalations: [{ id: "s1", level: "manager", by_name: "Gina Groom", at: "2026-10-31T10:00:00Z" }],
+    evidence: [{ id: "e1", kind: "statement", text: "Seen at the gate", recorded_by_name: "Gina Groom", recorded_at: "2026-10-31T10:05:00Z" }],
+  }) });
+  render(<IncidentDetail incidentId="i1" />);
+  expect(await screen.findByTestId("incident-call-c1")).toHaveAttribute("href", "tel:555-0100");
+  expect(screen.getByTestId("incident-evidence-e1")).toBeInTheDocument();
+  expect(screen.getByText("To manager")).toBeInTheDocument();
+  for (const id of ["incident-escalate-submit", "incident-escalate-level", "incident-evidence-submit", "incident-evidence-text",
+    "incident-resolve-submit", "incident-preserve"]) {
+    expect(screen.queryByTestId(id)).not.toBeInTheDocument();
+  }
+});
+
+test("a delegated incident:resolve counts, but only alongside incident:evidence, which every editor action needs", async () => {
+  api.get.mockResolvedValue({ data: detail() });
+  useAuth.mockReturnValue({ user: { role: "groom", delegated_capabilities: ["incident:resolve"] } });
+  const { unmount } = render(<IncidentDetail incidentId="i1" />);
+  expect(await screen.findByTestId("incident-resolve-submit")).toBeInTheDocument();
+  expect(screen.getByTestId("incident-preserve")).toBeInTheDocument();
+  unmount();
+  useAuth.mockReturnValue({ user: { role: "barn_owner", delegated_capabilities: ["incident:resolve"] } });
+  render(<IncidentDetail incidentId="i1" />);
+  await screen.findByTestId("incident-call-c1");
+  expect(screen.queryByTestId("incident-resolve-submit")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("incident-preserve")).not.toBeInTheDocument();
+});

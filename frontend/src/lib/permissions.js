@@ -131,3 +131,13 @@ export const ADMIN_REPORTS_CSV_ROLES = [
 
 export const canExportAdminReports = (user) =>
   ADMIN_REPORTS_CSV_ROLES.includes(getPlatformRole(user));
+
+// The server's capability table (backend core/permissions.py CAPABILITIES) for actions the UI offers; a backend test
+// keeps each entry equal to the server's. A capability delegated to the user counts, as it does on the server.
+export const CAPABILITY_ROLES = {
+  "incident:escalate": STAFF_ROLES,
+  "incident:evidence": STAFF_ROLES,
+  "incident:resolve": ["admin", "barn_manager", "trainer"],
+};
+export const can = (user, capability) => Boolean(user && ((CAPABILITY_ROLES[capability] || []).includes(user.role)
+  || (Array.isArray(user.delegated_capabilities) && user.delegated_capabilities.includes(capability))));

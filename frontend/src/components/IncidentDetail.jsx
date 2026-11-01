@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
+import { can } from "../lib/permissions";
 import { authorizationSummary } from "./EmergencyVetAuthorizationCard";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
@@ -18,7 +19,11 @@ const humanize = (v) => String(v || "").replace(/_/g, " ");
 
 export default function IncidentDetail({ incidentId, onChanged }) {
   const { user } = useAuth();
-  const canResolve = ["admin", "barn_manager", "trainer"].includes(user?.role);
+  // Only actions the server allows are offered (a barn owner reads incidents but neither escalates nor adds evidence).
+  // Every incident editor action also needs incident:evidence (core/recovery_care_editors authorize).
+  const canEvidence = can(user, "incident:evidence");
+  const canEscalate = canEvidence && can(user, "incident:escalate");
+  const canResolve = canEvidence && can(user, "incident:resolve");
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [level, setLevel] = useState("manager");
@@ -85,7 +90,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
               {s.note && <div className="text-equine-platinum/70">{s.note}</div>}
             </div>
           ))}
-        {!resolved && (
+        {!resolved && canEscalate && (
           <div className="mt-2 space-y-2">
             <select disabled={editor.busy || editor.pending || editor.locked} value={level} onChange={(e) => setLevel(e.target.value)} data-testid="incident-escalate-level" className={input}>
               {(data.escalation_levels || []).map((l) => <option key={l} value={l}>{humanize(l)}</option>)}
@@ -118,7 +123,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
               <div className="text-[12px] text-equine-platinum/55">{e.recorded_by_name} · {when(e.recorded_at)} · {String(e.sha256 || "").slice(0, 10)}…{data.preserved_at && !preservedIds.has(e.id) ? " · after the seal" : ""}</div>
             </div>
           ))}
-        <div className="mt-2 space-y-2">
+        {canEvidence && <div className="mt-2 space-y-2">
           <select disabled={editor.busy || editor.pending || editor.locked} value={evKind} onChange={(e) => { setEvKind(e.target.value); setEvText(""); }} data-testid="incident-evidence-kind" className={input}>
             <option value="statement">Statement</option><option value="link">Link (photo, video, file)</option>
           </select>
@@ -130,7 +135,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
             )}
           </div>
           <div className="text-[11.5px] text-equine-platinum/50">Evidence cannot be edited or deleted. Each entry is hashed with who recorded it and when.</div>
-        </div>
+        </div>}
       </section>
     </div>
   );
