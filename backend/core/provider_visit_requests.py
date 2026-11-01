@@ -434,9 +434,11 @@ async def accept(db, user: Dict[str, Any], request_id: str, *, timing: Optional[
     row = await _own_open(db, user, request_id)
     if row.get("status") == ACCEPTED:
         # A retry heals an accept that stopped before telling the owner side (deduped), while the visit is still
-        # planned: never a "planned" notice for a visit since cancelled or done. (The requester's own notice is not
-        # re-sent: it is not keyed, so a retry would repeat it.)
-        if await db[pv.COLLECTION].find_one({"id": row.get("visit_id"), "status": "planned"}, {"_id": 0, "id": 1}):
+        # planned and unfinished (no results recorded, the rule reschedule and cancel use): never a "planned" notice
+        # for a visit since cancelled or done. (The requester's own notice is not re-sent: it is not keyed, so a
+        # retry would repeat it.)
+        if await db[pv.COLLECTION].find_one({"id": row.get("visit_id"), "status": "planned",
+                                             "results.0": {"$exists": False}}, {"_id": 0, "id": 1}):
             await tell_owner_side(db, row, "planned")
         return _view(row), False
     if status_of(row) != OPEN:
