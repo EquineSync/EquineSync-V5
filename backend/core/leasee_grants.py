@@ -433,7 +433,9 @@ async def record_terms(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], 
 
 
 async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason: str, request=None,
-                 now: Optional[datetime] = None) -> Dict[str, Any]:
+                 now: Optional[datetime] = None, final: bool = True) -> Dict[str, Any]:
+    # final=False: one step of a larger command (a custodian removal), so it
+    # never carries that command's completion proof.
     current = now or now_utc()
     history = list(grant_row.get("history") or []) + [
         _history("revoked", actor.get("id"), current, reason=reason, previous_status=grant_row.get("status"))]
@@ -441,7 +443,7 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
         {"id": grant_row["id"]},
         {"$set": {"status": STATUS_REVOKED, "revoked_at": iso(current), "revoked_by_user_id": actor.get("id"),
                   "revoke_reason": reason, "history": history, "updated_at": iso(current)}},
-        final_result={"id":grant_row["id"],"status":STATUS_REVOKED} if not grant_row.get("grantee_user_id") else None,
+        final_result={"id":grant_row["id"],"status":STATUS_REVOKED} if final and not grant_row.get("grantee_user_id") else None,
     )
     await _remove_from_horse(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
     await audit.record(
