@@ -106,8 +106,12 @@ def test_held_email_is_not_released_to_a_principal_terminated_during_the_hold(te
     import notifications as N
 
     async def run():
-        client, db = _db()
+        # Its own database: the in-process app's notification dispatcher drains the
+        # shared one every few seconds and claimed this event between the two
+        # passes (CI, 1 Nov 00:00:21Z), so the second pass found it claimed.
+        client, shared = _db()
         tag = uuid.uuid4().hex[:8]
+        db = client[f"{shared.name}_r009h_{tag}"]
         barn = f"barn_r009h_{tag}"
         kept, ended = f"kept_{tag}", f"ended_{tag}"
         tz = ZoneInfo("America/Chicago")
@@ -154,6 +158,7 @@ def test_held_email_is_not_released_to_a_principal_terminated_during_the_hold(te
             await db.users.delete_many({"barn_id": barn})
             await db.task_events.delete_many({"barn_id": barn})
             await db.notifications.delete_many({"user_id": {"$in": [kept, ended]}})
+            await client.drop_database(db.name)
             client.close()
 
     asyncio.run(run())
