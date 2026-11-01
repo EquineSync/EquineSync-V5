@@ -70,7 +70,9 @@ async def _session(db, user: Dict[str, Any], barn_id: Optional[str]) -> Optional
     if not barn_id:
         return None
     from core.active_barn import apply_active_barn
-    session = dict(user)
+    from core.tenancy import resolve_barn_id
+    # As get_current_user does first: a legacy row with no barn is in "primary".
+    session = {**user, "barn_id": resolve_barn_id(user)}
     try:
         await apply_active_barn(db, session, barn_id)
     except HTTPException:
@@ -117,10 +119,11 @@ async def readers(db, message: Dict[str, Any]) -> List[str]:
     for user in await db.users.find({"id": {"$in": ids}}, {"_id": 0, "password_hash": 0}).to_list(len(ids)):
         if not principal_is_current(user):
             continue
-        if _role(user) in PROVIDER_ROLES:
-            # Read from their own session, whichever barn the message is in.
-            admitted = await _provider_reads(db, user)
-        else:
+        # A provider reads from their own session, whichever barn the message
+        # is in; someone may also read it in the message's barn with the role
+        # their membership there gives. Either admits them.
+        admitted = _role(user) in PROVIDER_ROLES and await _provider_reads(db, user)
+        if not admitted:
             session = await _session(db, user, message.get("barn_id"))
             role = _role(session or {})
             if not session:
@@ -129,6 +132,8 @@ async def readers(db, message: Dict[str, Any]) -> List[str]:
                 admitted = await _participant_reads(db, session, message)
             elif role in BARN_STAFF_ROLES:
                 admitted = message_visible_to(session, message)
+            elif role in PROVIDER_ROLES:
+                admitted = await _provider_reads(db, session)
             else:
                 admitted = False
         if admitted:

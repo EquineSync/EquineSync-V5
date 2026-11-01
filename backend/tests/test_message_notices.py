@@ -160,6 +160,32 @@ def test_a_provider_without_premium_messaging_cannot_read_it_so_is_not_told(on_m
     on_mongo(scenario)
 
 
+def test_a_legacy_account_with_no_barn_is_told_in_primary(on_mongo):
+    async def scenario(db, inbox_lists):
+        # get_current_user puts a row with no barn_id in "primary"; with no
+        # membership rows the staff Messaging page there lists what names them.
+        await db.users.insert_one({"id": "oldgroom", "role": "groom", "full_name": "Old Groom", "email": "og@example.invalid",
+                                   "email_verified": True, "account_status": "active", "role_status": "active"})
+        row = message("m-legacy", barn_id="primary", to_user_id="oldgroom", participant_user_ids=["oldgroom"])
+        await db.messages.insert_one(dict(row))
+        await notices.emit(db, row, TRAINER)
+        assert (await event_for(db, "m-legacy"))["recipient_user_ids"] == ["oldgroom"]
+    on_mongo(scenario)
+
+
+def test_a_provider_who_is_also_an_owner_in_the_barn_is_told_through_the_owner_inbox(on_mongo):
+    async def scenario(db, inbox_lists):
+        await db.account_memberships.insert_one({
+            "id": f"member-basicvet-{BARN}", "user_id": "basicvet", "account_id": BARN, "barn_id": BARN,
+            "account_type": "facility", "role": "horse_owner", "role_status": "active", "membership_status": "active"})
+        row = message("m-vet-owner", to_user_id="basicvet", participant_user_ids=["basicvet"])
+        await db.messages.insert_one(dict(row))
+        await notices.emit(db, row, TRAINER)
+        assert await inbox_lists("basicvet", "m-vet-owner")
+        assert (await event_for(db, "m-vet-owner"))["recipient_user_ids"] == ["basicvet"]
+    on_mongo(scenario)
+
+
 def test_someone_in_several_barns_is_asked_with_their_role_in_the_messages_barn(on_mongo):
     async def scenario(db, inbox_lists):
         # An owner at home and a trainer in BARN reads it on the staff page there.
