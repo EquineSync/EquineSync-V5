@@ -40,13 +40,13 @@ def _dispute(dispute_id="du_1", pi="pi_inv", amount=10500, status="needs_respons
             "currency": "usd", "status": status, "reason": reason, "evidence_details": {"due_by": DUE}, **over}
 
 
-async def _paid_invoice(db, pi="pi_inv"):
+async def _paid_invoice(db, pi="pi_inv", **over):
     ledger = {"version": "invoice-allocation-ledger-v1", "currency": "USD", "issued_cents": 10000, "entries": [
         {"id": "processor:cs_1", "kind": "processor_payment", "currency": "USD", "amount_cents": 10000,
          "charged_cents": 10500, "evidence_reference": pi, "payment_basis": "verified_processor_terminal_event"}]}
     await db.invoices.insert_one({"id": "inv-1", "barn_id": "barn-1", "status": "paid", "total": 100, "currency": "USD",
-                                  "created_by_user_id": "trainer-1", "owner_id": "owner-1", "invoice_number": "INV-7",
-                                  "financial_ledger": ledger})
+                                  "created_by_user_id": "trainer-1", "created_by_role": "trainer", "issuer_kind": "trainer_program",
+                                  "owner_id": "owner-1", "invoice_number": "INV-7", "financial_ledger": ledger, **over})
     return ledger
 
 
@@ -88,7 +88,7 @@ def test_the_case_follows_the_latest_stage_and_out_of_order_events_never_take_it
         case = await db.dispute_cases.find_one({"id": "chargeback-du_1"}, {"_id": 0})
         assert len(case["events"]) == 2 and case["version"] == 2       # applied once (processor_event_ids)
         notes = sorted(n["id"] for n in await db.notifications.find({}).to_list(5))
-        assert notes == ["chargeback-du_1-externally_confirmed"]     # no notice for a stage already passed
+        assert notes == ["chargeback-du_1-externally_confirmed-trainer-1"]  # no notice for a stage already passed
     _scenario(check, monkeypatch)
 
 
@@ -194,12 +194,30 @@ def test_while_providers_routes_are_unguarded_a_chargeback_is_kept_for_review(mo
     async def check(db):
         await _paid_invoice(db)
         monkeypatch.setenv("PROVIDER_FEATURES", "disputes")
+        # Explicit both ways: main now carries Providers' guard (#884), so the unguarded state is set here.
+        monkeypatch.setattr(dispute_cases, C.PROVIDER_GUARD_MARKER, False, raising=False)
         await H.process_event(db, _event("charge.dispute.created", _dispute()))
         assert (await db[C.REVIEWS].find_one({"_id": "du_1"}))["reason"] == "case_routes_not_yet_guarded"
         assert await db.dispute_cases.count_documents({}) == 0
         monkeypatch.setattr(dispute_cases, C.PROVIDER_GUARD_MARKER, True, raising=False)
         await H.process_event(db, _event("charge.dispute.created", _dispute("du_2")))
         assert await db.dispute_cases.count_documents({"id": "chargeback-du_2"}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_with_providers_guard_on_main_a_matched_chargeback_records_a_case_while_their_disputes_are_on(monkeypatch):
+    """#884 is on main: Providers' routes serve only their own rows, so with PROVIDER_FEATURES=disputes
+    on a matched chargeback is a case (the marker as shipped, not patched)."""
+    from core import dispute_cases
+
+    async def check(db):
+        assert getattr(dispute_cases, C.PROVIDER_GUARD_MARKER, False) is True
+        await _paid_invoice(db)
+        monkeypatch.setenv("PROVIDER_FEATURES", "disputes")
+        status, body = await H.process_event(db, _event("charge.dispute.created", _dispute()))
+        assert status == 200 and body["handled"] is True
+        assert await db.dispute_cases.count_documents({"id": "chargeback-du_1"}) == 1
+        assert await db[C.REVIEWS].count_documents({}) == 0
     _scenario(check, monkeypatch)
 
 
@@ -221,7 +239,7 @@ def test_a_notice_lost_before_is_written_when_the_event_is_redelivered(monkeypat
             await C.handle(db, event)                 # the webhook answers 502 and the processor redelivers
         assert await db.dispute_cases.count_documents({}) == 1 and await db.notifications.count_documents({}) == 0
         await C.handle(db, event)
-        assert await db.notifications.count_documents({"_id": "chargeback-du_1-received"}) == 1
+        assert await db.notifications.count_documents({"_id": "chargeback-du_1-received-trainer-1"}) == 1
         await C.handle(db, event)
         assert await db.notifications.count_documents({}) == 1
     _scenario(check, monkeypatch)
@@ -268,4 +286,92 @@ def test_switched_on_a_subscription_charge_dispute_keeps_its_own_path(monkeypatc
         assert status == 200 and body["handled"] is True
         assert await db[ledger.COLLECTION].count_documents({"kind": ledger.KIND_DISPUTED}) == 1
         assert await db.dispute_cases.count_documents({}) == 0 and await db[C.REVIEWS].count_documents({}) == 0
+    _scenario(check, monkeypatch)
+
+
+# ---- Lead, 1 Nov: a barn's invoice tells the barn's current billing authority ----
+
+async def _barn_people(db):
+    """barn-1, resolved as a request would be (core.active_barn): the owner; a manager whose home is
+    another barn, here by facility membership; a groom the barn named for invoices; a groom it did
+    not; a manager whose account ended; the staff member who issued the invoice, since demoted to
+    rider; Bob, a manager here who also accepted a horse_owner invite to his own barn; Alice, a
+    horse_owner here holding a barn_manager invite row for her own barn (which the app ignores);
+    and a minor working student the barn named."""
+    await db.barns.insert_one({"id": "barn-1", "owner_user_id": "owner-u"})
+    users = [("owner-u", "barn_owner", "barn-1", {}), ("manager-u", "rider", "elsewhere", {}),
+             ("groom-named", "groom", "barn-1", {}), ("groom-plain", "groom", "barn-1", {}),
+             ("manager-gone", "barn_manager", "barn-1", {"account_status": "disabled"}),
+             ("issuer-left", "rider", "barn-1", {}), ("bob", "barn_manager", "barn-1", {}),
+             ("alice", "horse_owner", "barn-1", {}), ("minor-ws", "working_student", "barn-1", {"minor_status": "minor"})]
+    await db.users.insert_many([{"id": uid, "role": role, "barn_id": home, "account_status": "active", **extra}
+                                for uid, role, home, extra in users])
+    facility = {"membership_status": "active", "account_type": "facility"}
+    await db.account_memberships.insert_many([
+        {"user_id": "manager-u", "barn_id": "barn-1", "role": "barn_manager", **facility},
+        {"user_id": "bob", "barn_id": "barn-1", "role": "horse_owner", "source": "invite", **facility},
+        {"user_id": "alice", "barn_id": "barn-1", "role": "barn_manager", "source": "invite", **facility}])
+    await db.barn_privilege_grants.insert_many([
+        {"barn_id": "barn-1", "kind": "invoice_authority", "grantee_user_id": "groom-named", "status": "active", "id": "g1"},
+        {"barn_id": "barn-1", "kind": "invoice_authority", "grantee_user_id": "minor-ws", "status": "active", "id": "g3"}])
+
+
+EXPECTED = ["bob", "groom-named", "manager-u", "owner-u"]
+
+
+def test_a_barn_invoice_chargeback_tells_whoever_holds_the_barns_billing_authority_now(monkeypatch):
+    async def check(db):
+        await _paid_invoice(db, created_by_user_id="issuer-left", created_by_role="barn_manager", issuer_kind=None)
+        await _barn_people(db)
+        # Bob keeps his home role (manager) despite his own-barn invite row; Alice keeps hers (owner of a
+        # horse) despite hers; the demoted issuer, the disabled manager, the unnamed groom and the minor are out.
+        assert await C.barn_billing_authority(db, "barn-1") == EXPECTED
+        status, body = await H.process_event(db, _event("charge.dispute.created", _dispute()))
+        assert status == 200 and body["handled"] is True
+        case = await db.dispute_cases.find_one({"id": "chargeback-du_1"}, {"_id": 0})
+        assert (case["respondent_user_id"], case["respondent_barn_id"]) == ("barn:barn-1", "barn-1")
+        told = sorted(n["user_id"] for n in await db.notifications.find({}).to_list(10))
+        assert told == EXPECTED  # not the issuer who left, nor staff without authority
+        # Resolved at notice time: someone named later is told at the next stage.
+        await db.barn_privilege_grants.insert_one({"barn_id": "barn-1", "kind": "invoice_authority",
+                                                   "grantee_user_id": "groom-plain", "status": "active", "id": "g2"})
+        await H.process_event(db, _event("charge.dispute.closed", _dispute(status="won"), created=NOW + timedelta(days=9)))
+        closed = sorted(n["user_id"] for n in await db.notifications.find({"id": {"$regex": "externally_confirmed"}}).to_list(10))
+        assert closed == sorted(EXPECTED + ["groom-plain"])
+    _scenario(check, monkeypatch)
+
+
+def test_the_issuer_is_told_while_still_in_the_barns_billing_authority(monkeypatch):
+    async def check(db):
+        await _paid_invoice(db, created_by_user_id="manager-u", created_by_role="barn_manager", issuer_kind=None)
+        await _barn_people(db)
+        await H.process_event(db, _event("charge.dispute.created", _dispute()))
+        assert await db.notifications.count_documents({"user_id": "manager-u"}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_a_barn_with_nobody_holding_billing_authority_keeps_the_chargeback_for_review(monkeypatch):
+    async def check(db):
+        await _paid_invoice(db, created_by_user_id="issuer-left", created_by_role="barn_manager", issuer_kind=None)
+        await db.barns.insert_one({"id": "barn-1"})
+        await H.process_event(db, _event("charge.dispute.created", _dispute()))
+        assert (await db[C.REVIEWS].find_one({"_id": "du_1"}))["reason"] == "no_issuer_to_notify"
+        assert await db.dispute_cases.count_documents({}) == 0
+    _scenario(check, monkeypatch)
+
+
+def test_a_later_event_for_a_recorded_case_is_applied_after_the_last_authority_has_gone(monkeypatch):
+    """Review of #885: the empty-set check is for a new case only. A dispute can close after the
+    barn's last manager has left; the case still follows it (nobody is told; logged)."""
+    async def check(db):
+        await _paid_invoice(db, created_by_user_id="mgr", created_by_role="barn_manager", issuer_kind=None)
+        await db.barns.insert_one({"id": "barn-1"})
+        await db.users.insert_one({"id": "mgr", "role": "barn_manager", "barn_id": "barn-1", "account_status": "active"})
+        await H.process_event(db, _event("charge.dispute.created", _dispute()))
+        assert (await db.dispute_cases.find_one({"id": "chargeback-du_1"}))["status"] == "received"
+        await db.users.update_one({"id": "mgr"}, {"$set": {"account_status": "disabled"}})
+        await H.process_event(db, _event("charge.dispute.closed", _dispute(status="lost"), created=NOW + timedelta(days=60)))
+        case = await db.dispute_cases.find_one({"id": "chargeback-du_1"})
+        assert (case["status"], case["processor"]["status"]) == ("externally_confirmed", "lost")
+        assert await db[C.REVIEWS].count_documents({}) == 0
     _scenario(check, monkeypatch)

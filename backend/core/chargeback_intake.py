@@ -21,7 +21,10 @@ the bare ``invoice_id`` Providers' holds and action routes read, and its ``sourc
   kept once in its history; the case status follows the dispute's latest state and never goes
   back: a later lifecycle stage wins, and within a stage the later event.
 * **Scoped notice.** The issuer of the disputed payment is told (lead, 1 Nov), once per case
-  status; a lost notice is written when the event is redelivered. The payer sees the case on
+  status per person; a lost notice is written when the event is redelivered. A trainer's invoice
+  or package tells the trainer and a provider invoice the provider; any other invoice is the
+  barn's, and tells whoever holds the barn's invoice authority at that moment (management by
+  role, plus staff the barn has named), never a past issuer who has left or lost the role. The payer sees the case on
   their billing card in slice C3.
 * **Never moved by a party.** Providers' /disputes routes would let a party act on any row; until
   Providers' guard lands (``PROVIDER_GUARD_MARKER``) a chargeback is kept for review whenever
@@ -92,13 +95,17 @@ async def _payments(db, pi: str) -> List[Dict[str, Any]]:
     found: List[Dict[str, Any]] = []
     invoices = db.invoices.find({"$or": [{"stripe_payment_intent_id": pi}, {"financial_ledger.entries": {
         "$elemMatch": {"kind": "processor_payment", "evidence_reference": pi}}}]},
-        {"_id": 0, "id": 1, "barn_id": 1, "created_by_user_id": 1, "owner_id": 1, "currency": 1,
+        {"_id": 0, "id": 1, "barn_id": 1, "created_by_user_id": 1, "created_by_role": 1, "owner_id": 1, "currency": 1,
          "amount_charged_cents": 1, "financial_ledger": 1, "invoice_number": 1})
     async for row in invoices.limit(3):
         entry = next((e for e in (row.get("financial_ledger") or {}).get("entries", [])
                       if e.get("kind") == "processor_payment" and e.get("evidence_reference") == pi), {})
         found.append({"type": "invoice", "id": row["id"], "barn_id": row.get("barn_id"),
-                      "issuer_user_id": row.get("created_by_user_id"), "payer_user_id": row.get("owner_id"),
+                      # A trainer's invoice is the trainer's; any other invoice is the barn's, whose
+                      # current billing authority is resolved at each notice (lead, 1 Nov).
+                      **({"issuer_user_id": row.get("created_by_user_id")} if row.get("created_by_role") == "trainer"
+                         else {"issuer_user_id": None, "issuer_barn_id": row.get("barn_id") or "primary"}),
+                      "payer_user_id": row.get("owner_id"),
                       "currency": str(row.get("currency") or "USD").upper(),
                       "charged_cents": entry.get("charged_cents", row.get("amount_charged_cents")),
                       "label": f"invoice {row.get('invoice_number') or row['id']}", "link": "/billing"})
@@ -129,7 +136,7 @@ def _review_reason(payments: List[Dict[str, Any]], amount: Any, currency: Any) -
     if len(payments) > 1:
         return "more_than_one_recorded_payment"
     payment = payments[0]
-    if not payment.get("issuer_user_id"):
+    if not payment.get("issuer_user_id") and not payment.get("issuer_barn_id"):
         return "no_issuer_to_notify"
     if str(currency or "").upper() != payment["currency"] or payment["currency"] != "USD":
         return "currency_differs"
@@ -171,6 +178,12 @@ async def handle(db, event: Dict[str, Any]) -> Tuple[Optional[str], tuple]:
     if reason:
         await _review(db, dispute, event, reason, payments)
         return None, ("chargeback_review", dispute["id"], reason)
+    # Only before a case exists: a later event for a recorded case is always applied (the dispute
+    # can close after the barn's last manager has gone); _notify then logs that nobody is told.
+    case_exists = await db.dispute_cases.find_one({"id": f"chargeback-{dispute['id']}"}, {"_id": 0, "id": 1})
+    if not case_exists and not await recipients(db, payments[0]):
+        await _review(db, dispute, event, "no_issuer_to_notify", payments)
+        return None, ("chargeback_review", dispute["id"], "no_issuer_to_notify")
     from core import dispute_cases
     if dispute_cases.enabled() and not getattr(dispute_cases, PROVIDER_GUARD_MARKER, False):
         await _review(db, dispute, event, "case_routes_not_yet_guarded", payments)
@@ -196,7 +209,11 @@ async def _record_case(db, dispute, event, payment, status) -> Dict[str, Any]:
         current = await db[dispute_cases.COLLECTION].find_one({"id": case_id}, {"_id": 0})
         if current is None:
             row = {"id": case_id, "kind": "chargeback", "status": status, "version": 1, "source": "processor",
-                   "opened_by": "processor", "respondent_user_id": payment["issuer_user_id"],
+                   # A barn invoice's respondent is the barn, not whoever issued it; who that is
+                   # in person is resolved at each notice and read.
+                   "opened_by": "processor",
+                   "respondent_user_id": payment["issuer_user_id"] or f"barn:{payment['issuer_barn_id']}",
+                   **({"respondent_barn_id": payment["issuer_barn_id"]} if payment.get("issuer_barn_id") else {}),
                    "payer_user_id": payment.get("payer_user_id"), "barn_id": payment.get("barn_id"),
                    # Never the bare invoice_id Providers' holds, reminders and action routes key on
                    # (agreed with Providers, 1 Nov): the disputed payment is named here only.
@@ -243,8 +260,53 @@ def _is_newer(current: Dict[str, Any], status: str, created: Any) -> bool:
     return isinstance(created, (int, float)) and (not isinstance(old_created, (int, float)) or created > old_created)
 
 
+async def barn_billing_authority(db, barn_id: str) -> List[str]:
+    """Who may review this barn's invoice finances now (lead, 1 Nov), resolved exactly as a request
+    is: each person's role in this barn comes from core.active_barn.apply_active_barn (the user
+    row in their home barn; an active facility membership elsewhere), then
+    core.barn_grants.has_invoice_authority (management by role, staff the barn has named). Current
+    adult accounts only."""
+    from fastapi import HTTPException
+    from core import barn_grants
+    from core.account_memberships import principal_is_current
+    from core.active_barn import apply_active_barn
+    from core.barn_scope import BARN_MANAGEMENT_ROLES, BARN_STAFF_ROLES
+    from core.billing_access import is_minor_account
+    roles = sorted(set(BARN_STAFF_ROLES) | set(BARN_MANAGEMENT_ROLES))  # nobody else can hold invoice authority
+    candidates = set()
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1}) or {}
+    if barn.get("owner_user_id"):
+        candidates.add(barn["owner_user_id"])  # still resolved below: being named owner grants nothing alone
+    for row in await db.users.find({"barn_id": barn_id, "role": {"$in": roles}}, {"_id": 0, "id": 1}).to_list(None):
+        candidates.add(row.get("id"))
+    for row in await db.account_memberships.find(
+            {"barn_id": barn_id, "membership_status": "active", "account_type": "facility",
+             "source": {"$ne": "users_mirror"}, "role": {"$in": roles}}, {"_id": 0, "user_id": 1}).to_list(None):
+        candidates.add(row.get("user_id"))
+    candidates.discard(None)
+    out = []
+    for person in await db.users.find({"id": {"$in": sorted(candidates)}}, {"_id": 0}).to_list(None):
+        if not principal_is_current(person) or is_minor_account(person):
+            continue
+        try:
+            await apply_active_barn(db, person, barn_id)  # mutates this copy only, as for a request
+        except HTTPException:
+            continue  # not a member of this barn
+        if await barn_grants.has_invoice_authority(db, person):
+            out.append(person["id"])
+    return sorted(out)
+
+
+async def recipients(db, payment: Dict[str, Any]) -> List[str]:
+    """Who is told about a chargeback on this payment: the trainer or provider who was paid, or
+    for a barn's invoice its current billing authority."""
+    if payment.get("issuer_barn_id"):
+        return await barn_billing_authority(db, payment["issuer_barn_id"])
+    return [payment["issuer_user_id"]] if payment.get("issuer_user_id") else []
+
+
 async def _notify(db, case: Dict[str, Any], payment: Dict[str, Any]) -> None:
-    """The issuer is told once per case status (keyed), in neutral words."""
+    """Each person told is told once per case status (keyed per person), in neutral words."""
     cents = case.get("claimed_amount_cents") or 0
     due = (case.get("processor") or {}).get("evidence_due_by")
     status = case.get("status")
@@ -256,11 +318,15 @@ async def _notify(db, case: Dict[str, Any], payment: Dict[str, Any]) -> None:
         summary = (f"A ${cents / 100:,.2f} payment for {payment['label']} is being disputed through the payer's card issuer. "
                    + case.get("reason_text", DEFAULT_REASON)
                    + (f" Evidence is due by {due[:10]}." if due and status == "received" else ""))
-    notice_id = f"chargeback-{(case.get('processor') or {}).get('dispute_id')}-{status}"
-    notice = {"id": notice_id, "user_id": case["respondent_user_id"], "event_id": case["id"],
-              "event_type": "billing.chargeback", "category": "billing", "title": "A payment is being disputed",
-              "summary": summary, "link": payment.get("link") or "/billing", "link_label": "Review",
-              "task_id": None, "subject_horse_ids": [], "occurred_at": _now(), "read_at": None, "created_at": _now()}
-    # A failure raises: the webhook answers 502 and the processor redelivers the event, which
-    # finds it already applied and writes the notice then.
-    await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)
+    people = await recipients(db, payment)
+    if not people:
+        logger.warning("chargeback %s: nobody currently holds the billing authority to tell", case.get("id"))
+    for uid in people:
+        notice_id = f"chargeback-{(case.get('processor') or {}).get('dispute_id')}-{status}-{uid}"
+        notice = {"id": notice_id, "user_id": uid, "event_id": case["id"],
+                  "event_type": "billing.chargeback", "category": "billing", "title": "A payment is being disputed",
+                  "summary": summary, "link": payment.get("link") or "/billing", "link_label": "Review",
+                  "task_id": None, "subject_horse_ids": [], "occurred_at": _now(), "read_at": None, "created_at": _now()}
+        # A failure raises: the webhook answers 502 and the processor redelivers the event, which
+        # finds it already applied and writes the notice then.
+        await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)
