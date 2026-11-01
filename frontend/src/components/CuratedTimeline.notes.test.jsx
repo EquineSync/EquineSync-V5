@@ -30,3 +30,20 @@ test('Show notes asks for them; a released note shows, an older one says it is u
   fireEvent.click(screen.getByTestId('timeline-show-notes'));
   await waitFor(()=>expect(screen.queryByText('Rugged, went out happily')).toBeNull());
 });
+
+test('the tap keeps the list and the button in place while notes load, and a failure can turn them off',async()=>{
+  let fail=false;
+  api.get.mockImplementation((url)=>fail&&url.includes('notes=1')?Promise.reject(new Error('down')):Promise.resolve({data:{notes_available:true,items:[ev('a',{title:null})]}}));
+  render(<CuratedTimeline horseId='horse'/>);
+  const toggle=await screen.findByTestId('timeline-show-notes');
+  toggle.focus();
+  fireEvent.click(toggle);
+  expect(screen.getByTestId('timeline-show-notes')).toBe(toggle);  // not replaced by "Gathering recent care…"
+  expect(document.activeElement).toBe(toggle);
+  await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
+  fail=true;
+  fireEvent.click(screen.getByTestId('timeline-show-notes'));  // hide
+  fireEvent.click(screen.getByTestId('timeline-show-notes'));  // show again: this load fails
+  fireEvent.click(await screen.findByTestId('timeline-hide-notes-after-failure'));
+  expect(await screen.findByTestId('timeline-show-notes')).toHaveTextContent('Show notes');
+});

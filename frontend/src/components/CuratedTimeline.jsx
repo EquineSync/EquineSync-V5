@@ -104,9 +104,10 @@ function ScopedTimeline({horseId,limit,ownerView}) {
   const [offered,setOffered] = useState(false);
   const [showNotes,setShowNotes] = useState(false);
   const epoch = useRef(0);
+  const keep = useRef(false);  // a Show-notes tap keeps the list (and the button's focus) while it reloads
   const read = useCareRead(()=>{setItems(null);setFailed(true);},horseId);
   const refresh = useCallback(async()=>{
-    const attempt=++epoch.current;setItems(null);setFailed(false);
+    const attempt=++epoch.current;if(!keep.current)setItems(null);keep.current=false;setFailed(false);
     if(!horseId){setItems([]);return;}
     try {
       const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}${showNotes?"&notes=1":""}`);
@@ -119,7 +120,9 @@ function ScopedTimeline({horseId,limit,ownerView}) {
     return ()=>{epoch.current+=1;};
   }, [refresh]);
 
-  if(failed)return <div className="py-6 space-y-3"><p role="alert">Recent care activity is unavailable in this account or facility.</p><button type="button" className="btn-secondary" onClick={refresh}>Refresh recent care</button></div>;
+  const toggleNotes = () => { keep.current = true; setShowNotes(v=>!v); };
+  if(failed)return <div className="py-6 space-y-3"><p role="alert">Recent care activity is unavailable in this account or facility.</p><button type="button" className="btn-secondary" onClick={refresh}>Refresh recent care</button>
+    {showNotes && <button type="button" className="btn-secondary ml-2" onClick={()=>setShowNotes(false)} data-testid="timeline-hide-notes-after-failure">Hide notes</button>}</div>;
 
   if (items === null) {
     return (
@@ -145,7 +148,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
   return (
     <div data-testid="curated-timeline" className="space-y-7">
       {(offered || showNotes) && <div className="flex justify-end">
-        <button type="button" className="btn-secondary" aria-pressed={showNotes} onClick={()=>setShowNotes(v=>!v)}
+        <button type="button" className="btn-secondary" aria-pressed={showNotes} onClick={toggleNotes}
                 data-testid="timeline-show-notes">{showNotes ? "Hide notes" : "Show notes"}</button>
       </div>}
       {days.map(({ date, items: dayItems }) => (

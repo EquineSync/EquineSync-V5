@@ -88,6 +88,7 @@ def test_without_the_tap_the_owner_side_reads_structured_facts(released):
 
 def test_show_notes_reads_text_written_after_the_release_as_written(released):
     db = _dated(_ledger(), AFTER)
+    db.horse_daily_check_logs.rows[0].pop("ai_care_review")  # a check staff typed themselves (AI drafts: below)
     check, text = _read(db, LINKED, "daily-checks", notes=1)
     assert check["notes"] == "not finishing hay" and "notes_state" not in check
     assert "ai_care_review" not in check and "PRIVATE transcript" not in text  # an AI review stays on the AI path
@@ -111,11 +112,34 @@ def test_older_text_is_under_review_until_released_or_fourteen_days(released, mo
     assert _read(db, LINKED, "alerts", notes=1)[0]["resolution_note"] == "PRIVATE resolved by the barn"
 
 
-def test_a_queued_check_typed_before_the_release_is_legacy(released):
+@pytest.mark.parametrize("typed_earlier", [{"checked_at": BEFORE}, {"queued_at": BEFORE}])
+def test_a_queued_check_typed_before_the_release_is_legacy(released, typed_earlier):
     db = _dated(_ledger(), AFTER)
-    db.horse_daily_check_logs.rows[0]["checked_at"] = BEFORE  # typed offline, received after
+    db.horse_daily_check_logs.rows[0].update(typed_earlier)  # typed offline, received after
     check, text = _read(db, LINKED, "daily-checks", notes=1)
     assert check["notes_state"] == "under_review" and "not finishing hay" not in text
+
+
+def test_a_check_confirmed_from_an_ai_draft_quotes_older_text_so_it_is_legacy(released):
+    db = _dated(_ledger(), AFTER)  # _ledger's check carries an ai_care_review: a quote of a source typed earlier
+    check, text = _read(db, LINKED, "daily-checks", notes=1)
+    assert check["notes_state"] == "under_review" and "not finishing hay" not in text
+    del db.horse_daily_check_logs.rows[0]["ai_care_review"]
+    assert _read(db, LINKED, "daily-checks", notes=1)[0]["notes"] == "not finishing hay"
+
+
+def test_only_rows_with_typed_text_say_under_review(released):
+    db = _dated(_ledger(), BEFORE)
+    check = db.horse_daily_check_logs.rows[0]
+    check.update(notes=None, payload={"feed": {"given": True}})
+    check.pop("ai_care_review", None)
+    db.horse_ledger_alerts.rows[0]["resolution_note"] = None  # triggers are codes, not notes
+    for path in ("daily-checks", "alerts"):
+        row, _ = _read(db, LINKED, path, notes=1)
+        assert "notes_state" not in row, path
+    check["payload"] = {"general": {"observation": "PRIVATE older observation"}}
+    row, text = _read(db, LINKED, "daily-checks", notes=1)
+    assert row["notes_state"] == "under_review" and "PRIVATE" not in text
 
 
 def test_the_direct_owner_reads_as_before(released):
@@ -151,9 +175,34 @@ def test_the_timeline_shows_released_notes_on_the_tap(monkeypatch, released):
     assert plain["new"]["payload_snapshot"].get("notes") is None and "notes_state" not in plain["new"]
     seen = _timeline(monkeypatch, OLIVE, _events(), notes=1)
     assert seen["new"]["payload_snapshot"]["notes"] == "Turned out with the grey"
-    assert seen["new"]["payload_snapshot"]["title"] == "Out new" and "media_ids" not in seen["new"]["payload_snapshot"]
+    assert seen["new"]["payload_snapshot"]["title"] is None  # a title owners never saw stays held: it predates the note
+    assert "media_ids" not in seen["new"]["payload_snapshot"]
     assert seen["old"]["notes_state"] == "under_review" and "PRIVATE" not in str(seen["old"])
     assert seen["old"]["payload_snapshot"]["title"] is None  # the category label still stands in
+
+
+def test_a_released_event_adds_its_note_and_reason_only(monkeypatch, released):
+    events = [_ev("custom", "task.reassigned", "custom", AFTER, title="PRIVATE Stall: Jenny (9) left the gate open",
+                  payload={"instructions": "PRIVATE staff instruction typed in October"}, reason="Groom off sick",
+                  vet_name="PRIVATE Dr Who", cost=120),
+              _ev("note", "task.skipped", "stall_clean", AFTER, title="Stall", notes="Shavings delivery late")]
+    seen = _timeline(monkeypatch, OLIVE, events, notes=1)
+    assert seen["custom"]["payload_snapshot"]["reason"] == "Groom off sick"
+    assert seen["note"]["payload_snapshot"]["notes"] == "Shavings delivery late"
+    assert "PRIVATE" not in str(seen) and "cost" not in str(seen) and "payload" not in seen["custom"]["payload_snapshot"]
+
+
+def test_a_completion_typed_on_the_device_before_the_release_is_legacy(monkeypatch, released):
+    events = [_ev("late", "task.skipped", "stall_clean", AFTER, title="Stall", notes="PRIVATE typed offline",
+                  completed_at=BEFORE)]
+    seen = _timeline(monkeypatch, OLIVE, events, notes=1)
+    assert seen["late"]["notes_state"] == "under_review" and "PRIVATE" not in str(seen)
+
+
+def test_an_event_without_typed_text_does_not_say_under_review(monkeypatch, released):
+    seen = _timeline(monkeypatch, OLIVE, [_ev("plain", "task.skipped", "stall_clean", BEFORE, title="Stall",
+                                              payload=None)], notes=1)
+    assert "notes_state" not in seen["plain"]
 
 
 def test_the_timeline_says_whether_notes_can_be_shown(monkeypatch):
@@ -175,16 +224,20 @@ def test_a_rider_who_only_rides_keeps_the_curated_timeline(monkeypatch, released
     db = timeline_db()
     db.horses.rows[0]["rider_user_id"] = "rider-acct"
     db.task_events.rows += _events()
+    db.task_events.rows.append(_ev("feed", "task.completed", "feed", BEFORE, title="AM feed", notes="Ate it all"))
     r = timeline_client(db, RIDER, monkeypatch).get("/api/horses/h-olive/timeline", params={"notes": 1})
-    assert r.status_code == 200 and r.json()["items"] == []  # turnout is not in the curated categories
+    assert r.status_code == 200 and [e["id"] for e in r.json()["items"]] == ["feed"]  # curated, as before
+    assert "notes_available" not in r.json()  # "Show notes" is the owner side's
+    assert "notes_state" not in str(r.json())
 
 
 def test_the_lists_say_whether_notes_can_be_shown(monkeypatch):
     db = _dated(_ledger(), AFTER)
     monkeypatch.delenv("CARE_NOTES_RELEASE_FROM", raising=False)
-    for user, offered in ((LINKED, False), (OWNER, True)):
+    for user in (LINKED, OWNER):  # dormant: no control for anyone, the direct owner included
         for path in ("daily-checks", "alerts"):
             body = ledger_client(db, user).get(f"/api/horse-ledger/h-bella/{path}").json()
-            assert body.get("notes_available", False) is offered, (user["id"], path)  # said only when true
+            assert "notes_available" not in body, (user["id"], path)
     monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", RELEASE_FROM)
-    assert ledger_client(db, LINKED).get("/api/horse-ledger/h-bella/daily-checks").json()["notes_available"] is True
+    for user in (LINKED, OWNER):
+        assert ledger_client(db, user).get("/api/horse-ledger/h-bella/daily-checks").json()["notes_available"] is True

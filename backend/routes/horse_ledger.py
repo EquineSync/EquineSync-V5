@@ -973,21 +973,39 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # written, once core.care_note_release says the row's text may be read. An AI review stays out (AI path).
     _OWNER_SIDE_CHECK_NOTE_FIELDS = ("notes", "payload")
     _OWNER_SIDE_ALERT_NOTE_FIELDS = ("resolution_note", "triggers")
+    # The typed text a row can hold (DailyCheckDrawer's free-text inputs; an alert's resolution note). Only a row
+    # with some says it is under review: payload flags and trigger codes are not notes.
+    _CHECK_TEXT_PATHS = (("general", "observation"), ("hay_access", "exception"), ("feed", "missed_reason"))
+
+    def _check_text(r):
+        payload = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+        texts = [r.get("notes")] + [(payload.get(g) or {}).get(k) if isinstance(payload.get(g), dict) else None
+                                    for g, k in _CHECK_TEXT_PATHS]
+        return any(isinstance(t, str) and t.strip() for t in texts)
+
+    def _alert_text(r):
+        return isinstance(r.get("resolution_note"), str) and bool(r["resolution_note"].strip())
+
+    def _check_written_at(r):
+        # A queued check is typed on the device before the server receives it; a check confirmed from an AI draft
+        # quotes a source typed earlier, at a time the row does not carry, so it counts as legacy.
+        return (r.get("created_at"), r.get("checked_at"), *((r["queued_at"],) if r.get("queued_at") else ()),
+                *((None,) if r.get("ai_care_review") else ()))
 
     def _notes_offer(reader) -> Dict[str, Any]:
         """Whether this reader has notes to show (the "Show notes" control): the direct owner always (FD-28),
         the owner side once the release is on. Said only when true; staff read notes in their own views."""
         from core import care_note_release
-        if reader == "owner" or (reader == "owner_side" and care_note_release.enabled()):
+        if reader in ("owner", "owner_side") and care_note_release.enabled():
             return {"notes_available": True}
-        return {}
+        return {}  # dormant: every response as before
 
-    def _owner_side_rows(rows, fields, note_fields, show_notes, written_at):
+    def _owner_side_rows(rows, fields, note_fields, has_text, show_notes, written_at):
         from core import care_note_release
         out = []
         for r in rows:
             row = {k: r[k] for k in fields if k in r}
-            if show_notes and care_note_release.enabled() and any(r.get(k) for k in note_fields):
+            if show_notes and care_note_release.enabled() and has_text(r):
                 if care_note_release.releasable(r, written_at(r)):
                     row.update({k: r[k] for k in note_fields if k in r})
                 else:
@@ -2097,9 +2115,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.horse_daily_check_logs.find(q, _CHECK_READ_PROJECTION) \
             .sort("checked_at", -1).to_list(limit)
         if reader == "owner_side":  # notes on "Show notes" once released (T4); held otherwise
-            # A queued check is typed on the device before the server receives it: the earlier time counts.
-            rows = _owner_side_rows(rows, _OWNER_SIDE_CHECK_FIELDS, _OWNER_SIDE_CHECK_NOTE_FIELDS, notes,
-                                    lambda r: (r.get("created_at"), r.get("checked_at")))
+            rows = _owner_side_rows(rows, _OWNER_SIDE_CHECK_FIELDS, _OWNER_SIDE_CHECK_NOTE_FIELDS, _check_text, notes,
+                                    _check_written_at)
         return _scrub_strings({"items": rows, **_notes_offer(reader)})
 
     @router.patch("/horse-ledger/{horse_id}/daily-checks/{check_id}")
@@ -2233,7 +2250,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             .sort([("severity_rank", -1), ("last_seen_at", -1)]).to_list(limit)
         if reader == "owner_side":  # notes on "Show notes" once released (T4); held otherwise
             # Triggers date from the first check; a resolution note from the close: both must be current.
-            rows = _owner_side_rows(rows, _OWNER_SIDE_ALERT_FIELDS, _OWNER_SIDE_ALERT_NOTE_FIELDS, notes,
+            rows = _owner_side_rows(rows, _OWNER_SIDE_ALERT_FIELDS, _OWNER_SIDE_ALERT_NOTE_FIELDS, _alert_text, notes,
                                     lambda r: (r.get("first_seen_at"), r.get("closed_at") or r.get("first_seen_at")))
         return _scrub_strings({"items": rows, **_notes_offer(reader)})
 
