@@ -99,7 +99,8 @@ async def _access(db, user: Dict[str, Any], horse: Dict[str, Any], purpose: str)
 
 def _exactly(value: str) -> Dict[str, Any]:
     """Matches a stored text equal to ``value`` ignoring case and surrounding
-    whitespace, as the identity read's duplicate candidates compare."""
+    whitespace (the identity read compares names this way; it compares chips
+    case-sensitively, which makes no difference to numeric chips)."""
     return {"$regex": f"^\\s*{re.escape(value)}\\s*$", "$options": "i"}
 
 
@@ -149,9 +150,6 @@ async def compose(db, *, user: Dict[str, Any], horse_id: str, purpose: str) -> D
     if not horse:
         raise PassportRefused(404, "Horse not found")
     access = await _access(db, user, horse, purpose)
-    passport = await db.horse_passports.find_one({"horse_id": horse_id, "barn_id": horse.get("barn_id")}, {"_id": 0})
-    corrections = await db.horse_corrections.find(
-        {"horse_id": horse_id, "status": "applied"}, {"_id": 0, "updates": 1, "created_at": 1}).sort("created_at", 1).to_list(500)
     if not access["full"]:
         # A grantee: the granted view's own values, known or unknown, nothing more.
         fields = {}
@@ -161,27 +159,39 @@ async def compose(db, *, user: Dict[str, Any], horse_id: str, purpose: str) -> D
                              "as_of": None, "disputed": False, "disputed_reason": None}
         return {"horse_id": horse_id, "purpose": purpose, "generated_at": _now(), "fields": fields,
                 "notice": NOT_AUTHORITY_NOTICE}
+    passport = await db.horse_passports.find_one({"horse_id": horse_id, "barn_id": horse.get("barn_id")}, {"_id": 0})
+    corrections = await db.horse_corrections.find(
+        {"horse_id": horse_id, "status": "applied"}, {"_id": 0, "updates": 1, "created_at": 1}).sort("created_at", 1).to_list(500)
     fields: Dict[str, Dict[str, Any]] = {}
+    cleared_chip_conflict = False
     for field in IDENTITY_FIELDS:
         value = _field(horse, field)
-        source, as_of, blanked = "profile", None, False
+        source, as_of, blanked_at = "profile", None, None
         # Credit a correction only while the value is still the one it set: a
         # later plain profile edit is not a reasoned correction.
         for c in reversed(corrections):
             updates = c.get("updates") or {}
             if field in updates:
-                blanked = _blank(updates[field])
-                if updates[field] == value or (blanked and _blank(value)):
+                if _blank(updates[field]):
+                    blanked_at = c.get("created_at") or ""
+                if updates[field] == value or (blanked_at is not None and _blank(value)):
                     source, as_of = "correction", c.get("created_at")
                 break
-        # A microchip only the passport record carries, unless a correction
-        # deliberately cleared the profile's chip.
-        if field == "microchip_number" and _blank(value) and not blanked and passport \
-                and _text(passport.get("microchip_number")):
-            value, source, as_of = _text(passport.get("microchip_number")), "passport", passport.get("updated_at")
+        # A microchip only the passport record carries; when a correction
+        # cleared the profile's chip, the passport counts only if it was
+        # recorded after that correction (an older one is held as disputed).
+        passport_chip = _text((passport or {}).get("microchip_number"))
+        if field == "microchip_number" and _blank(value) and passport_chip:
+            if blanked_at is None or str(passport.get("updated_at") or "") > blanked_at:
+                value, source, as_of = passport_chip, "passport", passport.get("updated_at")
+            else:
+                cleared_chip_conflict = True
         fields[field] = {"value": None if _blank(value) else value, "state": "unknown" if _blank(value) else "known",
                          "source": source, "as_of": as_of}
     disputes = await _disputes(db, horse, passport, _text(fields["microchip_number"]["value"]))
+    if cleared_chip_conflict:
+        disputes.setdefault("microchip_number", "The passport record still carries a microchip number that a profile "
+                                                "correction cleared; the barn has not reconciled them.")
     for field, entry in fields.items():
         entry.update({"disputed": field in disputes, "disputed_reason": disputes.get(field)})
     return {"horse_id": horse_id, "purpose": purpose, "generated_at": _now(), "fields": fields,

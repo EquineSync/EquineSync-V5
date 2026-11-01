@@ -222,7 +222,7 @@ def test_a_grantee_never_gets_a_value_only_the_passport_or_a_correction_carries(
     _vet_grant(db)
     bella = fd27._horse(db)
     bella.pop("microchip_number")           # only the passport record carries a chip now
-    bella["date_of_birth"] = "2014-01-01"   # set by a correction; the granted view shares dob
+    bella["date_of_birth"] = "2014-01-01"   # the granted view shares dob, not date_of_birth
     bella["dob"] = "2015-04-02"
     f = _read(db, fd27.VET, "grant_review").json()["fields"]
     assert f["microchip_number"] == {"value": None, "state": "unknown", "source": None, "as_of": None,
@@ -242,3 +242,8 @@ def test_a_passport_only_microchip_is_checked_and_a_cleared_one_stays_cleared():
                                       "updates": {"microchip_number": ""}, "created_at": "2026-10-20T00:00:00+00:00"})
     f = _read(db, fd27.OWNER).json()["fields"]["microchip_number"]
     assert f["state"] == "unknown" and f["source"] == "correction" and f["as_of"] == "2026-10-20T00:00:00+00:00"
+    assert f["disputed"] is True and "correction cleared" in f["disputed_reason"]
+    # A passport recorded after that correction is the newer statement: it is shown.
+    db.horse_passports.rows[0]["updated_at"] = "2026-10-25T00:00:00+00:00"
+    f = _read(db, fd27.OWNER).json()["fields"]["microchip_number"]
+    assert f["value"] == "985000222" and f["source"] == "passport" and f["as_of"] == "2026-10-25T00:00:00+00:00"
