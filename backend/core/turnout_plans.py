@@ -23,7 +23,7 @@ actual location history."
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import HTTPException
@@ -34,6 +34,10 @@ OPERATORS = {"admin", "barn_owner", "barn_manager"}
 PLAN_FIELDS = ("pasture", "group_name", "horse_names", "start_time", "end_time", "weather_rule")
 REFUSAL = ("Only barn managers, barn owners, trainers or someone they designate decide turnout groups and "
            "living locations. You can carry out the plan by updating its status.")
+# QR-094 limits plan authority to the trainer's "current ... program authority". A lesson
+# makes its horse current for this many days either side of it. The founder has not given
+# a number, so it is kept strict (founder question).
+CURRENT_LESSON_WINDOW_DAYS = 7
 
 
 def enabled() -> bool:
@@ -49,9 +53,39 @@ def _role(user: Dict[str, Any]) -> str:
     return str((user or {}).get("role") or "").strip().lower()
 
 
+def _today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
 async def _roster(db, barn_id: str, trainer_id: str) -> Set[str]:
-    from core import community_help as ch
-    return set(await ch.trainer_roster_horse_ids(db, barn_id, trainer_id))
+    """The horses a trainer currently works with (QR-094): horses assigned to the
+    trainer, horses in an accepted training-program enrollment that covers today,
+    and horses on a lesson that is not cancelled and falls within
+    CURRENT_LESSON_WINDOW_DAYS of today. A past or cancelled lesson, an ended
+    enrollment or a training-log entry grants nothing, unlike the wider
+    community_help.trainer_roster_horse_ids."""
+    if not trainer_id:
+        return set()
+    trainer = {"$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]}
+    today = _today()
+    ids: Set[str] = set()
+    for row in await db.horses.find({"barn_id": barn_id, **trainer}, {"_id": 0, "id": 1}).to_list(1000):
+        ids.add(row.get("id"))
+    from core import training_programs as tp
+    for row in await db[tp.ENROLLMENTS].find(
+            {"barn_id": barn_id, "trainer_user_id": trainer_id, "state": tp.ACCEPTED,
+             "effective_from": {"$lte": today.isoformat()},
+             "$or": [{"effective_to": None}, {"effective_to": {"$gte": today.isoformat()}}]},
+            {"_id": 0, "horse_id": 1}).to_list(1000):
+        ids.add(row.get("horse_id"))
+    window = timedelta(days=CURRENT_LESSON_WINDOW_DAYS)
+    for row in await db.lessons.find(
+            {"barn_id": barn_id, **trainer, "status": {"$ne": "cancelled"}, "cancelled": {"$ne": True},
+             "start_time": {"$gte": (today - window).isoformat(), "$lt": (today + window + timedelta(days=1)).isoformat()}},
+            {"_id": 0, "horse_id": 1}).to_list(1000):
+        ids.add(row.get("horse_id"))
+    ids.discard(None)
+    return ids
 
 
 async def _designator_role(db, barn_id: str, user_id: Any) -> Optional[str]:

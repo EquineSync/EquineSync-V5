@@ -175,3 +175,43 @@ def test_without_the_switch_no_ids_are_kept(client, db, monkeypatch):
     assert db.pasture_schedules.find_one({"id": kept["id"]})["horse_ids"] == ["h_comet"]  # same horses: still right
     client.patch(f"{PASTURE}/records/{kept['id']}", headers=h("mgr_tp"), json={"data": {"horse_names": "Duke"}})
     assert db.pasture_schedules.find_one({"id": kept["id"]})["horse_ids"] is None
+
+
+def _day(offset):
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc).date() + timedelta(days=offset)).isoformat()
+
+
+def _lesson(db, lid, offset, **extra):
+    db.lessons.insert_one({"id": lid, "barn_id": BARN, "trainer_id": "trainer_tp", "horse_id": "h_duke",
+                           "start_time": f"{_day(offset)}T15:00:00+00:00", "status": "scheduled", **extra})
+
+
+def _enrollment(db, eid, state, start, end):
+    db.training_enrollments.insert_one({"id": eid, "barn_id": BARN, "horse_id": "h_duke", "trainer_user_id": "trainer_tp",
+                                        "state": state, "effective_from": start, "effective_to": end})
+
+
+def test_a_past_cancelled_or_logged_relationship_grants_no_plan_authority(client, db, on):
+    # QR-094: plan authority is "current" program authority. Before this, one old lesson kept it for good.
+    from core import turnout_plans as tp
+    _lesson(db, "l_old", -(tp.CURRENT_LESSON_WINDOW_DAYS + 1))
+    _lesson(db, "l_cancelled", 1, status="cancelled", cancelled=True)
+    _lesson(db, "l_cancel_flag", 2, cancelled=True)
+    _enrollment(db, "e_ended", "ended", _day(-60), _day(-1))
+    _enrollment(db, "e_lapsed", "accepted", _day(-60), _day(-1))
+    _enrollment(db, "e_proposed", "proposed", _day(-1), None)
+    db.training.insert_one({"id": "t_log", "barn_id": BARN, "trainer_id": "trainer_tp", "horse_id": "h_duke", "date": _day(0)})
+    assert block(client, "trainer_tp", horse_names="Duke").json()["detail"]["code"] == "plan_authority_scope"
+
+
+@pytest.mark.parametrize("current", ["lesson_soon", "lesson_recent", "enrollment"])
+def test_a_current_lesson_or_enrollment_grants_plan_authority(client, db, on, current):
+    from core import turnout_plans as tp
+    if current == "lesson_soon":
+        _lesson(db, "l_soon", tp.CURRENT_LESSON_WINDOW_DAYS)
+    elif current == "lesson_recent":
+        _lesson(db, "l_recent", -tp.CURRENT_LESSON_WINDOW_DAYS)
+    else:
+        _enrollment(db, "e_now", "accepted", _day(-10), None)
+    assert block(client, "trainer_tp", horse_names="Duke").status_code == 200
