@@ -125,8 +125,17 @@ def test_an_unauthorized_payment_report_is_reviewed_by_the_platform_too(monkeypa
         assert await db[D.REVIEWS].count_documents({"_id": dispute["id"]}) == 0  # ordinary disputes stay with the issuer
         holder["actor"] = actors["facility"]
         assert (await c.get("/api/platform/invoice-dispute-reviews")).status_code == 403
+        # A platform role alone is not enough: an MFA-proven privileged session is (P01-D).
         holder["actor"] = {**actors["facility"], "id": "platform-1", "platform_role": "billing_admin"}
+        assert (await c.get("/api/platform/invoice-dispute-reviews")).status_code == 403
+        from tests.privileged_session_support import proven_verdict
+        holder["actor"] = {**actors["facility"], "id": "platform-1", "platform_role": "billing_admin",
+                           "_privileged_session": proven_verdict()}
         assert [r["case_id"] for r in (await c.get("/api/platform/invoice-dispute-reviews")).json()] == [report["id"]]
+        # The reviewer reads the claim before deciding; an ordinary dispute is not theirs to read.
+        claim = (await c.get(f"/api/platform/invoice-dispute-reviews/{report['id']}")).json()
+        assert (claim["reason"], claim["evidence"][0]["reference"]) == ("The farrier visit was cancelled", "text from the farrier, 3 Oct")
+        assert (await c.get(f"/api/platform/invoice-dispute-reviews/{dispute['id']}")).status_code == 404
         refused = await c.post(f"/api/platform/invoice-dispute-reviews/{dispute['id']}/close", json={"outcome": "no_change", "note": "n/a"})
         assert refused.status_code == 403
         closed = await c.post(f"/api/platform/invoice-dispute-reviews/{report['id']}/close",
@@ -152,4 +161,55 @@ def test_the_payer_may_withdraw_and_lines_are_checked(monkeypatch):
         assert (await c.post(PAYER, json=_open())).status_code == 200  # the line is free again
         holder["actor"] = actors["payer"]
         assert (await c.post(f"/api/billing/invoice-disputes/{case['id']}/withdraw")).status_code == 404
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_the_payers_own_summary_leaves_the_disputed_share_out_of_overdue():
+    from core.billing_projection import project_invoice
+    from routes.billing_summary import summarize_invoices
+    row = _barn_invoice()
+    projection = project_invoice(row)
+    assert projection["state"] == "payable"
+    past_due = {"version": "facility-invoice-aging-v1", "state": "past_due", "due_date": "2026-10-01",
+                "issuer_timezone": "America/New_York", "basis": "issuance_snapshot"}
+    full = summarize_invoices([{**row, "financial_projection": projection, "aging_projection": past_due}], barn_id="barn")
+    held = summarize_invoices([{**row, "financial_projection": {**projection, "disputed_amount_cents": 4000},
+                                "aging_projection": past_due}], barn_id="barn")
+    price = projection["quote"]["buyer_price_cents"]
+    [g_full], [g_held] = full["groups"], held["groups"]
+    assert g_full["overdue_cents"] == price and g_held["overdue_cents"] == price * 6000 // 10000
+    assert g_held["amount_due_cents"] == price  # still owed in full: paying is never blocked
+
+
+def test_a_trainer_program_invoice_goes_through_its_own_payer_and_issuer_checks(monkeypatch):
+    """The program branches: the payer through trainer_invoice_payments.require_payer, the issuer
+    through the program's approve_adjustment action."""
+    from core import trainer_billing_authority as tba
+    from core import trainer_invoice_payments
+
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "invoice_disputes")
+        await db.invoices.insert_one(_barn_invoice(issuer_kind="trainer_program", trainer_program_id="prog-1",
+                                                   created_by_role="trainer", created_by_user_id="trainer"))
+        calls = []
+
+        async def payer_ok(db_, user, row, *, pay=False):
+            calls.append(("payer", user["id"], row["id"]))
+        monkeypatch.setattr(trainer_invoice_payments, "require_payer", payer_ok)
+        holder["actor"] = actors["guardian"]
+        case = await c.post(PAYER, json=_open())
+        assert case.status_code == 200, case.text
+        assert calls == [("payer", "guardian", "invoice")]
+        row = await db.dispute_cases.find_one({"id": case.json()["id"]})
+        assert row["respondent_user_id"] == "trainer" and "respondent_barn_id" not in row
+
+        async def refuse(db_, user, program_id, action):
+            from fastapi import HTTPException
+            if action == "approve_adjustment":
+                raise HTTPException(403, "Program authority required")
+        monkeypatch.setattr(tba, "require_action", refuse)
+        monkeypatch.setattr(tba, "program_bound", lambda r: bool(r.get("trainer_program_id")))
+        holder["actor"] = actors["trainer"]
+        refused = await c.post(f"{BASE}/disputes/{case.json()['id']}/respond", json={"message": "Checking"})
+        assert refused.status_code == 403
     asyncio.run(scenario(run, monkeypatch))

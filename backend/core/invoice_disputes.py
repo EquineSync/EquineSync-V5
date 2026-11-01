@@ -300,7 +300,12 @@ async def _notify(db, row: Dict[str, Any], invoice: Dict[str, Any], *, to: str, 
     label = f"invoice {invoice.get('invoice_number') or invoice['id']}"
     amount = f"${(row.get('claimed_amount_cents') or 0) / 100:,.2f}"
     if to == "issuer":
-        people, link = await issuer_people(db, invoice), "/billing"
+        try:
+            people = await issuer_people(db, invoice)
+        except Exception:  # the case is already recorded; a lookup failure must not turn it into an error
+            logger.exception("invoice dispute %s: issuer lookup for the notice failed", row["id"])
+            people = []
+        link = "/billing"
         summary = (f"The payer opened {LABELS[row['kind']]} for {amount} on {label}. "
                    "That amount is set aside from overdue until it is resolved.")
     else:

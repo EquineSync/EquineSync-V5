@@ -261,14 +261,26 @@ def build_router(*, db, get_current_user, payment_guard):
         response.headers['Cache-Control'] = 'no-store'
         return await disputes.cases_for_invoice(db, invoice_id, payer_user_id=user['id'])
 
+    async def payer_case_now(user, case_id):
+        """A case-id action by its payer, who must still read the invoice as their bill."""
+        case = await disputes.payer_case(db, user, case_id)
+        await payer_invoice(user, case['barn_invoice_id'])
+        return case
+
     @router.post('/billing/invoice-disputes/{case_id}/evidence')
-    async def dispute_evidence(case_id: str, body: DisputeEvidenceIn, user=Depends(get_current_user)):
+    async def dispute_evidence(case_id: str, body: DisputeEvidenceIn, request: Request, user=Depends(get_current_user)):
         disputes.require_enabled()
-        return await disputes.add_evidence(db, user, case_id, body.reference)
+        case = await payer_case_now(user, case_id)
+        result = await disputes.add_evidence(db, user, case_id, body.reference)
+        from core import audit
+        await audit.record(action='invoice.dispute_evidence', user=user, request=request, resource_type='invoice',
+                           resource_id=case['barn_invoice_id'], metadata={'case_id': case_id}, _db=db)
+        return result
 
     @router.post('/billing/invoice-disputes/{case_id}/withdraw')
     async def withdraw_dispute(case_id: str, request: Request, user=Depends(get_current_user)):
         disputes.require_enabled()
+        await payer_case_now(user, case_id)
         result = await disputes.withdraw(db, user, case_id)
         from core import audit
         await audit.record(action='invoice.dispute_withdrawn', user=user, request=request, resource_type='invoice',
@@ -285,7 +297,11 @@ def build_router(*, db, get_current_user, payment_guard):
     @router.post('/invoices/{invoice_id}/disputes/{case_id}/respond')
     async def respond_dispute(invoice_id: str, case_id: str, body: DisputeResponseIn, user=Depends(get_current_user)):
         invoice = await issuer_acting(user, invoice_id)
-        return await disputes.respond(db, user, invoice, case_id, body.message)
+        result = await disputes.respond(db, user, invoice, case_id, body.message)
+        from core import audit
+        await audit.record(action='invoice.dispute_responded', user=user, resource_type='invoice',
+                           resource_id=invoice_id, metadata={'case_id': case_id}, _db=db)
+        return result
 
     @router.post('/invoices/{invoice_id}/disputes/{case_id}/close')
     async def close_dispute(invoice_id: str, case_id: str, body: DisputeCloseIn, request: Request, user=Depends(get_current_user)):
@@ -301,18 +317,39 @@ def build_router(*, db, get_current_user, payment_guard):
 
     def require_platform_closer(user):
         disputes.require_enabled()
+        from core import privileged_session
         from core.permissions import has_platform_role
         if not has_platform_role(user, *PLATFORM_CLOSERS):
             raise HTTPException(403, 'A platform billing role is required')
+        privileged_session.enforce(user)  # P01-D (D-03): an MFA-proven platform session
+        privileged_session.touch_activity(user)
 
-    @router.get('/platform/invoice-dispute-reviews')
+    @router.get("/platform/invoice-dispute-reviews")
     async def dispute_reviews(response: Response, user=Depends(get_current_user)):
         require_platform_closer(user)
         response.headers['Cache-Control'] = 'no-store'
         return await disputes.platform_reviews(db)
 
-    @router.post('/platform/invoice-dispute-reviews/{case_id}/close')
+    @router.get("/platform/invoice-dispute-reviews/{case_id}")
+    async def dispute_review_case(case_id: str, response: Response, request: Request, user=Depends(get_current_user)):
+        """What the reviewer decides on: the payer's claim, its lines and evidence, the issuer's responses."""
+        require_platform_closer(user)
+        case = await disputes._current(db, case_id)
+        if case.get('kind') != 'unauthorized_payment_report':
+            raise HTTPException(404, 'Review not found')
+        from core import audit
+        await audit.record(action='invoice.dispute_review_read', user=user, request=request, resource_type='invoice',
+                           resource_id=case.get('barn_invoice_id'), metadata={'case_id': case_id, 'barn_id': case.get('barn_id')}, _db=db)
+        response.headers['Cache-Control'] = 'no-store'
+        return disputes.view(case)
+
+    @router.post("/platform/invoice-dispute-reviews/{case_id}/close")
     async def platform_close_dispute(case_id: str, body: DisputeCloseIn, request: Request, user=Depends(get_current_user)):
+        from core import privileged_session
+        from core.permissions import has_platform_role
+        if not has_platform_role(user, *PLATFORM_CLOSERS):
+            raise HTTPException(403, 'A platform billing role is required')
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial decision, step-up first
         require_platform_closer(user)
         case = await disputes._current(db, case_id)
         invoice = await db.invoices.find_one({'id': case.get('barn_invoice_id'), 'barn_id': case.get('barn_id')}, {'_id': 0})
