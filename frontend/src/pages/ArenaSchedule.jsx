@@ -87,6 +87,10 @@ export default function ArenaSchedule() {
     setError(null);
     const current = capture();
     try {
+      // Row actions are checked against the version of the list shown: a block added elsewhere on this page must
+      // not leave them refused as "the module changed" (found on staging, 31 Oct). The version is read before the
+      // list, so a change between the two reads is refused, never overwritten.
+      if (canManage) await actionRef.current.refreshSource?.();
       const [shareRes, moduleRes] = await Promise.all([
         api.get("/arena-schedule-share", requestConfig),
         canManage
@@ -96,9 +100,6 @@ export default function ArenaSchedule() {
       if (!current()) return;
       setBoard(shareRes.data);
       setRecords(canManage ? (moduleRes.data.records || []) : (shareRes.data.blocks || []).map((row) => ({ id: row.id, data: row })));
-      // Row actions are checked against the version of the list shown: a block added elsewhere on this page must
-      // not leave them refused as "the module changed" (found on staging, 31 Oct).
-      if (canManage) await actionRef.current.refreshSource?.();
     } catch (err) {
       if (current()) setError(err?.response?.data?.detail || "Arena schedule is not available.");
     } finally {

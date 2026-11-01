@@ -7,7 +7,8 @@ import { api } from "../lib/api";
 
 // Found on staging (31 Oct): after an item was added through the page's add sheet, the next row action (archive,
 // condition) was refused "The module changed", because the row-action editor still held the version read when the
-// page opened. Every reload of the list now refreshes that version, after the list itself is read.
+// page opened. Every reload of the list now refreshes that version, before the list itself is read (lead review: a
+// change between the two reads must be refused, never overwritten).
 const mockOrder = [];
 const mockRefresh = jest.fn();
 const mockCapture = () => () => true;
@@ -32,7 +33,7 @@ beforeEach(() => {  // the project's Jest config resets mock implementations bet
 test.each([
   ["Equipment", Equipment, "/feature-modules/equipment"],
   ["Arena Schedule", ArenaSchedule, "/feature-modules/arena-schedule"],
-])("%s: adding through the sheet refreshes the row actions' version after the list reloads", async (_name, Page, list) => {
+])("%s: adding through the sheet refreshes the row actions' version, read before the list", async (_name, Page, list) => {
   api.get.mockImplementation((url) => {
     if (url === list) mockOrder.push("list");
     return Promise.resolve({ data: { records: [], share: { enabled: true, title: "T" }, share_state: { state: "published" },
@@ -40,8 +41,8 @@ test.each([
   });
   render(<MemoryRouter><Page /></MemoryRouter>);
   await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
-  expect(mockOrder).toEqual(["list", "refresh"]);
+  expect(mockOrder).toEqual(["refresh", "list"]);
   await act(async () => { await mockAdded(); });
   expect(mockRefresh).toHaveBeenCalledTimes(2);
-  expect(mockOrder).toEqual(["list", "refresh", "list", "refresh"]);
+  expect(mockOrder).toEqual(["refresh", "list", "refresh", "list"]);
 });

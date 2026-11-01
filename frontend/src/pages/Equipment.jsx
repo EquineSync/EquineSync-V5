@@ -104,11 +104,12 @@ export default function Equipment() {
     setLoading(true);
     setError(null);
     try {
+      // Row actions are checked against the version of the list shown: an item added (or changed) elsewhere on
+      // this page must not leave them refused as "the module changed" (found on staging, 31 Oct). The version is
+      // read before the list, so a change between the two reads is refused, never overwritten.
+      await actionRef.current.refreshSource?.();
       const r = await api.get("/feature-modules/equipment", requestConfig);
       if(current()) setRecords(r.data.records || []);
-      // Row actions are checked against the version of the list shown: an item added (or changed) elsewhere on
-      // this page must not leave them refused as "the module changed" (found on staging, 31 Oct).
-      if(current()) await actionRef.current.refreshSource?.();
     } catch (err) {
       if(current()) setError(err?.response?.data?.detail || "Could not load equipment.");
     } finally {
