@@ -133,10 +133,14 @@ async def _may_request(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
 
 async def is_owner_request(db, user: Dict[str, Any], horses: List[Dict[str, Any]], barn_id: Any = None) -> bool:
     """Whether a request about these horses is the user's own (an owner's): they are on the owner side of every one.
-    ``create`` decides with this, and Care's group visits call it before sending, so the two never disagree.
+    It classifies a request; it does not authorise one (``create`` checks who may ask, and refuses a minor, on its
+    own). A minor is never making an owner's request here. ``create`` decides with this, and Care's group visits
+    call it before sending, so the two never disagree.
     ``user`` is the request's user as core/auth leaves it (its barn and role put in place by active_barn); ``horses``
     are the full horse documents; ``barn_id`` is accepted for the caller's clarity and must be the horses' barn."""
     if not horses or (barn_id is not None and any(h.get("barn_id") != barn_id for h in horses)):
+        return False
+    if await resolve_minor_recipients(db, barn_id=horses[0].get("barn_id") or "", user_ids=[user.get("id")]):
         return False
     for horse in horses:
         if not await _speaks(db, user, horse):

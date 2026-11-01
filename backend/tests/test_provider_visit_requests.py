@@ -547,7 +547,10 @@ def test_a_minor_owners_verified_guardian_asks_for_them_and_a_leasee_does_not(cl
                                        "grantee_user_id": lessee, "status": "active", "scope": ["read", "request"],
                                        "ends_at": later(days=30)})
     try:
-        assert ask(client, guard).status_code == 201                 # the minor's guardian decides for them
+        out = ask(client, guard)                                     # the minor's guardian decides for them
+        assert out.status_code == 201, out.text
+        row = db.provider_visit_requests.find_one({"id": out.json()["id"]})
+        assert row["requested_as"] == "owner" and row["requested_by"] == guard
         assert ask(client, kid).status_code == 403                   # the minor never sends one
         assert ask(client, lessee).status_code == 404                # a leasee reads, and does not ask
     finally:
@@ -566,7 +569,7 @@ def test_a_manager_who_owns_through_an_owner_record_asks_as_an_owner(client, iso
     assert ask(client, MANAGER, source=GROUP).status_code == 422
 
 
-def test_is_owner_request_is_the_rule_create_uses(client, isolated_app_database, enabled):
+def test_is_owner_request_answers_for_each_kind_of_horse_set(client, isolated_app_database, enabled):
     import asyncio
     import os
     from motor.motor_asyncio import AsyncIOMotorClient
