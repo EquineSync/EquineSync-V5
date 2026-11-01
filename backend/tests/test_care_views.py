@@ -284,3 +284,14 @@ def test_the_same_board_gives_the_same_places_whatever_day_is_viewed(on, clock):
     db.seed("tasks", [{**_task("t-thunder-later", "custom", ["horse-6"]), "scheduled_at": "2026-11-09T15:00:00+00:00"}])
     assert _groups(_loc(db))["A1"] == ["t-thunder"]
     assert _groups(_loc(db, date="2026-11-09"))["A1"] == ["t-thunder-later"]
+
+
+
+def test_the_preference_read_says_the_views_are_on_and_reads_no_day(on):
+    """FF-09-R009: the Care link shows only where this answers; it reads the reader's own last view, nothing else."""
+    db = _seeded_db()
+    c = _client(db, GROOM)
+    assert c.get("/api/care/views/preference").json() == {"view": None}
+    c.put("/api/care/views/preference", json={"view": "assignee"})
+    assert c.get("/api/care/views/preference").json() == {"view": "assignee"}
+    assert _client(db, OWNER).get("/api/care/views/preference").status_code == 403

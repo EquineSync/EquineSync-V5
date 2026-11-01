@@ -42,6 +42,8 @@ function HorseProfileBody({id,user}) {
   const TABS = canManage ? [...BASE_TABS, ...(canManageIdentity ? ["Identity"] : []), "Updates", "Leasee access", "Ledger access"] : BASE_TABS;
   const [horse, setHorse] = useState(null);
   const [unavailable, setUnavailable] = useState(false);  // the horse itself is refused (403/404): say so safely
+  const [loadFailed, setLoadFailed] = useState(false);  // any other failure: say so, offer to try again
+  const [attempt, setAttempt] = useState(0);
   const [meds, setMeds] = useState([]);
   const [vet, setVet] = useState([]);
   const [injuries, setInjuries] = useState([]);
@@ -62,14 +64,17 @@ function HorseProfileBody({id,user}) {
   useEffect(() => {
     let mounted=true; const current=capture();
     const entries = [[`/horses/${id}`,setHorse],[`/medications?horse_id=${id}`,setMeds],[`/vet-records?horse_id=${id}`,setVet],[`/injuries?horse_id=${id}`,setInjuries],[`/wellness?horse_id=${id}`,setWellness],[`/training?horse_id=${id}`,setTraining]];
-    setUnavailable(false);
+    setUnavailable(false); setLoadFailed(false);
     entries.forEach(([url,assign]) => api.get(url,requestConfig).then(r=>{if(mounted&&current())assign(r.data);}).catch((err)=>{
-      if(url===`/horses/${id}`&&mounted&&current()&&[403,404].includes(err?.response?.status))setUnavailable(true);}));
+      if(url!==`/horses/${id}`||!mounted||!current())return;
+      if([403,404].includes(err?.response?.status))setUnavailable(true); else setLoadFailed(true);}));
     return ()=>{mounted=false;};
-  }, [id,capture,requestConfig]);
+  }, [id,capture,requestConfig,attempt]);
 
   if (scope.locked) return <div role="status">Sign in again to view this horse.</div>;
   if (unavailable) return <div data-testid="horse-profile-page"><BackLink /><UnavailableState title="This horse isn't available to you" /></div>;
+  if (!horse && loadFailed) return <div data-testid="horse-profile-page"><BackLink /><div role="status" className="mb-3">This horse could not be loaded.</div>
+    <button type="button" className="btn-secondary min-h-[44px]" onClick={()=>setAttempt((n)=>n+1)} data-testid="horse-retry">Try again</button></div>;
   if (!horse) return <div className="text-equine-platinum/60">Loading…</div>;
 
   return (

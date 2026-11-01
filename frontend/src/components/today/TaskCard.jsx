@@ -19,7 +19,8 @@ import useFeedInstructionReview from "../../hooks/useFeedInstructionReview";
 function InstructionsLink({ horseId, label }) {
   const routed = useInRouterContext();
   const to = `/horses/${encodeURIComponent(horseId)}?tab=care#care-plan`;
-  const props = { className: "block text-[12.5px] underline mt-1", "data-testid": `task-instructions-link-${horseId}` };
+  const props = { className: "min-h-[44px] inline-flex items-center text-[12.5px] underline mr-3",
+                  "data-testid": `task-instructions-link-${horseId}` };
   return routed ? <Link to={to} {...props}>View current instructions{label}</Link> : <a href={to} {...props}>View current instructions{label}</a>;
 }
 
