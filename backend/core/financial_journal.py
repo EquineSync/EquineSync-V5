@@ -192,13 +192,26 @@ def _reversed(entries):
 
 
 def check_fee_link(ledger, body):
-    """A returned-payment fee recorded from now on names the return it was charged for, when that
-    return is recorded here (FU-FIN-03). With no recorded return, a fee stays unlinked."""
+    """A returned-payment fee recorded from now on names the return it was charged for (FU-FIN-03), and
+    a new manual fee is refused once the manual fees standing here equal the returns standing here (lead,
+    2 Nov): a fee from before fees named their return is not linked, so without this count a second fee
+    could be charged for the same return. A fee is recorded after its returned payment, never alone."""
     if body.get('kind') != 'returned_fee':
         return
     entries = [e for e in ledger.get('entries', []) if isinstance(e, dict)]
     try: undone = _reversed(entries)
     except ValueError as error: raise HTTPException(409, str(error)) from None
+    # Fees and returns counted on the same basis: every entry the issuer recorded (as an adjustment or
+    # in the historical reconciliation), never the processor's own fee, which stands for a return the
+    # processor recorded without a returned-payment entry. A historical fee with no return entry behind
+    # it takes a fee slot too; reverse it first if a later return needs its own fee.
+    manual_fees = sum(1 for e in entries if e.get('kind') == 'returned_fee' and e.get('id') not in undone
+                      and e.get('payment_basis') != PROCESSOR_BASIS)
+    returns = sum(1 for e in entries if e.get('kind') == 'payment_returned' and e.get('id') not in undone
+                  and e.get('payment_basis') != PROCESSOR_BASIS)
+    if manual_fees >= returns:
+        raise HTTPException(422, 'Each returned payment recorded here already has its fee. Record the returned payment first, '
+                                 'or reverse a fee recorded in error')
     charged = {e.get('related_entry_id') for e in entries
                if e.get('kind') == 'returned_fee' and e.get('links_return') and e.get('id') not in undone}
     open_returns = {e['id'] for e in entries if e.get('kind') == 'payment_returned'

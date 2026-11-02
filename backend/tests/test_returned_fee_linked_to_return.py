@@ -19,8 +19,9 @@ RETURNED = [entry("p1", "external_payment", 4000), entry("r1", "payment_returned
 
 
 def fee(key, related=None):
-    """A fee recorded from now on: it names its return and carries links_return."""
-    return {**entry(key, "returned_fee", FEE, related), **({"links_return": True} if related else {})}
+    """A fee recorded from now on through the adjustment route: it names its return and carries links_return."""
+    return {**entry(key, "returned_fee", FEE, related), "payment_basis": "issuer_reviewed_external_evidence",
+            **({"links_return": True} if related else {})}
 
 
 def test_a_return_its_fee_names_is_reversed_only_after_the_fee():
@@ -75,12 +76,39 @@ def test_a_new_fee_must_name_an_open_return_when_there_is_one():
             _preview(row, related)
         assert caught.value.status_code == 422 and detail in caught.value.detail
     assert _preview(row, "r1")["after"]["returned_fee_due_cents"] == FEE
-    # A return that already has its fee takes no second one; with no open return a fee stays unlinked.
+    # A return that already has its fee takes no second one, linked or not.
     charged = ledger_row(*RETURNED, fee("f1", "r1"))
-    with pytest.raises(HTTPException):
-        _preview(charged, "r1")
-    assert _preview(charged)["after"]["returned_fee_due_cents"] == 2 * FEE
-    assert _preview(ledger_row(entry("p1", "external_payment", 4000)))["after"]["returned_fee_due_cents"] == FEE
+    for related in ("r1", None):
+        with pytest.raises(HTTPException):
+            _preview(charged, related)
+
+
+def test_no_new_manual_fee_once_manual_fees_equal_returns():
+    """Lead, 2 Nov: a legacy unlinked fee leaves its return looking open; the count stops a second charge."""
+    manual = {"payment_basis": "issuer_reviewed_external_evidence"}
+    legacy = ledger_row(*RETURNED, {**entry("f0", "returned_fee", FEE), **manual})  # charged before fees named their return
+    for related in ("r1", None):
+        with pytest.raises(HTTPException) as caught:
+            _preview(legacy, related)
+        assert caught.value.status_code == 422 and "already has its fee" in caught.value.detail
+    # No returned payment recorded: a fee is not recorded alone.
+    with pytest.raises(HTTPException) as caught:
+        _preview(ledger_row(entry("p1", "external_payment", 4000)))
+    assert "Record the returned payment first" in caught.value.detail
+    # A second return opens room for its own fee; a processor-recorded fee is not counted as manual.
+    two = ledger_row(*RETURNED, {**entry("f0", "returned_fee", FEE), **manual}, entry("p2", "external_payment", 2000),
+                     entry("r2", "payment_returned", 2000, "p2"))
+    assert _preview(two, "r2")["after"]["returned_fee_due_cents"] == 2 * FEE
+    processor = {**entry("pf", "returned_fee", FEE), "payment_basis": journal.PROCESSOR_BASIS}
+    assert _preview(ledger_row(*RETURNED, processor), "r1")["after"]["returned_fee_due_cents"] == 2 * FEE
+    # A historical return with its historical fee (the reconciliation) is counted on the same basis: refused.
+    old = {"payment_basis": "issuer_reviewed_historical_evidence"}
+    reconciled = ledger_row({**entry("hp", "external_payment", 4000), **old},
+                            {**entry("hr", "payment_returned", 4000, "hp"), **old}, {**entry("hf", "returned_fee", FEE), **old})
+    for related in ("hr", None):
+        with pytest.raises(HTTPException) as caught:
+            _preview(reconciled, related)
+        assert "already has its fee" in caught.value.detail
 
 
 def test_the_server_stamps_the_link_when_a_fee_is_recorded_and_a_replay_completes(monkeypatch):
