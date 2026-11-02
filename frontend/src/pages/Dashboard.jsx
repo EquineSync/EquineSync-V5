@@ -272,7 +272,7 @@ function DashboardWorkspace({ actorId, barnId }) {
 
       <OperationalProofPanel
         proofKey="facility"
-        title="Facility Proof Snapshot"
+        title="About your dashboard"
         testid="facility-proof-snapshot"
       />
 
