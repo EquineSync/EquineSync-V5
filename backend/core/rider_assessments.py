@@ -34,8 +34,9 @@ reads its ratings.
 
 * **Who reads (slice 3).** Barn staff who may assess the rider see everything. Of the family:
   an adult rider's own login sees their full record; a minor's verified guardian sees the
-  minor's full record; a minor's own login sees the levels achieved only (discipline, level,
-  day), never ratings, notes, counts or not-yet outcomes; and the account that pays for an
+  minor's full record; a minor's own login sees the levels reached only (discipline, level,
+  Achieved or Mastered, and the day of each), never skills, ratings, notes, counts or not-yet
+  levels; and the account that pays for an
   adult rider sees nothing, not even a level (founder, 31 Oct). Anyone else is answered 404.
 """
 from __future__ import annotations

@@ -287,6 +287,21 @@ def test_eventing_needs_its_three_phases_at_that_status_at_that_level_or_above(c
     assert ("dressage", 2) not in standing(client)  # holding level 3 records nothing at level 2
 
 
+def test_an_eventing_phase_counts_from_its_earliest_level_at_or_above_and_never_below(client, db):
+    ok(record(client, "ra-evp-own", discipline="eventing", day=EARLIER))
+    for discipline in ("jumping", "cross_country"):
+        ok(record(client, f"ra-evp-{discipline}", discipline=discipline, level=2, day=EARLIER))
+    from core import rider_rubric as rr
+    size = {lv: len(c) for lv, c in next(d for d in rr.DISCIPLINES if d["key"] == "dressage")["levels"].items()}
+    ok(record(client, "ra-evp-d1", discipline="dressage", level=1, day=EARLIER, ratings=rate(size[1])))  # below: never counts
+    ev = standing(client)[("eventing", 2)]
+    assert ev["status"] == "not_yet" and ev["phases_not_yet_achieved"] == ["dressage"]
+    ok(record(client, "ra-evp-d3", discipline="dressage", level=3, day=TODAY, ratings=rate(size[3])))
+    ok(record(client, "ra-evp-d4", discipline="dressage", level=4, day=YESTERDAY, ratings=rate(size[4])))
+    ev = standing(client)[("eventing", 2)]
+    assert ev["status"] == "achieved" and ev["achieved_on"] == YESTERDAY  # the earliest of the levels at or above
+
+
 def test_family_never_assess_whatever_staff_role_they_also_hold(client, db):
     """Review finding: the rule is by identity, not role (a barn manager whose child rides at the barn)."""
     db.users.update_one({"id": "guardian_ra"}, {"$set": {"role": "barn_manager"}})

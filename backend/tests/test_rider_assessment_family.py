@@ -90,6 +90,16 @@ def test_a_minors_guardian_reads_the_full_record_and_the_minor_reads_levels_achi
     assert "dressage" not in text and "Not ready" not in text and "secure" not in text  # no ratings, notes or not-yet
 
 
+def test_a_minor_sees_an_achieved_level_as_achieved_and_never_a_level_not_yet_reached(client, family):
+    """Founder C33: one Secure assessment is Achieved; the minor's own login sees that status and day only."""
+    ok(record(client, "fam-ach-1", rider="r_minor", user="manager_ra", day=base.YESTERDAY))
+    ok(record(client, "fam-ach-2", rider="r_minor", user="manager_ra", discipline="dressage", level=2, ratings=rate(5, "developing")))
+    own = ok(read(client, "minor_ra", "r_minor"))
+    assert own["levels_achieved"] == [{"discipline": "jumping", "discipline_label": "Jumping", "level": 2, "status": "achieved",
+                                       "achieved_on": base.YESTERDAY, "mastered_on": None}]
+    assert "skills" not in read(client, "minor_ra", "r_minor").text
+
+
 def test_a_guardian_reads_only_while_their_link_is_verified(client, family):
     _two_days(client, "r_minor", "manager_ra")
     family.guardian_links.update_one({"id": "gl"}, {"$set": {"consent_status": "pending"}})

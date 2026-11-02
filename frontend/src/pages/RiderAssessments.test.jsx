@@ -67,8 +67,8 @@ test("a mastered level says so, and an Eventing level names the phases short of 
   render(<RiderAssessments />);
   await userEvent.selectOptions(await screen.findByTestId("assessment-rider"), "r1");
   expect(await screen.findByTestId("standing-jumping-2")).toHaveTextContent(/^Jumping level 2: Mastered, [^·]+$/);
-  expect(screen.getByTestId("standing-eventing-2")).toHaveTextContent(/: Achieved, .* · needs Dressage, Cross-country$/);
-  expect(screen.getByTestId("standing-eventing-3")).toHaveTextContent(/^Eventing level 3: Not yet · needs Jumping$/);
+  expect(screen.getByTestId("standing-eventing-2")).toHaveTextContent(/: Achieved, .* · to master, needs Dressage, Cross-country$/);
+  expect(screen.getByTestId("standing-eventing-3")).toHaveTextContent(/^Eventing level 3: Not yet · to achieve, needs Jumping$/);
   expect(screen.getByText(/Mastered when it is rated Secure on two assessments/)).toBeInTheDocument();
 });
 

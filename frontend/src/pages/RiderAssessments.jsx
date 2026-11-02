@@ -89,7 +89,8 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
         {view.standing.map((s) => <li key={`${s.discipline}-${s.level}`}>
           <span data-testid={`standing-${s.discipline}-${s.level}`}>
             {disciplineLabel(s.discipline)} level {s.level}: {statusLabel(s)}
-            {s.status !== "mastered" && phasesWaiting(s).length ? ` · needs ${phasesWaiting(s).map(disciplineLabel).join(", ")}` : ""}
+            {s.status !== "mastered" && phasesWaiting(s).length
+              ? ` · to ${s.status === "achieved" ? "master" : "achieve"}, needs ${phasesWaiting(s).map(disciplineLabel).join(", ")}` : ""}
           </span>
           {(s.skills || []).length > 0 && <ul className="ml-4 mt-1 space-y-0.5 text-[12px]" aria-label={`${disciplineLabel(s.discipline)} level ${s.level} skills`}>
             {s.skills.map((k) => <li key={k.index} data-testid={`skill-${s.discipline}-${s.level}-${k.index}`}>{k.text}: {statusLabel(k)}</li>)}
