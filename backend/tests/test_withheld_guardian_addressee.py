@@ -31,6 +31,17 @@ def test_the_addressee_moves_to_the_next_person_still_named():
     assert doc["minor_recipient_policy"]["addressee_withheld"] is True
 
 
+def test_re_addressing_never_picks_someone_the_rules_added():
+    """The sender chose only the withheld guardian and the child; the rules
+    copy in another guardian. That guardian still receives it as a copy, but
+    is never made the addressee: with nobody the sender chose left, there is
+    no addressee (and the send is refused)."""
+    doc, _ = mc.apply_minor_recipient_rules({"to_user_id": "g", "participant_user_ids": ["g", "kid"]},
+                                            [withheld_item(guardians=["rule-added"])], sender_user_id="trainer")
+    assert "rule-added" in doc["participant_user_ids"] and doc["minor_recipient_policy"]["guardian_copies_added"] == ["rule-added"]
+    assert doc["to_user_id"] is None
+
+
 def test_with_nobody_left_there_is_no_addressee_and_the_policy_says_so():
     doc, _ = mc.apply_minor_recipient_rules({"to_user_id": "g", "participant_user_ids": ["g", "kid"]},
                                             [withheld_item()], sender_user_id="trainer")

@@ -560,6 +560,8 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
     guardians = _clean_ids(doc.get("guardian_user_ids"))
     to_user_id = str(doc.get("to_user_id") or "").strip() or None
     sender = str(sender_user_id or "").strip() or None
+    # The people the sender chose (HLF-115 re-addressing only ever picks one of them).
+    chosen = list(_clean_ids(doc.get("participant_user_ids")))
     held: List[str] = []
     added: List[str] = []
     applied: List[Dict[str, Any]] = []
@@ -599,11 +601,12 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
         })
     # HLF-115: a withheld guardian is not the addressee either (they were only
     # dropped from the participants and guardians). The message goes to the
-    # first other person it still names; with nobody left the send is refused
-    # (compose_message), never left unaddressed, which would reach the barn.
+    # first other person the sender chose who still receives it, never someone
+    # the rules added; with nobody left the send is refused (compose_message),
+    # never left unaddressed, which would reach the barn.
     addressee_withheld = bool(to_user_id) and to_user_id in withheld_guardians
     if addressee_withheld:
-        to_user_id = next((p for p in participants if p != sender and p not in held), None)
+        to_user_id = next((p for p in chosen if p in participants and p != sender and p not in held), None)
     strictest = max((a["rule"] for a in applied if a["role"] == "recipient"), key=_RULE_RANK.get,
                     default=RULE_GUARDIAN_COPY)
     doc["participant_user_ids"] = participants
