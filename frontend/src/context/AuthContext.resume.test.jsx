@@ -23,6 +23,10 @@ function ProtectedProof() {
 }
 const mount = () => render(<AuthProvider><ProtectedProof /></AuthProvider>);
 const defer = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+// FF-39-R005: an answer from the server versus no answer at all.
+const refusal = status => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status } });
+const noAnswer = () => Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+const back = () => window.dispatchEvent(new PopStateEvent("popstate", { state: { idx: 1 } }));
 const persisted = type => { const event = new Event(type); Object.defineProperty(event, "persisted", { value: true }); return event; };
 beforeEach(() => {
   localStorage.clear(); tokens.clear(); sessionIdentity.set(null);
@@ -183,7 +187,7 @@ test("an active-barn storage change validates the new context before restoring t
 
 test("current validation failure removes the old account and its credentials", async () => {
   mount(); await screen.findByText("Bailey private page");
-  api.get.mockRejectedValueOnce(new Error("current session refused"));
+  api.get.mockRejectedValueOnce(refusal(401));
   act(() => window.dispatchEvent(persisted("pageshow")));
   await screen.findByText("Sign in");
   expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
@@ -280,4 +284,61 @@ test("a dirty Back Stay decision keeps its actor and input without starting auth
   expect(screen.getByText("Bailey")).toBeVisible();
   expect(screen.getByLabelText("Unsent local text")).toHaveValue("still here");
   expect(api.get).toHaveBeenCalledTimes(1); expect(flush).not.toHaveBeenCalled();
+});
+
+test("an unanswered identity check on Back keeps the confirmed account, its credentials and its queue, then confirms on reconnect", async () => {
+  const { setWriteQueueContext } = jest.requireMock("../lib/writeQueue");
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  act(() => back());
+  expect(await screen.findByText("Bailey private page")).toBeVisible();
+  expect(tokens.getAccess()).toBe("access-a"); expect(tokens.getRefresh()).toBe("refresh-a");
+  expect(sessionIdentity.get()?.userId).toBe("a");
+  expect(setWriteQueueContext.mock.calls.at(-1)[0]?.id).toBe("a");
+  api.get.mockResolvedValueOnce({ data: a });
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  expect(screen.getByText("Bailey private page")).toBeVisible();
+  expect(sessionIdentity.get()?.userId).toBe("a");
+});
+
+test.each([
+  ["a timeout", () => Object.assign(new Error("timeout of 10000ms exceeded"), { code: "ECONNABORTED" })],
+  ["a rate limit", () => refusal(429)],
+  ["a server fault", () => refusal(503)],
+])("%s on the identity check keeps the session", async (_label, failure) => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(failure());
+  act(() => window.dispatchEvent(persisted("pageshow")));
+  expect(await screen.findByText("Bailey private page")).toBeVisible();
+  expect(tokens.getAccess()).toBe("access-a"); expect(sessionIdentity.get()?.userId).toBe("a");
+});
+
+test.each([401, 403])("a %s on the identity check ends the session", async status => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(refusal(status));
+  act(() => back());
+  await screen.findByText("Sign in");
+  expect(tokens.getAccess()).toBeNull(); expect(tokens.getRefresh()).toBeNull();
+  expect(sessionIdentity.get()).toBeNull();
+});
+
+test("an unanswered check after another tab changed the credentials shows no cached account and keeps the new credentials", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  localStorage.setItem("equine_token", "access-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_token", newValue: "access-b" })));
+  await screen.findByText("Sign in");
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(tokens.getAccess()).toBe("access-b"); expect(sessionIdentity.get()).toBeNull();
+});
+
+test("an unanswered check never restores an account whose credentials now belong to someone else", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  tokens.set({ token: "access-b", refresh_token: "refresh-b" }); sessionIdentity.set(b);
+  act(() => back());
+  await screen.findByText("Sign in");
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(tokens.getAccess()).toBe("access-b"); expect(sessionIdentity.get()).toBeNull();
 });

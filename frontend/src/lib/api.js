@@ -43,6 +43,7 @@ export const tokens = {
     try {
       confirmedAccessToken = null;
       confirmedRefreshToken = null;
+      boundUserId = null;
       localStorage.removeItem(ACCESS_KEY);
       localStorage.removeItem(REFRESH_KEY);
       identityValidationRequired = false;
@@ -55,15 +56,21 @@ export const api = axios.create({ baseURL: API });
 // must not replay through a later person's token, even in the same barn.
 let currentSessionIdentity = null;
 let identityVersion = 0;
+// The person the confirmed credentials were confirmed for. Survives a page hide
+// and a token refresh, so an unanswered identity check can tell whether the
+// cached account still owns these credentials (FF-39-R005).
+let boundUserId = null;
 export const SESSION_INVALIDATED_EVENT = "equine:session-invalidated";
 const credentialsCurrent = () => tokens.getAccess() === confirmedAccessToken && tokens.getRefresh() === confirmedRefreshToken;
 export const sessionIdentity = {
   get: () => currentSessionIdentity,
   version: () => identityVersion,
   credentialsCurrent,
+  boundUser: () => (credentialsCurrent() ? boundUserId : null),
   set: (user) => {
     try {
       identityVersion += 1;
+      boundUserId = user?.id || null;
       currentSessionIdentity = user?.id ? { userId: user.id, barnId: user.barn_id || user.primary_barn_id || null } : null;
       confirmedAccessToken = user?.id ? tokens.getAccess() : null;
       confirmedRefreshToken = user?.id ? tokens.getRefresh() : null;
@@ -202,6 +209,10 @@ api.interceptors.response.use(
         return api(original);
       } catch (refreshErr) {
         if (refreshErr.sessionChanged || !sameRefreshSession()) return Promise.reject(refreshErr);
+        // FF-39-R005: only the server refusing the refresh ends the session. No
+        // answer (offline, timeout), a rate limit or a server fault keeps it.
+        const refused = refreshErr?.response?.status;
+        if (refused !== 401 && refused !== 403) return Promise.reject(refreshErr);
         await sealRecovery();
         if (!sameRefreshSession()) return Promise.reject(refreshErr);
         sessionIdentity.set(null);

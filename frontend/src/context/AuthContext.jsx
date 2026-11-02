@@ -25,6 +25,9 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
   const generation = useRef(0);
   const mounted = useRef(false);
+  // The last identity the server confirmed in this tab. Restored only when an
+  // identity check gets no answer and this tab's own credentials are unchanged.
+  const lastConfirmed = useRef(null);
   const hiddenVisibility = useRef(null);
   const restoreVisibility = useCallback(() => {
     if (hiddenVisibility.current !== null) {
@@ -36,14 +39,19 @@ export const AuthProvider = ({ children }) => {
   // Analytics carries the role type only (never the account id or email).
   useEffect(() => { setRoleContext(user?.role || null); }, [user?.role]);
   useEffect(() => { setWriteQueueContext(user); }, [user]);
+  useEffect(() => { if (user?.id) lastConfirmed.current = user; }, [user]);
   // Siri voice actions: mirror the session to the iOS Keychain (iOS shell only).
   useEffect(() => startVoiceSessionSync(), []);
 
   useEffect(() => {
     mounted.current = true;
+    let awaitingConnection = false;
+    const reconnected = () => { awaitingConnection = false; window.removeEventListener("online", reconnected); validate(); };
     const validate = async (resume = false) => {
       const attempt = ++generation.current;
       const access = tokens.getAccess();
+      // Read before validation re-binds them: whom do this tab's credentials belong to?
+      const credentialOwner = sessionIdentity.boundUser?.() || null;
       // A new signed-out page has no former private context to validate.
       // Leave its public catalogue and signup reads available immediately.
       if (!access && !resume) { sessionIdentity.set(null); setLoading(false); return; }
@@ -66,9 +74,22 @@ export const AuthProvider = ({ children }) => {
         if (!current()) return;
         sessionIdentity.set(data); setUser(data); setLoading(false);
         registerNativePush(); configureStoreBilling(data?.id);
-      } catch {
+      } catch (err) {
         if (!current()) return;
-        tokens.clear(); sessionIdentity.set(null); setUser(null); setLoading(false);
+        // FF-39-R005: only the server's refusal of this session ends it. No
+        // answer (offline, timeout), a rate limit or a server fault says nothing
+        // about who is signed in: keep the credentials, and queued work waits.
+        const status = err?.response?.status;
+        if (status === 401 || status === 403) {
+          tokens.clear(); sessionIdentity.set(null); setUser(null); setLoading(false);
+          return;
+        }
+        const last = lastConfirmed.current;
+        if (last?.id && last.id === credentialOwner) { sessionIdentity.set(last); setUser(last); }
+        else { sessionIdentity.set(null); setUser(null); }
+        setLoading(false);
+        // Confirm the session with the server as soon as the connection returns.
+        if (!awaitingConnection) { awaitingConnection = true; window.addEventListener("online", reconnected); }
       }
     };
     const resume = () => { validate(true); };
@@ -104,6 +125,7 @@ export const AuthProvider = ({ children }) => {
       window.removeEventListener("pageshow", pageShow);
       window.removeEventListener("storage", storage);
       window.removeEventListener(SESSION_INVALIDATED_EVENT || "equine:session-invalidated", resume);
+      window.removeEventListener("online", reconnected);
       restoreVisibility();
     };
   }, [restoreVisibility]);
@@ -186,6 +208,7 @@ export const AuthProvider = ({ children }) => {
     // Bound queued writes remain private to their original account/barn and
     // cannot replay until that same authorized context signs in again.
     resetAnalytics();
+    lastConfirmed.current = null;
     setUser(null);
     return true;
   }), []);
