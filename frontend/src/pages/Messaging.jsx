@@ -10,6 +10,9 @@ import useCommunicationDraft from "../hooks/useCommunicationDraft";
 import OwnerMessageDraft from "../components/OwnerMessageDraft";
 import { CommunicationDraftStatus } from "../components/OwnerUpdateEditors";
 import { CorrectionLineage, MessageCorrectionEditor } from "../components/MessageCorrection";
+import MessageOutcomes from "../components/MessageOutcomes";
+// FF-28-R009: the barn's management read every message's recipient outcomes (they read the barn's whole inbox).
+const OUTCOME_READERS = ["admin", "barn_owner", "barn_manager"];
 const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only" };
 
 export default function Messaging() {
@@ -168,6 +171,7 @@ function MessagingWorkspace({ user }) {
         {!mine(m) && ackedByMe(m) && <span className="text-[12px] text-equine-sage" data-testid={`${scope}message-acked-${m.id}`}>Acknowledged</span>}
         {m.can_correct === true && correcting !== `${scope}${m.id}` && <button type="button" onClick={() => setCorrecting(`${scope}${m.id}`)} data-testid={`${scope}message-correct-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Correct</button>}
       </div>
+      {(mine(m) || OUTCOME_READERS.includes(user?.role)) && <MessageOutcomes messageId={m.id} requestContext={draft.requestContext} testId={`${scope}message-outcomes-${m.id}`} />}
     </div>
   );
 

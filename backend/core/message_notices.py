@@ -150,11 +150,13 @@ async def current_readers(db, event: Dict[str, Any]) -> List[str]:
     return await readers(db, message) if message else []
 
 
-async def emit(db, message: Dict[str, Any], sender: Dict[str, Any]) -> Optional[str]:
+async def emit(db, message: Dict[str, Any], sender: Dict[str, Any], audience: Optional[List[str]] = None) -> Optional[str]:
     """One notice event per message (a retried send adds nothing). Returns its
-    id, or None when no one but the sender can read the message."""
+    id, or None when no one but the sender can read the message. ``audience``
+    is the readers already worked out for this send, if any."""
     from core.participant_inbox import safe_name, text
-    audience = await readers(db, message)
+    if audience is None:
+        audience = await readers(db, message)
     if not audience:
         return None
     eid = event_id(message["id"])

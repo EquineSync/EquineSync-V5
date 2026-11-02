@@ -740,6 +740,9 @@ async def _dispatch_event(db, event: dict, mailer):
             rules = prefs.get("inbox_rules") or {}
             inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in rules or _rule_matches(rules, et, cat))
             email_ok = False
+            # FF-28-R009: the sender's outcome view says whether each reader's bell was written.
+            from core import message_outcomes
+            await message_outcomes.record_notice(db, (event.get("payload_snapshot") or {}).get("message_id"), uid, bool(inbox_ok))
         if et == "owner_update.published":
             # FF-29-R009: the owner's cadence decides, not the category rules.
             from core import owner_update_email as oue
