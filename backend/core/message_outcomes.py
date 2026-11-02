@@ -58,7 +58,7 @@ SCOPE_NOTES = {
     "barn_wide": "Sent to everyone who can see this barn's messages; individual recipients are not tracked for announcements.",
     "role": "Sent to everyone with that role here; individual recipients are not tracked for role messages.",
     "reply": "A reply in a conversation; recipient details are tracked for the message that started it.",
-    "not_recorded": "Recipient details were not recorded for this message; it was sent before they were added.",
+    "not_recorded": "Recipient details were not recorded for this message.",
 }
 HOLD_ACTIONS = {
     "held_no_address": "No contact address on file.",
@@ -160,7 +160,8 @@ async def view(db, message: Dict[str, Any], *, management: bool = False) -> Dict
         actions = [ACTIONS[row["in_app"]]] if row["in_app"] in ACTIONS else []
         if notice == "not_notified_preference":
             actions.append(ACTIONS["not_notified_preference"])
-        recipients.append({"key": outcome_key(message["id"], uid)[4:16], "name": names.get(uid, "Member"),
+        # The row's place in this list: nothing a reader could match back to a person.
+        recipients.append({"key": str(len(recipients)), "name": names.get(uid, "Member"),
                            "in_app": row["in_app"], "notice": notice, "acknowledged_at": acknowledged_at,
                            "actions": actions})
         counts["recipients"] += 1

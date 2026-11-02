@@ -75,6 +75,7 @@ def by_user(view):
     """Rows by the seeded person (rows carry a display name and an opaque key, never a user id)."""
     by_name = {r["name"]: r for r in view["recipients"]}
     assert all("user_id" not in r for r in view["recipients"])
+    assert [r["key"] for r in view["recipients"]] == [str(i) for i in range(len(view["recipients"]))]   # positional, never derived from a person
     return {uid: by_name[name] for uid, name in NAMES.items() if name in by_name}
 
 
