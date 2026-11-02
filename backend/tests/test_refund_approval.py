@@ -45,6 +45,8 @@ def test_the_threshold_is_the_service_amount_over_500(monkeypatch):
     assert not A.needs_second(row, exact)                              # exactly $500.00 of service: not over
     over = refunds.quote(row, "p1", 52605)
     assert over["service_refund_cents"] == 50100 and A.needs_second(row, over)  # $501.00 of service: over
+    cent = refunds.quote(row, "p1", 52501)
+    assert cent["service_refund_cents"] == 50001 and A.needs_second(row, cent)  # $500.01 of service: over
     assert not A.needs_second({**row, "trainer_program_id": "prog"}, refunds.quote(row, "p1", 99999))  # trainer: unchanged
     monkeypatch.setenv("FINANCE_FEATURES", "")
     assert not A.needs_second(row, refunds.quote(row, "p1", 99999))   # dormant
@@ -203,8 +205,102 @@ def test_a_run_left_unconfirmed_waits_for_reconcile_and_a_stale_or_expired_reque
 def test_the_older_refund_route_never_sends_one_over_500_alone(monkeypatch):
     async def run(c, db, actors, holder):
         monkeypatch.setenv("FINANCE_FEATURES", "refund_approval")
-        await db.invoices.insert_one(invoice(status="paid", total=1000, stripe_payment_intent_id="pi_old", amount_charged_cents=105000))
+        await db.invoices.insert_one(invoice(status="paid", total=1000, stripe_payment_intent_id="pi_old", amount_charged_cents=103000))
         holder["actor"] = actors["facility"]
-        refused = await c.post(f"{BASE}/stripe-refund", json={"amount": 630.0})  # $600.00 of service
-        assert refused.status_code == 409 and "second approver" in refused.json()["detail"]
+        # Rounded half-up like the ledger quote: $515.01 back is $500.0097 of service, $500.01, over.
+        for amount in (630.0, 515.01):
+            refused = await c.post(f"{BASE}/stripe-refund", json={"amount": amount})
+            assert refused.status_code == 409 and "second approver" in refused.json()["detail"], amount
+        create = Mock(return_value={"id": "re_old", "status": "succeeded", "currency": "usd", "payment_intent": "pi_old",
+                                    "amount": 51500, "charge": "ch_old"})
+        fake = SimpleNamespace(v1=SimpleNamespace(refunds=SimpleNamespace(create=create)))
+        monkeypatch.setattr("routes.billing.stripe_client", lambda *a, **k: fake)
+        allowed = await c.post(f"{BASE}/stripe-refund", json={"amount": 515.0})  # exactly $500.00 of service
+        assert not (allowed.status_code == 409 and "second approver" in str(allowed.json().get("detail"))) and create.call_count == 1
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_concurrent_approvals_run_once_and_a_running_approval_is_not_reconciled(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "refund_approval")
+        row = paid()
+        await db.invoices.insert_one(deepcopy(row))
+        kept, _ = await A.request(db, actors["facility"], row, body(63000), refunds.quote(row, "p1", 63000))
+        client, create = provider(63000)
+
+        def execute_as(person):
+            async def execute(b, approval):
+                current = await db.invoices.find_one({"id": "invoice"}, {"_id": 0})
+                return await refunds.refund(db, person, current, b, authorize=AsyncMock(), client=client, approval=approval)
+            return execute
+        first, second = {**actors["facility"], "id": "manager-2"}, {**actors["facility"], "id": "manager-3"}
+        results = await asyncio.gather(A.approve(db, first, row, kept["id"], execute=execute_as(first)),
+                                       A.approve(db, second, row, kept["id"], execute=execute_as(second)),
+                                       return_exceptions=True)
+        assert sum(1 for r in results if isinstance(r, dict)) == 1 and create.call_count == 1
+        assert create.call_args.kwargs["options"]["idempotency_key"] == f"invoice-ledger-refund-approval:{kept['id']}"
+        # A second request kept while one is mid-run: reconcile refuses to touch the running one.
+        other, _ = await A.request(db, actors["facility"], row, body(10000), refunds.quote(row, "p1", 10000))
+        await db[A.COLLECTION].update_one({"id": other["id"]}, {"$set": {"state": "executing", "decided_by": "manager-2",
+                                                                         "decided_at": A._now()}})
+        with pytest.raises(HTTPException) as caught:
+            await A.reconcile(db, row, other["id"], client=client)
+        assert "still being sent" in caught.value.detail
+        # An approval id from another invoice is not found.
+        with pytest.raises(HTTPException) as caught:
+            await A.approve(db, first, {**row, "id": "another-invoice"}, kept["id"], execute=execute_as(first))
+        assert caught.value.status_code == 404
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_an_approval_already_in_the_ledger_never_refunds_again(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "refund_approval")
+        row = paid(total=2000)  # room for the same refund twice, so only the approval guard can stop it
+        await db.invoices.insert_one(deepcopy(row))
+        kept, _ = await A.request(db, actors["facility"], row, body(63000), refunds.quote(row, "p1", 63000))
+        client, create = provider(63000)
+        first = {**actors["facility"], "id": "manager-2"}
+
+        async def execute(b, approval):
+            current = await db.invoices.find_one({"id": "invoice"}, {"_id": 0})
+            return await refunds.refund(db, first, current, b, authorize=AsyncMock(), client=client, approval=approval)
+        await A.approve(db, first, row, kept["id"], execute=execute)
+        # The row is reset by hand as if a reconcile had raced it; a third person approves again.
+        await db[A.COLLECTION].update_one({"id": kept["id"]}, {"$set": {"state": "pending", "decided_by": None}})
+        third = {**actors["facility"], "id": "manager-3"}
+        current = await db.invoices.find_one({"id": "invoice"}, {"_id": 0})
+        again = await refunds.refund(db, third, current, body(63000), authorize=AsyncMock(), client=client,
+                                     approval={"approval_id": kept["id"], "requested_by": "facility", "approved_by": "manager-3"})
+        assert again["state"] == "completed" and create.call_count == 1  # the ledger already carries this approval
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_processor_that_never_answered_is_released_and_the_retry_reuses_its_key(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "refund_approval")
+        row = paid()
+        await db.invoices.insert_one(deepcopy(row))
+        kept, _ = await A.request(db, actors["facility"], row, body(63000), refunds.quote(row, "p1", 63000))
+        first = {**actors["facility"], "id": "manager-2"}
+        lost = Mock(side_effect=RuntimeError("connection reset before the processor answered"))
+        down = lambda: SimpleNamespace(v1=SimpleNamespace(refunds=SimpleNamespace(create=lost)))  # noqa: E731
+
+        def execute_with(client, person):
+            async def execute(b, approval):
+                current = await db.invoices.find_one({"id": "invoice"}, {"_id": 0})
+                return await refunds.refund(db, person, current, b, authorize=AsyncMock(), client=client, approval=approval)
+            return execute
+        with pytest.raises(RuntimeError):
+            await A.approve(db, first, row, kept["id"], execute=execute_with(down, first))
+        assert (await A.for_invoice(db, "invoice"))[0]["state"] == "outcome_pending"
+        assert (await db.invoices.find_one({"id": "invoice"}))["financial_command"]  # held
+        released = await A.reconcile(db, row, kept["id"], client=down)
+        assert released["state"] == "pending" and not (await db.invoices.find_one({"id": "invoice"}))["financial_command"]
+        client, create = provider(63000)
+        second = {**actors["facility"], "id": "manager-3"}
+        done = await A.approve(db, second, row, kept["id"], execute=execute_with(client, second))
+        assert done["approval"]["state"] == "approved"
+        key = f"invoice-ledger-refund-approval:{kept['id']}"
+        assert lost.call_args.kwargs["options"]["idempotency_key"] == key == create.call_args.kwargs["options"]["idempotency_key"]
     asyncio.run(scenario(run, monkeypatch))

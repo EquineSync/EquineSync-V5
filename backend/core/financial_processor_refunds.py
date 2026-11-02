@@ -49,6 +49,10 @@ async def _refund(db, user, invoice, body, *, authorize, client, approval=None):
     from core.finance_editor_commands import assert_source_record
     assert_source_record('invoices', invoice)
     if not body.get('confirmed'): raise HTTPException(422, 'Review and confirm the exact refund preview')
+    # FF-34-R002: an approved refund runs once, whoever approves it; checked before anything is quoted or sent.
+    if approval and any((entry.get('approval') or {}).get('approval_id') == approval['approval_id']
+                        for entry in invoice['financial_ledger']['entries']):
+        return {'id': invoice['id'], 'state': 'completed'}
     plan = quote(invoice, body['payment_entry_id'], body['amount_cents'])
     existing = next((entry for entry in invoice['financial_ledger']['entries'] if entry.get('request_id') == body['request_id'] and entry.get('recorded_by') == user['id']), None)
     if existing: return {'id': invoice['id'], 'state': 'completed'}
@@ -62,7 +66,9 @@ async def _refund(db, user, invoice, body, *, authorize, client, approval=None):
     params = {'payment_intent': plan['payment_intent'], 'amount': plan['payer_refund_cents'], 'reason': 'requested_by_customer',
         'metadata': {'equinesync_invoice_id': invoice['id'], 'financial_command_id': claim['id']}}
     if plan['destination_account']: params.update(reverse_transfer=True, refund_application_fee=True)
-    result = client().v1.refunds.create(params=params, options={'idempotency_key': 'invoice-ledger-refund:' + claim['id']})
+    # An approved refund's key is the approval's own, so any rerun of it returns the processor's first refund.
+    key = 'invoice-ledger-refund-approval:' + approval['approval_id'] if approval else 'invoice-ledger-refund:' + claim['id']
+    result = client().v1.refunds.create(params=params, options={'idempotency_key': key})
     result = result if isinstance(result, dict) else result.to_dict()
     if result.get('id'):
         await db[commands.COLLECTION].update_one({'_id': claim['id']}, {'$set': {'provider_refund_id': result['id']}})

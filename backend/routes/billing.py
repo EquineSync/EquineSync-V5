@@ -2152,7 +2152,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import refund_approval
         if refund_approval.enabled():
             total_cents = _cents(_money(existing.get("total") or 0))
-            service_cents = _cents(refund_amount) * total_cents // int(charged) if charged else _cents(refund_amount)
+            refund_cents = _cents(refund_amount)
+            # Half-up, as the ledger's refund quote rounds its service share.
+            service_cents = (refund_cents * total_cents * 2 + int(charged)) // (2 * int(charged)) if charged else refund_cents
             if service_cents > refund_approval.THRESHOLD_CENTS:
                 raise HTTPException(409, "A refund over $500 needs a second approver. Reconcile this invoice's payment into "
                                          "its ledger, then refund it there.")

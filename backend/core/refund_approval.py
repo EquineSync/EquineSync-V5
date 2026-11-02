@@ -14,9 +14,14 @@ on its own, as the founder worded it.
 * The requester may withdraw it; another authorized person may decline it. Either closes it. A
   request not decided within EXPIRY_DAYS expires. The requester must still hold the barn's billing
   authority when it is approved.
-* If running it fails, the outcome is read from the refund's own command: nothing sent returns it to
-  waiting; anything else is outcome_pending until reconciled (reconcile reads the processor refund
-  as the approver who sent it).
+* An approved refund runs once: its processor idempotency key is the approval's own, and a ledger
+  entry already carrying the approval id stops any rerun. If running it fails, the outcome is read from
+  the ledger and the refund's own command: nothing sent returns it to waiting; anything else is
+  outcome_pending until reconciled. Reconcile reads the processor refund as the approver who sent it;
+  when the processor never answered with a refund it releases the hold, so the request can be approved
+  again and the shared key returns any refund that was in fact made. An approval still running (within
+  LEASE_MINUTES) is never reconciled.
+* Each refund is measured on its own (founder, C35): splitting one into several takes one approval each.
 * A trainer program's invoice keeps its single approval: no second approver (founder, C32).
 
 Dormant: a no-op unless ``FINANCE_FEATURES`` names ``refund_approval``.
@@ -34,6 +39,7 @@ from core.finance_features import REFUND_APPROVAL, enabled as finance_enabled
 COLLECTION = "refund_approvals"
 THRESHOLD_CENTS = 50000
 EXPIRY_DAYS = 30
+LEASE_MINUTES = 15  # an approval still running is never reconciled from under itself
 PENDING, EXECUTING, APPROVED, DECLINED, WITHDRAWN, OUTCOME_PENDING, EXPIRED = (
     "pending", "executing", "approved", "declined", "withdrawn", "outcome_pending", "expired")
 SECOND_PERSON = "A second person with the barn's billing authority must approve this refund"
@@ -140,7 +146,7 @@ async def approve(db, user: Dict[str, Any], invoice: Dict[str, Any], approval_id
     except Exception:
         await _settle(db, {**row, "decided_by": user["id"]}, invoice)
         raise
-    await db[COLLECTION].update_one({"id": row["id"], "state": EXECUTING},
+    await db[COLLECTION].update_one({"id": row["id"], "state": {"$in": [EXECUTING, OUTCOME_PENDING]}},
                                     {"$set": {"state": APPROVED, "updated_at": _now()}})
     return {**result, "approval": view(await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}))}
 
@@ -150,8 +156,8 @@ async def _outcome(db, row: Dict[str, Any], invoice: Dict[str, Any]) -> str:
     from core import invoice_financial_commands as commands
     current = await db.invoices.find_one({"id": invoice["id"], "barn_id": invoice["barn_id"]}, {"_id": 0, "financial_ledger": 1})
     entries = ((current or {}).get("financial_ledger") or {}).get("entries") or []
-    if any(e.get("kind") == "processor_refund" and e.get("request_id") == row["request_id"]
-           and e.get("recorded_by") == row["decided_by"] for e in entries):
+    if any(e.get("kind") == "processor_refund" and (e.get("approval") or {}).get("approval_id") == row["id"]
+           for e in entries):
         return APPROVED
     claim = await db[commands.COLLECTION].find_one({
         "invoice_id": invoice["id"], "barn_id": invoice["barn_id"], "actor_id": row["decided_by"],
@@ -175,10 +181,24 @@ async def reconcile(db, invoice: Dict[str, Any], approval_id: str, *, client) ->
     row = await db[COLLECTION].find_one({"id": approval_id, "invoice_id": invoice["id"]}, {"_id": 0})
     if not row:
         raise HTTPException(404, "Refund approval not found")
-    if row.get("state") not in (EXECUTING, OUTCOME_PENDING):
+    if row.get("state") == EXECUTING:
+        started = datetime.fromisoformat(row.get("decided_at") or row["updated_at"])
+        if datetime.now(timezone.utc) - started < timedelta(minutes=LEASE_MINUTES):
+            raise HTTPException(409, "This refund is still being sent; check again in a few minutes")
+    elif row.get("state") != OUTCOME_PENDING:
         raise HTTPException(409, "This refund has nothing to reconcile")
+    from core import invoice_financial_commands as commands
     current = await db.invoices.find_one({"id": invoice["id"], "barn_id": invoice["barn_id"]}, {"_id": 0})
-    await refunds.reconcile(db, {"id": row["decided_by"], "barn_id": invoice["barn_id"]}, current, row["request_id"], client=client)
+    actor = {"id": row["decided_by"], "barn_id": invoice["barn_id"]}
+    await refunds.reconcile(db, actor, current, row["request_id"], client=client)
+    claim = await db[commands.COLLECTION].find_one({
+        "invoice_id": invoice["id"], "barn_id": invoice["barn_id"], "actor_id": row["decided_by"],
+        "kind": "ledger_processor_refund", "details.request_id": row["request_id"]})
+    if claim and not claim.get("provider_refund_id") and claim.get("state") not in ("rejected", "complete"):
+        # The processor never answered with a refund. Release the hold: the approval's own idempotency key
+        # means a later approval of this request returns the processor's refund if one was in fact made.
+        latest = await db.invoices.find_one({"id": invoice["id"], "barn_id": invoice["barn_id"]}, {"_id": 0})
+        await commands.finish(db, latest, {**claim, "id": claim.get("id") or claim["_id"]}, state="rejected")
     await _settle(db, row, invoice)
     return view(await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}))
 
