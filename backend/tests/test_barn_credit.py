@@ -30,6 +30,9 @@ def test_switched_off_nothing_is_offered(monkeypatch):
         holder["actor"] = actors["facility"]
         assert (await c.post("/api/invoices/invoice/overpayment", json=_overpay())).status_code == 404
         assert (await c.get("/api/invoices/invoice/barn-credit")).status_code == 404
+        assert (await c.post("/api/invoices/invoice/apply-barn-credit", json=_apply())).status_code == 404
+        holder["actor"] = actors["payer"]
+        assert (await c.get("/api/billing/my-barn-credit")).status_code == 404
     asyncio.run(scenario(run, monkeypatch))
 
 
@@ -53,14 +56,35 @@ def test_an_overpayment_settles_the_invoice_and_the_rest_is_the_payers_credit(mo
         assert (payment["barn_credit"], payment["amount_received_cents"]) == ("surplus_payment", 15000)
         # The payment that created credit is not reversed or returned while that credit stands.
         adjust = "/api/invoices/invoice/financial-adjustments"
-        for kind in ("reversal", "payment_returned"):
-            refused = await c.post(adjust, json=body(request_id=f"undo-{kind}"[:40], kind=kind, amount_cents=10000,
-                                                     related_entry_id=payment["id"], reason="Check bounced"))
-            assert refused.status_code == 409, (kind, refused.text)
+        reversal = await c.post(adjust, json=body(request_id="undo-reversal", kind="reversal", amount_cents=10000,
+                                                  related_entry_id=payment["id"], reason="Check bounced"))
+        assert (reversal.status_code, reversal.json()["detail"]) == (
+            409, "A reversal must undo one earlier recorded entry, for its exact amount, once.")
+        # The return guard on its own: nothing else refuses a return of the whole payment.
+        returned = await c.post(adjust, json=body(request_id="undo-returned", kind="payment_returned", amount_cents=10000,
+                                                  related_entry_id=payment["id"], reason="Check bounced"))
+        assert (returned.status_code, returned.json()["detail"]) == (409, journal.BARN_CREDIT_PINNED)
         shown = (await c.get("/api/invoices/invoice/barn-credit")).json()
         assert (shown["payer_user_id"], shown["balance_cents"]) == ("payer", 5000)
         entry = await db[credit.ENTRIES].find_one({"kind": "surplus"})
         assert (entry["payment_method"], entry["payment_entry_id"]) == ("check", done.json()["entry_id"])
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_replay_keeps_the_recorded_payments_method_and_evidence(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        await db.invoices.insert_one(invoice(total=100))
+        holder["actor"] = actors["facility"]
+        url = "/api/invoices/invoice/overpayment"
+        assert (await c.post(url, json=_overpay())).status_code == 200
+        await db[credit.ENTRIES].delete_many({"kind": "surplus"})  # a stop after the journal, before the credit
+        await db[credit.WALLETS].delete_many({})
+        retried = await c.post(url, json=_overpay(payment_method="cash", evidence_reference="other-ref", reason="Another"))
+        assert retried.status_code == 200, retried.text
+        entry = await db[credit.ENTRIES].find_one({"kind": "surplus"})
+        assert (entry["payment_method"], entry["evidence_reference"], entry["reason"]) == (
+            "check", "check-881", "Check for more than the invoice")
     asyncio.run(scenario(run, monkeypatch))
 
 
@@ -85,12 +109,20 @@ def test_credit_pays_down_the_payers_other_invoice_and_survives_a_horse_sale(mon
         undo = await c.post("/api/invoices/second/financial-adjustments",
                             json=body(request_id="undo-credit", kind="reversal", amount_cents=3000,
                                       related_entry_id=applied_entry["id"], reason="Applied in error"))
-        assert undo.status_code == 409
+        assert (undo.status_code, undo.json()["detail"]) == (
+            409, "A reversal must undo one earlier recorded entry, for its exact amount, once.")
         # Another payer's invoice draws on that payer's own credit, which is none.
         assert (await c.post("/api/invoices/theirs/apply-barn-credit", json=_apply(request_id="apply-theirs"))).status_code == 409
         holder["actor"] = actors["payer"]
         mine = (await c.get("/api/billing/my-barn-credit")).json()
         assert mine["balance_cents"] == 2000 and [e["kind"] for e in mine["entries"]] == ["applied", "surplus"]
+        assert mine["other_barns"] == []
+        # Credit left with a barn the payer no longer works in is still theirs to see.
+        await credit._write(db, barn_id="old-barn", payer_user_id="payer", kind="surplus", delta=700, source_ref="old",
+                            at="2026-10-01T00:00:00+00:00", actor_id="facility")
+        mine = (await c.get("/api/billing/my-barn-credit")).json()
+        assert mine["balance_cents"] == 2000
+        assert [(b["barn_id"], b["balance_cents"]) for b in mine["other_barns"]] == [("old-barn", 700)]
         holder["actor"] = actors["guardian"]
         assert (await c.get("/api/billing/my-barn-credit")).json()["balance_cents"] == 0
     asyncio.run(scenario(run, monkeypatch))
@@ -105,10 +137,10 @@ def test_a_refused_application_gives_the_credit_back_once(monkeypatch):
         await credit._write(db, barn_id="barn", payer_user_id="payer", kind="surplus", delta=5000, source_ref="seed",
                             at="2026-11-01T00:00:00+00:00", actor_id="facility")
 
-        async def refuse(entry):
+        async def refuse(entry, guard):
             raise HTTPException(409, "The invoice changed")
 
-        async def busy(entry):
+        async def busy(entry, guard):
             from core.invoice_financial_commands import BUSY
             raise HTTPException(409, BUSY)
 
@@ -149,4 +181,280 @@ def test_a_trainers_invoice_is_not_covered(monkeypatch):
             await credit.record_overpayment(db, actors["facility"], row, _overpay(), remaining_cents=lambda r: 10000,
                                             record=None, current=None)
         assert "trainer" in caught.value.detail
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_the_give_back_holds_the_invoice_and_a_late_duplicate_never_writes(monkeypatch):
+    """#924 review: the credit goes back under the invoice's command, and the journal (which claims the
+    same command to write) refuses an application whose credit was already given back."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        row = invoice(id="second", total=30)
+        await db.invoices.insert_one(dict(row))
+        user = actors["facility"]
+        await credit._write(db, barn_id="barn", payer_user_id="payer", kind="surplus", delta=5000, source_ref="seed",
+                            at="2026-11-01T00:00:00+00:00", actor_id="facility")
+
+        async def current():
+            return await db.invoices.find_one({"id": "second"}, {"_id": 0})
+        held_during_give_back = []
+        write = credit._write
+
+        async def watched(db_, **kw):
+            if kw["kind"] == "returned":
+                held_during_give_back.append((await current()).get("financial_command"))
+            return await write(db_, **kw)
+        monkeypatch.setattr(credit, "_write", watched)
+
+        async def refuse(entry, guard):
+            raise HTTPException(409, "The invoice changed")
+        with pytest.raises(HTTPException):
+            await credit.apply_credit(db, user, row, _apply(), remaining_cents=lambda r: 3000, record=refuse, current=current)
+        assert held_during_give_back and held_during_give_back[0]["kind"] == "barn_credit_give_back"
+        assert (await current()).get("financial_command") is None  # released afterwards
+
+        # A duplicate that passed the start check before that give-back reaches the journal afterwards: the
+        # guard the journal runs after its own claim refuses it, and nothing is given back a second time.
+        monkeypatch.setattr(credit, "_write", write)
+        late = _apply(request_id="apply-late")
+
+        async def late_duplicate(entry, guard):
+            ref = f"apply:barn:second:{user['id']}:{late['request_id']}"
+            await credit._write(db, barn_id="barn", payer_user_id="payer", kind="returned", delta=late["amount_cents"],
+                                source_ref=f"{ref}:returned", at="2026-11-02T00:00:00+00:00", actor_id=user["id"])
+            await guard(await current())  # what journal._record does once it holds the invoice's command
+            raise AssertionError("the journal entry must not be written")
+        with pytest.raises(HTTPException) as caught:
+            await credit.apply_credit(db, user, row, late, remaining_cents=lambda r: 3000, record=late_duplicate,
+                                      current=current)
+        assert caught.value.detail == credit.GIVEN_BACK
+        assert await db[credit.ENTRIES].count_documents({"kind": "returned"}) == 2  # one each, never twice
+        assert (await credit.wallets(db, barn_id="barn", payer_user_id="payer"))[0]["balance_cents"] == 5000
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_the_route_runs_the_guard_as_part_of_the_journals_authority(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        await db.invoices.insert_one(invoice(id="second", total=30))
+        holder["actor"] = actors["facility"]
+        seen = []
+
+        async def through_the_route(db_, user, row, body_, *, remaining_cents, record, current):
+            async def guard(current_row):
+                seen.append(current_row["id"])
+                raise HTTPException(409, "guarded")
+            return await record({"request_id": body_["request_id"], "kind": "credit", "amount_cents": 3000,
+                                 "reason": "Paid from the payer's barn credit", "evidence_reference": "barn-credit:x",
+                                 "confirmed": True, "barn_credit": "applied"}, guard)
+        monkeypatch.setattr(credit, "apply_credit", through_the_route)
+        refused = await c.post("/api/invoices/second/apply-barn-credit", json=_apply())
+        assert (refused.status_code, refused.json()["detail"]) == (409, "guarded") and seen == ["second"]
+        assert not ((await db.invoices.find_one({"id": "second"})).get("financial_ledger") or {}).get("entries")
+    asyncio.run(scenario(run, monkeypatch))
+
+
+# ---------------- slice B: transfer to another person with the payer's consent ----------------
+
+def _transfer(**changes):
+    return {"request_id": "transfer-0001", "recipient_user_id": "guardian", "amount_cents": 2000,
+            "reason": "The payer asked to pass credit to their partner", "confirmed": True, **changes}
+
+
+async def _seed_credit(db, cents=5000, ref="seed"):
+    await credit._write(db, barn_id="barn", payer_user_id="payer", kind="surplus", delta=cents, source_ref=ref,
+                        at="2026-11-01T00:00:00+00:00", actor_id="facility")
+
+
+async def _balance(db, person):
+    rows = await credit.wallets(db, barn_id="barn", payer_user_id=person)
+    return rows[0]["balance_cents"] if rows else 0
+
+
+def test_credit_moves_to_another_person_only_when_the_payer_accepts(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        await db.invoices.insert_one(invoice(total=100))
+        await _seed_credit(db)
+        holder["actor"] = actors["facility"]
+        url = "/api/invoices/invoice/barn-credit-transfers"
+        proposed = await c.post(url, json=_transfer())
+        assert proposed.status_code == 200, proposed.text
+        tid = proposed.json()["id"]
+        assert (await c.post(url, json=_transfer())).json()["id"] == tid  # the same request again
+        assert (await c.post(url, json=_transfer(amount_cents=2500))).status_code == 409
+        assert (await _balance(db, "payer"), await _balance(db, "guardian")) == (5000, 0)  # nothing moves yet
+        assert await db.notifications.count_documents({"user_id": "payer", "event_id": tid}) == 1
+        # Only the payer answers: not the barn, not the person who would receive it.
+        for who in ("facility", "guardian"):
+            holder["actor"] = actors[who]
+            assert (await c.post(f"/api/billing/barn-credit-transfers/{tid}/accept", json={"confirmed": True})).status_code == 404
+        holder["actor"] = actors["payer"]
+        assert [t["id"] for t in (await c.get("/api/billing/barn-credit-transfers")).json()["transfers"]] == [tid]
+        accepted = await c.post(f"/api/billing/barn-credit-transfers/{tid}/accept", json={"confirmed": True})
+        assert accepted.status_code == 200 and accepted.json()["status"] == "accepted", accepted.text
+        assert (await _balance(db, "payer"), await _balance(db, "guardian")) == (3000, 2000)
+        again = await c.post(f"/api/billing/barn-credit-transfers/{tid}/accept", json={"confirmed": True})
+        assert again.status_code == 200 and (await _balance(db, "guardian")) == 2000  # never twice
+        declined = await c.post(f"/api/billing/barn-credit-transfers/{tid}/decline", json={"confirmed": True})
+        assert (declined.status_code, declined.json()["detail"]) == (409, credit.NOT_WAITING)
+        kinds = sorted(e["kind"] for e in await db[credit.ENTRIES].find({"transfer_id": accepted.json()["id"]}).to_list(5))
+        assert kinds == ["transferred_in", "transferred_out"]
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_transfer_goes_only_to_another_adult_at_the_barn(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        await db.invoices.insert_one(invoice(total=100))
+        await _seed_credit(db)
+        await db.users.insert_many([{"id": "elsewhere", "role": "rider", "barn_id": "other-barn", "minor_status": "adult"},
+                                    {"id": "child", "role": "rider", "barn_id": "barn", "minor_status": "minor"},
+                                    {"id": "closed", "role": "rider", "barn_id": "barn", "minor_status": "adult",
+                                     "disabled": True}])
+        holder["actor"] = actors["facility"]
+        url = "/api/invoices/invoice/barn-credit-transfers"
+        for n, person in enumerate(("payer", "elsewhere", "child", "closed", "nobody")):
+            refused = await c.post(url, json=_transfer(request_id=f"transfer-bad{n}", recipient_user_id=person))
+            assert (refused.status_code, refused.json()["detail"]) == (422, credit.NOT_ELIGIBLE), person
+        too_much = await c.post(url, json=_transfer(request_id="transfer-big1", amount_cents=6000))
+        assert too_much.status_code == 409
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_declined_lapsed_or_no_longer_covered_transfer_moves_nothing(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        await db.invoices.insert_one(invoice(total=100))
+        await _seed_credit(db)
+        holder["actor"] = actors["facility"]
+        url = "/api/invoices/invoice/barn-credit-transfers"
+        ids = [(await c.post(url, json=_transfer(request_id=f"transfer-{n}000"))).json()["id"] for n in range(3)]
+        holder["actor"] = actors["payer"]
+        assert (await c.post(f"/api/billing/barn-credit-transfers/{ids[0]}/decline", json={"confirmed": True})).json()["status"] == "declined"
+        await db[credit.TRANSFERS].update_one({"id": ids[1]}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+        lapsed = await c.post(f"/api/billing/barn-credit-transfers/{ids[1]}/accept", json={"confirmed": True})
+        assert (lapsed.status_code, lapsed.json()["detail"]) == (409, credit.NOT_WAITING)
+        assert (await db[credit.TRANSFERS].find_one({"id": ids[1]}))["status"] == "expired"
+        # The payer's credit was spent since the proposal: acceptance moves nothing and the proposal waits.
+        await credit._write(db, barn_id="barn", payer_user_id="payer", kind="applied", delta=-4000, source_ref="spent",
+                            at="2026-11-02T00:00:00+00:00", actor_id="facility")
+        short = await c.post(f"/api/billing/barn-credit-transfers/{ids[2]}/accept", json={"confirmed": True})
+        assert short.status_code == 409
+        assert (await _balance(db, "payer"), await _balance(db, "guardian")) == (1000, 0)
+        assert (await db[credit.TRANSFERS].find_one({"id": ids[2]}))["status"] == "proposed"
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_switched_off_transfers_are_absent(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "")
+        await db.invoices.insert_one(invoice(total=100))
+        holder["actor"] = actors["facility"]
+        assert (await c.post("/api/invoices/invoice/barn-credit-transfers", json=_transfer())).status_code == 404
+        holder["actor"] = actors["payer"]
+        assert (await c.get("/api/billing/barn-credit-transfers")).status_code == 404
+        assert (await c.post("/api/billing/barn-credit-transfers/x/accept", json={"confirmed": True})).status_code == 404
+    asyncio.run(scenario(run, monkeypatch))
+
+
+# ---------------- slice B: refund by the original payment method ----------------
+
+def _refund(surplus_id, **changes):
+    return {"request_id": "refund-c-0001", "surplus_entry_id": surplus_id, "amount_cents": 2000, "refund_date": "2026-11-02",
+            "reason": "Payer asked for their credit back", "evidence_reference": "check-1201", "confirmed": True, **changes}
+
+
+async def _overpaid(c, received):
+    done = await c.post("/api/invoices/invoice/overpayment", json=_overpay(amount_received_cents=received))
+    assert done.status_code == 200, done.text
+    return done.json()["credit"]["id"]
+
+
+def test_credit_is_refunded_by_the_payments_own_method_never_beyond_its_surplus(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit,refund_approval")
+        await db.invoices.insert_one(invoice(total=100))
+        holder["actor"] = actors["facility"]
+        surplus = await _overpaid(c, 15000)  # 5000 of credit, paid by check
+        url = "/api/invoices/invoice/barn-credit-refunds"
+        done = await c.post(url, json=_refund(surplus))
+        assert done.status_code == 200 and done.json()["state"] == "completed", done.text
+        assert (done.json()["credit"]["kind"], done.json()["credit"]["payment_method"]) == ("refunded", "check")
+        assert (await c.post(url, json=_refund(surplus))).json()["credit"]["id"] == done.json()["credit"]["id"]  # replay
+        assert await _balance(db, "payer") == 3000
+        beyond = await c.post(url, json=_refund(surplus, request_id="refund-c-0002", amount_cents=3500))
+        assert (beyond.status_code, beyond.json()["detail"]) == (409, credit.NOT_REFUNDABLE)
+        assert (await c.post(url, json=_refund("not-a-surplus", request_id="refund-c-0003"))).status_code == 404
+        assert await _balance(db, "payer") == 3000
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_credit_refund_over_500_needs_a_second_billing_person(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit,refund_approval")
+        await db.invoices.insert_one(invoice(total=100))
+        await db.users.insert_one({"id": "manager-2", "role": "barn_manager", "barn_id": "barn", "minor_status": "adult",
+                                   "full_name": "Second manager"})
+        holder["actor"] = actors["facility"]
+        surplus = await _overpaid(c, 80000)  # 70000 of credit
+        kept = await c.post("/api/invoices/invoice/barn-credit-refunds", json=_refund(surplus, amount_cents=60000))
+        assert kept.status_code == 200 and kept.json()["state"] == "awaiting_second_approval", kept.text
+        approval = kept.json()["approval"]["id"]
+        assert await _balance(db, "payer") == 70000  # nothing recorded yet
+        assert await db.notifications.count_documents({"user_id": "manager-2",
+                                                       "event_type": "billing.barn_credit_refund_approval_requested"}) == 1
+        base = f"/api/invoices/invoice/barn-credit-refund-approvals/{approval}"
+        assert (await c.post(f"{base}/approve")).status_code == 403  # not the person who asked
+        holder["actor"] = {"id": "manager-2", "role": "barn_manager", "barn_id": "barn", "minor_status": "adult"}
+        approved = await c.post(f"{base}/approve")
+        assert approved.status_code == 200, approved.text
+        entry = await db[credit.ENTRIES].find_one({"kind": "refunded"})
+        assert (entry["requested_by"], entry["approved_by"], entry["payment_method"]) == ("facility", "manager-2", "check")
+        assert await _balance(db, "payer") == 10000
+        assert (await c.post(f"{base}/approve")).status_code == 409  # once
+        # At or below $500 nothing waits; with refund_approval off nothing waits either.
+        holder["actor"] = actors["facility"]
+        small = await c.post("/api/invoices/invoice/barn-credit-refunds",
+                             json=_refund(surplus, request_id="refund-c-0005", amount_cents=5000))
+        assert small.json()["state"] == "completed"
+        assert await _balance(db, "payer") == 5000
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_kept_credit_refund_can_be_withdrawn_declined_or_lapse(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit,refund_approval")
+        await db.invoices.insert_one(invoice(total=100))
+        manager = {"id": "manager-2", "role": "barn_manager", "barn_id": "barn", "minor_status": "adult"}
+        await db.users.insert_one(dict(manager))
+        holder["actor"] = actors["facility"]
+        surplus = await _overpaid(c, 200000)
+        url = "/api/invoices/invoice/barn-credit-refunds"
+        ids = [(await c.post(url, json=_refund(surplus, request_id=f"refund-k-000{n}", amount_cents=60000))).json()["approval"]["id"]
+               for n in range(3)]
+        base = "/api/invoices/invoice/barn-credit-refund-approvals"
+        assert (await c.post(f"{base}/{ids[0]}/close")).json()["state"] == "withdrawn"  # the requester
+        holder["actor"] = manager
+        assert (await c.post(f"{base}/{ids[1]}/close")).json()["state"] == "declined"  # another person
+        await db[credit.REFUND_APPROVALS].update_one({"id": ids[2]}, {"$set": {"created_at": "2026-09-01T00:00:00+00:00"}})
+        lapsed = await c.post(f"{base}/{ids[2]}/approve")
+        assert lapsed.status_code == 409 and "expired" in lapsed.json()["detail"]
+        assert await _balance(db, "payer") == 190000  # nothing refunded
+        states = sorted(r["state"] for r in (await c.get(base)).json())
+        assert states == ["declined", "expired", "withdrawn"]
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_without_refund_approval_a_large_credit_refund_records_at_once(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        await db.invoices.insert_one(invoice(total=100))
+        holder["actor"] = actors["facility"]
+        surplus = await _overpaid(c, 80000)
+        done = await c.post("/api/invoices/invoice/barn-credit-refunds", json=_refund(surplus, amount_cents=60000))
+        assert done.json()["state"] == "completed" and await _balance(db, "payer") == 10000
+        monkeypatch.setenv("FINANCE_FEATURES", "")
+        assert (await c.post("/api/invoices/invoice/barn-credit-refunds",
+                             json=_refund(surplus, request_id="refund-c-0009"))).status_code == 404
     asyncio.run(scenario(run, monkeypatch))

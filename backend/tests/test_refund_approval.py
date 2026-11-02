@@ -351,3 +351,25 @@ def test_an_approval_running_past_its_lease_can_be_reconciled(monkeypatch):
         settled = await A.reconcile(db, row, kept["id"], client=client)
         assert settled["state"] == "pending" and create.call_count == 0  # nothing reached the processor
     asyncio.run(scenario(run, monkeypatch))
+
+
+def test_reconcile_reads_the_newest_claim_after_a_release_and_reapproval(monkeypatch):
+    """The same approver's earlier claim was released (rejected); the one holding the invoice now is newer."""
+    async def run(c, db, actors, holder):
+        row = {**paid(), "financial_command": {"id": "claim-new"}}
+        await db.invoices.insert_one(dict(row))
+        from core import invoice_financial_commands as commands
+        base = {"invoice_id": "invoice", "barn_id": row["barn_id"], "actor_id": "facility", "kind": "ledger_processor_refund",
+                "details": {"request_id": "refund-60000", "plan": {}}}
+        await db[commands.COLLECTION].insert_many([
+            {**base, "_id": "claim-old", "state": "rejected", "started_at": "2026-11-02T10:00:00+00:00"},
+            {**base, "_id": "claim-new", "state": "processing", "started_at": "2026-11-02T11:00:00+00:00",
+             "provider_refund_id": "re_new"}])
+        retrieve = Mock(return_value={"id": "re_new"})
+        client = lambda: SimpleNamespace(v1=SimpleNamespace(refunds=SimpleNamespace(retrieve=retrieve)))  # noqa: E731
+        finalize = AsyncMock(return_value={"state": "completed"})
+        monkeypatch.setattr(refunds, "finalize", finalize)
+        result = await refunds.reconcile(db, {"id": "facility"}, row, "refund-60000", client=client)
+        assert result == {"state": "completed"} and finalize.await_args.args[2]["_id"] == "claim-new"
+        retrieve.assert_called_once_with("re_new")
+    asyncio.run(scenario(run, monkeypatch))
