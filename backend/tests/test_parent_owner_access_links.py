@@ -115,3 +115,39 @@ def test_a_disputed_duplicate_link_row_takes_the_parent_off_every_owner_surface(
     assert listed(client, "good_pl") == []
     assert client.get("/api/horse-ledger/h_pip/owner-summary", headers=h("good_pl")).status_code == 404
     assert listed(client, "new_pl") == ["h_pip", "h_rec"]  # another guardian's clean link is untouched
+
+
+def test_a_rider_or_lessee_passes_the_service_request_check_without_the_guardian_lookup(client, db, monkeypatch):
+    """The horse's own fields and the lease come first; the guardian lookup runs only if they do not admit."""
+    db.users.insert_one({"id": "rider_pl", "email": "rider_pl@example.test", "full_name": "rider_pl", "role": "rider",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+    USERS["rider_pl"] = "rider"
+    db.horses.update_one({"id": "h_pip"}, {"$set": {"rider_user_ids": ["rider_pl"]}})
+
+    async def boom(*a, **k):
+        raise AssertionError("the guardian lookup ran for a rider")
+    monkeypatch.setattr("core.care_item_instructions.guardian_of_minor_owner", boom)
+    try:
+        r = client.post("/api/service-requests", headers=h("rider_pl"),
+                        json={"horse_id": "h_pip", "type": "farrier", "details": "Loose shoe"})
+        assert r.status_code != 500 and r.json().get("detail") != "Horse not found", r.text
+    finally:
+        USERS.pop("rider_pl", None)
+
+
+def test_the_guardian_lookups_are_indexed(db):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core.minor_safety import ensure_guardian_minor_safeguarding_indexes
+
+    async def ensure():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await ensure_guardian_minor_safeguarding_indexes(client[db.name])
+        finally:
+            client.close()
+    asyncio.run(ensure())
+    assert "users_student_profile_id" in db.users.index_information()
+    names = set(db.owners.index_information())
+    assert {"owners_user_id", "owners_owner_user_id", "owners_linked_user_id", "owners_user_ids"} <= names

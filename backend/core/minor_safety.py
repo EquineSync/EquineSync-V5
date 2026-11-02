@@ -1158,6 +1158,12 @@ async def ensure_guardian_minor_safeguarding_indexes(db) -> None:
         [("barn_id", 1), ("student_profile_id", 1), ("workflow", 1), ("status", 1)],
         name="gwc_barn_student_workflow_status",
     )
+    # A minor's own account by its student profile, and the owner records naming a minor: the guardian lookups
+    # behind the owner horse lists and owner-portal feeds (care_item_instructions.guardian_horse_ids, B7-5). Sparse,
+    # as most users and records carry neither field.
+    await db.users.create_index("student_profile_id", name="users_student_profile_id", sparse=True)
+    for field in ("user_id", "owner_user_id", "linked_user_id", "user_ids"):
+        await db.owners.create_index(field, name=f"owners_{field}", sparse=True)
     await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].create_index(
         [("barn_id", 1), ("guardian_user_id", 1), ("workflow", 1), ("status", 1)],
         name="gwc_barn_guardian_workflow_status",
