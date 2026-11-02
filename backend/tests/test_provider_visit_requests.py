@@ -689,3 +689,64 @@ def test_a_payer_on_a_minors_record_who_also_guards_the_minor_still_cannot_ask(c
     finally:
         for uid in (kid, guard):
             ROLES.pop(uid, None)
+
+
+def by_operation(db, user, barn_id, operation_id):
+    """core.provider_visit_requests.get_by_operation on the test database (Care calls it in-process)."""
+    import asyncio
+    import os
+
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    async def run():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await vr.get_by_operation(motor[db.name], user, barn_id, operation_id)
+        finally:
+            motor.close()
+    return asyncio.run(run())
+
+
+def test_management_settles_a_send_whose_request_id_was_lost_by_its_operation_id(client, isolated_app_database,
+                                                                                 enabled, two_managers):
+    db = seed(isolated_app_database)
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    made = ask(client, MANAGER, horses=("vq-h1", "vq-h2"), preferred_timing=timing, operation_id="cgv-lost-0001",
+               source=GROUP).json()
+    db.horses.update_one({"id": "vq-h2"}, {"$set": {"barn_id": OTHER}})   # a horse moved before the send was settled
+    retry = ask(client, MANAGER, horses=("vq-h1", "vq-h2"), preferred_timing=timing, operation_id="cgv-lost-0001",
+                source=GROUP)
+    assert retry.status_code == 404                     # create checks the horses before it finds the operation
+    found = by_operation(db, {"id": MANAGER2, "role": "barn_manager", "barn_id": BARN}, BARN, "cgv-lost-0001")
+    assert found["id"] == made["id"] and found["status"] == "open" and found["source"] == GROUP
+    assert set(found) == set(made) - {"replayed"}       # the same view get() gives, nothing more
+    assert by_operation(db, {"id": MANAGER, "role": "barn_manager", "barn_id": BARN}, BARN, "cgv-never-sent") is None
+    assert db.provider_visit_requests.count_documents({}) == 1
+
+
+def test_only_the_barns_current_management_looks_up_its_operation(client, isolated_app_database, enabled):
+    from fastapi import HTTPException
+
+    db = seed(isolated_app_database)
+    timing = {"mode": "day", "day": later(days=6)[:10]}
+    assert ask(client, OWNER1, operation_id="cgv-owners-01", preferred_timing=timing).status_code == 201
+    manager = {"id": MANAGER, "role": "barn_manager", "barn_id": BARN}
+    assert by_operation(db, manager, BARN, "cgv-owners-01") is None     # an owner's request is not the barn's
+    ask(client, MANAGER, operation_id="cgv-barns-01", preferred_timing=timing, source=GROUP)
+    for who, barn in (({"id": OWNER1, "role": "horse_owner", "barn_id": BARN}, BARN),        # an owner
+                      ({"id": OUTSIDER, "role": "barn_manager", "barn_id": OTHER}, BARN),     # another barn's manager
+                      ({"id": MANAGER, "role": "rider", "barn_id": BARN}, BARN),               # left the role
+                      ({"id": OUTSIDER, "role": "barn_manager", "barn_id": OTHER}, OTHER)):   # their own barn: none
+        try:
+            out = by_operation(db, who, barn, "cgv-barns-01")
+        except HTTPException as exc:
+            assert exc.status_code == 404
+        else:
+            assert out is None and barn == OTHER
+    for bad in ("short", None, "has space in it", "x" * 121):
+        try:
+            by_operation(db, manager, BARN, bad)
+        except HTTPException as exc:
+            assert exc.status_code == 422
+        else:
+            raise AssertionError(f"{bad!r} was accepted")
