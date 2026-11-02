@@ -1,19 +1,35 @@
 /* Approved EquineSync families. Full variable faces; provenance in manifest.json. */
 
 @font-face {
-  font-family: 'Lora';
+  font-family: 'Bodoni Moda';
   font-style: normal;
-  font-weight: 400 700;
+  font-weight: 400 900;
   font-display: swap;
-  src: url('./lora-normal-v3.008-329f11728034.woff2') format('woff2');
+  src: url('./bodoni-moda-normal-v2.005-99846cc37bb4.woff2') format('woff2');
 }
 
 @font-face {
-  font-family: 'Lora';
+  font-family: 'Bodoni Moda';
+  font-style: italic;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url('./bodoni-moda-italic-v2.005-62755d5579f6.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Libre Bodoni';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('./libre-bodoni-normal-v2.005-b31a6bf57f1b.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Libre Bodoni';
   font-style: italic;
   font-weight: 400 700;
   font-display: swap;
-  src: url('./lora-italic-v3.008-7ac88a954494.woff2') format('woff2');
+  src: url('./libre-bodoni-italic-v2.005-f798d75dfccb.woff2') format('woff2');
 }
 
 @font-face {

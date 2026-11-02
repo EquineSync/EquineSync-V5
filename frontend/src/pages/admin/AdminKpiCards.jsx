@@ -129,7 +129,7 @@ const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
     <div
       data-testid={testid ? `${testid}-value` : undefined}
       data-unavailable={value === UNAVAILABLE ? "true" : undefined}
-      className={`mt-3 font-display ${value === UNAVAILABLE ? "text-lg italic" : "text-3xl"} font-light ${
+      className={`mt-3 font-display ${value === UNAVAILABLE ? "text-lg italic" : "text-3xl"} font-medium ${
         accent ? "text-equinesync-frost" : "text-equinesync-graphite"
       } ${value === UNAVAILABLE ? "opacity-70" : ""}`}
     >

@@ -49,7 +49,7 @@ const StatusPill = ({ label, value, tone }) => {
       <div className="text-[9.5px] tracking-[0.22em] uppercase opacity-80">
         {label}
       </div>
-      <div className="mt-1 font-display text-xl font-light leading-tight">
+      <div className="mt-1 font-display text-xl font-medium leading-tight">
         {value === null || value === undefined ? <span data-unavailable="true" className="italic text-[12px] font-light">unavailable</span> : value}
       </div>
     </div>

@@ -1,6 +1,7 @@
 """Landing page guardrail for the horse ledger/passport hero message."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
@@ -8,8 +9,24 @@ ROOT = Path(__file__).resolve().parents[2]
 LANDING = ROOT / "frontend" / "src" / "pages" / "Landing.jsx"
 
 
+def _rendered_copy() -> str:
+    """The landing copy as a reader sees it, with JSX markup collapsed away.
+
+    FD-2026-10-31-01 gives each headline one accent phrase in its own <em>,
+    which splits a sentence across tags in the source without changing a word
+    of what renders: "lifetime record for modern horse care" is one sentence on
+    the page but three fragments in the file. Matching raw source would make
+    this guardrail fail on presentation rather than on copy. Tags and JSX
+    whitespace expressions therefore collapse to a single space - a space, not
+    nothing, so that neighbouring elements cannot be run together into a phrase
+    no reader ever sees.
+    """
+    raw = LANDING.read_text(encoding="utf-8")
+    return " ".join(re.sub(r"<[^>]*>", " ", raw.replace('{" "}', " ")).split())
+
+
 def test_landing_names_horse_ledger_and_passport_as_hero_item():
-    text = " ".join(LANDING.read_text(encoding="utf-8").split())
+    text = _rendered_copy()
 
     for phrase in [
         "horse ledger and horse passport",
@@ -23,7 +40,7 @@ def test_landing_names_horse_ledger_and_passport_as_hero_item():
 
 
 def test_landing_keeps_passport_message_inside_existing_signup_boundaries():
-    text = " ".join(LANDING.read_text(encoding="utf-8").split())
+    text = _rendered_copy()
 
     # FD-2026-09-09-30 (#81): public sign-up covers the thirteen profile types;
     # only staff stay invitation-based.
