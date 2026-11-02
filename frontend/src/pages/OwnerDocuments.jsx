@@ -72,7 +72,7 @@ export default function OwnerDocuments() {
         <div className="flex items-start gap-3">
           <ShieldCheck className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
           <div className="text-[13px] text-equine-inkMuted leading-relaxed">
-            This library shows owner-safe document status only. Legal signature sending and provider links are unavailable here.
+            These are the documents your barn has shared with you. Sending a document for signature isn't available here yet.
           </div>
         </div>
       </Card>

@@ -1047,7 +1047,7 @@ function TrainerHome({ user }) {
         <section className="lg:col-span-2 rounded-2xl bg-brand-slate border border-brand-lilac/25 p-5" data-testid="trainer-review-posture">
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
             <div>
-              <div className="label-eyebrow text-brand-lavender">Review posture</div>
+              <div className="label-eyebrow text-brand-lavender">Your application</div>
               <h2 className="font-display text-3xl text-white mt-1">{reviewTitle}</h2>
               <p className="mt-2 max-w-3xl text-[13.5px] leading-relaxed text-brand-mist/80">{reviewBody}</p>
             </div>

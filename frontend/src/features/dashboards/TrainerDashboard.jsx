@@ -25,7 +25,7 @@ export default function TrainerDashboard() {
       setData(response.data);
       setLastSyncedAt(new Date());
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load trainer operating center.");
+      setError(err?.response?.data?.detail || "We couldn't load your dashboard. Refresh the page, or try again in a moment.");
     } finally {
       setRefreshing(false);
     }

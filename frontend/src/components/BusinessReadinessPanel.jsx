@@ -16,10 +16,10 @@ export default function BusinessReadinessPanel({ title = "Business Readiness", t
     <Card hover={false} className="mb-8" data-testid={testid}>
       <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
         <div>
-          <div className="label-eyebrow mb-2">Business Proof</div>
+          <div className="label-eyebrow mb-2">Your plan</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">{title}</h2>
           <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
-            Business surfaces should separate plan fit, billing records, activation signals, portability, and public proof from provider-backed launch claims.
+            Your plan, what it includes, and anything that still needs setting up before it works.
           </p>
         </div>
       </div>

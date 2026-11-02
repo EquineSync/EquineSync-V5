@@ -1,3 +1,9 @@
+// Registered surface for "Owner digest and updates" in
+// docs/trust_workflow/PRODUCT_STATUS_REGISTRY.csv, where its status is
+// `pilot`, listed alongside components/OwnerDigestCard.jsx. Not being
+// reachable from App.js is the intended state for a pilot surface, not dead
+// code, so do not delete it. backend/tests/test_trust_workflow_tw0_tw1.py
+// reads this file to hold the claims boundary for owner media.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Image, Plus, RefreshCw, Search, Upload } from "lucide-react";
 import { toast } from "sonner";
@@ -78,7 +84,7 @@ export default function OwnerUpdates() {
         <div className="flex items-start gap-3">
           <Upload className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
           <div className="text-[13px] text-equine-inkMuted leading-relaxed">
-            Media records are provider-required. This page tracks media URLs and owner-visibility metadata until live object storage credentials are configured.
+            Photos and video aren't switched on yet. For now this page keeps a record of each update and who can see it.
           </div>
         </div>
       </Card>

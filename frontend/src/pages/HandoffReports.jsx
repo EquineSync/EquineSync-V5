@@ -125,7 +125,7 @@ export default function HandoffReports() {
 
       <OperationalProofPanel
         proofKey="handoff"
-        title="Handoff Proof Snapshot"
+        title="About these handovers"
         testid="handoff-proof-snapshot"
       />
 
