@@ -15,6 +15,14 @@ export const dayLabel = (day) => {
   return date && !Number.isNaN(date.valueOf()) ? date.toLocaleDateString([], { dateStyle: "medium" }) : "date not recorded";
 };
 
+// Founder C33 (2 Nov): a skill or level is Achieved on one Secure assessment and Mastered on a second
+// day; the label names the status and its day, never a count.
+export const statusLabel = (row) => (row?.status === "mastered" ? `Mastered, ${dayLabel(row.mastered_on)}`
+  : row?.status === "achieved" ? `Achieved, ${dayLabel(row.achieved_on)}` : "Not yet");
+
+// The Eventing phases still short of the next status.
+export const phasesWaiting = (row) => (row?.status === "achieved" ? row.phases_not_yet_mastered : row?.phases_not_yet_achieved) || [];
+
 export const newRequestId = () => (globalThis.crypto?.randomUUID?.() || `ra-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
 // One request id per payload: resending the same save is a replay (never a second record), and an

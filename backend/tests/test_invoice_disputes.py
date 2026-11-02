@@ -310,6 +310,62 @@ def test_a_report_never_stays_held_for_want_of_its_review_or_after_a_withdrawal_
     asyncio.run(scenario(run, monkeypatch))
 
 
+def test_the_payer_adds_evidence_to_a_report_under_platform_review_until_the_review_closes(monkeypatch):
+    """Lead, 1 Nov: the platform sees it, nothing reopens, it is audited, and none is taken once the review closes."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "invoice_disputes")
+        await db.invoices.insert_one(_barn_invoice())
+        holder["actor"] = actors["guardian"]
+        report = (await c.post(PAYER, json=_open([{"index": 0, "amount_cents": 6000}], kind="unauthorized_payment_report"))).json()
+        dispute = (await c.post(PAYER, json=_open([{"index": 1, "amount_cents": 4000}]))).json()
+        holder["actor"] = actors["facility"]
+        for case in (report, dispute):
+            assert (await c.post(f"{BASE}/disputes/{case['id']}/close",
+                                 json={"outcome": "no_change", "note": "Card on file"})).status_code == 200
+        holder["actor"] = actors["guardian"]
+        added = await c.post(f"/api/billing/invoice-disputes/{report['id']}/evidence", json={"reference": "bank statement, 4 Oct"})
+        assert added.status_code == 200, added.text
+        assert (added.json()["status"], added.json()["closed_by_role"]) == ("resolved", "issuer")  # nothing reopens
+        assert added.json()["evidence"][-1]["reference"] == "bank statement, 4 Oct"
+        from core import audit  # the scenario replaces audit.record with a mock; the route's call is what counts
+        audited = [c.kwargs for c in audit.record.await_args_list if c.kwargs.get("action") == "invoice.dispute_evidence"]
+        assert [a["metadata"]["case_id"] for a in audited] == [report["id"]]
+        # An ordinary dispute has no review: once resolved it takes no more evidence.
+        assert (await c.post(f"/api/billing/invoice-disputes/{dispute['id']}/evidence",
+                             json={"reference": "late"})).status_code == 409
+        from tests.privileged_session_support import proven_verdict
+        holder["actor"] = {**actors["facility"], "id": "platform-1", "platform_role": "billing_admin",
+                           "_privileged_session": proven_verdict()}
+        claim = (await c.get(f"/api/platform/invoice-dispute-reviews/{report['id']}")).json()
+        assert claim["evidence"][-1]["reference"] == "bank statement, 4 Oct"
+        assert (await c.post(f"/api/platform/invoice-dispute-reviews/{report['id']}/close",
+                             json={"outcome": "no_change", "note": "Matched the saved card"})).status_code == 200
+        # A report the platform decided while it was still open, and one the payer withdrew under review,
+        # take no more evidence either.
+        decided = await _report_for(c, holder, actors, 0)
+        holder["actor"] = {**actors["facility"], "id": "platform-1", "platform_role": "billing_admin",
+                           "_privileged_session": proven_verdict()}
+        assert (await c.post(f"/api/platform/invoice-dispute-reviews/{decided['id']}/close",
+                             json={"outcome": "no_change", "note": "Matched"})).status_code == 200
+        withdrawn = await _report_for(c, holder, actors, 1)
+        holder["actor"] = actors["facility"]
+        assert (await c.post(f"{BASE}/disputes/{withdrawn['id']}/close",
+                             json={"outcome": "no_change", "note": "Card on file"})).status_code == 200
+        holder["actor"] = actors["guardian"]
+        assert (await c.post(f"/api/billing/invoice-disputes/{withdrawn['id']}/withdraw")).status_code == 200
+        for case in (report, decided, withdrawn):
+            assert (await c.post(f"/api/billing/invoice-disputes/{case['id']}/evidence",
+                                 json={"reference": "too late"})).status_code == 409, case["id"]
+    asyncio.run(scenario(run, monkeypatch))
+
+
+async def _report_for(c, holder, actors, line):
+    holder["actor"] = actors["guardian"]
+    opened = await c.post(PAYER, json=_open([{"index": line, "amount_cents": 1000}], kind="unauthorized_payment_report"))
+    assert opened.status_code == 200, opened.text
+    return opened.json()
+
+
 def test_the_payer_may_withdraw_and_lines_are_checked(monkeypatch):
     async def run(c, db, actors, holder):
         monkeypatch.setenv("FINANCE_FEATURES", "invoice_disputes")

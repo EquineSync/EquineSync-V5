@@ -24,7 +24,7 @@
       "source_bytes": 162104,
       "source_sha256": "550f5e34ee0a828d7941b1fe9bc58b34e5260d3f33a61532e6d0a0114e79a5cf",
       "conversion": {
-        "method": "WOFF2 compression only, transform_tables=set(); recalcBBoxes=False; recalcTimestamp=False",
+        "method": "WOFF2 compression only, fontTools default table transformation (glyf and loca transformed); recalcBBoxes=False; recalcTimestamp=False",
         "all_original_tables_preserved": true,
         "comparison_ignores_only": "head.checkSumAdjustment bytes 8-11 and WOFF2-required head.flags bit 11",
         "metadata_before_after_equal": true,
@@ -68,7 +68,7 @@
       "source_bytes": 176300,
       "source_sha256": "dfff1619f8f6871c6372f8855b67211f9a73b4e93d45aca868cd8f46a48622de",
       "conversion": {
-        "method": "WOFF2 compression only, transform_tables=set(); recalcBBoxes=False; recalcTimestamp=False",
+        "method": "WOFF2 compression only, fontTools default table transformation (glyf and loca transformed); recalcBBoxes=False; recalcTimestamp=False",
         "all_original_tables_preserved": true,
         "comparison_ignores_only": "head.checkSumAdjustment bytes 8-11 and WOFF2-required head.flags bit 11",
         "metadata_before_after_equal": true,
@@ -112,7 +112,7 @@
       "source_bytes": 112160,
       "source_sha256": "0d543665bd869819ffd7d46608804e245497ba835960832d44be89e561b0c717",
       "conversion": {
-        "method": "WOFF2 compression only, transform_tables=set(); recalcBBoxes=False; recalcTimestamp=False",
+        "method": "WOFF2 compression only, fontTools default table transformation (glyf and loca transformed); recalcBBoxes=False; recalcTimestamp=False",
         "all_original_tables_preserved": true,
         "comparison_ignores_only": "head.checkSumAdjustment bytes 8-11 and WOFF2-required head.flags bit 11",
         "metadata_before_after_equal": true,
@@ -150,7 +150,7 @@
       "source_bytes": 112608,
       "source_sha256": "6a9b0c88764dcf6c094653e3c28da045fcebca48734254afdcbfec46b9ab4fcd",
       "conversion": {
-        "method": "WOFF2 compression only, transform_tables=set(); recalcBBoxes=False; recalcTimestamp=False",
+        "method": "WOFF2 compression only, fontTools default table transformation (glyf and loca transformed); recalcBBoxes=False; recalcTimestamp=False",
         "all_original_tables_preserved": true,
         "comparison_ignores_only": "head.checkSumAdjustment bytes 8-11 and WOFF2-required head.flags bit 11",
         "metadata_before_after_equal": true,

@@ -17,6 +17,7 @@ ACCOUNT_CREDIT = "account_credit"  # FF-14-R006: payer-to-trainer account credit
 CHARGEBACKS = "chargebacks"  # FF-34-R005: non-subscription charge.dispute.* recorded as cases
 INVOICE_DISPUTES = "invoice_disputes"  # FF-34-R005 C2: payer disputes on barn/trainer invoices
 PAYMENT_RECOVERY = "payment_recovery"  # FF-34-R006: reminders on days 1, 4 and 10 after a failed payment
+BARN_CREDIT = "barn_credit"  # FF-34-R004: an overpayment stays the payer's credit with the barn
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

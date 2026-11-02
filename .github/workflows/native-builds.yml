@@ -68,9 +68,24 @@ jobs:
 
       - name: iOS simulator build
         run: |
+          set -o pipefail
+          # Xcode 26: dictation uses SpeechAnalyzer (iOS 26 SDK), and the embedded watch app's icon
+          # catalog needs a watchOS simulator runtime, which 26.3 has on this image (26.0.1 doesn't).
+          sudo xcode-select -s /Applications/Xcode_26.3.app
           xcodebuild -version
+          # The Firebase iOS config is gitignored (project config, added on the founder's Mac). An unsigned
+          # simulator build only needs the file to exist, so CI writes a placeholder when it's absent. The
+          # simulator app built with it is RF16 build evidence only: Firebase rejects the placeholder at launch,
+          # so it may not open, and it can't receive push. The package step leaves the file out.
+          F=ios/App/App/GoogleService-Info.plist
+          if [ ! -f "$F" ]; then
+            plutil -create xml1 "$F"
+            plutil -insert BUNDLE_ID -string com.equinesync.app "$F"
+            plutil -insert PROJECT_ID -string ci-placeholder "$F"
+          fi
+          # No -sdk: it would force the embedded watch app onto the iOS SDK (FF-48-R004).
           xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO build | tail -n 40
 
       - name: Android debug build
