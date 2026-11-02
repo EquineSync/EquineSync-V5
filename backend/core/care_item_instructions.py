@@ -161,10 +161,11 @@ async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str) -> List[str
     """The barn's horses this person is a verified guardian for (guardian_of_minor_owner): owned, directly or
     through an owner record (in any barn), by a minor this person holds an active guardian link to. The minor is
     found as the message path finds them: any user field on the student profile (issue-login writes
-    linked_user_id) or a user account carrying the profile's id."""
+    linked_user_id), a user account carrying the profile's id, or a rider row carrying it
+    (minor_communication's rider fields)."""
     from core import leasee_grants as owners
     from core import minor_safety
-    from core.minor_communication import _STUDENT_USER_FIELDS
+    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
     uid = user.get("id")
     if not uid or not barn_id:
         return []
@@ -179,6 +180,10 @@ async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str) -> List[str
         minors |= {profile.get(f) for f in _STUDENT_USER_FIELDS if isinstance(profile.get(f), str) and profile.get(f)}
     minors |= {u.get("id") for u in await db.users.find(
         {"student_profile_id": {"$in": student_ids}}, {"_id": 0, "id": 1}).to_list(500) if u.get("id")}
+    riders = getattr(db, "riders", None)   # as minor_communication reads it: some test databases have none
+    if riders is not None:
+        for rider in await riders.find({"student_profile_id": {"$in": student_ids}}, {"_id": 0}).to_list(500):
+            minors |= {rider.get(f) for f in _RIDER_USER_FIELDS if isinstance(rider.get(f), str) and rider.get(f)}
     if not minors:
         return []
     names = sorted(minors)

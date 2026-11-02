@@ -24,6 +24,13 @@ Providers, 1 Nov 2026: care-group-visits-contract-for-providers-2026-11-01.md in
   manager's own request (``provider_visit_requests.is_owner_request``), which a group visit is not.
 * A late sign-up (after the sign-up deadline) is shown and stays unchecked until management reviews it. Nothing is
   charged, booked or included on its own.
+* Preparation is read, never kept here: for each checked horse, the provider's visit-prep list for the visit's day
+  (``provider_visit_prep.list_for_horse``), its items, assignees and outcomes, with missing arrangements shown (no
+  list, or a task without an assignee or an outcome). Management with ``health:read`` reads it.
+* Care's own notices cover only its own steps, in-app only: the sign-up opening, to the owner side of each horse on
+  the roster (never a minor; a minor owner's standing guardians), and a late sign-up waiting for review, to the
+  barn's management. Every notice about the visit itself comes from Providers. A delivered notice never means the
+  provider has accepted.
 
 Behind ``CARE_GROUP_VISITS_ENABLED``; sending also needs Providers' visit requests switched on.
 """
@@ -41,7 +48,9 @@ from fastapi import HTTPException
 ENV = "CARE_GROUP_VISITS_ENABLED"
 COLLECTION = "care_group_visits"
 DRAFT, SENT, CANCELLED = "draft", "sent", "cancelled"
+NOTICE_CATEGORY = "care_group_visit"
 MAX_HORSES = 30   # provider_visit_requests / provider_visits.MAX_HORSES
+SETTLE_GRACE = timedelta(minutes=2)   # a younger reservation may still have Providers' create in flight
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{6,100}$")
 EDITABLE = ("provider_user_id", "category", "service", "timing", "location", "signup_deadline", "note")
 SENT_FIELDS = ("provider_user_id", "category", "service", "timing", "note")   # what Providers receives
@@ -100,6 +109,16 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index([("barn_id", 1), ("status", 1)], name="cgv_barn_status")
     await db[COLLECTION].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, sparse=True,
                                       name="cgv_barn_create_request")
+    # The owner side's horses are found by owner fields within the barn (_own_horse_ids). An equivalent index under
+    # another name, or our name on other options or keys (85, 86), is left as it is: the lookup still works, if
+    # without this index for 86.
+    from pymongo.errors import OperationFailure
+    try:
+        await db.horses.create_index([("barn_id", 1), ("owner_id", 1)], name="cgv_horses_barn_owner")
+    except OperationFailure as exc:
+        if exc.code not in (85, 86):
+            raise
+        logging.getLogger(__name__).info("horses barn/owner index already present (%s)", exc.code)
 
 
 def _fields(body: Dict[str, Any], *, partial: bool) -> Dict[str, Any]:
@@ -356,6 +375,8 @@ async def sign_up(db, user: Dict[str, Any], barn_id: str, gid: str, horse_id: st
              "added_at": _now().isoformat(), "late": late, "review": None}
     roster.append(entry)
     saved = await _write(db, row, {"roster": roster}, _change(user, "signed_up", None, dict(entry)))
+    if late:
+        await _tell_management_late(db, user, saved, horse)
     access = await _provider_access(db, saved, [horse_id])
     return {"group_visit": owner_view(saved, [horse_id], access), "late": late}
 
@@ -382,15 +403,20 @@ async def _note(db, user: Dict[str, Any], gid: str, action: str, after: Dict[str
                                                   "$push": {"history": _change(user, action, None, after)}})
 
 
-async def _clear_pending(db, gid: str, n: int) -> None:
-    """Clear a send's reservation (bookkeeping: the version, which edits compare, does not move)."""
-    await db[COLLECTION].update_one({"id": gid, "pending_send.version": n}, {"$set": {"pending_send": None}})
-
-
-async def _note_request(db, gid: str, n: int, request_id: str) -> None:
-    """Keep the made request's id on the reservation at once, so finishing it later reads it back by id."""
+async def _clear_pending(db, gid: str, n: int, *, bump: bool = True) -> None:
+    """Clear a send's reservation. The version moves, so a write built on the row from before the clear loses its
+    compare-and-set; only a send clearing its own refused create (nothing was made) leaves it, so an edit made
+    next by the same person still holds."""
     await db[COLLECTION].update_one({"id": gid, "pending_send.version": n},
-                                    {"$set": {"pending_send.request_id": request_id}})
+                                    {"$set": {"pending_send": None}, **({"$inc": {"version": 1}} if bump else {})})
+
+
+async def _note_request(db, gid: str, n: int, request_id: str) -> bool:
+    """Keep the made request's id on the reservation at once, so finishing it later reads it back by id. False when
+    the reservation is no longer this send's (someone settled or replaced it meanwhile)."""
+    result = await db[COLLECTION].update_one({"id": gid, "pending_send.version": n},
+                                             {"$set": {"pending_send.request_id": request_id}})
+    return result.matched_count == 1
 
 
 def _check_respond_by(value: Any, max_days: int) -> None:
@@ -454,13 +480,14 @@ async def _withdraw_earlier(db, user: Dict[str, Any], gid: str, earlier: Optiona
 
 
 async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any]) -> Dict[str, Any]:
-    """Finish a send that was reserved but never recorded (a restart, or a send still in flight). The made
-    request is read back by its id (Providers' get, for any current management of the barn); a send stopped before
-    its id was kept asks Providers again under its own operation id, which returns the one made or makes it now.
-    It is then recorded like any send. A request already withdrawn or closed is used up and the reservation is
-    cleared. If Providers refuses the replay (it checks who is asking before it finds the operation), the
-    reservation stays and the group waits, since a request may still be open, until its reply date has passed; it
-    then moves to ``unsettled_sends`` for management to check with the provider, and the group carries on."""
+    """Finish a send that was reserved but never recorded (a restart, or a send still in flight). The made request
+    is read back by its id (Providers' get) or, for a send stopped before its id was kept, found by its operation id
+    (Providers' get_by_operation, for any current management of the barn), and kept only when it is this group's
+    own (its source names this group visit). It is then recorded like any send, so a cancel that follows withdraws
+    it. When the barn holds no request under that operation id, nothing was made and the reservation is cleared; a
+    request already withdrawn or closed is used up and cleared too. Only when the lookup cannot run does a send or
+    cancel wait (409) until the reply date; after it, the attempt moves to ``unsettled_sends`` for management to
+    check with the provider."""
     from core import provider_visit_requests as pvr
     pending = row.get("pending_send")
     if not pending:
@@ -469,31 +496,17 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
     if pending.get("request_id"):
         made = await _request_state(db, user, {"request_id": pending["request_id"]})
     else:
+        operation_id = (pending.get("request") or {}).get("operation_id")
         try:
-            made = await pvr.create(db, user, pending["request"])
-            await _note_request(db, row["id"], n, made["id"])
+            made = await pvr.get_by_operation(db, user, barn_id, operation_id)
         except HTTPException:
-            respond_by = (pending.get("request") or {}).get("respond_by")
-            try:
-                over = datetime.fromisoformat(respond_by) <= _now()
-            except (TypeError, ValueError):
-                over = True   # never a valid reply date (checked before reserving), so never made
-            if not over:
-                raise _bad("A send is still being finished; try again shortly, or after its reply date.", 409,
-                           "group_visit_send_unsettled")
-            # Past its reply date an open request has lapsed, but one the provider accepted stands, and Care cannot
-            # find it without its id. The attempt is kept on the row for management to check with the provider,
-            # never silently dropped, and the group carries on.
-            await db[COLLECTION].update_one(
-                {"id": row["id"], "pending_send.version": n},
-                {"$set": {"pending_send": None},
-                 "$push": {"unsettled_sends": {"version": n, "operation_id": pending["request"].get("operation_id"),
-                                               "horse_ids": pending["request"].get("horse_ids"),
-                                               "noted_at": _now().isoformat()},
-                           "history": _change(user, "send_unconfirmed", None,
-                                              {"version": n,
-                                               "operation_id": pending["request"].get("operation_id")})}})
-            return await _load(db, barn_id, row["id"])
+            return await _unsettled(db, user, barn_id, row, pending)
+        if made and made.get("source") != {"kind": "care_group_visit", "id": row["id"]}:
+            made = None   # another request under that id is not this group's send
+        if made:
+            await _note_request(db, row["id"], n, made["id"])
+        elif _recent(pending):   # Providers' create may not have landed yet: never clear it from under the sender
+            raise _bad("A send is still being made; try again in a moment.", 409, "group_visit_send_unsettled")
     if not made or _used_up(made):
         await _clear_pending(db, row["id"], n)
         return await _load(db, barn_id, row["id"])
@@ -504,6 +517,40 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
     except HTTPException as exc:
         if _code(exc) not in ("group_visit_changed", "group_visit_planned"):
             raise
+    return await _load(db, barn_id, row["id"])
+
+
+def _recent(pending: Dict[str, Any]) -> bool:
+    """Whether a reservation is young enough that its create may still be in flight (an unreadable time counts as
+    old: a reservation always carries one)."""
+    try:
+        return _now() - datetime.fromisoformat(pending.get("reserved_at") or "") < SETTLE_GRACE
+    except (TypeError, ValueError):
+        return False
+
+
+async def _unsettled(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any],
+                     pending: Dict[str, Any]) -> Dict[str, Any]:
+    """The lookup could not run for this person. Until the reply date a request may still be open, so the group
+    waits; after it, an open request has lapsed but an accepted one stands, so the attempt is kept on the row for
+    management to check with the provider, never silently dropped, and the group carries on."""
+    n = pending["version"]
+    respond_by = (pending.get("request") or {}).get("respond_by")
+    try:
+        over = datetime.fromisoformat(respond_by) <= _now()
+    except (TypeError, ValueError):
+        over = True   # never a valid reply date (checked before reserving), so never made
+    if not over:
+        raise _bad("A send is still being finished and cannot be confirmed for you now; try again later, or after "
+                   "its reply date.", 409, "group_visit_send_unsettled")
+    await db[COLLECTION].update_one(
+        {"id": row["id"], "pending_send.version": n},
+        {"$set": {"pending_send": None},
+         "$push": {"unsettled_sends": {"version": n, "operation_id": pending["request"].get("operation_id"),
+                                       "horse_ids": pending["request"].get("horse_ids"),
+                                       "noted_at": _now().isoformat()},
+                   "history": _change(user, "send_unconfirmed", None,
+                                      {"version": n, "operation_id": pending["request"].get("operation_id")})}})
     return await _load(db, barn_id, row["id"])
 
 
@@ -557,16 +604,25 @@ async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str,
     _check_respond_by((body or {}).get("respond_by"), pvr.MAX_RESPOND_DAYS)   # before anything is reserved
     reserved = await db[COLLECTION].update_one(   # one send at a time; the version edits compare stays put
         {"id": row["id"], "version": row["version"], "pending_send": None},
-        {"$set": {"pending_send": {"version": n, "request": request, "entry": entry, "earlier": earlier}},
+        {"$set": {"pending_send": {"version": n, "request": request, "entry": entry, "earlier": earlier,
+                                   "reserved_at": _now().isoformat()}},
          "$max": {"op_seq": n}})
     if reserved.matched_count != 1:
         raise _bad("The group visit changed meanwhile; reload it.", 409, "group_visit_changed")
     try:
         made = await pvr.create(db, user, request)
     except HTTPException:
-        await _clear_pending(db, row["id"], n)   # refused before anything was made
+        await _clear_pending(db, row["id"], n, bump=False)   # refused before anything was made
         raise
-    await _note_request(db, row["id"], n, made["id"])
+    if not await _note_request(db, row["id"], n, made["id"]):
+        settled = await _load(db, barn_id, gid)
+        if settled.get("request_id") == made["id"] and settled.get("status") == SENT:   # someone recorded it for us
+            return {"group_visit": settled, "request": made, "not_sent": not_sent}
+        # The reservation was cleared and replaced while this create was in flight: this request is not the group's.
+        await _take_back(db, user, made["id"])
+        await _note(db, user, gid, "send_taken_back", {"request_id": made["id"], "version": n})
+        raise _bad("The group visit changed meanwhile; this request was withdrawn. Reload it.", 409,
+                   "group_visit_changed")
     if _used_up(made):   # finished and taken back meanwhile by someone settling this same send
         await _clear_pending(db, row["id"], n)
         raise _bad("The group visit changed meanwhile; reload it.", 409, "group_visit_changed")
@@ -597,10 +653,19 @@ async def _record_send(db, user: Dict[str, Any], barn_id: str, gid: str, row: Di
             return await _load(db, barn_id, gid)
         if fresh.get("status") == CANCELLED or fresh.get("send_version", 0) > n:
             break
+        superseded = fresh.get("request_id") if fresh.get("request_id") not in (None, request_id, withdrew) \
+            and fresh.get("send_version", 0) < n else None
+        if superseded:   # an older version recorded meanwhile: never left open behind this one
+            if await _take_back(db, user, superseded) is not None:   # the provider planned that one: it stands
+                await _take_back(db, user, request_id)
+                await _clear_pending(db, gid, n)
+                await _note(db, user, gid, "send_taken_back", {"request_id": request_id, "version": n})
+                raise _planned_meanwhile()
+            withdrew = withdrew or superseded
         requests = [dict(r) for r in fresh.get("requests") or []]
         for r in requests:
-            if withdrew and r.get("request_id") == withdrew:
-                r["withdrawn_at"] = entry["sent_at"]
+            if r.get("request_id") in (withdrew, superseded) and r.get("request_id"):
+                r.setdefault("withdrawn_at", entry["sent_at"])
         requests.append(entry)
         after = {**fresh, "status": SENT, "requests": requests}
         try:
@@ -687,6 +752,18 @@ async def _link_visit(db, row: Dict[str, Any], visit_id: str) -> bool:
     return result.modified_count == 1
 
 
+async def _note_closed(db, row: Dict[str, Any], state: Optional[Dict[str, Any]]) -> None:
+    """Remember that the current request was declined or withdrawn: stored, final, so the management list stops
+    reading it from Providers (bookkeeping; no version change). "expired" is not stored by Providers (it is worked
+    out from the reply date, and an accept begun before it can still land), so it is read again."""
+    if row.get("request_id") and state and state.get("status") in ("declined", "withdrawn") \
+            and not state.get("visit_id") \
+            and (row.get("request_closed") or {}).get("request_id") != row["request_id"]:
+        await db[COLLECTION].update_one({"id": row["id"], "request_id": row["request_id"]},
+                                        {"$set": {"request_closed": {"request_id": row["request_id"],
+                                                                     "status": state.get("status")}}})
+
+
 def _sent_ids(row: Dict[str, Any]) -> List[str]:
     last = _last_sent(row)
     return list(last.get("horse_ids") or []) if last and row.get("status") == SENT else []
@@ -705,13 +782,14 @@ async def management_view(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict
     planned = bool(state and state.get("visit_id"))
     if planned and row.get("visit_id") != state["visit_id"] and await _link_visit(db, row, state["visit_id"]):
         out.update(_linked(row, state["visit_id"]))
+    await _note_closed(db, row, state)
     access = await _provider_access(db, row, [r["horse_id"] for r in row.get("roster") or []])
     sent = _sent_ids(row)
     out["roster"] = [{**r, "provider_access": access.get(r["horse_id"], False), "on_request": r["horse_id"] in sent}
                      for r in row.get("roster") or []]
     if planned:
         first = sent[0] if sent else None
-        horse = await db.horses.find_one({"id": first}, {"_id": 0}) if first else None
+        horse = await db.horses.find_one({"id": first, "barn_id": row["barn_id"]}, {"_id": 0}) if first else None
         out["visit"] = await _visit_timing(db, horse, state["visit_id"], owner=False) if horse else None
     elif row.get("status") == SENT and sorted(h for h in _checked(row) if access.get(h)) != sorted(sent):
         out["resend_needed"] = True   # a grant given or taken since the send changes who would go
@@ -732,9 +810,24 @@ def owner_view(row: Dict[str, Any], horse_ids: List[str], access: Optional[Dict[
 
 
 async def _own_horse_ids(db, user: Dict[str, Any], barn_id: str) -> List[str]:
+    """The barn's horses this person is on the owner side of, found from the person: horses naming them or an owner
+    record linking them, and a minor owner's horses through a standing guardian link (guardian_horse_ids), each
+    confirmed by Care's owner-side rule. Never a scan of every horse in the barn."""
     from core import care_item_instructions as cii
-    rows = await db.horses.find({"barn_id": barn_id}, {"_id": 0}).to_list(2000)
-    return [h["id"] for h in rows if await cii.speaks_for_horse(db, user, h, barn_id)]
+    from core import leasee_grants as owners
+    uid = user.get("id")
+    if not uid or not barn_id:
+        return []
+    records = [r["id"] for r in await db.owners.find(
+        {"$or": [{f: uid} for f in ("user_id", "owner_user_id", "account_user_id", "linked_user_id", "user_ids")]},
+        {"_id": 0, "id": 1}).to_list(1000) if r.get("id")]
+    named = [uid, *records]
+    candidates = await db.horses.find(
+        {"barn_id": barn_id, "$or": [{f: {"$in": named}} for f in (*owners.OWNER_FIELDS, *owners.OWNER_LIST_FIELDS)]},
+        {"_id": 0}).to_list(1000)
+    mine = {h["id"] for h in candidates if await cii.speaks_for_horse(db, user, h, barn_id)}
+    mine |= set(await cii.guardian_horse_ids(db, user, barn_id))
+    return sorted(mine)
 
 
 async def _own_on_roster(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any]) -> List[str]:
@@ -750,7 +843,7 @@ async def _visit_for_owner(db, row: Dict[str, Any], mine: List[str]) -> Optional
     if not row.get("visit_id"):
         return None
     on_it = [h for h in _sent_ids(row) if h in mine]
-    horse = await db.horses.find_one({"id": on_it[0]}, {"_id": 0}) if on_it else None
+    horse = await db.horses.find_one({"id": on_it[0], "barn_id": row["barn_id"]}, {"_id": 0}) if on_it else None
     return await _visit_timing(db, horse, row["visit_id"], owner=True) if horse else None
 
 
@@ -775,10 +868,12 @@ async def list_for(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any
         rows = await db[COLLECTION].find({"barn_id": barn_id}, {"_id": 0, "create_request_id": 0}) \
             .sort("created_at", -1).to_list(200)
         for row in rows:
-            if row.get("status") == SENT and row.get("request_id") and not row.get("visit_id"):
+            closed = (row.get("request_closed") or {}).get("request_id") == row.get("request_id")
+            if row.get("status") == SENT and row.get("request_id") and not row.get("visit_id") and not closed:
                 state = await _request_state(db, user, row)
                 if state and state.get("visit_id") and await _link_visit(db, row, state["visit_id"]):
                     row.update(_linked(row, state["visit_id"]))
+                await _note_closed(db, row, state)
         return rows
     mine = await _own_horse_ids(db, user, barn_id)
     if not mine:
@@ -787,3 +882,158 @@ async def list_for(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any
                                      {"_id": 0}).sort("created_at", -1).to_list(200)
     return [owner_view(r, mine) for r in rows if r.get("status") != CANCELLED or
             any(x.get("horse_id") in mine for x in r.get("roster") or [])]
+
+
+# ---------------- preparation (FF-10-R005): read only ----------------
+
+async def _local_day(db, timing: Optional[Dict[str, Any]], barn_id: str) -> Optional[str]:
+    """The barn-local date a timing falls on: the day itself, or the day an exact time or a window starts."""
+    from core.barn_clock import barn_zone
+    timing = timing or {}
+    if timing.get("mode") == "day":
+        return timing.get("day")
+    start = timing.get("at") if timing.get("mode") == "exact" else timing.get("window_start")
+    try:
+        return datetime.fromisoformat(start).astimezone(await barn_zone(db, barn_id)).date().isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _prep_view(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Items, assignees and outcomes only: never a performer's note or the history of an answer."""
+    return {"id": entry.get("id"), "day": entry.get("day"), "template_name": entry.get("template_name"),
+            "tasks": [{k: t.get(k) for k in ("key", "label", "assignee_user_id", "outcome", "recorded_at")}
+                      for t in entry.get("tasks") or []],
+            "readiness": [{k: r.get(k) for k in ("key", "label", "answer")} for r in entry.get("readiness") or []],
+            "reminders": [{k: r.get(k) for k in ("key", "label")} for r in entry.get("reminders") or []]}
+
+
+async def prep(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict[str, Any]:
+    """For each checked horse, the provider's visit-prep list for the visit's day (the planned visit's day once the
+    provider has planned it), read through Providers' ``list_for_horse``, with what is missing: no list, or a task
+    without an assignee or an outcome. Management with ``health:read`` in the barn; nothing here records on a list."""
+    from core import provider_visit_prep as pvp
+    from core.permissions import has_capability
+    _require_management(user, barn_id)
+    if not has_capability(user, "health:read"):
+        raise HTTPException(403, "Reading visit preparation needs health:read.")
+    row = await _load(db, barn_id, gid)
+    state = await _request_state(db, user, row)
+    if state and state.get("visit_id") and row.get("visit_id") != state["visit_id"]:
+        await _link_visit(db, row, state["visit_id"])
+        row = {**row, "visit_id": state["visit_id"]}
+    timing = row.get("timing")
+    if row.get("visit_id"):
+        first = next(iter(_sent_ids(row)), None)
+        horse = await db.horses.find_one({"id": first, "barn_id": barn_id}, {"_id": 0}) if first else None
+        visit = await _visit_timing(db, horse, row["visit_id"], owner=False) if horse else None
+        timing = (visit or {}).get("timing") or timing
+    day = await _local_day(db, timing, barn_id)
+    available = pvp.enabled()
+    ids = _checked(row)
+    horses = {h["id"]: h for h in await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id},
+                                                       {"_id": 0}).to_list(MAX_HORSES)}
+    out = []
+    for hid in ids:
+        horse = horses.get(hid)
+        if not horse:
+            continue
+        lists: List[Dict[str, Any]] = []
+        missing: List[Dict[str, Any]] = []
+        if available and day:
+            lists = [_prep_view(e) for e in await pvp.list_for_horse(db, horse)
+                     if e.get("day") == day and (e.get("professional") or {}).get("user_id") == row["provider_user_id"]]
+            if not lists:
+                missing.append({"kind": "no_list"})
+            for entry in lists:
+                for task in entry["tasks"]:
+                    if not task.get("assignee_user_id") or not task.get("outcome"):
+                        missing.append({"kind": "task_unassigned" if not task.get("assignee_user_id") else "task_open",
+                                        "list_id": entry["id"], "key": task["key"], "label": task["label"]})
+        out.append({"horse_id": hid, "horse_name": horse.get("name"), "lists": lists, "missing": missing})
+    return {"group_visit_id": gid, "day": day, "prep_available": available, "horses": out}
+
+
+# ---------------- Care's own notices (FF-10-R006): in-app only ----------------
+
+async def _notify(db, row: Dict[str, Any], event: str, horse: Dict[str, Any], recipients: List[str], title: str,
+                  summary: str, link: str) -> int:
+    """One in-app notice per recipient, horse and event on this group visit (a retry writes nothing new). Never
+    raises: the step it describes already stands."""
+    from pymongo.errors import DuplicateKeyError
+    written = 0
+    try:
+        stamp = _now().isoformat()
+        for uid in recipients:
+            nid = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{row['id']}|{event}|{horse['id']}|{uid}").hex
+            try:
+                await db.notifications.insert_one({
+                    "_id": nid, "id": nid, "user_id": uid, "event_id": row["id"],
+                    "event_type": f"{NOTICE_CATEGORY}.{event}", "category": NOTICE_CATEGORY,
+                    "title": title[:200], "summary": summary[:200], "link": link, "link_label": "Open group visit",
+                    "task_id": None, "subject_horse_ids": [horse["id"]], "occurred_at": stamp, "read_at": None,
+                    "created_at": stamp})
+                written += 1
+            except DuplicateKeyError:
+                continue   # told already
+    except Exception:  # noqa: BLE001 - the step stands; the missing notice is logged
+        logging.getLogger(__name__).exception("Group visit notice %s for %s failed", event, row.get("id"))
+    return written
+
+
+async def _provider_name(db, row: Dict[str, Any]) -> str:
+    pid = row.get("provider_user_id")
+    provider = await db.users.find_one({"id": pid}, {"_id": 0, "full_name": 1}) if isinstance(pid, str) else None
+    return (provider or {}).get("full_name") or "the provider"
+
+
+async def open_sign_up(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict[str, Any]:
+    """Management opens sign-up: the owner side of each horse on the roster is told in-app (a minor owner's standing
+    guardians, never the minor; Providers' shared ``deciders`` read). Opening again tells only those not told yet,
+    such as the owners of horses added since. No email and no reminder cadence."""
+    from core.provider_dormancy import deciders
+    _require_management(user, barn_id)
+    row = await _load(db, barn_id, gid)
+    if row.get("status") != DRAFT:
+        raise _bad("Sign-up is closed: the barn has sent this group visit.", 409, "group_visit_signup_closed")
+    deadline = row.get("signup_deadline")
+    if deadline and datetime.fromisoformat(deadline) <= _now():
+        raise _bad("The sign-up deadline has passed; move it or clear it before opening sign-up.", 409,
+                   "group_visit_signup_deadline_passed")
+    saved = await _write(db, row, {"signup_opened_at": row.get("signup_opened_at") or _now().isoformat()},
+                         _change(user, "signup_opened", None, {"horse_ids": [r["horse_id"] for r in row.get("roster") or []]}))
+    ids = [r["horse_id"] for r in saved.get("roster") or []]
+    horses = await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id}, {"_id": 0}).to_list(MAX_HORSES)
+    provider = await _provider_name(db, saved)
+    from core.barn_clock import barn_zone
+    when = "There is no sign-up deadline."
+    if deadline:
+        local = datetime.fromisoformat(deadline).astimezone(await barn_zone(db, barn_id))
+        clock = f"{local.hour % 12 or 12}:{local.minute:02d} {'pm' if local.hour >= 12 else 'am'}"
+        when = f"Sign-up closes {local.strftime('%b')} {local.day}, {clock}."
+    told = 0
+    for horse in horses:
+        people = [uid for uid in (await deciders(db, horse)) if uid != user.get("id")]
+        told += await _notify(db, saved, "signup_opened", horse, people,
+                              f"Group visit: {saved['service']}",
+                              f"{horse.get('name') or 'Your horse'} is on the barn's {saved['category']} visit with "
+                              f"{provider}. {when} Add what it needs on the group visit.",
+                              f"/owner/group-visits/{saved['id']}")
+    return {"group_visit": saved, "told": told}
+
+
+async def _tell_management_late(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[str, Any]) -> int:
+    """A late sign-up waits for review: the barn's management is told in-app (not the person who signed up)."""
+    from core import barn_scope
+    from core.message_recipients import members
+    try:
+        people = await members(db, row["barn_id"], named_ids=[], care_roles=[])
+    except Exception:  # noqa: BLE001 - the sign-up stands; the missing notice is logged
+        logging.getLogger(__name__).exception("Group visit late notice recipients for %s failed", row.get("id"))
+        return 0
+    recipients = [uid for uid, person in people.items()
+                  if uid != user.get("id") and barn_scope.is_barn_management(person)]
+    return await _notify(db, row, "late_signup", horse, recipients,
+                         f"Late sign-up: {row['service']}",
+                         f"{horse.get('name') or 'A horse'} was signed up after the deadline. It stays off the visit "
+                         f"until you review it.", f"/care/group-visits/{row['id']}")

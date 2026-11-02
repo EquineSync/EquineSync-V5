@@ -511,26 +511,187 @@ def test_an_earlier_version_planned_between_create_and_withdraw_takes_the_new_on
     run(db, steps)
 
 
-def test_a_send_stopped_before_its_request_id_was_kept_waits_for_a_manager_providers_will_answer(on, db,
-                                                                                                monkeypatch):
+async def _stopped_before_id(mdb, monkeypatch, gid):
+    """A send whose request Providers made, stopped before Care kept the request id (a restart)."""
+    async def restart(*_a, **_k):
+        raise RuntimeError("worker restarted")
+    monkeypatch.setattr(gv, "_note_request", restart)
+    with pytest.raises(RuntimeError):
+        await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+    monkeypatch.setattr(gv, "_note_request", _REAL_NOTE_REQUEST)
+    assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 1
+
+
+_REAL_NOTE_REQUEST = gv._note_request
+
+
+async def _open(mdb, gid):
+    return await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"})
+
+
+def test_a_cancel_finds_a_send_stopped_before_its_id_was_kept_and_withdraws_it(on, db, monkeypatch):
     async def steps(as_, mdb):
         gid = await _group(as_, "gv-h3")   # only the other manager's own horse
-
-        async def restart(*_a, **_k):
-            raise RuntimeError("worker restarted")
-        monkeypatch.setattr(gv, "_note_request", restart)
-        with pytest.raises(RuntimeError):
-            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
-        monkeypatch.undo()
-        monkeypatch.setenv(gv.ENV, "1")
-        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
-        # Providers refuses that manager's replay (their own horse): the reservation stays, nothing is cancelled.
+        await _stopped_before_id(mdb, monkeypatch, gid)
+        # Even the manager who owns every horse on it finds it by its operation id (Providers' get_by_operation).
         r = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
-        assert r.status_code == 409 and r.json()["detail"]["code"] == "group_visit_send_unsettled"
-        assert (await mdb.care_group_visits.find_one({"id": gid}))["pending_send"]["version"] == 1
-        done = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
-        assert done.status_code == 200 and done.json()["group_visit"]["status"] == "cancelled"
-        assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 0
+        assert r.status_code == 200 and r.json()["group_visit"]["status"] == "cancelled"
+        assert await _open(mdb, gid) == 0
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["pending_send"] is None and not row.get("unsettled_sends")
+        assert [x["version"] for x in row["requests"]] == [1]   # recorded, then withdrawn by the cancel
+    run(db, steps)
+
+
+def test_a_send_stopped_before_its_id_was_kept_is_recorded_by_the_next_send(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="next")
+        await _stopped_before_id(mdb, monkeypatch, gid)
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        assert r.status_code == 200, r.text
+        assert r.json()["group_visit"]["pending_send"] is None and r.json()["group_visit"]["send_version"] == 1
+        assert await _open(mdb, gid) == 1   # the one request, kept
+    run(db, steps)
+
+
+def test_a_sole_manager_or_a_moved_horse_still_ends_with_nothing_open(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        sole = await _group(as_, "gv-h3", key="sole")
+        await _stopped_before_id(mdb, monkeypatch, sole)
+        await mdb.users.update_one({"id": MANAGER}, {"$set": {"role": "horse_owner"}})
+        await mdb.account_memberships.update_one({"user_id": MANAGER}, {"$set": {"role": "horse_owner"}})
+        done = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{sole}/cancel", json={})
+        assert done.status_code == 200 and await _open(mdb, sole) == 0
+        moved = await _group(as_, "gv-h2", key="moved")
+        await mdb.users.update_one({"id": MANAGER}, {"$set": {"role": "barn_manager"}})
+        await mdb.account_memberships.update_one({"user_id": MANAGER}, {"$set": {"role": "barn_manager"}})
+        await _stopped_before_id(mdb, monkeypatch, moved)
+        await mdb.horses.update_one({"id": "gv-h2"}, {"$set": {"barn_id": BARN2}})
+        gone = await as_(MANAGER, "post", f"/api/care/group-visits/{moved}/cancel", json={})
+        assert gone.status_code == 200 and await _open(mdb, moved) == 0
+    run(db, steps)
+
+
+OTHER = {"id": MGR_OWNER, "role": "barn_manager", "barn_id": BARN, "full_name": "Mgr Owner"}
+
+
+def _before_create(monkeypatch, meanwhile):
+    """Run ``meanwhile`` once while a send's Providers create is in flight, before it has inserted anything."""
+    from core import provider_visit_requests as pvr
+    real, fired = pvr.create, []
+
+    async def slow(db_, user_, body_):
+        if not fired:
+            fired.append(True)
+            await meanwhile(db_)
+        return await real(db_, user_, body_)
+    monkeypatch.setattr(pvr, "create", slow)
+
+
+def test_a_settle_never_clears_a_send_whose_create_is_still_in_flight(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="inflight")
+        seen = []
+
+        async def b_sends(db_):   # manager B, while A's create has not landed
+            try:
+                await gv.send(db_, OTHER, BARN, gid, {"respond_by": later(days=3)})
+            except Exception as exc:   # noqa: BLE001 - recorded for the assertion
+                seen.append(getattr(exc, "detail", exc))
+        _before_create(monkeypatch, b_sends)
+        a = await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        assert seen and seen[0]["code"] == "group_visit_send_unsettled"   # B waited, cleared nothing
+        open_ = await mdb.provider_visit_requests.find({"source.id": gid, "status": "open"}, {"_id": 0}).to_list(5)
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert [r["id"] for r in open_] == [row["request_id"]] == [a["request"]["id"]]
+    run(db, steps)
+
+
+def test_a_stale_reservation_cleared_while_its_create_lands_late_leaves_only_the_recorded_request(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="stale")
+
+        async def b_sends(db_):   # A's reservation looks abandoned; B clears it and sends the next version
+            await db_.care_group_visits.update_one({"id": gid},
+                                                   {"$set": {"pending_send.reserved_at": earlier(minutes=5)}})
+            await gv.send(db_, OTHER, BARN, gid, {"respond_by": later(days=3)})
+        _before_create(monkeypatch, b_sends)
+        with pytest.raises(Exception) as late:   # A's create lands after B recorded: A takes its own back
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        assert late.value.detail["code"] == "group_visit_changed"
+        open_ = await mdb.provider_visit_requests.find({"source.id": gid, "status": "open"}, {"_id": 0}).to_list(5)
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert len(open_) == 1 and open_[0]["id"] == row["request_id"] and row["send_version"] == 2
+    run(db, steps)
+
+
+def test_a_late_create_never_wipes_the_reservation_of_the_send_that_replaced_it(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="wipe")
+        real, tasks = pvr.create, []
+        b_in_create, release = asyncio.Event(), asyncio.Event()
+
+        async def create(db_, user_, body_):
+            op = body_["operation_id"]
+            if op.endswith("-v1") and not tasks:   # A in flight: its reservation looks stale, B takes over
+                await db_.care_group_visits.update_one({"id": gid},
+                                                       {"$set": {"pending_send.reserved_at": earlier(minutes=5)}})
+                tasks.append(asyncio.create_task(gv.send(db_, OTHER, BARN, gid, {"respond_by": later(days=3)})))
+                await b_in_create.wait()
+            if op.endswith("-v2"):                  # B held inside its own create
+                b_in_create.set()
+                await release.wait()
+            return await real(db_, user_, body_)
+        monkeypatch.setattr(pvr, "create", create)
+        with pytest.raises(Exception) as late:
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        assert late.value.detail["code"] == "group_visit_changed"   # A took its own request back
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["pending_send"]["version"] == 2   # B's reservation is still there
+        release.set()
+        b = await tasks[0]
+        open_ = await mdb.provider_visit_requests.find({"source.id": gid, "status": "open"}, {"_id": 0}).to_list(5)
+        assert [r["id"] for r in open_] == [b["request"]["id"]]
+    run(db, steps)
+
+
+def test_an_older_version_recorded_while_a_newer_one_was_in_flight_is_withdrawn(on, db):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="overtaken")
+        before = await mdb.care_group_visits.find_one({"id": gid}, {"_id": 0})   # what B read: nothing sent yet
+        first = await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})   # A's v1 lands and records
+        # B's v2, made from the row it read before A recorded (so it had no earlier request to withdraw).
+        made = await pvr.create(mdb, OTHER, {
+            "horse_ids": ["gv-h1"], "category": before["category"], "service": before["service"],
+            "preferred_timing": before["timing"], "provider_user_id": before["provider_user_id"],
+            "respond_by": later(days=3), "note": before.get("note"), "operation_id": f"cgv-{gid}-v2",
+            "source": {"kind": "care_group_visit", "id": gid}})
+        entry = {**first["group_visit"]["requests"][0], "version": 2, "request_id": made["id"]}
+        saved = await gv._record_send(mdb, OTHER, BARN, gid, before, made["id"], 2, entry, None)
+        assert saved["request_id"] == made["id"] and saved["send_version"] == 2
+        assert (await mdb.provider_visit_requests.find_one({"id": first["request"]["id"]}))["status"] == "withdrawn"
+        assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 1
+        assert saved["requests"][0]["withdrawn_at"]
+    run(db, steps)
+
+
+def test_a_request_under_this_operation_id_that_is_not_this_groups_is_not_adopted(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="foreign")
+        await _stopped_before_id(mdb, monkeypatch, gid)
+        await mdb.provider_visit_requests.update_one({"source.id": gid},
+                                                     {"$set": {"source": {"kind": "care_group_visit", "id": "other"}}})
+        wait = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert wait.status_code == 409   # a young reservation might still be in flight
+        await mdb.care_group_visits.update_one({"id": gid}, {"$set": {"pending_send.reserved_at": earlier(minutes=5)}})
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert r.status_code == 200
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["pending_send"] is None and not row.get("requests")   # never recorded as this group's
+        foreign = await mdb.provider_visit_requests.find_one({"source.id": "other"})
+        assert foreign["status"] == "open"   # not this group's to withdraw
     run(db, steps)
 
 
@@ -545,21 +706,21 @@ def test_a_reply_date_providers_would_refuse_is_refused_before_anything_is_reser
     run(db, steps)
 
 
-def test_an_unconfirmed_send_past_its_reply_date_is_kept_on_the_row_and_the_group_carries_on(on, db, monkeypatch):
+def test_a_send_that_cannot_be_looked_up_waits_until_its_reply_date_then_is_kept_on_the_row(on, db, monkeypatch):
     async def steps(as_, mdb):
-        gid = await _group(as_, "gv-h3")
+        from fastapi import HTTPException
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="nolookup")
+        await _stopped_before_id(mdb, monkeypatch, gid)
 
-        async def restart(*_a, **_k):
-            raise RuntimeError("worker restarted")
-        monkeypatch.setattr(gv, "_note_request", restart)
-        with pytest.raises(RuntimeError):
-            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
-        monkeypatch.undo()
-        monkeypatch.setenv(gv.ENV, "1")
-        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+        async def cannot(*_a, **_k):
+            raise HTTPException(404, "Request not found")
+        monkeypatch.setattr(pvr, "get_by_operation", cannot)
+        wait = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert wait.status_code == 409 and wait.json()["detail"]["code"] == "group_visit_send_unsettled"
         await mdb.care_group_visits.update_one({"id": gid}, {"$set": {"pending_send.request.respond_by":
                                                                       earlier(hours=1)}})
-        r = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
         assert r.status_code == 200 and r.json()["group_visit"]["status"] == "cancelled"
         row = await mdb.care_group_visits.find_one({"id": gid})
         assert row["pending_send"] is None and row["unsettled_sends"][0]["operation_id"] == f"cgv-{gid}-v1"
@@ -605,14 +766,268 @@ def test_only_providers_not_found_means_no_request():
     asyncio.run(check())
 
 
+def _prep_list(db, lid, horse_id, day, items, provider=VET):
+    db.provider_visit_prep_lists.insert_one({
+        "id": lid, "provider_user_id": provider, "provider_name": "Vet", "horse_id": horse_id, "horse_name": horse_id,
+        "barn_id": BARN, "day": day, "status": "open", "template_name": "Before shots", "created_at": earlier(hours=1),
+        "items": items})
+
+
+def test_preparation_is_the_providers_list_for_the_visit_day_with_what_is_missing(on, db, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,visit_prep")
+    # An exact time early in the UTC morning is still the day before at the barn (America/Los_Angeles).
+    at = (datetime.now(timezone.utc) + timedelta(days=6)).replace(hour=3, minute=0, second=0, microsecond=0)
+    local_day = (at - timedelta(hours=8)).date().isoformat()
+    _prep_list(db, "pl-1", "gv-h1", local_day, [
+        {"key": "i1", "label": "Bring in", "kind": "task", "assignee_user_id": OWNER1, "outcome": "done",
+         "note": "typed by the owner"},
+        {"key": "i2", "label": "Clean feet", "kind": "task", "assignee_user_id": None, "outcome": None},
+        {"key": "i3", "label": "Coggins", "kind": "task", "assignee_user_id": MANAGER, "outcome": None},
+        {"key": "i4", "label": "Eaten?", "kind": "readiness", "answer": "yes"}])
+    _prep_list(db, "pl-other-day", "gv-h1", at.date().isoformat() if at.date().isoformat() != local_day else "2099-01-01",
+               [{"key": "i1", "label": "x", "kind": "task"}])
+    _prep_list(db, "pl-other-provider", "gv-h2", local_day, [{"key": "i1", "label": "x", "kind": "task"}],
+               provider="gv-someone-else")
+
+    async def steps(as_, mdb):
+        gid = (await _make(as_, timing={"mode": "exact", "at": at.isoformat()}, request_id="gv-prep"))["id"]
+        for hid in ("gv-h1", "gv-h2"):
+            await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/{hid}", json={})
+        r = await as_(MANAGER, "get", f"/api/care/group-visits/{gid}/prep")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["day"] == local_day and body["prep_available"] is True
+        h1, h2 = body["horses"]
+        assert [l["id"] for l in h1["lists"]] == ["pl-1"]
+        assert "note" not in str(h1["lists"]) and h1["lists"][0]["readiness"] == [{"key": "i4", "label": "Eaten?",
+                                                                                    "answer": "yes"}]
+        assert [(m["kind"], m["key"]) for m in h1["missing"]] == [("task_unassigned", "i2"), ("task_open", "i3")]
+        assert h2["lists"] == [] and h2["missing"] == [{"kind": "no_list"}]   # another provider's list is not this
+        assert (await as_(OWNER1, "get", f"/api/care/group-visits/{gid}/prep")).status_code == 403
+        assert (await as_(TRAINER, "get", f"/api/care/group-visits/{gid}/prep")).status_code == 403
+        assert await mdb.provider_visit_prep_lists.count_documents({}) == 3   # read only
+    run(db, steps)
+
+
+def test_preparation_off_here_shows_nothing_missing(on, db):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1")
+        body = (await as_(MANAGER, "get", f"/api/care/group-visits/{gid}/prep")).json()
+        assert body["prep_available"] is False and body["horses"][0]["missing"] == []
+    run(db, steps)
+
+
+def test_opening_sign_up_tells_each_roster_horses_owner_side_once_and_never_a_minor(on, db):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", "gv-h2", "gv-h5", key="open")
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
+        assert r.status_code == 200, r.text
+        told = await mdb.notifications.find({"event_type": "care_group_visit.signup_opened"}, {"_id": 0}).to_list(50)
+        assert sorted(n["user_id"] for n in told) == [OWNER1, OWNER2] and r.json()["told"] == 2
+        assert all(n["link"] == f"/owner/group-visits/{gid}" for n in told)
+        assert KID not in [n["user_id"] for n in told] and MANAGER not in [n["user_id"] for n in told]
+        again = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
+        assert again.json()["told"] == 0   # nobody told twice
+        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h3", json={})
+        more = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
+        assert more.json()["told"] == 1   # only the owner side of the horse added since
+        await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        closed = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
+        assert closed.status_code == 409 and closed.json()["detail"]["code"] == "group_visit_signup_closed"
+        # A deadline in the past cannot be opened against, and the notice shows the barn's own clock.
+        late = (await _make(as_, signup_deadline=later(days=1), request_id="gv-open-late"))["id"]
+        await mdb.care_group_visits.update_one({"id": late}, {"$set": {"signup_deadline": earlier(hours=1)}})
+        passed = await as_(MANAGER, "post", f"/api/care/group-visits/{late}/open-sign-up")
+        assert passed.status_code == 409 and passed.json()["detail"]["code"] == "group_visit_signup_deadline_passed"
+        assert (await as_(OWNER1, "post", f"/api/care/group-visits/{gid}/open-sign-up")).status_code == 403
+    run(db, steps)
+
+
+def _guardians_of_kid(db):
+    """Three guardians of the minor KID (student gv-s-kid): one whose link stands, one whose link is suspended, and
+    one withheld under an open protected report about them (HLF-115)."""
+    for uid, status in (("gv-g-stand", "active"), ("gv-g-suspended", "suspended"), ("gv-g-withheld", "active")):
+        db.users.insert_one({"id": uid, "barn_id": BARN, "role": "parent", "full_name": uid.title(),
+                             "email": uid + "@example.invalid", "email_verified": True, "account_status": "active",
+                             "role_status": "active"})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                           "account_type": "facility", "role": "parent", "role_status": "active",
+                                           "membership_status": "active"})
+        db.guardian_links.insert_one({"id": f"gl-{uid}", "barn_id": BARN, "guardian_user_id": uid,
+                                      "student_profile_id": "gv-s-kid", "status": status,
+                                      "authority_scopes": ["COMMUNICATION"], "version": 1})
+    db.safeguarding_reports.insert_one({"id": "gv-report", "barn_id": BARN, "student_profile_id": "gv-s-kid",
+                                        "status": "open", "guardian_notice_exception": True,
+                                        "about_user_id": "gv-g-withheld"})
+
+
+def test_opening_sign_up_reaches_only_a_minors_guardian_whose_link_stands(on, db):
+    _guardians_of_kid(db)
+
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h5", key="guard")
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
+        assert r.status_code == 200, r.text
+        told = [n["user_id"] for n in await mdb.notifications.find(
+            {"event_type": "care_group_visit.signup_opened"}, {"_id": 0}).to_list(50)]
+        assert told == ["gv-g-stand"]   # never the minor, a suspended link, or a guardian withheld by a report
+    run(db, steps)
+
+
+def test_the_sign_up_notice_shows_the_deadline_on_the_barns_clock(on, db):
+    async def steps(as_, mdb):
+        # 02:30 UTC on 15 Jan 2030 is 6:30 pm on 14 Jan at the barn (America/Los_Angeles, PST).
+        gid = (await _make(as_, signup_deadline="2030-01-15T02:30:00+00:00", request_id="gv-clock"))["id"]
+        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h1", json={})
+        await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
+        note = await mdb.notifications.find_one({"event_type": "care_group_visit.signup_opened"}, {"_id": 0})
+        assert note["summary"] == ("Bella is on the barn's vet visit with Gv-Vet. Sign-up closes Jan 14, 6:30 pm. "
+                                   "Add what it needs on the group visit.")
+        assert note["title"] == "Group visit: Spring vaccinations"
+    run(db, steps)
+
+
+def test_a_manager_without_health_read_cannot_read_preparation(on, db, monkeypatch):
+    from core import permissions
+    monkeypatch.setitem(permissions.CAPABILITIES, "health:read",
+                        frozenset(permissions.CAPABILITIES["health:read"]) - {"barn_manager"})
+
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="nohealth")
+        r = await as_(MANAGER, "get", f"/api/care/group-visits/{gid}/prep")
+        assert r.status_code == 403
+    run(db, steps)
+
+
+def test_the_owner_query_is_indexed_and_an_equivalent_index_is_left_alone(db):
+    async def check():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        mdb = mongo[db.name]
+        try:
+            await gv.ensure_indexes(mdb)
+            info = await mdb.horses.index_information()
+            assert info["cgv_horses_barn_owner"]["key"] == [("barn_id", 1), ("owner_id", 1)]
+            await mdb.horses.drop_index("cgv_horses_barn_owner")
+            await mdb.horses.create_index([("barn_id", 1), ("owner_id", 1)], name="horses_barn_owner_elsewhere")
+            await gv.ensure_indexes(mdb)   # code 85: left as it is, nothing raised
+            assert "cgv_horses_barn_owner" not in await mdb.horses.index_information()
+        finally:   # the database is shared by later tests: put ours back as ensure_indexes makes it
+            info = await mdb.horses.index_information()
+            if "horses_barn_owner_elsewhere" in info:
+                await mdb.horses.drop_index("horses_barn_owner_elsewhere")
+            await gv.ensure_indexes(mdb)
+            mongo.close()
+    asyncio.run(check())
+
+
+def test_a_late_sign_up_tells_management_not_the_owner_who_signed_up(on, db):
+    async def steps(as_, mdb):
+        gid = (await _make(as_, signup_deadline=later(days=1), request_id="gv-late"))["id"]
+        await mdb.care_group_visits.update_one({"id": gid}, {"$set": {"signup_deadline": earlier(hours=1)}})
+        await as_(OWNER2, "post", f"/api/care/group-visits/{gid}/sign-up/gv-h2")
+        told = await mdb.notifications.find({"event_type": "care_group_visit.late_signup"}, {"_id": 0}).to_list(50)
+        assert sorted(n["user_id"] for n in told) == sorted([MANAGER, MGR_OWNER])
+        assert all(n["link"] == f"/care/group-visits/{gid}" and n["subject_horse_ids"] == ["gv-h2"] for n in told)
+        await as_(OWNER1, "post", f"/api/care/group-visits/{gid}/sign-up/gv-h1")   # late too: one notice each
+        assert await mdb.notifications.count_documents({"event_type": "care_group_visit.late_signup"}) == 4
+    run(db, steps)
+
+
+def test_an_owner_through_an_owner_record_finds_the_open_group(on, db):
+    db.owners.insert_one({"id": "gv-own-rec", "barn_id": BARN, "user_id": NOBODY, "name": "Nobody"})
+    db.horses.insert_one({"id": "gv-h6", "barn_id": BARN, "name": "Recorded", "owner_id": "gv-own-rec"})
+
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="rec")
+        assert (await as_(NOBODY, "get", f"/api/care/group-visits/{gid}")).status_code == 200
+        listed = (await as_(NOBODY, "get", "/api/care/group-visits")).json()["items"]
+        assert [g["id"] for g in listed] == [gid]
+        ok = await as_(NOBODY, "post", f"/api/care/group-visits/{gid}/sign-up/gv-h6")
+        assert ok.status_code == 200, ok.text
+    run(db, steps)
+
+
+def test_a_guardian_finds_the_open_group_through_a_minor_known_only_by_a_rider_row(on, db):
+    db.riders.insert_one({"id": "gv-rider-kid", "barn_id": BARN, "user_id": "gv-kid2", "student_profile_id": "gv-sp2"})
+    db.student_profiles.insert_one({"id": "gv-sp2", "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    db.users.insert_one({"id": "gv-guard", "barn_id": BARN, "role": "parent", "full_name": "Guard",
+                         "email": "gv-guard@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    db.users.insert_one({"id": "gv-kid2", "barn_id": BARN, "role": "rider", "full_name": "Kid Two",
+                         "email": "gv-kid2@example.invalid", "account_status": "active", "role_status": "active",
+                         "minor_status": "minor_13_to_17"})
+    for uid, role in (("gv-guard", "parent"), ("gv-kid2", "rider")):
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.guardian_links.insert_one({"id": "gv-gl", "guardian_user_id": "gv-guard", "student_profile_id": "gv-sp2",
+                                  "barn_id": BARN, "status": "active", "authority_scopes": ["COMMUNICATION"],
+                                  "version": 1})
+    db.horses.insert_one({"id": "gv-h7", "barn_id": BARN, "name": "Kidpony", "owner_id": "gv-kid2"})
+
+    async def steps(as_, mdb):
+        from core import care_item_instructions as cii
+        horse = await mdb.horses.find_one({"id": "gv-h7"}, {"_id": 0})
+        guard = {"id": "gv-guard", "role": "parent", "barn_id": BARN}
+        speaks = await cii.speaks_for_horse(mdb, guard, horse, BARN)
+        mine = await gv._own_horse_ids(mdb, guard, BARN)
+        assert speaks is True and "gv-h7" in mine   # the owner query finds what Care's owner-side rule admits
+    run(db, steps)
+
+
+def test_a_closed_request_is_read_from_providers_once(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="closed")
+        sent = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        await pvr.decline(mdb, VET_USER, sent.json()["request"]["id"], reason="Booked that week")
+        real, calls = pvr.get, []
+
+        async def counting(*a, **k):
+            calls.append(1)
+            return await real(*a, **k)
+        monkeypatch.setattr(pvr, "get", counting)
+        await as_(MANAGER, "get", "/api/care/group-visits")
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["request_closed"] == {"request_id": sent.json()["request"]["id"], "status": "declined"}
+        before = len(calls)
+        await as_(MANAGER, "get", "/api/care/group-visits")
+        assert len(calls) == before   # not asked again
+        # A request past its reply date is worked out, not stored: it is asked about again.
+        other = await _group(as_, "gv-h2", key="lapsed")
+        lapsed = await as_(MANAGER, "post", f"/api/care/group-visits/{other}/send", json={"respond_by": later(days=3)})
+        await mdb.provider_visit_requests.update_one({"id": lapsed.json()["request"]["id"]},
+                                                     {"$set": {"respond_by": earlier(hours=1)}})
+        await as_(MANAGER, "get", "/api/care/group-visits")
+        assert not (await mdb.care_group_visits.find_one({"id": other})).get("request_closed")
+    run(db, steps)
+
+
+def test_the_notice_table_lists_group_visit_notices_with_the_switch(db):
+    from core.care_notice_configuration import configuration
+
+    async def read(env):
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            rows = (await configuration(mongo[db.name], barn_id=BARN, env=env))["triggers"]
+        finally:
+            mongo.close()
+        return next(r for r in rows if r["id"] == "group_visit_notices")
+    on_row, off_row = asyncio.run(read({gv.ENV: "1"})), asyncio.run(read({}))
+    assert on_row["enabled"] is True and off_row["enabled"] is False
+    assert on_row["channels"] == ["inbox"] and on_row["kind"] == "status_notice"
+
+
 def test_care_writes_no_providers_collection():
     """Care writes only care_group_visits; Providers' rows change only through their own functions."""
     source = (BACKEND / "core" / "care_group_visits.py").read_text() + (BACKEND / "routes" / "care_group_visits.py").read_text()
     assert not re.search(r"provider_visit(_requests|_prep\w*|s)?\W*\]?\s*\.\s*(insert|update|delete|replace|find_one_and)", source)
     for banned in ("pvr.COLLECTION", "pv.COLLECTION", "db.provider_visit", 'db["provider_visit', "get_collection",
-                   "provider_visit_prep"):
+                   "provider_visit_prep_", "pvp.LISTS", "pvp.TEMPLATES"):
         assert banned not in source, banned
-    assert set(re.findall(r"pvr\.(\w+)\(", source)) <= {"enabled", "is_owner_request", "create", "withdraw", "get"}
+    assert set(re.findall(r"\bpvp\.(\w+)\(", source)) <= {"enabled", "list_for_horse"}   # prep is read, never kept
+    assert set(re.findall(r"pvr\.(\w+)\(", source)) <= {"enabled", "is_owner_request", "create", "withdraw", "get",
+                                                         "get_by_operation"}
     assert set(re.findall(r"\bpv\.(\w+)\(", source)) <= {"normalize_timing", "for_horse"}
 
 
