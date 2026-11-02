@@ -564,6 +564,33 @@ def test_a_guardian_asks_only_once_a_care_scope_is_named_and_a_leasee_never(clie
         assert ask(client, guard, service="Farrier check").status_code == 404   # a link that does not stand
         db.guardian_links.update_one({"id": "gl_vq"}, {"$set": {"disputed": False, "authority_scopes": ["WAIVER"]}})
         assert ask(client, guard, service="Farrier check").status_code == 404   # a link without the scope
+        monkeypatch.setattr(vr, "GUARDIAN_VISIT_REQUEST_SCOPE", None)
+        db.guardian_links.update_one({"id": "gl_vq"}, {"$set": {"authority_scopes": ["COMMUNICATION"]}})
+        # A horse the guardian owns outright does not carry the minor's horse with it in one request.
+        db.horses.update_one({"id": "vq-h2"}, {"$set": {"owner_id": guard}})
+        assert ask(client, guard, horses=("vq-h2",), service="Own horse").status_code == 201
+        assert ask(client, guard, horses=("vq-h2", "vq-h1"), service="Both").status_code == 404
+
+        import asyncio
+        import os
+        from motor.motor_asyncio import AsyncIOMotorClient
+
+        async def classify():
+            motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+            try:
+                mdb = motor[db.name]
+                minors = await mdb.horses.find_one({"id": "vq-h1"}, {"_id": 0})
+                return await vr.is_owner_request(mdb, {"id": guard, "role": "parent", "barn_id": BARN}, [minors], BARN)
+            finally:
+                motor.close()
+        assert asyncio.run(classify()) is False                      # not an owner's request for the guardian either
+        # A guardian who is also the barn's management asks as the barn, as any manager does.
+        db.users.update_one({"id": guard}, {"$set": {"role": "barn_manager"}})
+        db.account_memberships.update_one({"user_id": guard}, {"$set": {"role": "barn_manager"}})
+        ROLES[guard] = ("barn_manager", BARN)
+        out = ask(client, guard, service="As the barn")
+        assert out.status_code == 201, out.text
+        assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_as"] == "management"
     finally:
         for uid in (kid, guard, lessee):
             ROLES.pop(uid, None)

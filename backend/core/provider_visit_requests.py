@@ -144,7 +144,7 @@ async def is_owner_request(db, user: Dict[str, Any], horses: List[Dict[str, Any]
     """Whether a request about these horses is the user's own (an owner's): they are on the owner side of every one.
     It classifies a request; it does not authorise one (``create`` checks who may ask, and refuses a minor, on its
     own). A minor is never making an owner's request here. ``create`` decides with this, and Care's group visits
-    call it before sending, so the two never disagree.
+    are to call it before sending (FF-10, not yet built), so the two never disagree.
     ``user`` is the request's user as core/auth leaves it (its barn and role put in place by active_barn); ``horses``
     are the full horse documents; ``barn_id`` is accepted for the caller's clarity and must be the horses' barn."""
     if not horses or (barn_id is not None and any(h.get("barn_id") != barn_id for h in horses)):
