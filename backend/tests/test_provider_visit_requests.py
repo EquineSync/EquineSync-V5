@@ -632,3 +632,60 @@ def test_is_owner_request_answers_for_each_kind_of_horse_set(client, isolated_ap
         finally:
             motor.close()
     assert asyncio.run(go()) == (True, False, False, False, False)
+
+
+def _minor_and_guardian(db, kid="vq-kid2", guard="vq-guard2"):
+    for uid, role, extra in ((kid, "horse_owner", {"minor_status": "minor_13_to_17", "student_profile_id": "s_vq2"}),
+                             (guard, "parent", {})):
+        ROLES[uid] = (role, BARN)
+        db.users.insert_one({"id": uid, "barn_id": BARN, "role": role, "full_name": uid.title(),
+                             "email": uid + "@example.invalid", "email_verified": True,
+                             "account_status": "active", "role_status": "active", **extra})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.student_profiles.insert_one({"id": "s_vq2", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": kid})
+    db.guardian_links.insert_one({"id": "gl_vq2", "barn_id": BARN, "guardian_user_id": guard,
+                                  "student_profile_id": "s_vq2", "status": "active",
+                                  "authority_scopes": ["COMMUNICATION"], "version": 1})
+    return kid, guard
+
+
+def test_a_record_person_who_also_guards_a_minor_co_owner_asks_in_their_own_right(client, isolated_app_database,
+                                                                                 enabled):
+    # Care's #906: owner_side_basis checks owner records before guardianship, so own authority wins and the
+    # refusal of guardian-initiated requests (lead R1, GUARDIAN_VISIT_REQUEST_SCOPE None) does not catch them.
+    from core import provider_visit_requests as vr
+    db = seed(isolated_app_database)
+    kid, guard = _minor_and_guardian(db)
+    try:
+        db.owners.insert_one({"id": "vq-rec-g", "barn_id": BARN, "user_id": guard})
+        db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": kid, "secondary_owner_ids": ["vq-rec-g"]}})
+        assert vr.GUARDIAN_VISIT_REQUEST_SCOPE is None
+        out = ask(client, guard)
+        assert out.status_code == 201, out.text
+        row = db.provider_visit_requests.find_one({"id": out.json()["id"]})
+        assert row["requested_as"] == "owner" and row["requested_by"] == guard
+    finally:
+        for uid in (kid, guard):
+            ROLES.pop(uid, None)
+
+
+def test_a_payer_on_a_minors_record_who_also_guards_the_minor_still_cannot_ask(client, isolated_app_database,
+                                                                              enabled, monkeypatch):
+    # An account link on a minor's own owner record is never the owner side (founder B7-5); as the minor's guardian
+    # they come back as guardian, which cannot ask while no care scope is named (lead R1).
+    db = seed(isolated_app_database)
+    kid, guard = _minor_and_guardian(db)
+    try:
+        db.owners.insert_one({"id": "vq-rec-kid", "barn_id": BARN, "user_id": kid, "account_user_id": guard})
+        db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": "vq-rec-kid"}})
+        assert ask(client, guard).status_code == 404
+        assert db.provider_visit_requests.count_documents({}) == 0
+        # The refusal is the guardian rule, not "nobody": once a care scope is named, the same person may ask.
+        from core import provider_visit_requests as vr
+        monkeypatch.setattr(vr, "GUARDIAN_VISIT_REQUEST_SCOPE", "COMMUNICATION")
+        assert ask(client, guard).status_code == 201
+    finally:
+        for uid in (kid, guard):
+            ROLES.pop(uid, None)
