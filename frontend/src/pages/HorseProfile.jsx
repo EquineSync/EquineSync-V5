@@ -45,11 +45,15 @@ function HorseProfileBody({id,user}) {
   const [unavailable, setUnavailable] = useState(false);  // the horse itself is refused (403/404): say so safely
   const [loadFailed, setLoadFailed] = useState(false);  // any other failure: say so, offer to try again
   const [attempt, setAttempt] = useState(0);
-  const [meds, setMeds] = useState([]);
-  const [vet, setVet] = useState([]);
-  const [injuries, setInjuries] = useState([]);
-  const [wellness, setWellness] = useState([]);
-  const [training, setTraining] = useState([]);
+  // FF-01-R010: each record list is undefined while loading, [] only when the read found nothing,
+  // and flagged in failedLists when its read failed, so a failed read never reads as "No records yet".
+  const [meds, setMeds] = useState(undefined);
+  const [vet, setVet] = useState(undefined);
+  const [injuries, setInjuries] = useState(undefined);
+  const [wellness, setWellness] = useState(undefined);
+  const [training, setTraining] = useState(undefined);
+  const [failedLists, setFailedLists] = useState({});
+  const retry = () => setAttempt((n) => n + 1);  // reads only: a retry never repeats a write
   const [tab, setTab] = useState("Overview");
 
   useEffect(() => {
@@ -60,14 +64,20 @@ function HorseProfileBody({id,user}) {
   }, [query, user?.role]);
   const reloadHorse = async () => {
     const current=capture();
-    try { const r=await api.get(`/horses/${id}`,requestConfig);if(current())setHorse(r.data); } catch { if(current())setHorse(null); }
+    try { const r=await api.get(`/horses/${id}`,requestConfig);if(current())setHorse(r.data); }
+    catch (err) {
+      // FF-01-R010: a failed re-read after a change says why; it never leaves the page on "Loading…".
+      if(!current())return; setHorse(null);
+      if([403,404].includes(err?.response?.status))setUnavailable(true); else setLoadFailed(true);
+    }
   };
   useEffect(() => {
     let mounted=true; const current=capture();
-    const entries = [[`/horses/${id}`,setHorse],[`/medications?horse_id=${id}`,setMeds],[`/vet-records?horse_id=${id}`,setVet],[`/injuries?horse_id=${id}`,setInjuries],[`/wellness?horse_id=${id}`,setWellness],[`/training?horse_id=${id}`,setTraining]];
-    setUnavailable(false); setLoadFailed(false);
-    entries.forEach(([url,assign]) => api.get(url,requestConfig).then(r=>{if(mounted&&current())assign(r.data);}).catch((err)=>{
-      if(url!==`/horses/${id}`||!mounted||!current())return;
+    const entries = [["horse",`/horses/${id}`,setHorse],["meds",`/medications?horse_id=${id}`,setMeds],["vet",`/vet-records?horse_id=${id}`,setVet],["injuries",`/injuries?horse_id=${id}`,setInjuries],["wellness",`/wellness?horse_id=${id}`,setWellness],["training",`/training?horse_id=${id}`,setTraining]];
+    setUnavailable(false); setLoadFailed(false); setFailedLists({});
+    entries.forEach(([name,url,assign]) => api.get(url,requestConfig).then(r=>{if(mounted&&current())assign(r.data);}).catch((err)=>{
+      if(!mounted||!current())return;
+      if(name!=="horse"){setFailedLists((f)=>({...f,[name]:true}));return;}
       if([403,404].includes(err?.response?.status))setUnavailable(true); else setLoadFailed(true);}));
     return ()=>{mounted=false;};
   }, [id,capture,requestConfig,attempt]);
@@ -75,8 +85,8 @@ function HorseProfileBody({id,user}) {
   if (scope.locked) return <div role="status">Sign in again to view this horse.</div>;
   if (unavailable) return <div data-testid="horse-profile-page"><BackLink /><UnavailableState title="This horse isn't available to you" /></div>;
   if (!horse && loadFailed) return <div data-testid="horse-profile-page"><BackLink /><div role="status" className="mb-3">This horse could not be loaded.</div>
-    <button type="button" className="btn-secondary min-h-[44px]" onClick={()=>setAttempt((n)=>n+1)} data-testid="horse-retry">Try again</button></div>;
-  if (!horse) return <div className="text-equine-platinum/60">Loading…</div>;
+    <button type="button" className="btn-secondary min-h-[44px]" onClick={retry} data-testid="horse-retry">Try again</button></div>;
+  if (!horse) return <div role="status" className="text-equine-platinum/60" data-testid="horse-loading">Loading…</div>;
 
   return (
     <div data-testid="horse-profile-page">
@@ -157,19 +167,19 @@ function HorseProfileBody({id,user}) {
           <StallRestPanel key={id} horseId={id} canManage={canManage} className="md:col-span-2" />
           <Card><h3 className="font-display text-2xl mb-3">Feed Plan</h3><p className="text-equine-silver/80 text-[14px] leading-relaxed">{horse.feed_plan}</p></Card>
           <Card><h3 className="font-display text-2xl mb-3">Recent Wellness</h3>
-            {wellness.slice(0, 3).map((w) => (
-              <div key={w.id} className="py-2 hairline flex justify-between text-[14px]"><span>{fmtDate(w.created_at)}</span><StatusPill tone={w.status === "normal" ? "success" : w.status === "watch" ? "warning" : "critical"}>{w.status}</StatusPill></div>
-            ))}
+            <ListBody items={wellness?.slice(0, 3)} failed={failedLists.wellness} onRetry={retry} render={(w) => (
+              <div className="py-2 hairline flex justify-between text-[14px]"><span>{fmtDate(w.created_at)}</span><StatusPill tone={w.status === "normal" ? "success" : w.status === "watch" ? "warning" : "critical"}>{w.status}</StatusPill></div>
+            )} />
           </Card>
         </div>
       )}
-      {tab === "Medications" && <List items={meds} render={(m) => <Row title={m.name} sub={`${m.dosage} · ${m.frequency} · ${m.route}`} right={m.prescribing_vet} />} />}
+      {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={`${m.dosage} · ${m.frequency} · ${m.route}`} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
-      {tab === "Health" && <List items={vet} render={(v) => <Row title={v.title} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)} />} />}
-      {tab === "Injuries" && <List items={injuries} render={(i) => <Row title={i.title} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>} />} />}
-      {tab === "Wellness" && <List items={wellness} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
-      {tab === "Training" && <List items={training} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />}
+      {tab === "Health" && <List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => <Row title={v.title} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)} />} />}
+      {tab === "Injuries" && <List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => <Row title={i.title} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>} />} />}
+      {tab === "Wellness" && <List items={wellness} failed={failedLists.wellness} onRetry={retry} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
+      {tab === "Training" && <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />}
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-platinum/60">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p></Card>}
@@ -199,9 +209,17 @@ const Row = ({ title, sub, right }) => (
   </div>
 );
 
-const List = ({ items, render }) => (
-  <Card>
-    {items.length === 0 && <div className="text-equine-platinum/60 text-sm">No records yet.</div>}
-    {items.map((it) => <div key={it.id}>{render(it)}</div>)}
-  </Card>
-);
+// FF-01-R010: loading, a failed read and an empty list each say so; only a successful empty read says "No records yet".
+const ListBody = ({ items, failed, onRetry, render }) => {
+  if (failed) return (
+    <div role="alert" className="text-equine-platinum/60 text-sm flex items-center gap-3 flex-wrap" data-testid="horse-list-failed">
+      These records could not be loaded.
+      <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry} data-testid="horse-list-retry">Try again</button>
+    </div>
+  );
+  if (items === undefined) return <div role="status" className="text-equine-platinum/60 text-sm" data-testid="horse-list-loading">Loading…</div>;
+  if (items.length === 0) return <div className="text-equine-platinum/60 text-sm">No records yet.</div>;
+  return items.map((it) => <div key={it.id}>{render(it)}</div>);
+};
+
+const List = (props) => <Card><ListBody {...props} /></Card>;
