@@ -296,10 +296,11 @@ def test_an_eventing_phase_counts_from_its_earliest_level_at_or_above_and_never_
     ok(record(client, "ra-evp-d1", discipline="dressage", level=1, day=EARLIER, ratings=rate(size[1])))  # below: never counts
     ev = standing(client)[("eventing", 2)]
     assert ev["status"] == "not_yet" and ev["phases_not_yet_achieved"] == ["dressage"]
-    ok(record(client, "ra-evp-d3", discipline="dressage", level=3, day=TODAY, ratings=rate(size[3])))
-    ok(record(client, "ra-evp-d4", discipline="dressage", level=4, day=YESTERDAY, ratings=rate(size[4])))
+    ok(record(client, "ra-evp-d3", discipline="dressage", level=3, day=YESTERDAY, ratings=rate(size[3])))
+    ok(record(client, "ra-evp-d4", discipline="dressage", level=4, day=TODAY, ratings=rate(size[4])))
     ev = standing(client)[("eventing", 2)]
-    assert ev["status"] == "achieved" and ev["achieved_on"] == YESTERDAY  # the earliest of the levels at or above
+    # The earliest of the levels at or above: not the highest level's day, nor the last one recorded (both TODAY).
+    assert ev["status"] == "achieved" and ev["achieved_on"] == YESTERDAY
 
 
 def test_family_never_assess_whatever_staff_role_they_also_hold(client, db):
