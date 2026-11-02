@@ -8,12 +8,15 @@ let mockUser;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => null } }));
 
-const RUBRIC = { rubric_version: "rider-rubric-2026-10-31-v2", achieved_rule: "Every criterion Secure in two assessments on different days.",
+const RUBRIC = { rubric_version: "rider-rubric-2026-10-31-v2", achieved_rule: "A skill is Achieved when it is rated Secure on one assessment.",
+  mastered_rule: "A skill is Mastered when it is rated Secure on two assessments on different days.",
   eventing_rule: "Eventing level N needs its phases.", disciplines: [
     { key: "jumping", label: "Jumping", levels: [1, 2, 3, 4, 5].map((level) => ({ level, criteria:
       level === 2 ? [{ index: 0, text: "Small grid (45 cm)" }, { index: 1, text: "Stays straight" }] : [{ index: 0, text: `L${level}` }] })) }] };
 const VIEW = { rider_id: "r1", note: "Not a riding clearance.", capped: false,
-  standing: [{ discipline: "jumping", level: 2, achieved: false, achieved_on: null, secure_days: ["2026-10-28"] }],
+  standing: [{ discipline: "jumping", level: 2, status: "not_yet", achieved: false, achieved_on: null, mastered_on: null, skills: [
+    { index: 0, text: "Small grid (45 cm)", status: "achieved", achieved_on: "2026-10-28", mastered_on: null },
+    { index: 1, text: "Stays straight", status: "not_yet", achieved_on: null, mastered_on: null }] }],
   assessments: [{ id: "a1", lineage_id: "a1", version: 1, current: true, discipline: "jumping", level: 2, date: "2026-10-28", height_cm: 45,
     assessor_name: "Taylor", criteria: [{ index: 0, text: "Small grid (45 cm)", rating: "secure", note: null },
       { index: 1, text: "Stays straight", rating: "developing", note: "Drifts" }] }] };
@@ -44,11 +47,29 @@ test("a trainer sees standing and records, and a rider they do not assess is sai
   const standing = await screen.findByTestId("standing-jumping-2");
   expect(standing).toHaveTextContent(/^Jumping level 2: Not yet$/);
   expect(standing.textContent).not.toMatch(/secure day|\bof \d/i);  // the level number stays; no count of days
+  // Founder C33 (2 Nov): each skill shows Achieved (one Secure assessment), Mastered (a second day) or Not yet.
+  expect(screen.getByTestId("skill-jumping-2-0")).toHaveTextContent(/^Small grid \(45 cm\): Achieved, /);
+  expect(screen.getByTestId("skill-jumping-2-1")).toHaveTextContent(/^Stays straight: Not yet$/);
   expect(screen.getByText(/Stays straight: Developing\. Drifts/)).toBeInTheDocument();
   serve({ view: null });
   await userEvent.selectOptions(screen.getByTestId("assessment-rider"), "");
   await userEvent.selectOptions(screen.getByTestId("assessment-rider"), "r1");
   expect(await screen.findByText("You do not assess this rider.")).toBeInTheDocument();
+});
+
+test("a mastered level says so, and an Eventing level names the phases short of the next status", async () => {
+  serve({ view: { ...VIEW, standing: [
+    { discipline: "jumping", level: 2, status: "mastered", achieved: true, achieved_on: "2026-10-27", mastered_on: "2026-10-29", skills: [] },
+    { discipline: "eventing", level: 2, status: "achieved", achieved: true, achieved_on: "2026-10-28", mastered_on: null, skills: [],
+      phases_not_yet_achieved: [], phases_not_yet_mastered: ["dressage", "cross_country"] },
+    { discipline: "eventing", level: 3, status: "not_yet", achieved: false, achieved_on: null, mastered_on: null, skills: [],
+      phases_not_yet_achieved: ["jumping"], phases_not_yet_mastered: ["jumping", "dressage"] }] } });
+  render(<RiderAssessments />);
+  await userEvent.selectOptions(await screen.findByTestId("assessment-rider"), "r1");
+  expect(await screen.findByTestId("standing-jumping-2")).toHaveTextContent(/^Jumping level 2: Mastered, [^·]+$/);
+  expect(screen.getByTestId("standing-eventing-2")).toHaveTextContent(/: Achieved, .* · to master, needs Dressage, Cross-country$/);
+  expect(screen.getByTestId("standing-eventing-3")).toHaveTextContent(/^Eventing level 3: Not yet · to achieve, needs Jumping$/);
+  expect(screen.getByText(/Mastered when it is rated Secure on two assessments/)).toBeInTheDocument();
 });
 
 test("signing rates every criterion, and a resend after a failure is the same request", async () => {

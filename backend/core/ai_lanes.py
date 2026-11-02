@@ -258,7 +258,7 @@ DEVICE_CAPABILITIES = (
             "watchOS target EquineSyncWatch (GlanceView, PhoneLink) asks the iPhone (Voice/WatchBridge.swift), which calls "
             "GET /api/watch/glance and POST /api/watch/acknowledgements behind AI_FEATURES=watch; an acknowledgement records "
             "'seen on the watch', never completion, approval, signing, consent or a message; written but not yet built or "
-            "run on a device, and not embedded in the iPhone app until the watch app id com.equinesync.app.watchkitapp is registered",
+            "run on a device; embedded in the iPhone app since the watch app id com.equinesync.app.watchkitapp was registered (2 Nov 2026)",
             state="built_unverified"),
     _device("watch_drafts", "FF-48-R004", "Apple Watch app target and private draft capture"),
     _device("other_smartwatch", "FF-48-R004",

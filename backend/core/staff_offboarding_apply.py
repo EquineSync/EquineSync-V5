@@ -231,6 +231,9 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
         designations = await _end_designations(db, barn_id, staff_id, request_id, user)
         ended = await _end(db, bse, staff_id, barn_id, user, reason, request)
         outcome = "ended" if ended.get("outcome") in ("ended", "not_a_member") else "work_moved_not_ended"
+        if outcome != "work_moved_not_ended":
+            from core import staff_reviews  # their "review shared with you" notices end with their access here
+            await staff_reviews.clear_notices(db, barn_id, user_id=staff_id)
         result = {"outcome": outcome, "identity": ended, "moved": [], "refused": [], "left": [],
                   "turnout_designations_ended": designations, "truncated": [], "request_id": request_id,
                   "note": "The person is no longer this barn's home staff, so their work here was not re-read."}
@@ -322,6 +325,9 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
     designations = await _end_designations(db, barn_id, staff_id, request_id, user)
     ended = await _end(db, bse, staff_id, barn_id, user, reason, request)
     outcome = {"ended": "ended", "not_a_member": "ended_previously"}.get(ended.get("outcome"), "work_moved_not_ended")
+    if outcome != "work_moved_not_ended":
+        from core import staff_reviews  # their "review shared with you" notices end with their access here
+        await staff_reviews.clear_notices(db, barn_id, user_id=staff_id)
     result = {"outcome": outcome, "identity": ended, "moved": moved, "refused": refused, "left": left,
               "turnout_designations_ended": designations, "truncated": sorted(cut), "request_id": request_id}
     if outcome != "work_moved_not_ended":

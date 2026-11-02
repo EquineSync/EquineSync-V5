@@ -18,20 +18,25 @@ reads its ratings.
   It keeps the rubric version, and the barn's settings version, height and criteria wording
   in force on the day assessed. Signed when recorded; never edited. A replay answers only
   the assessor who sent it.
-* **Never the assessor:** the rider's own login, their guardian, or the account that pays,
+* **Never the assessor:** the rider's own login, their guardian, or anyone who pays for the
+  rider (account link, billing responsibility, trainer billing agreement or training package),
   by identity, whatever staff role that person also holds in the barn.
 * **Corrections.** A correction is a new version of the record, with a reason; the earlier
   version is kept. Two corrections of the same version cannot both land: (lineage_id,
   version) is unique, and a lineage's current record is its highest version
   (``superseded_by_id`` on the earlier one is informational, never what decides current).
-* **Achieved** is derived, never stored: every criterion secure in current records on two
-  different days, by the same or different assessors, on any horses. Eventing level N also
-  needs Dressage, Jumping and Cross-country each achieved at N or above.
+* **Achieved and Mastered** are derived per skill (criterion), never stored, from current
+  records by the same or different assessors on any horses (founder C33, 2 Nov): a skill is
+  Achieved once rated Secure on one assessment, and Mastered once rated Secure on two
+  assessments on different days (two on the same day count once). A level is Achieved when
+  every skill is Achieved and Mastered when every skill is Mastered. Eventing level N also
+  needs Dressage, Jumping and Cross-country each at that status at N or above.
 
 * **Who reads (slice 3).** Barn staff who may assess the rider see everything. Of the family:
   an adult rider's own login sees their full record; a minor's verified guardian sees the
-  minor's full record; a minor's own login sees the levels achieved only (discipline, level,
-  day), never ratings, notes, counts or not-yet outcomes; and the account that pays for an
+  minor's full record; a minor's own login sees the levels reached only (discipline, level,
+  Achieved or Mastered, and the day of each), never skills, ratings, notes, counts or not-yet
+  levels; and the account that pays for an
   adult rider sees nothing, not even a level (founder, 31 Oct). Anyone else is answered 404.
 """
 from __future__ import annotations
@@ -75,7 +80,7 @@ async def _basis(db, user, rider: Dict[str, Any]) -> str:
     if is_platform_admin(user):
         raise HTTPException(403, "Platform admins do not assess riders.")
     if await _is_family(db, user, rider):
-        raise HTTPException(403, "A rider is not assessed by their own login, their guardian or the account that pays.")
+        raise HTTPException(403, "A rider is not assessed by their own login, their guardian or anyone who pays for them.")
     if can(user, "barn:manage"):
         return MANAGEMENT
     if (user.get("role") or "").strip().lower() == "trainer" and can(user, "training:write"):
@@ -93,12 +98,33 @@ async def _basis(db, user, rider: Dict[str, Any]) -> str:
 
 async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
     """The rider's own login, a guardian (a link in any status: pending, active, or ended, since a former
-    guardian is still a parent), or the account that pays: by identity, whatever staff role the person
-    also holds in the barn (a barn manager whose child rides there)."""
+    guardian is still a parent), or anyone who pays for the rider: by identity, whatever staff role the
+    person also holds in the barn (a barn manager whose child rides there). Paying is the rider record's
+    account link, or, for the rider or their student profile, a pending or active billing responsibility,
+    a pending or accepted trainer billing agreement version, or a pending or active training package
+    (spec: "May not: a payer or account holder"). One whose effective_through has passed, a revoked
+    responsibility, a declined version, or a failed, refunded or used-up package no longer bars."""
     me, sid = user.get("id"), rider.get("student_profile_id")
     if not me:
         return True
     if me in {rider.get("account_user_id"), rider.get("user_id")}:
+        return True
+    from datetime import date
+    current = {"$or": [{"effective_through": None}, {"effective_through": {"$gte": date.today().isoformat()}}]}
+    subjects = [{"rider_id": rider["id"]}] + ([{"student_profile_id": sid}] if sid else [])
+    if await db.billing_responsibilities.find_one({"payer_user_id": me, "status": {"$in": ["active", "pending"]},
+                                                   "barn_id": rider["barn_id"], "$and": [{"$or": subjects}, current]},
+                                                  {"_id": 0, "id": 1}):
+        return True
+    beneficiaries = [{"beneficiary.kind": "rider", "beneficiary.id": rider["id"]}] + (
+        [{"beneficiary.kind": "student", "beneficiary.id": sid}] if sid else [])
+    if await db.trainer_billing_agreements.find_one({"barn_id": rider["barn_id"], "status": "active", "versions": {"$elemMatch": {
+            "payer_user_id": me, "status": {"$in": ["pending", "accepted"]}, "$and": [{"$or": beneficiaries}, current]}}},
+            {"_id": 0, "id": 1}):
+        return True
+    if await db.trainer_package_purchases.find_one({"purchased_by_user_id": me, "rider_id": rider["id"],
+                                                    "barn_id": rider["barn_id"], "status": {"$in": ["pending", "active"]}},
+                                                   {"_id": 0, "id": 1}):
         return True
     if not sid:
         return False
@@ -346,28 +372,64 @@ async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Tuple[D
     return view(saved), saved["id"] == row["id"]
 
 
+STATUSES = ("not_yet", "achieved", "mastered")
+
+
+def _skills(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each skill (criterion) of one discipline and level: Achieved on its first Secure day, Mastered on its
+    second different Secure day (founder C33, 2 Nov: two on the same day count once)."""
+    by_index: Dict[int, Dict[str, Any]] = {}
+    for row in sorted(rows, key=lambda r: (r["date"], r.get("signed_at") or "")):
+        for c in row.get("criteria") or []:
+            skill = by_index.setdefault(c["index"], {"index": c["index"], "days": set()})
+            skill["text"] = c.get("text")  # the wording on the latest day it was assessed
+            if c.get("rating") == "secure":
+                skill["days"].add(row["date"])
+    out = []
+    for index in sorted(by_index):
+        days = sorted(by_index[index]["days"])
+        out.append({"index": index, "text": by_index[index]["text"],
+                    "status": STATUSES[min(len(days), 2)],
+                    "achieved_on": days[0] if days else None, "mastered_on": days[1] if len(days) > 1 else None})
+    return out
+
+
 def standing(current: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Per discipline and level assessed: whether it is achieved, and on which day, from current records only."""
+    """Per discipline and level assessed, from current records only: each skill's status, and the level's.
+    A level is Achieved once every skill is Achieved, and Mastered once every skill is Mastered (on the last
+    skill's day). Eventing level N also needs Dressage, Jumping and Cross-country each at that status at
+    level N or above."""
     groups: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
     for row in current:
         groups.setdefault((row["discipline"], row["level"]), []).append(row)
-    secure_days = {key: sorted({r["date"] for r in rows if r.get("all_secure")}) for key, rows in groups.items()}
-    # The day a discipline and level was achieved on its own records: its second secure day.
-    second_day = {key: days[1] for key, days in secure_days.items() if len(days) >= 2}
+    skills = {key: _skills(rows) for key, rows in groups.items()}
 
-    def phase_day(phase: str, level: int) -> Optional[str]:  # the first day the phase stood at this level or above
-        days = [day for (d, lv), day in second_day.items() if d == phase and lv >= level]
+    def own_day(key, status: str) -> Optional[str]:  # the day every skill of this level reached `status`
+        days = [s[f"{status}_on"] for s in skills[key]]
+        return max(days) if days and all(days) else None
+
+    def phase_day(phase: str, level: int, status: str) -> Optional[str]:  # first day the phase stood there
+        days = [own_day(k, status) for k in skills if k[0] == phase and k[1] >= level]
+        days = [d for d in days if d]
         return min(days) if days else None
 
     out = []
     for key in sorted(groups, key=lambda k: (rr.KEYS.index(k[0]), k[1])):
         discipline, level = key
-        phases = {p: phase_day(p, level) for p in rr.EVENTING_PHASES} if discipline == "eventing" else {}
-        waiting = [p for p, day in phases.items() if day is None]
-        achieved_on = max([second_day[key], *phases.values()]) if key in second_day and not waiting else None
-        out.append({"discipline": discipline, "level": level, "achieved": achieved_on is not None,
-                    "assessments": len(groups[key]), "secure_days": secure_days[key], "achieved_on": achieved_on,
-                    **({"phases_not_yet_achieved": waiting} if discipline == "eventing" else {})})
+        reached: Dict[str, Optional[str]] = {}
+        waiting: Dict[str, List[str]] = {}
+        for status in ("achieved", "mastered"):
+            phases = {p: phase_day(p, level, status) for p in rr.EVENTING_PHASES} if discipline == "eventing" else {}
+            waiting[status] = [p for p, day in phases.items() if day is None]
+            own = own_day(key, status)
+            reached[status] = max([own, *phases.values()]) if own and not waiting[status] else None
+        status = "mastered" if reached["mastered"] else "achieved" if reached["achieved"] else "not_yet"
+        out.append({"discipline": discipline, "level": level, "status": status,
+                    "achieved": reached["achieved"] is not None, "achieved_on": reached["achieved"],
+                    "mastered": reached["mastered"] is not None, "mastered_on": reached["mastered"],
+                    "assessments": len(groups[key]), "skills": skills[key],
+                    **({"phases_not_yet_achieved": waiting["achieved"], "phases_not_yet_mastered": waiting["mastered"]}
+                       if discipline == "eventing" else {})})
     return out
 
 
@@ -451,7 +513,8 @@ async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
         full = await _full(db, rider)
         labels = {d["key"]: d["label"] for d in rr.DISCIPLINES}
         achieved = [{"discipline": s["discipline"], "discipline_label": labels[s["discipline"]], "level": s["level"],
-                     "achieved_on": s["achieved_on"]} for s in full["standing"] if s["achieved"]]
+                     "status": s["status"], "achieved_on": s["achieved_on"], "mastered_on": s["mastered_on"]}
+                    for s in full["standing"] if s["achieved"]]
         return {"rider_id": rider["id"], "reader": "rider", "levels_achieved": achieved,
                 "note": "Levels achieved in EquineSync's own rubric. They are not the certifications of any riding body."}
     if minor and await pa.verified_guardian(db, user, rider):

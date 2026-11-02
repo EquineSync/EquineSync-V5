@@ -203,13 +203,32 @@ async def payer_case(db, user: Dict[str, Any], case_id: str) -> Dict[str, Any]:
 
 
 async def add_evidence(db, user: Dict[str, Any], case_id: str, reference: Any) -> Dict[str, Any]:
+    """The payer adds an evidence reference while the case is open, or while a report the issuer
+    resolved is still under platform review (lead, 1 Nov): the platform sees it, nothing reopens,
+    and once the review closes no more is taken."""
     row = await payer_case(db, user, case_id)
     if len(row.get("evidence") or []) >= MAX_EVIDENCE * 3:
         raise HTTPException(409, "This dispute holds as much evidence as it can")
     at = _now()
     entry = {"reference": _text(reference, minimum=1, maximum=500, what="an evidence reference"), "added_by": "payer", "at": at}
-    return view(await _apply(db, row, {"$push": {"evidence": entry, "events": {"type": "evidence", "actor": "payer", "at": at}},
-                                       "$set": {"updated_at": at}}))
+    update = {"$push": {"evidence": entry, "events": {"type": "evidence", "actor": "payer", "at": at}}, "$set": {"updated_at": at}}
+    if row.get("status") == "resolved" and row.get("kind") == "unauthorized_payment_report":
+        return view(await _add_evidence_under_review(db, row, update))
+    return view(await _apply(db, row, update))
+
+
+async def _add_evidence_under_review(db, row: Dict[str, Any], update: Dict[str, Any]) -> Dict[str, Any]:
+    from core import dispute_cases
+    if (row.get("closed_by_role") != "issuer" or row.get("platform_review") or row.get("withdrawn_at")
+            or await _review_state(db, row) != "needs_review"):
+        raise HTTPException(409, "This report is no longer under review")
+    changed = await db[dispute_cases.COLLECTION].update_one(
+        {"id": row["id"], "version": row["version"], "status": "resolved", "closed_by_role": "issuer",
+         "platform_review": None, "withdrawn_at": None},
+        {**update, "$inc": {"version": 1}})
+    if changed.matched_count != 1:
+        raise HTTPException(409, "This dispute changed; review its current state")
+    return await _current(db, row["id"])
 
 
 async def withdraw(db, user: Dict[str, Any], case_id: str) -> Dict[str, Any]:

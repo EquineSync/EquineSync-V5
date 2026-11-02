@@ -68,7 +68,7 @@ def register(router, db, get_current_user, group, namespace):
                 from core import horse_ledger_grants as hlg
                 horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
                 row = await db[hlg.REMOVAL_COLLECTION].find_one({'id': body.get('removal_id'), 'horse_id': context['subject_id']}, {'_id': 0})
-                if horse and row and not hlg.is_owner_of(user, horse):
+                if horse and row and not await hlg.acts_as_owner(db, user, horse):  # FF-07-R001
                     raise HTTPException(403, "Only the horse's owner may approve the transfer of care.")
                 if row and row.get('status') not in (*hlg.REMOVAL_OPEN, hlg.REMOVAL_APPROVING):
                     raise HTTPException(409, f"This request is {row.get('status')}.")
@@ -125,7 +125,7 @@ async def _validate_lease_terms(db, body, user, context, action):
     row = await db[lg.COLLECTION].find_one(
         {'id': body.get('grant_id'), 'horse_id': context['subject_id'], 'grant_type': lg.GRANT_TYPE}, {'_id': 0})
     if not horse or not row: raise HTTPException(404, 'Grant not found')
-    if not lg.may_revoke(user, horse, row): raise HTTPException(403, 'You may not record lease terms on this grant.')
+    if not lg.may_revoke(user, horse, row, owner=await lg.acts_as_owner(db, user, horse)): raise HTTPException(403, 'You may not record lease terms on this grant.')
     try: lg.check_terms_writable(row, expected)
     except lg.TermsConflict as exc: raise HTTPException(409, str(exc)) from exc
 
