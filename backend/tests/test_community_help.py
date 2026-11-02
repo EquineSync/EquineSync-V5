@@ -139,7 +139,7 @@ class _Coll:
     def find(self, query=None, projection=None):
         return _Cursor([r for r in self.rows if _matches(r, query or {})])
 
-    async def find_one(self, query, projection=None):
+    async def find_one(self, query, projection=None, **_options):  # sort= etc.: rows are already in insertion order
         for r in self.rows:
             if _matches(r, query or {}):
                 return copy.deepcopy(r)
