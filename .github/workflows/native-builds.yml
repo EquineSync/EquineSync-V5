@@ -68,6 +68,10 @@ jobs:
 
       - name: iOS simulator build
         run: |
+          set -o pipefail
+          # Xcode 26: dictation uses SpeechAnalyzer (iOS 26 SDK), and the embedded watch app's icon
+          # catalog needs a watchOS simulator runtime, which 26.3 has on this image (26.0.1 doesn't).
+          sudo xcode-select -s /Applications/Xcode_26.3.app
           xcodebuild -version
           # No -sdk: it would force the embedded watch app onto the iOS SDK (FF-48-R004).
           xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \

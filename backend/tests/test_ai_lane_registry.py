@@ -222,7 +222,7 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     for path in (".github/workflows/native-builds.yml", "docs/MOBILE_BUILD_RUNBOOK.md"):
         text = (repo / path).read_text()
         assert "-scheme App" in text and "generic/platform=iOS Simulator" in text, path
-        assert not re.search(r"^\s*(xcodebuild\b.*)?-sdk iphone", text, re.M), path
+        assert not re.search(r"(?<!`)-sdk\s+\S*iphone", text), path  # a backticked mention in prose is fine
     assert project.count("INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.equinesync.app;") == 2
     assert project.count("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;") == 4  # iPhone and watch, Debug and Release
     icon = json.loads((root / "ios/App/EquineSyncWatch/Assets.xcassets/AppIcon.appiconset/Contents.json").read_text())

@@ -10,7 +10,7 @@ Secrets never enter the repository or this document. The vault policy (FD-OPS-03
 
 | Need | How |
 | --- | --- |
-| Xcode 16 or later with the iOS simulator runtime | Mac App Store, then `xcodebuild -version` and `xcrun simctl list runtimes` |
+| Xcode 26 with the iOS and watchOS platforms (dictation needs the iOS 26 SDK; the embedded Apple Watch app needs watchOS) | Mac App Store, then `xcodebuild -downloadPlatform watchOS` if it's missing; check with `xcodebuild -version` and `xcrun simctl list runtimes` |
 | Apple Developer Program team on this Mac | Xcode › Settings › Accounts, signed in with the founder's Apple ID |
 | Android Studio with SDK Platform 36 and build tools, and a JDK 21 | `java -version` prints 21 (Capacitor 8's Android library compiles for Java 21; a 17 JDK fails with "invalid source release: 21"); `ANDROID_HOME` set |
 | Node 22 | `node -v`; use `nvm use 22` if needed. The Capacitor CLI (`cap sync`) refuses Node below 22; the web CI jobs still run on 20 |
