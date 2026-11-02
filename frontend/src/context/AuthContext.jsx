@@ -197,12 +197,15 @@ export const AuthProvider = ({ children }) => {
     const current = () => mounted.current && generation.current === attempt && tokens.getAccess() === access && tokens.getRefresh() === refresh_token;
     if (!await sealRecovery()) throw new Error("Private recovery needs attention before signing out.");
     if (!current()) return false;
-    sessionIdentity.set(null);
+    // Queued field writes stop first, so none leaves during sign-out.
     setWriteQueueContext(null);
     track(EVENTS.LOGOUT_CLICKED);
-    // Disable this device's push tokens before the session ends (no-op on the web).
+    // Disable this device's push tokens before the session ends (no-op on the
+    // web), while the identity is still confirmed: once it is cleared, the
+    // request barrier refuses the call and the device keeps notifications.
     await disableNativePush();
     if (!current()) return false;
+    sessionIdentity.set(null);
     // Forget the RevenueCat user with the session (no-op on the web).
     await logOutStoreBilling();
     if (!current()) return false;
