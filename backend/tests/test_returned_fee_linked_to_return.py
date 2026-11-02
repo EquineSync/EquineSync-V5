@@ -4,13 +4,16 @@ Reversing that return then needs the fee reversed first, as a refund or return a
 payment (FF-34-R001 slice B). One fee per return. A fee recorded before fees named their return
 stays unlinked and is tolerated, so existing invoices keep their position.
 """
+import asyncio
+
 import pytest
 from fastapi import HTTPException
 
 from core import financial_journal as journal
 from core.platform_service_fee import RETURNED_PAYMENT_FEE_CENTS as FEE
 from tests.test_financial_adjustment_slice_b import ledger_row, reversal
-from tests.test_financial_allocation_and_disclosure import entry
+from tests.test_financial_allocation_and_disclosure import body, entry, invoice
+from tests.test_trainer_billing_authority import scenario
 
 RETURNED = [entry("p1", "external_payment", 4000), entry("r1", "payment_returned", 4000, "p1")]
 
@@ -78,3 +81,44 @@ def test_a_new_fee_must_name_an_open_return_when_there_is_one():
         _preview(charged, "r1")
     assert _preview(charged)["after"]["returned_fee_due_cents"] == 2 * FEE
     assert _preview(ledger_row(entry("p1", "external_payment", 4000)))["after"]["returned_fee_due_cents"] == FEE
+
+
+def test_the_server_stamps_the_link_when_a_fee_is_recorded_and_a_replay_completes(monkeypatch):
+    """Lead review of #916: through the real adjustment route, not a hand-built ledger."""
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("core.audit.record", AsyncMock())
+
+    async def run(c, db, actors, holder):
+        await db.invoices.insert_one(invoice(total=100))
+        holder["actor"] = actors["facility"]
+        url = "/api/invoices/invoice/financial-adjustments"
+
+        async def record(**fields):
+            response = await c.post(url, json=body(**fields))
+            assert response.status_code == 200, response.text
+            return response.json()["entry_id"]
+        paid = await record(request_id="payment-001", amount_cents=4000)
+        returned = await record(request_id="return-0001", kind="payment_returned", amount_cents=4000,
+                                related_entry_id=paid, evidence_reference="bank-return-1", reason="Bank returned it")
+        fee_request = body(request_id="fee-000001", kind="returned_fee", amount_cents=FEE, related_entry_id=returned,
+                           evidence_reference="bank-return-1-fee", reason="Returned-payment fee")
+        first = await c.post(url, json=fee_request)
+        assert first.status_code == 200, first.text
+        stored = next(e for e in (await db.invoices.find_one({"id": "invoice"}))["financial_ledger"]["entries"]
+                      if e["id"] == first.json()["entry_id"])
+        assert (stored["kind"], stored["related_entry_id"], stored.get("links_return")) == ("returned_fee", returned, True)
+        # The same request again completes, and is not refused because its return now has a fee.
+        replay = await c.post(url, json=fee_request)
+        assert replay.status_code == 200 and replay.json() == first.json()
+        # The return cannot be reversed while its fee stands; once the fee is reversed it takes a new one.
+        blocked = await c.post(url, json=body(request_id="undo-return1", kind="reversal", amount_cents=4000,
+                                              related_entry_id=returned, reason="Recorded in error"))
+        assert blocked.status_code == 409 and "reverse the fee first" in blocked.json()["detail"]
+        await record(request_id="undo-fee-001", kind="reversal", amount_cents=FEE, related_entry_id=stored["id"],
+                     reason="Fee recorded in error")
+        again = await record(request_id="fee-000002", kind="returned_fee", amount_cents=FEE, related_entry_id=returned,
+                             evidence_reference="bank-return-1-fee-2", reason="Returned-payment fee")
+        saved = await db.invoices.find_one({"id": "invoice"}, {"_id": 0})
+        assert next(e for e in saved["financial_ledger"]["entries"] if e["id"] == again)["links_return"] is True
+        assert journal.position(saved)["returned_fee_due_cents"] == FEE
+    asyncio.run(scenario(run, monkeypatch))
