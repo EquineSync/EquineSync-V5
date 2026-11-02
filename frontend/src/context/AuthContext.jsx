@@ -20,6 +20,21 @@ const currentIdentityRequest = () => ({
   params: { _session_check: `${Date.now()}-${++identityReadSequence}` },
 });
 
+// The person an access token was issued to (its "sub" claim), read without
+// verifying it: the server verifies every request. Used only to check that a
+// stored token belongs to the person being signed in; null when unreadable.
+const accessTokenSubject = (token) => {
+  try {
+    const part = String(token || "").split(".")[1];
+    if (!part) return null;
+    const json = atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "="));
+    const sub = JSON.parse(json)?.sub;
+    return typeof sub === "string" && sub ? sub : null;
+  } catch {
+    return null;
+  }
+};
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -261,8 +276,9 @@ export const AuthProvider = ({ children }) => {
     // Signup and invite acceptance sign the person in here, as finishSession
     // does for sign-in: the user and the tokens come from one server response,
     // and the caller stores the tokens first. Register this device's push and
-    // billing identity only then; a call with no stored credentials registers nothing.
-    if (newUser?.id && tokens.getAccess()) {
+    // billing identity only when the stored access token was issued to this
+    // person; a leftover or missing token registers nothing.
+    if (newUser?.id && accessTokenSubject(tokens.getAccess()) === newUser.id) {
       registerNativePush(); configureStoreBilling(newUser.id);
     }
   }, [restoreVisibility]);
