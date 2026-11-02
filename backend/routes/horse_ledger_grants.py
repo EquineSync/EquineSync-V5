@@ -181,6 +181,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      and not hlg.is_removed_custodian(user, horse) else None),
         }
 
+    @router.get("/horses/{horse_id}/relationships")
+    async def horse_relationships(horse_id: str, user=Depends(get_current_user)):
+        """FF-07-R001: everyone the horse is related to, current, pending and past, in one read, for its owner
+        side (a minor owner and a standing guardian included) and the grantor roles of its own barn. Seeing a
+        relationship gives no authority; every action is checked when it is taken."""
+        from core import horse_relationships as rel
+        horse, owner, reads = await _load_horse_for_grantor(horse_id, user, reading=True)
+        here = user.get("barn_id") == horse.get("barn_id")
+        if not (owner or reads or (here and hlg.may_view(user, horse, owner=False))):
+            raise HTTPException(403, "Only the horse's owner side, its assigned trainer, or a barn owner or "
+                                     "manager may see its relationships.")
+        now = _now()
+        items = await rel.relationships(db, horse, now=now)
+        return {"horse_id": horse_id, "generated_at": now.isoformat(), "items": items, "count": len(items),
+                "notice": "Seeing a relationship gives no authority; every action is checked when it is taken."}
+
     # ---- grant -----------------------------------------------------------------------------
 
     @router.post("/horses/{horse_id}/ledger-access/review")

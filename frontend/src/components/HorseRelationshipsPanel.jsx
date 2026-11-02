@@ -1,0 +1,67 @@
+import React, { useEffect, useState } from "react";
+import { api, fmtDate } from "../lib/api";
+import { StatusPill } from "./Primitives";
+
+// FF-07-R001: everyone the horse is related to, in one read: owners,
+// custodians, lessees, ledger grantees and providers, current, pending and
+// past, each with what it allows. Read only; seeing a relationship gives no
+// authority. Hidden when the viewer may not read it.
+
+const TYPE_LABEL = {
+  owner: "Owners", custodian: "Custodians", lessee: "Lessees", ledger_grantee: "Ledger access", provider: "Providers",
+};
+const ORDER = ["owner", "custodian", "lessee", "ledger_grantee", "provider"];
+const STATUS_TONE = { current: "success", pending: "warning", historical: "neutral" };
+const STATUS_LABEL = { current: "Current", pending: "Pending", historical: "Past" };
+const AUTHORITY_LABEL = {
+  grant_access: "gives access", revoke_access: "ends access", set_listing: "sets the listing",
+  approve_transfer_of_care: "approves a transfer of care", revoke_own_grants: "ends access they gave",
+  read_ledger: "reads the ledger", read_horse: "reads the horse", request_care: "requests care", read: "reads only",
+};
+
+const who = (person) => person?.name || person?.invited_as || (person?.role === "facility" ? "The barn" : "Not named");
+
+export default function HorseRelationshipsPanel({ horseId }) {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    let active = true;
+    setData(null);
+    api.get(`/horses/${horseId}/relationships`)
+      .then((r) => { if (active) setData(r.data); })
+      .catch(() => { if (active) setData(null); });
+    return () => { active = false; };
+  }, [horseId]);
+  if (!Array.isArray(data?.items)) return null;
+  const groups = ORDER.map((type) => [type, data.items.filter((i) => i.type === type)]).filter(([, rows]) => rows.length);
+  return (
+    <div data-testid="horse-relationships-panel">
+      <div className="flex items-baseline justify-between gap-2 mb-2">
+        <div className="label-eyebrow">Relationships</div>
+        <div className="text-[11.5px] text-equine-platinum/60" data-testid="horse-relationships-generated">As of {fmtDate(data.generated_at)}</div>
+      </div>
+      {groups.length === 0 && <div className="text-[13px] text-equine-platinum/70">No relationships recorded.</div>}
+      {groups.map(([type, rows]) => (
+        <section key={type} className="mb-3" data-testid={`horse-relationships-${type}`}>
+          <h3 className="text-[12px] text-equine-platinum/70 mb-1">{TYPE_LABEL[type] || type}</h3>
+          <ul className="space-y-1.5">
+            {rows.map((r) => (
+              <li key={`${r.source_record}-${r.person?.id || r.person?.invited_as}`} className="text-[13px]"
+                  data-testid={`horse-relationship-${r.source_record}`}>
+                <span className="text-equine-ivory">{who(r.person)}</span>
+                {" "}<StatusPill tone={STATUS_TONE[r.status] || "neutral"}>{STATUS_LABEL[r.status] || r.status}</StatusPill>
+                <div className="text-[11.5px] text-equine-platinum/60">
+                  {r.scope?.length ? `${r.scope.join(", ")}. ` : ""}
+                  {r.since ? `Since ${fmtDate(r.since)}. ` : ""}
+                  {r.until ? `${r.status === "historical" ? "Ended" : "Until"} ${fmtDate(r.until)}. ` : ""}
+                  {r.authority?.length ? `It ${r.authority.map((a) => AUTHORITY_LABEL[a] || a).join(", ")}.` : "It allows nothing now."}
+                </div>
+                {r.note && <div className="text-[11.5px] text-equine-platinum/60">{r.note}</div>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+      <div className="text-[11.5px] text-equine-platinum/60" data-testid="horse-relationships-notice">{data.notice}</div>
+    </div>
+  );
+}

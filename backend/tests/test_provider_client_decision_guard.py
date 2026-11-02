@@ -513,3 +513,13 @@ def test_a_known_minor_owner_does_not_approve_and_nothing_is_granted(client, iso
     response = approve(client)
     assert response.status_code == 403, response.text
     assert_untouched(db)
+
+
+def test_a_minor_owner_with_someone_elses_request_id_gets_the_ordinary_answer(client, isolated_app_database, guarded):
+    # The minor-owner refusal applies only to a request addressed to them; another's stays not found.
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": "pcl-other"}, {"$set": {"minor_status": "under_13"}})
+    response = client.post(f"/api/me/client-requests/{REQUEST}/approve", headers=headers("pcl-other", "horse_owner"),
+                           json={"horse_ids": ["pcl-h3"], "operation_id": "op-approve-other"})
+    assert response.status_code != 403 and response.status_code in (404, 409), response.text
+    assert_untouched(db)
