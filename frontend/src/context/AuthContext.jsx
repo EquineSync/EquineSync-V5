@@ -258,6 +258,12 @@ export const AuthProvider = ({ children }) => {
 
   const setSession = useCallback((newUser) => {
     generation.current += 1; sessionIdentity.set(newUser); setUser(newUser); setLoading(false); restoreVisibility();
+    // Signup and invite acceptance sign the person in here: register this
+    // device's push and billing identity as sign-in does, once the server's
+    // user is the confirmed identity for this tab's own credentials.
+    if (newUser?.id && sessionIdentity.get()?.userId === newUser.id && sessionIdentity.credentialsCurrent?.()) {
+      registerNativePush(); configureStoreBilling(newUser.id);
+    }
   }, [restoreVisibility]);
 
   const value = useMemo(
