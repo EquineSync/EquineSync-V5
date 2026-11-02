@@ -177,10 +177,10 @@ def test_a_guardian_who_manages_another_barn_reads_but_never_acts_through_that_r
     dad = fd27._client(db, elsewhere)
     listed = dad.get("/api/horses/h-bella/ledger-access")
     assert listed.status_code == 200 and listed.json()["viewer_role"] == "owner"
-    assert listed.json()["owner_controls"] is False
+    assert listed.json()["owner_controls"] is False and listed.json()["custodian_candidates"] is None
     assert dad.put("/api/horses/h-bella/listing", json={"state": "for_sale"}).status_code == 404
     assert dad.post(f"/api/horses/h-bella/ledger-access/{gid}/revoke", json={"reason": "As guardian, elsewhere"}).status_code == 404
-    assert fd27._grant(db, elsewhere, category="provider", user_id="farrier-1").status_code in (403, 404)
+    assert fd27._grant(db, elsewhere, category="provider", user_id="farrier-1").status_code == 404
 
 
 def test_a_payer_on_a_minors_owner_record_does_not_act():
@@ -256,3 +256,40 @@ def test_owner_side_reads_elsewhere_still_count_a_paying_account_on_an_adults_re
     next(r for r in db.owners.rows if r["id"] == "rec-1")["account_user_id"] = "payer-1"
     basis = asyncio.run(cii.owner_side_basis(db, {"id": "payer-1"}, horse, "barn-1"))
     assert basis == cii.OWNER_SIDE_RECORD
+
+
+def test_a_role_held_elsewhere_does_not_preview_a_grant():
+    db = fd27._db()
+    gid = fd27._grant(db, fd27.OWNER, category="provider", user_id="vet-1").json()["grant"]["id"]
+    elsewhere = fd27.FACILITY  # an admin of another barn
+    out = fd27._client(db, elsewhere).get(f"/api/horses/h-bella/ledger-view?grant_id={gid}")
+    assert out.status_code == 404
+    assert fd27._client(db, fd27.MANAGER).get(f"/api/horses/h-bella/ledger-view?grant_id={gid}").status_code == 200
+
+
+def _adult_named_owner(db, **user_changes):
+    """Olive owns Bella; her own row has no age unless changed."""
+    owner = next(u for u in db.users.rows if u["id"] == "owner-1")
+    owner.pop("minor_status", None)
+    owner.pop("birthdate", None)
+    owner.update(user_changes)
+    return dict(owner)
+
+
+def test_a_known_minor_is_refused_even_when_another_record_reads_unknown():
+    # C26 counts any record that says minor; mixed data never turns a minor into "unknown".
+    cases = {
+        "explicit minor plus an unreadable birthdate":
+            lambda db: _adult_named_owner(db, minor_status="under_13", birthdate="2015/03/04"),
+        "account says 13 to 17, its linked profile says unknown": lambda db: (
+            db.student_profiles.rows.append({"id": "sp-o", "barn_id": "barn-1", "minor_status": "unknown"}),
+            _adult_named_owner(db, minor_status="minor_13_to_17", student_profile_id="sp-o"))[1],
+        "no age on the account; a rider row elsewhere has an under-13 birthdate": lambda db: (
+            db.riders.rows.append({"id": "rider-x", "barn_id": "barn-2", "user_id": "owner-1",
+                                   "birthdate": "2018-05-01"}),
+            _adult_named_owner(db))[1],
+    }
+    for name, setup in cases.items():
+        db = fd27._db()
+        who = setup(db)
+        assert fd27._grant(db, who, category="provider", user_id="vet-1").status_code == 403, name

@@ -160,8 +160,6 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
       scope is unnamed.
     """
     from core import care_item_instructions as cii
-    from core import minor_safety
-    from core.minor_communication import resolve_minor_recipients
     uid = user.get("id")
     if not uid or not horse:
         return False, False
@@ -175,12 +173,50 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
             != cii.OWNER_SIDE_GUARDIAN):
         return False, True
     if basis == cii.OWNER_SIDE_RECORD and not await _on_owner_record(db, uid, horse):
-        return False, True  # a paying-account link reads; it is not the owner
-    known_minor = (minor_safety.MINOR_STATUS_UNDER_13, minor_safety.MINOR_STATUS_MINOR_13_TO_17)
-    if any(m.get("minor_status") in known_minor
-           for m in await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[uid])):
+        # A paying-account link reads; it is not the owner. It may still be a
+        # minor co-owner's guardian, who acts only through the named scope.
+        if not (GUARDIAN_GRANT_AUTHORITY_SCOPE and await cii.guardian_of_minor_owner(
+                db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE)):
+            return False, True
+    if await _known_minor(db, uid, barn_id):
         return False, True  # a minor owner reads; their guardian acts
     return True, True
+
+
+async def _known_minor(db, uid: str, barn_id: str) -> bool:
+    """A known minor (founder C26): any of this person's age records says
+    under 13 or 13 to 17, by an explicit status or a birthdate that parses.
+    Each record is read on its own, so a minor is never turned into "unknown"
+    by an unreadable birthdate or a profile that says "unknown" elsewhere."""
+    from core import minor_communication as mc
+    from core import minor_safety as ms
+    known = (ms.MINOR_STATUS_UNDER_13, ms.MINOR_STATUS_MINOR_13_TO_17)
+
+    def says_minor(row: Optional[Dict[str, Any]]) -> bool:
+        if not row:
+            return False
+        if ms.normalize_minor_status(row.get("minor_status")) in known:
+            return True
+        return bool(row.get("birthdate")) and ms.minor_status_from_birthdate(row.get("birthdate")) in known
+
+    account = await db.users.find_one({"id": uid}, {"_id": 0, "minor_status": 1, "birthdate": 1,
+                                                     "student_profile_id": 1})
+    rows: List[Optional[Dict[str, Any]]] = [account]
+    if account and account.get("student_profile_id"):
+        rows.append(await db[mc.STUDENT_PROFILE_COLLECTION].find_one(
+            {"id": str(account["student_profile_id"])}, {"_id": 0}))
+    for field in mc._STUDENT_USER_FIELDS:
+        rows += await db[mc.STUDENT_PROFILE_COLLECTION].find({field: uid}, {"_id": 0}).to_list(20)
+    riders = getattr(db, "riders", None)
+    if riders is not None:
+        for field in mc._RIDER_USER_FIELDS:
+            for rider in await riders.find({field: uid}, {"_id": 0}).to_list(20):
+                rows += [rider, await mc._student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id,
+                                                                 rider=rider)]
+    if any(says_minor(r) for r in rows):
+        return True
+    return any(m.get("minor_status") in known
+               for m in await mc.resolve_minor_recipients(db, barn_id=barn_id, user_ids=[uid]))
 
 
 # FF-07-R001 (founder C27): who on an owner record acts as the horse's owner.

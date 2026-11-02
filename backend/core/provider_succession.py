@@ -265,9 +265,11 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
     # The owner who was asked, while they still own the horse (a sale ends the request).
     if not row or not horse or user.get("id") != row.get("owner_user_id") or not is_owner_of(user, horse):
         raise HTTPException(404, "Request not found")
-    # FF-07-R001: accepting issues the owner's ledger grant, which a minor owner does not do (their guardian acts).
+    # FF-07-R001: deciding sets the owner's own ledger access, which a known minor owner does not do. Until a
+    # guardian's authority over a minor's horse access is named (founder C20) nobody decides it, and it expires.
     if not await hlg.acts_as_owner(db, user, horse):
-        raise HTTPException(403, "A minor owner's provider handover is decided by their guardian.")
+        raise HTTPException(403, "A minor owner does not decide a provider handover. It waits for a guardian's "
+                                 "authority to be set up, and expires if it is not decided.")
     if request_status(row) != PENDING:
         raise HTTPException(409, "This request is no longer waiting for you.")
     succession = await db[SUCCESSIONS].find_one({"id": row["succession_id"]}, {"_id": 0, "status": 1, "id": 1})
