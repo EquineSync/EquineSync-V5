@@ -208,10 +208,10 @@ async def guardian_stands_for_minor(db, uid: str, minor: Dict[str, Any], scope: 
         return False
     links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
         {"student_profile_id": student_id, "guardian_user_id": uid}, {"_id": 0}).to_list(_LINK_ROWS_CAP + 1)
-    # Fail closed per guardian and student (lead, 1 Nov 2026, from HLC's review): a suspended or disputed row for the
-    # pair outweighs any clean duplicate, so a clean row cannot carry a guardian past a suspension or a dispute. More
-    # rows than can be read is refused rather than judged on some of them. A revoked or pending old row does not
-    # block a later valid link.
+    # Fail closed per guardian and student (lead, 1 Nov 2026, from HLC's review): a live row that is suspended,
+    # disputed, restricted or in a status not known here outweighs any clean duplicate, so a clean row cannot carry a
+    # guardian past it. More rows than can be read is refused rather than judged on some of them. A row that has
+    # lapsed (revoked, expired) or is still pending does not block a later valid link, whatever markers it kept.
     if len(links) > _LINK_ROWS_CAP or any(_link_blocks(link) for link in links):
         return False
     return any(minor_safety.guardian_link_stands(link, student=student, required_scope=scope) for link in links)
@@ -220,11 +220,31 @@ async def guardian_stands_for_minor(db, uid: str, minor: Dict[str, Any], scope: 
 _LINK_ROWS_CAP = 50
 
 
+_LAPSED_OR_PENDING = {"revoked", "expired", "pending"}
+_KNOWN_LINK_STATUSES = _LAPSED_OR_PENDING | {"active"}
+
+
 def _link_blocks(link: Dict[str, Any]) -> bool:
-    """A suspended or disputed guardian link row, by status or by marker."""
+    """A live guardian link row that refuses the pair: suspended, disputed or restricted (by status or marker), or in
+    a status not known here. A lapsed row (revoked, expired by status or date) or a pending one never blocks: staff
+    may revoke a disputed link and link the guardian again, and the old row keeps its markers."""
+    from core import minor_safety
     status = str(link.get("status") or "").strip().lower()
-    return (status in {"suspended", "disputed"} or bool(link.get("suspended_at")) or bool(link.get("suspended"))
-            or bool(link.get("disputed")))
+    if status in _LAPSED_OR_PENDING:
+        return False
+    expires = link.get("expires_at")
+    if expires not in (None, ""):
+        instant = minor_safety._parse_instant(expires)
+        if instant is not None and instant < datetime.now(timezone.utc):
+            return False  # lapsed by date (an unreadable date is not a lapse: guardian_link_stands refuses that row)
+    if status not in _KNOWN_LINK_STATUSES:
+        return True
+    try:
+        restricted = bool(minor_safety._clean_scope_set(link.get("restricted_scopes"))
+                          or minor_safety._clean_id_list(link.get("restricted_workflows")))
+    except (TypeError, ValueError, AttributeError):
+        restricted = True
+    return bool(link.get("suspended_at")) or bool(link.get("suspended")) or bool(link.get("disputed")) or restricted
 
 
 async def _minor_owners(db, horse: Dict[str, Any], barn_id: str

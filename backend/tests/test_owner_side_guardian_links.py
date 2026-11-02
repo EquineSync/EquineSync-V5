@@ -142,8 +142,11 @@ def test_a_malformed_link_or_unreadable_expiry_is_refused_not_an_error(monkeypat
 
 
 @pytest.mark.parametrize("blocking", [{"disputed": True}, {"suspended_at": PAST}, {"suspended": True},
-                                      {"status": "suspended"}, {"status": "disputed"}],
-                         ids=["disputed", "suspended_at", "suspended", "status_suspended", "status_disputed"])
+                                      {"status": "suspended"}, {"status": "disputed"},
+                                      {"restricted_scopes": ["COMMUNICATION"]}, {"restricted_workflows": ["messaging"]},
+                                      {"status": "on_hold"}],
+                         ids=["disputed", "suspended_at", "suspended", "status_suspended", "status_disputed",
+                              "restricted_scope", "restricted_workflow", "unknown_status"])
 def test_a_suspended_or_disputed_row_outweighs_a_clean_duplicate(monkeypatch, blocking):
     """Fail closed per guardian and student (lead, 1 Nov 2026): a clean row does not carry past a dispute."""
     db = _world(monkeypatch)
@@ -167,3 +170,21 @@ def test_more_link_rows_than_can_be_read_are_refused(monkeypatch):
     db = _world(monkeypatch)
     db.seed("guardian_links", [{**VALID, "id": f"gl-x{n}"} for n in range(cii._LINK_ROWS_CAP)])
     assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) is None
+
+
+@pytest.mark.parametrize("lapsed", [{"status": "revoked", "disputed": True}, {"status": "revoked", "suspended_at": PAST},
+                                    {"status": "expired", "disputed": True}, {"expires_at": PAST, "disputed": True},
+                                    {"status": "pending", "restricted_scopes": ["COMMUNICATION"]}],
+                         ids=["revoked_disputed", "revoked_suspended", "expired_status", "expired_by_date", "pending"])
+def test_a_lapsed_row_keeps_its_markers_but_blocks_nothing(monkeypatch, lapsed):
+    """Staff may revoke a disputed link and link the guardian again: the old row's markers do not shut the new one."""
+    db = _world(monkeypatch)
+    db.seed("guardian_links", [{**VALID, "id": "gl-old", **lapsed}])
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) == cii.OWNER_SIDE_GUARDIAN
+
+
+def test_exactly_the_readable_number_of_clean_rows_still_stands(monkeypatch):
+    db = _world(monkeypatch)
+    db.seed("guardian_links", [{**VALID, "id": f"gl-x{n}"} for n in range(cii._LINK_ROWS_CAP - 1)])
+    assert len([r for r in db.guardian_links.rows if r["guardian_user_id"] == "parent-1"]) == cii._LINK_ROWS_CAP
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) == cii.OWNER_SIDE_GUARDIAN
