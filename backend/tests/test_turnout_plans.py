@@ -189,8 +189,11 @@ def _lesson(db, lid, offset, **extra):
 
 
 def _enrollment(db, eid, state, start, end, **extra):
+    # Each with its own create_request_id, as every real enrollment has: training_programs' unique
+    # (barn_id, create_request_id) index outlives earlier tests on the shared database.
     db.training_enrollments.insert_one({"id": eid, "barn_id": BARN, "horse_id": "h_duke", "trainer_user_id": "trainer_tp",
-                                        "state": state, "effective_from": start, "effective_to": end, **extra})
+                                        "state": state, "effective_from": start, "effective_to": end,
+                                        "create_request_id": f"tp-{eid}", **extra})
 
 
 def test_a_past_cancelled_or_logged_relationship_grants_no_plan_authority(client, db, on):
