@@ -776,3 +776,18 @@ def test_a_visit_the_provider_planned_under_a_requests_operation_id_names_no_req
     assert forged.status_code == 201 and plain.status_code == 201, (forged.text, plain.text)
     items = client.get("/api/horses/vq-h2/provider-visits", headers=h(OWNER2)).json()["items"]
     assert {i["id"]: i["request_id"] for i in items} == {forged.json()["id"]: None, plain.json()["id"]: None}
+
+
+def test_a_visit_planned_first_under_a_requests_id_on_another_horse_names_no_request(client, isolated_app_database,
+                                                                                     enabled):
+    seed(isolated_app_database)
+    rid = ask(client).json()["id"]                                        # asks about vq-h1 only
+    squat = client.post("/api/service-provider/visits", headers=h(VET), json={
+        "horse_ids": ["vq-h2"], "category": "vet", "service": "Check", "timing": {"mode": "exact", "at": later(days=4)},
+        "operation_id": f"visit-request-{rid}"})                         # planned first, on another horse
+    assert squat.status_code == 201, squat.text
+    took = accept(client, rid)                                            # the accept returns the visit already made
+    assert took.status_code == 200 and took.json()["visit_id"] == squat.json()["id"]
+    items = client.get("/api/horses/vq-h2/provider-visits", headers=h(OWNER2)).json()["items"]
+    assert next(i for i in items if i["id"] == squat.json()["id"])["request_id"] is None
+

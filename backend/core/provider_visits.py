@@ -324,18 +324,20 @@ async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 async def _name_requests(db, rows: List[Dict[str, Any]], out: List[Dict[str, Any]]) -> None:
     """``request_id`` on each visit a visit request planned, so a reader who keeps the request (Care's group
-    visits) finds its visit. Only where the request names this visit back: the provider chooses the operation id
-    of a visit they plan directly, so the id alone proves nothing (as provider_visit_requests.visit_changed)."""
+    visits) finds its visit. Only where the request names this visit back and asked about this horse: the
+    provider chooses the operation id of a visit they plan directly, so the id alone proves nothing (as
+    provider_visit_requests.visit_changed), and a visit planned first under a request's id is then the one its
+    accept returns."""
     asked = {r["id"]: r["operation_id"][len(REQUEST_OPERATION_PREFIX):] for r in rows
              if isinstance(r.get("operation_id"), str) and r["operation_id"].startswith(REQUEST_OPERATION_PREFIX)}
     if not asked:
         return
-    found = await db[REQUESTS].find({"id": {"$in": sorted(set(asked.values()))}}, {"_id": 0, "id": 1, "visit_id": 1}) \
-        .to_list(len(asked))
-    named = {(r.get("id"), r.get("visit_id")) for r in found}
+    found = await db[REQUESTS].find({"id": {"$in": sorted(set(asked.values()))}},
+                                    {"_id": 0, "id": 1, "visit_id": 1, "horse_ids": 1}).to_list(len(asked))
+    named = {(r.get("id"), r.get("visit_id")): r.get("horse_ids") or [] for r in found}
     for item in out:
         rid = asked.get(item["id"])
-        if rid and (rid, item["id"]) in named:
+        if rid and item["horse_id"] in named.get((rid, item["id"]), ()):
             item["request_id"] = rid
 
 
@@ -356,8 +358,9 @@ async def for_horse(db, horse: Dict[str, Any], *, owner: bool, provider_words: b
     A result the owner side shared (FF-46-R008-F1, ``provider_word_sharing``)
     shows its words to that reader too, marked ``shared_words``.
 
-    ``request_id`` names the visit request that planned the visit, or None: an opaque id, whose request only its
-    requester or its barn's management reads.
+    ``request_id`` names the visit request that planned the visit, or None: an opaque id. The request itself is
+    read only by the provider it was sent to and by whoever may act on it (its requester, or for a barn's own
+    request the barn's current management).
     """
     hid = horse.get("id")
     query: Dict[str, Any] = {"horse_ids": hid}
