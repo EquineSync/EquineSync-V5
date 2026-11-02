@@ -26,13 +26,14 @@ test.each(["trainer", "groom", "working_student"])("a %s with no horse chosen is
   mockUser.current = { id: "me", role };
   render(<Messaging />);
   await fillAndSend();
-  expect(await screen.findByText(/Only barn management can post a message to the whole barn/)).toBeInTheDocument();
+  expect(await screen.findByText(/Only barn management can post a message that is not addressed to a person/)).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("barn management can still post a notice to the whole barn", async () => {
-  mockUser.current = { id: "me", role: "barn_manager" };
+test.each(["barn_manager", "barn_owner", "admin"])("%s can still post a notice to the whole barn", async (role) => {
+  mockUser.current = { id: "me", role };
   render(<Messaging />);
   await fillAndSend();
   expect(api.post).toHaveBeenCalledWith("/messages", expect.objectContaining({ subject: "Arena closed" }), expect.anything());
+  expect(screen.queryByText(/Only barn management can post/)).toBeNull();
 });

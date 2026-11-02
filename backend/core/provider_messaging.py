@@ -48,6 +48,10 @@ CAPABILITY = "messaging"
 NO_ELIGIBLE_RECIPIENT = {"code": "NO_ELIGIBLE_RECIPIENT",
                          "message": "No one you chose can receive this message. Choose another recipient."}
 RECIPIENT_ROLES = {"admin", "barn_manager"}
+# A message with no person addressed reaches every member who may read it;
+# only barn management posts one (lead, 2 Nov 2026).
+BARN_NOTICE_MANAGEMENT_ONLY = {"code": "BARN_NOTICE_MANAGEMENT_ONLY",
+                               "message": "Only barn management can post a message that is not addressed to a person. Choose a horse and the people you want to reach."}
 MAX_SUBJECT, MAX_BODY = 160, 4000
 
 
@@ -114,6 +118,11 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
             resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
             metadata=recipient_policy,
         )
+    from core.barn_scope import is_barn_management
+    if not str(doc.get("to_user_id") or "").strip() and not is_barn_management(user):
+        # Nobody is addressed once the rules ran (or none was given): stored,
+        # it would reach every member as a barn-wide notice.
+        raise HTTPException(status_code=403, detail=dict(BARN_NOTICE_MANAGEMENT_ONLY))
     doc.update({"id": new_id(), "from_user_id": user["id"], "from_name": user.get("full_name") or user.get("email"),
                 "created_at": _now_iso(), "read": False, "read_by": []})
     # G1 WS-E (ES-FEAT-COMMUNICATIONS-010): attachments are the sender's own

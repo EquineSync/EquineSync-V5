@@ -170,7 +170,10 @@ def test_a_contact_hold_is_kept_for_later_but_not_shown_to_the_sender(on_mongo):
 ], ids=["barn-wide", "role"])
 def test_a_message_with_no_named_recipients_says_what_it_was(on_mongo, doc, scope):
     async def scenario(db, get):
-        await send(db, "m-scope", **doc)
+        # Stored before 2 Nov 2026 (only barn management posts one now, and
+        # compose_message refuses it for anyone else): the view still says what it was.
+        await db.messages.insert_one({"id": "m-scope", "barn_id": BARN, "from_user_id": TRAINER["id"], "subject": "Farrier Friday",
+                                      "body": BODY, "read_by": [], **doc})
         view = (await get(TRAINER, "m-scope")).json()
         assert view["recorded"] is False and view["scope"] == scope
         assert view["scope_note"] == outcomes.SCOPE_NOTES[scope] and "before" not in view["scope_note"]

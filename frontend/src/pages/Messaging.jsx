@@ -13,9 +13,9 @@ import { CorrectionLineage, MessageCorrectionEditor } from "../components/Messag
 import MessageOutcomes from "../components/MessageOutcomes";
 // FF-28-R009: the barn's management read every message's recipient outcomes (they read the barn's whole inbox).
 const OUTCOME_READERS = ["admin", "barn_owner", "barn_manager"];
-// Only barn management posts a message with no person addressed (a notice to the whole barn).
+// Only barn management posts a message with no person addressed (it reaches every member).
 const BARN_NOTICE_POSTERS = ["admin", "barn_owner", "barn_manager"];
-const BARN_NOTICE_REFUSED = "Choose a horse and the people you want to reach. Only barn management can post a message to the whole barn.";
+const BARN_NOTICE_REFUSED = "Only barn management can post a message that is not addressed to a person. Choose a horse and the people you want to reach.";
 const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only" };
 
 export default function Messaging() {
