@@ -21,8 +21,9 @@ for _e in RETURNED:
 
 
 def fee(key, related=None):
-    """A fee recorded from now on: it names its return and carries links_return."""
-    return {**entry(key, "returned_fee", FEE, related), **({"links_return": True} if related else {})}
+    """A fee recorded from now on through the adjustment route: it names its return and carries links_return."""
+    return {**entry(key, "returned_fee", FEE, related), "payment_basis": "issuer_reviewed_external_evidence",
+            **({"links_return": True} if related else {})}
 
 
 def test_a_return_its_fee_names_is_reversed_only_after_the_fee():
