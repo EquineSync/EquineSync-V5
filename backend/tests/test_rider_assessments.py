@@ -387,3 +387,20 @@ def test_a_legacy_trainer_with_no_barn_on_record_is_named_in_the_primary_barn(db
             client.close()
     assert asyncio.run(check(PRIMARY_BARN_ID)) is True
     assert asyncio.run(check(BARN)) is False  # and nowhere else without a membership
+
+
+def test_anyone_who_pays_for_the_rider_never_assesses_them(client, db):
+    """Review L7 (#830): "May not: a payer or account holder", by any payer link, not only the account link."""
+    db.billing_responsibilities.insert_one({"id": "br_1", "barn_id": BARN, "payer_user_id": "manager_ra", "rider_id": "r_adult",
+                                            "status": "active"})
+    assert record(client, "ra-pay-1", user="manager_ra").status_code == 403
+    db.billing_responsibilities.update_one({"id": "br_1"}, {"$set": {"status": "ended"}})
+    assert ok(record(client, "ra-pay-2", user="manager_ra"))["assessor_basis"] == "management"  # an ended one no longer bars
+    db.billing_responsibilities.insert_one({"id": "br_2", "barn_id": BARN, "payer_user_id": "owner_ra", "student_profile_id": "s_adult",
+                                            "status": "pending"})
+    assert record(client, "ra-pay-3", user="owner_ra").status_code == 403  # by student profile, and while pending
+    db.billing_responsibilities.delete_one({"id": "br_2"})
+    db.trainer_package_purchases.insert_one({"id": "tpp_pay", "barn_id": BARN, "purchased_by_user_id": "owner_ra", "rider_id": "r_adult",
+                                             "status": "active"})
+    assert record(client, "ra-pay-4", user="owner_ra").status_code == 403  # bought a package for the rider
+    assert client.get("/api/riders/r_adult/assessments", headers=h("owner_ra")).status_code == 403

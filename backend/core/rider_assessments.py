@@ -93,12 +93,21 @@ async def _basis(db, user, rider: Dict[str, Any]) -> str:
 
 async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
     """The rider's own login, a guardian (a link in any status: pending, active, or ended, since a former
-    guardian is still a parent), or the account that pays: by identity, whatever staff role the person
-    also holds in the barn (a barn manager whose child rides there)."""
+    guardian is still a parent), or anyone who pays for the rider: by identity, whatever staff role the
+    person also holds in the barn (a barn manager whose child rides there). Paying is the rider record's
+    account link, an active or pending billing responsibility for the rider or their student profile,
+    or a training package bought for the rider (spec: "May not: a payer or account holder")."""
     me, sid = user.get("id"), rider.get("student_profile_id")
     if not me:
         return True
     if me in {rider.get("account_user_id"), rider.get("user_id")}:
+        return True
+    subjects = [{"rider_id": rider["id"]}] + ([{"student_profile_id": sid}] if sid else [])
+    if await db.billing_responsibilities.find_one({"payer_user_id": me, "status": {"$in": ["active", "pending"]},
+                                                   "barn_id": rider["barn_id"], "$or": subjects}, {"_id": 0, "id": 1}):
+        return True
+    if await db.trainer_package_purchases.find_one({"purchased_by_user_id": me, "rider_id": rider["id"],
+                                                    "barn_id": rider["barn_id"]}, {"_id": 0, "id": 1}):
         return True
     if not sid:
         return False
