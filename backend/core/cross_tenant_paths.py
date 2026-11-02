@@ -127,6 +127,14 @@ PATHS: Tuple[Dict[str, object], ...] = (
                 "note, the requester's name and the source tag (kind and the barn's group-visit id)"),
      "purpose_recorded": "the requested service",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "care_group_visit_provider_access", "modules": ("core/care_group_visits.py",),
+     "recipient": ("the barn's own management and a horse's own owner side (nothing goes to the provider: the "
+                   "request itself is sent through provider_visit_requests)"),
+     "authority": ("FF-10-R004 (CARE_GROUP_VISITS_ENABLED); Providers' own grant check answers whether the "
+                   "chosen provider already holds a grant on each horse on the group visit"),
+     "fields": "allowlist: one yes or no per horse on the group visit (the grant itself is not returned)",
+     "purpose_recorded": "the group visit's service",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_location_roster", "modules": ("core/provider_roster.py",),
      "recipient": "a provider user in any barn",
      "authority": "as provider_horse_reads (FF-26-R001; PROVIDER_FEATURES=location_roster)",

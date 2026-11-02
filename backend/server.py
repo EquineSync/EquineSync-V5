@@ -965,6 +965,16 @@ if _care_owner_requests.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-10-R004..R006 grouped provider visits organised by the barn (routes/care_group_visits.py):
+# mounts only when CARE_GROUP_VISITS_ENABLED is true for this environment.
+from core import care_group_visits as _care_group_visits  # noqa: E402
+if _care_group_visits.enabled():
+    from routes.care_group_visits import build_router as build_care_group_visits_router  # noqa: E402
+    api_router.include_router(build_care_group_visits_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth

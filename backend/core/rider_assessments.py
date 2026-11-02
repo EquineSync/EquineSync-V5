@@ -18,7 +18,8 @@ reads its ratings.
   It keeps the rubric version, and the barn's settings version, height and criteria wording
   in force on the day assessed. Signed when recorded; never edited. A replay answers only
   the assessor who sent it.
-* **Never the assessor:** the rider's own login, their guardian, or the account that pays,
+* **Never the assessor:** the rider's own login, their guardian, or anyone who pays for the
+  rider (account link, billing responsibility, trainer billing agreement or training package),
   by identity, whatever staff role that person also holds in the barn.
 * **Corrections.** A correction is a new version of the record, with a reason; the earlier
   version is kept. Two corrections of the same version cannot both land: (lineage_id,
@@ -75,7 +76,7 @@ async def _basis(db, user, rider: Dict[str, Any]) -> str:
     if is_platform_admin(user):
         raise HTTPException(403, "Platform admins do not assess riders.")
     if await _is_family(db, user, rider):
-        raise HTTPException(403, "A rider is not assessed by their own login, their guardian or the account that pays.")
+        raise HTTPException(403, "A rider is not assessed by their own login, their guardian or anyone who pays for them.")
     if can(user, "barn:manage"):
         return MANAGEMENT
     if (user.get("role") or "").strip().lower() == "trainer" and can(user, "training:write"):
@@ -93,12 +94,33 @@ async def _basis(db, user, rider: Dict[str, Any]) -> str:
 
 async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
     """The rider's own login, a guardian (a link in any status: pending, active, or ended, since a former
-    guardian is still a parent), or the account that pays: by identity, whatever staff role the person
-    also holds in the barn (a barn manager whose child rides there)."""
+    guardian is still a parent), or anyone who pays for the rider: by identity, whatever staff role the
+    person also holds in the barn (a barn manager whose child rides there). Paying is the rider record's
+    account link, or, for the rider or their student profile, a pending or active billing responsibility,
+    a pending or accepted trainer billing agreement version, or a pending or active training package
+    (spec: "May not: a payer or account holder"). One whose effective_through has passed, a revoked
+    responsibility, a declined version, or a failed, refunded or used-up package no longer bars."""
     me, sid = user.get("id"), rider.get("student_profile_id")
     if not me:
         return True
     if me in {rider.get("account_user_id"), rider.get("user_id")}:
+        return True
+    from datetime import date
+    current = {"$or": [{"effective_through": None}, {"effective_through": {"$gte": date.today().isoformat()}}]}
+    subjects = [{"rider_id": rider["id"]}] + ([{"student_profile_id": sid}] if sid else [])
+    if await db.billing_responsibilities.find_one({"payer_user_id": me, "status": {"$in": ["active", "pending"]},
+                                                   "barn_id": rider["barn_id"], "$and": [{"$or": subjects}, current]},
+                                                  {"_id": 0, "id": 1}):
+        return True
+    beneficiaries = [{"beneficiary.kind": "rider", "beneficiary.id": rider["id"]}] + (
+        [{"beneficiary.kind": "student", "beneficiary.id": sid}] if sid else [])
+    if await db.trainer_billing_agreements.find_one({"barn_id": rider["barn_id"], "status": "active", "versions": {"$elemMatch": {
+            "payer_user_id": me, "status": {"$in": ["pending", "accepted"]}, "$and": [{"$or": beneficiaries}, current]}}},
+            {"_id": 0, "id": 1}):
+        return True
+    if await db.trainer_package_purchases.find_one({"purchased_by_user_id": me, "rider_id": rider["id"],
+                                                    "barn_id": rider["barn_id"], "status": {"$in": ["pending", "active"]}},
+                                                   {"_id": 0, "id": 1}):
         return True
     if not sid:
         return False
