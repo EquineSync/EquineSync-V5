@@ -63,6 +63,8 @@ class _Coll:
         for row in self.rows:
             if _matches(row, query):
                 row.update(update.get("$set", {}))
+                for key in update.get("$unset", {}):
+                    row.pop(key, None)
                 return
         if upsert:
             doc = dict(query)
@@ -295,4 +297,10 @@ def test_a_device_token_belongs_to_whoever_registered_it_last():
     # Registering again as the same person keeps their own row enabled.
     _client(db, second).post("/api/notifications/push-token", json={"provider": "fcm", "push_token": FCM_TOKEN, "platform": "ios", "device_id": "shared-1"})
     assert {(row["user_id"], row["device_id"]): row["enabled"] for row in db[PUSH_TOKEN_COLLECTION].rows}[("u-second", "shared-1")] is True
+    # The first person reclaiming the device re-enables their row and drops the old reason.
+    _client(db, first).post("/api/notifications/push-token", json={"provider": "fcm", "push_token": FCM_TOKEN, "platform": "ios", "device_id": "shared-1"})
+    rows = {(row["user_id"], row["device_id"]): row for row in db[PUSH_TOKEN_COLLECTION].rows}
+    assert rows[("u-first", "shared-1")]["enabled"] is True
+    assert "disabled_reason" not in rows[("u-first", "shared-1")] and "disabled_at" not in rows[("u-first", "shared-1")]
+    assert rows[("u-second", "shared-1")]["enabled"] is False
 

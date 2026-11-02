@@ -997,6 +997,8 @@ async def ensure_indexes(db):
         unique=True,
     )
     await db[PUSH_TOKEN_COLLECTION].create_index([("user_id", 1), ("enabled", 1), ("updated_at", -1)])
+    # A registration disables other people's enabled rows for the same device token.
+    await db[PUSH_TOKEN_COLLECTION].create_index([("token_hash", 1), ("enabled", 1)])
     await db[PUSH_SEND_COLLECTION].create_index([("user_id", 1), ("created_at", -1)])
     await db.sms_consent_records.create_index([("user_id", 1), ("created_at", -1)])
     await db.sms_consent_records.create_index([("phone_hash", 1), ("created_at", -1)])
@@ -1460,9 +1462,13 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "privacy_policy": "generic_previews_only",
             "updated_at": now,
         }
+        change = {"$set": doc, "$setOnInsert": {"created_at": now}}
+        if body.enabled:
+            # Re-enabled (for example reclaimed after a reassignment): drop the old reason.
+            change["$unset"] = {"disabled_at": "", "disabled_reason": ""}
         await db[PUSH_TOKEN_COLLECTION].update_one(
             {"user_id": user["id"], "token_hash": token_hash},
-            {"$set": doc, "$setOnInsert": {"created_at": now}},
+            change,
             upsert=True,
         )
         if body.enabled:

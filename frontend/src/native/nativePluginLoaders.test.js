@@ -129,3 +129,35 @@ describe("push registration around a sign-out", () => {
   }, 5000);
 });
 
+describe("push registration after a sign-out whose disable failed", () => {
+  test("the same device token handed over in the next session is posted again", async () => {
+    jest.resetModules();
+    const listeners = {};
+    jest.doMock(
+      "@capacitor-firebase/messaging",
+      () => ({
+        FirebaseMessaging: capacitorPluginProxy({
+          checkPermissions: async () => ({ receive: "granted" }),
+          requestPermissions: async () => ({ receive: "granted" }),
+          getToken: async () => { throw new Error("No APNS token specified before fetching FCM Token"); },
+          addListener: async (name, fn) => { listeners[name] = fn; return { remove: async () => {} }; },
+          deleteToken: async () => {},
+        }),
+      }),
+      { virtual: true }
+    );
+    const { registerNativePush, disableNativePush } = require("./pushRegistration");
+    const { api } = require("../lib/api");
+    api.post.mockClear();
+    await registerNativePush();
+    await listeners.tokenReceived({ token: "device-token" });
+    // The disable fails (offline), so deleteToken is skipped and the token stays the same.
+    api.post.mockImplementationOnce(async () => { throw new Error("Network Error"); });
+    expect(await disableNativePush()).toEqual({ disabled: false, reason: "failed" });
+    await registerNativePush();
+    await listeners.tokenReceived({ token: "device-token" });
+    const registrations = api.post.mock.calls.filter(([url]) => url === "/notifications/push-token");
+    expect(registrations.map(([, body]) => body.push_token)).toEqual(["device-token", "device-token"]);
+  }, 5000);
+});
+
