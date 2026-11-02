@@ -30,7 +30,9 @@ reads its ratings.
   Achieved once rated Secure on one assessment, and Mastered once rated Secure on two
   assessments on different days (two on the same day count once). A level is Achieved when
   every skill is Achieved and Mastered when every skill is Mastered. Eventing level N also
-  needs Dressage, Jumping and Cross-country each at that status at N or above.
+  needs Dressage, Jumping and Cross-country each at that status at N or above. Where the barn
+  sets a height for a level, only records at the height it sets now count: a changed height
+  starts that level's skills over (founder C39, 2 Nov).
 
 * **Who reads (slice 3).** Barn staff who may assess the rider see everything. Of the family:
   an adult rider's own login sees their full record; a minor's verified guardian sees the
@@ -394,15 +396,27 @@ def _skills(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def standing(current: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _same_height(a: Any, b: Any) -> bool:
+    try:
+        return a is not None and b is not None and int(a) == int(b)
+    except (TypeError, ValueError):
+        return False
+
+
+def standing(current: List[Dict[str, Any]], heights: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """Per discipline and level assessed, from current records only: each skill's status, and the level's.
     A level is Achieved once every skill is Achieved, and Mastered once every skill is Mastered (on the last
     skill's day). Eventing level N also needs Dressage, Jumping and Cross-country each at that status at
-    level N or above."""
+    level N or above. Founder C39 (2 Nov): where the barn sets a height for a level, only records at the
+    height it sets now count, so a changed height starts that level's skills over (`heights` is the barn's
+    current settings; records keep the height of their day)."""
     groups: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
     for row in current:
         groups.setdefault((row["discipline"], row["level"]), []).append(row)
-    skills = {key: _skills(rows) for key, rows in groups.items()}
+    now = {key: ((heights or {}).get(key[0]) or {}).get(str(key[1])) for key in groups}
+    counted = {key: [r for r in rows if now[key] is None or _same_height(r.get("height_cm"), now[key])]
+               for key, rows in groups.items()}
+    skills = {key: _skills(rows) for key, rows in counted.items()}
 
     def own_day(key, status: str) -> Optional[str]:  # the day every skill of this level reached `status`
         days = [s[f"{status}_on"] for s in skills[key]]
@@ -427,7 +441,8 @@ def standing(current: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         out.append({"discipline": discipline, "level": level, "status": status,
                     "achieved": reached["achieved"] is not None, "achieved_on": reached["achieved"],
                     "mastered": reached["mastered"] is not None, "mastered_on": reached["mastered"],
-                    "assessments": len(groups[key]), "skills": skills[key],
+                    "assessments": len(counted[key]), "skills": skills[key],
+                    **({"height_cm": now[key]} if now[key] is not None else {}),
                     **({"phases_not_yet_achieved": waiting["achieved"], "phases_not_yet_mastered": waiting["mastered"]}
                        if discipline == "eventing" else {})})
     return out
@@ -453,7 +468,7 @@ async def _full(db, rider: Dict[str, Any]) -> Dict[str, Any]:
     return {"rider_id": rider["id"], "rubric_version": rr.RUBRIC_VERSION,
             "assessments": [{**view(r, current=r["version"] == top[r["lineage_id"]]),
                              "assessor_name": names.get(r.get("assessor_user_id"), "")} for r in rows],
-            "standing": standing(current),
+            "standing": standing(current, (await rr.settings(db, rider["barn_id"])).get("heights") or {}),
             "capped": len(rows) >= LIMIT,
             "note": "An assessment records what a trainer saw on a day. It is not a riding clearance or a safety certificate."}
 
@@ -513,7 +528,8 @@ async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
         full = await _full(db, rider)
         labels = {d["key"]: d["label"] for d in rr.DISCIPLINES}
         achieved = [{"discipline": s["discipline"], "discipline_label": labels[s["discipline"]], "level": s["level"],
-                     "status": s["status"], "achieved_on": s["achieved_on"], "mastered_on": s["mastered_on"]}
+                     "status": s["status"], "achieved_on": s["achieved_on"], "mastered_on": s["mastered_on"],
+                     **({"height_cm": s["height_cm"]} if s.get("height_cm") is not None else {})}
                     for s in full["standing"] if s["achieved"]]
         return {"rider_id": rider["id"], "reader": "rider", "levels_achieved": achieved,
                 "note": "Levels achieved in EquineSync's own rubric. They are not the certifications of any riding body."}

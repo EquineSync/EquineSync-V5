@@ -49,7 +49,8 @@ function LevelsAchieved({ data }) {
     <h2 className="font-display text-2xl text-equine-ink">Levels achieved</h2>
     {data.levels_achieved.length === 0 ? <p className="mt-3">No levels achieved yet.</p>
       : <ul className="mt-3 space-y-2">{data.levels_achieved.map((row) =>
-        <li key={`${row.discipline}-${row.level}`}>{row.discipline_label} level {row.level}: {statusLabel(row)}</li>)}</ul>}
+        <li key={`${row.discipline}-${row.level}`}>
+          {row.discipline_label} level {row.level}{row.height_cm ? ` at ${row.height_cm} cm` : ""}: {statusLabel(row)}</li>)}</ul>}
     {data.note && <p className="mt-4 text-[13px] text-equine-inkMuted">{data.note}</p>}
   </section>;
 }
@@ -62,7 +63,7 @@ function FullRecord({ data }) {
       {(data?.standing || []).length === 0 ? <p className="mt-3">Nothing has been assessed yet.</p>
         : <ul className="mt-3 space-y-2">{data.standing.map((row) =>
           <li key={`${row.discipline}-${row.level}`}>
-            <span>{disciplineLabel(row.discipline)} level {row.level}: {statusLabel(row)}</span>
+            <span>{disciplineLabel(row.discipline)} level {row.level}{row.height_cm ? ` at ${row.height_cm} cm` : ""}: {statusLabel(row)}</span>
             {(row.skills || []).length > 0 && <ul className="ml-4 mt-1 space-y-0.5 text-[13px] text-equine-inkMuted"
               aria-label={`${disciplineLabel(row.discipline)} level ${row.level} skills`}>
               {row.skills.map((k) => <li key={k.index}>{k.text}: {statusLabel(k)}</li>)}
