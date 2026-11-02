@@ -146,7 +146,7 @@ async def lines(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
     if not actor or actor["role"] not in LINE_SETTER_ROLES:
         raise HTTPException(403, "Only barn management sets who supervises whom.")
     people = await _current_staff(db, barn_id)
-    names = {p["id"]: p["name"] for p in people}
+    names = {p["id"]: p["name"] for p in people if p["role"] in SUPERVISOR_ROLES}  # who can supervise now
     rows = {r["user_id"]: r for r in await db[LINES].find({"barn_id": barn_id}, {"_id": 0}).to_list(1000)}
     staff = []
     for p in people:

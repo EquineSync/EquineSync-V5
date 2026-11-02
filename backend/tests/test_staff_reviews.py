@@ -414,8 +414,9 @@ def test_an_owner_cleared_line_is_managements_to_set_again(client, db, lined):
     assert line(client, "mgr_s", "groom_s", "mgr_s", version=2).status_code == 200
 
 
-def test_an_owner_set_line_unlocks_when_its_supervisor_leaves(client, db, lined):
-    db.users.update_one({"id": "trainer_s"}, {"$set": {"role": "horse_owner"}})
+@pytest.mark.parametrize("now", ["horse_owner", "working_student"])
+def test_an_owner_set_line_unlocks_when_its_supervisor_leaves(client, db, lined, now):
+    db.users.update_one({"id": "trainer_s"}, {"$set": {"role": now}})
     listed = {p["user_id"]: p for p in client.get(f"{ROOT}/supervisors", headers=h("mgr_s")).json()["staff"]}
     assert (listed["groom_s"]["supervisor_user_id"], listed["groom_s"]["can_change"]) == (None, True)
     assert line(client, "mgr_s", "groom_s", "mgr_s", version=1).status_code == 200
