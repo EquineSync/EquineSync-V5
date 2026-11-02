@@ -7,7 +7,8 @@ import { AuthProvider, useAuth } from "./AuthContext";
 import { api, tokens, sessionIdentity } from "../lib/api";
 
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => true, nativePlatform: () => "ios" }));
-jest.mock("@capacitor-firebase/messaging", () => ({ FirebaseMessaging: { deleteToken: jest.fn(async () => {}) } }));
+// Declared virtual like nativePluginLoaders.test.js, so the two files never share one module record.
+jest.mock("@capacitor-firebase/messaging", () => ({ FirebaseMessaging: { deleteToken: jest.fn(async () => {}) } }), { virtual: true });
 jest.mock("../native/voiceSession", () => ({ startVoiceSessionSync: () => () => {} }));
 jest.mock("../native/storeBilling", () => ({ configureStoreBilling: jest.fn(), logOutStoreBilling: jest.fn(async () => {}) }));
 jest.mock("../lib/analytics", () => ({ EVENTS: {}, resetAnalytics: jest.fn(), setRoleContext: jest.fn(), track: jest.fn() }));
