@@ -284,7 +284,8 @@ def test_a_processor_that_never_answered_is_released_and_the_retry_reuses_its_ke
         kept, _ = await A.request(db, actors["facility"], row, body(63000), refunds.quote(row, "p1", 63000))
         first = {**actors["facility"], "id": "manager-2"}
         lost = Mock(side_effect=RuntimeError("connection reset before the processor answered"))
-        down = lambda: SimpleNamespace(v1=SimpleNamespace(refunds=SimpleNamespace(create=lost)))  # noqa: E731
+        nothing = Mock(return_value={"data": []})  # the processor holds no refund for this approval
+        down = lambda: SimpleNamespace(v1=SimpleNamespace(refunds=SimpleNamespace(create=lost, list=nothing)))  # noqa: E731
 
         def execute_with(client, person):
             async def execute(b, approval):
@@ -303,4 +304,50 @@ def test_a_processor_that_never_answered_is_released_and_the_retry_reuses_its_ke
         assert done["approval"]["state"] == "approved"
         key = f"invoice-ledger-refund-approval:{kept['id']}"
         assert lost.call_args.kwargs["options"]["idempotency_key"] == key == create.call_args.kwargs["options"]["idempotency_key"]
+        # The same parameters on both attempts, as the processor requires for a reused key.
+        assert lost.call_args.kwargs["params"] == create.call_args.kwargs["params"]
+        assert create.call_args.kwargs["params"]["metadata"]["equinesync_refund_approval_id"] == kept["id"]
+        assert nothing.call_args.kwargs["params"]["payment_intent"] == "pi_big"
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_refund_the_processor_made_without_answering_is_recorded_not_repeated(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "refund_approval")
+        row = paid()
+        await db.invoices.insert_one(deepcopy(row))
+        kept, _ = await A.request(db, actors["facility"], row, body(63000), refunds.quote(row, "p1", 63000))
+        first = {**actors["facility"], "id": "manager-2"}
+        lost = Mock(side_effect=RuntimeError("timed out after the processor made it"))
+        made = {"id": "re_made", "status": "succeeded", "currency": "usd", "payment_intent": "pi_big", "amount": 63000,
+                "metadata": {"equinesync_refund_approval_id": kept["id"]}}
+        listed = Mock(return_value={"data": [{"id": "re_other", "metadata": {}}, made]})
+        client = lambda: SimpleNamespace(v1=SimpleNamespace(refunds=SimpleNamespace(create=lost, list=listed)))  # noqa: E731
+
+        async def execute(b, approval):
+            current = await db.invoices.find_one({"id": "invoice"}, {"_id": 0})
+            return await refunds.refund(db, first, current, b, authorize=AsyncMock(), client=client, approval=approval)
+        with pytest.raises(RuntimeError):
+            await A.approve(db, first, row, kept["id"], execute=execute)
+        settled = await A.reconcile(db, row, kept["id"], client=client)
+        assert settled["state"] == "approved" and lost.call_count == 1  # recorded from the processor, never sent again
+        entry = (await db.invoices.find_one({"id": "invoice"}))["financial_ledger"]["entries"][-1]
+        assert (entry["evidence_reference"], entry["approval"]["approval_id"]) == ("re_made", kept["id"])
+        assert not (await db.invoices.find_one({"id": "invoice"}))["financial_command"]
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_an_approval_running_past_its_lease_can_be_reconciled(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "refund_approval")
+        row = paid()
+        await db.invoices.insert_one(deepcopy(row))
+        kept, _ = await A.request(db, actors["facility"], row, body(63000), refunds.quote(row, "p1", 63000))
+        from datetime import datetime, timedelta, timezone
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=A.LEASE_MINUTES + 5)).isoformat()
+        await db[A.COLLECTION].update_one({"id": kept["id"]}, {"$set": {"state": "executing", "decided_by": "manager-2",
+                                                                        "decided_at": stale}})
+        client, create = provider(63000)
+        settled = await A.reconcile(db, row, kept["id"], client=client)
+        assert settled["state"] == "pending" and create.call_count == 0  # nothing reached the processor
     asyncio.run(scenario(run, monkeypatch))

@@ -63,8 +63,12 @@ async def _refund(db, user, invoice, body, *, authorize, client, approval=None):
     except HTTPException:
         await commands.finish(db, invoice, claim, state='rejected')
         raise
+    # An approved refund sends the same parameters on every attempt (the processor refuses a reused key with
+    # different ones), so it names its approval, never this attempt's command.
+    metadata = ({'equinesync_invoice_id': invoice['id'], 'equinesync_refund_approval_id': approval['approval_id']} if approval
+                else {'equinesync_invoice_id': invoice['id'], 'financial_command_id': claim['id']})
     params = {'payment_intent': plan['payment_intent'], 'amount': plan['payer_refund_cents'], 'reason': 'requested_by_customer',
-        'metadata': {'equinesync_invoice_id': invoice['id'], 'financial_command_id': claim['id']}}
+        'metadata': metadata}
     if plan['destination_account']: params.update(reverse_transfer=True, refund_application_fee=True)
     # An approved refund's key is the approval's own, so any rerun of it returns the processor's first refund.
     key = 'invoice-ledger-refund-approval:' + approval['approval_id'] if approval else 'invoice-ledger-refund:' + claim['id']

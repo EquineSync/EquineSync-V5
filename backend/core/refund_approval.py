@@ -161,7 +161,7 @@ async def _outcome(db, row: Dict[str, Any], invoice: Dict[str, Any]) -> str:
         return APPROVED
     claim = await db[commands.COLLECTION].find_one({
         "invoice_id": invoice["id"], "barn_id": invoice["barn_id"], "actor_id": row["decided_by"],
-        "kind": "ledger_processor_refund", "details.request_id": row["request_id"]})
+        "kind": "ledger_processor_refund", "details.request_id": row["request_id"]}, sort=[("started_at", -1)])
     if not claim or (claim.get("state") == "rejected" and not claim.get("provider_refund_id")):
         return PENDING  # nothing reached the processor
     return OUTCOME_PENDING
@@ -193,14 +193,35 @@ async def reconcile(db, invoice: Dict[str, Any], approval_id: str, *, client) ->
     await refunds.reconcile(db, actor, current, row["request_id"], client=client)
     claim = await db[commands.COLLECTION].find_one({
         "invoice_id": invoice["id"], "barn_id": invoice["barn_id"], "actor_id": row["decided_by"],
-        "kind": "ledger_processor_refund", "details.request_id": row["request_id"]})
+        "kind": "ledger_processor_refund", "details.request_id": row["request_id"]}, sort=[("started_at", -1)])
     if claim and not claim.get("provider_refund_id") and claim.get("state") not in ("rejected", "complete"):
-        # The processor never answered with a refund. Release the hold: the approval's own idempotency key
-        # means a later approval of this request returns the processor's refund if one was in fact made.
+        # The processor never answered with a refund id. Ask it before releasing anything: an idempotency key
+        # lasts about a day and an approval may come weeks later, so a refund already made is found by its
+        # approval id and recorded, never repeated.
         latest = await db.invoices.find_one({"id": invoice["id"], "barn_id": invoice["barn_id"]}, {"_id": 0})
-        await commands.finish(db, latest, {**claim, "id": claim.get("id") or claim["_id"]}, state="rejected")
+        held = {**claim, "id": claim.get("id") or claim["_id"]}
+        details = claim.get("details") or {}
+        made = _made_refund(client, (details.get("plan") or {}).get("payment_intent"), row["id"])
+        if made:
+            await refunds.finalize(db, latest, held, row["decided_by"], details, details["plan"], made,
+                                   approval=details.get("approval"))
+        else:
+            await commands.finish(db, latest, held, state="rejected")
     await _settle(db, row, invoice)
     return view(await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}))
+
+
+def _made_refund(client, payment_intent: Optional[str], approval_id: str) -> Optional[Dict[str, Any]]:
+    """The processor refund this approval made on the payment, if any (matched by its metadata)."""
+    if not payment_intent:
+        return None
+    listed = client().v1.refunds.list(params={"payment_intent": payment_intent, "limit": 100})
+    rows = listed.get("data") if isinstance(listed, dict) else getattr(listed, "data", [])
+    for refund in rows or []:
+        refund = refund if isinstance(refund, dict) else refund.to_dict()
+        if (refund.get("metadata") or {}).get("equinesync_refund_approval_id") == approval_id:
+            return refund
+    return None
 
 
 async def close(db, user: Dict[str, Any], invoice: Dict[str, Any], approval_id: str, note: Optional[str]) -> Dict[str, Any]:
