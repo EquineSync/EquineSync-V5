@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from core import dunning
 from core.tenancy import make_require_active_facility
-from tests.test_dunning_engine import _FakeDB, _FakeStripeClient, _sub_row
+from tests.test_dunning_engine import _FakeDB, _FakeStripeClient, _sub_row  # noqa: F401
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -96,6 +96,17 @@ def _client(user: Dict[str, Any], barn: Dict[str, Any]):
     async def payroll_summary(_user=Depends(gate)):
         return {"ok": True}
 
+    @app.api_route("/api/invoices/{invoice_id}/checkout", methods=["POST", "DELETE"])
+    async def checkout(invoice_id: str, _user=Depends(gate)):
+        return {"ok": True}
+
+    for path in ("/api/billing/trainer-invoices/{invoice_id}/checkout", "/api/safeguarding/reports",
+                 "/api/student-profiles/{student_id}/guardian-links/{link_id}/revoke",
+                 "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict",
+                 "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict/lift",
+                 "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/{record_id}/clock-out"):
+        app.add_api_route(path, _ok, methods=["POST"], dependencies=[Depends(gate)])
+
     @app.post("/api/horses/{horse_id}/notes")
     async def note(horse_id: str, _user=Depends(gate)):
         return {"ok": True}
@@ -104,6 +115,10 @@ def _client(user: Dict[str, Any], barn: Dict[str, Any]):
     async def export_settings(_user=Depends(gate)):
         return {"ok": True}
     return TestClient(app)
+
+
+async def _ok():
+    return {"ok": True}
 
 
 STAFF = {"id": "u1", "role": "barn_manager", "barn_id": "barn-1"}
@@ -123,6 +138,28 @@ def test_a_read_only_barn_reads_and_exports_but_writes_nothing(monkeypatch):
     assert client.post("/api/horses/export/notes").status_code == 403  # the route, not the URL, decides
     owner = _client({**STAFF, "role": "horse_owner"}, {"id": "barn-1", "status": "active", "dunning_read_only": True})
     assert owner.post("/api/records").status_code == 200  # the founder's data-continuity carve-out stays
+
+
+def test_a_barn_not_past_due_keeps_writing_with_the_switch_on(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    for barn in ({"id": "barn-1", "status": "active"},
+                 {"id": "barn-1", "status": "active", "dunning_read_only": False, "dunning_restricted": False}):
+        client = _client(STAFF, barn)
+        assert client.post("/api/records").status_code == 200
+        assert client.delete("/api/records").status_code == 200
+
+
+def test_payments_and_safety_actions_stay_open_while_read_only(monkeypatch):
+    """Founder C45: customers keep paying. Lead ruling (founder may overrule): safety is never blocked."""
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    client = _client({**STAFF, "role": "rider"}, {"id": "barn-1", "status": "active", "dunning_read_only": True})
+    for path in ("/api/invoices/i1/checkout", "/api/billing/trainer-invoices/i1/checkout", "/api/safeguarding/reports",
+                 "/api/student-profiles/s1/guardian-links/l1/revoke", "/api/student-profiles/s1/guardian-links/l1/restrict",
+                 "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/r1/clock-out"):
+        assert client.post(path).status_code == 200, path
+    # Lifting a guardian restriction is not a safety action; another method on an allowed path is not allowed.
+    assert client.post("/api/student-profiles/s1/guardian-links/l1/restrict/lift").status_code == 403
+    assert client.delete("/api/invoices/i1/checkout").status_code == 403
 
 
 def test_with_read_only_on_a_restricted_barn_still_reads(monkeypatch):
@@ -157,16 +194,72 @@ def _gated(dependant) -> bool:
     return any(getattr(d.call, "__name__", "") == "_require_active_facility" or _gated(d) for d in dependant.dependencies)
 
 
-def test_the_read_only_post_list_matches_the_apps_gated_routes():
-    """Every listed route is a gated non-GET route of the real app, and every gated non-GET export route
-    is listed, so a new export (or a write that looks like one) gets a decision, not a silent pass."""
+def test_the_allowed_list_matches_the_apps_gated_routes():
+    """Every listed (method, template) is a gated route of the real app, and every gated non-GET export
+    route is listed, so a new export (or a write that looks like one) gets a decision, not a silent pass."""
     from fastapi.routing import APIRoute
-    from core.tenancy import READ_ONLY_POSTS
+    from core.tenancy import ALLOWED_WHILE_READ_ONLY
     from server import app
-    gated_writes = {r.path_format for r in app.routes if isinstance(r, APIRoute) and _gated(r.dependant)
-                    and set(r.methods) - {"GET", "HEAD", "OPTIONS"}}
-    assert READ_ONLY_POSTS <= gated_writes, READ_ONLY_POSTS - gated_writes
-    assert {p for p in gated_writes if "export" in p} <= READ_ONLY_POSTS
+    gated_writes = {(m, r.path_format) for r in app.routes if isinstance(r, APIRoute) and _gated(r.dependant)
+                    for m in set(r.methods) - {"GET", "HEAD", "OPTIONS"}}
+    assert ALLOWED_WHILE_READ_ONLY <= gated_writes, ALLOWED_WHILE_READ_ONLY - gated_writes
+    assert {w for w in gated_writes if "export" in w[1]} <= ALLOWED_WHILE_READ_ONLY
+
+
+def test_an_ended_or_replaced_subscription_leaves_no_read_only_behind(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    _fake_stripe(monkeypatch)
+    db = _db()
+    _sync(db, 61)  # read-only and restricted
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled", now=START + timedelta(days=62)))
+    barn, sub = db.barns.rows[0], db.subscriptions.rows[0]
+    assert (barn["dunning_read_only"], barn["dunning_restricted"], sub["dunning_read_only"]) == (False, False, False)
+    # "unpaid" is still unpaid: nothing lifts.
+    db = _db()
+    _sync(db, 20)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="unpaid", now=START + timedelta(days=21)))
+    assert db.barns.rows[0]["dunning_read_only"] is True
+    # A new subscription for the barn (a re-subscribe) clears what the old one left.
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
+    db.barns.rows[0]["subscription_id"] = "sub_new"
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_new", status="active", now=START + timedelta(days=22)))
+    assert db.barns.rows[0]["dunning_read_only"] is False
+
+
+def test_switched_off_an_ended_subscription_keeps_the_day_60_restriction(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _db()
+    _sync(db, 61)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled", now=START + timedelta(days=62)))
+    assert db.barns.rows[0]["dunning_restricted"] is True and "dunning_read_only" not in db.barns.rows[0]
+
+
+def test_the_day_60_email_says_read_only_while_switched_on(monkeypatch):
+    """Founder C46: the same day-60 email, worded for read-only; timing and fee unchanged."""
+    from tests.test_dunning_engine import dispatcher
+    sent = []
+
+    async def fake_send(**kwargs):
+        sent.append(kwargs)
+        return {"status": "dev_logged", "dev": True}
+
+    def run_pass():
+        db = _FakeDB()
+        db.subscriptions.rows.append(_sub_row(pending_emails=["dunning_restricted"],
+                                              dunning_started_at=(START - timedelta(days=61)).isoformat()))
+        db.users.rows.append({"id": "owner-1", "email": "owner@example.com", "full_name": "Jamie Rider"})
+        asyncio.run(dispatcher.run_subscription_email_pass(db, {"send": fake_send}))
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    run_pass()
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    run_pass()
+    assert [(m["template"], m["subject"]) for m in sent] == [
+        ("dunning_restricted", "EquineSync — your account access is now restricted"),
+        ("dunning_read_only", "EquineSync — your account is read-only until payment")]
+    from pathlib import Path
+    body = (Path(__file__).resolve().parents[1] / "email_templates" / "dunning_read_only.html").read_text()
+    assert "readable and exportable" in body and "{reinstatement_fee}" in body
 
 
 def test_direct_late_rechecks_still_work_and_still_refuse_a_disabled_barn(monkeypatch):

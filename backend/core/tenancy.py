@@ -142,13 +142,14 @@ def make_require_active_facility(db, get_current_user):
         from core.dunning import read_only_enabled
         if read_only_enabled():
             # FF-35-R006 (founder, C37): from day 14 past due the barn is read-only, replacing the
-            # day-60 block. Reads and exports stay; nothing new is recorded or changed. Some reads are
-            # POSTs (exports, previews): READ_ONLY_POSTS. A direct call with no request has no method to
+            # day-60 block. Reads and exports stay; nothing new is recorded or changed, except payments
+            # and safety actions (ALLOWED_WHILE_READ_ONLY, which also lists the reads that are POSTs).
+            # A direct call with no request has no method to
             # judge: report_selection's and ai_workflows' late re-checks run inside a gated request, and
             # ai_workflow_cleanup (a background job) only deletes private provider files.
             if ((barn.get("dunning_read_only") or barn.get("dunning_restricted")) and not horse_owner
                     and request is not None and request.method not in ("GET", "HEAD", "OPTIONS")
-                    and not _reads_only(request)):
+                    and not _allowed_while_read_only(request)):
                 raise HTTPException(
                     status_code=403,
                     detail="This barn is read-only until the subscription payment is made. "
@@ -168,30 +169,43 @@ def make_require_active_facility(db, get_current_user):
     return _require_active_facility
 
 
-# FF-35-R006: gated POST routes that only read, so they stay open while a barn is read-only. Each handler
-# was read to confirm it records nothing for the barn (an audit row is not a record). Matched on the
-# route's template, never the URL, so a path parameter cannot make a write look like one of these.
-# test_nonpayment_read_only pins this list against the app's gated routes.
-READ_ONLY_POSTS = frozenset({
-    "/api/reports/export",
-    "/api/reports/export/file",
-    "/api/reports/families/{family}/export",
-    "/api/reports/custom-builder",
-    "/api/service-provider/reports/{family}/export",
-    "/api/staff-portal/payroll-export",
-    "/api/payroll-rules/summary",
-    "/api/integrations/quickbooks/export",
-    "/api/integrations/google-calendar/export",
-    "/api/integrations/push-notifications/preview",
-    "/api/notifications/digest/preview",
-    "/api/notifications/weekly-recap/preview",
-    "/api/inbox/gmail/search",
+# FF-35-R006: what a read-only barn may still do besides GET, as (method, route template) pairs, so a
+# later PUT or DELETE on the same path is not let through. Matched on the route's template, never the URL,
+# so a path parameter cannot make one request look like another. test_nonpayment_read_only pins this list
+# against the app's gated routes.
+ALLOWED_WHILE_READ_ONLY = frozenset({
+    # Reads that are POSTs: each handler was read to confirm it records nothing for the barn (an audit
+    # row is not a record).
+    ("POST", "/api/reports/export"),
+    ("POST", "/api/reports/export/file"),
+    ("POST", "/api/reports/families/{family}/export"),
+    ("POST", "/api/reports/custom-builder"),
+    ("POST", "/api/service-provider/reports/{family}/export"),
+    ("POST", "/api/staff-portal/payroll-export"),
+    ("POST", "/api/payroll-rules/summary"),
+    ("POST", "/api/integrations/quickbooks/export"),
+    ("POST", "/api/integrations/google-calendar/export"),
+    ("POST", "/api/integrations/push-notifications/preview"),
+    ("POST", "/api/notifications/digest/preview"),
+    ("POST", "/api/notifications/weekly-recap/preview"),
+    ("POST", "/api/inbox/gmail/search"),
+    # Customers keep paying the barn's and trainers' invoices (founder, C45, 2 Nov).
+    ("POST", "/api/invoices/{invoice_id}/checkout"),
+    ("POST", "/api/billing/trainer-invoices/{invoice_id}/checkout"),
+    # Safety is never blocked (lead ruling 2 Nov, founder may overrule): a safeguarding report, revoking or
+    # restricting a guardian's link (not lifting a restriction), and staff clocking in and out.
+    ("POST", "/api/safeguarding/reports"),
+    ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/revoke"),
+    ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict"),
+    ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict"),
+    ("POST", "/api/staff-portal/time-clock/clock-in"),
+    ("POST", "/api/staff-portal/time-clock/{record_id}/clock-out"),
 })
 
 
-def _reads_only(request) -> bool:
+def _allowed_while_read_only(request) -> bool:
     route = request.scope.get("route")
-    return getattr(route, "path_format", None) in READ_ONLY_POSTS
+    return (request.method, getattr(route, "path_format", None)) in ALLOWED_WHILE_READ_ONLY
 
 
 def _privileged_ok(user) -> bool:
