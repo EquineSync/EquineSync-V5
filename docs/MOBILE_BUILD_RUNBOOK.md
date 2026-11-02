@@ -47,9 +47,11 @@ npx cap sync android
 ```bash
 cd frontend
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
-  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
 ```
+
+Don't add `-sdk iphonesimulator` (or `-sdk iphoneos` to an archive). Since 2 Nov 2026 the iPhone app embeds the Apple Watch app (FF-48-R004), and `-sdk` forces every target onto the iOS SDK, so the watch's icon catalog fails with "did not have any applicable content". The `-destination` picks the right SDK for each target. For a release archive use `-destination 'generic/platform=iOS'`.
 
 Leave DerivedData at its default location: the RF16 report looks for `~/Library/Developer/Xcode/DerivedData/App-*/Build/Products/Debug-iphonesimulator/App.app`.
 

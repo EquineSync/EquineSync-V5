@@ -214,7 +214,15 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     assert "target = FDA5E31C922E34C2A7B32D2C /* EquineSyncWatch */;" in dependency
     import re
     for setting in ("MARKETING_VERSION", "CURRENT_PROJECT_VERSION"):
-        assert len(set(re.findall(rf"{setting} = ([^;]+);", project))) == 1, setting  # watch matches the iPhone app
+        values = re.findall(rf"{setting} = ([^;]+);", project)
+        # set in all four configurations (iPhone and watch, Debug and Release), to one value: the watch matches
+        assert len(values) == 4 and len(set(values)) == 1, (setting, values)
+    # -sdk would force the embedded watch onto the iOS SDK and fail its icon catalog: the repo's builds use -destination.
+    repo = root.parent
+    for path in (".github/workflows/native-builds.yml", "docs/MOBILE_BUILD_RUNBOOK.md"):
+        text = (repo / path).read_text()
+        assert "-scheme App" in text and "generic/platform=iOS Simulator" in text, path
+        assert not re.search(r"^\s*(xcodebuild\b.*)?-sdk iphone", text, re.M), path
     assert project.count("INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.equinesync.app;") == 2
     assert project.count("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;") == 4  # iPhone and watch, Debug and Release
     icon = json.loads((root / "ios/App/EquineSyncWatch/Assets.xcassets/AppIcon.appiconset/Contents.json").read_text())
