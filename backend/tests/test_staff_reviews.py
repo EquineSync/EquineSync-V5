@@ -137,7 +137,9 @@ def test_supervisor_lines_are_set_by_management_and_checked(client, db, lined):
     row = db.audit_log.find_one({"action": "staff_supervisor.set", "resource_id": "groom_s", "metadata.supervisor_user_id": "mgr_s"})
     assert row["metadata"]["previous_supervisor_user_id"] == "trainer_s"
     assert draft(client, user="trainer_s", subject="groom_s").status_code == 403   # the old (non-manager) supervisor lost them
-    assert client.get(f"{ROOT}/supervisors", headers=h("trainer_s")).status_code == 403
+    assert line(client, "mgr_s", "ws_s", "mgr_s", version=2).status_code == 200    # and trainer_s supervises no one now
+    assert client.get(ROOT, headers=h("trainer_s")).status_code == 403
+    assert client.get(f"{ROOT}/capabilities", headers=h("trainer_s")).json()["can_write"] is False
 
 
 def test_a_shared_review_stays_hidden_until_the_supervisor_makes_it_visible(client, db, lined):
@@ -515,3 +517,5 @@ def test_a_large_barn_never_silently_drops_staff(client, db, on):
     assert {m["id"] for m in many} <= listed                                                 # all 505, past the old 500 cap
     lines = {p["user_id"] for p in client.get(f"{ROOT}/supervisors", headers=h("owner_s")).json()["staff"]}
     assert {m["id"] for m in many} <= lines
+    last = shared(client, user="owner_s", subject=many[-1]["id"])                              # a manager's own people, read in full
+    assert last["id"] in {r["id"] for r in client.get(ROOT, headers=h("mgr_s")).json()["reviews"]}
