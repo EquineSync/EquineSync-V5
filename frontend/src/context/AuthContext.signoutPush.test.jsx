@@ -30,7 +30,7 @@ beforeEach(() => {
     if (config.url === "/notifications/push-token/disable") {
       if (expired && config.headers?.Authorization === "Bearer access-a") throw unauthorized(config);
       if (stalled) return new Promise(() => {});
-      if (duringDisable) duringDisable();
+      if (duringDisable) await duringDisable(config);
       return ok(config, { ok: true, disabled_count: 1 });
     }
     if (config.url === "/auth/logout") return ok(config, { ok: true });
@@ -87,5 +87,15 @@ test("a disable call that never answers cannot hold sign-out open", async () => 
   await act(async () => { await pending; });
   expect(result).toBe(true);
   expect(tokens.getAccess()).toBeNull();
+});
+
+test("a same-person account refresh during the expired-token disable does not abandon sign-out", async () => {
+  await signedIn();
+  expired = true;
+  duringDisable = async () => { await auth.refreshMe(); };
+  let result; await act(async () => { result = await auth.logout(); });
+  expect(result).toBe(true);
+  expect(tokens.getAccess()).toBeNull(); expect(sessionIdentity.get()).toBeNull();
+  expect(sent.find(r => r.url === "/auth/logout")?.body).toEqual({ refresh_token: "refresh-a2" });
 });
 
