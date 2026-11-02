@@ -572,16 +572,95 @@ def test_a_sole_manager_or_a_moved_horse_still_ends_with_nothing_open(on, db, mo
     run(db, steps)
 
 
+OTHER = {"id": MGR_OWNER, "role": "barn_manager", "barn_id": BARN, "full_name": "Mgr Owner"}
+
+
+def _before_create(monkeypatch, meanwhile):
+    """Run ``meanwhile`` once while a send's Providers create is in flight, before it has inserted anything."""
+    from core import provider_visit_requests as pvr
+    real, fired = pvr.create, []
+
+    async def slow(db_, user_, body_):
+        if not fired:
+            fired.append(True)
+            await meanwhile(db_)
+        return await real(db_, user_, body_)
+    monkeypatch.setattr(pvr, "create", slow)
+
+
+def test_a_settle_never_clears_a_send_whose_create_is_still_in_flight(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="inflight")
+        seen = []
+
+        async def b_sends(db_):   # manager B, while A's create has not landed
+            try:
+                await gv.send(db_, OTHER, BARN, gid, {"respond_by": later(days=3)})
+            except Exception as exc:   # noqa: BLE001 - recorded for the assertion
+                seen.append(getattr(exc, "detail", exc))
+        _before_create(monkeypatch, b_sends)
+        a = await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        assert seen and seen[0]["code"] == "group_visit_send_unsettled"   # B waited, cleared nothing
+        open_ = await mdb.provider_visit_requests.find({"source.id": gid, "status": "open"}, {"_id": 0}).to_list(5)
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert [r["id"] for r in open_] == [row["request_id"]] == [a["request"]["id"]]
+    run(db, steps)
+
+
+def test_a_stale_reservation_cleared_while_its_create_lands_late_leaves_only_the_recorded_request(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="stale")
+
+        async def b_sends(db_):   # A's reservation looks abandoned; B clears it and sends the next version
+            await db_.care_group_visits.update_one({"id": gid},
+                                                   {"$set": {"pending_send.reserved_at": earlier(minutes=5)}})
+            await gv.send(db_, OTHER, BARN, gid, {"respond_by": later(days=3)})
+        _before_create(monkeypatch, b_sends)
+        with pytest.raises(Exception) as late:   # A's create lands after B recorded: A takes its own back
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        assert late.value.detail["code"] == "group_visit_changed"
+        open_ = await mdb.provider_visit_requests.find({"source.id": gid, "status": "open"}, {"_id": 0}).to_list(5)
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert len(open_) == 1 and open_[0]["id"] == row["request_id"] and row["send_version"] == 2
+    run(db, steps)
+
+
+def test_an_older_version_recorded_while_a_newer_one_was_in_flight_is_withdrawn(on, db):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="overtaken")
+        before = await mdb.care_group_visits.find_one({"id": gid}, {"_id": 0})   # what B read: nothing sent yet
+        first = await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})   # A's v1 lands and records
+        # B's v2, made from the row it read before A recorded (so it had no earlier request to withdraw).
+        made = await pvr.create(mdb, OTHER, {
+            "horse_ids": ["gv-h1"], "category": before["category"], "service": before["service"],
+            "preferred_timing": before["timing"], "provider_user_id": before["provider_user_id"],
+            "respond_by": later(days=3), "note": before.get("note"), "operation_id": f"cgv-{gid}-v2",
+            "source": {"kind": "care_group_visit", "id": gid}})
+        entry = {**first["group_visit"]["requests"][0], "version": 2, "request_id": made["id"]}
+        saved = await gv._record_send(mdb, OTHER, BARN, gid, before, made["id"], 2, entry, None)
+        assert saved["request_id"] == made["id"] and saved["send_version"] == 2
+        assert (await mdb.provider_visit_requests.find_one({"id": first["request"]["id"]}))["status"] == "withdrawn"
+        assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 1
+        assert saved["requests"][0]["withdrawn_at"]
+    run(db, steps)
+
+
 def test_a_request_under_this_operation_id_that_is_not_this_groups_is_not_adopted(on, db, monkeypatch):
     async def steps(as_, mdb):
         gid = await _group(as_, "gv-h1", key="foreign")
         await _stopped_before_id(mdb, monkeypatch, gid)
         await mdb.provider_visit_requests.update_one({"source.id": gid},
                                                      {"$set": {"source": {"kind": "care_group_visit", "id": "other"}}})
+        wait = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert wait.status_code == 409   # a young reservation might still be in flight
+        await mdb.care_group_visits.update_one({"id": gid}, {"$set": {"pending_send.reserved_at": earlier(minutes=5)}})
         r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
         assert r.status_code == 200
         row = await mdb.care_group_visits.find_one({"id": gid})
         assert row["pending_send"] is None and not row.get("requests")   # never recorded as this group's
+        foreign = await mdb.provider_visit_requests.find_one({"source.id": "other"})
+        assert foreign["status"] == "open"   # not this group's to withdraw
     run(db, steps)
 
 

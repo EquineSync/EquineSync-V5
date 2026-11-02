@@ -50,6 +50,7 @@ COLLECTION = "care_group_visits"
 DRAFT, SENT, CANCELLED = "draft", "sent", "cancelled"
 NOTICE_CATEGORY = "care_group_visit"
 MAX_HORSES = 30   # provider_visit_requests / provider_visits.MAX_HORSES
+SETTLE_GRACE = timedelta(minutes=2)   # a younger reservation may still have Providers' create in flight
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{6,100}$")
 EDITABLE = ("provider_user_id", "category", "service", "timing", "location", "signup_deadline", "note")
 SENT_FIELDS = ("provider_user_id", "category", "service", "timing", "note")   # what Providers receives
@@ -401,9 +402,12 @@ async def _note(db, user: Dict[str, Any], gid: str, action: str, after: Dict[str
                                                   "$push": {"history": _change(user, action, None, after)}})
 
 
-async def _clear_pending(db, gid: str, n: int) -> None:
-    """Clear a send's reservation (bookkeeping: the version, which edits compare, does not move)."""
-    await db[COLLECTION].update_one({"id": gid, "pending_send.version": n}, {"$set": {"pending_send": None}})
+async def _clear_pending(db, gid: str, n: int, *, bump: bool = True) -> None:
+    """Clear a send's reservation. The version moves, so a write built on the row from before the clear loses its
+    compare-and-set; only a send clearing its own refused create (nothing was made) leaves it, so an edit made
+    next by the same person still holds."""
+    await db[COLLECTION].update_one({"id": gid, "pending_send.version": n},
+                                    {"$set": {"pending_send": None}, **({"$inc": {"version": 1}} if bump else {})})
 
 
 async def _note_request(db, gid: str, n: int, request_id: str) -> None:
@@ -498,6 +502,8 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
             made = None   # another request under that id is not this group's send
         if made:
             await _note_request(db, row["id"], n, made["id"])
+        elif _recent(pending):   # Providers' create may not have landed yet: never clear it from under the sender
+            raise _bad("A send is still being made; try again in a moment.", 409, "group_visit_send_unsettled")
     if not made or _used_up(made):
         await _clear_pending(db, row["id"], n)
         return await _load(db, barn_id, row["id"])
@@ -509,6 +515,15 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
         if _code(exc) not in ("group_visit_changed", "group_visit_planned"):
             raise
     return await _load(db, barn_id, row["id"])
+
+
+def _recent(pending: Dict[str, Any]) -> bool:
+    """Whether a reservation is young enough that its create may still be in flight (an unreadable time counts as
+    old: a reservation always carries one)."""
+    try:
+        return _now() - datetime.fromisoformat(pending.get("reserved_at") or "") < SETTLE_GRACE
+    except (TypeError, ValueError):
+        return False
 
 
 async def _unsettled(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any],
@@ -586,14 +601,15 @@ async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str,
     _check_respond_by((body or {}).get("respond_by"), pvr.MAX_RESPOND_DAYS)   # before anything is reserved
     reserved = await db[COLLECTION].update_one(   # one send at a time; the version edits compare stays put
         {"id": row["id"], "version": row["version"], "pending_send": None},
-        {"$set": {"pending_send": {"version": n, "request": request, "entry": entry, "earlier": earlier}},
+        {"$set": {"pending_send": {"version": n, "request": request, "entry": entry, "earlier": earlier,
+                                   "reserved_at": _now().isoformat()}},
          "$max": {"op_seq": n}})
     if reserved.matched_count != 1:
         raise _bad("The group visit changed meanwhile; reload it.", 409, "group_visit_changed")
     try:
         made = await pvr.create(db, user, request)
     except HTTPException:
-        await _clear_pending(db, row["id"], n)   # refused before anything was made
+        await _clear_pending(db, row["id"], n, bump=False)   # refused before anything was made
         raise
     await _note_request(db, row["id"], n, made["id"])
     if _used_up(made):   # finished and taken back meanwhile by someone settling this same send
@@ -626,10 +642,19 @@ async def _record_send(db, user: Dict[str, Any], barn_id: str, gid: str, row: Di
             return await _load(db, barn_id, gid)
         if fresh.get("status") == CANCELLED or fresh.get("send_version", 0) > n:
             break
+        superseded = fresh.get("request_id") if fresh.get("request_id") not in (None, request_id, withdrew) \
+            and fresh.get("send_version", 0) < n else None
+        if superseded:   # an older version recorded meanwhile: never left open behind this one
+            if await _take_back(db, user, superseded) is not None:   # the provider planned that one: it stands
+                await _take_back(db, user, request_id)
+                await _clear_pending(db, gid, n)
+                await _note(db, user, gid, "send_taken_back", {"request_id": request_id, "version": n})
+                raise _planned_meanwhile()
+            withdrew = withdrew or superseded
         requests = [dict(r) for r in fresh.get("requests") or []]
         for r in requests:
-            if withdrew and r.get("request_id") == withdrew:
-                r["withdrawn_at"] = entry["sent_at"]
+            if r.get("request_id") in (withdrew, superseded) and r.get("request_id"):
+                r.setdefault("withdrawn_at", entry["sent_at"])
         requests.append(entry)
         after = {**fresh, "status": SENT, "requests": requests}
         try:
