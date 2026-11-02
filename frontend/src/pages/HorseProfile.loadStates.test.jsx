@@ -137,7 +137,9 @@ test("a horse read that fails on the network says so, and Try again reads it aga
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("a context lock while the horse is loading shows sign-in, and the late answer is dropped", async () => {
+// The late answer itself is dropped by the capture()/current() guard; that drop cannot be seen in the
+// DOM, because a locked page returns before rendering the horse. This pins what the reader sees.
+test("a context lock while the horse is loading shows sign-in, and stays there when the late answer lands", async () => {
   let answer;
   serve({ "/horses/h-1": () => new Promise((resolve) => { answer = resolve; }) });
   mount();

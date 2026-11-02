@@ -374,7 +374,7 @@ export function TrainingEventDetail() {
         if (!live) return;
         setEvent(null);
         if (e?.response?.status === 404) setLoadState("missing");
-        else { setLoadState("failed"); setError(errorText(e, "This event is unavailable.")); }
+        else { setLoadState("failed"); setError(errorText(e, "This event could not be loaded.")); }
       });
     return () => { live = false; };
   }, [eventId]);

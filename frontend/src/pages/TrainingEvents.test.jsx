@@ -388,7 +388,9 @@ test("an event read that fails on the network offers a retry that reads it again
   const base = api.get.getMockImplementation();
   api.get.mockImplementation((url) => (url === "/training-events/tev_1" && ++calls === 1 ? Promise.reject(new Error("Network Error")) : base(url)));
   renderAt("/training-events/tev_1");
-  fireEvent.click(await screen.findByTestId("event-retry"));
+  expect(await screen.findByText("This event could not be loaded.")).toBeInTheDocument();
+  expect(screen.queryByTestId("event-unavailable")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("event-retry"));
   expect(await screen.findByText("Autumn Classic")).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
