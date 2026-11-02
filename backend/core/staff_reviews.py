@@ -24,6 +24,7 @@ Former staff does not need to retain access to these employee performance review
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -31,6 +32,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from core import facility_features
+
+logger = logging.getLogger(__name__)
 
 FEATURE = "staff_reviews"
 COLLECTION = "staff_reviews"
@@ -497,4 +500,8 @@ async def clear_notices(db, barn_id: str, *, review_id: Optional[str] = None, us
         query["user_id"] = user_id
     if len(query) == 2:
         return 0
-    return (await db.notifications.delete_many(query)).deleted_count
+    try:  # the change that made the notice stale has already happened; a lost cleanup is logged, not raised
+        return (await db.notifications.delete_many(query)).deleted_count
+    except Exception:
+        logger.exception("staff review notice cleanup failed in %s", barn_id)
+        return 0

@@ -448,6 +448,10 @@ def test_only_the_author_or_a_superior_replaces_a_review(client, db, lined):
     db.staff_reviews.update_one({"id": sneaky["id"]}, {"$set": {"supersedes": by_owner["id"]}})
     assert client.post(f"{ROOT}/{sneaky['id']}/share", headers=h("trainer_s"), json={"version": 1}).status_code == 403
     assert db.staff_reviews.find_one({"id": by_owner["id"]})["state"] == "shared"
+    edited = client.put(f"{ROOT}/{sneaky['id']}", headers=h("trainer_s"), json={      # nor be edited to name it
+        "version": 1, "period_start": "2026-10-01", "period_end": "2026-10-31", "overall": "meeting_expectations",
+        "areas": dict(AREAS), "supersedes": by_owner["id"]})
+    assert edited.status_code == 403
 
 
 def test_replacing_a_shown_review_clears_its_notice(client, db, lined):
