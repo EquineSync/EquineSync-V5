@@ -265,16 +265,23 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if not (is_manager or role == "trainer" or user.get("id") in (existing.get("owner_id"), existing.get("primary_owner_id"))):
             raise HTTPException(403, "Only barn management, a trainer or the horse's owner can edit this horse")
         allowed = _HORSE_EDIT_FIELDS | (_HORSE_MANAGER_FIELDS if is_manager else frozenset())
+        # FF-06-R010: request_id and base travel with the edit; they are not fields of the horse.
+        from core import horse_profile_writes
+        fields, request_id, base = horse_profile_writes.split_body(body)
         # Phase 4B-1 behaviour kept: barn_id and id are dropped silently, never written.
-        updates = {k: v for k, v in body.items() if k not in ("barn_id", "id")}
+        updates = {k: v for k, v in fields.items() if k not in ("barn_id", "id")}
         refused = sorted(k for k in updates if k not in allowed)
         if refused:
             raise HTTPException(422, f"These fields cannot be changed here: {', '.join(refused)}")
         # FF-18-R004 (turnout_plans): turnout group and stall are plan fields (QR-094).
         from core import turnout_plans
         await turnout_plans.check_horse_record(db, user, existing.get("barn_id"), existing, updates)
-        if updates:
-            await db.horses.update_one(scope, {"$set": updates})
+        if request_id is None:
+            await horse_profile_writes.legacy_write(db, scope, updates)
+        else:
+            # Once per request id, and only over the values the editor read (no last write wins).
+            await horse_profile_writes.guarded_write(db, scope=scope, horse_id=horse_id, user=user, updates=updates,
+                                                     request_id=request_id, base=base)
         return await db.horses.find_one(scope, {"_id": 0})
 
     @router.post(
