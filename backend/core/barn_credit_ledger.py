@@ -227,8 +227,10 @@ async def apply_credit(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
         try:
             await _write(db, barn_id=invoice["barn_id"], payer_user_id=payer, kind="returned", delta=amount,
                          source_ref=f"{source_ref}:returned", at=_now(), actor_id=user["id"], invoice_id=invoice["id"])
-        finally:
-            await commands.finish(db, latest, held)
+        except BaseException:
+            await commands.finish(db, latest, held, state="rejected")
+            raise
+        await commands.finish(db, latest, held)
         raise
     return {**result, "credit": view(taken)}
 
@@ -304,11 +306,12 @@ async def propose_transfer(db, user: Dict[str, Any], invoice: Dict[str, Any], bo
         try:
             await db[TRANSFERS].insert_one({"_id": tid, **row})
             prior = row
-            await _notify_payer(db, row)
         except DuplicateKeyError:
             prior = await db[TRANSFERS].find_one({"_id": tid}, {"_id": 0})
     if (prior["recipient_user_id"], prior["amount_cents"]) != (body["recipient_user_id"], body["amount_cents"]):
         raise HTTPException(409, "This request was recorded with a different person or amount")
+    if prior["status"] == "proposed":
+        await _notify_payer(db, prior)  # idempotent; finishes a send that failed
     return transfer_view(prior)
 
 
@@ -414,21 +417,27 @@ async def refund_credit(db, user: Dict[str, Any], invoice: Dict[str, Any], body:
     payer = _payer(invoice)
     surplus = await _surplus(db, invoice, payer, body["surplus_entry_id"])
     amount = body["amount_cents"]
-    source_ref = f"refund:{invoice['barn_id']}:{surplus['id']}:{user['id']}:{body['request_id']}"
-    recorded = await db[ENTRIES].find_one({"source_ref": source_ref}, {"_id": 0})
-    if recorded:
-        if recorded["amount_cents"] != amount:
-            raise HTTPException(409, "This request was recorded with a different amount")
-        return {"state": "completed", "credit": view(recorded)}
+    # One request id is one refund, whichever surplus it names: its content must match on a replay.
+    source_ref = f"refund:{invoice['barn_id']}:{invoice['id']}:{user['id']}:{body['request_id']}"
     details = {"evidence_reference": body["evidence_reference"], "refund_date": body["refund_date"],
                "reason": body["reason"]}
+    recorded = await db[ENTRIES].find_one({"source_ref": source_ref}, {"_id": 0})
+    if recorded:
+        _same_refund(recorded, surplus["id"], amount, details)
+        return {"state": "completed", "credit": view(recorded), "created": False}
     if refund_approval.enabled() and amount > refund_approval.THRESHOLD_CENTS:
-        return {"state": "awaiting_second_approval",
-                "approval": await _keep_refund(db, user, invoice, surplus, amount, source_ref, body, details)}
+        kept, created = await _keep_refund(db, user, invoice, surplus, amount, source_ref, body, details)
+        return {"state": "awaiting_second_approval", "approval": kept, "created": created}
     await ensure_indexes(db)
     entry = await in_transaction(db, lambda session: _refund_in(db, session, surplus=surplus, amount=amount,
                                                                 source_ref=source_ref, actor_id=user["id"], **details))
-    return {"state": "completed", "credit": view(entry)}
+    return {"state": "completed", "credit": view(entry), "created": True}
+
+
+def _same_refund(row: Dict[str, Any], surplus_id: str, amount: int, details: Dict[str, Any]) -> None:
+    if (row.get("surplus_entry_id"), row.get("amount_cents"), *(row.get(k) for k in details)) != (
+            surplus_id, amount, *details.values()):
+        raise HTTPException(409, "This refund request contains different content")
 
 
 async def _keep_refund(db, user, invoice, surplus, amount, source_ref, body, details) -> Dict[str, Any]:
@@ -436,7 +445,15 @@ async def _keep_refund(db, user, invoice, surplus, amount, source_ref, body, det
     from core import refund_approval
     key = f"creditrefund:{source_ref}"
     existing = await db[REFUND_APPROVALS].find_one({"_id": key}, {"_id": 0})
+    created = False
     if existing is None:
+        # Checked now as well as on approval, so a request nobody could approve is not kept waiting.
+        done = await db[ENTRIES].find({"surplus_entry_id": surplus["id"], "kind": "refunded"},
+                                      {"amount_cents": 1}).to_list(1000)
+        if sum(int(e["amount_cents"]) for e in done) + amount > int(surplus["amount_cents"]):
+            raise HTTPException(409, NOT_REFUNDABLE)
+        if amount > await _balance(db, surplus["barn_id"], surplus["payer_user_id"]):
+            raise HTTPException(409, "The payer's credit with this barn is less than that amount")
         at = _now()
         row = {"id": f"creditrefund-{uuid.uuid4().hex}", "invoice_id": invoice["id"], "barn_id": invoice["barn_id"],
                "payer_user_id": surplus["payer_user_id"], "surplus_entry_id": surplus["id"], "amount_cents": amount,
@@ -445,13 +462,14 @@ async def _keep_refund(db, user, invoice, surplus, amount, source_ref, body, det
                **details}
         try:
             await db[REFUND_APPROVALS].insert_one({"_id": key, **row})
-            existing = row
+            existing, created = row, True
         except DuplicateKeyError:
             existing = await db[REFUND_APPROVALS].find_one({"_id": key}, {"_id": 0})
-    if existing["amount_cents"] != amount:
-        raise HTTPException(409, "This refund request contains different content")
+    _same_refund(existing, surplus["id"], amount, details)
+    if existing["state"] != refund_approval.PENDING:
+        raise HTTPException(409, f"This refund request was {existing['state']}; ask again as a new request")
     await _notify_refund(db, existing, invoice)  # idempotent; finishes a send that failed
-    return _refund_view(existing)
+    return _refund_view(existing), created
 
 
 async def _notify_refund(db, row: Dict[str, Any], invoice: Dict[str, Any]) -> None:

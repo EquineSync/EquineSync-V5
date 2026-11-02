@@ -338,6 +338,8 @@ def build_router(*, db, get_current_user, payment_guard):
         row = await invoice_for_issuer(user, invoice_id)
         await _credit_refund_authority(user, request)(row)
         result = await credit.refund_credit(db, user, row, body.model_dump(mode='json'))
+        if not result.pop('created'):
+            return result  # a replay: audited when it was first made
         kept = result['state'] == 'awaiting_second_approval'
         await audit.record(action='barn_credit.refund_approval_requested' if kept else 'barn_credit.refunded', user=user,
                            request=request, resource_type='invoice', resource_id=row['id'],

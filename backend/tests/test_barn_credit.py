@@ -458,3 +458,70 @@ def test_without_refund_approval_a_large_credit_refund_records_at_once(monkeypat
         assert (await c.post("/api/invoices/invoice/barn-credit-refunds",
                              json=_refund(surplus, request_id="refund-c-0009"))).status_code == 404
     asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_refund_request_id_is_one_refund_and_a_closed_one_is_not_reopened(monkeypatch):
+    """#947 review: a reused request id must carry the same content; a closed request replays as closed;
+    a request nobody could approve is refused before it waits."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit,refund_approval")
+        await db.invoices.insert_one(invoice(total=100))
+        holder["actor"] = actors["facility"]
+        surplus = await _overpaid(c, 80000)  # 70000 of credit
+        url = "/api/invoices/invoice/barn-credit-refunds"
+        assert (await c.post(url, json=_refund(surplus))).json()["state"] == "completed"
+        for change in ({"evidence_reference": "check-9999"}, {"refund_date": "2026-11-03"}, {"reason": "Another reason"}):
+            changed = await c.post(url, json=_refund(surplus, **change))
+            assert (changed.status_code, changed.json()["detail"]) == (409, "This refund request contains different content")
+        assert await _balance(db, "payer") == 68000  # recorded once
+        kept = (await c.post(url, json=_refund(surplus, request_id="refund-w-0001", amount_cents=60000))).json()
+        approval = kept["approval"]["id"]
+        assert (await c.post(f"/api/invoices/invoice/barn-credit-refund-approvals/{approval}/close")).status_code == 200
+        replay = await c.post(url, json=_refund(surplus, request_id="refund-w-0001", amount_cents=60000))
+        assert replay.status_code == 409 and "withdrawn" in replay.json()["detail"]
+        over = await c.post(url, json=_refund(surplus, request_id="refund-w-0002", amount_cents=69000))
+        assert (over.status_code, over.json()["detail"]) == (409, credit.NOT_REFUNDABLE)
+        assert await db[credit.REFUND_APPROVALS].count_documents({}) == 1
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_two_refunds_racing_for_one_surplus_record_only_what_it_holds(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        row = invoice(total=100)
+        await db.invoices.insert_one(dict(row))
+        holder["actor"] = actors["facility"]
+        surplus = await _overpaid(c, 15000)  # 5000 of credit
+        bodies = [_refund(surplus, request_id=f"refund-r-000{n}", amount_cents=3000) for n in range(2)]
+        outcomes = await asyncio.gather(*(credit.refund_credit(db, actors["facility"], row, b) for b in bodies),
+                                        return_exceptions=True)
+        assert sum(isinstance(o, dict) for o in outcomes) == 1
+        assert [o.detail for o in outcomes if isinstance(o, HTTPException)] == [credit.NOT_REFUNDABLE]
+        assert await _balance(db, "payer") == 2000
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_an_approval_the_wallet_no_longer_covers_waits_and_a_minor_cannot_consent(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit,refund_approval")
+        await db.invoices.insert_one(invoice(total=100))
+        manager = {"id": "manager-2", "role": "barn_manager", "barn_id": "barn", "minor_status": "adult"}
+        await db.users.insert_one(dict(manager))
+        holder["actor"] = actors["facility"]
+        surplus = await _overpaid(c, 80000)
+        approval = (await c.post("/api/invoices/invoice/barn-credit-refunds",
+                                 json=_refund(surplus, amount_cents=60000))).json()["approval"]["id"]
+        await credit._write(db, barn_id="barn", payer_user_id="payer", kind="applied", delta=-20000, source_ref="spent",
+                            at="2026-11-02T00:00:00+00:00", actor_id="facility")
+        holder["actor"] = manager
+        short = await c.post(f"/api/invoices/invoice/barn-credit-refund-approvals/{approval}/approve")
+        assert short.status_code == 409
+        assert (await db[credit.REFUND_APPROVALS].find_one({"id": approval}))["state"] == "pending"
+        assert await _balance(db, "payer") == 50000
+        # A transfer needs an adult payer's consent: a payer shown as a minor cannot accept.
+        holder["actor"] = actors["facility"]
+        tid = (await c.post("/api/invoices/invoice/barn-credit-transfers", json=_transfer())).json()["id"]
+        holder["actor"] = {**actors["payer"], "minor_status": "minor"}
+        assert (await c.post(f"/api/billing/barn-credit-transfers/{tid}/accept", json={"confirmed": True})).status_code == 403
+        assert (await db[credit.TRANSFERS].find_one({"id": tid}))["status"] == "proposed"
+    asyncio.run(scenario(run, monkeypatch))
