@@ -26,7 +26,7 @@ _quiet_audit = fd08t._quiet_audit
 REC_PERSON = {"id": "rec-person", "role": "horse_owner", "barn_id": "barn-1", "email": "rec@x.test",
               "full_name": "Reese"}
 KID = {"id": "kid-owner", "role": "horse_owner", "barn_id": "barn-1", "email": "kid@x.test", "full_name": "Kit",
-       "minor_status": "minor_under_13", "student_profile_id": "sp-kid"}
+       "minor_status": "under_13", "student_profile_id": "sp-kid"}
 DAD = {"id": "dad-1", "role": "parent", "barn_id": "barn-1", "email": "dad@x.test", "full_name": "Dan"}
 SCOPE = "RELATIONSHIP_ADMINISTRATION"
 
@@ -46,7 +46,7 @@ def _minor_owned(db, horse_id="h-bella", **link_changes):
     """A minor owns the horse; Dan is their guardian through a link (valid unless changed)."""
     db.users.rows += [dict(KID), dict(DAD)]
     db.student_profiles.rows.append({"id": "sp-kid", "barn_id": "barn-1", "user_id": "kid-owner",
-                                     "linked_user_id": "kid-owner", "minor_status": "minor_under_13"})
+                                     "linked_user_id": "kid-owner", "minor_status": "under_13"})
     link = {"id": "gl-kid", "student_profile_id": "sp-kid", "guardian_user_id": "dad-1", "barn_id": "barn-1",
             "status": "active", "authority_scopes": [SCOPE], **link_changes}
     db.guardian_links.rows.append({k: v for k, v in link.items() if v is not None})
@@ -208,3 +208,51 @@ def test_a_person_on_the_owner_record_sets_the_listing():
     _record_owned(db)
     out = fd27._client(db, REC_PERSON).put("/api/horses/h-bella/listing", json={"state": "for_sale"})
     assert out.status_code == 200 and out.json()["listing"]["set_by_role"] == "owner"
+
+
+# --- founder C26 / C27 (2 Nov 2026) ---------------------------------------------------------------
+
+def test_an_owner_whose_age_is_not_recorded_acts_as_an_adult():
+    # C26 "Known minors only": an unknown age (a rider account with no age) is not refused here,
+    # although messaging still treats it as a minor (FF-04-R008).
+    db = fd27._db()
+    owner = next(u for u in db.users.rows if u["id"] == "owner-1")
+    owner.update({"role": "rider"})
+    owner.pop("minor_status", None)
+    owner.pop("birthdate", None)
+    rider_owner = dict(owner)
+    made = fd27._grant(db, rider_owner, category="provider", user_id="vet-1")
+    assert made.status_code == 200, made.text
+    assert fd27._client(db, rider_owner).get("/api/horses/h-bella/ledger-access").json()["owner_controls"] is True
+
+
+def test_a_known_minor_owner_does_not_act():
+    for status in ("under_13", "minor_13_to_17"):
+        db = fd27._db()
+        _minor_owned(db)
+        kid = next(u for u in db.users.rows if u["id"] == "kid-owner")
+        kid["minor_status"] = status
+        assert fd27._grant(db, dict(kid), category="provider", user_id="vet-1").status_code == 403, status
+
+
+def test_a_paying_account_on_an_adults_owner_record_is_not_the_owner():
+    # C27 "Owners only": account_user_id gives no owner authority; the record's own people do.
+    db = fd27._db()
+    _record_owned(db)
+    db.users.rows.append({"id": "payer-1", "role": "horse_owner", "barn_id": "barn-1", "email": "p@x.test"})
+    next(r for r in db.owners.rows if r["id"] == "rec-1")["account_user_id"] = "payer-1"
+    payer = {"id": "payer-1", "role": "horse_owner", "barn_id": "barn-1"}
+    assert fd27._grant(db, payer, category="provider", user_id="vet-1").status_code == 403
+    assert fd27._client(db, payer).put("/api/horses/h-bella/listing", json={"state": "for_sale"}).status_code == 403
+    assert fd27._grant(db, REC_PERSON, category="provider", user_id="vet-1").status_code == 200
+
+
+def test_owner_side_reads_elsewhere_still_count_a_paying_account_on_an_adults_record():
+    # C27 narrows acting on access only; the shared owner-side read (#899) is unchanged.
+    import asyncio
+    from core import care_item_instructions as cii
+    db = fd27._db()
+    horse = _record_owned(db)
+    next(r for r in db.owners.rows if r["id"] == "rec-1")["account_user_id"] = "payer-1"
+    basis = asyncio.run(cii.owner_side_basis(db, {"id": "payer-1"}, horse, "barn-1"))
+    assert basis == cii.OWNER_SIDE_RECORD

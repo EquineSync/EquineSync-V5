@@ -686,6 +686,6 @@ def test_a_minor_owner_does_not_accept_a_handover(client, isolated_app_database,
     db = seed(isolated_app_database)
     handover(client)
     rid = requests_for(client, OWNER)[0]["id"]
-    db.users.update_one({"id": OWNER}, {"$set": {"minor_status": "minor_under_13"}})
+    db.users.update_one({"id": OWNER}, {"$set": {"minor_status": "under_13"}})
     assert decide(client, OWNER, rid).status_code == 403
     assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT}) == 0
