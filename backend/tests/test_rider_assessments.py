@@ -150,6 +150,29 @@ def test_a_skill_is_achieved_on_one_secure_assessment_and_mastered_on_a_second_d
     assert ("jumping", 3) not in standing(client)  # no levels are inferred
 
 
+def test_a_changed_height_starts_that_levels_skills_over(client, db):
+    """Founder C39 (2 Nov): "Start over". Secure at 45 cm does not count toward 50 cm."""
+    ok(record(client, "ra-ht-1", day=EARLIER))
+    ok(record(client, "ra-ht-2", day=YESTERDAY))
+    s = standing(client)[("jumping", 2)]
+    assert s["status"] == "mastered" and s["height_cm"] == 45
+    ok(client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                  json={"request_id": "ra-ht-set", "version": 0, "heights": {"jumping": {"2": 50, "3": 75, "4": 90, "5": 105}}}))
+    s = standing(client)[("jumping", 2)]
+    assert s["status"] == "not_yet" and s["height_cm"] == 50 and s["assessments"] == 0 and s["skills"] == []
+    ok(record(client, "ra-ht-3", day=TODAY))  # at 50 cm
+    s = standing(client)[("jumping", 2)]
+    assert s["status"] == "achieved" and s["achieved_on"] == TODAY and skill_statuses(s) == ["achieved"] * 3
+    assert "50 cm" in s["skills"][0]["text"]
+    ok(record(client, "ra-ht-4", day=YESTERDAY))  # a day before the change keeps that day's 45 cm
+    assert standing(client)[("jumping", 2)]["status"] == "achieved"  # so it is not a second day at 50 cm
+    assert len(ok(client.get("/api/riders/r_adult/assessments", headers=h()))["assessments"]) == 4  # every record kept
+    ok(record(client, "ra-ht-5", discipline="flatwork", level=1, day=EARLIER))
+    ok(record(client, "ra-ht-6", discipline="flatwork", level=1, day=TODAY))
+    flat = standing(client)[("flatwork", 1)]
+    assert flat["status"] == "mastered" and "height_cm" not in flat  # a level with no height is not affected
+
+
 def test_a_level_is_achieved_when_each_skill_is_secure_once_across_assessments(client, db):
     ok(record(client, "ra-acr-0", ratings=rate(3, "developing"), day=EARLIER))
     s = standing(client)[("jumping", 2)]

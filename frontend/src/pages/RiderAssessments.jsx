@@ -88,7 +88,7 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
       {view.standing.length === 0 ? <p className="mt-2 text-[13px]">Nothing assessed yet.</p> : <ul className="mt-2 space-y-1 text-[13px]">
         {view.standing.map((s) => <li key={`${s.discipline}-${s.level}`}>
           <span data-testid={`standing-${s.discipline}-${s.level}`}>
-            {disciplineLabel(s.discipline)} level {s.level}: {statusLabel(s)}
+            {disciplineLabel(s.discipline)} level {s.level}{s.height_cm ? ` at ${s.height_cm} cm` : ""}: {statusLabel(s)}
             {s.status !== "mastered" && phasesWaiting(s).length
               ? ` · to ${s.status === "achieved" ? "master" : "achieve"}, needs ${phasesWaiting(s).map(disciplineLabel).join(", ")}` : ""}
           </span>
@@ -171,7 +171,7 @@ function RecordForm({ rubric, horses, riderId, onSaved, requestConfig }) {
     </div>
     {levelRow && <div className="mt-4"><Ratings criteria={levelRow.criteria} ratings={ratings} setRatings={setRatings} /></div>}
     {discipline && rubric.eventing_rule && discipline === "eventing" && <p className="mt-2 text-[12px]">{rubric.eventing_rule}</p>}
-    <p className="mt-3 text-[12px] text-equine-inkMuted">{rubric.achieved_rule}{rubric.mastered_rule ? ` ${rubric.mastered_rule}` : ""}</p>
+    <p className="mt-3 text-[12px] text-equine-inkMuted">{[rubric.achieved_rule, rubric.mastered_rule, rubric.height_rule].filter(Boolean).join(" ")}</p>
     <button type="button" className="btn-primary mt-3" disabled={!ready || busy} onClick={save}>Sign assessment</button>
     {message && <p role="status" className="mt-2 text-[13px]">{message}</p>}
   </Card>;

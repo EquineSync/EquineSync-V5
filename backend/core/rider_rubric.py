@@ -159,6 +159,8 @@ def rubric(row: Dict[str, Any]) -> Dict[str, Any]:
                              "every skill is Achieved.",
             "mastered_rule": "A skill is Mastered when it is rated Secure on two assessments on different days; two on "
                              "the same day count once. A level is Mastered when every skill is Mastered.",
+            "height_rule": "Where the barn sets a height for a level, only assessments at the height it sets now count; "
+                           "changing the height starts that level's skills over.",
             "eventing_rule": "Eventing level N needs Dressage, Jumping and Cross-country each Achieved (or Mastered) at "
                              "level N or above, plus the event-craft skills at level N.",
             "orientation_only": "Levels are EquineSync's own and are not the certifications of any riding body.",

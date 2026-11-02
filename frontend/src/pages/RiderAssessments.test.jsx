@@ -72,6 +72,16 @@ test("a mastered level says so, and an Eventing level names the phases short of 
   expect(screen.getByText(/Mastered when it is rated Secure on two assessments/)).toBeInTheDocument();
 });
 
+test("a level with a height names it, so a height change that starts it over is plain", async () => {
+  serve({ rubric: { ...RUBRIC, height_rule: "Changing the height starts that level's skills over." },
+    view: { ...VIEW, standing: [{ discipline: "jumping", level: 2, height_cm: 50, status: "not_yet", achieved: false,
+      achieved_on: null, mastered_on: null, skills: [] }] } });
+  render(<RiderAssessments />);
+  await userEvent.selectOptions(await screen.findByTestId("assessment-rider"), "r1");
+  expect(await screen.findByTestId("standing-jumping-2")).toHaveTextContent(/^Jumping level 2 at 50 cm: Not yet$/);
+  expect(screen.getByText(/Changing the height starts that level's skills over\./)).toBeInTheDocument();
+});
+
 test("signing rates every criterion, and a resend after a failure is the same request", async () => {
   serve();
   api.post.mockRejectedValueOnce({ response: { status: 503, data: { detail: "Try again" } } }).mockResolvedValueOnce({ data: { id: "a2" } });
