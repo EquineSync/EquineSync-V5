@@ -58,6 +58,16 @@ STAGE_WARNING = "warning"
 STAGE_FINAL_NOTICE = "final_notice"
 STAGE_SUSPENDED = "suspended"
 STAGE_RESTRICTED = "restricted"
+# FF-35-R006 (founder, C37, 2 Nov 12:30Z): from this many days past due the barn is read-only (no new
+# records or edits; reads and exports stay), replacing the day-60 block entirely. Behind
+# FINANCE_FEATURES=nonpayment_read_only; the emails and the reinstatement fee are unchanged.
+READ_ONLY_DAYS = 14
+
+
+def read_only_enabled() -> bool:
+    from core.finance_features import NONPAYMENT_READ_ONLY, enabled
+    return enabled(NONPAYMENT_READ_ONLY)
+
 
 # Ordered so callers can compare "how far along" without a lookup table.
 _STAGE_ORDER = (STAGE_NONE, STAGE_WARNING, STAGE_FINAL_NOTICE, STAGE_SUSPENDED, STAGE_RESTRICTED)
@@ -204,6 +214,7 @@ async def sync_dunning_state(
                 "dunning_started_at": None,
                 "dunning_last_transition_at": now_iso,
                 "dunning_restored_at": now_iso,
+                "dunning_read_only": False,
             }},
         )
         from core.billing_workspace import subscription_holds_barn
@@ -211,7 +222,7 @@ async def sync_dunning_state(
             # Only the barn's own subscription lifts its restriction.
             await db.barns.update_one(
                 {"id": barn_id},
-                {"$set": {"dunning_restricted": False, "dunning_stage": STAGE_NONE}},
+                {"$set": {"dunning_restricted": False, "dunning_read_only": False, "dunning_stage": STAGE_NONE}},
             )
         await db.subscriptions.update_one(
             {"stripe_subscription_id": subscription_id},
@@ -237,6 +248,11 @@ async def sync_dunning_state(
         started_dt = now
     days_past_due = max(0, (now - started_dt).days)
     new_stage = dunning_stage_for_days_past_due(days_past_due)
+    replaces_block = read_only_enabled()
+    read_only = replaces_block and days_past_due >= READ_ONLY_DAYS
+    if bool(sub.get("dunning_read_only")) != read_only:
+        # Day 14 falls inside the warning stage, so read-only is tracked on its own.
+        set_doc["dunning_read_only"] = read_only
 
     if new_stage == old_stage and not set_doc:
         return {"changed": False, "old_stage": old_stage, "new_stage": new_stage}
@@ -267,7 +283,9 @@ async def sync_dunning_state(
         await db.barns.update_one(
             {"id": barn_id},
             {"$set": {
-                "dunning_restricted": new_stage == STAGE_RESTRICTED,
+                # With read-only on, the day-60 block never applies: reads and exports stay (C37).
+                "dunning_restricted": new_stage == STAGE_RESTRICTED and not replaces_block,
+                "dunning_read_only": read_only,
                 "dunning_stage": new_stage,
             }},
         )
@@ -338,10 +356,14 @@ async def dunning_status_for(db, user: Optional[Dict[str, Any]]) -> Dict[str, An
     barn_id = user.get("barn_id") or resolve_barn_id(user)
     if not barn_id:
         return {"stage": STAGE_NONE, "restricted": False}
-    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_stage": 1, "dunning_restricted": 1})
+    barn = await db.barns.find_one(
+        {"id": barn_id}, {"_id": 0, "dunning_stage": 1, "dunning_restricted": 1, "dunning_read_only": 1},
+    )
     if not barn:
         return {"stage": STAGE_NONE, "restricted": False}
     return {
         "stage": barn.get("dunning_stage") or STAGE_NONE,
         "restricted": bool(barn.get("dunning_restricted")),
+        # Only with FF-35-R006 on, so the shape /auth/me returns is unchanged while it is dormant.
+        **({"read_only": bool(barn.get("dunning_read_only"))} if read_only_enabled() else {}),
     }

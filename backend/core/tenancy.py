@@ -102,10 +102,10 @@ def make_require_active_facility(db, get_current_user):
     """
     # Imports kept local so this module remains framework-agnostic for
     # the existing pure unit tests on `resolve_barn_id` etc.
-    from fastapi import Depends, HTTPException
+    from fastapi import Depends, HTTPException, Request
     from core.permissions import PLATFORM_ROLES, platform_role as _platform_role
 
-    async def _require_active_facility(user=Depends(get_current_user)):
+    async def _require_active_facility(request: Request, user=Depends(get_current_user)):
         # Codex round-1 fix: bypass only for KNOWN platform_role
         # values. `platform_role()` lowercases + strips; we check
         # the result against the canonical PLATFORM_ROLES set so an
@@ -120,7 +120,7 @@ def make_require_active_facility(db, get_current_user):
         # along on the same read (G1 dunning engine, core/dunning.py) so
         # this stays a one-query gate rather than two.
         barn = await db.barns.find_one(
-            {"id": barn_id}, {"_id": 0, "status": 1, "dunning_restricted": 1},
+            {"id": barn_id}, {"_id": 0, "status": 1, "dunning_restricted": 1, "dunning_read_only": 1},
         )
         if not barn:
             # Ghost barn (legacy / mis-stamped user) — leave to existing
@@ -138,14 +138,38 @@ def make_require_active_facility(db, get_current_user):
         # founder's explicit data-continuity carve-out — so this check
         # comes after the unconditional `disabled` check but is otherwise
         # independent of it.
-        if barn.get("dunning_restricted") and (user.get("role") or "").strip().lower() != "horse_owner":
+        horse_owner = (user.get("role") or "").strip().lower() == "horse_owner"
+        from core.dunning import read_only_enabled
+        if read_only_enabled():
+            # FF-35-R006 (founder, C37): from day 14 past due the barn is read-only, replacing the
+            # day-60 block. Reads and exports stay; nothing new is recorded or changed. An export is a
+            # POST on some routes, so a path with an /export segment is a read here.
+            if ((barn.get("dunning_read_only") or barn.get("dunning_restricted")) and not horse_owner
+                    and request.method not in ("GET", "HEAD", "OPTIONS") and not _is_export(request.url.path)):
+                raise HTTPException(
+                    status_code=403,
+                    detail="This barn is read-only until the subscription payment is made. "
+                           "Viewing and exporting records still work.",
+                )
+            return user
+        if barn.get("dunning_restricted") and not horse_owner:
             raise HTTPException(
                 status_code=403,
                 detail="Account access restricted — subscription payment required",
             )
         return user
 
+    # The module uses postponed annotations and imports Request locally, so FastAPI cannot resolve the
+    # string "Request" from this module's globals; give it the class itself.
+    _require_active_facility.__annotations__["request"] = Request
     return _require_active_facility
+
+
+def _is_export(path: str) -> bool:
+    """A request that only copies existing records out (FF-35-R006 keeps exports open while read-only).
+    Every gated export route has a segment that is ``export`` or ends ``-export`` and needs only a read
+    capability (reports, payroll, QuickBooks, calendar); ``/export-settings`` or ``/exports`` would not pass."""
+    return any(part == "export" or part.endswith("-export") for part in (path or "").lower().split("/"))
 
 
 def _privileged_ok(user) -> bool:
