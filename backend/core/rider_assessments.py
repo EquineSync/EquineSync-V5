@@ -619,10 +619,13 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
         logger.exception("rider assessment %s: protected-report exceptions not read; no guardian told", signed.get("id"))
         withheld = set(by_guardian)
         out["uncertain"] = ["guardian_notice_exceptions"]
+        await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
+                           resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
+                           metadata={"stage": "guardian_notice_exceptions"}, _db=db)
     for guardian, links in by_guardian.items():
         account = await db.users.find_one({"id": guardian}, {"_id": 0})
         if guardian in withheld:
-            reason = "guardian_notice_exception"
+            reason = "exceptions_unreadable" if out.get("uncertain") else "guardian_notice_exception"
         elif (not account or account.get("disabled")
                 or str(account.get("account_status") or "active").lower() in {"disabled", "deleted", "suspended"}):
             reason = "account_unavailable"

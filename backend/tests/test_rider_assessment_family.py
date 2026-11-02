@@ -369,6 +369,8 @@ def test_when_the_protected_report_check_fails_no_one_is_told_and_the_lapsed_not
     assert signed["version"] == 1
     fixed = ok(base.correct(client, row, "fam-down-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
     assert [h["assessment_id"] for h in _held(family)] == [fixed["id"]]  # held although the check failed
+    failed = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_failed", "resource_id": fixed["id"]})
+    assert failed and failed["metadata"]["stage"] == "guardian_notice_exceptions"
     family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
     ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
     held = _held(family)[0]
