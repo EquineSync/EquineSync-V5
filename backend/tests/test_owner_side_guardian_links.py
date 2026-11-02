@@ -192,8 +192,11 @@ def test_exactly_the_readable_number_of_clean_rows_still_stands(monkeypatch):
 
 
 @pytest.mark.parametrize("signal", [{"status": "suspended", "expires_at": PAST}, {"status": "disputed", "expires_at": PAST},
-                                    {"disputed": True, "expires_at": PAST}, {"suspended_at": PAST, "expires_at": PAST}],
-                         ids=["status_suspended", "status_disputed", "marker_disputed", "marker_suspended"])
+                                    {"disputed": True, "expires_at": PAST}, {"suspended_at": PAST, "expires_at": PAST},
+                                    {"restricted_scopes": ["COMMUNICATION"], "expires_at": PAST},
+                                    {"restricted_workflows": ["messaging"], "expires_at": PAST}],
+                         ids=["status_suspended", "status_disputed", "marker_disputed", "marker_suspended",
+                              "restricted_scope", "restricted_workflow"])
 def test_a_suspension_or_dispute_outlasts_its_expiry_date(monkeypatch, signal):
     """A suspension or dispute is a safety signal about the guardian (lead, 2 Nov 2026): a past expiry date does not
     turn it into a lapsed row; only a revoked, expired or pending status does."""

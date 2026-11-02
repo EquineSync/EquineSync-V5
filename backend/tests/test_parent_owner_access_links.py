@@ -117,8 +117,8 @@ def test_a_disputed_duplicate_link_row_takes_the_parent_off_every_owner_surface(
     assert listed(client, "new_pl") == ["h_pip", "h_rec"]  # another guardian's clean link is untouched
 
 
-def test_a_rider_or_lessee_passes_the_service_request_check_without_the_guardian_lookup(client, db, monkeypatch):
-    """The horse's own fields and the lease come first; the guardian lookup runs only if they do not admit."""
+def test_a_rider_passes_the_service_request_check_without_the_guardian_lookup(client, db, monkeypatch):
+    """The horse's own fields (and then the lease) come first; the guardian lookup runs only if they do not admit."""
     db.users.insert_one({"id": "rider_pl", "email": "rider_pl@example.test", "full_name": "rider_pl", "role": "rider",
                          "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
     USERS["rider_pl"] = "rider"
@@ -148,6 +148,36 @@ def test_the_guardian_lookups_are_indexed(db):
         finally:
             client.close()
     asyncio.run(ensure())
-    assert "users_student_profile_id" in db.users.index_information()
-    names = set(db.owners.index_information())
-    assert {"owners_user_id", "owners_owner_user_id", "owners_linked_user_id", "owners_user_ids"} <= names
+    users = db.users.index_information()
+    assert users["users_student_profile_id"]["key"] == [("student_profile_id", 1)]
+    assert users["users_student_profile_id"]["sparse"] is True
+    owners = db.owners.index_information()
+    for field in ("id", "user_id", "owner_user_id", "linked_user_id", "user_ids"):
+        assert owners[f"owners_{field}"]["key"] == [(field, 1)] and owners[f"owners_{field}"]["sparse"] is True
+
+
+def test_an_equivalent_index_made_elsewhere_does_not_fail_startup(db):
+    """An index already made on the same key under another name with the same options (code 85), or under our name
+    with other options (code 86), serves the lookup: the ensure logs it and finishes, so the startup index block
+    stays healthy. (A plain non-sparse advisor index on the key simply coexists.)"""
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core.minor_safety import ensure_guardian_minor_safeguarding_indexes
+    for name in list(db.owners.index_information()):  # the app's startup already made ours: start from none
+        if name.startswith("owners_"):
+            db.owners.drop_index(name)
+    db.owners.create_index("user_id", name="user_id_sparse", sparse=True)   # same key and options, another name: 85
+    db.owners.create_index("owner_user_id", name="owners_owner_user_id")     # our name, other options: 86
+
+    async def ensure():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await ensure_guardian_minor_safeguarding_indexes(client[db.name])
+        finally:
+            client.close()
+    asyncio.run(ensure())  # does not raise
+    owners = db.owners.index_information()
+    assert "user_id_sparse" in owners and "owners_user_id" not in owners
+    assert owners["owners_owner_user_id"].get("sparse") is not True  # the existing one was kept as it was
+    assert "owners_linked_user_id" in owners and "owners_user_ids" in owners  # the rest were still made

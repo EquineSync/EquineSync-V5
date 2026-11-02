@@ -1158,13 +1158,31 @@ async def ensure_guardian_minor_safeguarding_indexes(db) -> None:
         [("barn_id", 1), ("student_profile_id", 1), ("workflow", 1), ("status", 1)],
         name="gwc_barn_student_workflow_status",
     )
-    # A minor's own account by its student profile, and the owner records naming a minor: the guardian lookups
-    # behind the owner horse lists and owner-portal feeds (care_item_instructions.guardian_horse_ids, B7-5). Sparse,
-    # as most users and records carry neither field.
-    await db.users.create_index("student_profile_id", name="users_student_profile_id", sparse=True)
-    for field in ("user_id", "owner_user_id", "linked_user_id", "user_ids"):
-        await db.owners.create_index(field, name=f"owners_{field}", sparse=True)
     await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].create_index(
         [("barn_id", 1), ("guardian_user_id", 1), ("workflow", 1), ("status", 1)],
         name="gwc_barn_guardian_workflow_status",
     )
+    # Last, so they never keep an index above from being created: a minor's own account by its student profile, and
+    # owner records by id and by the person fields that name a minor (the guardian lookups behind the owner horse
+    # lists and owner-portal feeds, care_item_instructions.guardian_horse_ids and owner_side_basis, B7-5). Sparse,
+    # as most users and records carry none of these fields.
+    await _ensure_lookup_index(db.users, "student_profile_id", "users_student_profile_id")
+    for field in ("id", "user_id", "owner_user_id", "linked_user_id", "user_ids"):
+        await _ensure_lookup_index(db.owners, field, f"owners_{field}")
+
+
+_INDEX_EXISTS_CODES = {85, 86}  # IndexOptionsConflict, IndexKeySpecsConflict
+
+
+async def _ensure_lookup_index(collection, field: str, name: str) -> None:
+    """A lookup index that may already exist under another name or options (an index an operator or the database
+    advisor made): that index serves the lookup, so the conflict is logged and startup carries on."""
+    from pymongo.errors import OperationFailure
+    try:
+        await collection.create_index(field, name=name, sparse=True)
+    except OperationFailure as exc:
+        if getattr(exc, "code", None) not in _INDEX_EXISTS_CODES:
+            raise
+        import logging
+        logging.getLogger(__name__).info("index %s: an equivalent index on %s already exists (code %s)",
+                                         name, field, exc.code)
