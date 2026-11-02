@@ -131,6 +131,8 @@ def test_rf16_script_writes_report(tmp_path):
     assert "frontend/ios/App/CapApp-SPM/Sources/CapApp-SPM/CapApp-SPM.swift" in names
     assert not any("/public/" in name for name in names)
     assert not any("/node_modules/" in name for name in names)
+    # Firebase project config is gitignored and never packaged, real or CI placeholder.
+    assert not any(name.endswith(("GoogleService-Info.plist", "google-services.json")) for name in names)
 
 
 def test_rf16_proof_code_does_not_mutate_external_state():
