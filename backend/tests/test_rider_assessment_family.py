@@ -320,7 +320,8 @@ def test_a_release_that_still_reaches_no_one_writes_no_skip_audit_per_read(clien
                          json={"reason": "Account reinstated"})  # a link trigger does
     assert lifted.status_code == 200, lifted.text
     assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]
-    assert _held(family)[0]["outcome"] == "sent"
+    released = _held(family)[0]
+    assert released["outcome"] == "sent" and "state" not in released and "waiting_since" not in released
 
 
 def test_a_later_held_correction_unparks_its_record(client, family):
@@ -334,7 +335,12 @@ def test_a_later_held_correction_unparks_its_record(client, family):
     _lapse(family)
     v3 = ok(base.correct(client, v2, "fam-unpark-3", user="manager_ra", reason="Again", ratings=rate(3, "not_shown")))
     held = _held(family)[0]
-    assert held["assessment_id"] == v3["id"] and "state" not in held and "waiting_since" not in held  # reads see it again
+    assert held["assessment_id"] == v3["id"] and "state" not in held and "waiting_since" not in held
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "active"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))  # a read sees it again, and sends it
+    released = _held(family)[0]
+    assert released["outcome"] == "sent" and "state" not in released and v3["id"] in {n["event_id"] for n in _notices(family)}
 
 
 def _protected_report(family, about="guardian_ra"):

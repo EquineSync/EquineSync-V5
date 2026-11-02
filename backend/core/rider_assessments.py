@@ -726,7 +726,8 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *,
 
         async def close(row, signed_id, outcome, guardians=None) -> bool:
             done = await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
-                                                     {"$set": {"released_at": _te()._now(), "outcome": outcome}})
+                                                     {"$set": {"released_at": _te()._now(), "outcome": outcome},
+                                                      "$unset": {"state": "", "waiting_since": ""}})
             if done.modified_count:
                 await audit.record(action="rider_assessment.guardian_notice_released", user=actor, request=request,
                                    resource_type="rider_assessment", resource_id=signed_id, outcome="success",
@@ -755,7 +756,8 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *,
             # could not read who is withheld, or found no standing link after all (then it held, or tried to).
             elif not (out.get("failed") or out.get("uncertain") or "held" in out):
                 await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
-                                                  {"$set": {"state": WAITING_NO_GUARDIAN, "waiting_since": _te()._now()}})
+                                                  {"$set": {"state": WAITING_NO_GUARDIAN},
+                                                   "$min": {"waiting_since": _te()._now()}})  # keeps the first park time
         return released
     except Exception:
         logger.exception("rider %s: held assessment notices not released; the next link change or read retries", rider.get("id"))
