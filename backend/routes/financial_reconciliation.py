@@ -59,6 +59,23 @@ class ProcessorRefundIn(Strict):
     confirmed: bool
 
 
+class OverpaymentIn(Strict):
+    request_id: str = Field(min_length=8, max_length=128)
+    amount_received_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
+    payment_method: Literal['cash', 'check', 'external']
+    received_date: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
+    reason: str = Field(min_length=3, max_length=1000)
+    evidence_reference: str = Field(min_length=3, max_length=500)
+    confirmed: bool
+
+
+class ApplyBarnCreditIn(Strict):
+    request_id: str = Field(min_length=8, max_length=128)
+    amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
+    reason: str = Field(min_length=3, max_length=1000)
+    confirmed: bool
+
+
 class DisputeLineIn(Strict):
     index: int = Field(ge=0, le=500, strict=True)
     amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
@@ -183,6 +200,83 @@ def build_router(*, db, get_current_user, payment_guard):
                 await payment_guard(user=user, request=request, invoice_doc=current, action='invoice.external_payment')
         return await journal.record(db, user, row, body.model_dump(mode='json'), authorize=authority)
 
+
+    # ---------------- barn credit (FF-34-R004, FINANCE_FEATURES=barn_credit) ----------------
+    def _remaining(row):
+        try:
+            return journal.position({**row, 'financial_ledger': journal.initialize(row)})['remaining_service_cents']
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+
+    def _barn_issuer_authority(user, request, *, payment: bool):
+        async def authority(current):
+            if tba.program_bound(current):
+                raise HTTPException(409, "Barn credit is held with a barn; a trainer's invoice is not covered")
+            await disclosure.require_issuer(db, user, current)
+            if payment:
+                await payment_guard(user=user, request=request, invoice_doc=current, action='invoice.external_payment')
+        return authority
+
+    @router.post('/invoices/{invoice_id}/overpayment')
+    async def record_overpayment(invoice_id: str, body: OverpaymentIn, request: Request, user=Depends(get_current_user)):
+        from core import barn_credit_ledger as credit
+        credit.require_enabled()
+        if not body.confirmed:
+            raise HTTPException(422, 'Confirm the amount received and its exact supporting record')
+        row = await invoice_for_issuer(user, invoice_id)
+        authority = _barn_issuer_authority(user, request, payment=True)
+        await authority(row)
+
+        async def record(entry):
+            return await journal.record(db, user, await invoice_for_issuer(user, invoice_id), entry, authorize=authority)
+        result = await credit.record_overpayment(db, user, row, body.model_dump(mode='json'), remaining_cents=_remaining,
+                                                 record=record, current=lambda: invoice_for_issuer(user, invoice_id))
+        from core import audit
+        await audit.record(action='invoice.overpayment_to_credit', user=user, request=request, resource_type='invoice',
+                           resource_id=row['id'], metadata={'credit_entry_id': result['credit']['id'],
+                                                            'credit_cents': result['credit']['amount_cents']}, _db=db)
+        return result
+
+    @router.post('/invoices/{invoice_id}/apply-barn-credit')
+    async def apply_barn_credit(invoice_id: str, body: ApplyBarnCreditIn, request: Request, user=Depends(get_current_user)):
+        from core import barn_credit_ledger as credit
+        credit.require_enabled()
+        if not body.confirmed:
+            raise HTTPException(422, 'Confirm the credit to apply')
+        row = await invoice_for_issuer(user, invoice_id)
+        authority = _barn_issuer_authority(user, request, payment=False)
+        await authority(row)
+
+        async def record(entry):
+            return await journal.record(db, user, await invoice_for_issuer(user, invoice_id), entry, authorize=authority)
+        return await credit.apply_credit(db, user, row, body.model_dump(mode='json'), remaining_cents=_remaining,
+                                         record=record, current=lambda: invoice_for_issuer(user, invoice_id))
+
+    @router.get('/invoices/{invoice_id}/barn-credit')
+    async def invoice_payer_barn_credit(invoice_id: str, response: Response, user=Depends(get_current_user)):
+        """The issuer's view of this invoice's payer's credit with the barn."""
+        from core import barn_credit_ledger as credit
+        credit.require_enabled()
+        row = await invoice_for_issuer(user, invoice_id)
+        await disclosure.require_issuer(db, user, row)
+        response.headers['Cache-Control'] = 'no-store'
+        payer = row.get('owner_id')
+        wallet = (await credit.wallets(db, barn_id=row['barn_id'], payer_user_id=payer)) if payer else []
+        return {'payer_user_id': payer, 'balance_cents': (wallet[0]['balance_cents'] if wallet else 0),
+                'entries': await credit.entries(db, barn_id=row['barn_id'], payer_user_id=payer) if payer else []}
+
+    @router.get('/billing/my-barn-credit')
+    async def my_barn_credit(response: Response, user=Depends(get_current_user)):
+        """The payer's own credit with their barn, whatever horses they own now."""
+        from core import barn_credit_ledger as credit
+        from core import billing_access
+        credit.require_enabled()
+        billing_access.require_not_minor(user)
+        barn = user.get('barn_id') or 'primary'
+        wallet = await credit.wallets(db, barn_id=barn, payer_user_id=user['id'])
+        response.headers['Cache-Control'] = 'no-store'
+        return {'balance_cents': wallet[0]['balance_cents'] if wallet else 0,
+                'entries': await credit.entries(db, barn_id=barn, payer_user_id=user['id'])}
 
     @router.post('/invoices/{invoice_id}/reconcile-legacy')
     async def reconcile_legacy(invoice_id: str, body: LegacyReconciliation, user=Depends(get_current_user)):
