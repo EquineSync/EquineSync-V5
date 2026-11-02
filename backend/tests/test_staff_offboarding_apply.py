@@ -97,8 +97,15 @@ def test_off_apply_is_not_found_and_without_identity_nothing_moves(client, db, m
     assert db.tasks.find_one({"id": "t1"})["assignee_user_id"] == "groom_a"
 
 
+def _review_notices(db):
+    """FF-22-R010: a leaver's "review shared with you" notices here end with their access; other barns' stay."""
+    db.notifications.insert_many([{"id": f"n_{b}", "user_id": "groom_a", "barn_id": b, "event_type": "staff_review.visible",
+                                   "event_id": f"srv_{b}"} for b in (BARN, "other_barn")])
+
+
 def test_apply_moves_governed_work_leaves_the_rest_ends_designations_and_the_membership(client, db, on):
     issue_id, event_id, item_id = work_for_groom(client, db)
+    _review_notices(db)
     assert ok(client.get(f"{ROOT}/capabilities", headers=h("mgr_a")))["can_apply"] is True
     version = preview(client)["preview_version"]
     result = ok(apply(client, version))
@@ -124,6 +131,7 @@ def test_apply_moves_governed_work_leaves_the_rest_ends_designations_and_the_mem
     assert groom["barn_id"] != BARN and groom["role"] == "groom"
     assert db.audit_log.find_one({"action": "staff_offboarding.applied", "resource_id": "groom_a"})
     assert db.audit_log.find_one({"action": "membership.staff_ended", "resource_id": "groom_a"})
+    assert [n["barn_id"] for n in db.notifications.find({"user_id": "groom_a", "event_type": "staff_review.visible"})] == ["other_barn"]
 
 
 def test_the_same_request_replays_and_another_person_on_it_is_refused(client, db, on):
@@ -309,6 +317,7 @@ def test_finishing_an_identity_end_started_elsewhere_also_ends_turnout_designati
     db.barn_privilege_grants.insert_one({"id": "bg1", "barn_id": BARN, "kind": "invoice_draft_preparation",
                                          "grantee_user_id": "groom_a", "grantor_user_id": "mgr_a", "status": "active"})
     db.turnout_plan_designees.insert_one({"barn_id": BARN, "user_id": "groom_a", "designated_by": "mgr_a", "revoked_at": None})
+    _review_notices(db)
     version = preview(client)["preview_version"]
 
     async def broken(*_args, **_kwargs):
@@ -332,5 +341,6 @@ def test_finishing_an_identity_end_started_elsewhere_also_ends_turnout_designati
     result = ok(apply(client, version, rid="offa-elsewhere"))
     assert result["outcome"] == "ended" and result["turnout_designations_ended"] == {"held": 1, "given": 0}
     assert db.turnout_plan_designees.count_documents({"barn_id": BARN, "revoked_at": None}) == 0
+    assert [n["barn_id"] for n in db.notifications.find({"user_id": "groom_a", "event_type": "staff_review.visible"})] == ["other_barn"]
     assert ok(apply(client, version, rid="offa-elsewhere"))["replayed"] is True
     assert db.audit_log.find_one({"action": "staff_offboarding.applied", "metadata.resumed_identity_end": True})

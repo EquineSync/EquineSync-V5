@@ -51,6 +51,9 @@ EXCLUDED_PACKAGE_PARTS = {
 
 EXCLUDED_PACKAGE_FILES = {
     "frontend/android/local.properties",
+    # Firebase project config: gitignored, kept on the founder's Mac (and a placeholder in CI), never packaged.
+    "frontend/ios/App/App/GoogleService-Info.plist",
+    "frontend/android/app/google-services.json",
 }
 
 
