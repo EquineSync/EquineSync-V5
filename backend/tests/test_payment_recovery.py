@@ -210,3 +210,33 @@ def test_the_date_shown_is_the_barns_local_date(_require_mongo, monkeypatch):
         [note] = await _notices(db)
         assert "returned unpaid on 2026-11-01." in note["summary"]
     _scenario(run, monkeypatch)
+
+
+def test_an_adult_linked_to_a_minor_profile_gets_no_reminder(_require_mongo, monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("core.billing_age.age_conflict", AsyncMock(return_value=True))
+
+    async def run(db):
+        await db.invoices.insert_one(_returned())
+        counts = await R.sweep(db, now=FAILED + timedelta(days=1, hours=1))
+        assert counts["sent"] == 0 and await _notices(db) == []
+    _scenario(run, monkeypatch)
+
+
+def test_a_payment_started_or_a_payer_changed_after_the_checks_sends_nothing(_require_mongo, monkeypatch):
+    """The checks and the write are not one step: the invoice is re-read just before the notice."""
+    real = R._may_be_reminded
+
+    async def run(db):
+        await db.users.insert_one({"id": "new-payer", "role": "horse_owner", "minor_status": "adult"})
+        await db.invoices.insert_many([_returned(id="paying"), _returned(id="reassigned")])
+
+        async def then_changed(db_, invoice):
+            allowed = await real(db_, invoice)
+            change = ({"settlement_status": "processing"} if invoice["id"] == "paying" else {"owner_id": "new-payer"})
+            await db_.invoices.update_one({"id": invoice["id"]}, {"$set": change})
+            return allowed
+        monkeypatch.setattr(R, "_may_be_reminded", then_changed)
+        counts = await R.sweep(db, now=FAILED + timedelta(days=1, hours=1))
+        assert counts["sent"] == 0 and counts["skipped_pending"] == 1 and await _notices(db) == []
+    _scenario(run, monkeypatch)

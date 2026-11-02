@@ -94,7 +94,8 @@ async def _may_be_reminded(db, invoice: Dict[str, Any]) -> bool:
     if not payer or not billing_age.available(payer):
         return False
     try:
-        if not await billing_responsibility.can_read_personal(db, payer, invoice):
+        # As this barn's payer: a payer whose home barn is another one still reads this bill as theirs.
+        if not await billing_responsibility.can_read_personal(db, {**payer, "barn_id": invoice.get("barn_id")}, invoice):
             return False
     except HTTPException:  # a minor account
         return False
@@ -145,10 +146,15 @@ async def _remind(db, invoice: Dict[str, Any], now: datetime, enrich) -> str:
     barn = invoice.get("barn_id") or "primary"
     # Re-read just before writing: a payment or credit since the projection above means nothing is sent.
     fresh = await db.invoices.find_one({"id": invoice["id"], "barn_id": invoice.get("barn_id")}, {"_id": 0})
-    if not fresh or fresh.get("status") not in OPEN or fresh.get("payment_returned_at") != failure_raw:
+    if (not fresh or fresh.get("status") not in OPEN or fresh.get("payment_returned_at") != failure_raw
+            or fresh.get("owner_id") != invoice.get("owner_id")):  # the person checked above is still the payer
         return "finished"
+    if fresh.get("settlement_status") in PENDING or fresh.get("payment_pending"):
+        return "skipped_pending"
     [reprojected] = await enrich(db, [dict(fresh)])
     projection = reprojected.get("financial_projection") or {}
+    if projection.get("state") in {"pending_settlement", "pending_confirmation"}:
+        return "skipped_pending"
     owed = owed_cents(fresh, projection)
     if not isinstance(owed, int) or owed <= 0 or projection.get("in_dispute"):
         return "finished"
