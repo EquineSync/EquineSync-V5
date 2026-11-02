@@ -59,6 +59,10 @@ class ProcessorRefundIn(Strict):
     confirmed: bool
 
 
+class RefundApprovalCloseIn(Strict):
+    note: Optional[str] = Field(None, max_length=500)
+
+
 class DisputeLineIn(Strict):
     index: int = Field(ge=0, le=500, strict=True)
     amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
@@ -213,11 +217,76 @@ def build_router(*, db, get_current_user, payment_guard):
         from core import financial_processor_refunds as refunds
         from routes.billing import stripe_client
         row = await invoice_for_issuer(user, invoice_id)
+        authority = refund_authority(user, request)
+        payload = body.model_dump(mode='json')
+        from core import refund_approval
+        if refund_approval.enabled() and not tba.program_bound(row):
+            plan = refunds.quote(row, body.payment_entry_id, body.amount_cents)
+            if refund_approval.needs_second(row, plan):  # FF-34-R002: kept for a second approver
+                await authority(row)
+                if not body.confirmed:
+                    raise HTTPException(422, 'Review and confirm the exact refund preview')
+                kept = await refund_approval.request(db, user, row, payload, plan)
+                from core import audit
+                await audit.record(action='invoice.refund_approval_requested', user=user, request=request, resource_type='invoice',
+                                   resource_id=row['id'], metadata={'approval_id': kept['id'], 'payer_refund_cents': kept['payer_refund_cents']}, _db=db)
+                return {'id': row['id'], 'state': 'awaiting_second_approval', 'approval': kept}
+        return await refunds.refund(db, user, row, payload, authorize=authority, client=stripe_client)
+
+    def refund_authority(user, request):
         async def authority(current):
             if tba.program_bound(current): await tba.require_action(db, user, current['trainer_program_id'], 'approve_refund')
             else: await disclosure.require_issuer(db, user, current)
             await payment_guard(user=user, request=request, invoice_doc=current, action='invoice.refund')
-        return await refunds.refund(db, user, row, body.model_dump(mode='json'), authorize=authority, client=stripe_client)
+        return authority
+
+    # ---------------- refund approval (FF-34-R002, FINANCE_FEATURES=refund_approval) ----------------
+    @router.get('/invoices/{invoice_id}/refund-approvals')
+    async def refund_approvals(invoice_id: str, response: Response, user=Depends(get_current_user)):
+        from core import refund_approval
+        if not refund_approval.enabled():
+            raise HTTPException(404, 'Not found')
+        row = await invoice_for_issuer(user, invoice_id)
+        await disclosure.require_issuer(db, user, row)
+        response.headers['Cache-Control'] = 'no-store'
+        return await refund_approval.for_invoice(db, row['id'])
+
+    @router.post('/invoices/{invoice_id}/refund-approvals/{approval_id}/approve')
+    async def approve_refund(invoice_id: str, approval_id: str, request: Request, user=Depends(get_current_user)):
+        from core import financial_processor_refunds as refunds, refund_approval
+        from routes.billing import stripe_client
+        if not refund_approval.enabled():
+            raise HTTPException(404, 'Not found')
+        row = await invoice_for_issuer(user, invoice_id)
+        if tba.program_bound(row):
+            raise HTTPException(404, 'Refund approval not found')
+        authority = refund_authority(user, request)
+        await authority(row)
+
+        async def execute(body, approval):
+            current = await invoice_for_issuer(user, invoice_id)  # the invoice as it is now, re-quoted inside
+            return await refunds.refund(db, user, current, body, authorize=authority, client=stripe_client, approval=approval)
+        result = await refund_approval.approve(db, user, row, approval_id, execute=execute)
+        from core import audit
+        await audit.record(action='invoice.refund_approved', user=user, request=request, resource_type='invoice', resource_id=row['id'],
+                           metadata={'approval_id': approval_id, 'requested_by': result['approval']['requested_by']}, _db=db)
+        return result
+
+    @router.post('/invoices/{invoice_id}/refund-approvals/{approval_id}/close')
+    async def close_refund_approval(invoice_id: str, approval_id: str, body: RefundApprovalCloseIn, request: Request,
+                                    user=Depends(get_current_user)):
+        from core import refund_approval
+        if not refund_approval.enabled():
+            raise HTTPException(404, 'Not found')
+        row = await invoice_for_issuer(user, invoice_id)
+        if tba.program_bound(row):
+            raise HTTPException(404, 'Refund approval not found')
+        await disclosure.require_issuer(db, user, row)
+        result = await refund_approval.close(db, user, row, approval_id, body.note)
+        from core import audit
+        await audit.record(action=f"invoice.refund_approval_{result['state']}", user=user, request=request, resource_type='invoice',
+                           resource_id=row['id'], metadata={'approval_id': approval_id}, _db=db)
+        return result
 
     # ---------------- invoice disputes (FF-34-R005 C2, FINANCE_FEATURES=invoice_disputes) ----------------
     from core import invoice_disputes as disputes
