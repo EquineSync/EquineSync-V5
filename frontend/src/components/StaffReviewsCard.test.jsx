@@ -27,7 +27,7 @@ const LINES = { staff: [{ user_id: "g1", name: "Gail", role: "groom", version: 0
   supervisors: [{ user_id: "t1", name: "Tess", role: "trainer" }, { user_id: "o1", name: "Olive", role: "barn_owner" }] };
 const serve = (caps, data = {}) => (url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { ...CAPS, ...caps }
   : url.endsWith("/mine") ? { reviews: data.mine || [] } : url.endsWith("/staff") ? { staff: [{ user_id: "g1", name: "Gail", role: "groom" }] }
-  : url.endsWith("/supervisors") ? LINES : { reviews: data.reviews || [] } });
+  : url.endsWith("/supervisors") ? LINES : { reviews: data.reviews || [], truncated: Boolean(data.truncated) } });
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -117,4 +117,10 @@ test("barn management sets supervisors; a line they may not change is locked", a
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/staff-reviews/supervisors/g1", { version: 0, supervisor_user_id: "t1" }));
   expect(screen.getByTestId("staff-review-supervisor-m2")).toBeDisabled();
   expect(screen.queryByTestId("staff-reviews-manage")).toBeNull();
+});
+
+test("a list cut at its limit says so", async () => {
+  api.get.mockImplementation(serve({ can_write: true }, { reviews: [review({ state: "shared" })], truncated: true }));
+  render(<StaffReviewsCard />);
+  expect(await screen.findByTestId("staff-reviews-truncated")).toHaveTextContent("Showing the most recent reviews only");
 });

@@ -156,19 +156,19 @@ async def lines(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         sup = row.get("supervisor_user_id")
         staff.append({"user_id": p["id"], "name": p["name"], "role": p["role"], "version": row.get("version", 0),
                       "supervisor_user_id": sup if sup in names else None, "supervisor_name": names.get(sup),
-                      "can_change": _may_set_line(actor, p, row)})
+                      "can_change": _may_set_line(actor, p, row, sup in names)})
     return {"staff": staff, "supervisors": [{"user_id": p["id"], "name": p["name"], "role": p["role"]}
                                             for p in people if p["role"] in SUPERVISOR_ROLES]}
 
 
-def _may_set_line(actor: Dict[str, Any], person: Dict[str, Any], row: Dict[str, Any]) -> bool:
+def _may_set_line(actor: Dict[str, Any], person: Dict[str, Any], row: Dict[str, Any], supervisor_current: bool) -> bool:
     """Barn management sets lines, but not their own, and only the owner or an admin sets a barn
-    manager's line or changes a line the owner or an admin set."""
+    manager's line or changes a line the owner or an admin set (while its supervisor still works here)."""
     if person["id"] == actor["id"]:
         return False
     if actor["role"] in SUPERIOR_ROLES:
         return True
-    owner_named = row.get("set_by_role") in SUPERIOR_ROLES and row.get("supervisor_user_id") is not None
+    owner_named = row.get("set_by_role") in SUPERIOR_ROLES and row.get("supervisor_user_id") is not None and supervisor_current
     return person["role"] != "barn_manager" and not owner_named
 
 
@@ -180,7 +180,8 @@ async def set_line(db, barn_id: str, user: Dict[str, Any], staff_user_id: str, b
     if not person or person["role"] not in REVIEWED_ROLES:
         raise HTTPException(422, "Choose a current staff member of this barn.")
     row = await _line(db, barn_id, person["id"]) or {}
-    if not _may_set_line(actor, person, row):
+    named = await _here(db, barn_id, row["supervisor_user_id"]) if row.get("supervisor_user_id") else None
+    if not _may_set_line(actor, person, row, bool(named) and named["role"] in SUPERVISOR_ROLES):
         raise HTTPException(403, "Only the barn owner changes this person's supervisor.")
     sup_id = body.get("supervisor_user_id")
     if sup_id is not None:
@@ -318,7 +319,8 @@ async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: 
         if not superior and str(subject_user_id) not in query["subject_user_id"]["$in"]:
             return {"reviews": [], "truncated": False}
         query["subject_user_id"] = str(subject_user_id)
-    rows = await db[COLLECTION].find(query, {"_id": 0}).sort([("updated_at", -1), ("id", 1)]).to_list(LIMIT)
+    rows = await db[COLLECTION].find(query, {"_id": 0}).sort([("updated_at", -1), ("id", 1)]).to_list(LIMIT + 1)
+    truncated, rows = len(rows) > LIMIT, rows[:LIMIT]
     allowed: Dict[str, bool] = {}
     out = []
     for row in rows:
@@ -329,7 +331,7 @@ async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: 
         if not allowed[sid] or (row["state"] == DRAFT and row["author_user_id"] != actor["id"] and not superior):
             continue
         out.append({**_view(row), "can_set_visibility": superior or row.get("author_user_id") == actor["id"]})
-    return {"reviews": out, "truncated": len(rows) >= LIMIT}
+    return {"reviews": out, "truncated": truncated}
 
 
 async def mine(db, barn_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:

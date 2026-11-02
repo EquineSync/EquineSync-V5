@@ -414,6 +414,20 @@ def test_an_owner_cleared_line_is_managements_to_set_again(client, db, lined):
     assert line(client, "mgr_s", "groom_s", "mgr_s", version=2).status_code == 200
 
 
+def test_an_owner_set_line_unlocks_when_its_supervisor_leaves(client, db, lined):
+    db.users.update_one({"id": "trainer_s"}, {"$set": {"role": "horse_owner"}})
+    listed = {p["user_id"]: p for p in client.get(f"{ROOT}/supervisors", headers=h("mgr_s")).json()["staff"]}
+    assert (listed["groom_s"]["supervisor_user_id"], listed["groom_s"]["can_change"]) == (None, True)
+    assert line(client, "mgr_s", "groom_s", "mgr_s", version=1).status_code == 200
+
+
+def test_exactly_the_limit_is_not_truncated(client, db, lined):
+    base = {k: v for k, v in db.staff_reviews.find_one({"id": shared(client)["id"]}).items() if k != "_id"}
+    db.staff_reviews.insert_many([{**base, "id": f"srv_fill_{i}"} for i in range(sr.LIMIT - 1)])
+    out = client.get(ROOT, headers=h("owner_s")).json()
+    assert (len(out["reviews"]), out["truncated"]) == (sr.LIMIT, False)
+
+
 def test_legacy_staff_with_no_barn_recorded_count_in_the_primary_barn(client, db, on):
     from core.tenancy import PRIMARY_BARN_ID
     db.barns.insert_one({"id": PRIMARY_BARN_ID, "name": "Primary", "status": "active"})
