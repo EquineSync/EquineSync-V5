@@ -508,14 +508,60 @@ def test_a_manager_still_cannot_show_hide_or_replace_someone_elses_review(client
     assert about_peer["id"] not in {r["id"] for r in client.get(ROOT, headers=h("mgr2_s")).json()["reviews"]}
 
 
-def test_a_large_barn_never_silently_drops_staff(client, db, on):
+def test_a_large_barn_never_silently_drops_staff(client, db, on, monkeypatch):
     many = [{"id": f"groom_bulk_{i:03d}", "email": f"groom_bulk_{i:03d}@example.test", "full_name": f"Bulk Groom {i:03d}",
              "role": "groom", "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"}
             for i in range(505)]
     db.users.insert_many(many)
+    from core import facility_maintenance as fm
+    single, calls = fm.barn_principal, []
+
+    async def counted(*args, **kwargs):
+        calls.append(1)
+        return await single(*args, **kwargs)
+    monkeypatch.setattr(fm, "barn_principal", counted)
     listed = {p["user_id"] for p in client.get(f"{ROOT}/staff", headers=h("owner_s")).json()["staff"]}
+    assert len(calls) <= 2, len(calls)                                                        # batched, not one lookup per person
+    monkeypatch.setattr(fm, "barn_principal", single)
     assert {m["id"] for m in many} <= listed                                                 # all 505, past the old 500 cap
     lines = {p["user_id"] for p in client.get(f"{ROOT}/supervisors", headers=h("owner_s")).json()["staff"]}
     assert {m["id"] for m in many} <= lines
     last = shared(client, user="owner_s", subject=many[-1]["id"])                              # a manager's own people, read in full
     assert last["id"] in {r["id"] for r in client.get(ROOT, headers=h("mgr_s")).json()["reviews"]}
+
+
+def test_the_batched_lookup_applies_barn_principals_rules_to_everyone(db):
+    """barn_principals must say exactly what barn_principal says, person by person."""
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import facility_maintenance as fm
+    db.users.insert_many([
+        {"id": "pending_s", "full_name": "Pending", "role": "groom", "barn_id": BARN, "account_status": "active", "role_status": "pending_review"},
+        {"id": "rejected_s", "full_name": "Rejected", "role": "groom", "barn_id": BARN, "account_status": "active", "role_status": "rejected"},
+        {"id": "ended_s", "full_name": "Ended", "role": "groom", "barn_id": BARN, "disabled": True},
+        {"id": "suspended_s", "full_name": "Suspended", "role": "groom", "barn_id": BARN, "account_status": "suspended", "role_status": "active"},
+        {"id": "visitor_s", "full_name": "Visitor", "role": "trainer", "barn_id": OTHER, "account_status": "active", "role_status": "active"},
+        {"id": "mirror_s", "full_name": "Mirror only", "role": "groom", "barn_id": OTHER, "account_status": "active", "role_status": "active"},
+        {"id": "outsider_s", "full_name": "Outsider", "role": "groom", "barn_id": OTHER, "account_status": "active", "role_status": "active"},
+    ])
+    db.account_memberships.insert_many([
+        {"id": "am_visitor_s", "user_id": "visitor_s", "barn_id": BARN, "membership_status": "active", "account_type": "facility", "role": "groom", "source": "invite"},
+        {"id": "am_mirror_s", "user_id": "mirror_s", "barn_id": BARN, "membership_status": "active", "account_type": "facility", "role": "groom", "source": "users_mirror"},
+        {"id": "am_outsider_s", "user_id": "outsider_s", "barn_id": BARN, "membership_status": "ended", "account_type": "facility", "role": "groom", "source": "invite"},
+    ])
+    ids = list(USERS) + ["pending_s", "rejected_s", "ended_s", "suspended_s", "visitor_s", "mirror_s", "outsider_s", "nobody", "", "x" * 101, 7, None]
+
+    async def compare():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            mdb = motor[db.name]
+            one = {u: await fm.barn_principal(mdb, BARN, u) for u in ids}
+            many = await fm.barn_principals(mdb, BARN, ids)
+            return {u: p for u, p in one.items() if p}, many
+        finally:
+            motor.close()
+    one, many = asyncio.run(compare())
+    assert many == one
+    assert many["visitor_s"]["role"] == "groom" and {
+        "pending_s", "rejected_s", "ended_s", "suspended_s", "mirror_s", "outsider_s", "mgr_x"}.isdisjoint(many)

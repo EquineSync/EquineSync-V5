@@ -303,6 +303,37 @@ async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, A
     return {"id": row["id"], "name": name, "role": membership.get("role") or row.get("role")}
 
 
+async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Dict[str, Any]]:
+    """barn_principal for many people at once: the same rules, in one users query and one memberships
+    query instead of one or two per person. Returns {user_id: person} for those who are current members."""
+    ids = list(dict.fromkeys(u for u in user_ids if isinstance(u, str) and u and len(u) <= 100))
+    if not ids:
+        return {}
+    rows = await db.users.find({"id": {"$in": ids}}, {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1,
+                                                     "barn_id": 1, "delegated_capabilities": 1}).to_list(None)
+    out: Dict[str, Dict[str, Any]] = {}
+    elsewhere: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        if not principal_is_current(row):
+            continue
+        name = row.get("full_name") or "Member"
+        if resolve_barn_id(row) == barn_id:
+            out[row["id"]] = {"id": row["id"], "name": name, "role": row.get("role"),
+                              "delegated_capabilities": row.get("delegated_capabilities") or ()}
+        else:
+            elsewhere[row["id"]] = row
+    if elsewhere:
+        async for m in db[MEMBERSHIPS].find(
+                {"user_id": {"$in": sorted(elsewhere)}, "membership_status": "active", "account_type": "facility",
+                 "source": {"$ne": "users_mirror"}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
+                {"_id": 0, "user_id": 1, "role": 1}):
+            row = elsewhere.get(m.get("user_id"))
+            if row and row["id"] not in out:
+                out[row["id"]] = {"id": row["id"], "name": row.get("full_name") or "Member",
+                                  "role": m.get("role") or row.get("role")}
+    return out
+
+
 async def _staff_member(db, barn_id: str, user_id: Any, field: str) -> Dict[str, Any]:
     person = await barn_principal(db, barn_id, _id(user_id, field))
     if not person or person["role"] not in STAFF_ASSIGNMENT_TARGET_ROLES:
