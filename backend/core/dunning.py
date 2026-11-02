@@ -195,6 +195,11 @@ async def _lift_read_only(db, sub: Dict[str, Any], subscription_id: str, barn_id
             scope = {"dunning_restricted": {"$ne": True}, "$or": [{"dunning_read_only": True}, past_due]}
             fields = {"dunning_read_only": False, "dunning_stage": STAGE_NONE}
         await db.barns.update_one({"id": barn_id, **scope}, {"$set": fields})
+        if not read_only_enabled():
+            # A barn whose restriction stays still has a read-only flag left from while the switch was on
+            # cleared (the gate ignores it while off; this keeps it from returning when switched on).
+            await db.barns.update_one({"id": barn_id, "dunning_restricted": True, "dunning_read_only": True},
+                                      {"$set": {"dunning_read_only": False}})
 
 
 async def sync_dunning_state(
@@ -259,8 +264,10 @@ async def sync_dunning_state(
         # Any other status (canceled, unpaid, incomplete_expired, ...) is
         # someone else's transition to own (cancellation flows already
         # handle it) — dunning neither starts nor advances here.
-        if status in _ENDED_STATUSES:
+        if status in _ENDED_STATUSES and (old_stage != STAGE_NONE or sub.get("dunning_read_only")):
             # An ended subscription no longer holds its barn read-only ("unpaid" is still unpaid: kept).
+            # Only one that was itself past due lifts anything: a subscription that never paid (a
+            # re-subscribe left incomplete_expired) must not clear the barn of another still past due.
             await _lift_read_only(db, sub, subscription_id, barn_id)
         return {"changed": False, "old_stage": old_stage, "new_stage": old_stage}
 
