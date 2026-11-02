@@ -4,7 +4,7 @@ import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Sidebar, { RIDER_ASSESSMENTS_ITEM, withRiderAssessments } from "./Sidebar";
-import { resetRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
+import { resetRiderAssessmentsAvailable, riderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
 import { api } from "../lib/api";
 
 let mockActor;
@@ -84,6 +84,19 @@ test("another person signed in on the same page gets their own answer", async ()
   openMenu();
   expect(await screen.findByRole("link", { name: "Rider assessments" })).toBeInTheDocument();
   expect(asked()).toBe(2);
+});
+
+test("an earlier person's late failure never drops the next person's answer", async () => {
+  let failFirst;
+  api.get.mockImplementationOnce(() => new Promise((resolve, reject) => { failFirst = () => reject({ response: { status: 503 } }); }));
+  const first = riderAssessmentsAvailable("a:barn:trainer");
+  await settle();
+  serve(RUBRIC);
+  expect(await riderAssessmentsAvailable("b:barn:trainer")).toBe(true);
+  failFirst();
+  expect(await first).toBe(false);
+  expect(await riderAssessmentsAvailable("b:barn:trainer")).toBe(true);
+  expect(asked()).toBe(2);  // B's answer is still the cached one
 });
 
 test("an answer without a rubric is not a switch that is on", async () => {
