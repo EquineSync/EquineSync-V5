@@ -192,8 +192,10 @@ export const AuthProvider = ({ children }) => {
     signingOut.current = true;
     try {
     const attempt = generation.current;
-    const access = tokens.getAccess();
-    const refresh_token = tokens.getRefresh();
+    let access = tokens.getAccess();
+    let refresh_token = tokens.getRefresh();
+    const actor = sessionIdentity.get()?.userId;
+    const version = sessionIdentity.version?.();
     const current = () => mounted.current && generation.current === attempt && tokens.getAccess() === access && tokens.getRefresh() === refresh_token;
     if (!await sealRecovery()) throw new Error("Private recovery needs attention before signing out.");
     if (!current()) return false;
@@ -204,6 +206,14 @@ export const AuthProvider = ({ children }) => {
     // web), while the identity is still confirmed: once it is cleared, the
     // request barrier refuses the call and the device keeps notifications.
     await disableNativePush();
+    // A token refresh this tab made during the disable (an expired access
+    // token) is still this sign-out: same person, same identity version,
+    // credentials this tab confirmed. Carry the rotated tokens on, so the
+    // live refresh token is the one revoked; anything else abandons it.
+    if (mounted.current && generation.current === attempt && actor && sessionIdentity.get()?.userId === actor &&
+        sessionIdentity.version?.() === version && sessionIdentity.credentialsCurrent?.()) {
+      access = tokens.getAccess(); refresh_token = tokens.getRefresh();
+    }
     if (!current()) return false;
     sessionIdentity.set(null);
     // Forget the RevenueCat user with the session (no-op on the web).
