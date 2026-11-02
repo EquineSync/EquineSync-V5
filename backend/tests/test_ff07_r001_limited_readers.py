@@ -143,3 +143,16 @@ def test_a_guardian_who_trains_the_horse_from_another_barn_gets_no_custodian_can
     next(h for h in db.horses.rows if h["id"] == "h-bella")["trainer_id"] = "dad-1"
     body = fd27._client(db, trainer_elsewhere).get(ACCESS).json()
     assert body["people_shown"] is False and body["custodian_candidates"] is None
+
+
+
+def test_a_reader_in_the_horses_own_barn_who_does_not_act_still_sees_no_people():
+    # The minor owner is in the horse's barn; being here does not make them a grantor role.
+    db = relt._world()
+    r001._minor_owned(db)
+    fd27._grant(db, fd27.MANAGER, category="provider", user_id="vet-1")
+    body = fd27._client(db, r001.KID).get(ACCESS).json()
+    assert r001.KID["barn_id"] == "barn-1" and body["people_shown"] is False
+    (item,) = body["items"]
+    assert item["grantee_withheld"] is True and not PEOPLE_KEYS & set(item)
+    assert body["active_viewer_user_ids"] == [] and body["custodian_candidates"] is None

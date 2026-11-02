@@ -25,7 +25,10 @@ test("the ledger access list shows the access, not who holds it, and offers no a
               created_at: "2026-10-01", redacted_fields: ["owner_identity"], grantee_withheld: true }],
     viewer_role: "owner", owner_controls: false, people_shown: false, listing: { state: "not_listed" },
     no_hide_rule: "x", categories: [], redactions: [], active_viewer_user_ids: [], removed_custodian_user_ids: [],
-    custodian_removals: [{ id: "r1", status: "approved", target_role: "trainer", created_at: "2026-07-01" }],
+    custodian_removals: [{ id: "r1", status: "approved", target_role: "trainer", created_at: "2026-07-01" },
+                         // An open request: a limited reader is still offered no cancel.
+                         { id: "r2", status: "pending_owner_approval", target_role: "trainer", created_at: "2026-11-01",
+                           initiated_by_user_id: "kid-owner" }],
     custodian_candidates: null } });
   render(<HorseLedgerAccessPanel horseId="h1" />);
   const row = await screen.findByTestId("ledger-grant-g1");
@@ -38,6 +41,7 @@ test("the ledger access list shows the access, not who holds it, and offers no a
   expect(screen.queryByTestId("ledger-grant-open")).toBeNull();
   expect(screen.queryByTestId("custodian-removal-open")).toBeNull();
   expect(screen.getByTestId("custodian-removal-r1")).toHaveTextContent("Remove a trainer");
+  expect(screen.queryByTestId("custodian-removal-cancel-r2")).toBeNull();
 });
 
 test("the lease list shows each lease's state, not who holds it, and offers no actions", async () => {

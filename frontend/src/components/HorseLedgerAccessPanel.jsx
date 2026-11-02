@@ -331,7 +331,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
               finish transfer of care
             </button>
           )}
-          {(isOwner || row.initiated_by_user_id === user?.id) && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
+          {peopleShown && (isOwner || row.initiated_by_user_id === user?.id) && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
             <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => cancelRemoval(row)} data-testid={`custodian-removal-cancel-${row.id}`}>
               cancel
             </button>
