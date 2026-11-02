@@ -110,7 +110,8 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, sparse=True,
                                       name="cgv_barn_create_request")
     # The owner side's horses are found by owner fields within the barn (_own_horse_ids). An equivalent index under
-    # another name (85) or our name on other options (86) is left as it is: the lookup is served either way.
+    # another name, or our name on other options or keys (85, 86), is left as it is: the lookup still works, if
+    # without this index for 86.
     from pymongo.errors import OperationFailure
     try:
         await db.horses.create_index([("barn_id", 1), ("owner_id", 1)], name="cgv_horses_barn_owner")
@@ -410,10 +411,12 @@ async def _clear_pending(db, gid: str, n: int, *, bump: bool = True) -> None:
                                     {"$set": {"pending_send": None}, **({"$inc": {"version": 1}} if bump else {})})
 
 
-async def _note_request(db, gid: str, n: int, request_id: str) -> None:
-    """Keep the made request's id on the reservation at once, so finishing it later reads it back by id."""
-    await db[COLLECTION].update_one({"id": gid, "pending_send.version": n},
-                                    {"$set": {"pending_send.request_id": request_id}})
+async def _note_request(db, gid: str, n: int, request_id: str) -> bool:
+    """Keep the made request's id on the reservation at once, so finishing it later reads it back by id. False when
+    the reservation is no longer this send's (someone settled or replaced it meanwhile)."""
+    result = await db[COLLECTION].update_one({"id": gid, "pending_send.version": n},
+                                             {"$set": {"pending_send.request_id": request_id}})
+    return result.matched_count == 1
 
 
 def _check_respond_by(value: Any, max_days: int) -> None:
@@ -611,7 +614,15 @@ async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str,
     except HTTPException:
         await _clear_pending(db, row["id"], n, bump=False)   # refused before anything was made
         raise
-    await _note_request(db, row["id"], n, made["id"])
+    if not await _note_request(db, row["id"], n, made["id"]):
+        settled = await _load(db, barn_id, gid)
+        if settled.get("request_id") == made["id"] and settled.get("status") == SENT:   # someone recorded it for us
+            return {"group_visit": settled, "request": made, "not_sent": not_sent}
+        # The reservation was cleared and replaced while this create was in flight: this request is not the group's.
+        await _take_back(db, user, made["id"])
+        await _note(db, user, gid, "send_taken_back", {"request_id": made["id"], "version": n})
+        raise _bad("The group visit changed meanwhile; this request was withdrawn. Reload it.", 409,
+                   "group_visit_changed")
     if _used_up(made):   # finished and taken back meanwhile by someone settling this same send
         await _clear_pending(db, row["id"], n)
         raise _bad("The group visit changed meanwhile; reload it.", 409, "group_visit_changed")

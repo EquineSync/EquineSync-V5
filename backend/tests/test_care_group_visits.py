@@ -625,6 +625,37 @@ def test_a_stale_reservation_cleared_while_its_create_lands_late_leaves_only_the
     run(db, steps)
 
 
+def test_a_late_create_never_wipes_the_reservation_of_the_send_that_replaced_it(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="wipe")
+        real, tasks = pvr.create, []
+        b_in_create, release = asyncio.Event(), asyncio.Event()
+
+        async def create(db_, user_, body_):
+            op = body_["operation_id"]
+            if op.endswith("-v1") and not tasks:   # A in flight: its reservation looks stale, B takes over
+                await db_.care_group_visits.update_one({"id": gid},
+                                                       {"$set": {"pending_send.reserved_at": earlier(minutes=5)}})
+                tasks.append(asyncio.create_task(gv.send(db_, OTHER, BARN, gid, {"respond_by": later(days=3)})))
+                await b_in_create.wait()
+            if op.endswith("-v2"):                  # B held inside its own create
+                b_in_create.set()
+                await release.wait()
+            return await real(db_, user_, body_)
+        monkeypatch.setattr(pvr, "create", create)
+        with pytest.raises(Exception) as late:
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        assert late.value.detail["code"] == "group_visit_changed"   # A took its own request back
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["pending_send"]["version"] == 2   # B's reservation is still there
+        release.set()
+        b = await tasks[0]
+        open_ = await mdb.provider_visit_requests.find({"source.id": gid, "status": "open"}, {"_id": 0}).to_list(5)
+        assert [r["id"] for r in open_] == [b["request"]["id"]]
+    run(db, steps)
+
+
 def test_an_older_version_recorded_while_a_newer_one_was_in_flight_is_withdrawn(on, db):
     async def steps(as_, mdb):
         from core import provider_visit_requests as pvr
