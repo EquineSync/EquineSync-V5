@@ -375,6 +375,8 @@ def test_when_the_protected_report_check_fails_no_one_is_told_and_the_lapsed_not
     ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
     held = _held(family)[0]
     assert held["released_at"] is None and fixed["id"] not in {n["event_id"] for n in _notices(family)}  # waits, untold
+    assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed",
+                                             "resource_id": fixed["id"]}) == 1  # the retry wrote no second one
     monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", readable)
     ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
     assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]  # told once readable
