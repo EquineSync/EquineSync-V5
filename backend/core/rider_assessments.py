@@ -794,9 +794,9 @@ async def release_held_notices_for_guardian(db, actor, guardian_user_id: str, re
                 # own barn is where its riders and held notices are, and guardian_link_stands decides the rest.
                 barn = ((await db.student_profiles.find_one({"id": sid}, {"_id": 0, "barn_id": 1})) or {}).get("barn_id")
             if sid and barn:
-                students.add((str(barn), str(sid)))
+                students.add((barn, sid))  # stored values as they are, so the student release matches them
         total = 0
-        for barn, sid in sorted(students):
+        for barn, sid in students:
             total += await release_held_notices_for_student(db, actor, barn, sid, request=request)
         return total
     except Exception:
