@@ -472,9 +472,9 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
     cleared. If Providers refuses the replay (it checks who is asking before it finds the operation), the
     reservation stays and a send waits, since a request may still be open, until its reply date has passed; it
     then moves to ``unsettled_sends`` for management to check with the provider, and the group carries on. A cancel
-    (``give_up``) moves it there at once when no manager could finish it (a horse moved or was removed), but not
-    when Providers refused only this manager (every horse on it is their own): another manager can still find and
-    withdraw that request."""
+    (``give_up``) moves it there at once when no manager could finish it (a horse moved or was removed, or no
+    other manager's replay would be filed as the barn's), but not when Providers refused only this manager (every
+    horse on it is their own) and another manager can still find and withdraw that request."""
     from core import provider_visit_requests as pvr
     pending = row.get("pending_send")
     if not pending:
@@ -536,7 +536,11 @@ async def _replay_refused_for_this_manager(db, user: Dict[str, Any], barn_id: st
     if not (len(horses) == len(ids) and horses and await pvr.is_owner_request(db, user, horses, barn_id)):
         return False
     people = await members(db, barn_id, named_ids=[], care_roles=[])
-    return any(uid != user.get("id") and barn_scope.is_barn_management(person) for uid, person in people.items())
+    for uid, person in people.items():   # another manager whose own replay Providers would file as the barn's
+        if uid != user.get("id") and barn_scope.is_barn_management(person) \
+                and not await pvr.is_owner_request(db, {**person, "barn_id": barn_id}, horses, barn_id):
+            return True
+    return False
 
 
 async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str, Any]) -> Dict[str, Any]:
