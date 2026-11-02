@@ -105,6 +105,7 @@ def position(row):
     entries, ids, references = ledger.get('entries'), set(), set()
     if not isinstance(entries, list): raise ValueError('Allocation entries are invalid.')
     payments, credit_notes, returns, fees_for_return = {}, set(), set(), set()
+    surplus_payments = {e.get('id') for e in entries if isinstance(e, dict) and e.get('barn_credit') == 'surplus_payment'}
     reversed_ids = _reversed(entries)
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get('id') or entry['id'] in ids or entry.get('currency') != ledger['currency']:
@@ -130,6 +131,7 @@ def position(row):
             if discount * 10000 > issued * DISCOUNT_MAX_SHARE_BPS or issued - credit - discount - paid + returned <= 0:
                 raise ValueError(DISCOUNT_LIMIT_DETAIL)
         elif kind in {'external_refund', 'processor_refund', 'payment_returned'}:
+            if entry.get('related_entry_id') in surplus_payments: raise ValueError(BARN_CREDIT_PINNED)
             parent = payments.get(entry.get('related_entry_id'))
             if not parent or parent['returned'] + parent['refunded'] + value > parent['amount']:
                 raise ValueError('Refund or return exceeds its exact original payment allocation.')
@@ -172,6 +174,8 @@ def _reversed(entries):
                     or target.get('payment_basis') == PROCESSOR_BASIS or target['id'] in reversed_ids
                     # A credit applied from a credit note stays with its note; releasing a note is not built.
                     or (target.get('kind') == 'credit' and target.get('credit_note_id'))
+                    # Tied to the payer's barn credit (FF-34-R004).
+                    or target.get('barn_credit') in BARN_CREDIT_MARKS
                     or entry.get('amount_cents') != target.get('amount_cents')):
                 raise ValueError('A reversal must undo one earlier recorded entry, for its exact amount, once.')
             reversed_ids.add(target['id'])
@@ -221,6 +225,10 @@ def initialize(row):
 PREVIEW_CHANGED = 'The invoice changed after this adjustment was previewed. Review its effect again.'
 RETURN_FEE_TWICE = 'That returned payment already has its returned-payment fee recorded.'
 RETURN_HAS_FEE = 'That return has its returned-payment fee recorded against it; reverse the fee first.'
+# FF-34-R004: a payment whose excess became barn credit, and a credit paid from barn credit. Neither is
+# reversed or returned here while that credit stands; taking credit back is the next slice.
+BARN_CREDIT_MARKS = ('surplus_payment', 'applied')
+BARN_CREDIT_PINNED = "This entry is tied to the payer's barn credit; it cannot be reversed or returned here yet."
 
 
 def preview_token(invoice, body):
@@ -326,7 +334,10 @@ async def _record(db, user, invoice, body, *, authorize):
              'related_entry_id': body.get('related_entry_id'), 'payload_hash': fingerprint,
              'recorded_by': user['id'], 'recorded_by_name': user.get('full_name') or user.get('name'), 'recorded_at': datetime.now(timezone.utc).isoformat(),
              'payment_basis': 'issuer_reviewed_external_evidence', **metadata,
-             **({'links_return': True} if kind == 'returned_fee' and body.get('related_entry_id') else {})}
+             **({'links_return': True} if kind == 'returned_fee' and body.get('related_entry_id') else {}),
+             # FF-34-R004: set only by the barn credit flow (the HTTP models forbid these fields).
+             **({'barn_credit': body['barn_credit']} if body.get('barn_credit') in BARN_CREDIT_MARKS else {}),
+             **({'amount_received_cents': body['amount_received_cents']} if body.get('barn_credit') == 'surplus_payment' else {})}
     await bind_credit_note(db, invoice, entry, body.get('credit_note_id'))
     ledger['entries'].append(entry)
     try: projected = position({**invoice, 'financial_ledger': ledger})
