@@ -108,6 +108,15 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index([("barn_id", 1), ("status", 1)], name="cgv_barn_status")
     await db[COLLECTION].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, sparse=True,
                                       name="cgv_barn_create_request")
+    # The owner side's horses are found by owner fields within the barn (_own_horse_ids). An equivalent index under
+    # another name (85) or our name on other options (86) is left as it is: the lookup is served either way.
+    from pymongo.errors import OperationFailure
+    try:
+        await db.horses.create_index([("barn_id", 1), ("owner_id", 1)], name="cgv_horses_barn_owner")
+    except OperationFailure as exc:
+        if exc.code not in (85, 86):
+            raise
+        logging.getLogger(__name__).info("horses barn/owner index already present (%s)", exc.code)
 
 
 def _fields(body: Dict[str, Any], *, partial: bool) -> Dict[str, Any]:
@@ -463,18 +472,15 @@ async def _withdraw_earlier(db, user: Dict[str, Any], gid: str, earlier: Optiona
         return earlier if state and state.get("status") == "withdrawn" else None
 
 
-async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any], *,
-                          give_up: bool = False) -> Dict[str, Any]:
-    """Finish a send that was reserved but never recorded (a restart, or a send still in flight). The made
-    request is read back by its id (Providers' get, for any current management of the barn); a send stopped before
-    its id was kept asks Providers again under its own operation id, which returns the one made or makes it now.
-    It is then recorded like any send. A request already withdrawn or closed is used up and the reservation is
-    cleared. If Providers refuses the replay (it checks who is asking before it finds the operation), the
-    reservation stays and a send waits, since a request may still be open, until its reply date has passed; it
-    then moves to ``unsettled_sends`` for management to check with the provider, and the group carries on. A cancel
-    (``give_up``) moves it there at once when no manager could finish it (a horse moved or was removed, or no
-    other manager's replay would be filed as the barn's), but not when Providers refused only this manager (every
-    horse on it is their own) and another manager can still find and withdraw that request."""
+async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any]) -> Dict[str, Any]:
+    """Finish a send that was reserved but never recorded (a restart, or a send still in flight). The made request
+    is read back by its id (Providers' get) or, for a send stopped before its id was kept, found by its operation id
+    (Providers' get_by_operation, for any current management of the barn), and kept only when it is this group's
+    own (its source names this group visit). It is then recorded like any send, so a cancel that follows withdraws
+    it. When the barn holds no request under that operation id, nothing was made and the reservation is cleared; a
+    request already withdrawn or closed is used up and cleared too. Only when the lookup cannot run does a send or
+    cancel wait (409) until the reply date; after it, the attempt moves to ``unsettled_sends`` for management to
+    check with the provider."""
     from core import provider_visit_requests as pvr
     pending = row.get("pending_send")
     if not pending:
@@ -483,34 +489,15 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
     if pending.get("request_id"):
         made = await _request_state(db, user, {"request_id": pending["request_id"]})
     else:
+        operation_id = (pending.get("request") or {}).get("operation_id")
         try:
-            made = await pvr.create(db, user, pending["request"])
-            await _note_request(db, row["id"], n, made["id"])
+            made = await pvr.get_by_operation(db, user, barn_id, operation_id)
         except HTTPException:
-            respond_by = (pending.get("request") or {}).get("respond_by")
-            try:
-                over = datetime.fromisoformat(respond_by) <= _now()
-            except (TypeError, ValueError):
-                over = True   # never a valid reply date (checked before reserving), so never made
-            if not over and give_up and await _replay_refused_for_this_manager(db, user, barn_id, pending):
-                raise _bad("A send is still being finished and Providers will not finish it for you (every horse on "
-                           "it is yours); another manager can cancel it.", 409, "group_visit_send_unsettled")
-            if not over and not give_up:
-                raise _bad("A send is still being finished; try again shortly, or after its reply date.", 409,
-                           "group_visit_send_unsettled")
-            # Past its reply date an open request has lapsed, but one the provider accepted stands, and Care cannot
-            # find it without its id. The attempt is kept on the row for management to check with the provider,
-            # never silently dropped, and the group carries on.
-            await db[COLLECTION].update_one(
-                {"id": row["id"], "pending_send.version": n},
-                {"$set": {"pending_send": None},
-                 "$push": {"unsettled_sends": {"version": n, "operation_id": pending["request"].get("operation_id"),
-                                               "horse_ids": pending["request"].get("horse_ids"),
-                                               "noted_at": _now().isoformat()},
-                           "history": _change(user, "send_unconfirmed", None,
-                                              {"version": n,
-                                               "operation_id": pending["request"].get("operation_id")})}})
-            return await _load(db, barn_id, row["id"])
+            return await _unsettled(db, user, barn_id, row, pending)
+        if made and made.get("source") != {"kind": "care_group_visit", "id": row["id"]}:
+            made = None   # another request under that id is not this group's send
+        if made:
+            await _note_request(db, row["id"], n, made["id"])
     if not made or _used_up(made):
         await _clear_pending(db, row["id"], n)
         return await _load(db, barn_id, row["id"])
@@ -524,23 +511,29 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
     return await _load(db, barn_id, row["id"])
 
 
-async def _replay_refused_for_this_manager(db, user: Dict[str, Any], barn_id: str, pending: Dict[str, Any]) -> bool:
-    """Whether Providers refused the replay only because of who asked (every horse on it is this manager's own, so
-    Providers files it as an owner's request) while another current manager of the barn could replay it and find
-    the barn's request. With no other manager, nobody could finish it, and the cancel records it instead."""
-    from core import barn_scope
-    from core import provider_visit_requests as pvr
-    from core.message_recipients import members
-    ids = list((pending.get("request") or {}).get("horse_ids") or [])
-    horses = await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id}, {"_id": 0}).to_list(MAX_HORSES)
-    if not (len(horses) == len(ids) and horses and await pvr.is_owner_request(db, user, horses, barn_id)):
-        return False
-    people = await members(db, barn_id, named_ids=[], care_roles=[])
-    for uid, person in people.items():   # another manager whose own replay Providers would file as the barn's
-        if uid != user.get("id") and barn_scope.is_barn_management(person) \
-                and not await pvr.is_owner_request(db, {**person, "barn_id": barn_id}, horses, barn_id):
-            return True
-    return False
+async def _unsettled(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any],
+                     pending: Dict[str, Any]) -> Dict[str, Any]:
+    """The lookup could not run for this person. Until the reply date a request may still be open, so the group
+    waits; after it, an open request has lapsed but an accepted one stands, so the attempt is kept on the row for
+    management to check with the provider, never silently dropped, and the group carries on."""
+    n = pending["version"]
+    respond_by = (pending.get("request") or {}).get("respond_by")
+    try:
+        over = datetime.fromisoformat(respond_by) <= _now()
+    except (TypeError, ValueError):
+        over = True   # never a valid reply date (checked before reserving), so never made
+    if not over:
+        raise _bad("A send is still being finished and cannot be confirmed for you now; try again later, or after "
+                   "its reply date.", 409, "group_visit_send_unsettled")
+    await db[COLLECTION].update_one(
+        {"id": row["id"], "pending_send.version": n},
+        {"$set": {"pending_send": None},
+         "$push": {"unsettled_sends": {"version": n, "operation_id": pending["request"].get("operation_id"),
+                                       "horse_ids": pending["request"].get("horse_ids"),
+                                       "noted_at": _now().isoformat()},
+                   "history": _change(user, "send_unconfirmed", None,
+                                      {"version": n, "operation_id": pending["request"].get("operation_id")})}})
+    return await _load(db, barn_id, row["id"])
 
 
 async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -673,7 +666,7 @@ async def cancel(db, user: Dict[str, Any], barn_id: str, gid: str, reason: Any) 
         row = await _load(db, barn_id, gid)
         if row.get("status") == CANCELLED:
             return {"group_visit": row}
-        row = await _settle_pending(db, user, barn_id, row, give_up=True)
+        row = await _settle_pending(db, user, barn_id, row)
         if row.get("status") == CANCELLED:   # another cancel won meanwhile
             return {"group_visit": row}
         state = await _request_state(db, user, row)
