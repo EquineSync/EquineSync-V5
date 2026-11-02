@@ -254,7 +254,8 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
     ...f, redactions: f.redactions.includes(key) ? f.redactions.filter((k) => k !== key) : [...f.redactions, key],
   }));
 
-  const who = (grant) => grant.grantee?.full_name || grant.grantee_email || grant.grantee_user_id || "—";
+  // FF-07-R001 (C27): a reader who does not act sees the access, not who holds it.
+  const who = (grant) => (grant.grantee_withheld ? "Not shown" : grant.grantee?.full_name || grant.grantee_email || grant.grantee_user_id || "—");
   const named = (n, id) => (n?.full_name ? `${n.full_name}${n.role ? ` (${nice(n.role)})` : ""}` : id || "—");
 
   const GrantRow = ({ grant, showActions }) => (
