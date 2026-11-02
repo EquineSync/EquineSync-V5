@@ -144,10 +144,12 @@ async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
 
 async def _guardian_links(db, rider: Dict[str, Any]) -> List[Tuple[Dict[str, Any], Optional[str]]]:
     """Each active guardian link of the rider's student profile, with why it fails the lesson workspace's
-    verified rule (None when it passes). Pending and ended links are not current guardians and are left out."""
+    verified rule (None when it passes). Pending and ended links are not current guardians and are left out.
+    A link must also stand outright (minor_safety.guardian_link_stands, lead 1 Nov: fail closed): an expiry
+    that cannot be read, or a restriction of any scope or workflow, fails it."""
     from datetime import datetime, timezone
     from core.minor_safety import (AUTHORITY_SCOPE_LESSON_PARTICIPATION, GUARDIAN_LINK_ACTIVE, WORKFLOW_LESSON_READY,
-                                   _link_failure_reason, minor_status_for_student)
+                                   _link_failure_reason, guardian_link_stands, minor_status_for_student)
     sid, barn = rider.get("student_profile_id"), rider.get("barn_id")
     if not sid or not barn:
         return []
@@ -164,6 +166,9 @@ async def _guardian_links(db, rider: Dict[str, Any]) -> List[Tuple[Dict[str, Any
         reason = ("consent_not_granted" if link.get("consent_status") != "granted" else
                   _link_failure_reason(link, student=student, barn_id=barn, workflow=WORKFLOW_LESSON_READY,
                                        required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now))
+        if reason is None and not guardian_link_stands(link, student=student,
+                                                      required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now):
+            reason = "link_does_not_stand"
         out.append((link, reason))
     return out
 
@@ -362,6 +367,12 @@ async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Tuple[D
     # The criteria as recorded that day, so a later rubric or height change never rewrites them.
     criteria = _ratings(body.get("ratings"), [{"text": c["text"]} for c in earlier["criteria"]])
     evidence = await _evidence(db, user, rider, body, recorded=earlier)
+    if lapsed and any(evidence.get(k) != earlier.get(k) for k in evidence):
+        # Lead ruling under C34 (2 Nov): with the link lapsed a correction changes ratings and notes only; a new day,
+        # horse or lesson would be a new assessment, which still needs a current verified link.
+        raise HTTPException(409, {"code": "lapsed_correction_ratings_only",
+                                  "message": "While the guardian link has lapsed, a correction may change only the "
+                                             "ratings and notes, not the day, horse or lesson."})
     if evidence["date"] != earlier["date"] and (await _settings_on(db, rider["barn_id"], evidence["date"])).get(
             "version", 0) != earlier.get("settings_version"):
         # The heights and wording kept are those of the recorded day; another day's may differ.
@@ -600,15 +611,22 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
     for link, reason in snapshot:
         if link.get("guardian_user_id"):
             by_guardian.setdefault(str(link["guardian_user_id"]), []).append((link, reason))
+    # HLF-115: a guardian an open protected report names is never told (as messages, the inbox and adulthood do).
+    from core.safeguarding import guardian_notice_exceptions
+    withheld = await guardian_notice_exceptions(db, rider.get("student_profile_id"))
     for guardian, links in by_guardian.items():
         account = await db.users.find_one({"id": guardian}, {"_id": 0})
-        if (not account or account.get("disabled")
+        if guardian in withheld:
+            reason = "guardian_notice_exception"
+        elif (not account or account.get("disabled")
                 or str(account.get("account_status") or "active").lower() in {"disabled", "deleted", "suspended"}):
             reason = "account_unavailable"
         elif any(_restricts_communication(link) for link, _ in links):
             reason = "communication_restricted"
-        elif not await pa.verified_guardian(db, {**account, "barn_id": rider["barn_id"]}, rider):
+        elif not any(r is None for _, r in links):  # this guardian's own link must stand, not a sibling's
             reason = next((r for _, r in links if r), None) or "not_verified"
+        elif not await pa.verified_guardian(db, {**account, "barn_id": rider["barn_id"]}, rider):
+            reason = "not_verified"
         else:
             reason = None
         if reason is not None:
@@ -715,6 +733,8 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None) ->
             out = await notify_guardians(db, actor, view(told), fresh=False, request=request)
             if out.get("notified"):
                 released += await close(row, told["id"], "sent" if told is signed else "superseded", out["notified"])
+            elif not out.get("failed"):  # a link stands, but every guardian is withheld or unavailable: nothing waits
+                released += await close(row, told["id"], "no_eligible_guardian")
         return released
     except Exception:
         logger.exception("rider %s: held assessment notices not released; the next link change or read retries", rider.get("id"))

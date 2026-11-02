@@ -310,7 +310,74 @@ def test_a_release_that_still_reaches_no_one_writes_no_skip_audit_per_read(clien
     before = skips()
     for _ in range(2):
         ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
-    assert skips() == before and _held(family)[0]["released_at"] is None  # still waits, quietly
+    held = _held(family)[0]  # lead (review of #935): a link stands but no guardian can be told, so nothing waits
+    assert skips() == before and held["released_at"] and held["outcome"] == "no_eligible_guardian"
+    assert fixed["id"] not in {n["event_id"] for n in _notices(family)}
+
+
+def _protected_report(family, about="guardian_ra"):
+    family.safeguarding_reports.insert_one({"id": "sg_1", "barn_id": BARN, "student_profile_id": "s_minor", "status": "open",
+                                            "guardian_notice_exception": True, "about_user_id": about})
+
+
+def test_a_guardian_an_open_protected_report_names_is_never_told(client, family):
+    """HLF-115 (lead review of #935): neither an ordinary notice nor a released one reaches that guardian."""
+    _protected_report(family)
+    row = ok(record(client, "fam-sg-1", rider="r_minor", user="manager_ra"))
+    assert row["id"] not in {n["event_id"] for n in _notices(family)}
+    skipped = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_skipped", "resource_id": row["id"]})
+    assert skipped and skipped["metadata"]["reason"] == "guardian_notice_exception"
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-sg-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    held = _held(family)[0]
+    assert held["outcome"] == "no_eligible_guardian" and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+
+
+@pytest.mark.parametrize("unsound", [{"disputed": True}, {"suspended": True}, {"restricted_scopes": ["EVENT_SIGNUP"]},
+                                     {"expires_at": "not a date"}], ids=["disputed", "suspended", "other-scope", "bad-expiry"])
+def test_a_link_that_does_not_stand_releases_nothing_and_takes_no_new_record(client, family, unsound):
+    row = ok(record(client, "fam-uns-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-uns-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active", **unsound}})  # reactivated, but not sound
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["released_at"] is None and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+    assert base.code(record(client, "fam-uns-3", rider="r_minor", user="manager_ra")) == "guardian_link_required"
+
+
+def test_a_guardian_whose_own_link_does_not_stand_is_not_told_while_another_is(client, family):
+    family.guardian_links.insert_one({"id": "gl_two", "barn_id": BARN, "guardian_user_id": "stranger_ra", "student_profile_id": "s_minor",
+                                      "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"],
+                                      "restricted_scopes": ["EVENT_SIGNUP"]})  # restricted elsewhere: it does not stand
+    row = ok(record(client, "fam-own-1", rider="r_minor", user="manager_ra"))
+    assert row["id"] in {n["event_id"] for n in _notices(family)}  # the sound guardian is told
+    assert not _notices(family, "stranger_ra")
+
+
+def test_a_siblings_guardian_never_counts_for_this_rider(client, family):
+    row = ok(record(client, "fam-sib-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-sib-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.student_profiles.insert_one({"id": "s_sib", "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    family.guardian_links.insert_one({"id": "gl_sib", "barn_id": BARN, "guardian_user_id": "stranger_ra", "student_profile_id": "s_sib",
+                                      "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["released_at"] is None
+    assert not _notices(family, "stranger_ra") and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+
+
+@pytest.mark.parametrize("field", ["date", "horse_id"])
+def test_a_lapsed_correction_changes_ratings_and_notes_only(client, family, field):
+    """Lead ruling under C34 (2 Nov): a new day or horse would be a new assessment, which needs a verified link."""
+    change = {"date": base.YESTERDAY} if field == "date" else {"horse_id": "h_two"}  # dates read at run time, never in ids
+    row = ok(record(client, "fam-ro-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    refused = base.correct(client, row, "fam-ro-2", user="manager_ra", reason="Moved", ratings=rate(3, "developing"), **change)
+    assert refused.status_code == 409 and base.code(refused) == "lapsed_correction_ratings_only"
+    assert ok(base.correct(client, row, "fam-ro-3", user="manager_ra", reason="Ratings",
+                           ratings=rate(3, "developing", **{"0": "Rushed"})))["version"] == 2
 
 
 def test_a_held_notice_is_sent_when_an_archived_profile_is_made_current_and_a_reopened_row_drops_its_outcome(client, family):
