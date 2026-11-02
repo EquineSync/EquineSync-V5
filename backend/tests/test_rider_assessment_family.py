@@ -299,6 +299,41 @@ def test_a_later_correction_never_told_is_the_one_sent_when_the_held_row_is_rele
     assert told == [v3["id"]] and _held(family)[0]["outcome"] == "superseded"  # the current record, told once
 
 
+def test_a_reinstated_guardian_is_told_once_their_account_is_active(client, family):
+    """The account-reinstatement hook (Reliability's reactivate_user calls this, lead 2 Nov)."""
+    import asyncio
+    import motor.motor_asyncio
+    import os
+    from core import rider_assessments
+
+    def release(guardian="guardian_ra"):
+        async def go():
+            c = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+            try:
+                return await rider_assessments.release_held_notices_for_guardian(
+                    c[family.name], {"id": "platform_ra", "barn_id": BARN, "role": "barn_manager"}, guardian)
+            finally:
+                c.close()
+        return asyncio.run(go())
+    row = ok(record(client, "fam-rein-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-rein-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "suspended"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["state"] == "waiting_no_guardian"
+    assert release() == 0 and fixed["id"] not in {n["event_id"] for n in _notices(family)}  # still suspended: nothing
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "active"}})  # reactivated
+    family.guardian_links.update_one({"id": "gl"}, {"$unset": {"barn_id": ""}})
+    assert release() == 0  # a link with no barn never stands, so it tells no one
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"barn_id": BARN}})
+    assert release("stranger_ra") == 0  # someone else's reactivation never releases this student's notices
+    assert fixed["id"] not in {n["event_id"] for n in _notices(family)}
+    assert release() == 1
+    assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]
+    assert release() == 0 and len([n for n in _notices(family) if n["event_id"] == fixed["id"]]) == 1  # a retry: nothing new
+
+
 def test_a_release_that_still_reaches_no_one_writes_no_skip_audit_per_read(client, family):
     row = ok(record(client, "fam-quiet-1", rider="r_minor", user="manager_ra"))
     _lapse(family)

@@ -774,6 +774,30 @@ async def release_held_notices_for_rider(db, user, rider_id: str, request=None) 
     return await release_held_notices(db, user, rider, request=request) if rider else 0
 
 
+async def release_held_notices_for_guardian(db, actor, guardian_user_id: str, request=None) -> int:
+    """The account-reinstatement hook (Reliability's reactivate_user, lead 2 Nov): when a guardian's account is
+    active again, look again at held and parked notices for every student they have an active link to. Checks the
+    account itself rather than trusting the caller; idempotent (a notice is keyed on its version and guardian, so a
+    retried reactivation sends nothing new); never raises; returns how many records were released."""
+    try:
+        account = await db.users.find_one({"id": guardian_user_id}, {"_id": 0, "account_status": 1, "disabled": 1})
+        if (not account or account.get("disabled")
+                or str(account.get("account_status") or "active").lower() != "active"):
+            return 0
+        links = await db.guardian_links.find({"guardian_user_id": guardian_user_id, "status": "active"},
+                                             {"_id": 0, "barn_id": 1, "student_profile_id": 1}).to_list(200)
+        # A link with no barn never stands (guardian_link_stands checks barn provenance), so it can tell no one.
+        students = {(link["barn_id"], link["student_profile_id"]) for link in links
+                    if link.get("barn_id") and link.get("student_profile_id")}
+    except Exception:
+        logger.exception("guardian %s: held assessment notices not looked at again", guardian_user_id)
+        return 0
+    total = 0
+    for barn, sid in sorted(students):
+        total += await release_held_notices_for_student(db, actor, barn, sid, request=request)
+    return total
+
+
 async def release_held_notices_for_student(db, user, barn_id: str, student_profile_id: str, request=None) -> int:
     """The guardian-link routes' hook: release for every rider of this student profile. Never raises."""
     try:
