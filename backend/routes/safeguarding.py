@@ -27,7 +27,8 @@ class CloseReportIn(BaseModel):
     note: str = Field(..., min_length=1, max_length=2000)
 
 
-RELEASING_CLOSE_OUTCOMES = ("unsubstantiated", "withdrawn")
+# C48: the closes that clear the guardian (the rest keep them withheld until a lead restores them).
+RELEASING_CLOSE_OUTCOMES = tuple(o for o in sg.CLOSE_OUTCOMES if o not in sg.WITHHOLDING_CLOSE_OUTCOMES)
 
 
 async def _release_held_assessment_notices(db, user, report_id, request) -> None:

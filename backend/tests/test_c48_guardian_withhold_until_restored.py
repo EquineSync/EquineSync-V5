@@ -67,6 +67,9 @@ def test_only_a_clearing_close_lets_the_guardian_back_in(client, isolated_app_da
     assert _guardians_copied(client, db, 2) == ({"c48_perry"} if withheld else {"c48_pat", "c48_perry"})
     listed = client.get("/api/safeguarding/reports", headers=MGR).json()
     assert [r["id"] for r in listed["withholding"]] == ([report_id] if withheld else [])
+    if withheld:      # the lead sees who and for whom, not only free text
+        assert (listed["withholding"][0]["guardian_name"], listed["withholding"][0]["student_name"]) == ("Pat Parent", "Tina Teen")
+    assert client.get("/api/safeguarding/reports", headers=TRAINER).json()["withholding"] == []
 
 
 def test_a_lead_restores_the_guardian_after_a_substantiated_close_with_an_ids_only_audit_row(client, isolated_app_database):
@@ -86,13 +89,57 @@ def test_a_lead_restores_the_guardian_after_a_substantiated_close_with_an_ids_on
     assert again.status_code == 409, again.text
 
 
-@pytest.mark.parametrize("case", ["not_a_lead", "the_subject", "still_open", "cleared_close"])
+@pytest.mark.parametrize("case", ["not_a_lead", "the_subject", "still_open", "cleared_close", "another_barns_lead"])
 def test_restore_is_refused_outside_its_one_case(client, isolated_app_database, case):
     db = isolated_app_database
     report_id = _seed(db, client)
     if case != "still_open":
         _close(client, report_id, "withdrawn" if case == "cleared_close" else "referred_externally")
-    who = {"not_a_lead": TRAINER, "the_subject": _headers("c48_pat", "parent")}.get(case, MGR)
+    db.users.insert_one({"id": "c48_far", "email": "c48_far@example.test", "full_name": "Far Admin", "role": "admin", "barn_id": "barn_far",
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    who = {"not_a_lead": TRAINER, "the_subject": _headers("c48_pat", "parent"),
+           "another_barns_lead": {"Authorization": f"Bearer {create_token('c48_far', 'admin', 'barn_far')}"}}.get(case, MGR)
     r = client.post(f"/api/safeguarding/reports/{report_id}/restore-guardian", headers=who)
-    assert r.status_code == {"not_a_lead": 403, "the_subject": 403, "still_open": 409, "cleared_close": 409}[case], r.text
+    assert r.status_code == {"not_a_lead": 403, "the_subject": 403, "still_open": 409, "cleared_close": 409,
+                             "another_barns_lead": 404}[case], r.text
+    assert db.audit_log.count_documents({"action": "safeguarding.guardian_restored"}) == 0
+
+
+def test_a_lead_who_is_the_reports_subject_or_reporter_cannot_restore(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    about_mgr = client.post("/api/safeguarding/reports", headers=GROOM, json={
+        "details": "The manager raised their voice at a rider during the lesson today.", "about_user_id": "c48_mgr", "student_profile_id": "stu_c48"})
+    _close(client, about_mgr.json()["id"], "substantiated")
+    assert client.post(f"/api/safeguarding/reports/{about_mgr.json()['id']}/restore-guardian", headers=MGR).status_code == 404
+    by_mgr = client.post("/api/safeguarding/reports", headers=MGR, json={
+        "details": "Pat Parent was seen pulling Tina roughly by the arm at pickup.", "about_user_id": "c48_pat", "student_profile_id": "stu_c48"})
+    _close(client, by_mgr.json()["id"], "substantiated")
+    assert client.post(f"/api/safeguarding/reports/{by_mgr.json()['id']}/restore-guardian", headers=MGR).status_code == 409
+    assert db.audit_log.count_documents({"action": "safeguarding.guardian_restored"}) == 0
+
+
+def test_an_explicit_null_restore_field_still_withholds(client, isolated_app_database):
+    db = isolated_app_database
+    report_id = _seed(db, client)
+    _close(client, report_id, "substantiated")
+    db.safeguarding_reports.update_one({"id": report_id}, {"$set": {"guardian_restored_at": None}})
+    assert _guardians_copied(client, db, 4) == {"c48_perry"}
+
+
+def test_a_restore_that_lost_a_race_is_refused_without_a_second_audit_row(client, isolated_app_database, monkeypatch):
+    """Two leads restore at once: the second update matches nothing, so the
+    second lead gets 409 and no audit row names them as the restorer."""
+    db = isolated_app_database
+    report_id = _seed(db, client)
+    _close(client, report_id, "substantiated")
+    from core import safeguarding
+
+    class Nothing:
+        matched_count = 0
+
+    async def lost(*args, **kwargs):
+        return Nothing()
+    monkeypatch.setattr(safeguarding, "access_update", lost)
+    assert client.post(f"/api/safeguarding/reports/{report_id}/restore-guardian", headers=MGR).status_code == 409
     assert db.audit_log.count_documents({"action": "safeguarding.guardian_restored"}) == 0

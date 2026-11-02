@@ -134,7 +134,15 @@ async def list_reports(db, user: Dict[str, Any], *, include_closed: bool = False
         held = await db[REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "status": REPORT_CLOSED, "outcome": {"$in": list(WITHHOLDING_CLOSE_OUTCOMES)},
              "guardian_notice_exception": True, "guardian_restored_at": None}, {"_id": 0}).sort("closed_at", -1).to_list(200)
-        withholding = [safe_report(r) for r in held if r.get("about_user_id") != uid and withholds_guardian(r)]
+        held = [r for r in held if r.get("about_user_id") != uid and withholds_guardian(r)]
+        # A lead restoring sees who and for whom, not only the reporter's free text.
+        names = {u["id"]: u.get("full_name") or "" for u in await db.users.find(
+            {"id": {"$in": sorted({r["about_user_id"] for r in held})}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(held) or 1)}
+        students = {s["id"]: s.get("full_name") or "" for s in await db.student_profiles.find(
+            {"id": {"$in": sorted({r["student_profile_id"] for r in held if r.get("student_profile_id")})}, "barn_id": barn_id},
+            {"_id": 0, "id": 1, "full_name": 1}).to_list(len(held) or 1)}
+        withholding = [{**safe_report(r), "guardian_name": names.get(r["about_user_id"]) or "A guardian",
+                        "student_name": students.get(r.get("student_profile_id")) or "the student"} for r in held]
     return {"is_lead": is_lead(user), "reports": lead_rows, "mine": mine, "withholding": withholding}
 
 
@@ -173,9 +181,12 @@ async def restore_guardian_notices(db, user: Dict[str, Any], report_id: str) -> 
     if row.get("status") != REPORT_CLOSED or not withholds_guardian(row):
         raise HTTPException(409, "This report does not keep a guardian off the student's notices")
     now = _now_iso()
-    await access_update(db, REPORTS_COLLECTION, {"id": report_id, "guardian_restored_at": None}, {"$set": {
+    result = await access_update(db, REPORTS_COLLECTION, {"id": report_id, "guardian_restored_at": None}, {"$set": {
         "guardian_restored_at": now, "guardian_restored_by_user_id": user.get("id")}},
         final_result={"id": report_id, "guardian_restored_at": now})
+    if getattr(result, "matched_count", 1) != 1:
+        # Another lead restored the guardian first: no second audit row, no second release.
+        raise HTTPException(409, "This report does not keep a guardian off the student's notices")
     return safe_report(await db[REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0}))
 
 

@@ -59,7 +59,7 @@ export default function ProtectedReportCard({ className = "" }) {
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <div className="label-eyebrow mb-1 flex items-center gap-2"><ShieldAlert className="w-3.5 h-3.5 text-equine-clay" /> Protected reporting</div>
-          <div className="text-[13px] text-equine-platinum/70 max-w-2xl">A concern about an adult at the barn. Only the barn's safeguarding leads read it, never the person it is about and never a guardian. While it is open, that guardian is not copied on messages to the student.</div>
+          <div className="text-[13px] text-equine-platinum/70 max-w-2xl">A concern about an adult at the barn. Only the barn's safeguarding leads read it, never the person it is about and never a guardian. While it is open, that guardian is not copied on messages to the student, and after a substantiated or referred close they stay off until a safeguarding lead lets them back in.</div>
         </div>
         {!open && <button type="button" onClick={() => setOpen(true)} data-testid="protected-report-open" className="btn-secondary text-[12px] !py-2 !px-3">Report a concern</button>}
       </div>
@@ -104,8 +104,9 @@ export default function ProtectedReportCard({ className = "" }) {
               <div className="label-eyebrow mb-1.5">Closed, guardian still withheld</div>
               {reports.withholding.map((r) => (
                 <div key={r.id} className="py-2 hairline" data-testid={`protected-report-withheld-${r.id}`}>
-                  <div className="text-[12px] text-equine-platinum/55">{fmtDate(r.closed_at)} · closed {String(r.outcome).replace(/_/g, " ")}{r.about_description ? ` · about ${r.about_description}` : ""}</div>
-                  <div className="text-[12.5px] text-equine-platinum/70">This guardian gets no messages or notices about the student until a safeguarding lead lets them back in.</div>
+                  <div className="text-[13px] text-equine-ivory">{r.guardian_name}, guardian of {r.student_name}</div>
+                  <div className="text-[12px] text-equine-platinum/55">{fmtDate(r.closed_at)} · closed {String(r.outcome).replace(/_/g, " ")}{r.closed_by_name ? ` by ${r.closed_by_name}` : ""}{r.about_description ? ` · about ${r.about_description}` : ""}</div>
+                  <div className="text-[12.5px] text-equine-platinum/70">{r.guardian_name} gets no messages or notices about {r.student_name} until a safeguarding lead lets them back in.</div>
                   <ProtectedReportRestore report={r} onSaved={load} />
                 </div>
               ))}
