@@ -5,12 +5,18 @@ name: iOS TestFlight
 # builds here because the founder's Mac doesn't have the disk an archive needs (about 11 GB).
 # docs/MOBILE_BUILD_RUNBOOK.md section 7 explains the secrets and how to run it.
 #
-# Secrets (repository secrets, set once; never printed):
+# Secrets live in the protected environment `testflight` (Settings › Environments): deployment branches
+# limited to `main` and a required reviewer (the founder), so no branch, and no other workflow, can read them.
+# Never put them in repository secrets, which every workflow on every branch can read.
+# Secrets (set once; never printed):
 #   ASC_API_KEY_ID            App Store Connect API key id (the Admin key used for uploads)
 #   ASC_API_ISSUER_ID         App Store Connect issuer id
 #   ASC_API_KEY_P8_B64        that key's .p8 file, base64
 #   IOS_GOOGLE_SERVICE_INFO_PLIST_B64   the Firebase iOS config (GoogleService-Info.plist), base64
-# Signing is automatic: Apple's cloud-managed distribution certificate and profiles, through the API key.
+# Signing is automatic through the API key. The upload step signs with Apple's cloud-managed distribution
+# certificate. The archive step uses Xcode's development signing, which on a fresh runner may create a
+# development certificate per run and needs development profiles for the iPhone and watch apps: run with
+# upload off first and check Certificates in the developer portal (runbook section 7).
 
 on:
   workflow_dispatch:
@@ -38,7 +44,7 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: '22'
+  NODE_VERSION: '24'  # as ci.yml and frontend/package.json engines
   TEAM_ID: D9UV2ZSFR5
 
 jobs:
@@ -46,6 +52,8 @@ jobs:
     name: Archive and upload to TestFlight
     runs-on: macos-15
     timeout-minutes: 90
+    # The secrets are environment secrets: this job runs only from main, after the founder approves it.
+    environment: testflight
     defaults:
       run:
         working-directory: frontend
