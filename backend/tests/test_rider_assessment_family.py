@@ -310,9 +310,31 @@ def test_a_release_that_still_reaches_no_one_writes_no_skip_audit_per_read(clien
     before = skips()
     for _ in range(2):
         ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
-    held = _held(family)[0]  # lead (review of #935): a link stands but no guardian can be told, so nothing waits
-    assert skips() == before and held["released_at"] and held["outcome"] == "no_eligible_guardian"
+    held = _held(family)[0]  # lead (2 Nov): a link stands but no guardian can be told: parked, never closed
+    assert skips() == before and held["released_at"] is None and held["state"] == "waiting_no_guardian"
     assert fixed["id"] not in {n["event_id"] for n in _notices(family)}
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "active"}})  # reinstated
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["released_at"] is None  # a read never looks at a parked row again
+    lifted = client.post("/api/student-profiles/s_minor/guardian-links/gl/restrict/lift", headers=fh("manager_ra"),
+                         json={"reason": "Account reinstated"})  # a link trigger does
+    assert lifted.status_code == 200, lifted.text
+    assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]
+    assert _held(family)[0]["outcome"] == "sent"
+
+
+def test_a_later_held_correction_unparks_its_record(client, family):
+    row = ok(record(client, "fam-unpark-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    v2 = ok(base.correct(client, row, "fam-unpark-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "suspended"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["state"] == "waiting_no_guardian"
+    _lapse(family)
+    v3 = ok(base.correct(client, v2, "fam-unpark-3", user="manager_ra", reason="Again", ratings=rate(3, "not_shown")))
+    held = _held(family)[0]
+    assert held["assessment_id"] == v3["id"] and "state" not in held and "waiting_since" not in held  # reads see it again
 
 
 def _protected_report(family, about="guardian_ra"):
@@ -332,7 +354,13 @@ def test_a_guardian_an_open_protected_report_names_is_never_told(client, family)
     family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
     ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
     held = _held(family)[0]
-    assert held["outcome"] == "no_eligible_guardian" and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+    assert held["state"] == "waiting_no_guardian" and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"reported_by_user_id": "owner_ra"}})
+    closed = client.post("/api/safeguarding/reports/sg_1/close", headers=fh("manager_ra"),
+                         json={"outcome": "unsubstantiated", "note": "Reviewed"})
+    assert closed.status_code == 200, closed.text  # the report closing looks at the parked row again
+    assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]
+    assert _held(family)[0]["outcome"] == "sent"
 
 
 @pytest.mark.parametrize("unsound", [{"disputed": True}, {"suspended": True}, {"restricted_scopes": ["EVENT_SIGNUP"]},
@@ -420,7 +448,7 @@ def test_a_held_notice_is_sent_when_an_archived_profile_is_made_current_and_a_re
     _lapse(family)
     ok(base.correct(client, fixed, "fam-arch-3", user="manager_ra", reason="Again", ratings=rate(3, "not_shown")))
     reopened = _held(family)[0]
-    assert reopened["released_at"] is None and "outcome" not in reopened
+    assert reopened["released_at"] is None and "outcome" not in reopened and "state" not in reopened
 
 
 def test_a_held_notice_for_a_rider_who_is_now_an_adult_is_closed(client, family):

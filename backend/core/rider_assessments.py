@@ -695,7 +695,7 @@ async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
             {"_id": lineage, "version": {"$lt": version}},
             {"$set": {"assessment_id": signed["id"], "version": version, "rider_id": rider["id"], "barn_id": rider["barn_id"],
                       "student_profile_id": rider.get("student_profile_id"), "held_at": _te()._now(), "released_at": None},
-             "$unset": {"outcome": ""},  # a row reopened by a later lapse keeps no earlier outcome
+             "$unset": {"outcome": "", "state": "", "waiting_since": ""},  # a reopened row keeps no earlier outcome or state
              "$setOnInsert": {"id": lineage}},
             upsert=True)
         return bool(result.upserted_id or result.modified_count)
@@ -703,14 +703,23 @@ async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
         return False  # this version, or a later one, is already held (or was released)
 
 
-async def release_held_notices(db, user, rider: Dict[str, Any], request=None) -> int:
+WAITING_NO_GUARDIAN = "waiting_no_guardian"
+
+
+async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *, include_waiting: bool = False) -> int:
     """Send each held correction notice of this rider once a guardian link is verified again (C34). Called when a
-    link is created or a restriction lifted, and on the rider's next assessment write or staff read. Idempotent:
-    the notice is keyed on its version and guardian. Never raises; returns how many records were released."""
+    link is created or a restriction lifted, a student profile's status changes or a safeguarding report closes
+    (``include_waiting``), and lazily on the rider's next assessment write or staff read. Idempotent: the notice
+    is keyed on its version and guardian. Never raises; returns how many records were released.
+
+    A row that finds a standing link but no guardian who may be told is parked (state waiting_no_guardian, lead
+    2 Nov): the lazy reads skip it, and only those triggers look at it again."""
     from core import audit
     try:
-        rows = await db[HELD_NOTICES].find({"rider_id": rider.get("id"), "barn_id": rider.get("barn_id"),
-                                            "released_at": None}, {"_id": 1, "assessment_id": 1}).to_list(100)
+        query: Dict[str, Any] = {"rider_id": rider.get("id"), "barn_id": rider.get("barn_id"), "released_at": None}
+        if not include_waiting:
+            query["state"] = {"$ne": WAITING_NO_GUARDIAN}
+        rows = await db[HELD_NOTICES].find(query, {"_id": 1, "assessment_id": 1}).to_list(100)
         if not rows:
             return 0
         actor = {**(user or {}), "barn_id": rider["barn_id"]}
@@ -745,7 +754,8 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None) ->
             # A link stands, but every guardian is withheld or unavailable: nothing waits. Not when the step failed,
             # could not read who is withheld, or found no standing link after all (then it held, or tried to).
             elif not (out.get("failed") or out.get("uncertain") or "held" in out):
-                released += await close(row, told["id"], "no_eligible_guardian")
+                await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
+                                                  {"$set": {"state": WAITING_NO_GUARDIAN, "waiting_since": _te()._now()}})
         return released
     except Exception:
         logger.exception("rider %s: held assessment notices not released; the next link change or read retries", rider.get("id"))
@@ -771,5 +781,5 @@ async def release_held_notices_for_student(db, user, barn_id: str, student_profi
         return 0
     total = 0
     for rider in riders:
-        total += await release_held_notices(db, user, rider, request=request)
+        total += await release_held_notices(db, user, rider, request=request, include_waiting=True)
     return total

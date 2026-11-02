@@ -27,6 +27,20 @@ class CloseReportIn(BaseModel):
     note: str = Field(..., min_length=1, max_length=2000)
 
 
+async def _release_held_assessment_notices(db, user, report_id, request) -> None:
+    """A closed report no longer withholds its guardian: a rider assessment notice parked for want of a guardian
+    who may be told is looked at again (Training C34, lead 2 Nov). Imported at call time; never raises."""
+    try:
+        report = await db[sg.REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0, "barn_id": 1, "student_profile_id": 1})
+        if report and report.get("student_profile_id"):
+            from core import rider_assessments
+            await rider_assessments.release_held_notices_for_student(db, user, report["barn_id"], report["student_profile_id"],
+                                                                     request=request)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("report %s: held assessment notices not looked at again", report_id)
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["safeguarding"])
 
@@ -49,6 +63,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await sg.close_report(db, user, report_id, outcome=body.outcome, note=body.note)
         await audit.record(action="safeguarding.report_closed", user=user, request=request, resource_type="safeguarding_report",
                            resource_id=report_id, outcome="success", status_code=200, metadata={"outcome": body.outcome}, _db=db)
+        await _release_held_assessment_notices(db, user, report_id, request)
         return row
 
     @router.get("/horses/{horse_id}/emergency-authorization")
