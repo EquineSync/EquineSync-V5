@@ -299,7 +299,7 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/admin/care-reminders/run"),
            "mute: an owner the schedule names; run: platform role with step-up",
            ("provider_care_schedules", "notifications")),
-    Action("group_provider_visit", "FF-10", ("FF-10-R004",),
+    Action("group_provider_visit", "FF-10", ("FF-10-R004", "FF-10-R005", "FF-10-R006"),
            "Organise a grouped provider visit and sign a horse up", HELD,
            reason="Off here. A provider visit is requested horse by horse from the provider visits page.",
            prerequisites=("environment_switch",), switch="core.care_group_visits",
@@ -308,9 +308,12 @@ ACTIONS: Tuple[Action, ...] = (
                               "PUT /api/care/group-visits/{gid}/roster/{horse_id}",
                               "DELETE /api/care/group-visits/{gid}/roster/{horse_id}",
                               "POST /api/care/group-visits/{gid}/sign-up/{horse_id}",
-                              "POST /api/care/group-visits/{gid}/send", "POST /api/care/group-visits/{gid}/cancel"),
-           switched_authority="create, edit, roster, send and cancel: barn management of the barn "
-                              "(barn_scope.is_barn_management); sign-up: the horse's owner side for its own horse "
+                              "POST /api/care/group-visits/{gid}/send", "POST /api/care/group-visits/{gid}/cancel",
+                              "POST /api/care/group-visits/{gid}/open-sign-up",
+                              "GET /api/care/group-visits/{gid}/prep"),
+           switched_authority="create, edit, roster, open sign-up, send and cancel: barn management of the "
+                              "barn (barn_scope.is_barn_management); preparation: management with health:read; "
+                              "sign-up: the horse's owner side for its own horse "
                               "(care_item_instructions._require_owner_side, never the minor); read: management "
                               "all, the owner side only its own horses' rows and the visit's arrangements",
            switched_writers=("care_group_visits",),
@@ -318,9 +321,11 @@ ACTIONS: Tuple[Action, ...] = (
                    "operation cgv-<id>-v<n>) for the checked horses the provider holds a grant on; any other is "
                    "shown as without access and not sent. A change while it is open waits for a new send, which is "
                    "made before the open request is withdrawn. Care never writes the visit, the request or a prep "
-                   "list. A late sign-up stays unchecked until management reviews it; nothing is charged. The "
-                   "owner sign-up and the before-and-after history of FF-10-R005/R006 ride here; their prep read "
-                   "and Care's two notices come next, and only then are those rows claimed."),
+                   "list. A late sign-up stays unchecked until management reviews it; nothing is charged. "
+                   "Preparation is the provider's visit-prep list for the visit's day, read through "
+                   "provider_visit_prep.list_for_horse, with missing arrangements shown. Care's own notices are "
+                   "in-app only: sign-up opening to the owner side of roster horses, a late sign-up to "
+                   "management; every notice about the visit itself is Providers'."),
     Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's emergency vet authorization",
            CURRENT,
            _r("POST /api/editor-commands/care_editor_emergency/save"),

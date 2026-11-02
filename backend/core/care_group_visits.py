@@ -24,6 +24,13 @@ Providers, 1 Nov 2026: care-group-visits-contract-for-providers-2026-11-01.md in
   manager's own request (``provider_visit_requests.is_owner_request``), which a group visit is not.
 * A late sign-up (after the sign-up deadline) is shown and stays unchecked until management reviews it. Nothing is
   charged, booked or included on its own.
+* Preparation is read, never kept here: for each checked horse, the provider's visit-prep list for the visit's day
+  (``provider_visit_prep.list_for_horse``), its items, assignees and outcomes, with missing arrangements shown (no
+  list, or a task without an assignee or an outcome). Management with ``health:read`` reads it.
+* Care's own notices cover only its own steps, in-app only: the sign-up opening, to the owner side of each horse on
+  the roster (never a minor; a minor owner's standing guardians), and a late sign-up waiting for review, to the
+  barn's management. Every notice about the visit itself comes from Providers. A delivered notice never means the
+  provider has accepted.
 
 Behind ``CARE_GROUP_VISITS_ENABLED``; sending also needs Providers' visit requests switched on.
 """
@@ -41,6 +48,7 @@ from fastapi import HTTPException
 ENV = "CARE_GROUP_VISITS_ENABLED"
 COLLECTION = "care_group_visits"
 DRAFT, SENT, CANCELLED = "draft", "sent", "cancelled"
+NOTICE_CATEGORY = "care_group_visit"
 MAX_HORSES = 30   # provider_visit_requests / provider_visits.MAX_HORSES
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{6,100}$")
 EDITABLE = ("provider_user_id", "category", "service", "timing", "location", "signup_deadline", "note")
@@ -356,6 +364,8 @@ async def sign_up(db, user: Dict[str, Any], barn_id: str, gid: str, horse_id: st
              "added_at": _now().isoformat(), "late": late, "review": None}
     roster.append(entry)
     saved = await _write(db, row, {"roster": roster}, _change(user, "signed_up", None, dict(entry)))
+    if late:
+        await _tell_management_late(db, user, saved, horse)
     access = await _provider_access(db, saved, [horse_id])
     return {"group_visit": owner_view(saved, [horse_id], access), "late": late}
 
@@ -453,14 +463,16 @@ async def _withdraw_earlier(db, user: Dict[str, Any], gid: str, earlier: Optiona
         return earlier if state and state.get("status") == "withdrawn" else None
 
 
-async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any]) -> Dict[str, Any]:
+async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any], *,
+                          give_up: bool = False) -> Dict[str, Any]:
     """Finish a send that was reserved but never recorded (a restart, or a send still in flight). The made
     request is read back by its id (Providers' get, for any current management of the barn); a send stopped before
     its id was kept asks Providers again under its own operation id, which returns the one made or makes it now.
     It is then recorded like any send. A request already withdrawn or closed is used up and the reservation is
     cleared. If Providers refuses the replay (it checks who is asking before it finds the operation), the
-    reservation stays and the group waits, since a request may still be open, until its reply date has passed; it
-    then moves to ``unsettled_sends`` for management to check with the provider, and the group carries on."""
+    reservation stays and a send waits, since a request may still be open, until its reply date has passed; it
+    then moves to ``unsettled_sends`` for management to check with the provider, and the group carries on. A cancel
+    (``give_up``) moves it there at once: management has decided, and the attempt stays on record."""
     from core import provider_visit_requests as pvr
     pending = row.get("pending_send")
     if not pending:
@@ -478,7 +490,7 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
                 over = datetime.fromisoformat(respond_by) <= _now()
             except (TypeError, ValueError):
                 over = True   # never a valid reply date (checked before reserving), so never made
-            if not over:
+            if not over and not give_up:
                 raise _bad("A send is still being finished; try again shortly, or after its reply date.", 409,
                            "group_visit_send_unsettled")
             # Past its reply date an open request has lapsed, but one the provider accepted stands, and Care cannot
@@ -637,7 +649,7 @@ async def cancel(db, user: Dict[str, Any], barn_id: str, gid: str, reason: Any) 
         row = await _load(db, barn_id, gid)
         if row.get("status") == CANCELLED:
             return {"group_visit": row}
-        row = await _settle_pending(db, user, barn_id, row)
+        row = await _settle_pending(db, user, barn_id, row, give_up=True)
         if row.get("status") == CANCELLED:   # another cancel won meanwhile
             return {"group_visit": row}
         state = await _request_state(db, user, row)
@@ -687,6 +699,16 @@ async def _link_visit(db, row: Dict[str, Any], visit_id: str) -> bool:
     return result.modified_count == 1
 
 
+async def _note_closed(db, row: Dict[str, Any], state: Optional[Dict[str, Any]]) -> None:
+    """Remember that the current request closed without a visit (declined, withdrawn, past its reply date): it
+    cannot change again, so the management list stops reading it from Providers (bookkeeping; no version change)."""
+    if row.get("request_id") and state and state.get("status") != "open" and not state.get("visit_id") \
+            and (row.get("request_closed") or {}).get("request_id") != row["request_id"]:
+        await db[COLLECTION].update_one({"id": row["id"], "request_id": row["request_id"]},
+                                        {"$set": {"request_closed": {"request_id": row["request_id"],
+                                                                     "status": state.get("status")}}})
+
+
 def _sent_ids(row: Dict[str, Any]) -> List[str]:
     last = _last_sent(row)
     return list(last.get("horse_ids") or []) if last and row.get("status") == SENT else []
@@ -705,13 +727,14 @@ async def management_view(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict
     planned = bool(state and state.get("visit_id"))
     if planned and row.get("visit_id") != state["visit_id"] and await _link_visit(db, row, state["visit_id"]):
         out.update(_linked(row, state["visit_id"]))
+    await _note_closed(db, row, state)
     access = await _provider_access(db, row, [r["horse_id"] for r in row.get("roster") or []])
     sent = _sent_ids(row)
     out["roster"] = [{**r, "provider_access": access.get(r["horse_id"], False), "on_request": r["horse_id"] in sent}
                      for r in row.get("roster") or []]
     if planned:
         first = sent[0] if sent else None
-        horse = await db.horses.find_one({"id": first}, {"_id": 0}) if first else None
+        horse = await db.horses.find_one({"id": first, "barn_id": row["barn_id"]}, {"_id": 0}) if first else None
         out["visit"] = await _visit_timing(db, horse, state["visit_id"], owner=False) if horse else None
     elif row.get("status") == SENT and sorted(h for h in _checked(row) if access.get(h)) != sorted(sent):
         out["resend_needed"] = True   # a grant given or taken since the send changes who would go
@@ -732,9 +755,24 @@ def owner_view(row: Dict[str, Any], horse_ids: List[str], access: Optional[Dict[
 
 
 async def _own_horse_ids(db, user: Dict[str, Any], barn_id: str) -> List[str]:
+    """The barn's horses this person is on the owner side of, found from the person: horses naming them or an owner
+    record linking them, and a minor owner's horses through a standing guardian link (guardian_horse_ids), each
+    confirmed by Care's owner-side rule. Never a scan of every horse in the barn."""
     from core import care_item_instructions as cii
-    rows = await db.horses.find({"barn_id": barn_id}, {"_id": 0}).to_list(2000)
-    return [h["id"] for h in rows if await cii.speaks_for_horse(db, user, h, barn_id)]
+    from core import leasee_grants as owners
+    uid = user.get("id")
+    if not uid or not barn_id:
+        return []
+    records = [r["id"] for r in await db.owners.find(
+        {"$or": [{f: uid} for f in ("user_id", "owner_user_id", "account_user_id", "linked_user_id", "user_ids")]},
+        {"_id": 0, "id": 1}).to_list(1000) if r.get("id")]
+    named = [uid, *records]
+    candidates = await db.horses.find(
+        {"barn_id": barn_id, "$or": [{f: {"$in": named}} for f in (*owners.OWNER_FIELDS, *owners.OWNER_LIST_FIELDS)]},
+        {"_id": 0}).to_list(1000)
+    mine = {h["id"] for h in candidates if await cii.speaks_for_horse(db, user, h, barn_id)}
+    mine |= set(await cii.guardian_horse_ids(db, user, barn_id))
+    return sorted(mine)
 
 
 async def _own_on_roster(db, user: Dict[str, Any], barn_id: str, row: Dict[str, Any]) -> List[str]:
@@ -750,7 +788,7 @@ async def _visit_for_owner(db, row: Dict[str, Any], mine: List[str]) -> Optional
     if not row.get("visit_id"):
         return None
     on_it = [h for h in _sent_ids(row) if h in mine]
-    horse = await db.horses.find_one({"id": on_it[0]}, {"_id": 0}) if on_it else None
+    horse = await db.horses.find_one({"id": on_it[0], "barn_id": row["barn_id"]}, {"_id": 0}) if on_it else None
     return await _visit_timing(db, horse, row["visit_id"], owner=True) if horse else None
 
 
@@ -775,10 +813,12 @@ async def list_for(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any
         rows = await db[COLLECTION].find({"barn_id": barn_id}, {"_id": 0, "create_request_id": 0}) \
             .sort("created_at", -1).to_list(200)
         for row in rows:
-            if row.get("status") == SENT and row.get("request_id") and not row.get("visit_id"):
+            closed = (row.get("request_closed") or {}).get("request_id") == row.get("request_id")
+            if row.get("status") == SENT and row.get("request_id") and not row.get("visit_id") and not closed:
                 state = await _request_state(db, user, row)
                 if state and state.get("visit_id") and await _link_visit(db, row, state["visit_id"]):
                     row.update(_linked(row, state["visit_id"]))
+                await _note_closed(db, row, state)
         return rows
     mine = await _own_horse_ids(db, user, barn_id)
     if not mine:
@@ -787,3 +827,150 @@ async def list_for(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any
                                      {"_id": 0}).sort("created_at", -1).to_list(200)
     return [owner_view(r, mine) for r in rows if r.get("status") != CANCELLED or
             any(x.get("horse_id") in mine for x in r.get("roster") or [])]
+
+
+# ---------------- preparation (FF-10-R005): read only ----------------
+
+async def _local_day(db, timing: Optional[Dict[str, Any]], barn_id: str) -> Optional[str]:
+    """The barn-local date a timing falls on: the day itself, or the day an exact time or a window starts."""
+    from core.barn_clock import barn_zone
+    timing = timing or {}
+    if timing.get("mode") == "day":
+        return timing.get("day")
+    start = timing.get("at") if timing.get("mode") == "exact" else timing.get("window_start")
+    try:
+        return datetime.fromisoformat(start).astimezone(await barn_zone(db, barn_id)).date().isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _prep_view(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Items, assignees and outcomes only: never a performer's note or the history of an answer."""
+    return {"id": entry.get("id"), "day": entry.get("day"), "template_name": entry.get("template_name"),
+            "tasks": [{k: t.get(k) for k in ("key", "label", "assignee_user_id", "outcome", "recorded_at")}
+                      for t in entry.get("tasks") or []],
+            "readiness": [{k: r.get(k) for k in ("key", "label", "answer")} for r in entry.get("readiness") or []],
+            "reminders": [{k: r.get(k) for k in ("key", "label")} for r in entry.get("reminders") or []]}
+
+
+async def prep(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict[str, Any]:
+    """For each checked horse, the provider's visit-prep list for the visit's day (the planned visit's day once the
+    provider has planned it), read through Providers' ``list_for_horse``, with what is missing: no list, or a task
+    without an assignee or an outcome. Management with ``health:read`` in the barn; nothing here records on a list."""
+    from core import provider_visit_prep as pvp
+    from core.permissions import has_capability
+    _require_management(user, barn_id)
+    if not has_capability(user, "health:read"):
+        raise HTTPException(403, "Reading visit preparation needs health:read.")
+    row = await _load(db, barn_id, gid)
+    state = await _request_state(db, user, row)
+    if state and state.get("visit_id") and row.get("visit_id") != state["visit_id"]:
+        await _link_visit(db, row, state["visit_id"])
+        row = {**row, "visit_id": state["visit_id"]}
+    timing = row.get("timing")
+    if row.get("visit_id"):
+        first = next(iter(_sent_ids(row)), None)
+        horse = await db.horses.find_one({"id": first, "barn_id": barn_id}, {"_id": 0}) if first else None
+        visit = await _visit_timing(db, horse, row["visit_id"], owner=False) if horse else None
+        timing = (visit or {}).get("timing") or timing
+    day = await _local_day(db, timing, barn_id)
+    available = pvp.enabled()
+    ids = _checked(row)
+    horses = {h["id"]: h for h in await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id},
+                                                       {"_id": 0}).to_list(MAX_HORSES)}
+    out = []
+    for hid in ids:
+        horse = horses.get(hid)
+        if not horse:
+            continue
+        lists: List[Dict[str, Any]] = []
+        missing: List[Dict[str, Any]] = []
+        if available and day:
+            lists = [_prep_view(e) for e in await pvp.list_for_horse(db, horse)
+                     if e.get("day") == day and (e.get("professional") or {}).get("user_id") == row["provider_user_id"]]
+            if not lists:
+                missing.append({"kind": "no_list"})
+            for entry in lists:
+                for task in entry["tasks"]:
+                    if not task.get("assignee_user_id") or not task.get("outcome"):
+                        missing.append({"kind": "task_unassigned" if not task.get("assignee_user_id") else "task_open",
+                                        "list_id": entry["id"], "key": task["key"], "label": task["label"]})
+        out.append({"horse_id": hid, "horse_name": horse.get("name"), "lists": lists, "missing": missing})
+    return {"group_visit_id": gid, "day": day, "prep_available": available, "horses": out}
+
+
+# ---------------- Care's own notices (FF-10-R006): in-app only ----------------
+
+async def _notify(db, row: Dict[str, Any], event: str, horse: Dict[str, Any], recipients: List[str], title: str,
+                  summary: str, link: str) -> int:
+    """One in-app notice per recipient, horse and event on this group visit (a retry writes nothing new). Never
+    raises: the step it describes already stands."""
+    from pymongo.errors import DuplicateKeyError
+    written = 0
+    try:
+        stamp = _now().isoformat()
+        for uid in recipients:
+            nid = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{row['id']}|{event}|{horse['id']}|{uid}").hex
+            try:
+                await db.notifications.insert_one({
+                    "_id": nid, "id": nid, "user_id": uid, "event_id": row["id"],
+                    "event_type": f"{NOTICE_CATEGORY}.{event}", "category": NOTICE_CATEGORY,
+                    "title": title[:200], "summary": summary[:200], "link": link, "link_label": "Open group visit",
+                    "task_id": None, "subject_horse_ids": [horse["id"]], "occurred_at": stamp, "read_at": None,
+                    "created_at": stamp})
+                written += 1
+            except DuplicateKeyError:
+                continue   # told already
+    except Exception:  # noqa: BLE001 - the step stands; the missing notice is logged
+        logging.getLogger(__name__).exception("Group visit notice %s for %s failed", event, row.get("id"))
+    return written
+
+
+async def _provider_name(db, row: Dict[str, Any]) -> str:
+    pid = row.get("provider_user_id")
+    provider = await db.users.find_one({"id": pid}, {"_id": 0, "full_name": 1}) if isinstance(pid, str) else None
+    return (provider or {}).get("full_name") or "the provider"
+
+
+async def open_sign_up(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict[str, Any]:
+    """Management opens sign-up: the owner side of each horse on the roster is told in-app (a minor owner's standing
+    guardians, never the minor; Providers' shared ``deciders`` read). Opening again tells only those not told yet,
+    such as the owners of horses added since. No email and no reminder cadence."""
+    from core.provider_dormancy import deciders
+    _require_management(user, barn_id)
+    row = await _load(db, barn_id, gid)
+    if row.get("status") != DRAFT:
+        raise _bad("Sign-up is closed: the barn has sent this group visit.", 409, "group_visit_signup_closed")
+    saved = await _write(db, row, {"signup_opened_at": row.get("signup_opened_at") or _now().isoformat()},
+                         _change(user, "signup_opened", None, {"horse_ids": [r["horse_id"] for r in row.get("roster") or []]}))
+    ids = [r["horse_id"] for r in saved.get("roster") or []]
+    horses = await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id}, {"_id": 0}).to_list(MAX_HORSES)
+    provider = await _provider_name(db, saved)
+    deadline = saved.get("signup_deadline")
+    when = f"Sign-up closes {deadline[:10]}." if deadline else "There is no sign-up deadline."
+    told = 0
+    for horse in horses:
+        people = [uid for uid in (await deciders(db, horse)) if uid != user.get("id")]
+        told += await _notify(db, saved, "signup_opened", horse, people,
+                              f"Group visit: {saved['service']}",
+                              f"{horse.get('name') or 'Your horse'} is on the barn's {saved['category']} visit with "
+                              f"{provider}. {when} Add what it needs on the group visit.",
+                              f"/owner/group-visits/{saved['id']}")
+    return {"group_visit": saved, "told": told}
+
+
+async def _tell_management_late(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[str, Any]) -> int:
+    """A late sign-up waits for review: the barn's management is told in-app (not the person who signed up)."""
+    from core import barn_scope
+    from core.message_recipients import members
+    try:
+        people = await members(db, row["barn_id"], named_ids=[], care_roles=[])
+    except Exception:  # noqa: BLE001 - the sign-up stands; the missing notice is logged
+        logging.getLogger(__name__).exception("Group visit late notice recipients for %s failed", row.get("id"))
+        return 0
+    recipients = [uid for uid, person in people.items()
+                  if uid != user.get("id") and barn_scope.is_barn_management(person)]
+    return await _notify(db, row, "late_signup", horse, recipients,
+                         f"Late sign-up: {row['service']}",
+                         f"{horse.get('name') or 'A horse'} was signed up after the deadline. It stays off the visit "
+                         f"until you review it.", f"/care/group-visits/{row['id']}")

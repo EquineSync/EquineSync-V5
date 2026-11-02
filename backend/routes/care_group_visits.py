@@ -1,8 +1,8 @@
 """Grouped provider visits organised by the barn (FF-10-R004..R006). See core/care_group_visits.py.
 
 Mounted only when ``CARE_GROUP_VISITS_ENABLED`` is true for the environment. Barn management creates, edits,
-fills, sends and cancels a group visit; the horse's owner side signs its own horse up and reads its own rows and
-the visit's arrangements. Every change is audited and kept on the group visit with its before and after.
+fills, opens sign-up for, sends and cancels a group visit and reads its preparation; the horse's owner side signs
+its own horse up and reads its own rows and the visit's arrangements. Every change is audited and kept on the group visit with its before and after.
 """
 from __future__ import annotations
 
@@ -83,5 +83,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         result = await gv.cancel(db, user, barn_id, gid, (body or {}).get("reason"))
         await _audit("cancelled", user, barn_id, request, gid)
         return result
+
+    @router.post("/care/group-visits/{gid}/open-sign-up")
+    async def open_sign_up(gid: str, request: Request, user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        result = await gv.open_sign_up(db, user, barn_id, gid)
+        await _audit("signup_opened", user, barn_id, request, gid, {"told": result["told"]})
+        return result
+
+    @router.get("/care/group-visits/{gid}/prep")
+    async def prep(gid: str, user=Depends(get_current_user)):
+        return await gv.prep(db, user, resolve_barn_id(user), gid)
 
     return router

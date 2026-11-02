@@ -96,6 +96,14 @@ TRIGGERS: Tuple[Trigger, ...] = (
             "A community report is submitted, appealed, approved, rejected or superseded, or an alert is "
             "acknowledged", "Reviewers for submissions and appeals; the reporting member for decisions",
             ("inbox",), "Runs with community help", INBOX_QUIET, "Not required", "Care"),
+    Trigger("group_visit_notices", STATUS_NOTICE, "Group provider visit notices",
+            "Barn management opens sign-up for a group provider visit, or an owner signs a horse up after its "
+            "deadline",
+            "The owner side of each horse on the roster when sign-up opens (a minor owner's standing guardians, "
+            "never the minor); the barn admin and managers (never the person acting) for a late sign-up",
+            ("inbox",), "Runs with group visits (CARE_GROUP_VISITS_ENABLED for the environment). Notices about "
+            "the visit itself (planned, rescheduled, cancelled, declined) come from Providers",
+            INBOX_QUIET, "Not required. A delivered notice never means the provider has accepted", "Care"),
 )
 
 
@@ -121,6 +129,8 @@ async def configuration(db, *, barn_id: str, env: Optional[Mapping[str, str]] = 
     escalation_auto = not _off(env, "DISABLE_COMMUNITY_HELP_ESCALATION")
     manual_only = "Automatic run is off here; only a manual run notifies"
     need_help = await care_help.status(db, barn_id)
+    from core import care_group_visits
+    group_visits_on = care_group_visits.enabled(env)
     need_help_on = bool(need_help.get("need_help_enabled")) and care_help.enabled(env)
     need_help_missing = list(need_help["missing_configuration"]) if need_help_on else []
     if need_help.get("need_help_enabled") and not care_help.enabled(env):
@@ -151,6 +161,7 @@ async def configuration(db, *, barn_id: str, env: Optional[Mapping[str, str]] = 
         "task_status_notices": (not _off(env, "DISABLE_NOTIFICATIONS"), not _off(env, "DISABLE_NOTIFICATIONS"),
                                 []),
         "community_help_review_notices": (community_on, None, []),
+        "group_visit_notices": (group_visits_on, None, needs_manager(group_visits_on)),
     }
     rows = []
     for trigger in TRIGGERS:

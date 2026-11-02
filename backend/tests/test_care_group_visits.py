@@ -511,8 +511,7 @@ def test_an_earlier_version_planned_between_create_and_withdraw_takes_the_new_on
     run(db, steps)
 
 
-def test_a_send_stopped_before_its_request_id_was_kept_waits_for_a_manager_providers_will_answer(on, db,
-                                                                                                monkeypatch):
+def test_a_send_stopped_before_its_request_id_was_kept_waits_but_a_cancel_records_it_at_once(on, db, monkeypatch):
     async def steps(as_, mdb):
         gid = await _group(as_, "gv-h3")   # only the other manager's own horse
 
@@ -524,13 +523,15 @@ def test_a_send_stopped_before_its_request_id_was_kept_waits_for_a_manager_provi
         monkeypatch.undo()
         monkeypatch.setenv(gv.ENV, "1")
         monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
-        # Providers refuses that manager's replay (their own horse): the reservation stays, nothing is cancelled.
-        r = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        # Providers refuses that manager's replay (their own horse): a send waits on the reservation...
+        r = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
         assert r.status_code == 409 and r.json()["detail"]["code"] == "group_visit_send_unsettled"
         assert (await mdb.care_group_visits.find_one({"id": gid}))["pending_send"]["version"] == 1
-        done = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        # ...but a cancel is management's decision: the attempt moves to unsettled_sends at once (lead, 2 Nov).
+        done = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
         assert done.status_code == 200 and done.json()["group_visit"]["status"] == "cancelled"
-        assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 0
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["pending_send"] is None and row["unsettled_sends"][0]["operation_id"] == f"cgv-{gid}-v1"
     run(db, steps)
 
 
@@ -605,13 +606,149 @@ def test_only_providers_not_found_means_no_request():
     asyncio.run(check())
 
 
+def _prep_list(db, lid, horse_id, day, items, provider=VET):
+    db.provider_visit_prep_lists.insert_one({
+        "id": lid, "provider_user_id": provider, "provider_name": "Vet", "horse_id": horse_id, "horse_name": horse_id,
+        "barn_id": BARN, "day": day, "status": "open", "template_name": "Before shots", "created_at": earlier(hours=1),
+        "items": items})
+
+
+def test_preparation_is_the_providers_list_for_the_visit_day_with_what_is_missing(on, db, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,visit_prep")
+    # An exact time early in the UTC morning is still the day before at the barn (America/Los_Angeles).
+    at = (datetime.now(timezone.utc) + timedelta(days=6)).replace(hour=3, minute=0, second=0, microsecond=0)
+    local_day = (at - timedelta(hours=8)).date().isoformat()
+    _prep_list(db, "pl-1", "gv-h1", local_day, [
+        {"key": "i1", "label": "Bring in", "kind": "task", "assignee_user_id": OWNER1, "outcome": "done",
+         "note": "typed by the owner"},
+        {"key": "i2", "label": "Clean feet", "kind": "task", "assignee_user_id": None, "outcome": None},
+        {"key": "i3", "label": "Coggins", "kind": "task", "assignee_user_id": MANAGER, "outcome": None},
+        {"key": "i4", "label": "Eaten?", "kind": "readiness", "answer": "yes"}])
+    _prep_list(db, "pl-other-day", "gv-h1", at.date().isoformat() if at.date().isoformat() != local_day else "2099-01-01",
+               [{"key": "i1", "label": "x", "kind": "task"}])
+    _prep_list(db, "pl-other-provider", "gv-h2", local_day, [{"key": "i1", "label": "x", "kind": "task"}],
+               provider="gv-someone-else")
+
+    async def steps(as_, mdb):
+        gid = (await _make(as_, timing={"mode": "exact", "at": at.isoformat()}, request_id="gv-prep"))["id"]
+        for hid in ("gv-h1", "gv-h2"):
+            await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/{hid}", json={})
+        r = await as_(MANAGER, "get", f"/api/care/group-visits/{gid}/prep")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["day"] == local_day and body["prep_available"] is True
+        h1, h2 = body["horses"]
+        assert [l["id"] for l in h1["lists"]] == ["pl-1"]
+        assert "note" not in str(h1["lists"]) and h1["lists"][0]["readiness"] == [{"key": "i4", "label": "Eaten?",
+                                                                                    "answer": "yes"}]
+        assert [(m["kind"], m["key"]) for m in h1["missing"]] == [("task_unassigned", "i2"), ("task_open", "i3")]
+        assert h2["lists"] == [] and h2["missing"] == [{"kind": "no_list"}]   # another provider's list is not this
+        assert (await as_(OWNER1, "get", f"/api/care/group-visits/{gid}/prep")).status_code == 403
+        assert (await as_(TRAINER, "get", f"/api/care/group-visits/{gid}/prep")).status_code == 403
+        assert await mdb.provider_visit_prep_lists.count_documents({}) == 3   # read only
+    run(db, steps)
+
+
+def test_preparation_off_here_shows_nothing_missing(on, db):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1")
+        body = (await as_(MANAGER, "get", f"/api/care/group-visits/{gid}/prep")).json()
+        assert body["prep_available"] is False and body["horses"][0]["missing"] == []
+    run(db, steps)
+
+
+def test_opening_sign_up_tells_each_roster_horses_owner_side_once_and_never_a_minor(on, db):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", "gv-h2", "gv-h5", key="open")
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
+        assert r.status_code == 200, r.text
+        told = await mdb.notifications.find({"event_type": "care_group_visit.signup_opened"}, {"_id": 0}).to_list(50)
+        assert sorted(n["user_id"] for n in told) == [OWNER1, OWNER2] and r.json()["told"] == 2
+        assert all(n["link"] == f"/owner/group-visits/{gid}" for n in told)
+        assert KID not in [n["user_id"] for n in told] and MANAGER not in [n["user_id"] for n in told]
+        again = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
+        assert again.json()["told"] == 0   # nobody told twice
+        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h3", json={})
+        more = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
+        assert more.json()["told"] == 1   # only the owner side of the horse added since
+        await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        closed = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
+        assert closed.status_code == 409 and closed.json()["detail"]["code"] == "group_visit_signup_closed"
+        assert (await as_(OWNER1, "post", f"/api/care/group-visits/{gid}/open-sign-up")).status_code == 403
+    run(db, steps)
+
+
+def test_a_late_sign_up_tells_management_not_the_owner_who_signed_up(on, db):
+    async def steps(as_, mdb):
+        gid = (await _make(as_, signup_deadline=later(days=1), request_id="gv-late"))["id"]
+        await mdb.care_group_visits.update_one({"id": gid}, {"$set": {"signup_deadline": earlier(hours=1)}})
+        await as_(OWNER2, "post", f"/api/care/group-visits/{gid}/sign-up/gv-h2")
+        told = await mdb.notifications.find({"event_type": "care_group_visit.late_signup"}, {"_id": 0}).to_list(50)
+        assert sorted(n["user_id"] for n in told) == sorted([MANAGER, MGR_OWNER])
+        assert all(n["link"] == f"/care/group-visits/{gid}" and n["subject_horse_ids"] == ["gv-h2"] for n in told)
+        await as_(OWNER1, "post", f"/api/care/group-visits/{gid}/sign-up/gv-h1")   # late too: one notice each
+        assert await mdb.notifications.count_documents({"event_type": "care_group_visit.late_signup"}) == 4
+    run(db, steps)
+
+
+def test_an_owner_through_an_owner_record_finds_the_open_group(on, db):
+    db.owners.insert_one({"id": "gv-own-rec", "barn_id": BARN, "user_id": NOBODY, "name": "Nobody"})
+    db.horses.insert_one({"id": "gv-h6", "barn_id": BARN, "name": "Recorded", "owner_id": "gv-own-rec"})
+
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="rec")
+        assert (await as_(NOBODY, "get", f"/api/care/group-visits/{gid}")).status_code == 200
+        listed = (await as_(NOBODY, "get", "/api/care/group-visits")).json()["items"]
+        assert [g["id"] for g in listed] == [gid]
+        ok = await as_(NOBODY, "post", f"/api/care/group-visits/{gid}/sign-up/gv-h6")
+        assert ok.status_code == 200, ok.text
+    run(db, steps)
+
+
+def test_a_closed_request_is_read_from_providers_once(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="closed")
+        sent = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        await pvr.decline(mdb, VET_USER, sent.json()["request"]["id"], reason="Booked that week")
+        real, calls = pvr.get, []
+
+        async def counting(*a, **k):
+            calls.append(1)
+            return await real(*a, **k)
+        monkeypatch.setattr(pvr, "get", counting)
+        await as_(MANAGER, "get", "/api/care/group-visits")
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["request_closed"] == {"request_id": sent.json()["request"]["id"], "status": "declined"}
+        before = len(calls)
+        await as_(MANAGER, "get", "/api/care/group-visits")
+        assert len(calls) == before   # not asked again
+    run(db, steps)
+
+
+def test_the_notice_table_lists_group_visit_notices_with_the_switch(db):
+    from core.care_notice_configuration import configuration
+
+    async def read(env):
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            rows = (await configuration(mongo[db.name], barn_id=BARN, env=env))["triggers"]
+        finally:
+            mongo.close()
+        return next(r for r in rows if r["id"] == "group_visit_notices")
+    on_row, off_row = asyncio.run(read({gv.ENV: "1"})), asyncio.run(read({}))
+    assert on_row["enabled"] is True and off_row["enabled"] is False
+    assert on_row["channels"] == ["inbox"] and on_row["kind"] == "status_notice"
+
+
 def test_care_writes_no_providers_collection():
     """Care writes only care_group_visits; Providers' rows change only through their own functions."""
     source = (BACKEND / "core" / "care_group_visits.py").read_text() + (BACKEND / "routes" / "care_group_visits.py").read_text()
     assert not re.search(r"provider_visit(_requests|_prep\w*|s)?\W*\]?\s*\.\s*(insert|update|delete|replace|find_one_and)", source)
     for banned in ("pvr.COLLECTION", "pv.COLLECTION", "db.provider_visit", 'db["provider_visit', "get_collection",
-                   "provider_visit_prep"):
+                   "provider_visit_prep_", "pvp.LISTS", "pvp.TEMPLATES"):
         assert banned not in source, banned
+    assert set(re.findall(r"\bpvp\.(\w+)\(", source)) <= {"enabled", "list_for_horse"}   # prep is read, never kept
     assert set(re.findall(r"pvr\.(\w+)\(", source)) <= {"enabled", "is_owner_request", "create", "withdraw", "get"}
     assert set(re.findall(r"\bpv\.(\w+)\(", source)) <= {"normalize_timing", "for_horse"}
 
