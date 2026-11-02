@@ -27,6 +27,8 @@ const defer = () => { let resolve, reject; const promise = new Promise((yes, no)
 const refusal = status => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status } });
 const noAnswer = () => Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
 const back = () => window.dispatchEvent(new PopStateEvent("popstate", { state: { idx: 1 } }));
+// A JWT-shaped access token whose payload names its person ("sub"); unsigned, as the client never verifies.
+const jwtFor = (sub) => `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_")}.s`;
 const persisted = type => { const event = new Event(type); Object.defineProperty(event, "persisted", { value: true }); return event; };
 beforeEach(() => {
   localStorage.clear(); tokens.clear(); sessionIdentity.set(null);
@@ -468,7 +470,7 @@ test("signup and invite acceptance register this device's push and billing ident
   mount(); await screen.findByText("Bailey private page");
   push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
   // As Signup and AcceptInvite do: store the server's tokens, then set the server's user.
-  act(() => { tokens.set({ token: "access-b", refresh_token: "refresh-b" }); auth.setSession(b); });
+  act(() => { tokens.set({ token: jwtFor("b"), refresh_token: "refresh-b" }); auth.setSession(b); });
   expect(screen.getByText("Alex private page")).toBeVisible();
   expect(push.registerNativePush).toHaveBeenCalledTimes(1);
   expect(billing.configureStoreBilling).toHaveBeenCalledWith("b");
@@ -491,6 +493,19 @@ test("setSession with no stored credentials registers nothing", async () => {
   push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
   // A caller that skipped storing the response's tokens.
   act(() => { tokens.clear(); auth.setSession(b); });
+  expect(push.registerNativePush).not.toHaveBeenCalled();
+  expect(billing.configureStoreBilling).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["a leftover token issued to someone else", () => jwtFor("a")],
+  ["a token that is not a JWT", () => "access-b"],
+])("setSession with %s registers nothing", async (_label, token) => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const billing = jest.requireMock("../native/storeBilling");
+  mount(); await screen.findByText("Bailey private page");
+  push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
+  act(() => { tokens.set({ token: token(), refresh_token: "refresh-x" }); auth.setSession(b); });
   expect(push.registerNativePush).not.toHaveBeenCalled();
   expect(billing.configureStoreBilling).not.toHaveBeenCalled();
 });
