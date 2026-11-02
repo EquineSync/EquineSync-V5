@@ -169,3 +169,19 @@ def test_rf16_private_journal_does_not_hide_native_background_or_other_storage(t
     journal.write_text("indexedDB.open('private-journal')")
     (journal.parent / "unreviewedCache.js").write_text("indexedDB.open('all-horses')")
     assert _evaluate_absence_check(tmp_path, check)["status"] == "present"
+
+
+def test_rf16_only_the_approved_testflight_workflow_may_name_the_app_store_connect_key(tmp_path):
+    """Founder decision, 2 Nov 2026: TestFlight uploads run from one manual, environment-protected workflow."""
+    from core.rf16_pwa_native_app_store_readiness import ABSENCE_CHECKS, _evaluate_absence_check
+    check = next(row for row in ABSENCE_CHECKS if row.key == "store_submission_absent")
+    workflows = tmp_path / ".github/workflows"
+    workflows.mkdir(parents=True)
+    approved = workflows / "ios-testflight.yml"
+    approved.write_text("# ASC_API_KEY_ID  App Store Connect API key id")
+    assert _evaluate_absence_check(tmp_path, check)["status"] == "absent"
+    approved.write_text("# App Store Connect API key\nrun: fastlane deliver")
+    assert _evaluate_absence_check(tmp_path, check)["status"] == "present"  # other submission automation still blocks
+    approved.write_text("# App Store Connect API key")
+    (workflows / "another.yml").write_text("# App Store Connect API key")
+    assert _evaluate_absence_check(tmp_path, check)["status"] == "present"  # only the approved workflow
