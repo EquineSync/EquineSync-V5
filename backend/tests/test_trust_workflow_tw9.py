@@ -104,7 +104,7 @@ def test_business_readiness_panel_renders_contract_markers():
     assert "BUSINESS_STATUS" in text
     assert "Your plan" in text
     assert 'data-testid={`business-proof-${item.id}`}' in text
-    assert "anything that still needs setting up before it works" in text
+    assert "Your plan, what it includes, and anything that still needs setting up before it works." in text
 
 
 def test_tw9_surfaces_are_wired_into_subscription_reports_and_landing():

@@ -90,7 +90,7 @@ export const ROLE_NORTH_STAR = {
     title: "Daily Operations Desk",
     changed: "Tasks, horses, owner requests, health alerts, schedule pressure and setup status, in priority order.",
     decision: "Clear overdue work, owner requests, missing documents, incidents and schedule clashes before anything else.",
-    safe: "Provider access, payments, wider messaging and documents each need their own setup before they switch on.",
+    safe: "Card payments and documents need setting up before they work for your barn. Provider access and data export are not available yet.",
     proof: "Timestamps, review queues, audit logs and setup status show what happened and what is still waiting.",
   },
   serviceProvider: {
@@ -99,7 +99,7 @@ export const ROLE_NORTH_STAR = {
     changed: "The horses shared with you, your visit notes, vet and farrier records, and appointment details.",
     decision: "Your notes and outcomes are reviewed before owners or staff see them more widely.",
     safe: "Your access covers your own visits. Barn management, billing and owner records stay with the barn.",
-    proof: "You only see the horses a barn has shared with you, for as long as they allow. Your visits and notes are recorded.",
+    proof: "You only see the horses a barn has shared with you. Your visits and notes are recorded.",
   },
 };
 

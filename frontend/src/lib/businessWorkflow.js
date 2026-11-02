@@ -14,7 +14,7 @@ export const BUSINESS_PROOF_SIGNALS = [
     label: "Billing",
     status: "provider_required",
     proof: "Your billing details, payment method and subscription are kept separate from one another.",
-    nextStep: "Card payments start once your barn connects its payment provider.",
+    nextStep: "Barn invoices and trainer payments are on the separate Billing page.",
   },
   {
     id: "activation_metrics",
