@@ -210,8 +210,8 @@ export default function StaffReviewsCard() {
                     {r.can_set_visibility && <button type="button" className="btn-secondary" disabled={busy} data-testid={`staff-review-visibility-${r.id}`}
                       onClick={() => show(r, !r.visible_to_employee)}>
                       {r.visible_to_employee ? `Hide from ${r.subject_name}` : `Make visible to ${r.subject_name}`}</button>}
-                    <button type="button" className="btn-secondary" disabled={busy} data-testid={`staff-review-replace-${r.id}`}
-                      onClick={() => { setSubject(r.subject_user_id); setForm(blank(r.subject_user_id, r.id)); }}>Write a replacement</button>
+                    {r.can_set_visibility && <button type="button" className="btn-secondary" disabled={busy} data-testid={`staff-review-replace-${r.id}`}
+                      onClick={() => { setSubject(r.subject_user_id); setForm(blank(r.subject_user_id, r.id)); }}>Write a replacement</button>}
                   </>}
                 </div>
               </div>

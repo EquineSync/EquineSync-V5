@@ -65,6 +65,7 @@ FORMER_STAFF_READ = False              # former staff keep no access
 COMMENT_MAX = 2000
 LIMIT = 200
 DRAFT, SHARED, SUPERSEDED, DISCARDED = "draft", "shared", "superseded", "discarded"
+NOTICE = "staff_review.visible"
 
 
 def enabled() -> bool:
@@ -271,12 +272,18 @@ async def _row(db, barn_id: str, review_id: str) -> Dict[str, Any]:
     return row
 
 
-async def _replaceable(db, barn_id: str, subject_user_id: str, review_id: Any) -> Dict[str, Any]:
+async def _replaceable(db, barn_id: str, user: Dict[str, Any], subject_user_id: str, review_id: Any) -> Dict[str, Any]:
+    """A shared review of the same person that this user may replace: its author's, or any for the
+    barn owner or an admin. Replacing hides the old review, so it follows the same rule as showing
+    or hiding one (set_visibility)."""
     if not isinstance(review_id, str) or not review_id:
         raise HTTPException(422, "supersedes names the review this one replaces.")
     old = await db[COLLECTION].find_one({"barn_id": barn_id, "id": review_id}, {"_id": 0})
     if not old or old.get("subject_user_id") != subject_user_id or old.get("state") != SHARED:
         raise HTTPException(409, "Only a shared review of the same staff member can be replaced.")
+    actor = await _actor(db, barn_id, user)
+    if not actor or (old.get("author_user_id") != actor["id"] and actor["role"] not in SUPERIOR_ROLES):
+        raise HTTPException(403, "Only the review's author, the barn owner or an admin can replace it.")
     return old
 
 
@@ -350,7 +357,7 @@ async def create(db, barn_id: str, user: Dict[str, Any], body: Dict[str, Any]) -
     content = _content(body)
     supersedes = None
     if body.get("supersedes") is not None:
-        supersedes = (await _replaceable(db, barn_id, person["id"], body.get("supersedes")))["id"]
+        supersedes = (await _replaceable(db, barn_id, user, person["id"], body.get("supersedes")))["id"]
     author = await _actor(db, barn_id, user)
     now = _now()
     row = {"id": f"srv_{uuid.uuid4().hex}", "barn_id": barn_id, "version": 1, "state": DRAFT,
@@ -390,7 +397,7 @@ async def update(db, barn_id: str, user: Dict[str, Any], review_id: str, body: D
     supersedes = row.get("supersedes")
     if "supersedes" in body:
         supersedes = None if body.get("supersedes") is None else (
-            await _replaceable(db, barn_id, row["subject_user_id"], body.get("supersedes")))["id"]
+            await _replaceable(db, barn_id, user, row["subject_user_id"], body.get("supersedes")))["id"]
     changes = {**content, "supersedes": supersedes, "updated_at": _now(), "version": row["version"] + 1}
     done = await db[COLLECTION].update_one({"barn_id": barn_id, "id": review_id, "state": DRAFT, "version": row["version"]},
                                            {"$set": changes})
@@ -416,7 +423,7 @@ async def share(db, barn_id: str, user: Dict[str, Any], review_id: str, body: Di
     now = _now()
     old_id = row.get("supersedes")
     if old_id:
-        await _replaceable(db, barn_id, row["subject_user_id"], old_id)
+        await _replaceable(db, barn_id, user, row["subject_user_id"], old_id)
         claimed = await db[COLLECTION].update_one(
             {"barn_id": barn_id, "id": old_id, "state": SHARED, "superseded_by": None},
             {"$set": {"state": SUPERSEDED, "superseded_by": review_id, "updated_at": now}, "$inc": {"version": 1}})
@@ -431,6 +438,8 @@ async def share(db, barn_id: str, user: Dict[str, Any], review_id: str, body: Di
                 {"barn_id": barn_id, "id": old_id, "state": SUPERSEDED, "superseded_by": review_id},
                 {"$set": {"state": SHARED, "superseded_by": None, "updated_at": _now()}, "$inc": {"version": 1}})
         raise _changed("This draft changed since you opened it. Reload it and try again.")
+    if old_id:
+        await clear_notices(db, barn_id, review_id=old_id)
     return _view({**row, "state": SHARED, "shared_at": now, "updated_at": now, "version": row["version"] + 1})
 
 
@@ -458,6 +467,8 @@ async def set_visibility(db, barn_id: str, user: Dict[str, Any], review_id: str,
     view = _view({**row, **changes})
     if visible and not row.get("visible_to_employee"):
         view["notice"] = await _notify(db, {**row, **changes})
+    elif not visible:
+        await clear_notices(db, barn_id, review_id=review_id)
     return view
 
 
@@ -467,10 +478,23 @@ async def _notify(db, row: Dict[str, Any]) -> str:
     ts = _now()
     try:
         await db.notifications.update_one({"_id": nid}, {"$setOnInsert": {
-            "id": nid, "user_id": row["subject_user_id"], "event_id": row["id"], "event_type": "staff_review.visible",
+            "id": nid, "user_id": row["subject_user_id"], "barn_id": row["barn_id"], "event_id": row["id"], "event_type": NOTICE,
             "category": "staff_reviews", "title": "A job-performance review was shared with you",
             "summary": f"Covering {row['period_start']} to {row['period_end']}.",
             "occurred_at": ts, "read_at": None, "created_at": ts}}, upsert=True)
         return "delivered"
     except Exception:
         return "failed"
+
+
+async def clear_notices(db, barn_id: str, *, review_id: Optional[str] = None, user_id: Optional[str] = None) -> int:
+    """Remove "review shared with you" bell notices that no longer point at a review the person may
+    read: the review was hidden or replaced, or the person left (staff_offboarding_apply)."""
+    query: Dict[str, Any] = {"barn_id": barn_id, "event_type": NOTICE}
+    if review_id:
+        query["event_id"] = review_id
+    if user_id:
+        query["user_id"] = user_id
+    if len(query) == 2:
+        return 0
+    return (await db.notifications.delete_many(query)).deleted_count

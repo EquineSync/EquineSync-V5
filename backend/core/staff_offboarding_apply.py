@@ -229,6 +229,8 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
         # barn's home staff (so there is no preview to read); only Identity's end, which is safe to repeat, remains.
         # Its turnout designations end here too (Identity does not cover them; safe to repeat).
         designations = await _end_designations(db, barn_id, staff_id, request_id, user)
+        from core import staff_reviews  # their "review shared with you" notices end with their access here
+        await staff_reviews.clear_notices(db, barn_id, user_id=staff_id)
         ended = await _end(db, bse, staff_id, barn_id, user, reason, request)
         outcome = "ended" if ended.get("outcome") in ("ended", "not_a_member") else "work_moved_not_ended"
         result = {"outcome": outcome, "identity": ended, "moved": [], "refused": [], "left": [],
@@ -320,6 +322,8 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
                                      "request_id": request_id})
         return result
     designations = await _end_designations(db, barn_id, staff_id, request_id, user)
+    from core import staff_reviews  # their "review shared with you" notices end with their access here
+    await staff_reviews.clear_notices(db, barn_id, user_id=staff_id)
     ended = await _end(db, bse, staff_id, barn_id, user, reason, request)
     outcome = {"ended": "ended", "not_a_member": "ended_previously"}.get(ended.get("outcome"), "work_moved_not_ended")
     result = {"outcome": outcome, "identity": ended, "moved": moved, "refused": refused, "left": left,

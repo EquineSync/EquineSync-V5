@@ -97,6 +97,7 @@ test("a shared review is hidden until the supervisor makes it visible, and is re
   fireEvent.click(screen.getByTestId("staff-review-replace-r3"));
   expect(screen.getByTestId("staff-review-form")).toHaveTextContent("This review replaces a shared one");
   expect(screen.queryByTestId("staff-review-visibility-r4")).toBeNull();  // the owner's review: theirs to show
+  expect(screen.queryByTestId("staff-review-replace-r4")).toBeNull();     // and theirs to replace
 });
 
 test("the author can discard a draft about someone who has left", async () => {

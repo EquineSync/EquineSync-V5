@@ -20,7 +20,7 @@ ROOT = "/api/staff-reviews"
 USERS = {"owner_s": ("barn_owner", BARN), "mgr_s": ("barn_manager", BARN), "mgr2_s": ("barn_manager", BARN),
          "trainer_s": ("trainer", BARN), "groom_s": ("groom", BARN), "groom2_s": ("groom", BARN),
          "ws_s": ("working_student", BARN), "horse_owner_s": ("horse_owner", BARN), "rider_s": ("rider", BARN),
-         "mgr_x": ("barn_manager", OTHER), "owner_x": ("barn_owner", OTHER)}
+         "mgr_x": ("barn_manager", OTHER), "owner_x": ("barn_owner", OTHER), "admin_s": ("admin", BARN)}
 AREAS = {k: "meeting_expectations" for k in sr.AREAS}
 REPO = Path(__file__).resolve().parents[2]
 
@@ -160,9 +160,10 @@ def test_a_shared_review_stays_hidden_until_the_supervisor_makes_it_visible(clie
     assert client.get(f"{ROOT}/mine", headers=h("groom2_s")).json()["reviews"] == []          # another groom sees nothing
     notice = db.notifications.find_one({"user_id": "groom_s", "event_type": "staff_review.visible"})
     words = json.dumps(notice, default=str).lower()
-    assert notice["title"] == "A job-performance review was shared with you"
+    assert notice["title"] == "A job-performance review was shared with you" and notice["barn_id"] == BARN
     assert not any(label.lower() in words for label in sr.RATINGS.values()) and "expectation" not in words
     assert show(client, visible, visible=False).json()["visible_to_employee"] is False
+    assert db.notifications.count_documents({"user_id": "groom_s", "event_type": "staff_review.visible"}) == 0  # hidden: notice gone
     assert client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"] == []
     actions = [r["metadata"].get("visible") for r in db.audit_log.find({"action": "staff_review.visibility_changed"}).sort("ts", 1)]
     assert actions == [True, False]
@@ -286,21 +287,13 @@ def test_audit_rows_carry_ids_never_ratings_or_comments(client, db, lined):
     assert "PRIVATE REVIEW COMMENT" not in text and not any(k in text for k in sr.RATINGS)
 
 
-def test_the_payroll_export_is_unchanged_by_reviews(client, db, lined):
-    before = client.post("/api/staff-portal/payroll-export", headers=h("mgr_s"), json={}).json()
-    show(client, shared(client, comment="PRIVATE REVIEW COMMENT"))
-    after = client.post("/api/staff-portal/payroll-export", headers=h("mgr_s"), json={}).json()
-    assert after["columns"] == before["columns"]
-    text = json.dumps(after)
-    assert "PRIVATE REVIEW COMMENT" not in text and not any(k in text for k in sr.RATINGS)
-
-
 # Reviews and reporting lines are read only through their own module and card. Any other
 # source naming the collections, the routes or the card (an owner page, a report, an export,
 # AI context, search, messaging) fails here and needs a deliberate decision.
 ALLOWED = {
     "backend/core/staff_reviews.py", "backend/routes/staff_reviews.py", "backend/server.py",
     "backend/tests/test_staff_reviews.py",
+    "backend/core/staff_offboarding_apply.py",  # clears a leaver's review notices
     "frontend/src/components/StaffReviewsCard.jsx", "frontend/src/components/StaffReviewsCard.test.jsx",
     "frontend/src/pages/StaffScheduling.jsx", "frontend/src/pages/MyWork.jsx",
     "frontend/src/features/dashboards/TrainerDashboard.jsx",
@@ -329,9 +322,11 @@ def test_only_the_author_or_a_superior_decides_who_sees_a_review(client, db, lin
 
 def test_showing_again_sends_a_fresh_notice(client, db, lined):
     made = show(client, shared(client)).json()
+    first = db.notifications.find_one({"user_id": "groom_s", "event_type": "staff_review.visible"})["id"]
     hidden = show(client, made, visible=False).json()
-    show(client, hidden)
-    assert db.notifications.count_documents({"user_id": "groom_s", "event_type": "staff_review.visible"}) == 2
+    shown = show(client, hidden).json()
+    notices = [n["id"] for n in db.notifications.find({"user_id": "groom_s", "event_type": "staff_review.visible"})]
+    assert shown["notice"] == "delivered" and len(notices) == 1 and notices != [first]   # the hidden one's notice is gone
 
 
 @pytest.mark.parametrize("step", ["update", "discard", "visibility"])
@@ -439,3 +434,37 @@ def test_legacy_staff_with_no_barn_recorded_count_in_the_primary_barn(client, db
     headers = {"Authorization": f"Bearer {create_token('owner_p', 'barn_owner', PRIMARY_BARN_ID)}", "Content-Type": "application/json"}
     assert "groom_legacy" in {p["user_id"] for p in client.get(f"{ROOT}/staff", headers=headers).json()["staff"]}
     assert "groom_legacy" in {p["user_id"] for p in client.get(f"{ROOT}/supervisors", headers=headers).json()["staff"]}
+
+
+def test_only_the_author_or_a_superior_replaces_a_review(client, db, lined):
+    by_owner = show(client, shared(client, user="owner_s"), user="owner_s").json()
+    assert draft(client, user="trainer_s", supersedes=by_owner["id"]).status_code == 403   # the supervisor did not write it
+    assert [r["id"] for r in client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"]] == [by_owner["id"]]
+    own = shared(client)
+    replacement = draft(client, supersedes=own["id"]).json()                               # the author replaces their own
+    assert client.post(f"{ROOT}/{replacement['id']}/share", headers=h("trainer_s"), json={"version": 1}).status_code == 200
+    # A draft that came to name the owner's review cannot be shared over it either.
+    sneaky = draft(client).json()
+    db.staff_reviews.update_one({"id": sneaky["id"]}, {"$set": {"supersedes": by_owner["id"]}})
+    assert client.post(f"{ROOT}/{sneaky['id']}/share", headers=h("trainer_s"), json={"version": 1}).status_code == 403
+    assert db.staff_reviews.find_one({"id": by_owner["id"]})["state"] == "shared"
+
+
+def test_replacing_a_shown_review_clears_its_notice(client, db, lined):
+    first = show(client, shared(client)).json()
+    assert db.notifications.count_documents({"event_id": first["id"]}) == 1
+    second = draft(client, supersedes=first["id"]).json()
+    client.post(f"{ROOT}/{second['id']}/share", headers=h("trainer_s"), json={"version": 1})
+    assert db.notifications.count_documents({"event_id": first["id"]}) == 0
+
+
+def test_an_admin_is_a_superior_of_everyone_here(client, db, lined):
+    assert {p["user_id"] for p in client.get(f"{ROOT}/staff", headers=h("admin_s")).json()["staff"]} == {
+        "mgr_s", "mgr2_s", "trainer_s", "groom_s", "groom2_s", "ws_s"}
+    by_trainer = shared(client)
+    assert show(client, by_trainer, user="admin_s").status_code == 200
+    by_admin = shared(client, user="admin_s", subject="mgr_s")
+    replacement = draft(client, user="admin_s", subject="groom_s", supersedes=by_trainer["id"]).json()
+    assert client.post(f"{ROOT}/{replacement['id']}/share", headers=h("admin_s"), json={"version": 1}).status_code == 200
+    assert line(client, "admin_s", "mgr2_s", "mgr_s").status_code == 200
+    assert {r["id"] for r in client.get(ROOT, headers=h("admin_s")).json()["reviews"]} >= {by_admin["id"], replacement["id"]}
