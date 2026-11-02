@@ -95,7 +95,7 @@ export const ROLE_NORTH_STAR = {
   },
   serviceProvider: {
     eyebrow: "Your visits",
-    title: "Scoped Visit Context",
+    title: "Shared Horses and Visits",
     changed: "The horses shared with you, your visit notes, vet and farrier records, and appointment details.",
     decision: "Your notes and outcomes are reviewed before owners or staff see them more widely.",
     safe: "Your access covers your own visits. Barn management, billing and owner records stay with the barn.",
