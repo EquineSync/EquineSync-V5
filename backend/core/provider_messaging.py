@@ -82,6 +82,12 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
             student_profile_ids=v11_gate.get("student_profile_ids") or [])
         raise HTTPException(status_code=403, detail=detail)
     doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=actor, message=doc, request=request)
+    if (doc.get("minor_recipient_policy") or {}).get("addressee_withheld") and not doc.get("to_user_id"):
+        # HLF-115: everyone it was addressed to is withheld from this student's
+        # messages. Refused without saying why: the report behind it is protected.
+        raise HTTPException(status_code=422, detail={
+            "code": "NO_ELIGIBLE_RECIPIENT",
+            "message": "No one you chose can receive this message. Choose another recipient."})
     if recipient_policy:
         await audit.record(
             action="minor_communication.recipients_adjusted", user=user, request=request,

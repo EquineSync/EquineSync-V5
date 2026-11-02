@@ -597,6 +597,13 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
             "role": "sender" if is_sender else "recipient",
             "guardian_user_ids": _clean_ids(item.get("guardian_user_ids")),
         })
+    # HLF-115: a withheld guardian is not the addressee either (they were only
+    # dropped from the participants and guardians). The message goes to the
+    # first other person it still names; with nobody left the send is refused
+    # (compose_message), never left unaddressed, which would reach the barn.
+    addressee_withheld = bool(to_user_id) and to_user_id in withheld_guardians
+    if addressee_withheld:
+        to_user_id = next((p for p in participants if p != sender and p not in held), None)
     strictest = max((a["rule"] for a in applied if a["role"] == "recipient"), key=_RULE_RANK.get,
                     default=RULE_GUARDIAN_COPY)
     doc["participant_user_ids"] = participants
@@ -610,6 +617,8 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
         "guardian_copies_added": added,
         "guardian_notice_exceptions": withheld_guardians,
     }
+    if addressee_withheld:
+        doc["minor_recipient_policy"]["addressee_withheld"] = True
     summary = {
         "policy_version": RECIPIENT_POLICY_VERSION,
         "recipient_rule": strictest,

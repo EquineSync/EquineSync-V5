@@ -1,0 +1,73 @@
+"""HLF-115: a withheld guardian is never a message's addressee.
+
+The recipient rules drop a guardian under an open protected report about
+the student from the participants and guardians; the addressee goes the same
+way. The message is re-addressed to the next person it still names, and with
+nobody left the send is refused, never stored unaddressed (an unaddressed
+message reaches everyone in the barn). The refusal does not say why.
+"""
+import asyncio
+import uuid
+
+import pytest
+from fastapi import HTTPException
+
+from core import minor_communication as mc
+from core.mongo import mongo_client_kwargs
+
+
+def withheld_item(minor="kid", rule=None, guardians=(), withheld=("g",)):
+    return {"user_id": minor, "student_profile_id": "sp-" + minor, "minor_status": "under_13",
+            "rule": rule or mc.RULE_GUARDIAN_ONLY, "guardian_user_ids": list(guardians),
+            "withheld_guardian_user_ids": list(withheld)}
+
+
+def test_the_addressee_moves_to_the_next_person_still_named():
+    doc, _ = mc.apply_minor_recipient_rules(
+        {"to_user_id": "g", "participant_user_ids": ["g", "kid", "other-guardian"]},
+        [withheld_item(guardians=["other-guardian"])], sender_user_id="trainer")
+    assert doc["to_user_id"] == "other-guardian"
+    assert "g" not in doc["participant_user_ids"] + doc["guardian_user_ids"]
+    assert doc["minor_recipient_policy"]["addressee_withheld"] is True
+
+
+def test_with_nobody_left_there_is_no_addressee_and_the_policy_says_so():
+    doc, _ = mc.apply_minor_recipient_rules({"to_user_id": "g", "participant_user_ids": ["g", "kid"]},
+                                            [withheld_item()], sender_user_id="trainer")
+    assert doc["to_user_id"] is None and doc["participant_user_ids"] == []
+    assert doc["minor_recipient_policy"]["addressee_withheld"] is True
+
+
+def test_an_addressee_who_is_not_withheld_is_untouched():
+    doc, _ = mc.apply_minor_recipient_rules({"to_user_id": "parent", "participant_user_ids": ["parent", "kid"]},
+                                            [withheld_item(guardians=["parent"])], sender_user_id="trainer")
+    assert doc["to_user_id"] == "parent" and "addressee_withheld" not in doc["minor_recipient_policy"]
+
+
+def test_compose_refuses_a_message_left_with_nobody_and_stores_nothing(mongo_url, _require_mongo, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import provider_messaging as pm
+
+    async def no_audit(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", no_audit)
+
+    async def rules(*, db, actor_user, message, request=None):
+        return mc.apply_minor_recipient_rules(message, [withheld_item()], sender_user_id=actor_user["id"])
+    monkeypatch.setattr(pm, "apply_message_minor_recipient_rules", rules)
+
+    async def go():
+        client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+        db = client["es_withheld_addressee_" + uuid.uuid4().hex]
+        try:
+            trainer = {"id": "trainer", "role": "trainer", "barn_id": "b", "full_name": "Tess"}
+            with pytest.raises(HTTPException) as refused:
+                await pm.compose_message(db, trainer, {"to_user_id": "g", "participant_user_ids": ["g"], "subject": "S", "body": "B"},
+                                         None, new_id=lambda: "m-none")
+            assert refused.value.status_code == 422 and refused.value.detail["code"] == "NO_ELIGIBLE_RECIPIENT"
+            assert "report" not in str(refused.value.detail).lower() and "withheld" not in str(refused.value.detail).lower()
+            assert await db.messages.count_documents({}) == 0 and await db.task_events.count_documents({}) == 0
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(go())

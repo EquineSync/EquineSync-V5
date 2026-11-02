@@ -123,6 +123,31 @@ def test_protected_report_is_read_by_leads_only_never_its_subject_and_withholds_
     assert set(db.messages.find_one({"id": after.json()["id"]}).get("guardian_user_ids") or []) == {"e5_parent", "e5_parent2"}
 
 
+def test_a_withheld_guardian_is_never_the_addressee_and_gets_no_notice(client, isolated_app_database):
+    """HLF-115: a guardian under an open protected report about the student was
+    dropped from participants and guardians but kept as to_user_id, so a
+    message addressed to them still reached them. Now it goes to the next
+    person it names, and they get no notice."""
+    db = isolated_app_database
+    _seed(db); _student(db)
+    admin, groom = _headers("e5_admin", "admin"), _headers("e5_groom", "groom")
+    for gid in ("e5_parent", "e5_parent2"):
+        r = client.post("/api/student-profiles/stu_teen/guardian-links", headers=admin, json={"guardian_user_id": gid, "relationship": "parent", "is_primary": gid == "e5_parent"})
+        assert r.status_code in (200, 201), r.text
+    opened = client.post("/api/safeguarding/reports", headers=groom, json={"details": "Pat Parent shouted at Tina after the lesson and grabbed her arm in the aisle.", "about_user_id": "e5_parent", "student_profile_id": "stu_teen"})
+    assert opened.status_code == 201, opened.text
+    sent = client.post("/api/messages", headers=admin, json={"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_parent", "student_profile_id": "stu_teen",
+                                                             "participant_user_ids": ["e5_parent", "e5_teen", "e5_parent2"], "guardian_user_ids": ["e5_parent", "e5_parent2"], "visibility": "staff_only"})
+    assert sent.status_code == 200, sent.text
+    row = db.messages.find_one({"id": sent.json()["id"]})
+    assert row["to_user_id"] == "e5_teen" and row["minor_recipient_policy"]["addressee_withheld"] is True
+    assert "e5_parent" not in (row.get("participant_user_ids") or []) + (row.get("guardian_user_ids") or []) + [row["to_user_id"]]
+    assert sent.json()["to_user_id"] == "e5_teen"
+    assert db.notifications.count_documents({"user_id": "e5_parent", "event_type": "message.received"}) == 0
+    assert db.notifications.count_documents({"user_id": "e5_teen", "event_type": "message.received"}) == 0   # a minor never has an inbox notice
+    assert db.notifications.count_documents({"user_id": "e5_parent2", "event_type": "message.received"}) == 1
+
+
 def test_emergency_vet_authorization_is_the_owners_and_staff_read_it(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
