@@ -33,7 +33,7 @@ import logging
 import os
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import HTTPException
@@ -393,6 +393,18 @@ async def _note_request(db, gid: str, n: int, request_id: str) -> None:
                                     {"$set": {"pending_send.request_id": request_id}})
 
 
+def _check_respond_by(value: Any, max_days: int) -> None:
+    """Providers' rule for a reply date (a time with an offset, from now to ``max_days`` away), checked before a
+    send is reserved, so a reservation never waits on a date Providers would refuse."""
+    try:
+        parsed = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        parsed = None
+    now = _now()
+    if not parsed or parsed.tzinfo is None or parsed <= now or parsed > now + timedelta(days=max_days):
+        raise _bad(f"respond_by is a time with an offset, from now to {max_days} days away.")
+
+
 def _used_up(made: Dict[str, Any]) -> bool:
     """A request that is neither open nor planned (withdrawn, declined, past its reply date): nothing to record."""
     return made.get("status") != "open" and not made.get("visit_id")
@@ -462,13 +474,25 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
         except HTTPException:
             respond_by = (pending.get("request") or {}).get("respond_by")
             try:
-                over = bool(respond_by) and datetime.fromisoformat(respond_by) <= _now()
+                over = datetime.fromisoformat(respond_by) <= _now()
             except (TypeError, ValueError):
-                over = True   # never a valid reply date, so Providers never made it
+                over = True   # never a valid reply date (checked before reserving), so never made
             if not over:
                 raise _bad("A send is still being finished; try again shortly, or after its reply date.", 409,
                            "group_visit_send_unsettled")
-            made = None
+            # Past its reply date an open request has lapsed, but one the provider accepted stands, and Care cannot
+            # find it without its id. The attempt is kept on the row for management to check with the provider,
+            # never silently dropped, and the group carries on.
+            await db[COLLECTION].update_one(
+                {"id": row["id"], "pending_send.version": n},
+                {"$set": {"pending_send": None},
+                 "$push": {"unsettled_sends": {"version": n, "operation_id": pending["request"].get("operation_id"),
+                                               "horse_ids": pending["request"].get("horse_ids"),
+                                               "noted_at": _now().isoformat()},
+                           "history": _change(user, "send_unconfirmed", None,
+                                              {"version": n,
+                                               "operation_id": pending["request"].get("operation_id")})}})
+            return await _load(db, barn_id, row["id"])
     if not made or _used_up(made):
         await _clear_pending(db, row["id"], n)
         return await _load(db, barn_id, row["id"])
@@ -529,6 +553,7 @@ async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str,
     entry = {"version": n, "request_id": None, "sent_at": _now().isoformat(), "sent_by": user.get("id"),
              "horse_ids": to_send, "not_sent": not_sent, **_snapshot(row)}
     earlier = row["request_id"] if is_open else None
+    _check_respond_by((body or {}).get("respond_by"), pvr.MAX_RESPOND_DAYS)   # before anything is reserved
     reserved = await db[COLLECTION].update_one(   # one send at a time; the version edits compare stays put
         {"id": row["id"], "version": row["version"], "pending_send": None},
         {"$set": {"pending_send": {"version": n, "request": request, "entry": entry, "earlier": earlier}},

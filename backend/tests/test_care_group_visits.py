@@ -534,6 +534,39 @@ def test_a_send_stopped_before_its_request_id_was_kept_waits_for_a_manager_provi
     run(db, steps)
 
 
+def test_a_reply_date_providers_would_refuse_is_refused_before_anything_is_reserved(on, db):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1")
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=400)})
+        assert r.status_code == 422
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert not row.get("pending_send") and not row.get("op_seq")
+        assert await mdb.provider_visit_requests.count_documents({}) == 0
+    run(db, steps)
+
+
+def test_an_unconfirmed_send_past_its_reply_date_is_kept_on_the_row_and_the_group_carries_on(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h3")
+
+        async def restart(*_a, **_k):
+            raise RuntimeError("worker restarted")
+        monkeypatch.setattr(gv, "_note_request", restart)
+        with pytest.raises(RuntimeError):
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        monkeypatch.undo()
+        monkeypatch.setenv(gv.ENV, "1")
+        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+        await mdb.care_group_visits.update_one({"id": gid}, {"$set": {"pending_send.request.respond_by":
+                                                                      earlier(hours=1)}})
+        r = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert r.status_code == 200 and r.json()["group_visit"]["status"] == "cancelled"
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["pending_send"] is None and row["unsettled_sends"][0]["operation_id"] == f"cgv-{gid}-v1"
+        assert "send_unconfirmed" in [h["action"] for h in row["history"]]
+    run(db, steps)
+
+
 def test_order_alone_replays_and_a_grant_given_since_prompts_a_resend(on, db):
     async def steps(as_, mdb):
         gid = await _group(as_, "gv-h1", "gv-h2", "gv-h4")
