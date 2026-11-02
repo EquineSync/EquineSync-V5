@@ -679,7 +679,7 @@ async def apply_message_minor_recipient_rules(*, db: Any, actor_user: Dict[str, 
     if named:
         from core.safeguarding import guardian_notice_exceptions
         for sid in named:
-            student = await db.student_profiles.find_one({"id": sid}, {"_id": 0})
+            student = await _student_from_profile_id(db, barn_id=barn_id, student_id=sid)
             if not student or recipient_rule_for(minor_status_for_student(student)) == RULE_DIRECT:
                 continue
             named_minor = True
