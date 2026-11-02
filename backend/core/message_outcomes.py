@@ -29,10 +29,10 @@ live in the horse's barn) and the barn's management (who read the barn's
 whole inbox) read these through GET /messages/{id}/outcomes, with counts kept
 per state and an action for every recipient the message did not reach. A
 message with no named recipients says what it was (sent barn-wide, to a role,
-a reply) rather than claiming outcomes were lost. Rows carry no user ids, and
-a guardian the rules copied in is named only to management: the sender did
-not name them, and the link between a guardian and a child stays private
-(core/minor_communication's response projection).
+a reply) rather than claiming outcomes were lost. Rows carry no user ids. A
+guardian the rules copied in is named to the sender too (founder, 2 Nov
+2026, ~13:05Z: "Show the name"); ``guardian_copy`` records that they were
+added by the rules.
 """
 from __future__ import annotations
 
@@ -141,15 +141,12 @@ def _scope(message: Dict[str, Any], recorded: bool) -> str:
     return "not_recorded"
 
 
-async def view(db, message: Dict[str, Any], *, management: bool = False) -> Dict[str, Any]:
+async def view(db, message: Dict[str, Any]) -> Dict[str, Any]:
     """The per-recipient outcomes of one message, for its sender or management."""
     from core.participant_inbox import safe_name
     rows = await db[COLLECTION].find({"message_id": message["id"]}, {"_id": 0}).to_list(None)
     names = {u["id"]: safe_name(u.get("full_name")) for u in await db.users.find(
         {"id": {"$in": [r["recipient_user_id"] for r in rows]}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(None)}
-    for row in rows:
-        if row.get("guardian_copy") and not management:
-            names[row["recipient_user_id"]] = "A guardian"
     recipients: List[Dict[str, Any]] = []
     counts = {"recipients": 0, "available": 0, "not_available": 0, "guardian_instead": 0,
               "notified": 0, "not_notified": 0, "acknowledged": 0}
@@ -195,4 +192,4 @@ def register_routes(router, db, get_current_user) -> None:
         management = barn_scope.is_barn_management(user) and in_barn
         if not (sender or management):
             raise unavailable
-        return JSONResponse(await view(db, row, management=management), headers=PRIVATE)
+        return JSONResponse(await view(db, row), headers=PRIVATE)

@@ -186,7 +186,8 @@ def test_a_reply_says_it_is_a_reply(on_mongo):
     on_mongo(scenario)
 
 
-def test_a_guardian_the_rules_copied_in_is_named_only_to_management(on_mongo):
+def test_a_guardian_the_rules_copied_in_is_named_to_the_sender_and_management(on_mongo):
+    """Founder, 2 Nov 2026 ~13:05Z: "Show the name"."""
     async def scenario(db, get):
         await db.users.insert_one({"id": "dad", "role": "parent", "barn_id": BARN, "full_name": "Dad", "email": "dad@example.invalid",
                                    "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
@@ -201,7 +202,7 @@ def test_a_guardian_the_rules_copied_in_is_named_only_to_management(on_mongo):
         assert stored and stored["guardian_copy"] is True
         sender_names = [r["name"] for r in (await get(TRAINER, "m-copy")).json()["recipients"]]
         manager_names = [r["name"] for r in (await get(MANAGER, "m-copy")).json()["recipients"]]
-        assert "Dad" not in sender_names and "A guardian" in sender_names
+        assert "Dad" in sender_names and "A guardian" not in sender_names
         assert "Dad" in manager_names
     on_mongo(scenario)
 
