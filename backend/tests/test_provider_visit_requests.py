@@ -753,3 +753,26 @@ def test_only_the_barns_current_management_looks_up_its_operation(client, isolat
             assert exc.status_code == 422
         else:
             raise AssertionError(f"{bad!r} was accepted")
+def test_a_visit_a_request_planned_names_its_request_for_the_owner_and_the_barn(client, isolated_app_database,
+                                                                                 enabled):
+    seed(isolated_app_database)
+    rid = ask(client).json()["id"]
+    vid = accept(client, rid).json()["visit_id"]
+    for uid in (OWNER1, MANAGER):          # the owner side and the barn's management read the horse's visits
+        items = client.get("/api/horses/vq-h1/provider-visits", headers=h(uid)).json()["items"]
+        assert next(i for i in items if i["id"] == vid)["request_id"] == rid, uid
+
+
+def test_a_visit_the_provider_planned_under_a_requests_operation_id_names_no_request(client, isolated_app_database,
+                                                                                     enabled):
+    seed(isolated_app_database)
+    other = ask(client, OWNER2, horses=("vq-h2",)).json()["id"]        # an open request, never accepted
+    timing = {"mode": "exact", "at": later(days=4)}
+    forged = client.post("/api/service-provider/visits", headers=h(VET), json={
+        "horse_ids": ["vq-h2"], "category": "vet", "service": "Check", "timing": timing,
+        "operation_id": f"visit-request-{other}"})                   # the provider chooses a direct visit's id
+    plain = client.post("/api/service-provider/visits", headers=h(VET), json={
+        "horse_ids": ["vq-h2"], "category": "vet", "service": "Check", "timing": timing})
+    assert forged.status_code == 201 and plain.status_code == 201, (forged.text, plain.text)
+    items = client.get("/api/horses/vq-h2/provider-visits", headers=h(OWNER2)).json()["items"]
+    assert {i["id"]: i["request_id"] for i in items} == {forged.json()["id"]: None, plain.json()["id"]: None}
