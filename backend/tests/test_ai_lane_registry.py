@@ -219,9 +219,9 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
         assert len(values) == 4 and len(set(values)) == 1, (setting, values)
     # -sdk would force the embedded watch onto the iOS SDK and fail its icon catalog: the repo's builds use -destination.
     repo = root.parent
-    for path in (".github/workflows/native-builds.yml", "docs/MOBILE_BUILD_RUNBOOK.md"):
+    for path in (".github/workflows/native-builds.yml", "docs/MOBILE_BUILD_RUNBOOK.md", ".github/workflows/ios-testflight.yml"):
         text = (repo / path).read_text()
-        assert "-scheme App" in text and "generic/platform=iOS Simulator" in text, path
+        assert "-scheme App" in text and "generic/platform=iOS" in text, path
         assert not re.search(r"(?<!`)-sdk\s+\S*iphone", text), path  # a backticked mention in prose is fine
     assert project.count("INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.equinesync.app;") == 2
     assert project.count("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;") == 4  # iPhone and watch, Debug and Release
