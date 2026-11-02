@@ -281,6 +281,53 @@ def test_a_held_version_superseded_by_a_told_correction_is_closed_not_sent(clien
     assert held["released_at"] and held["outcome"] == "superseded"
 
 
+def test_a_later_correction_never_told_is_the_one_sent_when_the_held_row_is_released(client, family, monkeypatch):
+    from core import rider_assessments
+    row = ok(record(client, "fam-unt-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    v2 = ok(base.correct(client, row, "fam-unt-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    real_hold = rider_assessments._hold
+
+    async def lost(*args, **kwargs):  # v3's hold never lands (a failed notice step, no retry)
+        return False
+    monkeypatch.setattr(rider_assessments, "_hold", lost)
+    v3 = ok(base.correct(client, v2, "fam-unt-3", user="manager_ra", reason="Lost", ratings=rate(3, "not_shown")))
+    monkeypatch.setattr(rider_assessments, "_hold", real_hold)
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    told = [n["event_id"] for n in _notices(family) if n["event_id"] in (v2["id"], v3["id"])]
+    assert told == [v3["id"]] and _held(family)[0]["outcome"] == "superseded"  # the current record, told once
+
+
+def test_a_release_that_still_reaches_no_one_writes_no_skip_audit_per_read(client, family):
+    row = ok(record(client, "fam-quiet-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-quiet-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "suspended"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    skips = lambda: family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_skipped",  # noqa: E731
+                                                      "resource_id": fixed["id"]})
+    before = skips()
+    for _ in range(2):
+        ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert skips() == before and _held(family)[0]["released_at"] is None  # still waits, quietly
+
+
+def test_a_held_notice_is_sent_when_an_archived_profile_is_made_current_and_a_reopened_row_drops_its_outcome(client, family):
+    row = ok(record(client, "fam-arch-1", rider="r_minor", user="manager_ra"))
+    family.student_profiles.update_one({"id": "s_minor"}, {"$set": {"status": "archived"}})
+    fixed = ok(base.correct(client, row, "fam-arch-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    assert fixed["guardian_link_lapsed"] is True and _held(family)
+    made = client.patch("/api/student-profiles/s_minor/status", headers=fh("manager_ra"), json={"status": "draft"})
+    assert made.status_code == 200, made.text
+    assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]
+    assert _held(family)[0]["outcome"] == "sent"
+    _lapse(family)
+    ok(base.correct(client, fixed, "fam-arch-3", user="manager_ra", reason="Again", ratings=rate(3, "not_shown")))
+    reopened = _held(family)[0]
+    assert reopened["released_at"] is None and "outcome" not in reopened
+
+
 def test_a_held_notice_for_a_rider_who_is_now_an_adult_is_closed(client, family):
     row = ok(record(client, "fam-adult-1", rider="r_minor", user="manager_ra"))
     _lapse(family)

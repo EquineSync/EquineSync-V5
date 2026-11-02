@@ -668,6 +668,7 @@ async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
             {"_id": lineage, "version": {"$lt": version}},
             {"$set": {"assessment_id": signed["id"], "version": version, "rider_id": rider["id"], "barn_id": rider["barn_id"],
                       "student_profile_id": rider.get("student_profile_id"), "held_at": _te()._now(), "released_at": None},
+             "$unset": {"outcome": ""},  # a row reopened by a later lapse keeps no earlier outcome
              "$setOnInsert": {"id": lineage}},
             upsert=True)
         return bool(result.upserted_id or result.modified_count)
@@ -705,15 +706,15 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None) ->
             signed = await db[ASSESSMENTS].find_one({"id": row["assessment_id"], "barn_id": rider["barn_id"]}, {"_id": 0})
             if not signed:
                 continue
-            latest = await db[ASSESSMENTS].find({"lineage_id": signed["lineage_id"]}, {"_id": 0, "id": 1}).sort(
-                "version", -1).limit(1).to_list(1)
-            if latest and latest[0]["id"] != signed["id"]:  # a later correction was told (or is held) in its place
-                released += await close(row, signed["id"], "superseded")
-                continue
+            latest = await db[ASSESSMENTS].find({"lineage_id": signed["lineage_id"], "barn_id": rider["barn_id"]},
+                                                {"_id": 0}).sort("version", -1).limit(1).to_list(1)
+            # A later correction stands in its place: tell that one (keyed on version and guardian, so a notice
+            # already sent for it is not sent again), never one the guardian could no longer open as current.
+            told = latest[0] if latest and latest[0]["id"] != signed["id"] else signed
             # Not fresh: a retry that still reaches no one writes no new skip audit on every read.
-            out = await notify_guardians(db, actor, view(signed), fresh=False, request=request)
+            out = await notify_guardians(db, actor, view(told), fresh=False, request=request)
             if out.get("notified"):
-                released += await close(row, signed["id"], "sent", out["notified"])
+                released += await close(row, told["id"], "sent" if told is signed else "superseded", out["notified"])
         return released
     except Exception:
         logger.exception("rider %s: held assessment notices not released; the next link change or read retries", rider.get("id"))
