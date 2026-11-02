@@ -107,3 +107,11 @@ def test_the_owner_portal_feeds_use_the_same_horses(db):
     assert asyncio.run(owned("good_pl")) == ["h_pip", "h_rec"]
     assert asyncio.run(owned("rec_pl")) == [] and asyncio.run(owned("susp_pl")) == []
     assert asyncio.run(owned("coown_pl")) == ["h_pip", "h_rec"]  # co-owner of Pip, and the minor's guardian
+
+
+def test_a_disputed_duplicate_link_row_takes_the_parent_off_every_owner_surface(client, db):
+    """Fail closed per guardian and student (lead, 1 Nov 2026): a clean row does not carry a parent past a dispute."""
+    db.guardian_links.insert_one({"id": "gl_good_disputed", "guardian_user_id": "good_pl", "disputed": True, **LINK})
+    assert listed(client, "good_pl") == []
+    assert client.get("/api/horse-ledger/h_pip/owner-summary", headers=h("good_pl")).status_code == 404
+    assert listed(client, "new_pl") == ["h_pip", "h_rec"]  # another guardian's clean link is untouched
