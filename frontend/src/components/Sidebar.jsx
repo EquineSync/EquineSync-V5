@@ -14,6 +14,7 @@ import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
+import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 import ProfileMenu from "./ProfileMenu";
 
@@ -66,6 +67,25 @@ export function withTrainingEvents(sections, available) {
   const found = TRAINING_EVENT_SECTIONS.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
   const at = found === undefined ? 0 : found;
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, TRAINING_EVENTS_ITEM] } : section));
+}
+
+// FF-16-R008: rider assessments, beside the Training Log, shown only where the
+// server's rubric answers: the switch is on and the person is the barn's trainers
+// or management. Only their menus hold the Training Log; staff do not see it
+// (founder, 1 Nov).
+export const RIDER_ASSESSMENTS_ITEM = { to: "/rider-assessments", label: "Rider assessments", icon: "clipboard" };
+const hasTrainingLog = (section) => section.items.some((item) => item.to === "/training");
+
+export function withRiderAssessments(sections, available) {
+  if (!available) return sections;
+  if (sections.some((section) => section.items.some((item) => item.to === RIDER_ASSESSMENTS_ITEM.to))) return sections;
+  const at = sections.findIndex(hasTrainingLog);
+  if (at < 0) return sections;
+  return sections.map((section, i) => {
+    if (i !== at) return section;
+    const after = section.items.findIndex((item) => item.to === "/training") + 1;
+    return { ...section, items: [...section.items.slice(0, after), RIDER_ASSESSMENTS_ITEM, ...section.items.slice(after)] };
+  });
 }
 
 // FF-20: facility maintenance, shown only where the server says it is switched on.
@@ -126,7 +146,9 @@ export default function Sidebar({ onNavigate }) {
   const navSections = getRoleNavigation(user);
   const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
   const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
-  const shownSections = withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled));
+  const riderAssessments = useRiderAssessmentsAvailable(navSections.some(hasTrainingLog));
+  const shownSections = withRiderAssessments(
+    withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments);
   const { pathname } = useLocation();
   // Prefer the most specific destination; aliases of one destination share
   // its first canonical entry rather than claiming several current pages.

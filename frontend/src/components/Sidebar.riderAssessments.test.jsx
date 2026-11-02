@@ -1,0 +1,107 @@
+// FF-16-R008: the Rider assessments menu entry sits beside the Training Log for the barn's
+// trainers and management, and only where the server's rubric answers (switch on).
+import React from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import Sidebar, { RIDER_ASSESSMENTS_ITEM, withRiderAssessments } from "./Sidebar";
+import { resetRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
+import { api } from "../lib/api";
+
+let mockActor;
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockActor }) }));
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
+jest.mock("./ProfileMenu", () => () => <button>Profile</button>);
+jest.mock("./Logo", () => ({ Logo: () => <span>EquineSync</span> }));
+
+const RUBRIC = { rubric_version: "rider-rubric-2026-10-31-v2", disciplines: [] };
+function serve(rubric) {
+  api.get.mockImplementation((url) => {
+    if (url === "/rider-rubric") return rubric === "network" ? Promise.reject(new Error("offline"))
+      : rubric ? Promise.resolve({ data: rubric }) : Promise.reject({ response: { status: 404 } });
+    return Promise.resolve({ data: [] });
+  });
+}
+const draw = () => render(<MemoryRouter initialEntries={["/somewhere-unlisted"]}><Sidebar /></MemoryRouter>);
+const openMenu = () => document.querySelectorAll('button[aria-controls^="nav-section-"][aria-expanded="false"]')
+  .forEach((button) => fireEvent.click(button));
+const asked = () => api.get.mock.calls.filter(([url]) => url === "/rider-rubric").length;
+
+beforeEach(() => { jest.clearAllMocks(); resetRiderAssessmentsAvailable(); window.localStorage.clear(); });
+
+test.each(["admin", "barn_owner", "barn_manager", "trainer"])("%s sees Rider assessments right after the Training Log", async (role) => {
+  mockActor = { id: `synthetic-${role}`, role, barn_id: "barn" };
+  serve(RUBRIC);
+  draw();
+  openMenu();
+  const entry = await screen.findByRole("link", { name: "Rider assessments" });
+  expect(entry).toHaveAttribute("href", "/rider-assessments");
+  const links = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
+  expect(links.filter((href) => href === "/rider-assessments")).toHaveLength(1);
+  expect(links[links.indexOf("/training") + 1]).toBe("/rider-assessments");
+});
+
+test("with the switch off there is no entry, and the rubric is asked once", async () => {
+  mockActor = { id: "synthetic-trainer", role: "trainer", barn_id: "barn" };
+  serve(null);
+  draw();
+  openMenu();
+  await waitFor(() => expect(asked()).toBe(1));
+  await screen.findByRole("link", { name: "Training Log" });
+  expect(screen.queryByRole("link", { name: "Rider assessments" })).not.toBeInTheDocument();
+});
+
+test("an answer without a rubric is not a switch that is on", async () => {
+  mockActor = { id: "synthetic-trainer", role: "trainer", barn_id: "barn" };
+  serve({});
+  draw();
+  openMenu();
+  await waitFor(() => expect(asked()).toBe(1));
+  expect(screen.queryByRole("link", { name: "Rider assessments" })).not.toBeInTheDocument();
+});
+
+test.each(["groom", "working_student", "horse_owner", "parent", "rider", "veterinarian"])("%s never sees it and never asks", async (role) => {
+  mockActor = { id: `synthetic-${role}`, role, barn_id: "barn" };
+  serve(RUBRIC);
+  draw();
+  openMenu();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(asked()).toBe(0);
+  expect(screen.queryByRole("link", { name: "Rider assessments", hidden: true })).not.toBeInTheDocument();
+});
+
+test("a platform admin outside a barn's menu never asks", async () => {
+  mockActor = { id: "synthetic-platform", role: "admin", platform_role: "super_admin" };
+  serve(RUBRIC);
+  draw();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(asked()).toBe(0);
+  expect(screen.queryByRole("link", { name: "Rider assessments", hidden: true })).not.toBeInTheDocument();
+});
+
+test("a network failure is asked again on the next mount, not remembered", async () => {
+  mockActor = { id: "synthetic-trainer", role: "trainer", barn_id: "barn" };
+  serve("network");
+  const first = draw();
+  await waitFor(() => expect(asked()).toBe(1));
+  first.unmount();
+  serve(RUBRIC);
+  draw();
+  openMenu();
+  expect(await screen.findByRole("link", { name: "Rider assessments" })).toBeInTheDocument();
+  expect(asked()).toBe(2);
+});
+
+test("the entry goes into the first section with a Training Log, once", () => {
+  const sections = [
+    { label: "Daily", items: [{ to: "/today", label: "Today" }] },
+    { label: "Trainer", items: [{ to: "/lessons", label: "Lessons" }, { to: "/training", label: "Training Log" }, { to: "/riders", label: "Riders" }] },
+    { label: "Program", items: [{ to: "/training", label: "Training Log" }] },
+  ];
+  const shown = withRiderAssessments(sections, true);
+  expect(shown[1].items.map((item) => item.to)).toEqual(["/lessons", "/training", "/rider-assessments", "/riders"]);
+  expect(shown[2]).toBe(sections[2]);
+  expect(withRiderAssessments(shown, true)).toBe(shown);  // already there
+  expect(withRiderAssessments(sections, false)).toBe(sections);
+  expect(withRiderAssessments([sections[0]], true)).toEqual([sections[0]]);  // no Training Log, no entry
+  expect(RIDER_ASSESSMENTS_ITEM).toEqual({ to: "/rider-assessments", label: "Rider assessments", icon: "clipboard" });
+});
