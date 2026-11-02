@@ -96,7 +96,7 @@ export const ROLE_NORTH_STAR = {
   },
   serviceProvider: {
     eyebrow: "Provider North Star",
-    title: "Scoped Visit Context",
+    title: "Shared Horses and Visits",
     status: "gated-provider-access",
     changed: "Shared horses, visit notes, vet/farrier records, and appointment context are limited to explicit grants.",
     decision: "Provider notes and outcomes require review before broader owner or staff visibility.",
