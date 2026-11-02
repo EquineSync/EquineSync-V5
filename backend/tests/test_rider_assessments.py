@@ -394,12 +394,14 @@ def test_anyone_who_pays_for_the_rider_never_assesses_them(client, db):
     n = iter(range(100))
 
     def blocked(user):  # 403 refused as family; anything else must be a signed record (200), never another error
-        status = record(client, f"ra-pay-{next(n)}", user=user).status_code
-        assert status in (200, 403), status
-        return status == 403
+        response = record(client, f"ra-pay-{next(n)}", user=user)
+        assert response.status_code in (200, 403), response.status_code
+        if response.status_code == 403:
+            assert "anyone who pays for them" in str(response.json().get("detail")), response.json()
+        return response.status_code == 403
     db.billing_responsibilities.insert_one({"id": "br_1", "barn_id": BARN, "payer_user_id": "manager_ra", "rider_id": "r_adult",
-                                            "status": "active"})
-    assert blocked("manager_ra")
+                                            "status": "active", "effective_through": None})
+    assert blocked("manager_ra")  # open-ended, as the route stores it
     for change in ({"status": "revoked"}, {"status": "active", "effective_through": "2020-01-01"},
                    {"effective_through": None, "barn_id": "barn_ra_other"}, {"barn_id": BARN, "rider_id": "r_minor"}):
         db.billing_responsibilities.update_one({"id": "br_1"}, {"$set": change})
@@ -430,5 +432,7 @@ def test_anyone_who_pays_for_the_rider_never_assesses_them(client, db):
     for status in ("failed", "refunded", "depleted"):
         db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"status": status}})
         assert not blocked("owner_ra"), status
-    db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"status": "pending", "rider_id": "r_minor"}})
+    db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"status": "pending"}})
+    assert blocked("owner_ra")  # a checkout still pending
+    db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"rider_id": "r_minor"}})
     assert not blocked("owner_ra")  # a package for another rider

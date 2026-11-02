@@ -76,7 +76,7 @@ async def _basis(db, user, rider: Dict[str, Any]) -> str:
     if is_platform_admin(user):
         raise HTTPException(403, "Platform admins do not assess riders.")
     if await _is_family(db, user, rider):
-        raise HTTPException(403, "A rider is not assessed by their own login, their guardian or the account that pays.")
+        raise HTTPException(403, "A rider is not assessed by their own login, their guardian or anyone who pays for them.")
     if can(user, "barn:manage"):
         return MANAGEMENT
     if (user.get("role") or "").strip().lower() == "trainer" and can(user, "training:write"):
