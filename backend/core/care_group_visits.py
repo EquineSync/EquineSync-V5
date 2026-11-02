@@ -459,7 +459,8 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
     its id was kept asks Providers again under its own operation id, which returns the one made or makes it now.
     It is then recorded like any send. A request already withdrawn or closed is used up and the reservation is
     cleared. If Providers refuses the replay (it checks who is asking before it finds the operation), the
-    reservation stays and the group waits, since a request may still be open, until its reply date has passed."""
+    reservation stays and the group waits, since a request may still be open, until its reply date has passed; it
+    then moves to ``unsettled_sends`` for management to check with the provider, and the group carries on."""
     from core import provider_visit_requests as pvr
     pending = row.get("pending_send")
     if not pending:
