@@ -786,16 +786,22 @@ async def release_held_notices_for_guardian(db, actor, guardian_user_id: str, re
             return 0
         links = await db.guardian_links.find({"guardian_user_id": guardian_user_id, "status": "active"},
                                              {"_id": 0, "barn_id": 1, "student_profile_id": 1}).to_list(200)
-        # A link with no barn never stands (guardian_link_stands checks barn provenance), so it can tell no one.
-        students = {(link["barn_id"], link["student_profile_id"]) for link in links
-                    if link.get("barn_id") and link.get("student_profile_id")}
+        students = set()
+        for link in links:
+            sid, barn = link.get("student_profile_id"), link.get("barn_id")
+            if sid and not barn:
+                # A legacy link with no barn may still stand (minor_safety._legacy_link_barn_proven); the student's
+                # own barn is where its riders and held notices are, and guardian_link_stands decides the rest.
+                barn = ((await db.student_profiles.find_one({"id": sid}, {"_id": 0, "barn_id": 1})) or {}).get("barn_id")
+            if sid and barn:
+                students.add((str(barn), str(sid)))
+        total = 0
+        for barn, sid in sorted(students):
+            total += await release_held_notices_for_student(db, actor, barn, sid, request=request)
+        return total
     except Exception:
         logger.exception("guardian %s: held assessment notices not looked at again", guardian_user_id)
         return 0
-    total = 0
-    for barn, sid in sorted(students):
-        total += await release_held_notices_for_student(db, actor, barn, sid, request=request)
-    return total
 
 
 async def release_held_notices_for_student(db, user, barn_id: str, student_profile_id: str, request=None) -> int:

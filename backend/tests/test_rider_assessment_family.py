@@ -310,8 +310,8 @@ def test_a_reinstated_guardian_is_told_once_their_account_is_active(client, fami
         async def go():
             c = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
             try:
-                return await rider_assessments.release_held_notices_for_guardian(
-                    c[family.name], {"id": "platform_ra", "barn_id": BARN, "role": "barn_manager"}, guardian)
+                return await rider_assessments.release_held_notices_for_guardian(  # the reactivating platform admin
+                    c[family.name], {"id": "platform_ra", "role": "admin", "platform_role": "super_admin"}, guardian)
             finally:
                 c.close()
         return asyncio.run(go())
@@ -325,8 +325,8 @@ def test_a_reinstated_guardian_is_told_once_their_account_is_active(client, fami
     assert release() == 0 and fixed["id"] not in {n["event_id"] for n in _notices(family)}  # still suspended: nothing
     family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "active"}})  # reactivated
     family.guardian_links.update_one({"id": "gl"}, {"$unset": {"barn_id": ""}})
-    assert release() == 0  # a link with no barn never stands, so it tells no one
-    family.guardian_links.update_one({"id": "gl"}, {"$set": {"barn_id": BARN}})
+    assert release() == 0  # a link with no barn and no proof of its barn never stands, so it tells no one
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"migration_verified_barn_id": BARN}})  # a proven legacy link
     assert release("stranger_ra") == 0  # someone else's reactivation never releases this student's notices
     assert fixed["id"] not in {n["event_id"] for n in _notices(family)}
     assert release() == 1
