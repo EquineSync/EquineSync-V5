@@ -732,17 +732,20 @@ def test_only_the_barns_current_management_looks_up_its_operation(client, isolat
     assert ask(client, OWNER1, operation_id="cgv-owners-01", preferred_timing=timing).status_code == 201
     manager = {"id": MANAGER, "role": "barn_manager", "barn_id": BARN}
     assert by_operation(db, manager, BARN, "cgv-owners-01") is None     # an owner's request is not the barn's
-    ask(client, MANAGER, operation_id="cgv-barns-01", preferred_timing=timing, source=GROUP)
-    for who, barn in (({"id": OWNER1, "role": "horse_owner", "barn_id": BARN}, BARN),        # an owner
-                      ({"id": OUTSIDER, "role": "barn_manager", "barn_id": OTHER}, BARN),     # another barn's manager
-                      ({"id": MANAGER, "role": "rider", "barn_id": BARN}, BARN),               # left the role
-                      ({"id": OUTSIDER, "role": "barn_manager", "barn_id": OTHER}, OTHER)):   # their own barn: none
+    made = ask(client, MANAGER, operation_id="cgv-barns-01", preferred_timing=timing, source=GROUP)
+    assert made.status_code == 201
+    assert by_operation(db, manager, BARN, "cgv-barns-01")["id"] == made.json()["id"]     # the barn's own: found
+    for who in ({"id": OWNER1, "role": "horse_owner", "barn_id": BARN},        # an owner
+                {"id": OUTSIDER, "role": "barn_manager", "barn_id": OTHER},     # another barn's manager
+                {"id": MANAGER, "role": "rider", "barn_id": BARN}):              # left the role
         try:
-            out = by_operation(db, who, barn, "cgv-barns-01")
+            by_operation(db, who, BARN, "cgv-barns-01")
         except HTTPException as exc:
             assert exc.status_code == 404
         else:
-            assert out is None and barn == OTHER
+            raise AssertionError(f"{who['id']} read the barn's request")
+    outsider = {"id": OUTSIDER, "role": "barn_manager", "barn_id": OTHER}
+    assert by_operation(db, outsider, OTHER, "cgv-barns-01") is None              # their own barn has none
     for bad in ("short", None, "has space in it", "x" * 121):
         try:
             by_operation(db, manager, BARN, bad)
