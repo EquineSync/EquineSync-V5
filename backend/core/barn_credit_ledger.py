@@ -90,7 +90,8 @@ async def _write(db, *, barn_id: str, payer_user_id: str, kind: str, delta: int,
         else:
             await db[WALLETS].update_one(
                 {"_id": wid},
-                {"$inc": {"balance_cents": delta, **({"issued_cents": delta} if kind == "surplus" else {})},
+                {"$inc": {"balance_cents": delta, **({"issued_cents": delta} if kind == "surplus" else {}),
+                          **({"spent_cents": -delta} if kind == "returned" else {})},
                  "$set": {"updated_at": at},
                  "$setOnInsert": {"barn_id": barn_id, "payer_user_id": payer_user_id, "created_at": at}},
                 upsert=True, session=session)
@@ -113,9 +114,11 @@ def _barn_invoice(invoice: Dict[str, Any]) -> None:
         raise HTTPException(409, "Barn credit is held with a barn; a trainer's invoice is not covered")
 
 
-def _recorded(invoice: Dict[str, Any], user_id: str, request_id: str) -> Optional[Dict[str, Any]]:
+def _recorded(invoice: Dict[str, Any], user_id: str, request_id: str, mark: str) -> Optional[Dict[str, Any]]:
+    """The journal entry this request wrote, only if it is the barn credit entry it should be."""
     return next((e for e in (invoice.get("financial_ledger") or {}).get("entries", [])
-                 if e.get("request_id") == request_id and e.get("recorded_by") == user_id), None)
+                 if e.get("request_id") == request_id and e.get("recorded_by") == user_id
+                 and e.get("barn_credit") == mark), None)
 
 
 async def record_overpayment(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dict[str, Any], *,
@@ -127,24 +130,28 @@ async def record_overpayment(db, user: Dict[str, Any], invoice: Dict[str, Any], 
     _barn_invoice(invoice)
     payer = _payer(invoice)
     received = body["amount_received_cents"]
-    prior = _recorded(invoice, user["id"], body["request_id"])
+    prior = _recorded(invoice, user["id"], body["request_id"], "surplus_payment")
     if prior is None:
         owed = remaining_cents(invoice)
         if received <= owed:
             raise HTTPException(422, "That is not more than the invoice owes; record it as a payment")
         result = await record({**{k: body[k] for k in ("request_id", "reason", "evidence_reference", "payment_method",
                                                        "received_date", "confirmed")},
-                               "kind": "external_payment", "amount_cents": owed})
-        prior = _recorded(await current(), user["id"], body["request_id"])
+                               "kind": "external_payment", "amount_cents": owed,
+                               "barn_credit": "surplus_payment", "amount_received_cents": received})
+        prior = _recorded(await current(), user["id"], body["request_id"], "surplus_payment")
         if prior is None:
             raise HTTPException(409, "The payment was not recorded; check the invoice before trying again")
     else:
         result = {"state": "completed", "invoice_id": invoice["id"], "entry_id": prior["id"]}
+    # The amount received is the one recorded with the payment, never a retry's.
+    if prior.get("amount_received_cents") != received:
+        raise HTTPException(409, "This request was recorded with a different amount received")
     excess = received - int(prior["amount_cents"])
     if excess <= 0:
         raise HTTPException(409, "This request was recorded with a different amount received")
     entry = await _write(db, barn_id=invoice["barn_id"], payer_user_id=payer, kind="surplus", delta=excess,
-                         source_ref=f"overpayment:{invoice['barn_id']}:{invoice['id']}:{body['request_id']}",
+                         source_ref=f"overpayment:{invoice['barn_id']}:{invoice['id']}:{user['id']}:{body['request_id']}",
                          at=_now(), actor_id=user["id"], invoice_id=invoice["id"], payment_entry_id=prior["id"],
                          payment_method=body["payment_method"], evidence_reference=body["evidence_reference"],
                          reason=body["reason"])
@@ -159,7 +166,7 @@ async def apply_credit(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
     _barn_invoice(invoice)
     payer = _payer(invoice)
     amount = body["amount_cents"]
-    source_ref = f"apply:{invoice['barn_id']}:{invoice['id']}:{body['request_id']}"
+    source_ref = f"apply:{invoice['barn_id']}:{invoice['id']}:{user['id']}:{body['request_id']}"
     if await db[ENTRIES].find_one({"source_ref": f"{source_ref}:returned"}, {"_id": 1}):
         raise HTTPException(409, "This application was refused and its credit given back; ask again as a new request")
     taken = await db[ENTRIES].find_one({"source_ref": source_ref}, {"_id": 0})
@@ -173,12 +180,17 @@ async def apply_credit(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
     try:
         result = await record({"request_id": body["request_id"], "kind": "credit", "amount_cents": amount,
                                "reason": body["reason"], "evidence_reference": f"barn-credit:{taken['id']}",
-                               "confirmed": True})
-    except HTTPException:
-        # The invoice refused it: the credit goes back, once, unless its entry was in fact written.
-        written = _recorded(await current(), user["id"], body["request_id"])
+                               "confirmed": True, "barn_credit": "applied"})
+    except HTTPException as refused:
+        # The credit goes back only when nothing can still write the entry: never on a busy invoice or
+        # while another request holds its command (a duplicate of this one may be writing it now).
+        from core.invoice_financial_commands import BUSY
+        latest = await current()
+        written = _recorded(latest, user["id"], body["request_id"], "applied")
         if written is not None:
             return {"state": "completed", "invoice_id": invoice["id"], "entry_id": written["id"], "credit": view(taken)}
+        if refused.detail == BUSY or latest.get("financial_command"):
+            raise HTTPException(409, "This invoice is being updated; repeat the same request to finish it") from None
         await _write(db, barn_id=invoice["barn_id"], payer_user_id=payer, kind="returned", delta=amount,
                      source_ref=f"{source_ref}:returned", at=_now(), actor_id=user["id"], invoice_id=invoice["id"])
         raise

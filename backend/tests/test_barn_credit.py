@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from core import barn_credit_ledger as credit
 from core import financial_journal as journal
-from tests.test_financial_allocation_and_disclosure import invoice
+from tests.test_financial_allocation_and_disclosure import body, invoice
 from tests.test_trainer_billing_authority import scenario
 
 
@@ -47,6 +47,16 @@ def test_an_overpayment_settles_the_invoice_and_the_rest_is_the_payers_credit(mo
         assert saved["status"] == "paid" and journal.position(saved)["paid_cents"] == 10000  # only what was owed
         again = await c.post(url, json=_overpay())  # the same request: nothing moves again
         assert again.status_code == 200 and again.json()["credit"]["id"] == done.json()["credit"]["id"]
+        # A retry that names another amount received is refused: the recorded amount stands.
+        assert (await c.post(url, json=_overpay(amount_received_cents=20000))).status_code == 409
+        payment = next(e for e in saved["financial_ledger"]["entries"] if e["id"] == done.json()["entry_id"])
+        assert (payment["barn_credit"], payment["amount_received_cents"]) == ("surplus_payment", 15000)
+        # The payment that created credit is not reversed or returned while that credit stands.
+        adjust = "/api/invoices/invoice/financial-adjustments"
+        for kind in ("reversal", "payment_returned"):
+            refused = await c.post(adjust, json=body(request_id=f"undo-{kind}"[:40], kind=kind, amount_cents=10000,
+                                                     related_entry_id=payment["id"], reason="Check bounced"))
+            assert refused.status_code == 409, (kind, refused.text)
         shown = (await c.get("/api/invoices/invoice/barn-credit")).json()
         assert (shown["payer_user_id"], shown["balance_cents"]) == ("payer", 5000)
         entry = await db[credit.ENTRIES].find_one({"kind": "surplus"})
@@ -69,6 +79,13 @@ def test_credit_pays_down_the_payers_other_invoice_and_survives_a_horse_sale(mon
         assert (await db.invoices.find_one({"id": "second"}))["status"] == "paid"
         assert (await c.post("/api/invoices/second/apply-barn-credit", json=_apply())).status_code == 200  # replay
         assert (await c.get("/api/invoices/invoice/barn-credit")).json()["balance_cents"] == 2000
+        # A credit paid from barn credit is not reversed here either: the wallet would not get it back.
+        applied_entry = (await db.invoices.find_one({"id": "second"}))["financial_ledger"]["entries"][-1]
+        assert applied_entry["barn_credit"] == "applied"
+        undo = await c.post("/api/invoices/second/financial-adjustments",
+                            json=body(request_id="undo-credit", kind="reversal", amount_cents=3000,
+                                      related_entry_id=applied_entry["id"], reason="Applied in error"))
+        assert undo.status_code == 409
         # Another payer's invoice draws on that payer's own credit, which is none.
         assert (await c.post("/api/invoices/theirs/apply-barn-credit", json=_apply(request_id="apply-theirs"))).status_code == 409
         holder["actor"] = actors["payer"]
@@ -91,8 +108,26 @@ def test_a_refused_application_gives_the_credit_back_once(monkeypatch):
         async def refuse(entry):
             raise HTTPException(409, "The invoice changed")
 
+        async def busy(entry):
+            from core.invoice_financial_commands import BUSY
+            raise HTTPException(409, BUSY)
+
         async def current():
             return await db.invoices.find_one({"id": "second"}, {"_id": 0})
+        # A busy invoice (a duplicate of this request may be writing it now) never gets the credit back.
+        with pytest.raises(HTTPException) as caught:
+            await credit.apply_credit(db, user, row, _apply(request_id="apply-busy"), remaining_cents=lambda r: 3000,
+                                      record=busy, current=current)
+        assert "repeat the same request" in caught.value.detail
+        assert (await credit.wallets(db, barn_id="barn", payer_user_id="payer"))[0]["balance_cents"] == 2000
+        await db.invoices.update_one({"id": "second"}, {"$set": {"financial_command": {"id": "someone-else"}}})
+        with pytest.raises(HTTPException):  # nor one whose command another request holds
+            await credit.apply_credit(db, user, row, _apply(request_id="apply-held", amount_cents=2000), remaining_cents=lambda r: 2000,
+                                      record=refuse, current=current)
+        assert (await credit.wallets(db, barn_id="barn", payer_user_id="payer"))[0]["balance_cents"] == 0
+        await db.invoices.update_one({"id": "second"}, {"$unset": {"financial_command": ""}})
+        await credit._write(db, barn_id="barn", payer_user_id="payer", kind="surplus", delta=5000, source_ref="reseed",
+                            at="2026-11-01T00:00:00+00:00", actor_id="facility")
         with pytest.raises(HTTPException):
             await credit.apply_credit(db, user, row, _apply(), remaining_cents=lambda r: 3000, record=refuse, current=current)
         assert (await credit.wallets(db, barn_id="barn", payer_user_id="payer"))[0]["balance_cents"] == 5000

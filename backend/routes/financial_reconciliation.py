@@ -60,7 +60,7 @@ class ProcessorRefundIn(Strict):
 
 
 class OverpaymentIn(Strict):
-    request_id: str = Field(min_length=8, max_length=128)
+    request_id: str = Field(min_length=8, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
     amount_received_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
     payment_method: Literal['cash', 'check', 'external']
     received_date: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
@@ -70,7 +70,7 @@ class OverpaymentIn(Strict):
 
 
 class ApplyBarnCreditIn(Strict):
-    request_id: str = Field(min_length=8, max_length=128)
+    request_id: str = Field(min_length=8, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
     amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
     reason: str = Field(min_length=3, max_length=1000)
     confirmed: bool
@@ -258,6 +258,8 @@ def build_router(*, db, get_current_user, payment_guard):
         from core import barn_credit_ledger as credit
         credit.require_enabled()
         row = await invoice_for_issuer(user, invoice_id)
+        if tba.program_bound(row):
+            raise HTTPException(404, 'Not found')  # barn credit is the barn's; a program's trainer does not read it
         await disclosure.require_issuer(db, user, row)
         response.headers['Cache-Control'] = 'no-store'
         payer = row.get('owner_id')
