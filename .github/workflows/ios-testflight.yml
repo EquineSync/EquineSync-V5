@@ -7,8 +7,9 @@ name: iOS TestFlight
 #
 # Secrets live in the protected environment `testflight` (Settings › Environments): deployment branches limited
 # to `main`, the founder as required reviewer, and "Allow administrators to bypass" turned off. Only jobs on main
-# that the founder approves can read them. Agent sessions never approve a testflight deployment (they share the
-# founder's GitHub login). Never put them in repository or organization secrets, which any workflow can read.
+# that the founder approves can read them. The founder sets the environment up and approves runs; agent sessions
+# never create, change or approve it or its secrets (they share the founder's admin GitHub login). Never put
+# these in repository or organization secrets, which any workflow can read.
 # Secrets (set once; never printed):
 #   ASC_API_KEY_ID            App Store Connect API key id (the Admin key used for uploads)
 #   ASC_API_ISSUER_ID         App Store Connect issuer id

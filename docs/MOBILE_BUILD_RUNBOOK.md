@@ -103,9 +103,9 @@ Walk the pilot surfaces on each device class (phone, tablet, Android) and record
   3. Required reviewers: the founder.
   4. Turn off **Allow administrators to bypass**. The founder's account is an admin, and agent sessions use the same GitHub login.
   5. Add the four secrets below as **environment secrets** of `testflight`.
-  6. Confirm that no repository or organization secret shares these names. A same-named one would be used silently.
+  6. Confirm that no repository or organization secret holds the same values. A copy there could be read by any workflow outside the environment.
 
-  After that, only jobs on `main` that the founder approves can read them. **Agent sessions never approve a `testflight` deployment.** They share the founder's GitHub login, so approving belongs to the founder alone, in the GitHub app or website.
+  **The founder does this setup, and approves every run, in the GitHub website or app. Agent sessions never create, change or approve the `testflight` environment or its secrets.** They share the founder's admin GitHub login, so they could otherwise undo these rules. While that holds, only jobs on `main` that the founder approves can read the secrets.
 - **The environment secrets** (never printed):
   - `ASC_API_KEY_ID`: the Admin App Store Connect key's id. In 1Password it's `APPLE_ASC_API_KEY_ID` in the Employee vault.
   - `ASC_API_ISSUER_ID`: the issuer id. In 1Password it's `APPLE_ASC_API_ISSUER_ID` in EquineSync Development.
