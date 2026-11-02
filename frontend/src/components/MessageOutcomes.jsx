@@ -7,7 +7,7 @@ import { api, fmtDate } from "../lib/api";
 
 const IN_APP = {
   available: "Can read it in EquineSync",
-  not_available: "Cannot read it here",
+  not_available: "May not be able to read it here",
   guardian_instead: "Guardian receives it instead",
 };
 const NOTICE = { notified: "Notice sent", not_notified_preference: "Notices turned off" };
@@ -39,13 +39,13 @@ export default function MessageOutcomes({ messageId, requestContext, testId }) {
           {state.status === "loading" && <p>Checking each recipient…</p>}
           {state.status === "unavailable" && <p role="status">Recipient details are not available here.</p>}
           {state.status === "ready" && !view.recorded && (
-            <p data-testid={`${testId}-not-recorded`}>Recipient details were not recorded for messages sent before they were added.</p>
+            <p data-testid={`${testId}-scope`}>{view.scope_note || "Recipient details are not available for this message."}</p>
           )}
           {state.status === "ready" && view.recorded && (
             <>
               <p data-testid={`${testId}-counts`}>
                 {counts.available} of {counts.recipients} can read it in EquineSync
-                {counts.not_available > 0 && ` · ${counts.not_available} cannot read it here`}
+                {counts.not_available > 0 && ` · ${counts.not_available} may not be able to read it here`}
                 {counts.guardian_instead > 0 && ` · ${counts.guardian_instead} through their guardian`}
                 {` · ${counts.notified} notice${counts.notified === 1 ? "" : "s"} sent`}
                 {counts.not_notified > 0 && ` · ${counts.not_notified} with notices off`}
@@ -53,7 +53,7 @@ export default function MessageOutcomes({ messageId, requestContext, testId }) {
               </p>
               <ul className="space-y-1.5">
                 {view.recipients.map((row) => (
-                  <li key={row.user_id} data-testid={`${testId}-row-${row.user_id}`}>
+                  <li key={row.key} data-testid={`${testId}-row-${row.key}`}>
                     <span className="font-medium">{row.name}</span>
                     {": "}{IN_APP[row.in_app] || row.in_app}
                     {row.notice && ` · ${NOTICE[row.notice] || row.notice}`}

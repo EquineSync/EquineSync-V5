@@ -9,21 +9,30 @@ second record or moves a state back. Each state is its own field:
 
 * ``in_app``: ``available`` when the read path admitted them at send time
   (core/message_notices.readers, the same functions the inboxes use), else
-  ``not_available``; a minor the recipient rules held the message from shows
-  as ``guardian_instead`` (the guardians named on the message read it).
+  ``not_available`` (said to the sender as "may not be able to", since a few
+  roles read through other pages); a minor the recipient rules held the
+  message from shows as ``guardian_instead`` (the guardians named on the
+  message read it).
 * ``notice``: the bell. ``notified`` when the dispatcher wrote their notice,
   ``not_notified_preference`` when their own settings turned it off; unset
   until the dispatcher has decided.
 * ``channels``: email and SMS are not live for messages, so each is
   ``not_requested``, with the reason the delivery policy would hold it, if
   any (core/minor_communication.delivery_policy_record). A provider state
-  is never implied.
+  is never implied. Stored for Part B; not returned to the sender, since a
+  hold reason tells them about a recipient's contact details.
 * Acknowledgment is read from the message itself (``read_by`` with its
   correction version, FF-28-R011), so it can never disagree with it.
 
-The sender, and the barn's management (who read the barn's whole inbox),
-read these through GET /messages/{id}/outcomes, with counts kept per state
-and an action for every recipient the message did not reach.
+The sender (while still in the message's barn, or a provider, whose messages
+live in the horse's barn) and the barn's management (who read the barn's
+whole inbox) read these through GET /messages/{id}/outcomes, with counts kept
+per state and an action for every recipient the message did not reach. A
+message with no named recipients says what it was (sent barn-wide, to a role,
+a reply) rather than claiming outcomes were lost. Rows carry no user ids, and
+a guardian the rules copied in is named only to management: the sender did
+not name them, and the link between a guardian and a child stays private
+(core/minor_communication's response projection).
 """
 from __future__ import annotations
 
@@ -41,9 +50,15 @@ UNAVAILABLE = "These outcomes are not available here."
 
 # What the sender can do about a recipient the message did not reach.
 ACTIONS = {
-    "not_available": "They cannot read messages in this barn now. Check that they are a current member here.",
+    "not_available": "They may not be able to read messages in this barn. Check that they are a current member here.",
     "guardian_instead": "Their guardian receives this message instead.",
     "not_notified_preference": "They turned off message notices; the message is still in their inbox.",
+}
+SCOPE_NOTES = {
+    "barn_wide": "Sent to everyone who can see this barn's messages; individual recipients are not tracked for announcements.",
+    "role": "Sent to everyone with that role here; individual recipients are not tracked for role messages.",
+    "reply": "A reply in a conversation; recipient details are tracked for the message that started it.",
+    "not_recorded": "Recipient details were not recorded for this message; it was sent before they were added.",
 }
 HOLD_ACTIONS = {
     "held_no_address": "No contact address on file.",
@@ -77,7 +92,9 @@ async def record_send(db, message: Dict[str, Any], readers: Iterable[str]) -> in
     from core.message_notices import addressees
     admitted = {str(r) for r in readers}
     named = addressees(message)
-    held_from = [str(u) for u in ((message.get("minor_recipient_policy") or {}).get("held_from_user_ids") or []) if u]
+    policy = message.get("minor_recipient_policy") or {}
+    held_from = [str(u) for u in (policy.get("held_from_user_ids") or []) if u]
+    guardian_copies = {str(u) for u in (policy.get("guardian_copies_added") or []) if u}
     written = 0
     for uid in list(dict.fromkeys([*named, *held_from])):
         if uid == str(message.get("from_user_id") or ""):
@@ -85,7 +102,7 @@ async def record_send(db, message: Dict[str, Any], readers: Iterable[str]) -> in
         in_app = "available" if uid in admitted else ("guardian_instead" if uid in held_from else "not_available")
         doc = {"_id": outcome_key(message["id"], uid), "message_id": message["id"], "barn_id": message.get("barn_id"),
                "recipient_user_id": uid, "in_app": in_app, "channels": _channel_states(message, uid),
-               "recorded_at": _now()}
+               "guardian_copy": uid in guardian_copies, "recorded_at": _now()}
         result = await db[COLLECTION].update_one({"_id": doc["_id"]}, {"$setOnInsert": doc}, upsert=True)
         written += 1 if getattr(result, "upserted_id", None) is not None else 0
     return written
@@ -112,12 +129,27 @@ def _acknowledged(message: Dict[str, Any], user_id: str) -> Optional[str]:
     return None
 
 
-async def view(db, message: Dict[str, Any]) -> Dict[str, Any]:
+def _scope(message: Dict[str, Any], recorded: bool) -> str:
+    if recorded:
+        return "addressed"
+    if message.get("inbox_root_id") or message.get("participant_reply_v1"):
+        return "reply"
+    if message.get("to_role"):
+        return "role"
+    if not (message.get("to_user_id") or message.get("participant_user_ids") or message.get("guardian_user_ids")):
+        return "barn_wide"
+    return "not_recorded"
+
+
+async def view(db, message: Dict[str, Any], *, management: bool = False) -> Dict[str, Any]:
     """The per-recipient outcomes of one message, for its sender or management."""
     from core.participant_inbox import safe_name
-    rows = await db[COLLECTION].find({"message_id": message["id"]}, {"_id": 0}).to_list(500)
+    rows = await db[COLLECTION].find({"message_id": message["id"]}, {"_id": 0}).to_list(None)
     names = {u["id"]: safe_name(u.get("full_name")) for u in await db.users.find(
-        {"id": {"$in": [r["recipient_user_id"] for r in rows]}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(500)}
+        {"id": {"$in": [r["recipient_user_id"] for r in rows]}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(None)}
+    for row in rows:
+        if row.get("guardian_copy") and not management:
+            names[row["recipient_user_id"]] = "A guardian"
     recipients: List[Dict[str, Any]] = []
     counts = {"recipients": 0, "available": 0, "not_available": 0, "guardian_instead": 0,
               "notified": 0, "not_notified": 0, "acknowledged": 0}
@@ -128,12 +160,8 @@ async def view(db, message: Dict[str, Any]) -> Dict[str, Any]:
         actions = [ACTIONS[row["in_app"]]] if row["in_app"] in ACTIONS else []
         if notice == "not_notified_preference":
             actions.append(ACTIONS["not_notified_preference"])
-        channels = {}
-        for channel, state in (row.get("channels") or {}).items():
-            channels[channel] = {"state": state.get("state"), "held": HOLD_ACTIONS.get(state.get("held_reason"))
-                                 if state.get("held_reason") else None}
-        recipients.append({"user_id": uid, "name": names.get(uid, "Member"), "in_app": row["in_app"],
-                           "notice": notice, "acknowledged_at": acknowledged_at, "channels": channels,
+        recipients.append({"key": outcome_key(message["id"], uid)[4:16], "name": names.get(uid, "Member"),
+                           "in_app": row["in_app"], "notice": notice, "acknowledged_at": acknowledged_at,
                            "actions": actions})
         counts["recipients"] += 1
         counts[row["in_app"]] = counts.get(row["in_app"], 0) + 1
@@ -143,7 +171,9 @@ async def view(db, message: Dict[str, Any]) -> Dict[str, Any]:
             counts["not_notified"] += 1
         if acknowledged_at:
             counts["acknowledged"] += 1
-    return {"message_id": message["id"], "recorded": bool(rows), "counts": counts, "recipients": recipients,
+    scope = _scope(message, bool(rows))
+    return {"message_id": message["id"], "recorded": bool(rows), "scope": scope, "scope_note": SCOPE_NOTES.get(scope),
+            "counts": counts, "recipients": recipients,
             "channels_note": "Email and text are not sent for messages; people read them in EquineSync."}
 
 
@@ -151,13 +181,17 @@ def register_routes(router, db, get_current_user) -> None:
     @router.get("/messages/{message_id}/outcomes")
     async def message_outcomes(message_id: str, user=Depends(get_current_user)):
         from core import barn_scope
+        from core.provider_access import PROVIDER_ROLES
         from core.tenancy import resolve_barn_id
         unavailable = HTTPException(404, UNAVAILABLE, headers=PRIVATE)
         row = await db.messages.find_one({"id": message_id}, {"_id": 0})
-        if not row:
+        if not row or row.get("deleted_at"):
             raise unavailable
-        sender = row.get("from_user_id") == user.get("id")
-        management = barn_scope.is_barn_management(user) and row.get("barn_id") == resolve_barn_id(user)
+        in_barn = row.get("barn_id") == resolve_barn_id(user)
+        # A sender who has left the barn has lost the message with it; a
+        # provider's message lives in the horse's barn, never their own.
+        sender = row.get("from_user_id") == user.get("id") and (in_barn or barn_scope.role_of(user) in PROVIDER_ROLES)
+        management = barn_scope.is_barn_management(user) and in_barn
         if not (sender or management):
             raise unavailable
-        return JSONResponse(await view(db, row), headers=PRIVATE)
+        return JSONResponse(await view(db, row, management=management), headers=PRIVATE)

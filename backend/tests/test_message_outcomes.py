@@ -68,8 +68,14 @@ async def send(db, mid, **doc):
     return await compose_message(db, TRAINER, {"subject": "Farrier Friday", "body": BODY, **doc}, None, new_id=lambda: mid)
 
 
+NAMES = {"owner": "Owner", "groom": "Groom", "far": "Far", "pending": "Pending", "kid": "Kid", "mom": "Mom", "dad": "Dad"}
+
+
 def by_user(view):
-    return {r["user_id"]: r for r in view["recipients"]}
+    """Rows by the seeded person (rows carry a display name and an opaque key, never a user id)."""
+    by_name = {r["name"]: r for r in view["recipients"]}
+    assert all("user_id" not in r for r in view["recipients"])
+    return {uid: by_name[name] for uid, name in NAMES.items() if name in by_name}
 
 
 def test_each_person_named_has_their_own_states_and_the_sender_none(on_mongo):
@@ -79,14 +85,15 @@ def test_each_person_named_has_their_own_states_and_the_sender_none(on_mongo):
         assert r.status_code == 200, r.text
         assert r.headers["cache-control"] == "no-store, private"
         rows = by_user(r.json())
-        assert set(rows) == {"owner", "groom", "far", "pending"}            # never the sender
+        assert set(rows) == {"owner", "groom", "far", "pending"} and len(r.json()["recipients"]) == 4   # never the sender
+        assert r.json()["scope"] == "addressed" and "channels" not in str(r.json()["recipients"])
         assert rows["owner"]["in_app"] == rows["groom"]["in_app"] == "available"
         assert rows["far"]["in_app"] == rows["pending"]["in_app"] == "not_available"
         assert rows["far"]["actions"] == [outcomes.ACTIONS["not_available"]]
         assert rows["owner"]["notice"] == rows["groom"]["notice"] == "notified"
         assert rows["far"]["notice"] is None                               # never a reader, never notified
-        for row in rows.values():
-            assert {c["state"] for c in row["channels"].values()} == {"not_requested"}
+        stored = await db[outcomes.COLLECTION].find({"message_id": "m-mixed"}, {"_id": 0}).to_list(None)
+        assert {c["state"] for row in stored for c in row["channels"].values()} == {"not_requested"}
         counts = r.json()["counts"]
         assert counts == {"recipients": 4, "available": 2, "not_available": 2, "guardian_instead": 0,
                           "notified": 2, "not_notified": 0, "acknowledged": 0}
@@ -145,12 +152,92 @@ def test_a_retry_or_a_repeated_dispatch_adds_nothing_and_never_moves_back(on_mon
     on_mongo(scenario)
 
 
-def test_a_contact_hold_is_named_without_claiming_anything_was_sent(on_mongo):
+def test_a_contact_hold_is_kept_for_later_but_not_shown_to_the_sender(on_mongo):
     async def scenario(db, get):
         await db.users.update_one({"id": "owner"}, {"$unset": {"email": ""}})
         await send(db, "m-hold", to_user_id="owner", participant_user_ids=["owner"])
-        email = by_user((await get(TRAINER, "m-hold")).json())["owner"]["channels"]["email"]
-        assert email == {"state": "not_requested", "held": outcomes.HOLD_ACTIONS["held_no_address"]}
+        stored = await db[outcomes.COLLECTION].find_one({"_id": outcomes.outcome_key("m-hold", "owner")})
+        assert stored["channels"]["email"] == {"state": "not_requested", "held_reason": "held_no_address"}
+        view = (await get(TRAINER, "m-hold")).json()
+        assert "channels" not in view["recipients"][0] and "held_no_address" not in str(view)   # contact details stay private
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("doc,scope", [
+    ({}, "barn_wide"),
+    ({"to_role": "groom"}, "role"),
+], ids=["barn-wide", "role"])
+def test_a_message_with_no_named_recipients_says_what_it_was(on_mongo, doc, scope):
+    async def scenario(db, get):
+        await send(db, "m-scope", **doc)
+        view = (await get(TRAINER, "m-scope")).json()
+        assert view["recorded"] is False and view["scope"] == scope
+        assert view["scope_note"] == outcomes.SCOPE_NOTES[scope] and "before" not in view["scope_note"]
+    on_mongo(scenario)
+
+
+def test_a_reply_says_it_is_a_reply(on_mongo):
+    async def scenario(db, get):
+        await db.messages.insert_one({"id": "m-reply", "barn_id": BARN, "from_user_id": TRAINER["id"], "to_user_id": "owner",
+                                      "participant_reply_v1": True, "inbox_root_id": "root", "body": BODY, "read_by": []})
+        view = (await get(TRAINER, "m-reply")).json()
+        assert view["scope"] == "reply"
+    on_mongo(scenario)
+
+
+def test_a_guardian_the_rules_copied_in_is_named_only_to_management(on_mongo):
+    async def scenario(db, get):
+        await db.users.insert_one({"id": "dad", "role": "parent", "barn_id": BARN, "full_name": "Dad", "email": "dad@example.invalid",
+                                   "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+        await db.account_memberships.insert_one({"id": "member-dad", "user_id": "dad", "account_id": BARN, "barn_id": BARN,
+                                                 "account_type": "facility", "role": "parent", "role_status": "active",
+                                                 "membership_status": "active"})
+        await db.guardian_links.insert_one({"id": "gl-kid-dad", "barn_id": BARN, "student_profile_id": "sp-kid", "guardian_user_id": "dad",
+                                            "status": "active", "authority_scopes": ["COMMUNICATION"], "version": 1})
+        await send(db, "m-copy", to_user_id="kid", participant_user_ids=["kid", "mom"], guardian_user_ids=["mom"],
+                   student_profile_id="sp-kid")
+        stored = await db[outcomes.COLLECTION].find_one({"_id": outcomes.outcome_key("m-copy", "dad")})
+        assert stored and stored["guardian_copy"] is True
+        sender_names = [r["name"] for r in (await get(TRAINER, "m-copy")).json()["recipients"]]
+        manager_names = [r["name"] for r in (await get(MANAGER, "m-copy")).json()["recipients"]]
+        assert "Dad" not in sender_names and "A guardian" in sender_names
+        assert "Dad" in manager_names
+    on_mongo(scenario)
+
+
+def test_a_sender_who_left_the_barn_no_longer_reads_outcomes_and_a_provider_still_does(on_mongo):
+    async def scenario(db, get):
+        await send(db, "m-left", to_user_id="owner", participant_user_ids=["owner"])
+        assert (await get({**TRAINER, "barn_id": OTHER}, "m-left")).status_code == 404
+        from core.provider_messaging import compose_message
+        vet = await db.users.find_one({"id": "vet"}, {"_id": 0})
+        await compose_message(db, vet, {"subject": "Hoof check", "body": BODY, "to_user_id": "owner",
+                                        "participant_user_ids": ["owner"]}, None, new_id=lambda: "m-vet", barn_id=BARN)
+        r = await get(vet, "m-vet")                                         # the vet's own barn is another
+        assert r.status_code == 200 and by_user(r.json())["owner"]["in_app"] == "available"
+        assert (await get(MANAGER, "m-vet")).status_code == 200            # the horse's barn's management
+    on_mongo(scenario)
+
+
+def test_a_deleted_message_has_no_outcomes(on_mongo):
+    async def scenario(db, get):
+        await send(db, "m-gone", to_user_id="owner", participant_user_ids=["owner"])
+        await db.messages.update_one({"id": "m-gone"}, {"$set": {"deleted_at": "2026-11-02T00:00:00+00:00"}})
+        assert (await get(TRAINER, "m-gone")).status_code == 404
+    on_mongo(scenario)
+
+
+def test_a_failure_recording_a_notice_never_stops_or_repeats_the_bells(on_mongo, monkeypatch):
+    async def scenario(db, get):
+        async def broken(*args, **kwargs):
+            raise RuntimeError("outcome store down")
+        monkeypatch.setattr(outcomes, "record_notice", broken)
+        await send(db, "m-bells", to_user_id="owner", participant_user_ids=["owner", "groom"])
+        bells = await db.notifications.find({}, {"_id": 0, "user_id": 1}).to_list(None)
+        assert sorted(b["user_id"] for b in bells) == ["groom", "owner"]
+        import notifications as N
+        await N.drain_once(db)
+        assert await db.notifications.count_documents({}) == 2
     on_mongo(scenario)
 
 
@@ -180,5 +267,5 @@ def test_a_message_sent_before_outcomes_were_recorded_says_so(on_mongo):
         await db.messages.insert_one({"id": "m-old", "barn_id": BARN, "from_user_id": TRAINER["id"], "to_user_id": "owner",
                                       "subject": "Old", "body": BODY, "created_at": "2026-10-01T00:00:00+00:00", "read_by": []})
         view = (await get(TRAINER, "m-old")).json()
-        assert view["recorded"] is False and view["recipients"] == []
+        assert view["recorded"] is False and view["recipients"] == [] and view["scope"] == "not_recorded"
     on_mongo(scenario)

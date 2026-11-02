@@ -740,9 +740,6 @@ async def _dispatch_event(db, event: dict, mailer):
             rules = prefs.get("inbox_rules") or {}
             inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in rules or _rule_matches(rules, et, cat))
             email_ok = False
-            # FF-28-R009: the sender's outcome view says whether each reader's bell was written.
-            from core import message_outcomes
-            await message_outcomes.record_notice(db, (event.get("payload_snapshot") or {}).get("message_id"), uid, bool(inbox_ok))
         if et == "owner_update.published":
             # FF-29-R009: the owner's cadence decides, not the category rules.
             from core import owner_update_email as oue
@@ -760,6 +757,14 @@ async def _dispatch_event(db, event: dict, mailer):
         if inbox_ok and not event.get("inbox_delivered_at"):
             await _deliver_inbox(db, uid, event)
             channels_used.append("inbox")
+        if et == "message.received":
+            # FF-28-R009: recorded once the bell is written (or turned off), and
+            # never allowed to stop the other readers' notices.
+            try:
+                from core import message_outcomes
+                await message_outcomes.record_notice(db, (event.get("payload_snapshot") or {}).get("message_id"), uid, bool(inbox_ok))
+            except Exception:
+                logger.exception("message notice outcome not recorded for event=%s", event.get("id"))
         if email_ok:
             email_wanted.append(uid)
     from core import recipient_quiet_hours as rqh
