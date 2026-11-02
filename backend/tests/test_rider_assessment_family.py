@@ -187,6 +187,327 @@ def test_a_minors_guardian_is_told_once_per_signed_version_with_none_of_the_asse
     assert not list(family.notifications.find({"event_id": {"$nin": [row["id"], fixed["id"]]}}))
 
 
+def _lapse(family):
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "revoked"}})
+
+
+def _held(family):
+    return list(family.rider_assessment_held_notices.find({}))
+
+
+def test_management_corrects_a_lapsed_minors_record_and_the_notice_waits_for_a_verified_link(client, family):
+    """Founder C34 (2 Nov): management may correct; the correction is logged; the guardian notice is held and sent
+    once a link is verified again; new assessments still need a current verified link."""
+    row = ok(record(client, "fam-lap-1", rider="r_minor", user="manager_ra"))
+    taught = ok(record(client, "fam-lap-2", rider="r_minor", user="trainer_teach", day=base.YESTERDAY))
+    assert len(_notices(family)) == 2
+    _lapse(family)
+    stale = base.correct(client, taught, "fam-lap-3", user="trainer_teach", reason="Recheck", ratings=rate(3, "developing"))
+    assert stale.status_code == 409 and base.code(stale) == "guardian_link_required"  # only management may
+    assert base.code(record(client, "fam-lap-4", rider="r_minor", user="manager_ra")) == "guardian_link_required"  # new: still not
+    fixed = ok(base.correct(client, row, "fam-lap-5", user="manager_ra", reason="Wrong horse noted", ratings=rate(3, "developing")))
+    assert fixed["version"] == 2 and fixed["guardian_link_lapsed"] is True and fixed["assessor_basis"] == "management"
+    logged = family.audit_log.find_one({"action": "rider_assessment.corrected", "resource_id": fixed["id"]})
+    assert logged and logged["metadata"]["guardian_link_lapsed"] is True
+    assert family.audit_log.find_one({"action": "rider_assessment.guardian_notice_held", "resource_id": fixed["id"]})
+    assert len(_notices(family)) == 2 and [h["assessment_id"] for h in _held(family)] == [fixed["id"]]  # held, not sent
+    again = ok(base.correct(client, fixed, "fam-lap-6", user="manager_ra", reason="And the date", ratings=rate(3, "not_shown")))
+    assert [h["assessment_id"] for h in _held(family)] == [again["id"]]  # one held notice per record: the latest
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert len(_notices(family)) == 2 and _held(family)[0]["released_at"] is None  # still no verified link
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})  # verified again (a path with no hook)
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    told = [n for n in _notices(family) if n["event_id"] == again["id"]]
+    assert len(told) == 1 and told[0]["title"] == "An assessment of Tia was corrected"
+    assert _held(family)[0]["released_at"] and not [n for n in _notices(family) if n["event_id"] == fixed["id"]]
+    assert family.audit_log.find_one({"action": "rider_assessment.guardian_notice_released", "resource_id": again["id"]})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert len([n for n in _notices(family) if n["event_id"] == again["id"]]) == 1  # told once
+    plain = ok(base.correct(client, again, "fam-lap-7", user="manager_ra", reason="Verified now", ratings=rate(3)))
+    assert "guardian_link_lapsed" not in plain and len([n for n in _notices(family) if n["event_id"] == plain["id"]]) == 1
+
+
+def test_a_held_notice_is_sent_when_a_link_restriction_is_lifted(client, family):
+    row = ok(record(client, "fam-lift-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-lift-2", user="manager_ra", reason="Recheck", ratings=rate(3, "developing")))
+    assert _held(family) and not [n for n in _notices(family) if n["event_id"] == fixed["id"]]
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active", "restricted_scopes": ["LESSON_PARTICIPATION"]}})
+    lifted = client.post("/api/student-profiles/s_minor/guardian-links/gl/restrict/lift", headers=fh("manager_ra"),
+                         json={"reason": "Custody order reviewed"})
+    assert lifted.status_code == 200, lifted.text
+    assert len([n for n in _notices(family) if n["event_id"] == fixed["id"]]) == 1 and _held(family)[0]["released_at"]
+
+
+def test_a_held_notice_is_sent_by_the_next_record_once_a_link_is_verified(client, family):
+    row = ok(record(client, "fam-next-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-next-2", user="manager_ra", reason="Recheck", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(record(client, "fam-next-3", rider="r_minor", user="manager_ra", day=base.YESTERDAY))
+    assert len([n for n in _notices(family) if n["event_id"] == fixed["id"]]) == 1 and _held(family)[0]["released_at"]
+
+
+def test_a_held_notice_is_sent_when_a_new_guardian_link_is_made(client, family):
+    row = ok(record(client, "fam-new-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-new-2", user="manager_ra", reason="Recheck", ratings=rate(3, "developing")))
+    made = client.post("/api/student-profiles/s_minor/guardian-links", headers=fh("manager_ra"),
+                       json={"guardian_user_id": "guardian_ra", "relationship": "parent"})
+    assert made.status_code == 200, made.text
+    assert len([n for n in _notices(family) if n["event_id"] == fixed["id"]]) == 1 and _held(family)[0]["released_at"]
+
+
+def test_a_replayed_older_correction_never_brings_back_an_earlier_held_version(client, family):
+    row = ok(record(client, "fam-rep-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    body = {"reason": "First", "ratings": rate(3, "developing")}
+    v2 = ok(base.correct(client, row, "fam-rep-2", user="manager_ra", **body))
+    v3 = ok(base.correct(client, v2, "fam-rep-3", user="manager_ra", reason="Second", ratings=rate(3, "not_shown")))
+    assert ok(base.correct(client, row, "fam-rep-2", user="manager_ra", **body))["id"] == v2["id"]  # a replay of v2's request
+    assert [(h["assessment_id"], h["version"]) for h in _held(family)] == [(v3["id"], 3)]
+
+
+def test_a_held_version_superseded_by_a_told_correction_is_closed_not_sent(client, family):
+    row = ok(record(client, "fam-sup-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    v2 = ok(base.correct(client, row, "fam-sup-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})  # verified again, no hook ran
+    v3 = ok(base.correct(client, v2, "fam-sup-3", user="manager_ra", reason="Told", ratings=rate(3, "not_shown")))
+    assert "guardian_link_lapsed" not in v3
+    told = {n["event_id"] for n in _notices(family)}
+    assert v3["id"] in told and v2["id"] not in told  # the guardian hears of the current record, once
+    held = _held(family)[0]
+    assert held["released_at"] and held["outcome"] == "superseded"
+
+
+def test_a_later_correction_never_told_is_the_one_sent_when_the_held_row_is_released(client, family, monkeypatch):
+    from core import rider_assessments
+    row = ok(record(client, "fam-unt-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    v2 = ok(base.correct(client, row, "fam-unt-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    real_hold = rider_assessments._hold
+
+    async def lost(*args, **kwargs):  # v3's hold never lands (a failed notice step, no retry)
+        return False
+    monkeypatch.setattr(rider_assessments, "_hold", lost)
+    v3 = ok(base.correct(client, v2, "fam-unt-3", user="manager_ra", reason="Lost", ratings=rate(3, "not_shown")))
+    monkeypatch.setattr(rider_assessments, "_hold", real_hold)
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    told = [n["event_id"] for n in _notices(family) if n["event_id"] in (v2["id"], v3["id"])]
+    assert told == [v3["id"]] and _held(family)[0]["outcome"] == "superseded"  # the current record, told once
+
+
+def test_a_release_that_still_reaches_no_one_writes_no_skip_audit_per_read(client, family):
+    row = ok(record(client, "fam-quiet-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-quiet-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "suspended"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    skips = lambda: family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_skipped",  # noqa: E731
+                                                      "resource_id": fixed["id"]})
+    before = skips()
+    for _ in range(2):
+        ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    held = _held(family)[0]  # lead (2 Nov): a link stands but no guardian can be told: parked, never closed
+    assert skips() == before and held["released_at"] is None and held["state"] == "waiting_no_guardian"
+    assert fixed["id"] not in {n["event_id"] for n in _notices(family)}
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "active"}})  # reinstated
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["released_at"] is None  # a read never looks at a parked row again
+    lifted = client.post("/api/student-profiles/s_minor/guardian-links/gl/restrict/lift", headers=fh("manager_ra"),
+                         json={"reason": "Account reinstated"})  # a link trigger does
+    assert lifted.status_code == 200, lifted.text
+    assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]
+    released = _held(family)[0]
+    assert released["outcome"] == "sent" and "state" not in released and "waiting_since" not in released
+
+
+def test_a_later_held_correction_unparks_its_record(client, family):
+    row = ok(record(client, "fam-unpark-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    v2 = ok(base.correct(client, row, "fam-unpark-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "suspended"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["state"] == "waiting_no_guardian"
+    _lapse(family)
+    v3 = ok(base.correct(client, v2, "fam-unpark-3", user="manager_ra", reason="Again", ratings=rate(3, "not_shown")))
+    held = _held(family)[0]
+    assert held["assessment_id"] == v3["id"] and "state" not in held and "waiting_since" not in held
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "active"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))  # a read sees it again, and sends it
+    released = _held(family)[0]
+    assert released["outcome"] == "sent" and "state" not in released and v3["id"] in {n["event_id"] for n in _notices(family)}
+
+
+def _protected_report(family, about="guardian_ra"):
+    family.safeguarding_reports.insert_one({"id": "sg_1", "barn_id": BARN, "student_profile_id": "s_minor", "status": "open",
+                                            "guardian_notice_exception": True, "about_user_id": about})
+
+
+@pytest.mark.parametrize("outcome,sends", [("substantiated", False), ("referred_externally", False), ("withdrawn", True),
+                                           ("unsubstantiated", True)])
+def test_only_a_clearing_report_close_sends_the_parked_notice(client, family, outcome, sends):
+    """Founder C48 (2 Nov, "Only if cleared"): only an unsubstantiated or withdrawn close lets the guardian back in."""
+    _protected_report(family)
+    row = ok(record(client, "fam-cls-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-cls-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["state"] == "waiting_no_guardian"
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"reported_by_user_id": "owner_ra"}})
+    closed = client.post("/api/safeguarding/reports/sg_1/close", headers=fh("manager_ra"), json={"outcome": outcome, "note": "Done"})
+    assert closed.status_code == 200, closed.text
+    told = fixed["id"] in {n["event_id"] for n in _notices(family)}
+    assert told is sends and (_held(family)[0]["released_at"] is not None) is sends
+
+
+def test_a_guardian_an_open_protected_report_names_is_never_told(client, family):
+    """HLF-115 (lead review of #935): neither an ordinary notice nor a released one reaches that guardian."""
+    _protected_report(family)
+    row = ok(record(client, "fam-sg-1", rider="r_minor", user="manager_ra"))
+    assert row["id"] not in {n["event_id"] for n in _notices(family)}
+    skipped = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_skipped", "resource_id": row["id"]})
+    assert skipped and skipped["metadata"]["reason"] == "guardian_notice_exception"
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-sg-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    held = _held(family)[0]
+    assert held["state"] == "waiting_no_guardian" and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"reported_by_user_id": "owner_ra"}})
+    closed = client.post("/api/safeguarding/reports/sg_1/close", headers=fh("manager_ra"),
+                         json={"outcome": "unsubstantiated", "note": "Reviewed"})
+    assert closed.status_code == 200, closed.text  # the report closing looks at the parked row again
+    assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]
+    assert _held(family)[0]["outcome"] == "sent"
+
+
+@pytest.mark.parametrize("unsound", [{"disputed": True}, {"suspended": True}, {"restricted_scopes": ["EVENT_SIGNUP"]},
+                                     {"expires_at": "not a date"}], ids=["disputed", "suspended", "other-scope", "bad-expiry"])
+def test_a_link_that_does_not_stand_releases_nothing_and_takes_no_new_record(client, family, unsound):
+    row = ok(record(client, "fam-uns-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-uns-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active", **unsound}})  # reactivated, but not sound
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["released_at"] is None and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+    assert base.code(record(client, "fam-uns-3", rider="r_minor", user="manager_ra")) == "guardian_link_required"
+
+
+def test_a_guardian_whose_own_link_does_not_stand_is_not_told_while_another_is(client, family):
+    family.guardian_links.insert_one({"id": "gl_two", "barn_id": BARN, "guardian_user_id": "stranger_ra", "student_profile_id": "s_minor",
+                                      "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"],
+                                      "restricted_scopes": ["EVENT_SIGNUP"]})  # restricted elsewhere: it does not stand
+    row = ok(record(client, "fam-own-1", rider="r_minor", user="manager_ra"))
+    assert row["id"] in {n["event_id"] for n in _notices(family)}  # the sound guardian is told
+    assert not _notices(family, "stranger_ra")
+
+
+def test_when_the_protected_report_check_fails_no_one_is_told_and_the_lapsed_notice_still_waits(client, family, monkeypatch):
+    from core import safeguarding
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("reports unreadable")
+    row = ok(record(client, "fam-down-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    readable = safeguarding.guardian_notice_exceptions
+    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", down)
+    signed = ok(record(client, "fam-down-0", rider="r_adult"))  # an adult: no guardian path at all, unaffected
+    assert signed["version"] == 1
+    fixed = ok(base.correct(client, row, "fam-down-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    assert [h["assessment_id"] for h in _held(family)] == [fixed["id"]]  # held although the check failed
+    failed = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_failed", "resource_id": fixed["id"]})
+    assert failed and failed["metadata"]["stage"] == "guardian_notice_exceptions"
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    held = _held(family)[0]
+    assert held["released_at"] is None and fixed["id"] not in {n["event_id"] for n in _notices(family)}  # waits, untold
+    assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed",
+                                             "resource_id": fixed["id"]}) == 1  # the retry wrote no second one
+    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", readable)
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]  # told once readable
+
+
+def test_a_siblings_guardian_never_counts_for_this_rider(client, family):
+    row = ok(record(client, "fam-sib-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-sib-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.student_profiles.insert_one({"id": "s_sib", "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    family.guardian_links.insert_one({"id": "gl_sib", "barn_id": BARN, "guardian_user_id": "stranger_ra", "student_profile_id": "s_sib",
+                                      "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["released_at"] is None
+    assert not _notices(family, "stranger_ra") and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+
+
+@pytest.mark.parametrize("field", ["date", "horse_id", "lesson_id"])
+def test_a_lapsed_correction_changes_ratings_and_notes_only(client, family, field):
+    """Lead ruling under C34 (2 Nov): a new day, horse or lesson would be a new assessment, which needs a verified link."""
+    # Values are read at run time, never in the parametrize ids.
+    change = {"date": {"date": base.YESTERDAY}, "horse_id": {"horse_id": "h_two"}, "lesson_id": {"lesson_id": None}}[field]
+    with_lesson = {"lesson_id": "l_minor", "day": base.YESTERDAY} if field == "lesson_id" else {}  # the minor's lesson
+    row = ok(record(client, "fam-ro-1", rider="r_minor", user="manager_ra", **with_lesson))
+    _lapse(family)
+    refused = base.correct(client, row, "fam-ro-2", user="manager_ra", reason="Moved", ratings=rate(3, "developing"), **change)
+    assert refused.status_code == 409 and base.code(refused) == "lapsed_correction_ratings_only"
+    assert ok(base.correct(client, row, "fam-ro-3", user="manager_ra", reason="Ratings",
+                           ratings=rate(3, "developing", **{"0": "Rushed"})))["version"] == 2
+
+
+def test_a_held_notice_is_sent_when_an_archived_profile_is_made_current_and_a_reopened_row_drops_its_outcome(client, family):
+    row = ok(record(client, "fam-arch-1", rider="r_minor", user="manager_ra"))
+    family.student_profiles.update_one({"id": "s_minor"}, {"$set": {"status": "archived"}})
+    fixed = ok(base.correct(client, row, "fam-arch-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    assert fixed["guardian_link_lapsed"] is True and _held(family)
+    made = client.patch("/api/student-profiles/s_minor/status", headers=fh("manager_ra"), json={"status": "draft"})
+    assert made.status_code == 200, made.text
+    assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]
+    assert _held(family)[0]["outcome"] == "sent"
+    _lapse(family)
+    ok(base.correct(client, fixed, "fam-arch-3", user="manager_ra", reason="Again", ratings=rate(3, "not_shown")))
+    reopened = _held(family)[0]
+    assert reopened["released_at"] is None and "outcome" not in reopened and "state" not in reopened
+
+
+def test_a_held_notice_for_a_rider_who_is_now_an_adult_is_closed(client, family):
+    row = ok(record(client, "fam-adult-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-adult-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult"}})
+    family.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "adult"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    held = _held(family)[0]
+    assert held["released_at"] and held["outcome"] == "rider_adult" and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+
+
+def test_a_release_that_fails_never_fails_the_guardian_link_change_and_another_barns_rows_wait(client, family, monkeypatch):
+    from core import rider_assessments
+    row = ok(record(client, "fam-fail-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    ok(base.correct(client, row, "fam-fail-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.rider_assessment_held_notices.insert_one({"_id": "elsewhere", "assessment_id": row["id"], "rider_id": "r_minor",
+                                                     "barn_id": "barn_ra_other", "version": 9, "released_at": None})
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("release down")
+    working = rider_assessments.release_held_notices_for_student
+    monkeypatch.setattr(rider_assessments, "release_held_notices_for_student", broken)
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active", "restricted_scopes": ["LESSON_PARTICIPATION"]}})
+    lifted = client.post("/api/student-profiles/s_minor/guardian-links/gl/restrict/lift", headers=fh("manager_ra"),
+                         json={"reason": "Reviewed"})
+    assert lifted.status_code == 200, lifted.text
+    monkeypatch.setattr(rider_assessments, "release_held_notices_for_student", working)
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))  # the lazy release catches up
+    rows = {h["_id"]: h for h in _held(family)}
+    assert rows["elsewhere"]["released_at"] is None and all(h["released_at"] for k, h in rows.items() if k != "elsewhere")
+
+
 def test_a_guardian_whose_link_forbids_contact_is_skipped_and_the_skip_audited(client, family):
     family.guardian_links.insert_one({"id": "gl_restricted", "barn_id": BARN, "guardian_user_id": "stranger_ra",
                                       "student_profile_id": "s_minor", "status": "active", "consent_status": "granted",

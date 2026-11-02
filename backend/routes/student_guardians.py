@@ -138,6 +138,18 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
+async def _release_held_assessment_notices(db, user, barn_id, student_id, request) -> None:
+    """Founder C34 (2 Nov): a rider assessment notice held while the minor had no verified guardian link is sent
+    once a link is verified again. Imported at call time and never raising: a guardian-link change never fails
+    on a notice."""
+    try:
+        from core import rider_assessments
+        await rider_assessments.release_held_notices_for_student(db, user, barn_id, student_id, request=request)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("student %s: held assessment notices not released", student_id)
+
+
 def _hash_token(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -614,6 +626,7 @@ def build_router(
             resource_type="guardian_link",
             resource_id=link["id"],
         )
+        await _release_held_assessment_notices(db, user, barn_id, student_id, request)
         return link
 
     @router.post("/{student_id}/guardian-consents")
@@ -892,6 +905,7 @@ def build_router(
         )
         await audit.record(action="student_guardian.link_restriction_lifted", user=user, request=request, resource_type="guardian_link",
                            resource_id=link_id, outcome="success", metadata=audit_safe_guardian_minor_metadata(gate), _db=db)
+        await _release_held_assessment_notices(db, user, barn_id, student_id, request)
         return {"ok": True, "link": await db.guardian_links.find_one({"id": link_id}, {"_id": 0}), "lesson_ready_decision": gate.get("decision")}
 
     @router.post("/{student_id}/guardian-links/{link_id}/revoke")
@@ -1029,6 +1043,7 @@ def build_router(
             workflow=WORKFLOW_LESSON_READY,
             guardian_links=links,
         )
+        await _release_held_assessment_notices(db, user, barn_id, student_id, request)  # e.g. an archived profile reactivated
         return updated
 
     from core.access_editor_commands import register as register_access_editors
