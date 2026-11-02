@@ -29,7 +29,7 @@ const reversible = entries => {
 // here, not reversed, and with no fee standing against them yet. The API checks the same.
 const openReturns = entries => {
   const reversed = new Set(entries.filter(e => e.kind === "reversal").map(e => e.related_entry_id));
-  const charged = new Set(entries.filter(e => e.kind === "returned_fee" && !reversed.has(e.id)).map(e => e.related_entry_id));
+  const charged = new Set(entries.filter(e => e.kind === "returned_fee" && e.links_return && !reversed.has(e.id)).map(e => e.related_entry_id));
   return entries.filter(e => e.kind === "payment_returned" && !reversed.has(e.id) && !charged.has(e.id));
 };
 const exactCents = value => /^\d+$/.test(value || "") && Number.isSafeInteger(Number(value)) && Number(value) > 0;

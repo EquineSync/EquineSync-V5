@@ -136,7 +136,7 @@ def position(row):
             if kind in {'external_refund', 'processor_refund'}: refunded += value; parent['refunded'] += value
             else: returned += value; parent['returned'] += value; returns.add(entry['id'])
         elif kind == 'returned_fee':
-            if entry.get('related_entry_id') in returns:  # a fee names the return it was charged for (FU-FIN-03)
+            if entry.get('links_return') and entry.get('related_entry_id') in returns:  # FU-FIN-03
                 if entry['related_entry_id'] in fees_for_return: raise ValueError(RETURN_FEE_TWICE)
                 fees_for_return.add(entry['related_entry_id'])
             fee += value
@@ -159,8 +159,10 @@ def _reversed(entries):
     reversal, never a processor-confirmed entry (real money: corrected through the processor), never
     a credit applied from a credit note (it stays with its note), never a payment a refund or
     return still stands against, and never a return its returned-payment fee still names (FU-FIN-03:
-    reverse the fee first). A fee recorded before fees named their return is not linked, and stays
-    due after its return is reversed until it is reversed or waived in its own step."""
+    reverse the fee first). Only a fee recorded with links_return names its return: an older fee is
+    not linked even when it carries a related_entry_id (the form used to keep a stale one), stays due
+    after its return is reversed until it is reversed or waived in its own step, and does not count as
+    that return's fee. A linked fee that was waived or paid is reversed after its waiver or payment."""
     earlier, reversed_ids = {}, set()
     for entry in entries:
         if not isinstance(entry, dict): raise ValueError('Duplicate or invalid allocation evidence.')
@@ -178,7 +180,7 @@ def _reversed(entries):
         if (entry.get('kind') in REFUND_KINDS and entry.get('id') not in reversed_ids
                 and entry.get('related_entry_id') in reversed_ids):
             raise ValueError('That entry has a refund or return recorded against it; reverse that first.')
-        if (entry.get('kind') == 'returned_fee' and entry.get('id') not in reversed_ids
+        if (entry.get('kind') == 'returned_fee' and entry.get('links_return') and entry.get('id') not in reversed_ids
                 and entry.get('related_entry_id') in reversed_ids
                 and (earlier.get(entry['related_entry_id']) or {}).get('kind') == 'payment_returned'):
             raise ValueError(RETURN_HAS_FEE)
@@ -193,7 +195,8 @@ def check_fee_link(ledger, body):
     entries = [e for e in ledger.get('entries', []) if isinstance(e, dict)]
     try: undone = _reversed(entries)
     except ValueError as error: raise HTTPException(409, str(error)) from None
-    charged = {e.get('related_entry_id') for e in entries if e.get('kind') == 'returned_fee' and e.get('id') not in undone}
+    charged = {e.get('related_entry_id') for e in entries
+               if e.get('kind') == 'returned_fee' and e.get('links_return') and e.get('id') not in undone}
     open_returns = {e['id'] for e in entries if e.get('kind') == 'payment_returned'
                     and e.get('id') not in undone and e.get('id') not in charged}
     linked = body.get('related_entry_id') or None
@@ -263,6 +266,7 @@ def preview(invoice, body):
     reference = str(body.get('evidence_reference') or '').strip() or 'preview-evidence-reference'
     entry = {'id': 'preview-entry', 'kind': kind, 'amount_cents': amount, 'currency': ledger['currency'],
              'evidence_reference': reference, 'related_entry_id': body.get('related_entry_id') or None}
+    if kind == 'returned_fee' and entry['related_entry_id']: entry['links_return'] = True
     if body.get('credit_note_id'): entry['credit_note_id'] = body['credit_note_id']
     after_ledger = deepcopy(ledger); after_ledger['entries'].append(entry)
     try: after = position({**invoice, 'financial_ledger': after_ledger})
@@ -321,7 +325,8 @@ async def _record(db, user, invoice, body, *, authorize):
              'currency': ledger['currency'], 'reason': body['reason'], 'evidence_reference': body['evidence_reference'],
              'related_entry_id': body.get('related_entry_id'), 'payload_hash': fingerprint,
              'recorded_by': user['id'], 'recorded_by_name': user.get('full_name') or user.get('name'), 'recorded_at': datetime.now(timezone.utc).isoformat(),
-             'payment_basis': 'issuer_reviewed_external_evidence', **metadata}
+             'payment_basis': 'issuer_reviewed_external_evidence', **metadata,
+             **({'links_return': True} if kind == 'returned_fee' and body.get('related_entry_id') else {})}
     await bind_credit_note(db, invoice, entry, body.get('credit_note_id'))
     ledger['entries'].append(entry)
     try: projected = position({**invoice, 'financial_ledger': ledger})
