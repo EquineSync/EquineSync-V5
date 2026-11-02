@@ -299,6 +299,7 @@ async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, A
         {"user_id": user_id, "membership_status": "active", "account_type": "facility",
          "source": {"$ne": "users_mirror"}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
         {"_id": 0, "role": 1}, sort=[("_id", 1)])
+    # Deliberate (lead, 2 Nov): an active membership with no role is not membership; it never inherits the home role.
     if not membership:
         return None
     return {"id": row["id"], "name": name, "role": membership.get("role") or row.get("role")}
@@ -334,7 +335,7 @@ async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Di
                 {"_id": 0, "user_id": 1, "role": 1}).sort("_id", 1):
             uid = m.get("user_id")
             row = elsewhere.pop(uid, None) if isinstance(uid, str) else None  # the oldest membership decides, as find_one does
-            # barn_principal reads a membership with no role field as no membership (an empty projection).
+            # Deliberate, as in barn_principal: a membership with no role field is not membership here.
             if row and "role" in m:
                 out[row["id"]] = {"id": row["id"], "name": row.get("full_name") or "Member",
                                   "role": m.get("role") or row.get("role")}
