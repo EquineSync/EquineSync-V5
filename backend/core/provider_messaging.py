@@ -117,10 +117,19 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     await db.messages.insert_one(doc)
     if attachment_ids:
         await db.message_attachments.update_many({"id": {"$in": attachment_ids}}, {"$set": {"message_id": doc["id"], "barn_id": doc.get("barn_id")}})
-    # FF-28-R001: its readers' bell notice. The message is sent either way.
+    # FF-28-R001 / FF-28-R009: who can read it, what happened for each person
+    # it names, and its readers' bell notice. The message is sent either way.
+    audience = None
     try:
         from core import message_notices
-        await message_notices.emit(db, doc, user)
+        audience = await message_notices.readers(db, doc)
+        from core import message_outcomes
+        await message_outcomes.record_send(db, doc, audience)
+    except Exception:
+        logger.exception("message outcomes not recorded for %s", doc["id"])
+    try:
+        from core import message_notices
+        await message_notices.emit(db, doc, user, audience=audience)
     except Exception:
         logger.exception("message notice not queued for %s", doc["id"])
     return message_response_projection(doc)

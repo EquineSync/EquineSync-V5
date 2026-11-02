@@ -1,62 +1,70 @@
+// Rendered by BusinessReadinessPanel on Subscription & Billing, which a
+// paying customer reads, so these are written for them rather than as
+// requirements on the product.
 export const BUSINESS_PROOF_SIGNALS = [
   {
     id: "plan_fit",
-    label: "Plan Fit",
+    label: "Your plan",
     status: "visible_now",
-    proof: "Pricing and subscription surfaces should explain which plan fits the user's operating model.",
-    nextStep: "Add segment-specific plan guidance after public catalog copy is reviewed.",
+    proof: "What each plan includes, so you can see which one fits your barn.",
+    nextStep: "More detail on each plan is on the way.",
   },
   {
     id: "billing_clarity",
-    label: "Billing Clarity",
+    label: "Billing",
     status: "provider_required",
-    proof: "Billing records, payment profiles, subscriptions, and provider processing must stay visibly separate.",
-    nextStep: "Move payment activation to a separate provider-proof gate before live collection claims.",
+    proof: "Your billing details, payment method and subscription are kept separate from one another.",
+    nextStep: "Barn invoices and trainer payments are on the separate Billing page.",
   },
   {
     id: "activation_metrics",
-    label: "Activation Metrics",
+    label: "Getting set up",
     status: "visible_now",
-    proof: "Setup health and invite acceptance can show adoption signals without claiming production readiness.",
-    nextStep: "Add owner and trainer activation metrics after event definitions are approved.",
+    proof: "How far your setup has got, and who has accepted their invitation.",
+    nextStep: "More detail for owners and trainers is on the way.",
   },
   {
     id: "capability_matrix",
-    label: "Capability Matrix",
+    label: "What's available",
     status: "visible_now",
-    proof: "Public pages should distinguish available, pilot, provider-required, gated, and planned capabilities.",
-    nextStep: "Keep the matrix aligned with the product-status registry before marketing expansion.",
+    proof: "Every part of the platform is marked with whether you can use it yet.",
+    nextStep: "Kept in step with what is actually switched on.",
   },
   {
     id: "portability",
-    label: "Portability",
+    label: "Your data",
     status: "gated",
-    proof: "Horse ledger, account data, and report exports need clear portability posture before live export promises.",
-    nextStep: "Add export workflows only after scope, format, permissions, and audit evidence are approved.",
+    proof: "Downloading your horse records, account data and reports is planned.",
+    nextStep: "We will say here when it is ready.",
   },
   {
     id: "public_proof",
-    label: "Public Proof",
+    label: "What we show publicly",
     status: "planned",
-    proof: "Screenshots, demos, testimonials, and founder scenarios should only claim verified product behavior.",
-    nextStep: "Create public proof assets after visual QA and launch-safe claims review.",
+    proof: "Anything we show publicly reflects what the platform actually does.",
+    nextStep: "More examples will follow.",
   },
 ];
 
 export const BUSINESS_STATUS = {
   visible_now: "Visible now",
-  provider_required: "Provider required",
-  gated: "Gated",
+  provider_required: "Needs setup",
+  gated: "Not yet available",
   planned: "Planned",
 };
 
+// Shown on the public landing page, so every row is written for a prospective
+// customer rather than for the team. The restraint is deliberate and governed
+// by TW9: say plainly what is not switched on yet, and never claim a gated
+// capability is live. backend/tests/test_landing_horse_passport_copy.py holds
+// the list of claims this copy may not make.
 export const PUBLIC_CAPABILITY_MATRIX = [
-  ["Horse Ledger & Passport", "Visible now", "Care history positioning and horse ledger and horse passport record foundation are approved."],
-  ["Barn Operations", "Visible now", "Core horse, staff, care, owner, and facility surfaces exist within role gates."],
-  ["Owner Requests", "Pilot", "Request and review language is present; deeper state persistence remains gated."],
-  ["Provider Access", "Gated", "Provider workflow is mapped in TW8 but live invite and revocation controls remain gated."],
-  ["Payments", "Provider required", "Billing readiness is visible; live processing depends on Stripe proof."],
-  ["Documents & Signatures", "Provider required", "Document records exist; signature activation requires provider proof."],
-  ["Data Export & Portability", "Gated", "Export posture is planned and must be separately approved before live claims."],
-  ["Multi-Facility", "Unavailable", "Multi-facility switching remains unavailable until permission-safe isolation is proven."],
+  ["Horse Ledger & Passport", "Visible now", "Your horse's care history, ledger and passport records are here now."],
+  ["Barn Operations", "Visible now", "Horses, people, daily care and facility records, each visible to the right people."],
+  ["Owner Requests", "Pilot", "Raise a request and follow it through review. Longer request history is still being finished."],
+  ["Provider Access", "Not yet available", "You can see how vet and farrier access will work. Inviting a provider, and ending that access, are not switched on yet."],
+  ["Payments", "Needs setup", "Set up your billing details now. Card payments start once your barn connects its payment provider."],
+  ["Documents & Signatures", "Needs setup", "Store and share documents today. Signing them in EquineSync is not switched on yet."],
+  ["Data Export & Portability", "Not yet available", "Downloading your own records is planned. We will say here when it is ready."],
+  ["Multi-Facility", "Unavailable", "Moving between two barns in one account is not available yet."],
 ];

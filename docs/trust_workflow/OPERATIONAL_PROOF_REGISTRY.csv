@@ -1,12 +1,12 @@
 proof_key,signal,meaning,surface,status,next_gate
-facility,Last Verified,Dashboard data shows a refresh timestamp when loaded,frontend/src/pages/Dashboard.jsx,implemented,TW-4
-facility,Decision Queue,Owner requests incidents and billing exceptions stay visible before secondary analytics,frontend/src/pages/Dashboard.jsx,implemented,TW-4
-facility,Audit Path,Critical admin and billing changes remain tied to existing audit and support records,frontend/src/pages/Dashboard.jsx,implemented,TW-4
-facility,Readiness Boundary,Provider payment document and messaging activation stay gated until dependencies are verified,frontend/src/pages/Dashboard.jsx,implemented,TW-4
-handoff,Shift Status,Draft submitted and reviewed handoff reports keep shift context explicit,frontend/src/pages/HandoffReports.jsx,implemented,TW-4
-handoff,Open Items,Open tasks and shift notes are shown beside each handoff before review,frontend/src/pages/HandoffReports.jsx,implemented,TW-4
-handoff,Review Proof,Submitted and reviewed timestamps are recorded by the existing handoff update flow,frontend/src/pages/HandoffReports.jsx,implemented,TW-4
-handoff,Exception Context,Priority and blocked or open task status highlight manager attention needs,frontend/src/pages/HandoffReports.jsx,implemented,TW-4
+facility,Last updated,The dashboard shows when this information was last refreshed,frontend/src/pages/Dashboard.jsx,implemented,TW-4
+facility,Needs a decision,Owner requests incidents and billing exceptions stay in front of the detailed figures,frontend/src/pages/Dashboard.jsx,implemented,TW-4
+facility,Record trail,Changes to admin and billing settings stay linked to their record and support history,frontend/src/pages/Dashboard.jsx,implemented,TW-4
+facility,Depends on your setup,Provider access and data export are not available yet. Card payments start once your barn connects its payment provider; signing documents in EquineSync is not switched on yet,frontend/src/pages/Dashboard.jsx,implemented,TW-4
+handoff,Shift status,Draft submitted and reviewed handovers each show where the shift stands,frontend/src/pages/HandoffReports.jsx,implemented,TW-4
+handoff,Open items,Open tasks and shift notes sit beside each handover before it is reviewed,frontend/src/pages/HandoffReports.jsx,implemented,TW-4
+handoff,Review record,The time a handover was submitted and reviewed is recorded as it happens,frontend/src/pages/HandoffReports.jsx,implemented,TW-4
+handoff,Needs attention,Priority and whether a task is blocked or still open show what the manager still has to pick up,frontend/src/pages/HandoffReports.jsx,implemented,TW-4
 support,Opaque Refs,Support rows use opaque ticket references instead of exposing internal identifiers,frontend/src/pages/admin/AdminSupport.jsx,implemented,TW-5
 support,Audit Path,Status changes assignments and notes remain audit logged by existing server controls,frontend/src/pages/admin/AdminSupport.jsx,implemented,TW-5
 support,No Unsafe Impersonation,Support diagnostics do not create impersonation or hidden privilege in this gate,frontend/src/pages/admin/AdminSupport.jsx,implemented,TW-5

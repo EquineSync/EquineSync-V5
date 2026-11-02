@@ -92,7 +92,14 @@ def _limited(entry: Dict[str, Any]) -> Dict[str, Any]:
     shown = {"name": person.get("name"), "kind": kind}
     if person.get("withheld"):
         shown["withheld"] = person["withheld"]
-    return {**entry, "person": shown}
+    # The kind of record only (owner_record, barn, horse), never its id.
+    return {**entry, "person": shown, "source_record": entry["source_record"].split(":", 1)[0]}
+
+
+def _limited_view(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What a reader who does not act sees: current and pending entries only, each limited. (Past owners are
+    also never gathered for them; each rule holds on its own.)"""
+    return [_limited(e) for e in entries if e["status"] != HISTORICAL]
 
 
 async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool = True,
@@ -181,7 +188,7 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
                     "source_record": f"custodian_removal:{r.get('id')}", "authority": []})
 
     if not full:
-        return [_limited(e) for e in out if e["status"] != HISTORICAL]
+        return _limited_view(out)
 
     # --- lessees, ledger grantees and providers ----------------------------------------------------------------
     lessees = await fd08.active_lessee_ids(db, horse, now)

@@ -171,8 +171,8 @@ def test_high_risk_frontend_copy_uses_status_aware_language():
         "Legal signature sending is unavailable here.",
         "stay hidden until your facility shares them",
         "View the lesson times currently linked to your rider profile.",
-        "Media records are provider-required",
-        "Stripe processing remains provider-required until credentials, checkout, and webhooks are verified.",
+        "Photos and video aren't switched on yet",
+        "Card payments run through the payment provider your barn connects.",
     ]:
         assert required_phrase in personal + owner_updates + payments
 
@@ -230,6 +230,6 @@ def test_personal_document_guidance_preserves_status_only_signature_boundary():
     assert "live_signing_enabled" in documents
     assert 'liveSigningEnabled ? "Provider enabled" : "Status only"' in documents
     assert "enabled by the barn" not in personal and "enabled by the barn" not in documents
-    assert "Legal signature sending and provider links are unavailable here." in documents
+    assert "Sending a document for signature isn't available here yet." in documents
     for unsupported in ["signatures are live", "uploads are ready", "sign any document now"]:
         assert unsupported not in personal.lower()

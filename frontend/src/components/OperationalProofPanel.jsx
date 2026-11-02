@@ -12,7 +12,7 @@ export default function OperationalProofPanel({ proofKey = "facility", title = "
     <Card hover={false} className="mb-8" data-testid={testid || `operational-proof-${proofKey}`}>
       <div className="flex items-start justify-between gap-4 mb-4">
         <div>
-          <div className="label-eyebrow mb-2">Proof Layer</div>
+          <div className="label-eyebrow mb-2">About this view</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">{title}</h2>
         </div>
       </div>

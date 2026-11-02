@@ -136,7 +136,10 @@ def test_supervisor_lines_are_set_by_management_and_checked(client, db, lined):
     assert line(client, "owner_s", "groom_s", "mgr_s", version=1).status_code == 200
     row = db.audit_log.find_one({"action": "staff_supervisor.set", "resource_id": "groom_s", "metadata.supervisor_user_id": "mgr_s"})
     assert row["metadata"]["previous_supervisor_user_id"] == "trainer_s"
-    assert client.get(f"{ROOT}/supervisors", headers=h("trainer_s")).status_code == 403
+    assert draft(client, user="trainer_s", subject="groom_s").status_code == 403   # the old (non-manager) supervisor lost them
+    assert line(client, "mgr_s", "ws_s", "mgr_s", version=2).status_code == 200    # and trainer_s supervises no one now
+    assert client.get(ROOT, headers=h("trainer_s")).status_code == 403
+    assert client.get(f"{ROOT}/capabilities", headers=h("trainer_s")).json()["can_write"] is False
 
 
 def test_a_shared_review_stays_hidden_until_the_supervisor_makes_it_visible(client, db, lined):
@@ -150,7 +153,7 @@ def test_a_shared_review_stays_hidden_until_the_supervisor_makes_it_visible(clie
     assert out["state"] == "shared" and out["visible_to_employee"] is False
     assert client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"] == []          # hidden by default
     assert db.notifications.find_one({"user_id": "groom_s"}) is None
-    assert show(client, out, user="mgr2_s").status_code == 403                                 # not their supervisor
+    assert show(client, out, user="mgr2_s").status_code == 403                                 # a manager, but not the author, owner or admin
     visible = show(client, out).json()
     assert visible["visible_to_employee"] is True and visible["notice"] == "delivered"
     mine = client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"]
@@ -484,6 +487,8 @@ def test_a_barn_manager_reviews_unassigned_non_manager_staff_in_their_own_barn_o
     assert {p["user_id"] for p in client.get(f"{ROOT}/staff", headers=h("mgr2_s")).json()["staff"]} == {
         "trainer_s", "groom_s", "groom2_s", "ws_s"}                                           # not the other manager
     assert draft(client, user="mgr2_s", subject="mgr_s").status_code == 403                  # a manager needs an assignment
+    assert draft(client, user="mgr2_s", subject="owner_s").status_code == 422                # the owner and admins are not reviewed
+    assert draft(client, user="mgr2_s", subject="admin_s").status_code == 422
     assert draft(client, user="mgr_x", subject="groom_s").status_code == 422                 # not staff of mgr_x's barn
     assert client.get(f"{ROOT}/capabilities", headers=h("mgr_x")).json()["can_write"] is True
     assert client.get(f"{ROOT}/staff", headers=h("mgr_x")).json()["staff"] == []
@@ -501,3 +506,16 @@ def test_a_manager_still_cannot_show_hide_or_replace_someone_elses_review(client
     assert show(client, own, user="mgr2_s").status_code == 200                                # their own review is theirs to show
     about_peer = shared(client, user="owner_s", subject="mgr_s")                               # a review about the other manager
     assert about_peer["id"] not in {r["id"] for r in client.get(ROOT, headers=h("mgr2_s")).json()["reviews"]}
+
+
+def test_a_large_barn_never_silently_drops_staff(client, db, on):
+    many = [{"id": f"groom_bulk_{i:03d}", "email": f"groom_bulk_{i:03d}@example.test", "full_name": f"Bulk Groom {i:03d}",
+             "role": "groom", "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"}
+            for i in range(505)]
+    db.users.insert_many(many)
+    listed = {p["user_id"] for p in client.get(f"{ROOT}/staff", headers=h("owner_s")).json()["staff"]}
+    assert {m["id"] for m in many} <= listed                                                 # all 505, past the old 500 cap
+    lines = {p["user_id"] for p in client.get(f"{ROOT}/supervisors", headers=h("owner_s")).json()["staff"]}
+    assert {m["id"] for m in many} <= lines
+    last = shared(client, user="owner_s", subject=many[-1]["id"])                              # a manager's own people, read in full
+    assert last["id"] in {r["id"] for r in client.get(ROOT, headers=h("mgr_s")).json()["reviews"]}
