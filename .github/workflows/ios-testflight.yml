@@ -1,0 +1,150 @@
+name: iOS TestFlight
+
+# Manual dispatch only. Archives the iPhone app (with the embedded Apple Watch app) on a GitHub macOS
+# runner and, when asked, uploads it to TestFlight. The founder's decision of 2 Nov 2026 moved TestFlight
+# builds here because the founder's Mac doesn't have the disk an archive needs (about 11 GB).
+# docs/MOBILE_BUILD_RUNBOOK.md section 7 explains the secrets and how to run it.
+#
+# Secrets (repository secrets, set once; never printed):
+#   ASC_API_KEY_ID            App Store Connect API key id (the Admin key used for uploads)
+#   ASC_API_ISSUER_ID         App Store Connect issuer id
+#   ASC_API_KEY_P8_B64        that key's .p8 file, base64
+#   IOS_GOOGLE_SERVICE_INFO_PLIST_B64   the Firebase iOS config (GoogleService-Info.plist), base64
+# Signing is automatic: Apple's cloud-managed distribution certificate and profiles, through the API key.
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend:
+        description: "Server the app talks to"
+        type: choice
+        options:
+          - staging
+          - production
+        default: staging
+      build_number:
+        description: "Build number: higher than the last TestFlight upload of this version"
+        required: true
+      upload:
+        description: "Upload to TestFlight (off: archive and check only)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22'
+  TEAM_ID: D9UV2ZSFR5
+
+jobs:
+  testflight:
+    name: Archive and upload to TestFlight
+    runs-on: macos-15
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check the inputs
+        env:
+          BUILD: ${{ inputs.build_number }}
+        run: |
+          [[ "$BUILD" =~ ^[0-9]{1,6}$ ]] || { echo "build_number must be a whole number"; exit 1; }
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install web dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Web build
+        env:
+          REACT_APP_BACKEND_URL: ${{ inputs.backend == 'production' && 'https://api.equine-sync.com' || 'https://equinesync-api-app-development.onrender.com' }}
+        run: npm run build
+
+      - name: Sync the iOS shell
+        run: npx cap sync ios
+
+      - name: Private files from secrets
+        env:
+          GOOGLE_SERVICE_INFO_B64: ${{ secrets.IOS_GOOGLE_SERVICE_INFO_PLIST_B64 }}
+          ASC_KEY_P8_B64: ${{ secrets.ASC_API_KEY_P8_B64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ -n "$GOOGLE_SERVICE_INFO_B64" && -n "$ASC_KEY_P8_B64" && -n "$ASC_KEY_ID" ]] || { echo "a TestFlight secret is missing"; exit 1; }
+          echo "$GOOGLE_SERVICE_INFO_B64" | base64 --decode > ios/App/App/GoogleService-Info.plist
+          plutil -lint -s ios/App/App/GoogleService-Info.plist
+          mkdir -p "$RUNNER_TEMP/asc"
+          echo "$ASC_KEY_P8_B64" | base64 --decode > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"
+          head -1 "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" | grep -q "BEGIN PRIVATE KEY" || { echo "the API key secret is not a .p8 key"; exit 1; }
+
+      - name: Archive
+        working-directory: frontend/ios/App
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          BUILD: ${{ inputs.build_number }}
+        run: |
+          set -o pipefail
+          # Xcode 26: dictation needs the iOS 26 SDK, and the embedded watch app needs the watchOS platform.
+          sudo xcode-select -s /Applications/Xcode_26.3.app
+          xcodebuild -version
+          # No -sdk: it would force the embedded watch app onto the iOS SDK (FF-48-R004).
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD" archive | tail -n 60
+
+      - name: Check the archive
+        env:
+          BUILD: ${{ inputs.build_number }}
+          HOST: ${{ inputs.backend == 'production' && 'api.equine-sync.com' || 'equinesync-api-app-development.onrender.com' }}
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app"
+          WATCH="$APP/Watch/EquineSyncWatch.app"
+          [[ -d "$WATCH" ]] || { echo "the watch app is not embedded"; exit 1; }
+          for P in "$APP/Info.plist" "$WATCH/Info.plist"; do
+            echo "$(plutil -extract CFBundleIdentifier raw "$P") $(plutil -extract CFBundleShortVersionString raw "$P") ($(plutil -extract CFBundleVersion raw "$P"))"
+            [[ "$(plutil -extract CFBundleVersion raw "$P")" == "$BUILD" ]] || { echo "build number is not $BUILD"; exit 1; }
+          done
+          grep -lq "$HOST" "$APP"/public/static/js/main.*.js || { echo "the web bundle does not point at $HOST"; exit 1; }
+          echo "archive checked: watch embedded, build $BUILD, server $HOST"
+
+      - name: Upload to TestFlight
+        if: ${{ inputs.upload }}
+        working-directory: frontend/ios/App
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          OPTS="$RUNNER_TEMP/ExportOptions.plist"
+          plutil -create xml1 "$OPTS"
+          plutil -insert method -string app-store-connect "$OPTS"
+          plutil -insert destination -string upload "$OPTS"
+          plutil -insert signingStyle -string automatic "$OPTS"
+          plutil -insert teamID -string "$TEAM_ID" "$OPTS"
+          plutil -insert uploadSymbols -bool YES "$OPTS"
+          plutil -insert manageAppVersionAndBuildNumber -bool NO "$OPTS"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/App.xcarchive" -exportOptionsPlist "$OPTS" \
+            -exportPath "$RUNNER_TEMP/export" -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | tail -n 40
+
+      - name: Remove the private files
+        if: ${{ always() }}
+        run: rm -rf "$RUNNER_TEMP/asc" ios/App/App/GoogleService-Info.plist

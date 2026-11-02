@@ -94,6 +94,19 @@ Walk the pilot surfaces on each device class (phone, tablet, Android) and record
 
 ## 7. TestFlight
 
+**Since 2 Nov 2026 the usual route is GitHub** (founder decision): Actions › **iOS TestFlight** › Run workflow, on `main`. An archive needs about 11 GB free, more than the founder's Mac can spare. The workflow (`.github/workflows/ios-testflight.yml`) runs on a macOS runner with Xcode 26.3. It builds the web bundle for the server you pick (staging or production), syncs the iOS shell, and archives with automatic signing through the App Store Connect API key, which uses Apple's cloud-managed distribution certificate. It then checks the archive (the watch app is embedded, both apps carry the build number you gave, the bundle points at the chosen server) and uploads only when **upload** is ticked.
+
+- **Build number:** higher than the last upload of the same version. Read it in App Store Connect › TestFlight. The workflow sets it for the iPhone and watch apps together, so don't edit the project for it.
+- **Repository secrets** (Settings › Secrets and variables › Actions; set once, never printed):
+  - `ASC_API_KEY_ID`: the Admin App Store Connect key's id. In 1Password it's `APPLE_ASC_API_KEY_ID` in the Employee vault.
+  - `ASC_API_ISSUER_ID`: the issuer id. In 1Password it's `APPLE_ASC_API_ISSUER_ID` in EquineSync Development.
+  - `ASC_API_KEY_P8_B64`: that key's `.p8` file, base64. In 1Password it's the document `APPLE_ASC_API_KEY_P8` in the Employee vault.
+  - `IOS_GOOGLE_SERVICE_INFO_PLIST_B64`: `frontend/ios/App/App/GoogleService-Info.plist` from the founder's Mac, base64.
+- **What happens to the private files:** the workflow writes the key and the Firebase config to the runner, uses them, and deletes them in its last step even if a step fails. Runners are discarded after each job.
+- **Cost:** macOS runner minutes are billed at a multiple of Linux minutes, and one run takes about 20–30 minutes.
+
+The local route below still works on a Mac with enough disk.
+
 1. Create the App Store Connect record for `com.equinesync.app` once (Cowork workstream A). Bump `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the Xcode project for every upload.
 2. Archive and export with the App Store Connect API key from the vault (never the Apple ID password):
 
