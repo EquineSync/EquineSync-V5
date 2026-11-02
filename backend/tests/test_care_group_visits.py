@@ -536,6 +536,28 @@ def test_a_send_stopped_before_its_request_id_was_kept_waits_but_a_cancel_record
         assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 0
 
 
+def test_a_sole_manager_who_owns_every_horse_can_still_cancel_an_unconfirmed_send(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h3", key="sole")
+
+        async def restart(*_a, **_k):
+            raise RuntimeError("worker restarted")
+        monkeypatch.setattr(gv, "_note_request", restart)
+        with pytest.raises(RuntimeError):
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        monkeypatch.undo()
+        monkeypatch.setenv(gv.ENV, "1")
+        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+        # The sender has since left management: nobody else could finish the send, so the cancel records it.
+        await mdb.users.update_one({"id": MANAGER}, {"$set": {"role": "horse_owner"}})
+        await mdb.account_memberships.update_one({"user_id": MANAGER}, {"$set": {"role": "horse_owner"}})
+        done = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert done.status_code == 200 and done.json()["group_visit"]["status"] == "cancelled"
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["unsettled_sends"][0]["operation_id"] == f"cgv-{gid}-v1"
+    run(db, steps)
+
+
 def test_a_cancel_records_an_unconfirmed_send_no_manager_could_finish_at_once(on, db, monkeypatch):
     async def steps(as_, mdb):
         gid = await _group(as_, "gv-h1", key="gone")

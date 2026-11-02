@@ -525,12 +525,18 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
 
 
 async def _replay_refused_for_this_manager(db, user: Dict[str, Any], barn_id: str, pending: Dict[str, Any]) -> bool:
-    """Whether Providers refused the replay because of who asked: every horse on it is this manager's own, so
-    Providers files it as an owner's request; another manager's replay would find the barn's request."""
+    """Whether Providers refused the replay only because of who asked (every horse on it is this manager's own, so
+    Providers files it as an owner's request) while another current manager of the barn could replay it and find
+    the barn's request. With no other manager, nobody could finish it, and the cancel records it instead."""
+    from core import barn_scope
     from core import provider_visit_requests as pvr
+    from core.message_recipients import members
     ids = list((pending.get("request") or {}).get("horse_ids") or [])
     horses = await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id}, {"_id": 0}).to_list(MAX_HORSES)
-    return len(horses) == len(ids) and bool(horses) and await pvr.is_owner_request(db, user, horses, barn_id)
+    if not (len(horses) == len(ids) and horses and await pvr.is_owner_request(db, user, horses, barn_id)):
+        return False
+    people = await members(db, barn_id, named_ids=[], care_roles=[])
+    return any(uid != user.get("id") and barn_scope.is_barn_management(person) for uid, person in people.items())
 
 
 async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str, Any]) -> Dict[str, Any]:
