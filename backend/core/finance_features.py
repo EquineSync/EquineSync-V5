@@ -19,6 +19,7 @@ INVOICE_DISPUTES = "invoice_disputes"  # FF-34-R005 C2: payer disputes on barn/t
 REFUND_APPROVAL = "refund_approval"  # FF-34-R002: a second approver for barn-invoice refunds over $500
 PAYMENT_RECOVERY = "payment_recovery"  # FF-34-R006: reminders on days 1, 4 and 10 after a failed payment
 BARN_CREDIT = "barn_credit"  # FF-34-R004: an overpayment stays the payer's credit with the barn
+NONPAYMENT_READ_ONLY = "nonpayment_read_only"  # FF-35-R006: read-only from day 14 past due (replaces the day-60 block)
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

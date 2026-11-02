@@ -80,6 +80,9 @@ SUBJECTS: Dict[str, str] = {
     "dunning_restored":      "EquineSync — you're all set again",
 }
 
+READ_ONLY_SUBJECT = "EquineSync — your account is read-only until payment"
+READ_ONLY_TEMPLATE = "dunning_read_only"
+
 TEMPLATES: Dict[str, str] = {
     "trial_will_end":        "subscription_trial_will_end",
     "payment_succeeded":     "subscription_payment_succeeded",
@@ -235,6 +238,12 @@ async def _send_one_event(
     variables = await _build_variables(db, sub, event_key, base_url)
     subject = SUBJECTS[event_key]
     template = TEMPLATES[event_key]
+    if event_key == "dunning_restricted":
+        from core.dunning import read_only_enabled
+        if read_only_enabled():
+            # FF-35-R006 (founder, C46): with read-only replacing the day-60 block, the same day-60 email
+            # says the account is read-only and its history stays readable and exportable.
+            subject, template = READ_ONLY_SUBJECT, READ_ONLY_TEMPLATE
 
     try:
         result = await mailer["send"](
