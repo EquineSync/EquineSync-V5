@@ -299,7 +299,7 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/admin/care-reminders/run"),
            "mute: an owner the schedule names; run: platform role with step-up",
            ("provider_care_schedules", "notifications")),
-    Action("group_provider_visit", "FF-10", ("FF-10-R004", "FF-10-R005", "FF-10-R006"),
+    Action("group_provider_visit", "FF-10", ("FF-10-R004",),
            "Organise a grouped provider visit and sign a horse up", HELD,
            reason="Off here. A provider visit is requested horse by horse from the provider visits page.",
            prerequisites=("environment_switch",), switch="core.care_group_visits",
@@ -315,9 +315,12 @@ ACTIONS: Tuple[Action, ...] = (
                               "all, the owner side only its own horses' rows and the visit's arrangements",
            switched_writers=("care_group_visits",),
            on_note="Sending is one Providers visit request (provider_visit_requests.create as the organiser, "
-                   "operation cgv-<id>-v<n>); a change while it is open waits for a new send, which withdraws it. "
-                   "Care never writes the visit, the request or a prep list. A late sign-up stays unchecked until "
-                   "management reviews it; nothing is charged."),
+                   "operation cgv-<id>-v<n>) for the checked horses the provider holds a grant on; any other is "
+                   "shown as without access and not sent. A change while it is open waits for a new send, which is "
+                   "made before the open request is withdrawn. Care never writes the visit, the request or a prep "
+                   "list. A late sign-up stays unchecked until management reviews it; nothing is charged. The "
+                   "owner sign-up and the before-and-after history of FF-10-R005/R006 ride here; their prep read "
+                   "and Care's two notices come next, and only then are those rows claimed."),
     Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's emergency vet authorization",
            CURRENT,
            _r("POST /api/editor-commands/care_editor_emergency/save"),
