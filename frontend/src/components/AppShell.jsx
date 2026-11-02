@@ -465,14 +465,17 @@ function MembershipBanners({ user }) {
     // read-only from day 14 instead of being blocked at day 60, so the copy speaks of read-only access.
     const readOnlyMode = typeof user?.dunning_status?.read_only === "boolean";
     const feeAssessed = dunningStage === "suspended" || dunningStage === "restricted";
+    const fee = feeAssessed
+      ? "A $50 reinstatement fee has been assessed. "
+      : "Paying before 45 days past due avoids a $50 reinstatement fee. ";
     const READ_ONLY_COPY = user?.dunning_status?.read_only
       ? {
         title: "This barn is read-only until the subscription payment is made.",
-        body: `${feeAssessed ? "A $50 reinstatement fee has been assessed. " : ""}You can still view and export records; adding or changing them resumes once the balance is paid. Horse owners keep full access to their own horses' records.`,
+        body: `${fee}You can still view and export records; adding or changing them resumes once the balance is paid. Horse owners keep full access to their own horses' records.`,
       }
       : {
         title: "Your subscription payment is past due.",
-        body: `${feeAssessed ? "A $50 reinstatement fee has been assessed. " : ""}At 14 days past due the barn becomes read-only: records can still be viewed and exported, but not added or changed.`,
+        body: `${fee}At 14 days past due the barn becomes read-only: records can still be viewed and exported, but not added or changed.`,
       };
     const copy = readOnlyMode ? READ_ONLY_COPY : DUNNING_COPY[dunningStage];
     if (copy) {

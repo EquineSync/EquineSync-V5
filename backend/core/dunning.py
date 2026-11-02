@@ -248,8 +248,8 @@ async def sync_dunning_state(
         started_dt = now
     days_past_due = max(0, (now - started_dt).days)
     new_stage = dunning_stage_for_days_past_due(days_past_due)
-    replaces_block = read_only_enabled()
-    read_only = replaces_block and days_past_due >= READ_ONLY_DAYS
+    switched_on = read_only_enabled()
+    read_only = switched_on and days_past_due >= READ_ONLY_DAYS
     if bool(sub.get("dunning_read_only")) != read_only:
         # Day 14 falls inside the warning stage, so read-only is tracked on its own.
         set_doc["dunning_read_only"] = read_only
@@ -283,10 +283,12 @@ async def sync_dunning_state(
         await db.barns.update_one(
             {"id": barn_id},
             {"$set": {
-                # With read-only on, the day-60 block never applies: reads and exports stay (C37).
-                "dunning_restricted": new_stage == STAGE_RESTRICTED and not replaces_block,
-                "dunning_read_only": read_only,
+                # Written as before whatever the switch: with read-only on, the gate treats a restricted
+                # barn as read-only, never blocked (C37), and switching it off restores the day-60 block
+                # at once, with no tick needed.
+                "dunning_restricted": new_stage == STAGE_RESTRICTED,
                 "dunning_stage": new_stage,
+                **({"dunning_read_only": read_only} if switched_on else {}),
             }},
         )
 
@@ -364,6 +366,8 @@ async def dunning_status_for(db, user: Optional[Dict[str, Any]]) -> Dict[str, An
     return {
         "stage": barn.get("dunning_stage") or STAGE_NONE,
         "restricted": bool(barn.get("dunning_restricted")),
-        # Only with FF-35-R006 on, so the shape /auth/me returns is unchanged while it is dormant.
-        **({"read_only": bool(barn.get("dunning_read_only"))} if read_only_enabled() else {}),
+        # Only with FF-35-R006 on, so the shape /auth/me returns is unchanged while it is dormant. A barn
+        # restricted before the switch went on is read-only too (the gate treats it so).
+        **({"read_only": bool(barn.get("dunning_read_only") or barn.get("dunning_restricted"))}
+           if read_only_enabled() else {}),
     }

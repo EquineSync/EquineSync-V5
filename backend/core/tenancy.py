@@ -142,12 +142,13 @@ def make_require_active_facility(db, get_current_user):
         from core.dunning import read_only_enabled
         if read_only_enabled():
             # FF-35-R006 (founder, C37): from day 14 past due the barn is read-only, replacing the
-            # day-60 block. Reads and exports stay; nothing new is recorded or changed. An export is a
-            # POST on some routes, so a path with an /export segment is a read here. A direct call with
-            # no request (report_selection's and ai_workflows' late re-checks) has no method to judge:
-            # its own HTTP request already passed this gate with one.
+            # day-60 block. Reads and exports stay; nothing new is recorded or changed. Some reads are
+            # POSTs (exports, previews): READ_ONLY_POSTS. A direct call with no request has no method to
+            # judge: report_selection's and ai_workflows' late re-checks run inside a gated request, and
+            # ai_workflow_cleanup (a background job) only deletes private provider files.
             if ((barn.get("dunning_read_only") or barn.get("dunning_restricted")) and not horse_owner
-                    and request is not None and request.method not in ("GET", "HEAD", "OPTIONS") and not _is_export(request.url.path)):
+                    and request is not None and request.method not in ("GET", "HEAD", "OPTIONS")
+                    and not _reads_only(request)):
                 raise HTTPException(
                     status_code=403,
                     detail="This barn is read-only until the subscription payment is made. "
@@ -167,11 +168,30 @@ def make_require_active_facility(db, get_current_user):
     return _require_active_facility
 
 
-def _is_export(path: str) -> bool:
-    """A request that only copies existing records out (FF-35-R006 keeps exports open while read-only).
-    Every gated export route has a segment that is ``export`` or ends ``-export`` and needs only a read
-    capability (reports, payroll, QuickBooks, calendar); ``/export-settings`` or ``/exports`` would not pass."""
-    return any(part == "export" or part.endswith("-export") for part in (path or "").lower().split("/"))
+# FF-35-R006: gated POST routes that only read, so they stay open while a barn is read-only. Each handler
+# was read to confirm it records nothing for the barn (an audit row is not a record). Matched on the
+# route's template, never the URL, so a path parameter cannot make a write look like one of these.
+# test_nonpayment_read_only pins this list against the app's gated routes.
+READ_ONLY_POSTS = frozenset({
+    "/api/reports/export",
+    "/api/reports/export/file",
+    "/api/reports/families/{family}/export",
+    "/api/reports/custom-builder",
+    "/api/service-provider/reports/{family}/export",
+    "/api/staff-portal/payroll-export",
+    "/api/payroll-rules/summary",
+    "/api/integrations/quickbooks/export",
+    "/api/integrations/google-calendar/export",
+    "/api/integrations/push-notifications/preview",
+    "/api/notifications/digest/preview",
+    "/api/notifications/weekly-recap/preview",
+    "/api/inbox/gmail/search",
+})
+
+
+def _reads_only(request) -> bool:
+    route = request.scope.get("route")
+    return getattr(route, "path_format", None) in READ_ONLY_POSTS
 
 
 def _privileged_ok(user) -> bool:

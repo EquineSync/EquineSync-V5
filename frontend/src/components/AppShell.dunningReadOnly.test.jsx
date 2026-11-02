@@ -47,13 +47,15 @@ test("a read-only barn is told it can still view and export", () => {
   const banner = screen.getByTestId("dunning-banner");
   expect(banner).toHaveTextContent("This barn is read-only until the subscription payment is made.");
   expect(banner).toHaveTextContent("You can still view and export records");
-  expect(banner).not.toHaveTextContent("reinstatement fee");
+  expect(banner).toHaveTextContent("Paying before 45 days past due avoids a $50 reinstatement fee.");
   expect(banner).not.toHaveTextContent("restricted");
 });
 
 test("once the fee is assessed the read-only banner says so", () => {
-  open({ stage: "suspended", restricted: false, read_only: true });
-  expect(screen.getByTestId("dunning-banner")).toHaveTextContent("A $50 reinstatement fee has been assessed.");
+  open({ stage: "restricted", restricted: true, read_only: true });
+  const banner = screen.getByTestId("dunning-banner");
+  expect(banner).toHaveTextContent("A $50 reinstatement fee has been assessed.");
+  expect(banner).not.toHaveTextContent("avoids");
 });
 
 test("before day 14 the banner names read-only, not restricted access", () => {
