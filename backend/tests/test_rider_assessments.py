@@ -387,3 +387,52 @@ def test_a_legacy_trainer_with_no_barn_on_record_is_named_in_the_primary_barn(db
             client.close()
     assert asyncio.run(check(PRIMARY_BARN_ID)) is True
     assert asyncio.run(check(BARN)) is False  # and nowhere else without a membership
+
+
+def test_anyone_who_pays_for_the_rider_never_assesses_them(client, db):
+    """Review L7 (#830): "May not: a payer or account holder", by any current payer link, not only the account link."""
+    n = iter(range(100))
+
+    def blocked(user):  # 403 refused as family; anything else must be a signed record (200), never another error
+        response = record(client, f"ra-pay-{next(n)}", user=user)
+        assert response.status_code in (200, 403), response.status_code
+        if response.status_code == 403:
+            assert "anyone who pays for them" in str(response.json().get("detail")), response.json()
+        return response.status_code == 403
+    db.billing_responsibilities.insert_one({"id": "br_1", "barn_id": BARN, "payer_user_id": "manager_ra", "rider_id": "r_adult",
+                                            "status": "active", "effective_through": None})
+    assert blocked("manager_ra")  # open-ended, as the route stores it
+    for change in ({"status": "revoked"}, {"status": "active", "effective_through": "2020-01-01"},
+                   {"effective_through": None, "barn_id": "barn_ra_other"}, {"barn_id": BARN, "rider_id": "r_minor"}):
+        db.billing_responsibilities.update_one({"id": "br_1"}, {"$set": change})
+        assert not blocked("manager_ra"), change  # no longer bars
+    db.billing_responsibilities.delete_one({"id": "br_1"})
+    db.billing_responsibilities.insert_one({"id": "br_2", "barn_id": BARN, "payer_user_id": "owner_ra", "student_profile_id": "s_adult",
+                                            "status": "pending", "effective_through": "2999-12-31"})
+    assert blocked("owner_ra")  # by student profile, while pending, before its end date
+    db.billing_responsibilities.delete_one({"id": "br_2"})
+
+    db.trainer_billing_agreements.insert_one({"id": "tba_1", "barn_id": BARN, "status": "active", "versions": [
+        {"version": 1, "payer_user_id": "manager_ra", "beneficiary": {"kind": "rider", "id": "r_adult"}, "status": "accepted"}]})
+    assert blocked("manager_ra")  # pays the rider's trainer through an agreement
+    for change in ({"versions.0.status": "declined"}, {"versions.0.status": "pending", "versions.0.beneficiary.kind": "horse"},
+                   {"versions.0.beneficiary": {"kind": "student", "id": "s_adult"}, "status": "revoked"}):
+        db.trainer_billing_agreements.update_one({"id": "tba_1"}, {"$set": change})
+        assert not blocked("manager_ra"), change
+    db.trainer_billing_agreements.update_one({"id": "tba_1"}, {"$set": {"status": "active"}})
+    assert blocked("manager_ra")  # a pending version for the rider's student profile
+    db.trainer_billing_agreements.update_one({"id": "tba_1"}, {"$set": {"versions.0.effective_through": "2020-01-01"}})
+    assert not blocked("manager_ra")  # ended
+    db.trainer_billing_agreements.delete_one({"id": "tba_1"})
+
+    db.trainer_package_purchases.insert_one({"id": "tpp_pay", "barn_id": BARN, "purchased_by_user_id": "owner_ra", "rider_id": "r_adult",
+                                             "status": "active"})
+    assert blocked("owner_ra")  # bought a package for the rider
+    assert client.get("/api/riders/r_adult/assessments", headers=h("owner_ra")).status_code == 403
+    for status in ("failed", "refunded", "depleted"):
+        db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"status": status}})
+        assert not blocked("owner_ra"), status
+    db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"status": "pending"}})
+    assert blocked("owner_ra")  # a checkout still pending
+    db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"rider_id": "r_minor"}})
+    assert not blocked("owner_ra")  # a package for another rider
