@@ -100,7 +100,7 @@ def test_a_minor_owner_reads_their_horses_relationships_and_is_shown_as_reading_
     out = _read(db, r001.KID)
     assert out.status_code == 200, out.text
     (owner,) = _by(out.json()["items"], "owner", "current")
-    assert owner["person"]["id"] == "kid-owner" and owner["authority"] == ["read"] and owner["note"]
+    assert owner["person"] == {"name": "Kit", "kind": "owner"} and owner["authority"] == ["read"] and owner["note"]
 
 
 def test_who_may_read_the_relationships():
@@ -128,11 +128,12 @@ def test_a_reader_who_does_not_act_sees_owners_and_custodians_only_and_no_minor_
     items = _read(db, elsewhere).json()["items"]
     assert {i["type"] for i in items} <= {"owner", "custodian"}
     (owner,) = _by(items, "owner", "current")
-    assert owner["person"]["id"] is None and owner["person"]["withheld"] == "a minor co-owner"
+    assert owner["person"] == {"name": None, "kind": "owner", "withheld": "a minor co-owner"}
+    assert all("id" not in i["person"] and "role" not in i["person"] for i in items)   # names and kinds only
     full = _read(db, fd27.MANAGER).json()["items"]                         # a grantor role here sees everything
     assert _by(full, "provider") and _by(full, "owner")[0]["person"]["id"] == "kid-owner"
     mine = _read(db, r001.KID).json()["items"]                             # the minor sees their own name
-    assert _by(mine, "owner")[0]["person"]["id"] == "kid-owner"
+    assert _by(mine, "owner")[0]["person"]["name"] == "Kit"
 
 
 def test_a_paying_account_reads_owners_and_custodians_only():
@@ -169,7 +170,7 @@ def test_current_follows_the_access_rules():
 
 def test_an_owner_record_with_nobody_on_it_is_shown_by_name_and_past_owners_appear_once():
     db = _world()
-    db.owners.rows.append({"id": "rec-co", "barn_id": "barn-1", "name": "Smith LLC"})
+    db.owners.rows.append({"id": "rec-co", "barn_id": "barn-1", "full_name": "Smith LLC"})
     horse = next(h for h in db.horses.rows if h["id"] == "h-bella")
     horse["secondary_owner_ids"] = ["rec-co"]
     db.horse_transfer_requests.rows += [
@@ -180,3 +181,66 @@ def test_an_owner_record_with_nobody_on_it_is_shown_by_name_and_past_owners_appe
     assert company["person"]["name"] == "Smith LLC" and company["authority"] == []
     past = [i for i in items if i["type"] == "owner" and i["status"] == "historical"]
     assert len(past) == 1 and past[0]["until"] == "2026-05-01T00:00:00+00:00"
+
+
+
+# --- lead's review of a5c94749 -----------------------------------------------------------------------------------
+
+def _accepted_transfer(db):
+    db.horse_transfer_requests.rows.append({"id": "t-prior", "horse_id": "h-bella", "status": "accepted",
+                                            "from_owner_user_id": "prior-1", "to_owner_user_id": "x",
+                                            "accepted_at": "2026-06-01T00:00:00+00:00"})
+
+
+def test_a_reader_who_does_not_act_sees_no_past_owners():
+    db = _world()
+    r001._minor_owned(db)
+    _accepted_transfer(db)
+    elsewhere = {**r001.DAD, "role": "barn_manager", "barn_id": "barn-9"}
+    next(u for u in db.users.rows if u["id"] == "dad-1").update(elsewhere)
+    assert not [i for i in _read(db, elsewhere).json()["items"] if i["status"] == "historical"]
+    db2 = _world()
+    r001._record_owned(db2)
+    _accepted_transfer(db2)
+    db2.users.rows.append({"id": "payer-1", "role": "horse_owner", "barn_id": "barn-7", "email": "p@x.test"})
+    next(r for r in db2.owners.rows if r["id"] == "rec-1")["account_user_id"] = "payer-1"
+    payer_items = _read(db2, {"id": "payer-1", "role": "horse_owner", "barn_id": "barn-7"}).json()["items"]
+    assert payer_items and not [i for i in payer_items if i["status"] == "historical"]
+    assert [i for i in _read(db2, r001.REC_PERSON).json()["items"] if i["source_record"] == "transfer:t-prior"]
+
+
+def test_a_ledger_grant_whose_grantee_the_horse_does_not_list_is_suspended():
+    import datetime as dt
+    db = _world()
+    db.horse_access_grants.rows.append({
+        "id": "vet-unlisted", "horse_id": "h-bella", "barn_id": "barn-1", "grant_type": "ledger_view",
+        "category": "provider", "status": "active", "grantee_user_id": "vet-1",
+        "created_at": dt.datetime.now(dt.timezone.utc).isoformat()})
+    next(h for h in db.horses.rows if h["id"] == "h-bella")["ledger_viewer_user_ids"] = []
+    items = {i["source_record"]: i for i in _read(db, fd27.OWNER).json()["items"]}
+    assert items["grant:vet-unlisted"]["status"] == "suspended" and items["grant:vet-unlisted"]["authority"] == []
+
+
+def test_an_empty_owner_record_never_shows_its_name_to_a_reader_who_does_not_act():
+    # Its person cannot be checked for age, so it could be a minor's.
+    db = _world()
+    r001._minor_owned(db)
+    db.owners.rows.append({"id": "rec-kid-empty", "barn_id": "barn-1", "full_name": "Kit Minor"})
+    next(h for h in db.horses.rows if h["id"] == "h-bella")["secondary_owner_ids"] = ["rec-kid-empty"]
+    (shown,) = [i for i in _read(db, r001.KID).json()["items"] if i["source_record"] == "owner_record:rec-kid-empty"]
+    assert shown["person"] == {"name": None, "kind": "owner", "withheld": "an owner record"}
+    (full,) = [i for i in _read(db, fd27.MANAGER).json()["items"] if i["source_record"] == "owner_record:rec-kid-empty"]
+    assert full["person"]["name"] == "Kit Minor"
+
+
+def test_providers_linked_by_a_user_list_or_a_catalog_entry_are_named():
+    db = _world()
+    db.service_providers.rows.append({"id": "sp-cat", "business_name": "Hoof & Co"})
+    db.horse_provider_assignments.rows += [
+        {"id": "pa-list", "horse_id": "h-bella", "barn_id": "barn-1", "provider_user_ids": ["farrier-1"],
+         "status": "active", "category": "farrier"},
+        {"id": "pa-cat", "horse_id": "h-bella", "barn_id": "barn-1", "provider_id": "sp-cat",
+         "status": "active", "category": "farrier"}]
+    items = {i["source_record"]: i for i in _read(db, fd27.OWNER).json()["items"]}
+    assert items["provider_assignment:pa-list"]["person"]["name"] == "Fay"
+    assert items["provider_assignment:pa-cat"]["person"]["name"] == "Hoof & Co"

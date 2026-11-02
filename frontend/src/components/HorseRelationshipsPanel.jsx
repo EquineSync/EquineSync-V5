@@ -47,8 +47,8 @@ export default function HorseRelationshipsPanel({ horseId }) {
         <section key={type} className="mb-3" data-testid={`horse-relationships-${type}`}>
           <h3 className="text-[12px] text-equine-platinum/70 mb-1">{TYPE_LABEL[type] || type}</h3>
           <ul className="space-y-1.5">
-            {rows.map((r) => (
-              <li key={entryId(r)} className="text-[13px]" data-testid={`horse-relationship-${entryId(r)}`}>
+            {rows.map((r, i) => (
+              <li key={`${entryId(r)}#${i}`} className="text-[13px]" data-testid={`horse-relationship-${entryId(r)}`}>
                 <span className="text-equine-ivory">{who(r.person)}</span>
                 {" "}<StatusPill tone={STATUS_TONE[r.status] || "neutral"}>{STATUS_LABEL[r.status] || r.status}</StatusPill>
                 <div className="text-[11.5px] text-equine-platinum/60">

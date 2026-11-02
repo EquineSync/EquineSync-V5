@@ -16,8 +16,9 @@ it comes from, and what it lets the person do (``authority``). "Current" follows
 itself (the horse's lessee and viewer lists, the horse's own barn).
 
 ``full`` is for whoever acts as the owner and the grantor roles of the horse's barn. Anyone else on the owner side
-(a paying-account link, a guardian, a minor owner) sees owners and custodians only, and a known minor's name
-only if it is their own (lead, 2 Nov 2026, under C27: paying is not owning). Authority follows the owner rules of
+(a paying-account link, a guardian, a minor owner) sees current owners and custodians only, by name and kind
+with no account ids or roles; a known minor's name only if it is their own; and never the name of an owner record
+with nobody on it, which could be a minor's (lead, 2 Nov 2026, under C27: paying is not owning). Authority follows the owner rules of
 ``leasee_grants.owner_standing``: a known minor owner reads and does not act; a paying-account link on an owner
 record is not the owner. Seeing a relationship never confers authority: every action rechecks at call time.
 """
@@ -75,8 +76,23 @@ def _grant_status(row: Dict[str, Any], horse: Dict[str, Any], now: datetime, les
     return HISTORICAL
 
 
-def _withheld() -> Dict[str, Any]:
-    return {"id": None, "name": None, "role": None, "withheld": "a minor co-owner"}
+def _withheld(what: str = "a minor co-owner") -> Dict[str, Any]:
+    return {"id": None, "name": None, "role": None, "withheld": what}
+
+
+def _limited(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """An entry for a reader who does not act: the person's name and kind, no account id or role."""
+    person = entry.get("person") or {}
+    if entry["source_record"].endswith(":trainer"):
+        kind = "trainer"
+    elif person.get("role") == "facility":
+        kind = "facility"
+    else:
+        kind = entry["type"]
+    shown = {"name": person.get("name"), "kind": kind}
+    if person.get("withheld"):
+        shown["withheld"] = person["withheld"]
+    return {**entry, "person": shown}
 
 
 async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool = True,
@@ -107,7 +123,10 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
     for oid in named:
         holders = record_people.get(oid) if oid in records else [oid]
         if oid in records and not holders:  # a record with nobody on it yet (a company, say): shown by name
-            out.append({"type": "owner", "person": {"id": None, "name": records[oid].get("name"), "role": "owner_record"},
+            record_name = records[oid].get("full_name") or records[oid].get("name")
+            # Its person cannot be checked for age, so a reader who does not act never sees its name.
+            shown = {"id": None, "name": record_name, "role": "owner_record"} if full else _withheld("an owner record")
+            out.append({"type": "owner", "person": shown,
                         "status": CURRENT, "since": None, "until": None, "scope": ["owner"],
                         "source_record": f"owner_record:{oid}", "authority": [],
                         "note": "No person is on this owner record, so nobody acts for it here."})
@@ -162,14 +181,18 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
                     "source_record": f"custodian_removal:{r.get('id')}", "authority": []})
 
     if not full:
-        return out
+        return [_limited(e) for e in out if e["status"] != HISTORICAL]
 
     # --- lessees, ledger grantees and providers ----------------------------------------------------------------
     lessees = await fd08.active_lessee_ids(db, horse, now)
     grants = await db[fd08.COLLECTION].find({"horse_id": hid}, {"_id": 0}).sort("created_at", 1).to_list(500)
     assignments = await db.horse_provider_assignments.find({"horse_id": hid}, {"_id": 0}).to_list(200)
-    people.update(await _people(db, [*(g.get("grantee_user_id") for g in grants),
-                                     *(a.get("provider_user_id") for a in assignments)]))
+    for a in assignments:  # linked by a user id, a list of them, or a catalog provider
+        a["_uid"] = a.get("provider_user_id") or next(iter(a.get("provider_user_ids") or []), None)
+    catalog = {r["id"]: r for r in await db.service_providers.find(
+        {"id": {"$in": sorted({a["provider_id"] for a in assignments if a.get("provider_id")})}},
+        {"_id": 0, "id": 1, "name": 1, "business_name": 1}).to_list(200)} if any(a.get("provider_id") for a in assignments) else {}
+    people.update(await _people(db, [*(g.get("grantee_user_id") for g in grants), *(a["_uid"] for a in assignments)]))
     for g in grants:
         status = _grant_status(g, horse, now, lessees)
         lease = g.get("grant_type") == fd08.GRANT_TYPE
@@ -190,8 +213,11 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
         here = not a.get("barn_id") or a.get("barn_id") == horse.get("barn_id")
         active = (a.get("status") or "").strip().lower() == "active"
         current = active and here
+        listed = catalog.get(a.get("provider_id")) or {}
+        person = _person(people, a["_uid"]) if a["_uid"] else {
+            "id": None, "name": listed.get("business_name") or listed.get("name"), "role": "service_provider"}
         out.append({
-            "type": "provider", "person": _person(people, a.get("provider_user_id")),
+            "type": "provider", "person": person,
             "status": CURRENT if current else (SUSPENDED if active else HISTORICAL), "since": a.get("created_at"),
             "until": None if current else (a.get("ended_at") or a.get("updated_at")),
             "scope": [a.get("category")] if a.get("category") else [],
