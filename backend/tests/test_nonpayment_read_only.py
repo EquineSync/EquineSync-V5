@@ -277,3 +277,33 @@ def test_direct_late_rechecks_still_work_and_still_refuse_a_disabled_barn(monkey
     with pytest.raises(HTTPException) as refused:
         asyncio.run(gate(dict(STAFF)))
     assert refused.value.status_code == 403
+
+
+def test_an_ended_or_replaced_subscription_leaves_no_past_due_banner(monkeypatch):
+    """Lead follow-up to #940: the barn's stage goes back to none on the same lifts, so the banner goes too."""
+    _fake_stripe(monkeypatch)
+    for switch in ("nonpayment_read_only", ""):
+        monkeypatch.setenv("FINANCE_FEATURES", switch)
+        db = _db()
+        _sync(db, 20)
+        db.barns.rows[0]["dunning_stage"] = dunning.STAGE_WARNING  # as the barn shows a barn at the warning stage
+        asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled", now=START + timedelta(days=21)))
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE, switch
+        db = _db()
+        _sync(db, 20)
+        db.barns.rows[0]["dunning_stage"] = dunning.STAGE_WARNING
+        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
+        db.barns.rows[0]["subscription_id"] = "sub_new"
+        asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_new", status="active", now=START + timedelta(days=22)))
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE, switch
+    # Switched off, a barn whose day-60 restriction stays keeps the stage that explains it.
+    db = _db()
+    _sync(db, 61)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled", now=START + timedelta(days=62)))
+    assert (db.barns.rows[0]["dunning_stage"], db.barns.rows[0]["dunning_restricted"]) == (dunning.STAGE_RESTRICTED, True)
+    # Switched on, the restricted barn is lifted completely.
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    db = _db()
+    _sync(db, 61)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled", now=START + timedelta(days=62)))
+    assert (db.barns.rows[0]["dunning_stage"], db.barns.rows[0]["dunning_restricted"]) == (dunning.STAGE_NONE, False)

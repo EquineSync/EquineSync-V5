@@ -179,14 +179,22 @@ async def _lift_read_only(db, sub: Dict[str, Any], subscription_id: str, barn_id
     """FF-35-R006: clear read-only when the subscription that set it ended, or a new active one holds the
     barn. ``dunning_read_only`` is read only while the switch is on, so it is cleared whatever the switch;
     ``dunning_restricted`` is lifted here only while read-only replaces the day-60 block (with the switch
-    off it keeps its existing behaviour). Writes nothing for a barn with no flag set."""
+    off it keeps its existing behaviour). The barn's stage goes back to none with them, so the past-due
+    banner does not outlive the subscription, except on a barn whose day-60 restriction stays (switch
+    off), where the banner still explains the block. Writes nothing for a barn with nothing to lift."""
     from core.billing_workspace import subscription_holds_barn
     if sub.get("dunning_read_only"):
         await db.subscriptions.update_one({"stripe_subscription_id": subscription_id},
                                           {"$set": {"dunning_read_only": False}})
     if barn_id and await subscription_holds_barn(db, barn_id, (sub.get("id"), subscription_id)):
-        fields = {"dunning_read_only": False, **({"dunning_restricted": False} if read_only_enabled() else {})}
-        await db.barns.update_one({"id": barn_id, "$or": [{name: True} for name in fields]}, {"$set": fields})
+        past_due = {"dunning_stage": {"$in": list(_STAGE_ORDER[1:])}}
+        if read_only_enabled():
+            scope = {"$or": [{"dunning_read_only": True}, {"dunning_restricted": True}, past_due]}
+            fields = {"dunning_read_only": False, "dunning_restricted": False, "dunning_stage": STAGE_NONE}
+        else:
+            scope = {"dunning_restricted": {"$ne": True}, "$or": [{"dunning_read_only": True}, past_due]}
+            fields = {"dunning_read_only": False, "dunning_stage": STAGE_NONE}
+        await db.barns.update_one({"id": barn_id, **scope}, {"$set": fields})
 
 
 async def sync_dunning_state(
