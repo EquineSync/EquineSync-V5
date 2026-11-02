@@ -8,8 +8,13 @@
    ============================================================ */
 @layer base {
   :root {
-    /* FD-2026-10-19-01: two families; font faces load once from public/index.html. */
-    --font-display: 'Lora', Georgia, 'Times New Roman', serif;
+    /* FD-2026-10-31-01: three families; font faces load once from public/index.html.
+       --font-hero is Bodoni Moda, reserved for spacious marketing display at 28px+,
+       where its high-contrast hairlines hold. --font-display is Libre Bodoni, a
+       sturdier Bodoni cut that stays solid at page- and card-title sizes.
+       --font-interface is unchanged: Source Sans 3 carries all operational reading. */
+    --font-hero: 'Bodoni Moda', Didot, Georgia, 'Times New Roman', serif;
+    --font-display: 'Libre Bodoni', Didot, Georgia, 'Times New Roman', serif;
     --font-interface: 'Source Sans 3', 'Segoe UI', Arial, sans-serif;
     --font-weight-regular: 400;
     --font-weight-medium: 500;
@@ -180,12 +185,23 @@
   /* Typography roles: choose by purpose, independently of heading level. */
   .es-page-title, .es-section-title, .es-display {
     font-family: var(--font-display);
-    font-weight: var(--font-weight-medium);
-    letter-spacing: -0.014em;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.005em;
   }
   .es-page-title { font-size: var(--font-size-page-title); line-height: 1.3; }
   .es-section-title { font-size: var(--font-size-section-title); line-height: 1.4; }
-  .es-display { font-size: var(--font-size-display); font-weight: var(--font-weight-regular); line-height: 1.25; }
+  .es-display { font-size: var(--font-size-display); font-weight: var(--font-weight-semibold); line-height: 1.25; }
+  /* Spacious marketing display only. Bodoni Moda thins out below 28px; keep it
+     off operational screens, where .es-display or .es-page-title apply instead. */
+  .es-hero {
+    font-family: var(--font-hero);
+    font-weight: var(--font-weight-medium);
+    letter-spacing: -0.01em;
+    line-height: 1.05;
+  }
+  /* One accent phrase per headline: italic and Smoky Lilac change together.
+     Dark surfaces only - lilac on frost measures 1.98:1 and fails WCAG AA. */
+  .es-hero-accent { font-style: italic; color: var(--es-lilac); }
   .es-interface-heading, .es-body, .es-label, .es-operational {
     font-family: var(--font-interface);
     letter-spacing: 0;
@@ -206,6 +222,8 @@
   @container es-logo (max-width: 14em) {
     .es-logo-copy { display: none; }
   }
+  /* Libre Bodoni, not Bodoni Moda: the wordmark renders at 24px on narrow
+     screens, below the 28px floor where Bodoni Moda's hairlines hold. */
   .es-wordmark {
     font-family: var(--font-display);
     font-size: var(--es-wordmark-size, var(--font-size-wordmark));

@@ -5,6 +5,7 @@ module.exports = {
   theme: {
     extend: {
       fontFamily: {
+        hero: ['var(--font-hero)'],
         display: ['var(--font-display)'],
         sans: ['var(--font-interface)'],
       },
