@@ -76,6 +76,25 @@ def test_an_addressee_who_is_not_withheld_is_untouched():
     assert doc["to_user_id"] == "parent" and "addressee_withheld" not in doc["minor_recipient_policy"]
 
 
+def test_a_list_for_a_sender_written_text_drops_a_withheld_guardian_even_when_named():
+    """Broadcasts and Group Messaging: g is withheld for teen-a and named
+    directly; g is dropped and not copied back in through teen-b, and teen-b,
+    whose only guardian is g, is held rather than reached alone."""
+    items = [withheld_item("teen-a", rule=mc.RULE_GUARDIAN_COPY, guardians=("other",), withheld=("g",)),
+             withheld_item("teen-b", rule=mc.RULE_GUARDIAN_COPY, guardians=("g",), withheld=())]
+    ids, policy = mc.apply_recipient_list_rules(["teen-a", "teen-b", "g", "owner"], items, drop_withheld_guardians=True)
+    assert sorted(ids) == ["other", "owner", "teen-a"]
+    assert policy["held_from_user_ids"] == ["teen-b"] and "g" not in policy["guardian_copies_added"]
+
+
+def test_a_list_for_a_system_notice_keeps_a_named_withheld_guardian():
+    """HLC notices about a person's own horse do not drop a co-owner who is
+    withheld for a minor on the list (the default)."""
+    ids, _ = mc.apply_recipient_list_rules(["teen-a", "g"], [withheld_item("teen-a", rule=mc.RULE_GUARDIAN_COPY,
+                                                                          guardians=("other",), withheld=("g",))])
+    assert sorted(ids) == ["g", "other", "teen-a"]
+
+
 def test_compose_refuses_a_message_left_with_nobody_and_stores_nothing(mongo_url, _require_mongo, monkeypatch):
     from motor.motor_asyncio import AsyncIOMotorClient
     from core import provider_messaging as pm

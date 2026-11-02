@@ -90,12 +90,14 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     had_addressee = bool(doc.get("to_user_id"))
     message_submitted_to = str(doc.get("to_user_id") or "") or None
     doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=actor, message=doc, request=request)
-    if had_addressee and not doc.get("to_user_id"):
+    if (had_addressee or recipient_policy) and not doc.get("to_user_id"):
         # HLF-115: the rules left nobody the sender chose to receive it (a withheld
         # guardian, or a child whose only guardian is withheld or no longer
-        # current). Refused with the same words for every cause, since a report
-        # behind it is protected, and never stored unaddressed, which would
-        # reach the barn. Safeguarding leads see the refused attempt (ids only).
+        # current), or a message naming a minor came with no addressee at all.
+        # Refused with the same words for every cause, since a report behind it
+        # is protected, and never stored unaddressed, which would reach the
+        # barn (a withheld guardian included). Safeguarding leads see the
+        # refused attempt (ids only).
         policy = doc.get("minor_recipient_policy") or {}
         await audit.record(
             action="minor_communication.no_eligible_recipient", user=user, request=request,

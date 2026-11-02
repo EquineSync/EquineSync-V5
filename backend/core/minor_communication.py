@@ -665,8 +665,8 @@ async def apply_message_minor_recipient_rules(*, db: Any, actor_user: Dict[str, 
     return apply_minor_recipient_rules(message, resolved, sender_user_id=str(actor_user.get("id") or ""))
 
 
-def apply_recipient_list_rules(recipient_user_ids: Iterable[Any], resolved: Iterable[Dict[str, Any]]
-                               ) -> Tuple[List[str], Dict[str, Any]]:
+def apply_recipient_list_rules(recipient_user_ids: Iterable[Any], resolved: Iterable[Dict[str, Any]], *,
+                               drop_withheld_guardians: bool = False) -> Tuple[List[str], Dict[str, Any]]:
     """The same rules for a plain recipient id list (Group Messaging custom
     audiences): guardian-only minors are replaced by their guardians,
     guardian-copy minors keep their place and their guardians are added."""
@@ -674,16 +674,31 @@ def apply_recipient_list_rules(recipient_user_ids: Iterable[Any], resolved: Iter
     items = [dict(item) for item in resolved or []]
     if not items:
         return ids, {}
+    withheld: set = set()
+    if drop_withheld_guardians:
+        # HLF-115: for a sender-written text, a guardian under an open protected
+        # report about a minor on the list is dropped even when named directly,
+        # and not copied back in through another minor on it (as for /messages).
+        # System notices about a person's own horse keep them.
+        withheld = {gid for item in items for gid in _clean_ids(item.get("withheld_guardian_user_ids"))}
+        ids = [uid for uid in ids if uid not in withheld]
     held: List[str] = []
     added: List[str] = []
     applied: List[Dict[str, Any]] = []
     for item in items:
         uid = str(item.get("user_id") or "")
-        for gid in _clean_ids(item.get("guardian_user_ids")):
+        item_guardians = _clean_ids(item.get("guardian_user_ids"))
+        copied = [gid for gid in item_guardians if gid not in withheld]
+        for gid in copied:
             if gid not in ids:
                 ids.append(gid)
                 added.append(gid)
-        if item.get("rule") == RULE_GUARDIAN_ONLY and uid in ids:
+        if item_guardians and not copied and uid in ids:
+            # Every guardian of this minor was withheld for another on the list:
+            # nothing reaches them alone.
+            ids.remove(uid)
+            held.append(uid)
+        elif item.get("rule") == RULE_GUARDIAN_ONLY and uid in ids:
             ids.remove(uid)
             held.append(uid)
         applied.append({"user_id": uid, "student_profile_id": item.get("student_profile_id"),

@@ -193,6 +193,31 @@ def test_every_cause_of_nobody_eligible_gets_the_same_answer_and_a_lead_visible_
     assert "Collect" not in str(row) and "shouted" not in str(row)
 
 
+@pytest.mark.parametrize("report_open", [True, False])
+def test_a_message_naming_a_minor_with_no_addressee_is_refused_never_stored_as_a_barn_notice(client, isolated_app_database, report_open):
+    """HLF-115 (lead review): with no to_user_id the message was stored
+    unaddressed, a barn-wide notice the withheld guardian could read in GET
+    /messages. A message naming a minor must have an addressee."""
+    db = isolated_app_database
+    _seed(db); _student(db)
+    admin = _headers("e5_admin", "admin")
+    for gid in ("e5_parent", "e5_parent2"):
+        r = client.post("/api/student-profiles/stu_teen/guardian-links", headers=admin, json={"guardian_user_id": gid, "relationship": "parent", "is_primary": gid == "e5_parent"})
+        assert r.status_code in (200, 201), r.text
+    if report_open:
+        _open_report_about_pat(client, "stu_teen")
+    before = db.messages.count_documents({})
+    sent = client.post("/api/messages", headers=admin, json={"subject": "Show day", "body": "Braiding at 6", "student_profile_id": "stu_teen",
+                                                             "participant_user_ids": ["e5_teen", "e5_parent", "e5_parent2"], "guardian_user_ids": ["e5_parent", "e5_parent2"],
+                                                             "visibility": "parent_visible"})
+    assert sent.status_code == 422, sent.text
+    assert sent.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT"
+    assert db.messages.count_documents({}) == before
+    assert not [m for m in client.get("/api/messages", headers=_headers("e5_parent", "parent")).json() if m.get("subject") == "Show day"]
+    row = db.audit_log.find_one({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0})
+    assert row and row["metadata"] == {"submitted_to_user_id": None, "student_profile_ids": ["stu_teen"]}
+
+
 def test_the_sender_sees_the_addressee_they_chose_when_delivery_went_to_someone_else(client, isolated_app_database):
     db = isolated_app_database
     _seed(db); _student(db)
