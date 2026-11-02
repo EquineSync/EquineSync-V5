@@ -348,9 +348,10 @@ def _protected_report(family, about="guardian_ra"):
                                             "guardian_notice_exception": True, "about_user_id": about})
 
 
-@pytest.mark.parametrize("outcome,sends", [("substantiated", False), ("referred_externally", False), ("withdrawn", True)])
+@pytest.mark.parametrize("outcome,sends", [("substantiated", False), ("referred_externally", False), ("withdrawn", True),
+                                           ("unsubstantiated", True)])
 def test_only_a_clearing_report_close_sends_the_parked_notice(client, family, outcome, sends):
-    """Lead (2 Nov), until the founder rules: a substantiated or referred close never sends to the person reported."""
+    """Founder C48 (2 Nov, "Only if cleared"): only an unsubstantiated or withdrawn close lets the guardian back in."""
     _protected_report(family)
     row = ok(record(client, "fam-cls-1", rider="r_minor", user="manager_ra"))
     _lapse(family)
