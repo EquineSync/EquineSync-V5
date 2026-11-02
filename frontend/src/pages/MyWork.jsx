@@ -4,6 +4,7 @@ import { AlertTriangle, CalendarDays, CheckCircle2, Clock, ClipboardList, FileTe
 import { toast } from "sonner";
 import { api, fmtDateTime as fmtDateTimeShared } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import StaffReviewsCard from "../components/StaffReviewsCard";
 
 const STATUS_TONE = { open: "info", in_progress: "warning", blocked: "critical", complete: "success" };
 
@@ -106,6 +107,8 @@ export default function MyWork() {
       <div className="mb-5 rounded-xl border border-equine-hairline p-4 text-sm">
         <p>Personal assignments appear here. For shared daily care, open <Link to="/today" className="underline inline-flex items-center min-h-[44px]">Shared barn care</Link>.</p>
       </div>
+
+      <StaffReviewsCard />
 
       {loading ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading your work…</div></Card>

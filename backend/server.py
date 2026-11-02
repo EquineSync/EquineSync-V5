@@ -147,6 +147,7 @@ from routes.turnout_plans import build_router as build_turnout_plans_router
 from routes.tack_setups import build_router as build_tack_setups_router
 from routes.tack_loans import build_router as build_tack_loans_router
 from routes.payroll_rules import build_router as build_payroll_rules_router
+from routes.staff_reviews import build_router as build_staff_reviews_router
 from routes.staff_offboarding import build_router as build_staff_offboarding_router
 from routes.equipment_ownership import build_router as build_equipment_ownership_router
 from routes.owner_tack import build_router as build_owner_tack_router
@@ -469,6 +470,11 @@ api_router.include_router(build_tack_loans_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-22-R003: per-barn pay rules and regular/overtime hours, behind FACILITY_FEATURES=payroll_rules.
 api_router.include_router(build_payroll_rules_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-22-R010: staff job-performance reviews, behind FACILITY_FEATURES=staff_reviews.
+api_router.include_router(build_staff_reviews_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

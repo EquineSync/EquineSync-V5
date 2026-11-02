@@ -7,6 +7,7 @@ import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import TrainerWorkflowPanel from "../../components/TrainerWorkflowPanel";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
+import StaffReviewsCard from "../../components/StaffReviewsCard";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -78,6 +79,8 @@ export default function TrainerDashboard() {
           <TrainerWorkflowPanel />
 
           <ConnectStatusPanel surface="trainer" testid="trainer-connect-status" />
+
+          <StaffReviewsCard />
 
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-5 mb-10">
             <Stat label="Assigned Horses" value={counts.assigned_horses || 0} caption="Ready for lesson and plan context" icon={CircleDot} testid="trainer-stat-horses" />
