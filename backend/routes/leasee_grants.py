@@ -168,7 +168,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/leasee-grants")
     async def list_leasee_grants(horse_id: str, user=Depends(get_current_user)):
         horse = await _load_horse(horse_id, user)
-        reads = await grants.acts_as_owner(db, user, horse) or await grants.reads_as_owner(db, user, horse)
+        reads = (await grants.owner_standing(db, user, horse))[1]
         if not grants.may_view(user, horse, owner=reads):
             raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn admin or manager "
                                      "may view leasee grants.")

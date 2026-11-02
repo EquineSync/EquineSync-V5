@@ -164,3 +164,47 @@ def test_a_guardian_whose_link_is_disputed_or_lacks_the_scope_does_not_act(monke
         db = fd27._db()
         _minor_owned(db, **change)
         assert fd27._grant(db, DAD, category="provider", user_id="vet-1").status_code == 403, change
+
+
+# --- review cases: nothing reaches past the owner side ---------------------------------------------
+
+def test_a_guardian_who_manages_another_barn_reads_but_never_acts_through_that_role():
+    db = fd27._db()
+    _minor_owned(db)
+    gid = fd27._grant(db, fd27.MANAGER, category="provider", user_id="vet-1").json()["grant"]["id"]
+    elsewhere = {**DAD, "role": "barn_manager", "barn_id": "barn-9"}
+    next(u for u in db.users.rows if u["id"] == "dad-1").update(elsewhere)
+    dad = fd27._client(db, elsewhere)
+    listed = dad.get("/api/horses/h-bella/ledger-access")
+    assert listed.status_code == 200 and listed.json()["viewer_role"] == "owner"
+    assert listed.json()["owner_controls"] is False
+    assert dad.put("/api/horses/h-bella/listing", json={"state": "for_sale"}).status_code == 404
+    assert dad.post(f"/api/horses/h-bella/ledger-access/{gid}/revoke", json={"reason": "As guardian, elsewhere"}).status_code == 404
+    assert fd27._grant(db, elsewhere, category="provider", user_id="farrier-1").status_code in (403, 404)
+
+
+def test_a_payer_on_a_minors_owner_record_does_not_act():
+    db = fd27._db()
+    db.users.rows += [dict(KID), {"id": "payer-1", "role": "horse_owner", "barn_id": "barn-1", "email": "p@x.test"}]
+    db.owners.rows.append({"id": "rec-kid", "barn_id": "barn-1", "user_id": "kid-owner", "account_user_id": "payer-1"})
+    horse = next(h for h in db.horses.rows if h["id"] == "h-bella")
+    for f in ("owner_id", "primary_owner_id", "owner_user_id", "owner_user_ids", "secondary_owner_ids"):
+        horse.pop(f, None)
+    horse["primary_owner_id"] = "rec-kid"
+    payer = {"id": "payer-1", "role": "horse_owner", "barn_id": "barn-1"}
+    assert fd27._grant(db, payer, category="provider", user_id="vet-1").status_code == 403
+    assert fd27._client(db, payer).get("/api/horses/h-bella/ledger-access").status_code == 403
+
+
+def test_a_record_the_horse_no_longer_names_gives_nothing():
+    db = fd27._db()
+    db.users.rows.append(dict(REC_PERSON))
+    db.owners.rows.append({"id": "rec-old", "barn_id": "barn-1", "user_id": "rec-person"})  # Bella names owner-1
+    assert fd27._grant(db, REC_PERSON, category="provider", user_id="vet-1").status_code == 403
+
+
+def test_a_person_on_the_owner_record_sets_the_listing():
+    db = fd27._db()
+    _record_owned(db)
+    out = fd27._client(db, REC_PERSON).put("/api/horses/h-bella/listing", json={"state": "for_sale"})
+    assert out.status_code == 200 and out.json()["listing"]["set_by_role"] == "owner"

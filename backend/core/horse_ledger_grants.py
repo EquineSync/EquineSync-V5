@@ -208,6 +208,7 @@ def is_removed_custodian(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     return bool(user.get("id")) and user.get("id") in (horse.get(REMOVED_FIELD) or [])
 
 
+owner_standing = fd08.owner_standing
 acts_as_owner = fd08.acts_as_owner
 reads_as_owner = fd08.reads_as_owner
 

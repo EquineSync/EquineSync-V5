@@ -51,7 +51,8 @@ async def authorize(db, user, context):
         return
     horse = await db.horses.find_one({'id': subject}, {'_id': 0})
     owner = await hlg.acts_as_owner(db, user, horse)  # FF-07-R001: owner records count; a minor owner does not act
-    if not horse or (horse.get('barn_id') != barn and not owner): deny(404)
+    sharing_owner = name == 'access_sharing' and hlg.is_owner_of(user, horse or {})  # horse sharing: unchanged
+    if not horse or (horse.get('barn_id') != barn and not owner and not sharing_owner): deny(404)
     if hlg.is_removed_custodian(user, horse): deny()
     if name == 'access_sharing' and not hlg.is_owner_of(user, horse): deny()
     if name == 'access_ledger' and not hlg.grantor_role(user, horse, owner=owner): deny()
