@@ -104,7 +104,7 @@ def position(row):
     paid, credit, discount, refunded, returned, fee, fee_waived, fee_paid = 0, 0, 0, 0, 0, 0, 0, 0
     entries, ids, references = ledger.get('entries'), set(), set()
     if not isinstance(entries, list): raise ValueError('Allocation entries are invalid.')
-    payments, credit_notes = {}, set()
+    payments, credit_notes, returns, fees_for_return = {}, set(), set(), set()
     reversed_ids = _reversed(entries)
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get('id') or entry['id'] in ids or entry.get('currency') != ledger['currency']:
@@ -134,8 +134,12 @@ def position(row):
             if not parent or parent['returned'] + parent['refunded'] + value > parent['amount']:
                 raise ValueError('Refund or return exceeds its exact original payment allocation.')
             if kind in {'external_refund', 'processor_refund'}: refunded += value; parent['refunded'] += value
-            else: returned += value; parent['returned'] += value
-        elif kind == 'returned_fee': fee += value
+            else: returned += value; parent['returned'] += value; returns.add(entry['id'])
+        elif kind == 'returned_fee':
+            if entry.get('related_entry_id') in returns:  # a fee names the return it was charged for (FU-FIN-03)
+                if entry['related_entry_id'] in fees_for_return: raise ValueError(RETURN_FEE_TWICE)
+                fees_for_return.add(entry['related_entry_id'])
+            fee += value
         elif kind == 'waive_returned_fee': fee_waived += value
         elif kind == 'returned_fee_payment': fee_paid += value
         else: raise ValueError('Unsupported allocation entry.')
@@ -153,10 +157,10 @@ def _reversed(entries):
     """The ids of entries undone by a reversal, checked in order. A reversal undoes exactly one
     earlier entry recorded here from reviewed evidence, for its exact amount, once; never another
     reversal, never a processor-confirmed entry (real money: corrected through the processor), never
-    a credit applied from a credit note (it stays with its note), and never a payment a refund or
-    return still stands against. A manual returned-payment fee is not linked to its return: after
-    reversing a return, the fee is still due until it is reversed or waived in its own step (the
-    preview shows the fee due)."""
+    a credit applied from a credit note (it stays with its note), never a payment a refund or
+    return still stands against, and never a return its returned-payment fee still names (FU-FIN-03:
+    reverse the fee first). A fee recorded before fees named their return is not linked, and stays
+    due after its return is reversed until it is reversed or waived in its own step."""
     earlier, reversed_ids = {}, set()
     for entry in entries:
         if not isinstance(entry, dict): raise ValueError('Duplicate or invalid allocation evidence.')
@@ -174,7 +178,29 @@ def _reversed(entries):
         if (entry.get('kind') in REFUND_KINDS and entry.get('id') not in reversed_ids
                 and entry.get('related_entry_id') in reversed_ids):
             raise ValueError('That entry has a refund or return recorded against it; reverse that first.')
+        if (entry.get('kind') == 'returned_fee' and entry.get('id') not in reversed_ids
+                and entry.get('related_entry_id') in reversed_ids
+                and (earlier.get(entry['related_entry_id']) or {}).get('kind') == 'payment_returned'):
+            raise ValueError(RETURN_HAS_FEE)
     return reversed_ids
+
+
+def check_fee_link(ledger, body):
+    """A returned-payment fee recorded from now on names the return it was charged for, when that
+    return is recorded here (FU-FIN-03). With no recorded return, a fee stays unlinked."""
+    if body.get('kind') != 'returned_fee':
+        return
+    entries = [e for e in ledger.get('entries', []) if isinstance(e, dict)]
+    try: undone = _reversed(entries)
+    except ValueError as error: raise HTTPException(409, str(error)) from None
+    charged = {e.get('related_entry_id') for e in entries if e.get('kind') == 'returned_fee' and e.get('id') not in undone}
+    open_returns = {e['id'] for e in entries if e.get('kind') == 'payment_returned'
+                    and e.get('id') not in undone and e.get('id') not in charged}
+    linked = body.get('related_entry_id') or None
+    if linked is None and open_returns:
+        raise HTTPException(422, 'Choose the returned payment this fee is for')
+    if linked is not None and linked not in open_returns:
+        raise HTTPException(422, 'Choose a returned payment on this invoice that has no fee recorded yet')
 
 
 def initialize(row):
@@ -190,6 +216,8 @@ def initialize(row):
 
 
 PREVIEW_CHANGED = 'The invoice changed after this adjustment was previewed. Review its effect again.'
+RETURN_FEE_TWICE = 'That returned payment already has its returned-payment fee recorded.'
+RETURN_HAS_FEE = 'That return has its returned-payment fee recorded against it; reverse the fee first.'
 
 
 def preview_token(invoice, body):
@@ -229,6 +257,7 @@ def preview(invoice, body):
     if invoice.get('status') not in ALLOCATABLE_STATUSES:
         raise HTTPException(409, 'This invoice is not available for financial allocations')
     ledger = initialize(invoice)
+    check_fee_link(ledger, body)
     try: before = position({**invoice, 'financial_ledger': ledger})
     except ValueError as error: raise HTTPException(409, str(error)) from None
     reference = str(body.get('evidence_reference') or '').strip() or 'preview-evidence-reference'
@@ -287,6 +316,7 @@ async def _record(db, user, invoice, body, *, authorize):
         from core.platform_service_fee import RETURNED_PAYMENT_FEE_CENTS
         if amount != RETURNED_PAYMENT_FEE_CENTS: raise HTTPException(422, 'Use the governed returned-payment fee amount')
     ledger = initialize(invoice)
+    check_fee_link(ledger, body)
     entry = {'id': key, 'request_id': request_id, 'kind': kind, 'amount_cents': amount,
              'currency': ledger['currency'], 'reason': body['reason'], 'evidence_reference': body['evidence_reference'],
              'related_entry_id': body.get('related_entry_id'), 'payload_hash': fingerprint,
