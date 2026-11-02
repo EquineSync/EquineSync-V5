@@ -34,6 +34,8 @@ class AbsenceCheck:
     bounded_paths: tuple[str, ...] = ()
     # The terms a bounded path may contain; every other forbidden term still blocks there.
     bounded_terms: tuple[str, ...] = ()
+    # Text a bounded path must keep for its exception to hold (otherwise every forbidden term blocks there).
+    bounded_requires: tuple[str, ...] = ()
 
 
 SOURCE_CHECKS: tuple[SourceCheck, ...] = (
@@ -173,6 +175,8 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         "(.github/workflows/ios-testflight.yml): main only, each run approved by the founder.",
         bounded_paths=(".github/workflows/ios-testflight.yml",),
         bounded_terms=("App Store Connect API key",),
+        # The exception holds only while the workflow keeps its protected environment and main-only guard.
+        bounded_requires=("environment: testflight", "if: github.ref == 'refs/heads/main'"),
     ),
     AbsenceCheck(
         "direct_store_billing_absent",
@@ -375,7 +379,7 @@ def _evaluate_absence_check(root: Path, check: AbsenceCheck) -> Dict[str, Any]:
                 continue
             text = _read_text(candidate)
             terms = check.forbidden_terms
-            if str(candidate.relative_to(root)) in check.bounded_paths:
+            if str(candidate.relative_to(root)) in check.bounded_paths and all(r in text for r in check.bounded_requires):
                 # Only the check's own excepted terms (the journal's storage primitives, the TestFlight
                 # workflow's App Store Connect key); every other forbidden term still blocks here.
                 terms = tuple(term for term in terms if term not in check.bounded_terms)

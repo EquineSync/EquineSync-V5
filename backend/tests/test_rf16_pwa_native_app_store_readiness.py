@@ -178,10 +178,15 @@ def test_rf16_only_the_approved_testflight_workflow_may_name_the_app_store_conne
     workflows = tmp_path / ".github/workflows"
     workflows.mkdir(parents=True)
     approved = workflows / "ios-testflight.yml"
-    approved.write_text("# ASC_API_KEY_ID  App Store Connect API key id")
+    guard = "    if: github.ref == 'refs/heads/main'\n    environment: testflight\n"
+    approved.write_text("# ASC_API_KEY_ID  App Store Connect API key id\n" + guard)
     assert _evaluate_absence_check(tmp_path, check)["status"] == "absent"
-    approved.write_text("# App Store Connect API key\nrun: fastlane deliver")
+    approved.write_text("# App Store Connect API key\n    environment: testflight\n")
+    assert _evaluate_absence_check(tmp_path, check)["status"] == "present"  # the main-only guard removed
+    approved.write_text("# App Store Connect API key\n    if: github.ref == 'refs/heads/main'\n")
+    assert _evaluate_absence_check(tmp_path, check)["status"] == "present"  # the protected environment removed
+    approved.write_text("# App Store Connect API key\nrun: fastlane deliver\n" + guard)
     assert _evaluate_absence_check(tmp_path, check)["status"] == "present"  # other submission automation still blocks
-    approved.write_text("# App Store Connect API key")
+    approved.write_text("# App Store Connect API key\n" + guard)
     (workflows / "another.yml").write_text("# App Store Connect API key")
     assert _evaluate_absence_check(tmp_path, check)["status"] == "present"  # only the approved workflow

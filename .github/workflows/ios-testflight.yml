@@ -54,7 +54,9 @@ jobs:
     name: Archive and upload to TestFlight
     runs-on: macos-15
     timeout-minutes: 90
-    # The secrets are environment secrets: this job runs only from main, after the founder approves it.
+    # The secrets are environment secrets: this job runs only from main, after the founder approves it. The RF16
+    # guard (store_submission_absent) fails CI if either of these two lines is removed.
+    if: github.ref == 'refs/heads/main'
     environment: testflight
     defaults:
       run:
