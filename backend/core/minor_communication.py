@@ -82,6 +82,11 @@ def message_response_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
     """
     out = dict(doc or {})
     out.pop("_id", None)
+    policy = out.get("minor_recipient_policy")
+    if isinstance(policy, dict) and policy.get("addressee_withheld") and policy.get("submitted_to_user_id"):
+        # HLF-115: the sender sees the addressee they chose; that it was
+        # delivered to someone else instead (a withheld guardian) stays internal.
+        out["to_user_id"] = policy["submitted_to_user_id"]
     for key in _MESSAGE_RESPONSE_PRIVATE_FIELDS:
         out.pop(key, None)
     return out
@@ -559,6 +564,7 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
     participants = _clean_ids(doc.get("participant_user_ids"))
     guardians = _clean_ids(doc.get("guardian_user_ids"))
     to_user_id = str(doc.get("to_user_id") or "").strip() or None
+    submitted_to = to_user_id
     sender = str(sender_user_id or "").strip() or None
     # The people the sender chose (HLF-115 re-addressing only ever picks one of them).
     chosen = list(_clean_ids(doc.get("participant_user_ids")))
@@ -627,6 +633,7 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
     }
     if addressee_withheld:
         doc["minor_recipient_policy"]["addressee_withheld"] = True
+        doc["minor_recipient_policy"]["submitted_to_user_id"] = submitted_to
     summary = {
         "policy_version": RECIPIENT_POLICY_VERSION,
         "recipient_rule": strictest,

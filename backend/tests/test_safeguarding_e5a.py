@@ -4,6 +4,8 @@ emergency veterinary authorization limits). HLF-118 is in
 test_community_help_hlf118.py on that router's harness. In-process."""
 from __future__ import annotations
 
+import pytest
+
 from core.auth import create_token
 from core.minor_safety import WORKFLOW_LESSON_READY, guardian_minor_workflow_gate
 
@@ -142,7 +144,7 @@ def test_a_withheld_guardian_is_never_the_addressee_and_gets_no_notice(client, i
     row = db.messages.find_one({"id": sent.json()["id"]})
     assert row["to_user_id"] == "e5_teen" and row["minor_recipient_policy"]["addressee_withheld"] is True
     assert "e5_parent" not in (row.get("participant_user_ids") or []) + (row.get("guardian_user_ids") or []) + [row["to_user_id"]]
-    assert sent.json()["to_user_id"] == "e5_teen"
+    assert sent.json()["to_user_id"] == "e5_parent"            # the sender sees who they chose; delivery is internal
     assert db.notifications.count_documents({"user_id": "e5_parent", "event_type": "message.received"}) == 0
     assert db.notifications.count_documents({"user_id": "e5_teen", "event_type": "message.received"}) == 0   # a minor never has an inbox notice
     assert db.notifications.count_documents({"user_id": "e5_parent2", "event_type": "message.received"}) == 1
@@ -151,28 +153,65 @@ def test_a_withheld_guardian_is_never_the_addressee_and_gets_no_notice(client, i
     assert db.message_recipient_outcomes.count_documents({"message_id": row["id"], "recipient_user_id": "e5_parent2"}) == 1
 
 
-def test_a_message_to_a_child_whose_only_guardian_is_withheld_is_refused_never_stored_unaddressed(client, isolated_app_database):
-    """HLF-115: an under-13 child's guardian stands in as addressee; when the
-    only guardian is withheld by an open report there is nobody, and the send
-    is refused (an unaddressed message would be readable across the barn)."""
-    db = isolated_app_database
-    _seed(db)
+def _kid_with_one_guardian(db, client):
     db.users.insert_one({"id": "e5_kid", "email": "e5_kid@example.test", "full_name": "Kit Kid", "role": "rider", "barn_id": BARN,
                          "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "under_13"})
     _student(db, sid="stu_kid", user_id="e5_kid", birth="2018-05-01")
     db.student_profiles.update_one({"id": "stu_kid"}, {"$set": {"minor_status": "under_13", "full_name": "Kit Kid"}})
-    admin, groom = _headers("e5_admin", "admin"), _headers("e5_groom", "groom")
-    r = client.post("/api/student-profiles/stu_kid/guardian-links", headers=admin, json={"guardian_user_id": "e5_parent", "relationship": "parent", "is_primary": True})
+    r = client.post("/api/student-profiles/stu_kid/guardian-links", headers=_headers("e5_admin", "admin"),
+                    json={"guardian_user_id": "e5_parent", "relationship": "parent", "is_primary": True})
     assert r.status_code in (200, 201), r.text
-    opened = client.post("/api/safeguarding/reports", headers=groom, json={"details": "Pat Parent shouted at Kit after the lesson and grabbed his arm in the aisle.", "about_user_id": "e5_parent", "student_profile_id": "stu_kid"})
+
+
+def _open_report_about_pat(client, sid):
+    opened = client.post("/api/safeguarding/reports", headers=_headers("e5_groom", "groom"),
+                         json={"details": "Pat Parent shouted at the child after the lesson and grabbed an arm in the aisle.", "about_user_id": "e5_parent", "student_profile_id": sid})
     assert opened.status_code == 201, opened.text
+
+
+@pytest.mark.parametrize("cause", ["only_guardian_withheld", "only_guardian_ended", "withheld_guardian_addressed"])
+def test_every_cause_of_nobody_eligible_gets_the_same_answer_and_a_lead_visible_audit_row(client, isolated_app_database, cause):
+    """HLF-115: a sender must not be able to tell a protected report from any
+    other reason nobody they chose can receive a message."""
+    db = isolated_app_database
+    _seed(db); _kid_with_one_guardian(db, client)
+    if cause == "only_guardian_ended":
+        db.users.update_one({"id": "e5_parent"}, {"$set": {"account_status": "deleted"}})
+    else:
+        _open_report_about_pat(client, "stu_kid")
+    to = "e5_parent" if cause == "withheld_guardian_addressed" else "e5_kid"
     before = db.messages.count_documents({})
-    sent = client.post("/api/messages", headers=admin, json={"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_kid", "student_profile_id": "stu_kid",
-                                                             "participant_user_ids": ["e5_kid", "e5_parent"], "guardian_user_ids": ["e5_parent"], "visibility": "owner_visible"})
-    # The gates pass (naming Pat satisfies "guardian must be included"); the rules leave nobody.
-    assert sent.status_code == 422 and sent.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT", sent.text
-    assert "report" not in sent.text.lower() and "withheld" not in sent.text.lower()
-    assert db.messages.count_documents({}) == before            # never stored, so never a barn-wide notice
+    sent = client.post("/api/messages", headers=_headers("e5_admin", "admin"), json={
+        "subject": "Pickup", "body": "Collect at 5", "to_user_id": to, "student_profile_id": "stu_kid",
+        "participant_user_ids": ["e5_kid", "e5_parent"], "guardian_user_ids": ["e5_parent"], "visibility": "owner_visible"})
+    assert sent.status_code == 422, sent.text
+    assert sent.json() == {"detail": {"code": "NO_ELIGIBLE_RECIPIENT",
+                                      "message": "No one you chose can receive this message. Choose another recipient."}}
+    assert db.messages.count_documents({}) == before
+    row = db.audit_log.find_one({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0})
+    assert row and row["metadata"] == {"submitted_to_user_id": to, "student_profile_ids": ["stu_kid"]}
+    assert "Collect" not in str(row) and "shouted" not in str(row)
+
+
+def test_the_sender_sees_the_addressee_they_chose_when_delivery_went_to_someone_else(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db); _student(db)
+    admin = _headers("e5_admin", "admin")
+    for gid in ("e5_parent", "e5_parent2"):
+        r = client.post("/api/student-profiles/stu_teen/guardian-links", headers=admin, json={"guardian_user_id": gid, "relationship": "parent", "is_primary": gid == "e5_parent"})
+        assert r.status_code in (200, 201), r.text
+    _open_report_about_pat(client, "stu_teen")
+    sent = client.post("/api/messages", headers=admin, json={"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_parent", "student_profile_id": "stu_teen",
+                                                             "participant_user_ids": ["e5_parent", "e5_teen", "e5_parent2"], "guardian_user_ids": ["e5_parent", "e5_parent2"],
+                                                             "visibility": "staff_only", "request_id": "send-echo-0001"})
+    assert sent.status_code == 200 and sent.json()["to_user_id"] == "e5_parent", sent.text      # as chosen
+    assert db.messages.find_one({"id": sent.json()["id"]})["to_user_id"] == "e5_teen"           # delivered to the teen
+    replay = client.post("/api/messages", headers=admin, json={"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_parent", "student_profile_id": "stu_teen",
+                                                               "participant_user_ids": ["e5_parent", "e5_teen", "e5_parent2"], "guardian_user_ids": ["e5_parent", "e5_parent2"],
+                                                               "visibility": "staff_only", "request_id": "send-echo-0001"})
+    assert replay.status_code == 200 and replay.json()["to_user_id"] == "e5_parent"
+    listed = next(m for m in client.get("/api/messages", headers=admin).json() if m["id"] == sent.json()["id"])
+    assert listed["to_user_id"] == "e5_parent" and "submitted_to_user_id" not in str(listed)
 
 
 def test_a_correction_to_an_older_message_never_reaches_a_now_withheld_guardian(client, isolated_app_database, monkeypatch):
