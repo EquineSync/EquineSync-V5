@@ -286,8 +286,9 @@ async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, A
     someone who is not a member of the barn."""
     if not isinstance(user_id, str) or not user_id or len(user_id) > 100:
         return None
+    # Oldest first (_id order): if a person has duplicate rows, barn_principal and barn_principals pick the same one.
     row = await db.users.find_one({"id": user_id}, {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1,
-                                                  "barn_id": 1, "delegated_capabilities": 1})
+                                                  "barn_id": 1, "delegated_capabilities": 1}, sort=[("_id", 1)])
     if not row or not principal_is_current(row):
         return None
     name = row.get("full_name") or "Member"
@@ -297,7 +298,7 @@ async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, A
     membership = await db[MEMBERSHIPS].find_one(
         {"user_id": user_id, "membership_status": "active", "account_type": "facility",
          "source": {"$ne": "users_mirror"}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
-        {"_id": 0, "role": 1})
+        {"_id": 0, "role": 1}, sort=[("_id", 1)])
     if not membership:
         return None
     return {"id": row["id"], "name": name, "role": membership.get("role") or row.get("role")}
@@ -310,10 +311,14 @@ async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Di
     if not ids:
         return {}
     rows = await db.users.find({"id": {"$in": ids}}, {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1,
-                                                     "barn_id": 1, "delegated_capabilities": 1}).to_list(None)
+                                                     "barn_id": 1, "delegated_capabilities": 1}).sort("_id", 1).to_list(None)
     out: Dict[str, Dict[str, Any]] = {}
     elsewhere: Dict[str, Dict[str, Any]] = {}
+    first: set = set()
     for row in rows:
+        if row["id"] in first:  # a duplicate row: barn_principal reads only the oldest
+            continue
+        first.add(row["id"])
         if not principal_is_current(row):
             continue
         name = row.get("full_name") or "Member"
@@ -326,9 +331,11 @@ async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Di
         async for m in db[MEMBERSHIPS].find(
                 {"user_id": {"$in": sorted(elsewhere)}, "membership_status": "active", "account_type": "facility",
                  "source": {"$ne": "users_mirror"}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
-                {"_id": 0, "user_id": 1, "role": 1}):
-            row = elsewhere.get(m.get("user_id"))
-            if row and row["id"] not in out:
+                {"_id": 0, "user_id": 1, "role": 1}).sort("_id", 1):
+            uid = m.get("user_id")
+            row = elsewhere.pop(uid, None) if isinstance(uid, str) else None  # the oldest membership decides, as find_one does
+            # barn_principal reads a membership with no role field as no membership (an empty projection).
+            if row and "role" in m:
                 out[row["id"]] = {"id": row["id"], "name": row.get("full_name") or "Member",
                                   "role": m.get("role") or row.get("role")}
     return out

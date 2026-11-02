@@ -544,13 +544,30 @@ def test_the_batched_lookup_applies_barn_principals_rules_to_everyone(db):
         {"id": "visitor_s", "full_name": "Visitor", "role": "trainer", "barn_id": OTHER, "account_status": "active", "role_status": "active"},
         {"id": "mirror_s", "full_name": "Mirror only", "role": "groom", "barn_id": OTHER, "account_status": "active", "role_status": "active"},
         {"id": "outsider_s", "full_name": "Outsider", "role": "groom", "barn_id": OTHER, "account_status": "active", "role_status": "active"},
+        {"id": "acct_s", "full_name": "By account id", "role": "groom", "barn_id": OTHER},
+        {"id": "personal_s", "full_name": "Personal account", "role": "groom", "barn_id": OTHER},
+        {"id": "norole_s", "full_name": "No role", "role": "working_student", "barn_id": OTHER},
+        {"id": "pendmem_s", "full_name": "Pending membership", "role": "groom", "barn_id": OTHER},
+        {"id": "double_s", "full_name": "Two memberships", "role": "groom", "barn_id": OTHER},
+        {"id": "dupe_s", "full_name": "Duplicate first", "role": "groom", "barn_id": BARN, "account_status": "suspended"},
+        {"id": "dupe_s", "full_name": "Duplicate second", "role": "groom", "barn_id": BARN, "account_status": "active"},
     ])
+    db.users.update_one({"id": "groom2_s"}, {"$set": {"delegated_capabilities": ["staff:read"]}})
     db.account_memberships.insert_many([
         {"id": "am_visitor_s", "user_id": "visitor_s", "barn_id": BARN, "membership_status": "active", "account_type": "facility", "role": "groom", "source": "invite"},
         {"id": "am_mirror_s", "user_id": "mirror_s", "barn_id": BARN, "membership_status": "active", "account_type": "facility", "role": "groom", "source": "users_mirror"},
         {"id": "am_outsider_s", "user_id": "outsider_s", "barn_id": BARN, "membership_status": "ended", "account_type": "facility", "role": "groom", "source": "invite"},
+        {"id": "am_acct_s", "user_id": "acct_s", "account_id": BARN, "membership_status": "active", "account_type": "facility", "role": "trainer", "source": "invite"},
+        {"id": "am_personal_s", "user_id": "personal_s", "barn_id": BARN, "membership_status": "active", "account_type": "personal", "role": "groom", "source": "invite"},
+        {"id": "am_norole_s", "user_id": "norole_s", "barn_id": BARN, "membership_status": "active", "account_type": "facility", "source": "invite"},
+        {"id": "am_pendmem_s", "user_id": "pendmem_s", "barn_id": BARN, "membership_status": "pending", "account_type": "facility", "role": "groom", "source": "invite"},
+        {"id": "am_double_1", "user_id": "double_s", "barn_id": BARN, "membership_status": "active", "account_type": "facility", "role": "groom", "source": "invite"},
+        {"id": "am_double_2", "user_id": "double_s", "account_id": BARN, "membership_status": "active", "account_type": "facility", "role": "trainer", "source": "invite"},
+        {"id": "am_home_s", "user_id": "groom_s", "barn_id": BARN, "membership_status": "active", "account_type": "facility", "role": "trainer", "source": "invite"},
     ])
-    ids = list(USERS) + ["pending_s", "rejected_s", "ended_s", "suspended_s", "visitor_s", "mirror_s", "outsider_s", "nobody", "", "x" * 101, 7, None]
+    ids = list(USERS) + ["pending_s", "rejected_s", "ended_s", "suspended_s", "visitor_s", "mirror_s", "outsider_s",
+                         "acct_s", "personal_s", "norole_s", "pendmem_s", "double_s", "dupe_s", "visitor_s",
+                         "nobody", "", "x" * 101, 7, None]
 
     async def compare():
         motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
@@ -563,5 +580,32 @@ def test_the_batched_lookup_applies_barn_principals_rules_to_everyone(db):
             motor.close()
     one, many = asyncio.run(compare())
     assert many == one
+    assert many["acct_s"]["role"] == "trainer"
+    assert "norole_s" not in many   # barn_principal reads a membership with no role field as none; the batch must agree
+    assert many["double_s"]["role"] == "groom" and many["groom_s"]["role"] == "groom"           # oldest membership; home role wins
+    assert many["groom2_s"]["delegated_capabilities"] == ["staff:read"]
+    assert {"personal_s", "pendmem_s", "dupe_s"}.isdisjoint(many)                              # dupe_s: the oldest row is suspended
     assert many["visitor_s"]["role"] == "groom" and {
         "pending_s", "rejected_s", "ended_s", "suspended_s", "mirror_s", "outsider_s", "mgr_x"}.isdisjoint(many)
+
+
+def test_the_batched_lookup_counts_legacy_staff_in_the_primary_barn(db):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import facility_maintenance as fm
+    from core.tenancy import PRIMARY_BARN_ID
+    db.users.insert_many([{"id": "legacy_s", "full_name": "Legacy", "role": "groom"},
+                          {"id": "blank_s", "full_name": "Blank barn", "role": "groom", "barn_id": ""}])
+    ids = ["legacy_s", "blank_s", "groom_s"]
+
+    async def compare():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            mdb = motor[db.name]
+            one = {u: await fm.barn_principal(mdb, PRIMARY_BARN_ID, u) for u in ids}
+            return {u: p for u, p in one.items() if p}, await fm.barn_principals(mdb, PRIMARY_BARN_ID, ids)
+        finally:
+            motor.close()
+    one, many = asyncio.run(compare())
+    assert many == one and set(many) == {"legacy_s", "blank_s"}
