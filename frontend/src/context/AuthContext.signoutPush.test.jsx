@@ -16,19 +16,20 @@ const a = { id: "a", full_name: "Bailey", role: "barn_owner", barn_id: "barn-a" 
 let auth;
 function Proof() { auth = useAuth(); if (auth.loading) return <p>loading</p>; return <p>{auth.user ? "in" : "out"}</p>; }
 
-let sent, expired, duringDisable, originalAdapter;
+let sent, expired, duringDisable, stalled, originalAdapter;
 const ok = (config, data) => ({ data, status: 200, statusText: "OK", headers: {}, config });
 const unauthorized = config => new AxiosError("expired", "ERR_BAD_REQUEST", config, null, { status: 401, data: {}, headers: {}, config });
 beforeEach(() => {
   localStorage.clear(); tokens.clear(); sessionIdentity.set(null);
   tokens.set({ token: "access-a", refresh_token: "refresh-a" });
-  sent = []; expired = false; duringDisable = null;
+  sent = []; expired = false; duringDisable = null; stalled = false;
   originalAdapter = api.defaults.adapter;
   api.defaults.adapter = async (config) => {
     sent.push({ url: config.url, auth: config.headers?.Authorization, body: config.data ? JSON.parse(config.data) : null });
     if (config.url === "/auth/me") return ok(config, a);
     if (config.url === "/notifications/push-token/disable") {
       if (expired && config.headers?.Authorization === "Bearer access-a") throw unauthorized(config);
+      if (stalled) return new Promise(() => {});
       if (duringDisable) duringDisable();
       return ok(config, { ok: true, disabled_count: 1 });
     }
@@ -41,7 +42,7 @@ beforeEach(() => {
     return { data: { token: "access-a2", refresh_token: "refresh-a2", user: a } };
   });
 });
-afterEach(() => { api.defaults.adapter = originalAdapter; jest.restoreAllMocks(); });
+afterEach(() => { jest.useRealTimers(); api.defaults.adapter = originalAdapter; jest.restoreAllMocks(); });
 
 const signedIn = async () => { render(<AuthProvider><Proof /></AuthProvider>); await screen.findByText("in"); };
 const disables = () => sent.filter(r => r.url === "/notifications/push-token/disable");
@@ -72,3 +73,19 @@ test("another tab signing in during the disable abandons this sign-out without c
   expect(tokens.getAccess()).toBe("access-b");
   expect(sent.some(r => r.url === "/auth/logout")).toBe(false);
 });
+
+test("a disable call that never answers cannot hold sign-out open", async () => {
+  await signedIn();
+  stalled = true;
+  jest.useFakeTimers();
+  let result;
+  const pending = auth.logout().then(value => { result = value; });
+  // Step the clock (Jest 27 has no async timer advance), letting promises settle between steps.
+  for (let step = 0; step < 30 && result === undefined; step += 1) {
+    await act(async () => { jest.advanceTimersByTime(1000); for (let i = 0; i < 10; i += 1) await Promise.resolve(); });
+  }
+  await act(async () => { await pending; });
+  expect(result).toBe(true);
+  expect(tokens.getAccess()).toBeNull();
+});
+
