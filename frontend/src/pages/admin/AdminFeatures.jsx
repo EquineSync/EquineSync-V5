@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../../lib/api";
+import QualityGatePanel from "../../components/QualityGatePanel";
 
 // FD-2026-09-09-31 — Features: detailed insight into each feature module's
 // function (the RF4 classification) and usability (audited activity in the
@@ -14,6 +15,13 @@ const SIGNAL_TONE = {
   no_activity: "bg-slate-100 text-slate-600",
 };
 
+// TW10's launch-readiness evidence lives here rather than on
+// /mobile-readiness, which is a barn-facing page: ROLE_GROUPS.integrations
+// resolves to ADMIN_ROLES, which is barn-level ("admin", "barn_owner",
+// "barn_manager"), so barn owners and managers were reading an engineering
+// gate checklist at the bottom of a page they use for document scans and
+// offline recovery. This portal is platform-admin only, and this page already
+// shows the RF4 classification the gate reports against.
 export default function AdminFeatures() {
   const [days, setDays] = useState(30);
   const [report, setReport] = useState(null);
@@ -46,6 +54,8 @@ export default function AdminFeatures() {
           </select>
         </label>
       </div>
+
+      <QualityGatePanel />
 
       {busy && !report && <div className="text-[13px] text-slate-500">Loading…</div>}
       {report && (
