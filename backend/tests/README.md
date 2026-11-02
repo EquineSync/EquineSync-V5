@@ -231,6 +231,16 @@ Do not claim `mongo_db` isolates application behavior by itself. Application
 behavior is isolated only when the application is shown to use the cleaned
 `app_database` or an equivalent dependency override.
 
+### Inserting training programs or enrollments directly
+
+`training_programs` and `training_enrollments` each have a unique, non-partial
+index on `(barn_id, create_request_id)`. Every row the app writes sets
+`create_request_id`, so a raw test row without one collides with any other such
+row in the same barn once the index exists on the shared test database. Insert
+through `training_fixtures.insert_enrollment` / `insert_program` (or
+`with_request_id`), or set `create_request_id` yourself. The production index is
+left as it is: changing a same-named index would fail on existing databases.
+
 ## Retained Failure Families
 
 Generated artifact failures involving `outputs/` remain unresolved. They must
