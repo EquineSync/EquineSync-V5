@@ -418,10 +418,9 @@ def _skills(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _same_height(a: Any, b: Any) -> bool:
-    try:
-        return a is not None and b is not None and int(a) == int(b)
-    except (TypeError, ValueError):
-        return False
+    """Heights are whole centimetres (rider_rubric._clean accepts plain ints only): anything else never matches,
+    so 50.9, "50" or True is never taken for a height (lead, 2 Nov)."""
+    return type(a) is int and type(b) is int and a == b
 
 
 def standing(current: List[Dict[str, Any]], heights: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
