@@ -5,9 +5,10 @@ name: iOS TestFlight
 # builds here because the founder's Mac doesn't have the disk an archive needs (about 11 GB).
 # docs/MOBILE_BUILD_RUNBOOK.md section 7 explains the secrets and how to run it.
 #
-# Secrets live in the protected environment `testflight` (Settings › Environments): deployment branches
-# limited to `main` and a required reviewer (the founder), so no branch, and no other workflow, can read them.
-# Never put them in repository secrets, which every workflow on every branch can read.
+# Secrets live in the protected environment `testflight` (Settings › Environments): deployment branches limited
+# to `main`, the founder as required reviewer, and "Allow administrators to bypass" turned off. Only jobs on main
+# that the founder approves can read them. Agent sessions never approve a testflight deployment (they share the
+# founder's GitHub login). Never put them in repository or organization secrets, which any workflow can read.
 # Secrets (set once; never printed):
 #   ASC_API_KEY_ID            App Store Connect API key id (the Admin key used for uploads)
 #   ASC_API_ISSUER_ID         App Store Connect issuer id
@@ -88,10 +89,11 @@ jobs:
           GOOGLE_SERVICE_INFO_B64: ${{ secrets.IOS_GOOGLE_SERVICE_INFO_PLIST_B64 }}
           ASC_KEY_P8_B64: ${{ secrets.ASC_API_KEY_P8_B64 }}
           ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
         run: |
           set -euo pipefail
           umask 077
-          [[ -n "$GOOGLE_SERVICE_INFO_B64" && -n "$ASC_KEY_P8_B64" && -n "$ASC_KEY_ID" ]] || { echo "a TestFlight secret is missing"; exit 1; }
+          [[ -n "$GOOGLE_SERVICE_INFO_B64" && -n "$ASC_KEY_P8_B64" && -n "$ASC_KEY_ID" && -n "$ASC_ISSUER_ID" ]] || { echo "a TestFlight secret is missing"; exit 1; }
           echo "$GOOGLE_SERVICE_INFO_B64" | base64 --decode > ios/App/App/GoogleService-Info.plist
           plutil -lint -s ios/App/App/GoogleService-Info.plist
           mkdir -p "$RUNNER_TEMP/asc"

@@ -97,8 +97,16 @@ Walk the pilot surfaces on each device class (phone, tablet, Android) and record
 **Since 2 Nov 2026 the usual route is GitHub** (founder decision): Actions › **iOS TestFlight** › Run workflow, on `main`. An archive needs about 11 GB free, more than the founder's Mac can spare. The workflow (`.github/workflows/ios-testflight.yml`) runs on a macOS runner with Xcode 26.3. It builds the web bundle for the server you pick (staging or production), syncs the iOS shell, and archives with automatic signing through the App Store Connect API key. The upload step signs with Apple's cloud-managed distribution certificate. The archive step uses Xcode's development signing, which on a fresh runner may create a development certificate each run and needs development profiles for the iPhone and watch apps. **Run it with upload off first**, then check Certificates in the developer portal. If certificates pile up, or the archive can't get a watch development profile, the follow-up is to sign the archive with one stored certificate instead. It then checks the archive (the watch app is embedded, both apps carry the build number you gave, the bundle points at the chosen server) and uploads only when **upload** is ticked.
 
 - **Build number:** higher than the last upload of the same version. Read it in App Store Connect › TestFlight. The workflow sets it for the iPhone and watch apps together, so don't edit the project for it.
-- **Protected environment `testflight`** (Settings › Environments; set up once): deployment branches limited to `main`, and the founder as a required reviewer, so every run waits for the founder's approval. The secrets below are **environment secrets** of `testflight`. Never make them repository secrets, which any workflow on any branch could read.
-- **Environment secrets** (set once, never printed):
+- **Protected environment `testflight`**, set up once, **in this order, before the workflow is first run**. A dispatch before setup would create the environment with no rules.
+  1. Settings › Environments › New environment `testflight`.
+  2. Deployment branches: selected branches, `main` only.
+  3. Required reviewers: the founder.
+  4. Turn off **Allow administrators to bypass**. The founder's account is an admin, and agent sessions use the same GitHub login.
+  5. Add the four secrets below as **environment secrets** of `testflight`.
+  6. Confirm that no repository or organization secret shares these names. A same-named one would be used silently.
+
+  After that, only jobs on `main` that the founder approves can read them. **Agent sessions never approve a `testflight` deployment.** They share the founder's GitHub login, so approving belongs to the founder alone, in the GitHub app or website.
+- **The environment secrets** (never printed):
   - `ASC_API_KEY_ID`: the Admin App Store Connect key's id. In 1Password it's `APPLE_ASC_API_KEY_ID` in the Employee vault.
   - `ASC_API_ISSUER_ID`: the issuer id. In 1Password it's `APPLE_ASC_API_ISSUER_ID` in EquineSync Development.
   - `ASC_API_KEY_P8_B64`: that key's `.p8` file, base64. In 1Password it's the document `APPLE_ASC_API_KEY_P8` in the Employee vault.
