@@ -330,8 +330,13 @@ def test_the_subject_is_shown_as_the_inbox_shows_it(on_mongo):
     on_mongo(scenario)
 
 
-def test_inbox_off_or_access_lost_before_dispatch_writes_no_notice(on_mongo):
+def test_inbox_off_or_access_lost_before_dispatch_writes_no_notice(on_mongo, monkeypatch):
     async def scenario(db, inbox_lists):
+        # A drain pass already holds the event when the send tries to deliver
+        # it, so the pass delivers it later and asks the read paths again then.
+        async def held(db, event_id, mailer=None):
+            return False
+        monkeypatch.setattr(N, "dispatch_now", held)
         row = message("m-later", to_user_id="owner", participant_user_ids=["owner", "groom", "mom"])
         await db.messages.insert_one(dict(row))
         await notices.emit(db, row, TRAINER)
@@ -347,13 +352,29 @@ def test_inbox_off_or_access_lost_before_dispatch_writes_no_notice(on_mongo):
 
 def test_a_reader_who_opted_this_event_out_of_the_bell_is_not_told(on_mongo):
     async def scenario(db, inbox_lists):
+        await db.notification_preferences.insert_one({"user_id": "owner", "inbox_enabled": True,
+                                                      "inbox_rules": {notices.EVENT_TYPE: []}})
         row = message("m-rule", to_user_id="owner", participant_user_ids=["owner"])
         await db.messages.insert_one(dict(row))
         await notices.emit(db, row, TRAINER)
-        await db.notification_preferences.insert_one({"user_id": "owner", "inbox_enabled": True,
-                                                      "inbox_rules": {notices.EVENT_TYPE: []}})
         await N.drain_once(db)
         assert await bell(db, "owner") == []
+    on_mongo(scenario)
+
+
+def test_the_notices_exist_when_the_send_returns_and_nothing_lands_later(on_mongo):
+    """A snapshot taken right after a send sees every notice it makes: the
+    dispatcher's later passes add nothing (the race that failed #907's gate)."""
+    async def scenario(db, inbox_lists):
+        from core.provider_messaging import compose_message
+        await compose_message(db, TRAINER, {"to_user_id": "owner", "subject": "Board", "body": BODY,
+                                            "participant_user_ids": ["owner", "groom"]}, None, new_id=lambda: "m-now")
+        after_send = await db.notifications.find({}, {"_id": 0}).sort("id", 1).to_list(None)
+        assert sorted(n["user_id"] for n in after_send) == ["groom", "owner"]
+        event = await event_for(db, "m-now")
+        assert event.get("dispatched_at") and "dispatch_claim" not in event
+        assert await N.drain_once(db) == 0                  # nothing left for a pass to take
+        assert await db.notifications.find({}, {"_id": 0}).sort("id", 1).to_list(None) == after_send
     on_mongo(scenario)
 
 

@@ -1177,12 +1177,19 @@ _INDEX_EXISTS_CODES = {85, 86}  # IndexOptionsConflict, IndexKeySpecsConflict
 async def _ensure_lookup_index(collection, field: str, name: str) -> None:
     """A lookup index that may already exist under another name or options (an index an operator or the database
     advisor made): that index serves the lookup, so the conflict is logged and startup carries on."""
+    import logging
     from pymongo.errors import OperationFailure
     try:
         await collection.create_index(field, name=name, sparse=True)
     except OperationFailure as exc:
         if getattr(exc, "code", None) not in _INDEX_EXISTS_CODES:
             raise
-        import logging
-        logging.getLogger(__name__).info("index %s: an equivalent index on %s already exists (code %s)",
-                                         name, field, exc.code)
+        log = logging.getLogger(__name__)
+        existing = (await collection.index_information()).get(name)
+        if exc.code == 86 and existing is not None and list(existing.get("key") or []) != [(field, 1)]:
+            # Our name holds an index on another key: the lookup is not indexed. Say so loudly, but do not stop
+            # startup over a missing lookup index (lead, 2 Nov 2026).
+            log.error("index %s is taken by an index on %s, not %s: this lookup is not indexed; drop or rename it",
+                      name, existing.get("key"), field)
+            return
+        log.info("index %s: an equivalent index on %s already exists (code %s)", name, field, exc.code)

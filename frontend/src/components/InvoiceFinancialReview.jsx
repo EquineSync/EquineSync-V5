@@ -25,6 +25,13 @@ const reversible = entries => {
   const reversed = new Set(entries.filter(e => e.kind === "reversal").map(e => e.related_entry_id));
   return entries.filter(e => e.kind !== "reversal" && !e.kind.startsWith("processor_") && e.payment_basis !== "verified_processor_terminal_event" && !reversed.has(e.id) && !(e.kind === "credit" && e.credit_note_id));
 };
+// FU-FIN-03: a returned-payment fee names the return it was charged for. Returns it may name: recorded
+// here, not reversed, and with no fee standing against them yet. The API checks the same.
+const openReturns = entries => {
+  const reversed = new Set(entries.filter(e => e.kind === "reversal").map(e => e.related_entry_id));
+  const charged = new Set(entries.filter(e => e.kind === "returned_fee" && e.links_return && !reversed.has(e.id)).map(e => e.related_entry_id));
+  return entries.filter(e => e.kind === "payment_returned" && !reversed.has(e.id) && !charged.has(e.id));
+};
 const exactCents = value => /^\d+$/.test(value || "") && Number.isSafeInteger(Number(value)) && Number(value) > 0;
 // The inputs a preview depends on: a changed one makes the shown effect stale.
 const previewKey = form => JSON.stringify([form.kind, form.amount_cents, form.related_entry_id || null, form.credit_note_id || null,
@@ -55,7 +62,8 @@ export default function InvoiceFinancialReview({ invoice, onChanged, reviewReque
   const { capture, requestConfig } = editor;
   // FF-34-R001: the effect of the chosen adjustment, read from the API before it can be confirmed.
   const key = previewKey(form);
-  const needsEntry = refundKinds.includes(form.kind) || form.kind === "reversal";
+  const feeReturns = openReturns(ledger?.entries || []);
+  const needsEntry = refundKinds.includes(form.kind) || form.kind === "reversal" || (form.kind === "returned_fee" && feeReturns.length > 0);
   const previewable = form.kind && form.kind !== "processor_refund" && exactCents(form.amount_cents) && (!needsEntry || form.related_entry_id);
   useEffect(() => {
     if (!previewable) return undefined;
@@ -72,7 +80,7 @@ export default function InvoiceFinancialReview({ invoice, onChanged, reviewReque
   const load = useCallback(async () => { const current = capture(); try { const { data } = await api.get(`/invoices/${invoice.id}/financial-ledger`, requestConfig); if (current()) setLedger(data); } catch { if (current()) setLedger(null); } }, [invoice.id, capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
   // A credit note belongs to a credit only: choosing another type drops it.
-  const change = key => event => { setConfirmed(false); setRefundPreview(null); setForm(value => ({ ...value, [key]: event.target.value, ...(key === "kind" && event.target.value !== "credit" ? { credit_note_id: "" } : {}), ...(key === "kind" && (event.target.value === "reversal" || value.kind === "reversal") ? { related_entry_id: "", amount_cents: "" } : {}) })); };
+  const change = key => event => { setConfirmed(false); setRefundPreview(null); setForm(value => ({ ...value, [key]: event.target.value, ...(key === "kind" && event.target.value !== "credit" ? { credit_note_id: "" } : {}), ...(key === "kind" ? { related_entry_id: "" } : {}), ...(key === "kind" && (event.target.value === "reversal" || value.kind === "reversal") ? { amount_cents: "" } : {}) })); };
   const submit = async event => { event.preventDefault(); if (!form.kind) { editor.setError("Choose the adjustment type."); return; } if (!confirmed || !exactCents(form.amount_cents)) { editor.setError("Review and confirm an exact positive amount in cents."); return; } if (form.kind !== "processor_refund" && !shownEffect?.data) { editor.setError("Review this adjustment's effect before confirming."); return; } if (form.kind === "external_payment" && (!paymentMethods[form.payment_method] || !validReceivedDate(form.received_date))) { editor.setError("Choose how this payment was received and its actual received date."); return; } if (form.kind === "processor_refund") { if (!refundPreview || refundPreview.payment_entry_id !== form.related_entry_id || refundPreview.payer_refund_cents !== Number(form.amount_cents)) { editor.setError("Preview the exact processor refund before confirming."); return; } await editor.execute("processor_refund", { target_id: invoice.id, payload: { request_id: "replaced-by-command", payment_entry_id: form.related_entry_id, amount_cents: Number(form.amount_cents), reason: form.reason, confirmed: true } }); return; } await editor.execute("adjust", { target_id: invoice.id, payload: { ...Object.fromEntries(Object.entries(form).filter(([key]) => key !== "legacy_entries" && (form.kind === "external_payment" || !["payment_method", "received_date"].includes(key)))), amount_cents: Number(form.amount_cents), related_entry_id: form.related_entry_id || null, credit_note_id: form.credit_note_id || null, preview_token: shownEffect.data.preview_token, request_id: "replaced-by-command", confirmed: true } }); };
   if (editor.locked) return <p>Financial review is locked. Reopen after signing in.</p>;
   return <section className="border rounded p-4 mt-4">
@@ -87,6 +95,7 @@ export default function InvoiceFinancialReview({ invoice, onChanged, reviewReque
       {form.kind === "reversal" && <label>Entry to reverse<select value={form.related_entry_id} onChange={event => { const target = (ledger?.entries || []).find(e => e.id === event.target.value); setConfirmed(false); setForm(value => ({ ...value, related_entry_id: event.target.value, amount_cents: target ? String(target.amount_cents) : "" })); }} required><option value="">Choose the entry recorded in error</option>{reversible(ledger?.entries || []).map(entry => <option key={entry.id} value={entry.id}>{(adjustmentTypes.find(([k]) => k === entry.kind) || [entry.kind, entry.kind.replaceAll("_", " ")])[1]} · {amount(entry.amount_cents)} · {entry.evidence_reference}</option>)}</select></label>}
       <label>{form.kind === "processor_refund" ? "Amount returned to payer, including its proportional fee, in cents" : form.kind === "reversal" ? "Amount in cents (the whole entry)" : "Amount in cents"}<input value={form.amount_cents} inputMode="numeric" onChange={change("amount_cents")} readOnly={form.kind === "reversal"} required /></label>
       {refundKinds.includes(form.kind) && <label>Original payment allocation<select value={form.related_entry_id} onChange={change("related_entry_id")} required={refundKinds.includes(form.kind)}><option value="">Choose when refunding or returning a payment</option>{[...(ledger?.entries || []), ...form.legacy_entries].filter(entry => ["external_payment", "processor_payment"].includes(entry.kind)).map(entry => <option key={entry.id} value={entry.id}>{entry.evidence_reference} · {amount(entry.amount_cents)}</option>)}</select></label>}
+      {form.kind === "returned_fee" && feeReturns.length > 0 && <label>Returned payment this fee is for<select value={form.related_entry_id} onChange={change("related_entry_id")} required><option value="">Choose the returned payment</option>{feeReturns.map(entry => <option key={entry.id} value={entry.id}>{entry.evidence_reference} · {amount(entry.amount_cents)}</option>)}</select></label>}
       {form.kind === "credit" && <label>Existing credit note (optional)<select value={form.credit_note_id} onChange={change("credit_note_id")}><option value="">New reviewed credit</option>{(ledger?.credit_notes || []).map(note => <option key={note.id} value={note.id}>{note.id} · {note.total} {note.currency || "USD"}</option>)}</select></label>}
       {form.kind !== "processor_refund" && <label>Evidence reference<input value={form.evidence_reference} onChange={change("evidence_reference")} minLength={3} required /></label>}
       <label>Reason<textarea value={form.reason} onChange={change("reason")} minLength={3} required /></label>

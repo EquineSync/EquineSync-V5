@@ -207,3 +207,23 @@ test("a reversal picks the entry recorded in error, takes its whole amount, and 
   expect(mockExecute).toHaveBeenCalledWith("adjust", expect.objectContaining({ payload: expect.objectContaining({
     kind: "reversal", amount_cents: 4000, related_entry_id: "pay-1", preview_token: "token-rev", confirmed: true }) }));
 });
+
+test("a returned-payment fee names the return it was charged for, and another type drops the chosen entry (FU-FIN-03)", async () => {
+  const returned = { ...ledger, entries: [...ledger.entries,
+    { id: "ret-1", kind: "payment_returned", amount_cents: 4000, currency: "USD", evidence_reference: "bank-return-1", related_entry_id: "pay-1" }] };
+  api.get.mockImplementation(async (url, config) => {
+    if (url.endsWith("historical-disclosures")) return { data: [] };
+    if (url.endsWith("financial-adjustment-preview")) { previews.push(config.params); return { data: creditEffect(Number(config.params.amount_cents)) }; }
+    return { data: returned };
+  });
+  render(<InvoiceFinancialReview invoice={invoice} />);
+  await userEvent.selectOptions(await screen.findByLabelText("Adjustment type"), "returned_fee");
+  await userEvent.type(form().getByLabelText("Amount in cents"), "2500");
+  await waitFor(() => expect(form().getByLabelText("Returned payment this fee is for")).toBeInTheDocument());
+  expect(previews).toEqual([]);  // not previewed until its return is chosen
+  await userEvent.selectOptions(form().getByLabelText("Returned payment this fee is for"), "ret-1");
+  await waitFor(() => expect(previews.at(-1)).toEqual(expect.objectContaining({ kind: "returned_fee", related_entry_id: "ret-1" })));
+  await userEvent.selectOptions(screen.getByLabelText("Adjustment type"), "returned_fee_payment");
+  await userEvent.type(form().getByLabelText("Amount in cents"), "0");
+  await waitFor(() => expect(previews.at(-1)).toEqual(expect.objectContaining({ kind: "returned_fee_payment", related_entry_id: undefined })));
+});

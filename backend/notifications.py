@@ -895,15 +895,60 @@ async def _claim(db, event_id: str) -> Optional[dict]:
     )
 
 
+async def dispatch_claimed(db, ev: dict, mailer=None) -> None:
+    """Dispatch one event this caller has claimed (_claim). Transient-error
+    tolerance (Batch C, Feb 2026): an event that raises is retried up to
+    MAX_DISPATCH_ATTEMPTS times across polling cycles; only after the cap is it
+    marked dispatched-with-error, so a momentary DB hiccup or email-provider
+    blip no longer permanently drops an in-app notification."""
+    try:
+        await _dispatch_event(db, ev, mailer)
+    except Exception:
+        attempts = int(ev.get("dispatch_attempts") or 0) + 1
+        logger.exception(
+            "Notification dispatch failed for event=%s (attempt %d/%d)",
+            ev.get("id"), attempts, MAX_DISPATCH_ATTEMPTS,
+        )
+        if attempts >= MAX_DISPATCH_ATTEMPTS:
+            # Cap reached — finalise so we don't loop forever. An email
+            # still waiting for quiet hours will not be sent; say so.
+            await db[DELIVERY_COLLECTION].update_many(
+                {"event_id": ev["id"], "state": EMAIL_DEFERRED},
+                {"$set": {"state": EMAIL_NOT_SENT, "closed_reason": "dispatch_failed", "updated_at": _iso(_now())}})
+            await db.task_events.update_one(
+                {"id": ev["id"]},
+                {"$set": {
+                    "dispatched_at": _iso(_now()),
+                    "dispatched_channels": ["error"],
+                    "dispatch_attempts": attempts,
+                }, "$unset": {"dispatch_claim": ""}},
+            )
+        else:
+            # Leave dispatched_at unset so the next poll picks it up again.
+            await db.task_events.update_one(
+                {"id": ev["id"]},
+                {"$set": {
+                    "dispatch_attempts": attempts,
+                    "last_attempt_at": _iso(_now()),
+                }, "$unset": {"dispatch_claim": ""}},
+            )
+
+
+async def dispatch_now(db, event_id: str, mailer=None) -> bool:
+    """Claim and dispatch one event in the caller's own request, as a drain
+    pass would, so its effects exist when the caller returns rather than
+    arriving later. False when another pass holds or already sent it (that
+    pass delivers it); a failure is left to the drain's retries."""
+    ev = await _claim(db, event_id)
+    if ev is None:
+        return False
+    await dispatch_claimed(db, ev, mailer)
+    return True
+
+
 async def drain_once(db, mailer=None) -> int:
     """One pass: dispatch up to BATCH_SIZE undispatched events this pass claims.
-    Returns how many it claimed.
-
-    Transient-error tolerance (Batch C, Feb 2026): events that raise during
-    dispatch are retried up to MAX_DISPATCH_ATTEMPTS times across polling
-    cycles. Only after the cap do we mark them dispatched-with-error, so a
-    momentary DB hiccup or email-provider blip no longer permanently drops
-    an in-app notification.
+    Returns how many it claimed (each through dispatch_claimed, with its retries).
     """
     cursor = db.task_events.find(_due_filter(_iso(_now())), {"_id": 0}).sort("occurred_at", 1).limit(BATCH_SIZE)
     events = await cursor.to_list(BATCH_SIZE)
@@ -913,37 +958,7 @@ async def drain_once(db, mailer=None) -> int:
         if ev is None:
             continue
         claimed += 1
-        try:
-            await _dispatch_event(db, ev, mailer)
-        except Exception:
-            attempts = int(ev.get("dispatch_attempts") or 0) + 1
-            logger.exception(
-                "Notification dispatch failed for event=%s (attempt %d/%d)",
-                ev.get("id"), attempts, MAX_DISPATCH_ATTEMPTS,
-            )
-            if attempts >= MAX_DISPATCH_ATTEMPTS:
-                # Cap reached — finalise so we don't loop forever. An email
-                # still waiting for quiet hours will not be sent; say so.
-                await db[DELIVERY_COLLECTION].update_many(
-                    {"event_id": ev["id"], "state": EMAIL_DEFERRED},
-                    {"$set": {"state": EMAIL_NOT_SENT, "closed_reason": "dispatch_failed", "updated_at": _iso(_now())}})
-                await db.task_events.update_one(
-                    {"id": ev["id"]},
-                    {"$set": {
-                        "dispatched_at": _iso(_now()),
-                        "dispatched_channels": ["error"],
-                        "dispatch_attempts": attempts,
-                    }, "$unset": {"dispatch_claim": ""}},
-                )
-            else:
-                # Leave dispatched_at unset so the next poll picks it up again.
-                await db.task_events.update_one(
-                    {"id": ev["id"]},
-                    {"$set": {
-                        "dispatch_attempts": attempts,
-                        "last_attempt_at": _iso(_now()),
-                    }, "$unset": {"dispatch_claim": ""}},
-                )
+        await dispatch_claimed(db, ev, mailer)
     return claimed
 
 

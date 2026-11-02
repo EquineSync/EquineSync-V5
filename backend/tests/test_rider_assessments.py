@@ -123,18 +123,44 @@ def test_a_signed_record_keeps_the_rubric_and_heights_of_its_day_and_replays_onc
     assert next(a for a in kept if a["id"] == row["id"])["criteria"][0]["text"] == "Small grid and cross-poles (45 cm)"
 
 
-def test_achieved_needs_every_criterion_secure_on_two_different_days(client, db):
+def skill_statuses(s):
+    return [k["status"] for k in s["skills"]]
+
+
+def test_a_skill_is_achieved_on_one_secure_assessment_and_mastered_on_a_second_day(client, db):
+    """Founder C33 (2 Nov): Achieved = Secure on one assessment; Mastered = Secure on two on different days."""
     ok(record(client, "ra-two-1", day=EARLIER))
+    s = standing(client)[("jumping", 2)]
+    assert s["status"] == "achieved" and s["achieved_on"] == EARLIER and s["mastered"] is False and s["mastered_on"] is None
+    assert skill_statuses(s) == ["achieved"] * 3 and s["skills"][0]["text"].startswith("Small grid")
     ok(record(client, "ra-two-2", day=EARLIER, user="manager_ra", horse="h_two"))  # same day, another assessor and horse
-    assert standing(client)[("jumping", 2)]["achieved"] is False
+    s = standing(client)[("jumping", 2)]
+    assert s["status"] == "achieved" and skill_statuses(s) == ["achieved"] * 3  # two on one day count once
     ok(record(client, "ra-two-3", day=YESTERDAY, ratings=rate(3, "secure")[:2] + [{"index": 2, "rating": "developing"}]))
-    assert standing(client)[("jumping", 2)]["achieved"] is False  # a day with one criterion short does not count
+    s = standing(client)[("jumping", 2)]
+    assert skill_statuses(s) == ["mastered", "mastered", "achieved"] and s["skills"][0]["mastered_on"] == YESTERDAY
+    assert s["status"] == "achieved" and s["mastered"] is False  # a level is Mastered only when every skill is
     ok(record(client, "ra-two-4", day=TODAY, user="manager_ra"))
     s = standing(client)[("jumping", 2)]
-    assert s["achieved"] is True and s["achieved_on"] == TODAY and s["secure_days"] == [EARLIER, TODAY] and s["assessments"] == 4
+    assert s["status"] == "mastered" and s["mastered_on"] == TODAY and s["achieved_on"] == EARLIER and s["assessments"] == 4
+    assert s["skills"][2] == {"index": 2, "text": s["skills"][2]["text"], "status": "mastered",
+                              "achieved_on": EARLIER, "mastered_on": TODAY}
     ok(record(client, "ra-two-5", ratings=rate(3, "not_shown")))
-    assert standing(client)[("jumping", 2)]["achieved"] is True  # a later not-yet day takes nothing away
+    assert standing(client)[("jumping", 2)]["status"] == "mastered"  # a later not-yet day takes nothing away
     assert ("jumping", 3) not in standing(client)  # no levels are inferred
+
+
+def test_a_level_is_achieved_when_each_skill_is_secure_once_across_assessments(client, db):
+    ok(record(client, "ra-acr-0", ratings=rate(3, "developing"), day=EARLIER))
+    s = standing(client)[("jumping", 2)]
+    assert s["status"] == "not_yet" and skill_statuses(s) == ["not_yet"] * 3 and s["achieved_on"] is None
+    ok(record(client, "ra-acr-1", day=YESTERDAY, ratings=[{"index": 0, "rating": "secure"}, {"index": 1, "rating": "developing"},
+                                                          {"index": 2, "rating": "not_shown"}]))
+    assert standing(client)[("jumping", 2)]["status"] == "not_yet"  # one skill Achieved is not the level
+    ok(record(client, "ra-acr-2", day=TODAY, ratings=[{"index": 0, "rating": "developing"}, {"index": 1, "rating": "secure"},
+                                                      {"index": 2, "rating": "secure"}]))
+    s = standing(client)[("jumping", 2)]
+    assert s["status"] == "achieved" and s["achieved_on"] == TODAY and skill_statuses(s) == ["achieved"] * 3
 
 
 @pytest.mark.parametrize("change", [
@@ -206,7 +232,7 @@ def test_a_minor_is_assessed_by_their_trainer_only_while_a_guardian_link_stands(
 def test_a_correction_is_a_new_version_with_a_reason_and_the_earlier_one_is_kept(client, db):
     first = ok(record(client, "ra-cor-1", day=EARLIER))
     ok(record(client, "ra-cor-2", day=YESTERDAY))
-    assert standing(client)[("jumping", 2)]["achieved"] is True
+    assert standing(client)[("jumping", 2)]["status"] == "mastered"
     assert correct(client, first, "ra-cor-3", ratings=rate(3)).status_code == 422  # a reason is required
     assert code(correct(client, first, "ra-cor-4", reason="Typo", ratings=rate(3))) == "no_change"
     ok(client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
@@ -225,10 +251,11 @@ def test_a_correction_is_a_new_version_with_a_reason_and_the_earlier_one_is_kept
     assert code(stale) == "assessment_changed"  # the current record, but the version this screen last read is older
     rows = ok(client.get("/api/riders/r_adult/assessments", headers=h()))["assessments"]
     assert {(a["version"], a["current"]) for a in rows if a["lineage_id"] == first["id"]} == {(1, False), (2, True)}
-    assert standing(client)[("jumping", 2)]["achieved"] is False  # derived from current records only
+    s = standing(client)[("jumping", 2)]  # derived from current records only: the third skill is Secure on one day now
+    assert s["status"] == "achieved" and skill_statuses(s) == ["mastered", "mastered", "achieved"]
     again = ok(correct(client, fixed, "ra-cor-8", user="manager_ra", reason="Video review: it was jumped", ratings=rate(3)))
     assert again["version"] == 3 and again["assessor_basis"] == "management"
-    assert standing(client)[("jumping", 2)]["achieved"] is True
+    assert standing(client)[("jumping", 2)]["status"] == "mastered"
     assert db.rider_assessments.find_one({"id": first["id"]})["superseded_by_id"] == fixed["id"]
 
 
@@ -241,17 +268,39 @@ def test_two_corrections_of_one_version_leave_one_new_version(client, db):
     assert sorted(r["version"] for r in db.rider_assessments.find({"lineage_id": first["id"]})) == [1, 2]
 
 
-def test_eventing_needs_its_three_phases_achieved_at_that_level_or_above(client, db):
+def test_eventing_needs_its_three_phases_at_that_status_at_that_level_or_above(client, db):
     for rid, day in (("ra-ev-1", EARLIER), ("ra-ev-2", TODAY)):
         ok(record(client, rid, discipline="eventing", day=day))
     ev = standing(client)[("eventing", 2)]
-    assert ev["achieved"] is False and ev["phases_not_yet_achieved"] == ["dressage", "jumping", "cross_country"]
+    assert ev["status"] == "not_yet" and ev["phases_not_yet_achieved"] == ["dressage", "jumping", "cross_country"]
+    assert skill_statuses(ev) == ["mastered"] * 5  # its own event-craft skills stand
     for discipline, level in (("dressage", 3), ("jumping", 2), ("cross_country", 2)):  # dressage above the level counts
-        for n, day in enumerate((EARLIER, YESTERDAY)):
-            ok(record(client, f"ra-ev-{discipline}-{n}", discipline=discipline, level=level, day=day))
+        ok(record(client, f"ra-ev-{discipline}-0", discipline=discipline, level=level, day=YESTERDAY))
     ev = standing(client)[("eventing", 2)]
-    assert ev["achieved"] is True and ev["phases_not_yet_achieved"] == [] and ev["achieved_on"] == TODAY
+    assert ev["status"] == "achieved" and ev["achieved_on"] == YESTERDAY and ev["phases_not_yet_achieved"] == []
+    assert ev["phases_not_yet_mastered"] == ["dressage", "jumping", "cross_country"] and ev["mastered"] is False
+    for discipline, level in (("dressage", 3), ("jumping", 2), ("cross_country", 2)):
+        ok(record(client, f"ra-ev-{discipline}-1", discipline=discipline, level=level, day=EARLIER))
+    ev = standing(client)[("eventing", 2)]
+    assert ev["status"] == "mastered" and ev["phases_not_yet_mastered"] == [] and ev["mastered_on"] == TODAY
+    assert ev["achieved_on"] == EARLIER  # every phase and its own skills first stood on that day
     assert ("dressage", 2) not in standing(client)  # holding level 3 records nothing at level 2
+
+
+def test_an_eventing_phase_counts_from_its_earliest_level_at_or_above_and_never_below(client, db):
+    ok(record(client, "ra-evp-own", discipline="eventing", day=EARLIER))
+    for discipline in ("jumping", "cross_country"):
+        ok(record(client, f"ra-evp-{discipline}", discipline=discipline, level=2, day=EARLIER))
+    from core import rider_rubric as rr
+    size = {lv: len(c) for lv, c in next(d for d in rr.DISCIPLINES if d["key"] == "dressage")["levels"].items()}
+    ok(record(client, "ra-evp-d1", discipline="dressage", level=1, day=EARLIER, ratings=rate(size[1])))  # below: never counts
+    ev = standing(client)[("eventing", 2)]
+    assert ev["status"] == "not_yet" and ev["phases_not_yet_achieved"] == ["dressage"]
+    ok(record(client, "ra-evp-d3", discipline="dressage", level=3, day=YESTERDAY, ratings=rate(size[3])))
+    ok(record(client, "ra-evp-d4", discipline="dressage", level=4, day=TODAY, ratings=rate(size[4])))
+    ev = standing(client)[("eventing", 2)]
+    # The earliest of the levels at or above: not the highest level's day, nor the last one recorded (both TODAY).
+    assert ev["status"] == "achieved" and ev["achieved_on"] == YESTERDAY
 
 
 def test_family_never_assess_whatever_staff_role_they_also_hold(client, db):
@@ -387,3 +436,52 @@ def test_a_legacy_trainer_with_no_barn_on_record_is_named_in_the_primary_barn(db
             client.close()
     assert asyncio.run(check(PRIMARY_BARN_ID)) is True
     assert asyncio.run(check(BARN)) is False  # and nowhere else without a membership
+
+
+def test_anyone_who_pays_for_the_rider_never_assesses_them(client, db):
+    """Review L7 (#830): "May not: a payer or account holder", by any current payer link, not only the account link."""
+    n = iter(range(100))
+
+    def blocked(user):  # 403 refused as family; anything else must be a signed record (200), never another error
+        response = record(client, f"ra-pay-{next(n)}", user=user)
+        assert response.status_code in (200, 403), response.status_code
+        if response.status_code == 403:
+            assert "anyone who pays for them" in str(response.json().get("detail")), response.json()
+        return response.status_code == 403
+    db.billing_responsibilities.insert_one({"id": "br_1", "barn_id": BARN, "payer_user_id": "manager_ra", "rider_id": "r_adult",
+                                            "status": "active", "effective_through": None})
+    assert blocked("manager_ra")  # open-ended, as the route stores it
+    for change in ({"status": "revoked"}, {"status": "active", "effective_through": "2020-01-01"},
+                   {"effective_through": None, "barn_id": "barn_ra_other"}, {"barn_id": BARN, "rider_id": "r_minor"}):
+        db.billing_responsibilities.update_one({"id": "br_1"}, {"$set": change})
+        assert not blocked("manager_ra"), change  # no longer bars
+    db.billing_responsibilities.delete_one({"id": "br_1"})
+    db.billing_responsibilities.insert_one({"id": "br_2", "barn_id": BARN, "payer_user_id": "owner_ra", "student_profile_id": "s_adult",
+                                            "status": "pending", "effective_through": "2999-12-31"})
+    assert blocked("owner_ra")  # by student profile, while pending, before its end date
+    db.billing_responsibilities.delete_one({"id": "br_2"})
+
+    db.trainer_billing_agreements.insert_one({"id": "tba_1", "barn_id": BARN, "status": "active", "versions": [
+        {"version": 1, "payer_user_id": "manager_ra", "beneficiary": {"kind": "rider", "id": "r_adult"}, "status": "accepted"}]})
+    assert blocked("manager_ra")  # pays the rider's trainer through an agreement
+    for change in ({"versions.0.status": "declined"}, {"versions.0.status": "pending", "versions.0.beneficiary.kind": "horse"},
+                   {"versions.0.beneficiary": {"kind": "student", "id": "s_adult"}, "status": "revoked"}):
+        db.trainer_billing_agreements.update_one({"id": "tba_1"}, {"$set": change})
+        assert not blocked("manager_ra"), change
+    db.trainer_billing_agreements.update_one({"id": "tba_1"}, {"$set": {"status": "active"}})
+    assert blocked("manager_ra")  # a pending version for the rider's student profile
+    db.trainer_billing_agreements.update_one({"id": "tba_1"}, {"$set": {"versions.0.effective_through": "2020-01-01"}})
+    assert not blocked("manager_ra")  # ended
+    db.trainer_billing_agreements.delete_one({"id": "tba_1"})
+
+    db.trainer_package_purchases.insert_one({"id": "tpp_pay", "barn_id": BARN, "purchased_by_user_id": "owner_ra", "rider_id": "r_adult",
+                                             "status": "active"})
+    assert blocked("owner_ra")  # bought a package for the rider
+    assert client.get("/api/riders/r_adult/assessments", headers=h("owner_ra")).status_code == 403
+    for status in ("failed", "refunded", "depleted"):
+        db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"status": status}})
+        assert not blocked("owner_ra"), status
+    db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"status": "pending"}})
+    assert blocked("owner_ra")  # a checkout still pending
+    db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"rider_id": "r_minor"}})
+    assert not blocked("owner_ra")  # a package for another rider

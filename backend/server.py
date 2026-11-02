@@ -147,6 +147,7 @@ from routes.turnout_plans import build_router as build_turnout_plans_router
 from routes.tack_setups import build_router as build_tack_setups_router
 from routes.tack_loans import build_router as build_tack_loans_router
 from routes.payroll_rules import build_router as build_payroll_rules_router
+from routes.staff_reviews import build_router as build_staff_reviews_router
 from routes.staff_offboarding import build_router as build_staff_offboarding_router
 from routes.equipment_ownership import build_router as build_equipment_ownership_router
 from routes.owner_tack import build_router as build_owner_tack_router
@@ -469,6 +470,11 @@ api_router.include_router(build_tack_loans_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-22-R003: per-barn pay rules and regular/overtime hours, behind FACILITY_FEATURES=payroll_rules.
 api_router.include_router(build_payroll_rules_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-22-R010: staff job-performance reviews, behind FACILITY_FEATURES=staff_reviews.
+api_router.include_router(build_staff_reviews_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -955,6 +961,16 @@ from core import care_owner_requests as _care_owner_requests  # noqa: E402
 if _care_owner_requests.enabled():
     from routes.care_owner_requests import build_router as build_care_owner_requests_router  # noqa: E402
     api_router.include_router(build_care_owner_requests_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# FF-10-R004..R006 grouped provider visits organised by the barn (routes/care_group_visits.py):
+# mounts only when CARE_GROUP_VISITS_ENABLED is true for this environment.
+from core import care_group_visits as _care_group_visits  # noqa: E402
+if _care_group_visits.enabled():
+    from routes.care_group_visits import build_router as build_care_group_visits_router  # noqa: E402
+    api_router.include_router(build_care_group_visits_router(
         db=db,
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)

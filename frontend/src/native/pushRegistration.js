@@ -105,11 +105,19 @@ const ensureTokenListener = async (messaging) => {
   });
 };
 
+const DISABLE_TIMEOUT_MS = 10000;
+const withTimeout = (promise, ms) => {
+  let timer;
+  const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("push disable timed out")), ms); });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+};
+
 export const disableNativePush = async () => {
   if (!isNativeShell()) return { disabled: false, reason: "not_native" };
   try {
     // F-37-1: name this device so the other phones keep their tokens.
-    const { data } = await api.post("/notifications/push-token/disable", { device_id: deviceId() });
+    // A stalled connection must not hold sign-out open: give up after 10 s.
+    const { data } = await withTimeout(api.post("/notifications/push-token/disable", { device_id: deviceId() }), DISABLE_TIMEOUT_MS);
     const messaging = await loadMessaging();
     if (messaging && typeof messaging.deleteToken === "function") {
       try { await messaging.deleteToken(); } catch { /* token already gone */ }

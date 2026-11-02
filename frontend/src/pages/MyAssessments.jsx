@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
-import { RATING_LABELS, disciplineLabel, dayLabel } from "../lib/riderAssessments";
+import { RATING_LABELS, disciplineLabel, dayLabel, statusLabel } from "../lib/riderAssessments";
 
 // FF-16-R008: what a rider's family reads. The server decides who reads what: an adult rider and a
 // minor's verified guardian get the full record, a minor's own login the levels achieved only, and
@@ -49,7 +49,7 @@ function LevelsAchieved({ data }) {
     <h2 className="font-display text-2xl text-equine-ink">Levels achieved</h2>
     {data.levels_achieved.length === 0 ? <p className="mt-3">No levels achieved yet.</p>
       : <ul className="mt-3 space-y-2">{data.levels_achieved.map((row) =>
-        <li key={`${row.discipline}-${row.level}`}>{row.discipline_label} level {row.level}, {dayLabel(row.achieved_on)}</li>)}</ul>}
+        <li key={`${row.discipline}-${row.level}`}>{row.discipline_label} level {row.level}: {statusLabel(row)}</li>)}</ul>}
     {data.note && <p className="mt-4 text-[13px] text-equine-inkMuted">{data.note}</p>}
   </section>;
 }
@@ -62,7 +62,11 @@ function FullRecord({ data }) {
       {(data?.standing || []).length === 0 ? <p className="mt-3">Nothing has been assessed yet.</p>
         : <ul className="mt-3 space-y-2">{data.standing.map((row) =>
           <li key={`${row.discipline}-${row.level}`}>
-            {disciplineLabel(row.discipline)} level {row.level}: {row.achieved ? `Achieved, ${dayLabel(row.achieved_on)}` : "Not yet"}
+            <span>{disciplineLabel(row.discipline)} level {row.level}: {statusLabel(row)}</span>
+            {(row.skills || []).length > 0 && <ul className="ml-4 mt-1 space-y-0.5 text-[13px] text-equine-inkMuted"
+              aria-label={`${disciplineLabel(row.discipline)} level ${row.level} skills`}>
+              {row.skills.map((k) => <li key={k.index}>{k.text}: {statusLabel(k)}</li>)}
+            </ul>}
           </li>)}</ul>}
     </section>
     <section className="bg-white border border-equine-cloud rounded-2xl p-6" aria-label="Assessments">
