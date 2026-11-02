@@ -76,6 +76,7 @@ async def _indexes(db) -> None:
     await db[ASSESSMENTS].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True,
                                        name="rider_assessments_create_once")
     await db[ASSESSMENTS].create_index([("lineage_id", 1), ("version", 1)], unique=True, name="rider_assessments_one_version")
+    await db[HELD_NOTICES].create_index([("rider_id", 1), ("barn_id", 1), ("released_at", 1)], name="rider_assessment_held_open")
 
 
 async def _basis(db, user, rider: Dict[str, Any]) -> str:
@@ -347,7 +348,7 @@ async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Tuple[D
     rider = await pa._rider(db, user, earlier["rider_id"])
     basis = await require_assessor(db, user, rider, correcting=True)
     # Only management passes require_assessor for a minor with no current verified link (C34): mark it.
-    lapsed = await pa._is_minor(db, user, rider) and not await has_verified_guardian(db, rider)
+    lapsed = (basis == MANAGEMENT and await pa._is_minor(db, user, rider) and not await has_verified_guardian(db, rider))
     if basis != MANAGEMENT and earlier.get("assessor_user_id") != user.get("id"):
         raise HTTPException(403, "An assessment is corrected by its assessor or by barn management.")
     await _indexes(db)
@@ -594,7 +595,9 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
     name = (rider.get("full_name") or "your rider").strip()
     now = _te()._now()
     by_guardian: Dict[str, List[Tuple[Dict[str, Any], Optional[str]]]] = {}
-    for link, reason in await _guardian_links(db, rider):
+    snapshot = await _guardian_links(db, rider)
+    verified = any(reason is None for _, reason in snapshot)  # the hold decision uses this same read
+    for link, reason in snapshot:
         if link.get("guardian_user_id"):
             by_guardian.setdefault(str(link["guardian_user_id"]), []).append((link, reason))
     for guardian, links in by_guardian.items():
@@ -642,10 +645,10 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
             await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
                                resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
                                metadata={"guardian_user_id": guardian}, _db=db)
-    if corrected and not out["notified"] and not out["failed"] and not await has_verified_guardian(db, rider):
-        await _hold(db, signed, rider)  # C34: told once a link is verified again
-        out["held"] = [signed["id"]]
-        if fresh:
+    if corrected and not out["notified"] and not out["failed"] and not verified:
+        held = await _hold(db, signed, rider)  # C34: told once a link is verified again
+        out["held"] = [signed["id"]] if held else []
+        if fresh and held:
             await audit.record(action="rider_assessment.guardian_notice_held", user=user, request=request,
                                resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
                                metadata={"rider_id": rider["id"], "lineage_id": signed.get("lineage_id")}, _db=db)
@@ -655,15 +658,21 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
 HELD_NOTICES = "rider_assessment_held_notices"
 
 
-async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> None:
-    """One held notice per record (lineage): a later held correction replaces it, so release tells once."""
-    lineage = signed.get("lineage_id") or signed["id"]
-    await db[HELD_NOTICES].update_one(
-        {"_id": lineage},
-        {"$set": {"assessment_id": signed["id"], "rider_id": rider["id"], "barn_id": rider["barn_id"],
-                  "student_profile_id": rider.get("student_profile_id"), "held_at": _te()._now(), "released_at": None},
-         "$setOnInsert": {"id": lineage}},
-        upsert=True)
+async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
+    """One held notice per record (lineage): a later held correction replaces it, so release tells once. Only a
+    higher version replaces it, so a replayed older request never brings back an earlier version."""
+    lineage, version = signed.get("lineage_id") or signed["id"], signed.get("version") or 1
+    await _indexes(db)
+    try:
+        result = await db[HELD_NOTICES].update_one(
+            {"_id": lineage, "version": {"$lt": version}},
+            {"$set": {"assessment_id": signed["id"], "version": version, "rider_id": rider["id"], "barn_id": rider["barn_id"],
+                      "student_profile_id": rider.get("student_profile_id"), "held_at": _te()._now(), "released_at": None},
+             "$setOnInsert": {"id": lineage}},
+            upsert=True)
+        return bool(result.upserted_id or result.modified_count)
+    except DuplicateKeyError:
+        return False  # this version, or a later one, is already held (or was released)
 
 
 async def release_held_notices(db, user, rider: Dict[str, Any], request=None) -> int:
@@ -674,23 +683,37 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None) ->
     try:
         rows = await db[HELD_NOTICES].find({"rider_id": rider.get("id"), "barn_id": rider.get("barn_id"),
                                             "released_at": None}, {"_id": 1, "assessment_id": 1}).to_list(100)
-        if not rows or not await has_verified_guardian(db, rider):
+        if not rows:
+            return 0
+        actor = {**(user or {}), "barn_id": rider["barn_id"]}
+
+        async def close(row, signed_id, outcome, guardians=None) -> bool:
+            done = await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
+                                                     {"$set": {"released_at": _te()._now(), "outcome": outcome}})
+            if done.modified_count:
+                await audit.record(action="rider_assessment.guardian_notice_released", user=actor, request=request,
+                                   resource_type="rider_assessment", resource_id=signed_id, outcome="success",
+                                   metadata={"rider_id": rider["id"], "outcome": outcome, "guardians": guardians or []}, _db=db)
+            return bool(done.modified_count)
+
+        if not await _pa()._is_minor(db, actor, rider):  # an adult now: no guardian is told, so nothing waits
+            return sum([await close(row, row["assessment_id"], "rider_adult") for row in rows])
+        if not await has_verified_guardian(db, rider):
             return 0
         released = 0
-        actor = {**(user or {}), "barn_id": rider["barn_id"]}
         for row in rows:
             signed = await db[ASSESSMENTS].find_one({"id": row["assessment_id"], "barn_id": rider["barn_id"]}, {"_id": 0})
             if not signed:
                 continue
-            out = await notify_guardians(db, actor, view(signed), fresh=True, request=request)
+            latest = await db[ASSESSMENTS].find({"lineage_id": signed["lineage_id"]}, {"_id": 0, "id": 1}).sort(
+                "version", -1).limit(1).to_list(1)
+            if latest and latest[0]["id"] != signed["id"]:  # a later correction was told (or is held) in its place
+                released += await close(row, signed["id"], "superseded")
+                continue
+            # Not fresh: a retry that still reaches no one writes no new skip audit on every read.
+            out = await notify_guardians(db, actor, view(signed), fresh=False, request=request)
             if out.get("notified"):
-                done = await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
-                                                         {"$set": {"released_at": _te()._now()}})
-                if done.modified_count:
-                    released += 1
-                    await audit.record(action="rider_assessment.guardian_notice_released", user=actor, request=request,
-                                       resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
-                                       metadata={"rider_id": rider["id"], "guardians": out["notified"]}, _db=db)
+                released += await close(row, signed["id"], "sent", out["notified"])
         return released
     except Exception:
         logger.exception("rider %s: held assessment notices not released; the next link change or read retries", rider.get("id"))

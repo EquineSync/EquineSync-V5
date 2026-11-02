@@ -258,6 +258,62 @@ def test_a_held_notice_is_sent_when_a_new_guardian_link_is_made(client, family):
     assert len([n for n in _notices(family) if n["event_id"] == fixed["id"]]) == 1 and _held(family)[0]["released_at"]
 
 
+def test_a_replayed_older_correction_never_brings_back_an_earlier_held_version(client, family):
+    row = ok(record(client, "fam-rep-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    body = {"reason": "First", "ratings": rate(3, "developing")}
+    v2 = ok(base.correct(client, row, "fam-rep-2", user="manager_ra", **body))
+    v3 = ok(base.correct(client, v2, "fam-rep-3", user="manager_ra", reason="Second", ratings=rate(3, "not_shown")))
+    assert ok(base.correct(client, row, "fam-rep-2", user="manager_ra", **body))["id"] == v2["id"]  # a replay of v2's request
+    assert [(h["assessment_id"], h["version"]) for h in _held(family)] == [(v3["id"], 3)]
+
+
+def test_a_held_version_superseded_by_a_told_correction_is_closed_not_sent(client, family):
+    row = ok(record(client, "fam-sup-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    v2 = ok(base.correct(client, row, "fam-sup-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})  # verified again, no hook ran
+    v3 = ok(base.correct(client, v2, "fam-sup-3", user="manager_ra", reason="Told", ratings=rate(3, "not_shown")))
+    assert "guardian_link_lapsed" not in v3
+    told = {n["event_id"] for n in _notices(family)}
+    assert v3["id"] in told and v2["id"] not in told  # the guardian hears of the current record, once
+    held = _held(family)[0]
+    assert held["released_at"] and held["outcome"] == "superseded"
+
+
+def test_a_held_notice_for_a_rider_who_is_now_an_adult_is_closed(client, family):
+    row = ok(record(client, "fam-adult-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-adult-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.riders.update_one({"id": "r_minor"}, {"$set": {"minor_status": "adult"}})
+    family.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "adult"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    held = _held(family)[0]
+    assert held["released_at"] and held["outcome"] == "rider_adult" and fixed["id"] not in {n["event_id"] for n in _notices(family)}
+
+
+def test_a_release_that_fails_never_fails_the_guardian_link_change_and_another_barns_rows_wait(client, family, monkeypatch):
+    from core import rider_assessments
+    row = ok(record(client, "fam-fail-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    ok(base.correct(client, row, "fam-fail-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.rider_assessment_held_notices.insert_one({"_id": "elsewhere", "assessment_id": row["id"], "rider_id": "r_minor",
+                                                     "barn_id": "barn_ra_other", "version": 9, "released_at": None})
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("release down")
+    working = rider_assessments.release_held_notices_for_student
+    monkeypatch.setattr(rider_assessments, "release_held_notices_for_student", broken)
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active", "restricted_scopes": ["LESSON_PARTICIPATION"]}})
+    lifted = client.post("/api/student-profiles/s_minor/guardian-links/gl/restrict/lift", headers=fh("manager_ra"),
+                         json={"reason": "Reviewed"})
+    assert lifted.status_code == 200, lifted.text
+    monkeypatch.setattr(rider_assessments, "release_held_notices_for_student", working)
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))  # the lazy release catches up
+    rows = {h["_id"]: h for h in _held(family)}
+    assert rows["elsewhere"]["released_at"] is None and all(h["released_at"] for k, h in rows.items() if k != "elsewhere")
+
+
 def test_a_guardian_whose_link_forbids_contact_is_skipped_and_the_skip_audited(client, family):
     family.guardian_links.insert_one({"id": "gl_restricted", "barn_id": BARN, "guardian_user_id": "stranger_ra",
                                       "student_profile_id": "s_minor", "status": "active", "consent_status": "granted",

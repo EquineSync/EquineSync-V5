@@ -1043,6 +1043,7 @@ def build_router(
             workflow=WORKFLOW_LESSON_READY,
             guardian_links=links,
         )
+        await _release_held_assessment_notices(db, user, barn_id, student_id, request)  # e.g. an archived profile reactivated
         return updated
 
     from core.access_editor_commands import register as register_access_editors
