@@ -221,7 +221,8 @@ def test_once_the_provider_plans_it_changes_are_the_providers_and_the_owner_sees
         await pvr.accept(mdb, vet, sent.json()["request"]["id"])   # the provider plans the version as sent
         listed = await as_(MANAGER, "get", "/api/care/group-visits")
         visit_id = (await mdb.provider_visit_requests.find_one({"id": sent.json()["request"]["id"]}))["visit_id"]
-        assert listed.json()["items"][0]["visit_id"] == visit_id
+        item = listed.json()["items"][0]
+        assert item["visit_id"] == visit_id and item["resend_needed"] is False and item["held_changes_not_sent"] is True
         mine = (await as_(OWNER1, "get", f"/api/care/group-visits/{gid}")).json()   # no group read by management
         assert mine["visit"] and mine["visit"]["id"] == visit_id
         theirs = (await as_(OWNER2, "get", f"/api/care/group-visits/{gid}")).json()
@@ -267,11 +268,13 @@ MGR = {"id": MANAGER, "role": "barn_manager", "barn_id": BARN, "full_name": "Man
 def _while_creating(monkeypatch, meanwhile):
     """Run ``meanwhile`` right after Providers has made the request and before Care records it (the race window)."""
     from core import provider_visit_requests as pvr
-    real = pvr.create
+    real, fired = pvr.create, []
 
     async def racing(db_, user_, body_):
         made = await real(db_, user_, body_)
-        await meanwhile(db_)
+        if not fired:   # once: what runs meanwhile may itself finish the send (and call create again)
+            fired.append(True)
+            await meanwhile(db_)
         return made
     monkeypatch.setattr(pvr, "create", racing)
 
@@ -351,7 +354,7 @@ def test_a_send_landing_while_a_cancel_is_decided_is_seen_and_withdrawn(on, db, 
         assert r.status_code == 200 and r.json()["group_visit"]["status"] == "cancelled"
         made = await mdb.provider_visit_requests.find_one({"source.id": gid})
         assert made["status"] == "withdrawn"
-        assert r.json()["group_visit"]["history"][-1]["after"]["withdrew"] == made["id"]
+        assert r.json()["group_visit"]["history"][-1]["after"]["withdrew"] == [made["id"]]
     run(db, steps)
 
 
@@ -362,6 +365,7 @@ def test_a_refused_resend_withdraws_nothing_and_a_field_providers_never_see_need
         version = sent.json()["group_visit"]["version"]
         where = await as_(MANAGER, "patch", f"/api/care/group-visits/{gid}",
                           json={"location": "Wash rack", "expected_version": version})
+        assert where.status_code == 200, where.text
         assert where.json()["group_visit"]["resend_needed"] is False   # location is Care's, never sent
         day = (datetime.now(timezone.utc) + timedelta(days=9)).date().isoformat()
         moved = await as_(MANAGER, "patch", f"/api/care/group-visits/{gid}",
@@ -371,8 +375,10 @@ def test_a_refused_resend_withdraws_nothing_and_a_field_providers_never_see_need
         assert bad.status_code == 422
         old = await mdb.provider_visit_requests.find_one({"id": sent.json()["request"]["id"]})
         assert old["status"] == "open" and await mdb.provider_visit_requests.count_documents({}) == 1
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["pending_send"] is None   # the refused send left no reservation behind
         back = await as_(MANAGER, "patch", f"/api/care/group-visits/{gid}",
-                         json={"timing": BODY["timing"], "expected_version": version + 2})
+                         json={"timing": BODY["timing"], "expected_version": row["version"]})
         assert back.json()["group_visit"]["resend_needed"] is False   # undone: matches what was sent
     run(db, steps)
 
@@ -395,6 +401,124 @@ def test_who_may_organise_and_read_a_group_visit(on, db):
         listed = (await as_(OWNER2, "get", "/api/care/group-visits")).json()["items"]
         assert [g["id"] for g in listed] == [draft] and listed[0]["roster"] == []
         assert "history" not in listed[0] and "requests" not in listed[0]
+    run(db, steps)
+
+
+VET_USER = {"id": VET, "role": "veterinarian", "barn_id": BARN, "full_name": "Vet"}
+
+
+def test_a_send_that_stops_after_providers_made_the_request_is_finished_by_the_next_send(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", "gv-h2")
+        real = gv._record_send
+
+        async def restart(*_a, **_k):   # the worker dies between Providers' create and Care's record
+            raise RuntimeError("worker restarted")
+        monkeypatch.setattr(gv, "_record_send", restart)
+        with pytest.raises(RuntimeError):
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        monkeypatch.setattr(gv, "_record_send", real)
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["status"] == "draft" and row["pending_send"]["version"] == 1
+        stray = await mdb.provider_visit_requests.find_one({"source.id": gid})
+        assert stray["status"] == "open"
+        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h2", json={"checked": False})
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        assert r.status_code == 200, r.text
+        g = r.json()["group_visit"]
+        assert [x["version"] for x in g["requests"]] == [1, 2] and g["requests"][0]["request_id"] == stray["id"]
+        assert g["pending_send"] is None and r.json()["request"]["horse_ids"] == ["gv-h1"]
+        assert (await mdb.provider_visit_requests.find_one({"id": stray["id"]}))["status"] == "withdrawn"
+        assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 1
+    run(db, steps)
+
+
+def test_a_cancel_after_a_send_stopped_part_way_withdraws_its_request(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1")
+
+        async def restart(*_a, **_k):
+            raise RuntimeError("worker restarted")
+        monkeypatch.setattr(gv, "_record_send", restart)
+        with pytest.raises(RuntimeError):
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        monkeypatch.undo()
+        monkeypatch.setenv(gv.ENV, "1")
+        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert r.status_code == 200 and r.json()["group_visit"]["status"] == "cancelled"
+        assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 0
+    run(db, steps)
+
+
+def test_a_record_that_keeps_losing_withdraws_the_request_or_keeps_a_visit_planned_meanwhile(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        real = gv._write
+
+        async def always_loses(db_, row_, update_, change_):
+            if update_.get("status") == "sent":
+                raise gv._bad("changed", 409, "group_visit_changed")
+            return await real(db_, row_, update_, change_)
+        monkeypatch.setattr(gv, "_write", always_loses)
+        gid = await _group(as_, "gv-h1")
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "group_visit_changed"
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["status"] == "draft" and row["pending_send"] is None
+        assert row["history"][-1]["action"] == "send_taken_back"
+        assert (await mdb.provider_visit_requests.find_one({"source.id": gid}))["status"] == "withdrawn"
+        # The provider accepts before Care can withdraw it: the visit is kept, never reported as withdrawn.
+        from core import provider_visit_requests as pvr
+        other = await _group(as_, "gv-h2", key="planned")
+
+        async def accept(db_):
+            made = await db_.provider_visit_requests.find_one({"source.id": other})
+            await pvr.accept(db_, VET_USER, made["id"])
+        _while_creating(monkeypatch, accept)
+        p = await as_(MANAGER, "post", f"/api/care/group-visits/{other}/send", json={"respond_by": later(days=3)})
+        assert p.status_code == 409 and p.json()["detail"]["code"] == "group_visit_planned"
+        kept = await mdb.care_group_visits.find_one({"id": other})
+        made = await mdb.provider_visit_requests.find_one({"source.id": other})
+        assert kept["status"] == "sent" and kept["request_id"] == made["id"] and kept["visit_id"] == made["visit_id"]
+        assert kept["history"][-1]["action"] == "planned_before_withdraw"
+    run(db, steps)
+
+
+def test_an_earlier_version_planned_between_create_and_withdraw_takes_the_new_one_back(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", "gv-h2")
+        first = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h2", json={"checked": False})
+
+        async def accept_earlier(db_):
+            await pvr.accept(db_, VET_USER, first.json()["request"]["id"])
+        _while_creating(monkeypatch, accept_earlier)
+        r = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "group_visit_planned"
+        second = await mdb.provider_visit_requests.find_one({"operation_id": f"cgv-{gid}-v2"})
+        assert second["status"] == "withdrawn"
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["request_id"] == first.json()["request"]["id"] and row["pending_send"] is None
+    run(db, steps)
+
+
+def test_order_alone_replays_and_a_grant_given_since_prompts_a_resend(on, db):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", "gv-h2", "gv-h4")
+        sent = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h2", json={"order": 1})
+        again = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        assert again.json()["request"]["id"] == sent.json()["request"]["id"]   # order is not a new version
+        assert again.json()["group_visit"]["send_version"] == 1
+        await mdb.horse_provider_assignments.insert_one({"id": "gv-hpa-h4", "horse_id": "gv-h4", "barn_id": BARN,
+                                                         "provider_user_id": VET, "status": "active",
+                                                         "category": "vet"})
+        view = (await as_(MANAGER, "get", f"/api/care/group-visits/{gid}")).json()
+        assert view["resend_needed"] is True
+        resent = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        assert sorted(resent.json()["request"]["horse_ids"]) == ["gv-h1", "gv-h2", "gv-h4"]
+        assert resent.json()["group_visit"]["requests"][0]["withdrawn_at"]
     run(db, steps)
 
 
