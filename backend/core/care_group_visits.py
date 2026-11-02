@@ -472,7 +472,9 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
     cleared. If Providers refuses the replay (it checks who is asking before it finds the operation), the
     reservation stays and a send waits, since a request may still be open, until its reply date has passed; it
     then moves to ``unsettled_sends`` for management to check with the provider, and the group carries on. A cancel
-    (``give_up``) moves it there at once: management has decided, and the attempt stays on record."""
+    (``give_up``) moves it there at once when no manager could finish it (a horse moved or was removed), but not
+    when Providers refused only this manager (every horse on it is their own): another manager can still find and
+    withdraw that request."""
     from core import provider_visit_requests as pvr
     pending = row.get("pending_send")
     if not pending:
@@ -490,6 +492,9 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
                 over = datetime.fromisoformat(respond_by) <= _now()
             except (TypeError, ValueError):
                 over = True   # never a valid reply date (checked before reserving), so never made
+            if not over and give_up and await _replay_refused_for_this_manager(db, user, barn_id, pending):
+                raise _bad("A send is still being finished and Providers will not finish it for you (every horse on "
+                           "it is yours); another manager can cancel it.", 409, "group_visit_send_unsettled")
             if not over and not give_up:
                 raise _bad("A send is still being finished; try again shortly, or after its reply date.", 409,
                            "group_visit_send_unsettled")
@@ -517,6 +522,15 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
         if _code(exc) not in ("group_visit_changed", "group_visit_planned"):
             raise
     return await _load(db, barn_id, row["id"])
+
+
+async def _replay_refused_for_this_manager(db, user: Dict[str, Any], barn_id: str, pending: Dict[str, Any]) -> bool:
+    """Whether Providers refused the replay because of who asked: every horse on it is this manager's own, so
+    Providers files it as an owner's request; another manager's replay would find the barn's request."""
+    from core import provider_visit_requests as pvr
+    ids = list((pending.get("request") or {}).get("horse_ids") or [])
+    horses = await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id}, {"_id": 0}).to_list(MAX_HORSES)
+    return len(horses) == len(ids) and bool(horses) and await pvr.is_owner_request(db, user, horses, barn_id)
 
 
 async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -700,9 +714,11 @@ async def _link_visit(db, row: Dict[str, Any], visit_id: str) -> bool:
 
 
 async def _note_closed(db, row: Dict[str, Any], state: Optional[Dict[str, Any]]) -> None:
-    """Remember that the current request closed without a visit (declined, withdrawn, past its reply date): it
-    cannot change again, so the management list stops reading it from Providers (bookkeeping; no version change)."""
-    if row.get("request_id") and state and state.get("status") != "open" and not state.get("visit_id") \
+    """Remember that the current request was declined or withdrawn: stored, final, so the management list stops
+    reading it from Providers (bookkeeping; no version change). "expired" is not stored by Providers (it is worked
+    out from the reply date, and an accept begun before it can still land), so it is read again."""
+    if row.get("request_id") and state and state.get("status") in ("declined", "withdrawn") \
+            and not state.get("visit_id") \
             and (row.get("request_closed") or {}).get("request_id") != row["request_id"]:
         await db[COLLECTION].update_one({"id": row["id"], "request_id": row["request_id"]},
                                         {"$set": {"request_closed": {"request_id": row["request_id"],
@@ -941,13 +957,21 @@ async def open_sign_up(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict
     row = await _load(db, barn_id, gid)
     if row.get("status") != DRAFT:
         raise _bad("Sign-up is closed: the barn has sent this group visit.", 409, "group_visit_signup_closed")
+    deadline = row.get("signup_deadline")
+    if deadline and datetime.fromisoformat(deadline) <= _now():
+        raise _bad("The sign-up deadline has passed; move it or clear it before opening sign-up.", 409,
+                   "group_visit_signup_deadline_passed")
     saved = await _write(db, row, {"signup_opened_at": row.get("signup_opened_at") or _now().isoformat()},
                          _change(user, "signup_opened", None, {"horse_ids": [r["horse_id"] for r in row.get("roster") or []]}))
     ids = [r["horse_id"] for r in saved.get("roster") or []]
     horses = await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id}, {"_id": 0}).to_list(MAX_HORSES)
     provider = await _provider_name(db, saved)
-    deadline = saved.get("signup_deadline")
-    when = f"Sign-up closes {deadline[:10]}." if deadline else "There is no sign-up deadline."
+    from core.barn_clock import barn_zone
+    when = "There is no sign-up deadline."
+    if deadline:
+        local = datetime.fromisoformat(deadline).astimezone(await barn_zone(db, barn_id))
+        clock = f"{local.hour % 12 or 12}:{local.minute:02d} {'pm' if local.hour >= 12 else 'am'}"
+        when = f"Sign-up closes {local.strftime('%b')} {local.day}, {clock}."
     told = 0
     for horse in horses:
         people = [uid for uid in (await deciders(db, horse)) if uid != user.get("id")]

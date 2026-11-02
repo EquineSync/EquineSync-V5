@@ -527,11 +527,32 @@ def test_a_send_stopped_before_its_request_id_was_kept_waits_but_a_cancel_record
         r = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
         assert r.status_code == 409 and r.json()["detail"]["code"] == "group_visit_send_unsettled"
         assert (await mdb.care_group_visits.find_one({"id": gid}))["pending_send"]["version"] == 1
-        # ...but a cancel is management's decision: the attempt moves to unsettled_sends at once (lead, 2 Nov).
-        done = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        # ...and so does that manager's cancel: Providers refused only them, and another manager can still find
+        # and withdraw the request, so it is never left open behind a cancelled group.
+        mine = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert mine.status_code == 409 and mine.json()["detail"]["code"] == "group_visit_send_unsettled"
+        done = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert done.status_code == 200 and done.json()["group_visit"]["status"] == "cancelled"
+        assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 0
+
+
+def test_a_cancel_records_an_unconfirmed_send_no_manager_could_finish_at_once(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="gone")
+
+        async def restart(*_a, **_k):
+            raise RuntimeError("worker restarted")
+        monkeypatch.setattr(gv, "_note_request", restart)
+        with pytest.raises(RuntimeError):
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        monkeypatch.undo()
+        monkeypatch.setenv(gv.ENV, "1")
+        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+        await mdb.horses.update_one({"id": "gv-h1"}, {"$set": {"barn_id": BARN2}})   # moved: nobody can replay it
+        done = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
         assert done.status_code == 200 and done.json()["group_visit"]["status"] == "cancelled"
         row = await mdb.care_group_visits.find_one({"id": gid})
-        assert row["pending_send"] is None and row["unsettled_sends"][0]["operation_id"] == f"cgv-{gid}-v1"
+        assert row["pending_send"] is None and row["unsettled_sends"][0]["operation_id"] == f"cgv-{gid}-v1"   # kept
     run(db, steps)
 
 
@@ -674,6 +695,11 @@ def test_opening_sign_up_tells_each_roster_horses_owner_side_once_and_never_a_mi
         await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
         closed = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/open-sign-up")
         assert closed.status_code == 409 and closed.json()["detail"]["code"] == "group_visit_signup_closed"
+        # A deadline in the past cannot be opened against, and the notice shows the barn's own clock.
+        late = (await _make(as_, signup_deadline=later(days=1), request_id="gv-open-late"))["id"]
+        await mdb.care_group_visits.update_one({"id": late}, {"$set": {"signup_deadline": earlier(hours=1)}})
+        passed = await as_(MANAGER, "post", f"/api/care/group-visits/{late}/open-sign-up")
+        assert passed.status_code == 409 and passed.json()["detail"]["code"] == "group_visit_signup_deadline_passed"
         assert (await as_(OWNER1, "post", f"/api/care/group-visits/{gid}/open-sign-up")).status_code == 403
     run(db, steps)
 
@@ -705,6 +731,34 @@ def test_an_owner_through_an_owner_record_finds_the_open_group(on, db):
     run(db, steps)
 
 
+def test_a_guardian_finds_the_open_group_through_a_minor_known_only_by_a_rider_row(on, db):
+    db.riders.insert_one({"id": "gv-rider-kid", "barn_id": BARN, "user_id": "gv-kid2", "student_profile_id": "gv-sp2"})
+    db.student_profiles.insert_one({"id": "gv-sp2", "barn_id": BARN, "minor_status": "minor_13_to_17"})
+    db.users.insert_one({"id": "gv-guard", "barn_id": BARN, "role": "parent", "full_name": "Guard",
+                         "email": "gv-guard@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    db.users.insert_one({"id": "gv-kid2", "barn_id": BARN, "role": "rider", "full_name": "Kid Two",
+                         "email": "gv-kid2@example.invalid", "account_status": "active", "role_status": "active",
+                         "minor_status": "minor_13_to_17"})
+    for uid, role in (("gv-guard", "parent"), ("gv-kid2", "rider")):
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.guardian_links.insert_one({"id": "gv-gl", "guardian_user_id": "gv-guard", "student_profile_id": "gv-sp2",
+                                  "barn_id": BARN, "status": "active", "authority_scopes": ["COMMUNICATION"],
+                                  "version": 1})
+    db.horses.insert_one({"id": "gv-h7", "barn_id": BARN, "name": "Kidpony", "owner_id": "gv-kid2"})
+
+    async def steps(as_, mdb):
+        from core import care_item_instructions as cii
+        horse = await mdb.horses.find_one({"id": "gv-h7"}, {"_id": 0})
+        guard = {"id": "gv-guard", "role": "parent", "barn_id": BARN}
+        speaks = await cii.speaks_for_horse(mdb, guard, horse, BARN)
+        mine = await gv._own_horse_ids(mdb, guard, BARN)
+        assert speaks is True and "gv-h7" in mine   # the owner query finds what Care's owner-side rule admits
+    run(db, steps)
+
+
 def test_a_closed_request_is_read_from_providers_once(on, db, monkeypatch):
     async def steps(as_, mdb):
         from core import provider_visit_requests as pvr
@@ -723,6 +777,13 @@ def test_a_closed_request_is_read_from_providers_once(on, db, monkeypatch):
         before = len(calls)
         await as_(MANAGER, "get", "/api/care/group-visits")
         assert len(calls) == before   # not asked again
+        # A request past its reply date is worked out, not stored: it is asked about again.
+        other = await _group(as_, "gv-h2", key="lapsed")
+        lapsed = await as_(MANAGER, "post", f"/api/care/group-visits/{other}/send", json={"respond_by": later(days=3)})
+        await mdb.provider_visit_requests.update_one({"id": lapsed.json()["request"]["id"]},
+                                                     {"$set": {"respond_by": earlier(hours=1)}})
+        await as_(MANAGER, "get", "/api/care/group-visits")
+        assert not (await mdb.care_group_visits.find_one({"id": other})).get("request_closed")
     run(db, steps)
 
 
