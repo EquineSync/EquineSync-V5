@@ -11,8 +11,9 @@ supervisor may make comments, but staff being reviewed does not need a comment s
 Former staff does not need to retain access to these employee performance reviews."
 
 * Who writes: the staff member's superiors. The barn owner and an admin are superiors of
-  everyone in the barn; anyone else only of the staff barn management names them supervisor
-  of (``staff_supervisors``, one reporting line per person per barn). Nobody reviews themselves.
+  everyone in the barn; a barn manager of every trainer, groom and working student there (C44);
+  anyone else only of the staff barn management names them supervisor of (``staff_supervisors``,
+  one reporting line per person per barn). Nobody reviews themselves.
 * A review covers a period and rates the person overall and on each of AREAS, each rating one
   of RATINGS. Ratings are words, never numbers: nothing here scores, averages, counts or ranks
   them, and lists are ordered by date only.
@@ -230,7 +231,7 @@ async def _writer_for(db, barn_id: str, user: Dict[str, Any], subject_user_id: A
     if not person or person.get("role") not in REVIEWED_ROLES:
         raise HTTPException(422, "Choose a current staff member of this barn.")
     if not await _may_review(db, barn_id, actor, person):
-        raise HTTPException(403, "Only this person's supervisor, the barn owner or an admin reviews them.")
+        raise HTTPException(403, "Only this person's supervisor, a barn manager (for non-manager staff), the barn owner or an admin reviews them.")
     return person
 
 
@@ -317,7 +318,8 @@ async def staff(db, barn_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: Optional[str] = None) -> Dict[str, Any]:
-    """The reviews of the people this user reviews now, newest first. A draft shows only to
+    """The reviews of the people this user reviews now (for a barn manager, every non-manager staff member
+    here as well as anyone they supervise), newest first. A draft shows only to
     its author and to the barn owner or an admin. A former staff member's reviews stay with the
     barn, read by the barn owner and admins. Returns the reviews and whether the list stopped at LIMIT."""
     actor = await _actor(db, barn_id, user)

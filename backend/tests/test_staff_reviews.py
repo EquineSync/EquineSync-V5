@@ -247,6 +247,7 @@ def test_former_staff_lose_all_access(client, db, lined):
     assert client.get(f"{ROOT}/mine", headers=h("groom_s")).status_code == 403
     assert [r["id"] for r in client.get(ROOT, headers=h("owner_s")).json()["reviews"]] == [made["id"]]  # stays with the barn
     assert client.get(ROOT, headers=h("trainer_s")).json()["reviews"] == []
+    assert client.get(ROOT, headers=h("mgr2_s")).json()["reviews"] == []                # nor a manager with no line (C44)
     db.users.update_one({"id": "groom_s"}, {"$set": {"role": "groom"}})
     db.users.update_one({"id": "trainer_s"}, {"$set": {"role": "horse_owner"}})         # the supervisor left
     assert client.get(ROOT, headers=h("trainer_s")).status_code == 403
@@ -498,3 +499,5 @@ def test_a_manager_still_cannot_show_hide_or_replace_someone_elses_review(client
     assert draft(client, user="mgr2_s", supersedes=by_trainer["id"]).status_code == 403
     own = shared(client, user="mgr2_s")
     assert show(client, own, user="mgr2_s").status_code == 200                                # their own review is theirs to show
+    about_peer = shared(client, user="owner_s", subject="mgr_s")                               # a review about the other manager
+    assert about_peer["id"] not in {r["id"] for r in client.get(ROOT, headers=h("mgr2_s")).json()["reviews"]}
