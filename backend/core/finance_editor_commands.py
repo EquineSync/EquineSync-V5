@@ -345,6 +345,11 @@ def _register_action(router, db, get_current_user, adapter, action, route):
                 if current_invoice:
                     recovered = await refunds.reconcile(db, user, current_invoice, request_id, client=stripe_client)
                     if recovered: return {'state': 'completed', 'result': {'ok': True, 'id': context['record_id']}}
+                    # FF-34-R002: a refund kept for a second approver is this request's outcome.
+                    from core import refund_approval
+                    kept = await refund_approval.receipt(db, user, context['record_id'], request_id)
+                    if kept: return {'state': 'completed', 'result': {'ok': True, 'id': context['record_id'],
+                                                                     'state': 'awaiting_second_approval', 'approval': kept}}
             row = await db.invoices.find_one(barn_filter(user, {'id': context['record_id'], '$or':[{'financial_ledger.entries': {'$elemMatch': {'request_id': request_id, 'recorded_by': user['id']}}},{'financial_ledger.reconciliation.request_id':request_id,'financial_ledger.reconciliation.recorded_by':user['id']}]}), {'_id': 0, 'id': 1, 'trainer_program_id': 1})
             if row:
                 from core import invoice_financial_commands as invoice_commands

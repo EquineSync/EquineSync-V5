@@ -434,6 +434,21 @@ async def get(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
     return _view(row)
 
 
+async def get_by_operation(db, user: Dict[str, Any], barn_id: Any, operation_id: Any) -> Optional[Dict[str, Any]]:
+    """The barn's request made under this operation id, for any current management of the barn; None when the barn
+    has none under it. Care settles a group-visit send that stopped before it kept the request id from this, since a
+    retried ``create`` checks who is asking and the horses before it finds the operation (Care, 2 Nov 2026)."""
+    if not isinstance(operation_id, str) or not _OPERATION.fullmatch(operation_id):
+        raise HTTPException(422, "operation_id is 8 to 120 letters, digits, _ or -")
+    if not _is_management(user, barn_id):
+        raise HTTPException(404, "Request not found")
+    row = await db[COLLECTION].find_one({"operation_scope": f"barn:{barn_id}", "operation_id": operation_id},
+                                        {"_id": 0})
+    if not row or not _may_act(user, row):
+        return None
+    return _view(row)
+
+
 async def _own_open(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
     if not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")

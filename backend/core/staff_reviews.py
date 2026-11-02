@@ -11,8 +11,9 @@ supervisor may make comments, but staff being reviewed does not need a comment s
 Former staff does not need to retain access to these employee performance reviews."
 
 * Who writes: the staff member's superiors. The barn owner and an admin are superiors of
-  everyone in the barn; anyone else only of the staff barn management names them supervisor
-  of (``staff_supervisors``, one reporting line per person per barn). Nobody reviews themselves.
+  everyone in the barn; a barn manager of every trainer, groom and working student there (C44);
+  anyone else only of the staff barn management names them supervisor of (``staff_supervisors``,
+  one reporting line per person per barn). Nobody reviews themselves.
 * A review covers a period and rates the person overall and on each of AREAS, each rating one
   of RATINGS. Ratings are words, never numbers: nothing here scores, averages, counts or ranks
   them, and lists are ordered by date only.
@@ -57,6 +58,10 @@ AREAS = {
 REVIEWED_ROLES = frozenset({"barn_manager", "trainer", "groom", "working_student"})
 # Superiors of everyone in the barn (founder, 2 Nov: "the staff member's superior").
 SUPERIOR_ROLES = frozenset({"admin", "barn_owner"})
+# Founder, 2 Nov ~12:59Z (C44): a barn manager is a superior of every non-manager staff member in their barn,
+# with no supervisor line needed. A barn manager is still reviewed only by the owner, an admin or their
+# assigned supervisor. Showing, hiding and replacing someone else's review stay with the owner and admins.
+MANAGER_REVIEWS_ROLES = frozenset({"trainer", "groom", "working_student"})
 # Who may be named someone's supervisor, and who names them (barn management).
 SUPERVISOR_ROLES = frozenset({"admin", "barn_owner", "barn_manager", "trainer", "groom"})
 LINE_SETTER_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
@@ -99,6 +104,8 @@ async def _may_review(db, barn_id: str, actor: Dict[str, Any], subject: Dict[str
         return False
     if actor.get("role") in SUPERIOR_ROLES:
         return True
+    if actor.get("role") == "barn_manager" and subject.get("role") in MANAGER_REVIEWS_ROLES:
+        return True
     return actor.get("role") in SUPERVISOR_ROLES and await _supervisor_id(db, barn_id, subject["id"]) == actor["id"]
 
 
@@ -127,7 +134,7 @@ async def capabilities(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]
     on = enabled()
     actor = await _actor(db, barn_id, user) if on else None
     role = (actor or {}).get("role")
-    can_write = bool(actor) and (role in SUPERIOR_ROLES or (role in SUPERVISOR_ROLES and bool(
+    can_write = bool(actor) and (role in SUPERIOR_ROLES or role == "barn_manager" or (role in SUPERVISOR_ROLES and bool(
         await db[LINES].find_one({"barn_id": barn_id, "supervisor_user_id": actor["id"]}, {"_id": 1}))))
     return {
         "enabled": on,
@@ -224,7 +231,7 @@ async def _writer_for(db, barn_id: str, user: Dict[str, Any], subject_user_id: A
     if not person or person.get("role") not in REVIEWED_ROLES:
         raise HTTPException(422, "Choose a current staff member of this barn.")
     if not await _may_review(db, barn_id, actor, person):
-        raise HTTPException(403, "Only this person's supervisor, the barn owner or an admin reviews them.")
+        raise HTTPException(403, "Only this person's supervisor, a barn manager (for non-manager staff), the barn owner or an admin reviews them.")
     return person
 
 
@@ -311,19 +318,22 @@ async def staff(db, barn_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: Optional[str] = None) -> Dict[str, Any]:
-    """The reviews of the people this user reviews now, newest first. A draft shows only to
+    """The reviews of the people this user reviews now (for a barn manager, every non-manager staff member
+    here as well as anyone they supervise), newest first. A draft shows only to
     its author and to the barn owner or an admin. A former staff member's reviews stay with the
     barn, read by the barn owner and admins. Returns the reviews and whether the list stopped at LIMIT."""
     actor = await _actor(db, barn_id, user)
-    if not actor or (actor["role"] not in SUPERIOR_ROLES and not (actor["role"] in SUPERVISOR_ROLES and await db[LINES].find_one(
-            {"barn_id": barn_id, "supervisor_user_id": actor["id"]}, {"_id": 1}))):
+    if not actor or (actor["role"] not in SUPERIOR_ROLES and actor["role"] != "barn_manager" and not (
+            actor["role"] in SUPERVISOR_ROLES and await db[LINES].find_one({"barn_id": barn_id, "supervisor_user_id": actor["id"]}, {"_id": 1}))):
         raise HTTPException(403, "Only a supervisor reads job-performance reviews.")
     superior = actor["role"] in SUPERIOR_ROLES
     query: Dict[str, Any] = {"barn_id": barn_id, "state": {"$ne": DISCARDED}}
     if not superior:  # only the people this supervisor has, and only their own drafts
         supervised = [r["user_id"] for r in await db[LINES].find(
             {"barn_id": barn_id, "supervisor_user_id": actor["id"]}, {"_id": 0, "user_id": 1}).to_list(1000)]
-        query["subject_user_id"] = {"$in": supervised}
+        if actor["role"] == "barn_manager":  # and every current non-manager staff member here (C44)
+            supervised += [p["id"] for p in await _current_staff(db, barn_id) if p["role"] in MANAGER_REVIEWS_ROLES]
+        query["subject_user_id"] = {"$in": sorted(set(supervised))}
         query["$or"] = [{"state": {"$ne": DRAFT}}, {"author_user_id": actor["id"]}]
     if subject_user_id:
         if not superior and str(subject_user_id) not in query["subject_user_id"]["$in"]:

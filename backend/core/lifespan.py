@@ -628,6 +628,26 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_package_credit_expiry_loop())
 
+        # FF-34-R006: reminders on days 1, 4 and 10 after a failed barn-invoice payment
+        # (Finance's payment_recovery); a no-op unless FINANCE_FEATURES names payment_recovery.
+        async def _payment_recovery_loop():
+            await asyncio.sleep(12 * 60)
+            while True:
+                try:
+                    from core.payment_recovery import sweep as payment_recovery_sweep
+                    recovery_counts = await payment_recovery_sweep(db)
+                    if recovery_counts.get("sent"):
+                        logger.info("Payment recovery sweep: %s", recovery_counts)
+                    if recovery_counts.get("failed"):  # an invoice that raised
+                        runtime_state.mark_job_failure("payment_recovery")
+                except Exception:
+                    logger.exception("Payment recovery sweep failed")
+                    runtime_state.mark_job_failure("payment_recovery")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_PAYMENT_RECOVERY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_payment_recovery_loop())
+
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):
             # Belt-and-suspenders alongside start_dispatcher's own

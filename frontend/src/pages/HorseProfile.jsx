@@ -15,6 +15,7 @@ import CuratedTimeline from "../components/CuratedTimeline";
 import HorseOwnerUpdates from "../components/HorseOwnerUpdates";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
+import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import StallRestPanel from "../components/StallRestPanel";
 import HorseFeedPanel from "../components/HorseFeedPanel";
 import HorseIdentityPanel from "../components/HorseIdentityPanel";
@@ -39,7 +40,7 @@ function HorseProfileBody({id,user}) {
   const canManage = ["admin", "barn_manager", "trainer"].includes(user?.role);
   // G1 A13: identity records (passport, corrections, reconciliation) are managed by admins and barn managers.
   const canManageIdentity = ["admin", "barn_manager"].includes(user?.role);
-  const TABS = canManage ? [...BASE_TABS, ...(canManageIdentity ? ["Identity"] : []), "Updates", "Leasee access", "Ledger access"] : BASE_TABS;
+  const TABS = canManage ? [...BASE_TABS, ...(canManageIdentity ? ["Identity"] : []), "Updates", "Leasee access", "Ledger access", "Relationships"] : BASE_TABS;
   const [horse, setHorse] = useState(null);
   const [unavailable, setUnavailable] = useState(false);  // the horse itself is refused (403/404): say so safely
   const [loadFailed, setLoadFailed] = useState(false);  // any other failure: say so, offer to try again
@@ -176,6 +177,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} /></Card>}
       {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} /></Card>}
+      {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} /></Card>}
     </div>
   );
 }
