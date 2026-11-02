@@ -114,14 +114,15 @@ async def _actor(db, barn_id: str, user: Dict[str, Any]) -> Optional[Dict[str, A
 
 
 async def _current_staff(db, barn_id: str) -> List[Dict[str, Any]]:
-    """Everyone who currently holds a reviewed role here (home barn or an active membership)."""
+    """Everyone who currently holds a reviewed role here (home barn or an active membership). Read in full:
+    a cap here would silently leave staff out of the picker, the supervisor lines and a manager's list."""
     from core.tenancy import PRIMARY_BARN_ID
     home = [{"barn_id": barn_id}] + ([{"barn_id": {"$in": [None, ""]}}] if barn_id == PRIMARY_BARN_ID else [])
     ids = [r["id"] for r in await db.users.find({"$or": home, "role": {"$in": sorted(REVIEWED_ROLES | SUPERVISOR_ROLES)}},
-                                                 {"_id": 0, "id": 1}).to_list(500) if r.get("id")]
+                                                 {"_id": 0, "id": 1}).to_list(None) if r.get("id")]
     ids += [r["user_id"] for r in await db.account_memberships.find(
         {"$or": [{"barn_id": barn_id}, {"account_id": barn_id}], "membership_status": "active", "account_type": "facility",
-         "role": {"$in": sorted(REVIEWED_ROLES | SUPERVISOR_ROLES)}}, {"_id": 0, "user_id": 1}).to_list(500) if r.get("user_id")]
+         "role": {"$in": sorted(REVIEWED_ROLES | SUPERVISOR_ROLES)}}, {"_id": 0, "user_id": 1}).to_list(None) if r.get("user_id")]
     out = []
     for uid in dict.fromkeys(ids):
         person = await _here(db, barn_id, uid)
@@ -158,7 +159,7 @@ async def lines(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(403, "Only barn management sets who supervises whom.")
     people = await _current_staff(db, barn_id)
     names = {p["id"]: p["name"] for p in people if p["role"] in SUPERVISOR_ROLES}  # who can supervise now
-    rows = {r["user_id"]: r for r in await db[LINES].find({"barn_id": barn_id}, {"_id": 0}).to_list(1000)}
+    rows = {r["user_id"]: r for r in await db[LINES].find({"barn_id": barn_id}, {"_id": 0}).to_list(None)}
     staff = []
     for p in people:
         if p["role"] not in REVIEWED_ROLES:
@@ -330,7 +331,7 @@ async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: 
     query: Dict[str, Any] = {"barn_id": barn_id, "state": {"$ne": DISCARDED}}
     if not superior:  # only the people this supervisor has, and only their own drafts
         supervised = [r["user_id"] for r in await db[LINES].find(
-            {"barn_id": barn_id, "supervisor_user_id": actor["id"]}, {"_id": 0, "user_id": 1}).to_list(1000)]
+            {"barn_id": barn_id, "supervisor_user_id": actor["id"]}, {"_id": 0, "user_id": 1}).to_list(None)]
         if actor["role"] == "barn_manager":  # and every current non-manager staff member here (C44)
             supervised += [p["id"] for p in await _current_staff(db, barn_id) if p["role"] in MANAGER_REVIEWS_ROLES]
         query["subject_user_id"] = {"$in": sorted(set(supervised))}
