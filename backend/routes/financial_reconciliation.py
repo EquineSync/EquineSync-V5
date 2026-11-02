@@ -226,10 +226,12 @@ def build_router(*, db, get_current_user, payment_guard):
                 await authority(row)
                 if not body.confirmed:
                     raise HTTPException(422, 'Review and confirm the exact refund preview')
-                kept = await refund_approval.request(db, user, row, payload, plan)
-                from core import audit
-                await audit.record(action='invoice.refund_approval_requested', user=user, request=request, resource_type='invoice',
-                                   resource_id=row['id'], metadata={'approval_id': kept['id'], 'payer_refund_cents': kept['payer_refund_cents']}, _db=db)
+                kept, created = await refund_approval.request(db, user, row, payload, plan)
+                if created:
+                    from core import audit
+                    await audit.record(action='invoice.refund_approval_requested', user=user, request=request, resource_type='invoice',
+                                       resource_id=row['id'], metadata={'approval_id': kept['id'],
+                                                                        'service_refund_cents': kept['service_refund_cents']}, _db=db)
                 return {'id': row['id'], 'state': 'awaiting_second_approval', 'approval': kept}
         return await refunds.refund(db, user, row, payload, authorize=authority, client=stripe_client)
 
@@ -270,6 +272,22 @@ def build_router(*, db, get_current_user, payment_guard):
         from core import audit
         await audit.record(action='invoice.refund_approved', user=user, request=request, resource_type='invoice', resource_id=row['id'],
                            metadata={'approval_id': approval_id, 'requested_by': result['approval']['requested_by']}, _db=db)
+        return result
+
+    @router.post('/invoices/{invoice_id}/refund-approvals/{approval_id}/reconcile')
+    async def reconcile_refund_approval(invoice_id: str, approval_id: str, request: Request, user=Depends(get_current_user)):
+        from core import refund_approval
+        from routes.billing import stripe_client
+        if not refund_approval.enabled():
+            raise HTTPException(404, 'Not found')
+        row = await invoice_for_issuer(user, invoice_id)
+        if tba.program_bound(row):
+            raise HTTPException(404, 'Refund approval not found')
+        await disclosure.require_issuer(db, user, row)
+        result = await refund_approval.reconcile(db, row, approval_id, client=stripe_client)
+        from core import audit
+        await audit.record(action='invoice.refund_approval_reconciled', user=user, request=request, resource_type='invoice',
+                           resource_id=row['id'], metadata={'approval_id': approval_id, 'state': result['state']}, _db=db)
         return result
 
     @router.post('/invoices/{invoice_id}/refund-approvals/{approval_id}/close')

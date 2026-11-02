@@ -2147,6 +2147,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, "Refund amount must be greater than zero")
         if refund_amount > remaining:
             raise HTTPException(422, "Refund amount exceeds remaining refundable balance")
+        # FF-34-R002: a refund whose service amount is over $500 needs a second approver, which only the
+        # ledger refund has; this older path never sends one alone.
+        from core import refund_approval
+        if refund_approval.enabled():
+            total_cents = _cents(_money(existing.get("total") or 0))
+            service_cents = _cents(refund_amount) * total_cents // int(charged) if charged else _cents(refund_amount)
+            if service_cents > refund_approval.THRESHOLD_CENTS:
+                raise HTTPException(409, "A refund over $500 needs a second approver. Reconcile this invoice's payment into "
+                                         "its ledger, then refund it there.")
         reason = (body.reason or "").strip() or None
         if reason and reason not in _STRIPE_REFUND_REASONS:
             raise HTTPException(

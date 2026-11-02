@@ -1,5 +1,7 @@
-"""FF-34-R002 (founder, 2 Nov 2026): a barn-invoice refund returning more than $500 to the payer needs a
-second person with the barn's billing authority, not the one who asked. Real loopback routes and Mongo.
+"""FF-34-R002 (founder, 2 Nov 2026; C32 07:50Z): a barn-invoice refund whose service amount is more than
+$500 (the proportional fee refunded does not count) needs a second person with the barn's billing
+authority, not the one who asked. Trainer-program invoices keep a single approval. Real loopback routes
+and Mongo.
 """
 import asyncio
 from copy import deepcopy
@@ -35,12 +37,14 @@ def provider(amount):
     return (lambda: SimpleNamespace(v1=SimpleNamespace(refunds=SimpleNamespace(create=create)))), create
 
 
-def test_the_threshold_is_the_amount_the_payer_gets_back_over_500(monkeypatch):
+def test_the_threshold_is_the_service_amount_over_500(monkeypatch):
     monkeypatch.setenv("FINANCE_FEATURES", "refund_approval")
     row = paid()
-    assert not A.needs_second(row, refunds.quote(row, "p1", 42000))   # $420.00 back ($400.00 service + fee)
-    assert not A.needs_second(row, refunds.quote(row, "p1", 50000))   # exactly $500.00 back: not over
-    assert A.needs_second(row, refunds.quote(row, "p1", 52500))       # $525.00 back ($500.00 service + fee): over
+    exact = refunds.quote(row, "p1", 52500)
+    assert (exact["service_refund_cents"], exact["payer_refund_cents"]) == (50000, 52500)
+    assert not A.needs_second(row, exact)                              # exactly $500.00 of service: not over
+    over = refunds.quote(row, "p1", 52605)
+    assert over["service_refund_cents"] == 50100 and A.needs_second(row, over)  # $501.00 of service: over
     assert not A.needs_second({**row, "trainer_program_id": "prog"}, refunds.quote(row, "p1", 99999))  # trainer: unchanged
     monkeypatch.setenv("FINANCE_FEATURES", "")
     assert not A.needs_second(row, refunds.quote(row, "p1", 99999))   # dormant
@@ -52,9 +56,13 @@ def test_a_large_refund_waits_for_a_second_person_then_runs_as_requested(monkeyp
         row = paid()
         await db.invoices.insert_one(deepcopy(row))
         plan = refunds.quote(row, "p1", 63000)
-        kept = await A.request(db, actors["facility"], row, body(63000), plan)
-        assert (kept["state"], kept["payer_refund_cents"], kept["requested_by"]) == ("pending", 63000, "facility")
-        assert (await A.request(db, actors["facility"], row, body(63000), plan))["id"] == kept["id"]  # same request, kept once
+        kept, created = await A.request(db, actors["facility"], row, body(63000), plan)
+        assert (created, kept["state"], kept["payer_refund_cents"], kept["requested_by"]) == (True, "pending", 63000, "facility")
+        again, created = await A.request(db, actors["facility"], row, body(63000), plan)
+        assert (again["id"], created) == (kept["id"], False)  # the same request, kept once
+        with pytest.raises(HTTPException) as caught:  # the same request id with other content
+            await A.request(db, actors["facility"], row, body(63000, reason="Something else entirely"), plan)
+        assert caught.value.status_code == 409
         client, create = provider(63000)
 
         async def execute(b, approval):
@@ -82,7 +90,7 @@ def test_a_refused_execution_returns_to_waiting_and_the_requester_may_withdraw(m
         monkeypatch.setenv("FINANCE_FEATURES", "refund_approval")
         row = paid()
         await db.invoices.insert_one(deepcopy(row))
-        kept = await A.request(db, actors["facility"], row, body(63000), refunds.quote(row, "p1", 63000))
+        kept, _ = await A.request(db, actors["facility"], row, body(63000), refunds.quote(row, "p1", 63000))
 
         async def refused(b, approval):
             raise HTTPException(409, "The original payment changed")
@@ -92,7 +100,7 @@ def test_a_refused_execution_returns_to_waiting_and_the_requester_may_withdraw(m
         assert (again["state"], again["decided_by"]) == ("pending", None)  # nothing reached the processor
         withdrawn = await A.close(db, actors["facility"], row, kept["id"], "Asked the payer first")
         assert (withdrawn["state"], withdrawn["note"]) == ("withdrawn", "Asked the payer first")
-        other = await A.request(db, actors["facility"], row, body(64000), refunds.quote(row, "p1", 64000))
+        other, _ = await A.request(db, actors["facility"], row, body(64000), refunds.quote(row, "p1", 64000))
         declined = await A.close(db, {**actors["facility"], "id": "manager-2"}, row, other["id"], None)
         assert declined["state"] == "declined"
         assert await A.receipt(db, actors["facility"], "invoice", "refund-64000") == declined
@@ -150,4 +158,53 @@ def test_a_second_billing_person_approves_through_the_route(monkeypatch):
         assert approved.json()["approval"]["state"] == "approved" and create.call_count == 1
         entry = (await db.invoices.find_one({"id": "invoice"}))["financial_ledger"]["entries"][-1]
         assert entry["approval"]["requested_by"] == "facility" and entry["recorded_by"] == "manager-2"
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_run_left_unconfirmed_waits_for_reconcile_and_a_stale_or_expired_request_is_refused(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "refund_approval")
+        row = paid()
+        await db.invoices.insert_one(deepcopy(row))
+        approver = {**actors["facility"], "id": "manager-2"}
+        kept, _ = await A.request(db, actors["facility"], row, body(63000), refunds.quote(row, "p1", 63000))
+        slow = {"id": "re_slow", "currency": "usd", "payment_intent": "pi_big", "amount": 63000}
+        create, retrieve = Mock(return_value={**slow, "status": "pending"}), Mock(return_value={**slow, "status": "succeeded"})
+        client = lambda: SimpleNamespace(v1=SimpleNamespace(refunds=SimpleNamespace(create=create, retrieve=retrieve)))  # noqa: E731
+
+        async def execute(b, approval):
+            current = await db.invoices.find_one({"id": "invoice"}, {"_id": 0})
+            return await refunds.refund(db, approver, current, b, authorize=AsyncMock(), client=client, approval=approval)
+        with pytest.raises(HTTPException):  # sent, but the processor has not confirmed it yet
+            await A.approve(db, approver, row, kept["id"], execute=execute)
+        assert (await A.for_invoice(db, "invoice"))[0]["state"] == "outcome_pending" and create.call_count == 1
+        with pytest.raises(HTTPException):  # not approvable again while its outcome is open
+            await A.approve(db, approver, row, kept["id"], execute=execute)
+        settled = await A.reconcile(db, row, kept["id"], client=client)
+        assert settled["state"] == "approved" and create.call_count == 1
+        entry = (await db.invoices.find_one({"id": "invoice"}))["financial_ledger"]["entries"][-1]
+        assert entry["approval"]["requested_by"] == "facility" and entry["recorded_by"] == "manager-2"
+        # A request from someone who no longer holds the barn's billing authority is not approved.
+        ghost, _ = await A.request(db, {**actors["facility"], "id": "former-manager"}, row, body(64000),
+                                   refunds.quote(row, "p1", 64000))
+        with pytest.raises(HTTPException) as caught:
+            await A.approve(db, approver, row, ghost["id"], execute=execute)
+        assert caught.value.status_code == 409 and "no longer holds" in caught.value.detail
+        # One not decided within EXPIRY_DAYS expires.
+        old, _ = await A.request(db, actors["facility"], row, body(65000), refunds.quote(row, "p1", 65000))
+        await db[A.COLLECTION].update_one({"id": old["id"]}, {"$set": {"created_at": "2026-01-01T00:00:00+00:00"}})
+        with pytest.raises(HTTPException) as caught:
+            await A.approve(db, approver, row, old["id"], execute=execute)
+        assert "expired" in caught.value.detail
+        assert (await db[A.COLLECTION].find_one({"id": old["id"]}))["state"] == "expired"
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_the_older_refund_route_never_sends_one_over_500_alone(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "refund_approval")
+        await db.invoices.insert_one(invoice(status="paid", total=1000, stripe_payment_intent_id="pi_old", amount_charged_cents=105000))
+        holder["actor"] = actors["facility"]
+        refused = await c.post(f"{BASE}/stripe-refund", json={"amount": 630.0})  # $600.00 of service
+        assert refused.status_code == 409 and "second approver" in refused.json()["detail"]
     asyncio.run(scenario(run, monkeypatch))
