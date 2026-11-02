@@ -1,5 +1,6 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { sealRecovery } from "../lib/recoveryLifecycle";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import HorseProfile from "./HorseProfile";
 import { api } from "../lib/api";
@@ -116,4 +117,34 @@ test.each([
   fireEvent.click(screen.getByTestId("identity-changed"));
   expect(await screen.findByText(message)).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByTestId("horse-loading")).not.toBeInTheDocument());
+});
+
+test("an expired horse link offers a way back to the horse list as well as home", async () => {
+  serve({ "/horses/h-1": notFound });
+  mount();
+  expect(await screen.findByTestId("unavailable-feature-home")).toHaveAttribute("href", "/horses");
+  expect(screen.getByTestId("unavailable-home")).toBeInTheDocument();
+});
+
+test("a horse read that fails on the network says so, and Try again reads it again", async () => {
+  let horseCalls = 0;
+  serve({ "/horses/h-1": () => (++horseCalls === 1 ? offline() : Promise.resolve({ data: HORSE })) });
+  mount();
+  expect(await screen.findByText("This horse could not be loaded.")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-loading")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("horse-retry"));
+  expect(await screen.findByText("Bella")).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a context lock while the horse is loading shows sign-in, and the late answer is dropped", async () => {
+  let answer;
+  serve({ "/horses/h-1": () => new Promise((resolve) => { answer = resolve; }) });
+  mount();
+  expect(await screen.findByTestId("horse-loading")).toBeInTheDocument();
+  await act(async () => { await sealRecovery(); });
+  expect(screen.getByText("Sign in again to view this horse.")).toBeInTheDocument();
+  await act(async () => { answer({ data: HORSE }); });
+  expect(screen.queryByText("Bella")).not.toBeInTheDocument();
+  expect(screen.getByText("Sign in again to view this horse.")).toBeInTheDocument();
 });

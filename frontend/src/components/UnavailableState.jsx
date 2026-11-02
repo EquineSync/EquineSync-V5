@@ -7,7 +7,8 @@ import { useAuth } from "../context/AuthContext";
 import { resolvePostLoginPath } from "../lib/roleLanding";
 import { Card } from "./Primitives";
 
-export default function UnavailableState({ title = "This isn't available to you", message, testid = "unavailable-state" }) {
+// FF-01-R010: featureHome ({ to, label }) adds a way back to the feature the link came from, beside the role home.
+export default function UnavailableState({ title = "This isn't available to you", message, testid = "unavailable-state", featureHome }) {
   const { user } = useAuth() || {};
   const home = user ? resolvePostLoginPath(user) : "/";
   return (
@@ -16,6 +17,7 @@ export default function UnavailableState({ title = "This isn't available to you"
       <div className="font-display text-2xl text-equine-ink mb-2">{title}</div>
       {message && <div className="text-[13px] text-equine-inkMuted mb-4">{message}</div>}
       <Link to={home} className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="unavailable-home">Go to your home</Link>
+      {featureHome && <Link to={featureHome.to} className="btn-secondary min-h-[44px] inline-flex items-center ml-3" data-testid="unavailable-feature-home">{featureHome.label}</Link>}
     </Card>
   );
 }

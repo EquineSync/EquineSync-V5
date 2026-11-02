@@ -230,3 +230,16 @@ test("with utility failures on, a report can name the failed utility and what wa
   await screen.findByTestId("report-receipt");
   expect(api.post.mock.calls[0][1]).toMatchObject({ utility_kind: "water", action_taken: "Filled buckets from the wash rack" });
 });
+
+test("an issue read that fails on the network offers a retry that reads it again", async () => {
+  let calls = 0;
+  serve();
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.startsWith("/facility-maintenance/issues/") && ++calls === 1
+    ? Promise.reject(new Error("Network Error")) : base(url)));
+  renderAt("/maintenance/issues/fmi_1");
+  expect(await screen.findByText("Could not load this issue.")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("issue-retry"));
+  expect(await screen.findByTestId("maintenance-issue-detail")).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
