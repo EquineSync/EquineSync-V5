@@ -157,10 +157,19 @@ const doRefresh = async () => {
   const sessionChangedError = () => {
     const error = new Error("The signed-in session changed during refresh."); error.sessionChanged = true; return error;
   };
+  // FF-39-R005: rotate only credentials this tab confirmed. Another tab's newer
+  // sign-in is not ours to refresh, and whose it is stays unconfirmed here.
+  if (!credentialsCurrent()) { boundUserId = null; boundBarnId = null; throw sessionChangedError(); }
   try {
     const { data } = await axios.post(`${API}/auth/refresh`, { refresh_token });
     if (changedSession()) throw sessionChangedError();
     tokens.set({ token: data.token, refresh_token: data.refresh_token });
+    // The refreshed session belongs to someone other than the confirmed owner:
+    // forget the owner and hold every request until identity is confirmed.
+    if (data?.user?.id && boundUserId && data.user.id !== boundUserId) {
+      boundUserId = null; boundBarnId = null; sessionIdentity.invalidate();
+      throw sessionChangedError();
+    }
     return data;
   } catch (error) {
     // A rejection from an older session is no more authoritative than an old

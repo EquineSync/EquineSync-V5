@@ -227,3 +227,24 @@ test("the credentials' owner survives a page hide and a refresh, and is forgotte
   expect(sessionIdentity.boundUser()).toBeNull();
 });
 
+test("a refresh never rotates credentials another tab wrote during a check", async () => {
+  const post = jest.spyOn(axios, "post");
+  sessionIdentity.beginValidation();
+  localStorage.setItem("equine_token", "token-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  const outcome = await api.get("/auth/me", { adapter }).catch((error) => error);
+  expect(post).not.toHaveBeenCalled();
+  expect(outcome.sessionChanged).toBe(true);
+  expect(sessionIdentity.boundUser()).toBeNull();
+  expect(tokens.getAccess()).toBe("token-b"); expect(tokens.getRefresh()).toBe("refresh-b");
+});
+
+test("a refresh answered for a different person drops the owner and holds requests", async () => {
+  jest.spyOn(axios, "post").mockResolvedValue({ data: { token: "token-x", refresh_token: "refresh-x", user: { id: "person-b" } } });
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  const outcome = await api.get("/invoices", { adapter }).catch((error) => error);
+  expect(outcome.sessionChanged).toBe(true);
+  expect(sessionIdentity.boundUser()).toBeNull(); expect(sessionIdentity.get()).toBeNull();
+  expect(adapter).toHaveBeenCalledTimes(1);
+});
+

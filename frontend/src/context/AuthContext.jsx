@@ -81,12 +81,16 @@ export const AuthProvider = ({ children }) => {
         // answer (offline, timeout), a rate limit or a server fault says nothing
         // about who is signed in: keep the credentials, and queued work waits.
         const status = err?.response?.status;
-        if (status === 401 || status === 403) {
+        // A stale active-barn choice is not a refusal of the session: the
+        // interceptor clears the barn and reloads the page.
+        const staleBarn = status === 403 && err?.response?.data?.detail === "You are not a member of that barn";
+        if (status === 401 || (status === 403 && !staleBarn)) {
           tokens.clear(); sessionIdentity.set(null); setUser(null); setLoading(false);
           return;
         }
         const last = lastConfirmed.current;
-        if (last?.id && last.id === credentialOwner) { sessionIdentity.set(last); setUser(last); }
+        // Owner checked before and after: credentials may have changed while waiting.
+        if (last?.id && last.id === credentialOwner && last.id === sessionIdentity.boundUser?.()) { sessionIdentity.set(last); setUser(last); }
         else { sessionIdentity.set(null); setUser(null); }
         setLoading(false);
         // Confirm the session with the server as soon as the connection returns.

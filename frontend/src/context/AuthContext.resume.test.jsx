@@ -390,3 +390,27 @@ test("a later successful check drops the pending reconnect re-check", async () =
   expect(api.get).toHaveBeenCalledTimes(3);
 });
 
+test("credentials replaced by another tab while the check waits are never given the old account", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockImplementationOnce(async () => {
+    localStorage.setItem("equine_token", "access-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+    throw noAnswer();
+  }).mockRejectedValue(noAnswer());
+  act(() => back());
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  // The other tab's write reaches this tab as a storage event: a fresh check, still unanswered.
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_token", newValue: "access-b" })));
+  await screen.findByText("Sign in");
+  expect(sessionIdentity.get()).toBeNull(); expect(tokens.getAccess()).toBe("access-b");
+});
+
+test("a stale active-barn refusal keeps the credentials", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(Object.assign(new Error("Request failed with status code 403"),
+    { response: { status: 403, data: { detail: "You are not a member of that barn" } } }));
+  act(() => back());
+  expect(await screen.findByText("Bailey private page")).toBeVisible();
+  expect(tokens.getAccess()).toBe("access-a"); expect(tokens.getRefresh()).toBe("refresh-a");
+});
+
