@@ -197,11 +197,14 @@ def check_fee_link(ledger, body):
     entries = [e for e in ledger.get('entries', []) if isinstance(e, dict)]
     try: undone = _reversed(entries)
     except ValueError as error: raise HTTPException(409, str(error)) from None
+    # Fees recorded here as adjustments: neither the processor's own fee nor one carried in from the
+    # historical reconciliation, which may stand for a return that was never recorded as an entry.
     manual_fees = sum(1 for e in entries if e.get('kind') == 'returned_fee' and e.get('id') not in undone
-                      and e.get('payment_basis') != PROCESSOR_BASIS)
+                      and e.get('payment_basis') == 'issuer_reviewed_external_evidence')
     returns = sum(1 for e in entries if e.get('kind') == 'payment_returned' and e.get('id') not in undone)
     if manual_fees >= returns:
-        raise HTTPException(422, 'Each returned payment recorded here already has its fee. Record the returned payment first')
+        raise HTTPException(422, 'Each returned payment recorded here already has its fee. Record the returned payment first, '
+                                 'or reverse a fee recorded in error')
     charged = {e.get('related_entry_id') for e in entries
                if e.get('kind') == 'returned_fee' and e.get('links_return') and e.get('id') not in undone}
     open_returns = {e['id'] for e in entries if e.get('kind') == 'payment_returned'
