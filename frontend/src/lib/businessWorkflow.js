@@ -1,45 +1,48 @@
+// Rendered by BusinessReadinessPanel on Subscription & Billing, which a
+// paying customer reads, so these are written for them rather than as
+// requirements on the product.
 export const BUSINESS_PROOF_SIGNALS = [
   {
     id: "plan_fit",
-    label: "Plan Fit",
+    label: "Your plan",
     status: "visible_now",
-    proof: "Pricing and subscription surfaces should explain which plan fits the user's operating model.",
-    nextStep: "Add segment-specific plan guidance after public catalog copy is reviewed.",
+    proof: "What each plan includes, so you can see which one fits your barn.",
+    nextStep: "More detail on each plan is on the way.",
   },
   {
     id: "billing_clarity",
-    label: "Billing Clarity",
+    label: "Billing",
     status: "provider_required",
-    proof: "Billing records, payment profiles, subscriptions, and provider processing must stay visibly separate.",
-    nextStep: "Move payment activation to a separate provider-proof gate before live collection claims.",
+    proof: "Your billing details, payment method and subscription are kept separate from one another.",
+    nextStep: "Card payments start once your barn connects its payment provider.",
   },
   {
     id: "activation_metrics",
-    label: "Activation Metrics",
+    label: "Getting set up",
     status: "visible_now",
-    proof: "Setup health and invite acceptance can show adoption signals without claiming production readiness.",
-    nextStep: "Add owner and trainer activation metrics after event definitions are approved.",
+    proof: "How far your setup has got, and who has accepted their invitation.",
+    nextStep: "More detail for owners and trainers is on the way.",
   },
   {
     id: "capability_matrix",
-    label: "Capability Matrix",
+    label: "What's available",
     status: "visible_now",
-    proof: "Public pages should distinguish available, pilot, provider-required, gated, and planned capabilities.",
-    nextStep: "Keep the matrix aligned with the product-status registry before marketing expansion.",
+    proof: "Every part of the platform is marked with whether you can use it yet.",
+    nextStep: "Kept in step with what is actually switched on.",
   },
   {
     id: "portability",
-    label: "Portability",
+    label: "Your data",
     status: "gated",
-    proof: "Horse ledger, account data, and report exports need clear portability posture before live export promises.",
-    nextStep: "Add export workflows only after scope, format, permissions, and audit evidence are approved.",
+    proof: "Downloading your horse records, account data and reports is planned.",
+    nextStep: "We will say here when it is ready.",
   },
   {
     id: "public_proof",
-    label: "Public Proof",
+    label: "What we show publicly",
     status: "planned",
-    proof: "Screenshots, demos, testimonials, and founder scenarios should only claim verified product behavior.",
-    nextStep: "Create public proof assets after visual QA and launch-safe claims review.",
+    proof: "Anything we show publicly reflects what the platform actually does.",
+    nextStep: "More examples will follow.",
   },
 ];
 

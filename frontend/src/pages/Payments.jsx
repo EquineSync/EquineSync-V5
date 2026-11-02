@@ -85,7 +85,7 @@ export default function Payments() {
       <PageHeader
         eyebrow="Financial"
         title="Payments & Auto-Pay"
-        subtitle="See your payment method and auto-pay status. Card payments start once your barn finishes connecting its payment provider."
+        subtitle="See your payment method and auto-pay status. Card payments run through the payment provider your barn connects."
         action={
           <div className="flex items-center gap-3">
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="payments-refresh">

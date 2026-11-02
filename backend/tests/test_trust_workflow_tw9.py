@@ -82,11 +82,11 @@ def test_business_source_declares_capability_and_portability_posture():
     text = _read(BUSINESS_LIB)
 
     for phrase in [
-        "Pricing and subscription surfaces should explain which plan fits the user's operating model.",
-        "Billing records, payment profiles, subscriptions, and provider processing must stay visibly separate.",
-        "Setup health and invite acceptance can show adoption signals without claiming production readiness.",
-        "Horse ledger, account data, and report exports need clear portability posture before live export promises.",
-        "Screenshots, demos, testimonials, and founder scenarios should only claim verified product behavior.",
+        "What each plan includes, so you can see which one fits your barn.",
+        "Your billing details, payment method and subscription are kept separate from one another.",
+        "How far your setup has got, and who has accepted their invitation.",
+        "Downloading your horse records, account data and reports is planned.",
+        "Anything we show publicly reflects what the platform actually does.",
         "Horse Ledger & Passport",
         "Provider Access",
         "Payments",
@@ -104,7 +104,7 @@ def test_business_readiness_panel_renders_contract_markers():
     assert "BUSINESS_STATUS" in text
     assert "Your plan" in text
     assert 'data-testid={`business-proof-${item.id}`}' in text
-    assert "Anything that needs setting up before it works is marked here." in text
+    assert "anything that still needs setting up before it works" in text
 
 
 def test_tw9_surfaces_are_wired_into_subscription_reports_and_landing():

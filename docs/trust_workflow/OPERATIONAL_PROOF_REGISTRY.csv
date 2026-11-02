@@ -2,7 +2,7 @@ proof_key,signal,meaning,surface,status,next_gate
 facility,Last updated,The dashboard shows when this information was last refreshed,frontend/src/pages/Dashboard.jsx,implemented,TW-4
 facility,Needs a decision,Owner requests incidents and billing exceptions stay in front of the detailed figures,frontend/src/pages/Dashboard.jsx,implemented,TW-4
 facility,Record trail,Changes to admin and billing settings stay linked to their record and support history,frontend/src/pages/Dashboard.jsx,implemented,TW-4
-facility,Not switched on yet,Provider access payments documents and messaging each wait on their own setup before they work,frontend/src/pages/Dashboard.jsx,implemented,TW-4
+facility,Depends on your setup,Provider access and data export are not available yet. Card payments start once your barn connects its payment provider; signing documents in EquineSync is not switched on yet,frontend/src/pages/Dashboard.jsx,implemented,TW-4
 handoff,Shift status,Draft submitted and reviewed handovers each show where the shift stands,frontend/src/pages/HandoffReports.jsx,implemented,TW-4
 handoff,Open items,Open tasks and shift notes sit beside each handover before it is reviewed,frontend/src/pages/HandoffReports.jsx,implemented,TW-4
 handoff,Review record,The time a handover was submitted and reviewed is recorded as it happens,frontend/src/pages/HandoffReports.jsx,implemented,TW-4

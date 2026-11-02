@@ -82,13 +82,17 @@ def test_provider_access_source_names_required_visit_and_access_boundaries():
     for phrase in [
         "a named horse, a type of service and a set period",
         "any care cautions, and documents the barn has shared with you",
-        "A barn or owner can end your access at any time",
+        "A barn or owner will be able to end your access at any time",
         "go to the barn for review before owners or staff see them more widely",
-        "Messages stay inside EquineSync, where the barn can see them.",
+        "Messages will stay inside EquineSync, where the barn can see them.",
         "Taking payment is not part of this.",
-        "Urgent access is narrow, needs a reason, runs out on its own, and is recorded.",
+        "Urgent access will be narrow, will need a reason, will run out on its own, and will be recorded.",
         "It is not a barn, trainer, owner or admin account.",
-        "are not switched on yet.",
+        # The whole stop rule, not a fragment: "are not switched on yet"
+        # also appears in several nextStep strings, so pinning only that
+        # would still pass if the rule were deleted. Multi-facility is
+        # named here because the pre-rewrite rule named it.
+        "Invitations, ending access, urgent access, document upload, signing, payments, messages sent outside EquineSync, and working across more than one barn are not switched on yet.",
     ]:
         assert phrase in text
 

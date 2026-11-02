@@ -6,7 +6,7 @@ export const PROVIDER_ACCESS_SIGNALS = [
     id: "invite_scope",
     label: "Being invited",
     status: "gated",
-    proof: "A barn invites you for a named horse, a type of service and a set period.",
+    proof: "Access will start from a barn inviting you, for a named horse, a type of service and a set period.",
     nextStep: "Invitations are not switched on yet.",
   },
   {
@@ -20,7 +20,7 @@ export const PROVIDER_ACCESS_SIGNALS = [
     id: "revocation",
     label: "Ending access",
     status: "gated",
-    proof: "A barn or owner can end your access at any time, and it also ends on its own date.",
+    proof: "A barn or owner will be able to end your access at any time, and it will also end on its own date.",
     nextStep: "Not switched on yet.",
   },
   {
@@ -41,7 +41,7 @@ export const PROVIDER_ACCESS_SIGNALS = [
     id: "communication_boundary",
     label: "Messages",
     status: "gated",
-    proof: "Messages stay inside EquineSync, where the barn can see them.",
+    proof: "Messages will stay inside EquineSync, where the barn can see them.",
     nextStep: "Sending from here to email or text is not switched on yet.",
   },
   {
@@ -55,7 +55,7 @@ export const PROVIDER_ACCESS_SIGNALS = [
     id: "emergency_mode",
     label: "Urgent access",
     status: "gated",
-    proof: "Urgent access is narrow, needs a reason, runs out on its own, and is recorded.",
+    proof: "Urgent access will be narrow, will need a reason, will run out on its own, and will be recorded.",
     nextStep: "Not switched on yet; it needs its own approval first.",
   },
 ];
@@ -69,6 +69,6 @@ export const PROVIDER_ACCESS_STATUS = {
 
 export const PROVIDER_ACCESS_STOP_RULES = [
   "Your access covers your own visits. It is not a barn, trainer, owner or admin account.",
-  "Invitations, ending access, urgent access, document upload, signing, payments and messages sent outside EquineSync are not switched on yet.",
+  "Invitations, ending access, urgent access, document upload, signing, payments, messages sent outside EquineSync, and working across more than one barn are not switched on yet.",
   "What you see stays limited to what a barn has shared with you, and your notes are reviewed before they go any further.",
 ];

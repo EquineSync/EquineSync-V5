@@ -19,7 +19,7 @@ export default function BusinessReadinessPanel({ title = "Business Readiness", t
           <div className="label-eyebrow mb-2">Your plan</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">{title}</h2>
           <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
-            Your plan, your invoices, and what each plan includes. Anything that needs setting up before it works is marked here.
+            Your plan, what it includes, and anything that still needs setting up before it works.
           </p>
         </div>
       </div>
