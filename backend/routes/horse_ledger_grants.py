@@ -28,7 +28,7 @@ from core.access_editor_commands import notify_final_batch, acknowledge_noop
 from core.access_editor_commands import CURRENT as command_identity
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -93,11 +93,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Horse not found")
         return horse
 
-    async def _load_horse_for_grantor(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    async def _load_horse_for_grantor(horse_id: str, user: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+        """The horse, and whether this person acts as its owner (FF-07-R001:
+        owner records count, a minor owner reads but does not act)."""
         horse = await _load_horse(horse_id)
-        if horse.get("barn_id") != user.get("barn_id") and not hlg.is_owner_of(user, horse):
+        owner = await hlg.acts_as_owner(db, user, horse)
+        if horse.get("barn_id") != user.get("barn_id") and not owner \
+                and not await hlg.reads_as_owner(db, user, horse):
             raise HTTPException(404, "Horse not found")
-        return horse
+        return horse, owner
 
     async def _grants_for_horse(horse_id: str) -> List[Dict[str, Any]]:
         return await db[hlg.COLLECTION].find(
@@ -118,8 +122,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/ledger-access")
     async def list_ledger_access(horse_id: str, user=Depends(get_current_user)):
-        horse = await _load_horse_for_grantor(horse_id, user)
-        viewer_role = hlg.grantor_role(user, horse)
+        horse, owner = await _load_horse_for_grantor(horse_id, user)
+        # A minor owner, or a guardian whose scope is not named yet, reads the list without the owner's controls.
+        viewer_role = hlg.grantor_role(user, horse, owner=owner or await hlg.reads_as_owner(db, user, horse))
         if not viewer_role:
             raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn owner or manager "
                                      "may view ledger access.")
@@ -161,10 +166,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                              & set(horse.get(hlg.HORSE_FIELD) or [])),
             "removed_custodian_user_ids": list(horse.get(hlg.REMOVED_FIELD) or []),
             "custodian_removals": removals,
-            "owner_controls": hlg.is_owner_of(user, horse),
+            "owner_controls": owner,
             # FF-07-R006: who may be named, so nobody types a raw user id.
             "custodian_candidates": (await hlg.custodian_candidates(db, horse)
-                                     if (hlg.is_owner_of(user, horse) or hlg.custodian_role_of(user, horse))
+                                     if (owner or hlg.custodian_role_of(user, horse))
                                      and not hlg.is_removed_custodian(user, horse) else None),
         }
 
@@ -221,12 +226,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/ledger-access/{grant_id}/revoke")
     async def revoke_ledger_grant(horse_id: str, grant_id: str, body: RevokeIn, request: Request,
                                   user=Depends(get_current_user)):
-        horse = await _load_horse_for_grantor(horse_id, user)
+        horse, owner = await _load_horse_for_grantor(horse_id, user)
         row = await db[hlg.COLLECTION].find_one(
             {"id": grant_id, "horse_id": horse_id, "grant_type": hlg.GRANT_TYPE}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Grant not found")
-        if not hlg.may_revoke(user, horse, row):
+        if not hlg.may_revoke(user, horse, row, owner=owner):
             raise HTTPException(403, "Only the horse's owner, the trainer who issued this grant, or a barn owner "
                                      "or manager may revoke it.")
         if row.get("status") in (hlg.STATUS_REVOKED, hlg.STATUS_EXPIRED):
@@ -251,12 +256,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.put("/horses/{horse_id}/listing")
     async def put_listing(horse_id: str, body: ListingIn, request: Request, user=Depends(get_current_user)):
-        horse = await _load_horse_for_grantor(horse_id, user)
-        if not (hlg.is_owner_of(user, horse) or (hlg.has_oversight(user) and not hlg.is_removed_custodian(user, horse))):
+        horse, owner = await _load_horse_for_grantor(horse_id, user)
+        if not (owner or (hlg.has_oversight(user) and not hlg.is_removed_custodian(user, horse))):
             raise HTTPException(403, "Only the horse's owner or a barn owner or manager may set the listing.")
         if body.state not in hlg.LISTING_STATES:
             raise HTTPException(422, f"state must be one of {', '.join(hlg.LISTING_STATES)}")
-        listing = await hlg.set_listing(db, horse=horse, actor=user, state=body.state, request=request)
+        listing = await hlg.set_listing(db, horse=horse, actor=user, state=body.state, request=request, owner=owner)
         return {"ok": True, "horse_id": horse_id, "listing": listing}
 
     # ---- the granted read ------------------------------------------------------------------------
@@ -270,7 +275,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not row:
                 raise HTTPException(404, "Horse not found")
             is_grantee = row.get("grantee_user_id") == user.get("id")
-            if not is_grantee and not hlg.may_view(user, horse):
+            if not is_grantee and not hlg.may_view(user, horse, owner=await hlg.reads_as_owner(db, user, horse)):
                 raise HTTPException(404, "Horse not found")
             if is_grantee and not hlg.in_effect(row, horse, _now()):  # FF-07-R004: the listing too
                 raise HTTPException(404, "Horse not found")
@@ -299,8 +304,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     async def _held_for_owner(horse_id: str, grant_id: Optional[str], user: Dict[str, Any]):
         from core import transfer_grant_review as tgr
-        horse = await _load_horse_for_grantor(horse_id, user)
-        if not hlg.is_owner_of(user, horse):
+        horse, owner = await _load_horse_for_grantor(horse_id, user)
+        if not owner:
             raise HTTPException(403, "Only the horse's owner reviews access held after a transfer.")
         # The transfer's own new owner only: a previous owner still named in a
         # legacy owner field is not the one who reviews.
@@ -374,8 +379,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/custodian-removals")
     async def request_custodian_removal(horse_id: str, body: RemovalIn, request: Request,
                                         user=Depends(get_current_user)):
-        horse = await _load_horse_for_grantor(horse_id, user)
-        if hlg.is_owner_of(user, horse):
+        horse, owner = await _load_horse_for_grantor(horse_id, user)
+        if owner:
             initiator_role = "owner"
         else:
             initiator_role = hlg.custodian_role_of(user, horse)
@@ -418,8 +423,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/approve")
     async def approve_custodian_removal(horse_id: str, removal_id: str, body: ApproveRemovalIn, request: Request,
                                         user=Depends(get_current_user)):
-        horse = await _load_horse_for_grantor(horse_id, user)
-        if not hlg.is_owner_of(user, horse):
+        horse, owner = await _load_horse_for_grantor(horse_id, user)
+        if not owner:
             raise HTTPException(403, "Only the horse's owner may approve the transfer of care.")
         row = await _load_removal(horse_id, removal_id)
         if row.get("status") == hlg.REMOVAL_APPROVING:
@@ -477,10 +482,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/custodian-removals/{removal_id}/impact")
     async def custodian_removal_impact(horse_id: str, removal_id: str, user=Depends(get_current_user)):
         """FF-07-R006: what approving this request would do, before anyone approves it."""
-        horse = await _load_horse_for_grantor(horse_id, user)
+        horse, owner = await _load_horse_for_grantor(horse_id, user)
         row = await _load_removal(horse_id, removal_id)
-        owner = hlg.is_owner_of(user, horse)
-        initiator = row.get("initiated_by_user_id") == user.get("id") and hlg.may_view(user, horse) \
+        initiator = row.get("initiated_by_user_id") == user.get("id") and hlg.may_view(user, horse, owner=owner) \
             and not hlg.is_removed_custodian(user, horse)
         if not (owner or initiator):
             raise HTTPException(403, "Only the horse's owner or the person who opened this request may see its impact.")
@@ -492,9 +496,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/cancel")
     async def cancel_custodian_removal(horse_id: str, removal_id: str, body: CancelRemovalIn, request: Request,
                                        user=Depends(get_current_user)):
-        horse = await _load_horse_for_grantor(horse_id, user)
+        horse, owner = await _load_horse_for_grantor(horse_id, user)
         row = await _load_removal(horse_id, removal_id)
-        if not (hlg.is_owner_of(user, horse) or row.get("initiated_by_user_id") == user.get("id")):
+        if not (owner or row.get("initiated_by_user_id") == user.get("id")):
             raise HTTPException(403, "Only the horse's owner or the person who opened this request may cancel it.")
         if row.get("status") not in hlg.REMOVAL_OPEN:
             raise HTTPException(409, f"This request is {row.get('status')}.")

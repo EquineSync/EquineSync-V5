@@ -1,0 +1,166 @@
+"""FF-07-R001: who acts as a horse's owner for access grants, revocations and approvals.
+
+- A person on an owner record the horse names acts as its owner (as #756 and #899 read the owner side), where
+  before only user ids written on the horse itself counted.
+- A minor owner (or unknown-age rider) reads the horse's access but does not grant, revoke, set the listing or
+  approve; management and the assigned trainer keep their own authority.
+- A minor owner's guardian acts only through a link that stands and grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, and not at
+  all while that scope is unnamed (as GUARDIAN_VISIT_REQUEST_SCOPE).
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+for p in (BACKEND, BACKEND / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import test_horse_ledger_grants as fd27  # noqa: E402
+import test_leasee_grants as fd08t  # noqa: E402
+from core import leasee_grants as lg  # noqa: E402
+
+_quiet_audit = fd08t._quiet_audit
+REC_PERSON = {"id": "rec-person", "role": "horse_owner", "barn_id": "barn-1", "email": "rec@x.test",
+              "full_name": "Reese"}
+KID = {"id": "kid-owner", "role": "horse_owner", "barn_id": "barn-1", "email": "kid@x.test", "full_name": "Kit",
+       "minor_status": "minor_under_13", "student_profile_id": "sp-kid"}
+DAD = {"id": "dad-1", "role": "parent", "barn_id": "barn-1", "email": "dad@x.test", "full_name": "Dan"}
+SCOPE = "RELATIONSHIP_ADMINISTRATION"
+
+
+def _record_owned(db, horse_id="h-bella"):
+    """The horse names an owner record, not a user id; Reese is that record's person."""
+    db.users.rows.append(dict(REC_PERSON))
+    db.owners.rows.append({"id": "rec-1", "barn_id": "barn-1", "user_id": "rec-person", "name": "Reese"})
+    horse = next(h for h in db.horses.rows if h["id"] == horse_id)
+    for f in ("owner_id", "primary_owner_id", "owner_user_id", "owner_user_ids", "secondary_owner_ids"):
+        horse.pop(f, None)
+    horse["primary_owner_id"] = "rec-1"
+    return horse
+
+
+def _minor_owned(db, horse_id="h-bella", **link_changes):
+    """A minor owns the horse; Dan is their guardian through a link (valid unless changed)."""
+    db.users.rows += [dict(KID), dict(DAD)]
+    db.student_profiles.rows.append({"id": "sp-kid", "barn_id": "barn-1", "user_id": "kid-owner",
+                                     "linked_user_id": "kid-owner", "minor_status": "minor_under_13"})
+    link = {"id": "gl-kid", "student_profile_id": "sp-kid", "guardian_user_id": "dad-1", "barn_id": "barn-1",
+            "status": "active", "authority_scopes": [SCOPE], **link_changes}
+    db.guardian_links.rows.append({k: v for k, v in link.items() if v is not None})
+    horse = next(h for h in db.horses.rows if h["id"] == horse_id)
+    for f in ("owner_id", "primary_owner_id", "owner_user_id", "owner_user_ids", "secondary_owner_ids"):
+        horse.pop(f, None)
+    horse["owner_id"] = "kid-owner"
+    return horse
+
+
+# --- owner records ---------------------------------------------------------------------------
+
+def test_a_person_on_the_horses_owner_record_grants_and_revokes_ledger_access():
+    db = fd27._db()
+    _record_owned(db)
+    made = fd27._grant(db, REC_PERSON, category="provider", user_id="vet-1")
+    assert made.status_code == 200, made.text
+    gid = made.json()["grant"]["id"]
+    listed = fd27._client(db, REC_PERSON).get("/api/horses/h-bella/ledger-access").json()
+    assert listed["viewer_role"] == "owner" and listed["owner_controls"] is True
+    revoked = fd27._client(db, REC_PERSON).post(f"/api/horses/h-bella/ledger-access/{gid}/revoke",
+                                                json={"reason": "No longer needed"})
+    assert revoked.status_code == 200, revoked.text
+
+
+def test_a_person_on_the_horses_owner_record_grants_and_revokes_a_lease():
+    db = fd08t._db()
+    _record_owned(db)
+    made = fd08t._grant(db, REC_PERSON, user_id="lessee-1")
+    assert made.status_code == 200, made.text
+    gid = made.json()["grant"]["id"]
+    revoked = fd08t._client(db, REC_PERSON).post(f"/api/horses/h-bella/leasee-grants/{gid}/revoke",
+                                                 json={"reason": "Lease over"})
+    assert revoked.status_code == 200, revoked.text
+
+
+def test_the_owner_named_on_the_horse_still_acts():
+    db = fd27._db()
+    assert fd27._grant(db, fd27.OWNER, category="provider", user_id="vet-1").status_code == 200
+
+
+# --- minor owners and their guardians ----------------------------------------------------------
+
+def test_a_minor_owner_reads_the_horses_access_but_does_not_grant_revoke_or_list_it():
+    db = fd27._db()
+    _minor_owned(db)
+    by_manager = fd27._grant(db, fd27.MANAGER, category="provider", user_id="vet-1")
+    assert by_manager.status_code == 200, by_manager.text   # management keeps its own authority
+    gid = by_manager.json()["grant"]["id"]
+    kid = fd27._client(db, KID)
+    listed = kid.get("/api/horses/h-bella/ledger-access")
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["owner_controls"] is False and listed.json()["custodian_candidates"] is None
+    assert fd27._grant(db, KID, category="provider", user_id="farrier-1").status_code == 403
+    assert kid.post(f"/api/horses/h-bella/ledger-access/{gid}/revoke", json={"reason": "Mine"}).status_code == 403
+    assert kid.put("/api/horses/h-bella/listing", json={"state": "for_sale"}).status_code == 403
+
+
+def test_a_minor_owner_does_not_grant_a_lease():
+    db = fd08t._db()
+    _minor_owned(db)
+    assert fd08t._grant(db, KID, user_id="lessee-1").status_code == 403
+    assert fd08t._client(db, KID).get("/api/horses/h-bella/leasee-grants").status_code == 200
+
+
+def test_while_the_scope_is_unnamed_a_guardian_with_a_fully_standing_link_neither_grants_nor_revokes():
+    # Shipped closed: lead, 2 Nov 2026, pending founder C20.
+    assert lg.GUARDIAN_GRANT_AUTHORITY_SCOPE is None
+    db = fd27._db()
+    _minor_owned(db)  # active, barn-proven, unrestricted, and it carries the scope a named constant would ask for
+    gid = fd27._grant(db, fd27.MANAGER, category="provider", user_id="vet-1").json()["grant"]["id"]
+    dad = fd27._client(db, DAD)
+    assert fd27._grant(db, DAD, category="provider", user_id="farrier-1").status_code == 403
+    assert dad.post(f"/api/horses/h-bella/ledger-access/{gid}/revoke", json={"reason": "As guardian"}).status_code == 403
+    assert fd08t._grant(_lease_world(), DAD, user_id="lessee-1").status_code == 403
+
+
+def _lease_world():
+    db = fd08t._db()
+    _minor_owned(db)
+    return db
+
+
+def test_management_and_the_assigned_trainer_keep_their_authority_on_a_minor_owned_horse():
+    db = fd27._db()
+    _minor_owned(db)
+    for who in (fd27.MANAGER, fd27.TRAINER):
+        made = fd27._grant(db, who, category="provider", user_id="vet-1" if who is fd27.MANAGER else "farrier-1")
+        assert made.status_code == 200, (who["id"], made.text)
+        gid = made.json()["grant"]["id"]
+        out = fd27._client(db, who).post(f"/api/horses/h-bella/ledger-access/{gid}/revoke", json={"reason": "Done"})
+        assert out.status_code == 200, (who["id"], out.text)
+    lease = _lease_world()
+    for who in (fd08t.MANAGER, fd08t.TRAINER):
+        made = fd08t._grant(lease, who, user_id="lessee-1")
+        assert made.status_code == 200, (who["id"], made.text)
+        gid = made.json()["grant"]["id"]
+        out = fd08t._client(lease, who).post(f"/api/horses/h-bella/leasee-grants/{gid}/revoke",
+                                              json={"reason": "Done"})
+        assert out.status_code == 200, (who["id"], out.text)
+
+
+def test_a_guardian_acts_once_the_scope_is_named_through_a_link_that_stands(monkeypatch):
+    monkeypatch.setattr(lg, "GUARDIAN_GRANT_AUTHORITY_SCOPE", SCOPE)
+    db = fd27._db()
+    _minor_owned(db)
+    made = fd27._grant(db, DAD, category="provider", user_id="vet-1")
+    assert made.status_code == 200, made.text
+    assert fd27._client(db, DAD).get("/api/horses/h-bella/ledger-access").json()["owner_controls"] is True
+
+
+def test_a_guardian_whose_link_is_disputed_or_lacks_the_scope_does_not_act(monkeypatch):
+    monkeypatch.setattr(lg, "GUARDIAN_GRANT_AUTHORITY_SCOPE", SCOPE)
+    for change in ({"disputed": True}, {"authority_scopes": ["COMMUNICATION"]}):
+        db = fd27._db()
+        _minor_owned(db, **change)
+        assert fd27._grant(db, DAD, category="provider", user_id="vet-1").status_code == 403, change

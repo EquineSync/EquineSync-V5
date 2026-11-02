@@ -134,10 +134,58 @@ def has_oversight(user: Dict[str, Any]) -> bool:
     return (user.get("role") or "").strip().lower() in OVERSIGHT_ROLES
 
 
-def grantor_role(user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+# FF-07-R001: the guardian link scope that lets a minor owner's guardian act as
+# the owner for grants, revocations and approvals. Closed (None): no guardian
+# acts until it is named (lead, 2 Nov 2026, pending founder C20), as
+# GUARDIAN_VISIT_REQUEST_SCOPE (core/provider_visit_requests.py).
+GUARDIAN_GRANT_AUTHORITY_SCOPE: Optional[str] = None
+
+
+async def acts_as_owner(db, user: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> bool:
+    """Whether this person acts as the horse's owner for access grants,
+    revocations and custodian approvals (FF-07-R001), read once per request
+    and passed to the sync checks below as ``owner=``:
+
+    - named on the horse as its owner, or a person on an owner record the horse
+      names (``care_item_instructions.owner_side_basis``, as #756 and #899);
+    - never a minor (or unknown-age rider): a minor owner reads, and does not
+      grant, revoke or approve;
+    - a minor owner's verified guardian, through a link that stands and grants
+      ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, only once that scope is named.
+    """
+    from core import care_item_instructions as cii
+    from core.minor_communication import resolve_minor_recipients
+    uid = user.get("id")
+    if not uid or not horse:
+        return False
+    barn_id = horse.get("barn_id") or ""
+    basis = await cii.owner_side_basis(db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE)
+    if basis is None or (basis == cii.OWNER_SIDE_GUARDIAN and not GUARDIAN_GRANT_AUTHORITY_SCOPE):
+        return False
+    if await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[uid]):
+        return False
+    return True
+
+
+async def reads_as_owner(db, user: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> bool:
+    """Whether this person reads the horse's access as its owner side: the
+    owner, a person on its owner record, a minor owner (who reads but does not
+    act), or a minor owner's guardian through a link that stands (#899)."""
+    from core import care_item_instructions as cii
+    if not user.get("id") or not horse:
+        return False
+    return await cii.owner_side_basis(db, user, horse, horse.get("barn_id") or "") is not None
+
+
+def _owner(user: Dict[str, Any], horse: Dict[str, Any], owner: Optional[bool]) -> bool:
+    """``owner`` as read by ``acts_as_owner``; the record fields alone when the caller has not read it."""
+    return is_owner_of(user, horse) if owner is None else owner
+
+
+def grantor_role(user: Dict[str, Any], horse: Dict[str, Any], *, owner: Optional[bool] = None) -> Optional[str]:
     """``owner``, ``trainer``, or the oversight role when the user may issue a
     grant on this horse; None otherwise."""
-    if is_owner_of(user, horse):
+    if _owner(user, horse, owner):
         return "owner"
     if is_assigned_trainer(user, horse):
         return "trainer"
@@ -146,16 +194,17 @@ def grantor_role(user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def may_revoke(user: Dict[str, Any], horse: Dict[str, Any], grant: Dict[str, Any]) -> bool:
+def may_revoke(user: Dict[str, Any], horse: Dict[str, Any], grant: Dict[str, Any], *,
+               owner: Optional[bool] = None) -> bool:
     """The owner may revoke any grant on their horse (oversight); a trainer
     only the grants they issued; admins and managers any."""
-    if is_owner_of(user, horse) or has_oversight(user):
+    if _owner(user, horse, owner) or has_oversight(user):
         return True
     return is_assigned_trainer(user, horse) and grant.get("granted_by_user_id") == user.get("id")
 
 
-def may_view(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    return grantor_role(user, horse) is not None
+def may_view(user: Dict[str, Any], horse: Dict[str, Any], *, owner: Optional[bool] = None) -> bool:
+    return grantor_role(user, horse, owner=owner) is not None
 
 
 def is_lessee_role(user: Dict[str, Any]) -> bool:

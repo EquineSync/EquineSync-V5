@@ -208,25 +208,31 @@ def is_removed_custodian(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     return bool(user.get("id")) and user.get("id") in (horse.get(REMOVED_FIELD) or [])
 
 
-def grantor_role(user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+acts_as_owner = fd08.acts_as_owner
+reads_as_owner = fd08.reads_as_owner
+
+
+def grantor_role(user: Dict[str, Any], horse: Dict[str, Any], *, owner: Optional[bool] = None) -> Optional[str]:
     """``owner``, ``trainer``, ``admin`` (the barn owner), or ``barn_manager``
     when the user may grant on this horse; None otherwise. A custodian the
-    owner has removed from the horse may not grant."""
+    owner has removed from the horse may not grant. ``owner``: as read by
+    ``acts_as_owner`` (FF-07-R001)."""
     if is_removed_custodian(user, horse):
         return None
-    return fd08.grantor_role(user, horse)
+    return fd08.grantor_role(user, horse, owner=owner)
 
 
-def may_revoke(user: Dict[str, Any], horse: Dict[str, Any], grant: Dict[str, Any]) -> bool:
+def may_revoke(user: Dict[str, Any], horse: Dict[str, Any], grant: Dict[str, Any], *,
+               owner: Optional[bool] = None) -> bool:
     """The owner may remove any party at any time; a trainer only the grants
     they issued; barn owners and managers any."""
     if is_removed_custodian(user, horse):
         return False
-    return fd08.may_revoke(user, horse, grant)
+    return fd08.may_revoke(user, horse, grant, owner=owner)
 
 
-def may_view(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    return grantor_role(user, horse) is not None
+def may_view(user: Dict[str, Any], horse: Dict[str, Any], *, owner: Optional[bool] = None) -> bool:
+    return grantor_role(user, horse, owner=owner) is not None
 
 
 def custodian_role_of(user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
@@ -274,11 +280,11 @@ def listing_requirement(category: str) -> Optional[str]:
 
 
 async def set_listing(db, *, horse: Dict[str, Any], actor: Dict[str, Any], state: str, request=None,
-                      now: Optional[datetime] = None) -> Dict[str, Any]:
+                      now: Optional[datetime] = None, owner: Optional[bool] = None) -> Dict[str, Any]:
     if state not in LISTING_STATES:
         raise ValueError(f"listing state must be one of {', '.join(LISTING_STATES)}")
     current = now or now_utc()
-    listing = {"state": state, "set_by_user_id": actor.get("id"), "set_by_role": grantor_role(actor, horse),
+    listing = {"state": state, "set_by_user_id": actor.get("id"), "set_by_role": grantor_role(actor, horse, owner=owner),
                "set_at": iso(current)}
     await access_update(db, "horses", {"id": horse["id"]}, {"$set": {LISTING_FIELD: listing}}, final_result={"horse_id":horse["id"]})
     await audit.record(
@@ -640,9 +646,10 @@ async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str
                                       or not all(isinstance(r, str) for r in redactions_in)):
         raise ShareRefused(422, "redactions must be a list of redaction names")
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
-    if not horse or (horse.get("barn_id") != user.get("barn_id") and not is_owner_of(user, horse)):
+    owner = await acts_as_owner(db, user, horse)  # FF-07-R001: owner records, never a minor
+    if not horse or (horse.get("barn_id") != user.get("barn_id") and not owner):
         raise ShareRefused(404, "Horse not found")
-    kind = grantor_role(user, horse)
+    kind = grantor_role(user, horse, owner=owner)
     if not kind:
         raise ShareRefused(403, "Only the horse's owner, its assigned trainer, or a barn owner or manager "
                                 "may grant ledger access.")

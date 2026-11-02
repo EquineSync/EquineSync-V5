@@ -114,7 +114,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create_leasee_grant(horse_id: str, body: LeaseeGrantIn, request: Request,
                                   user=Depends(get_current_user)):
         horse = await _load_horse(horse_id, user)
-        kind = grants.grantor_role(user, horse)
+        kind = grants.grantor_role(user, horse, owner=await grants.acts_as_owner(db, user, horse))  # FF-07-R001
         if not kind:
             raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn admin or manager "
                                      "may grant leasee access.")
@@ -168,7 +168,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/leasee-grants")
     async def list_leasee_grants(horse_id: str, user=Depends(get_current_user)):
         horse = await _load_horse(horse_id, user)
-        if not grants.may_view(user, horse):
+        reads = await grants.acts_as_owner(db, user, horse) or await grants.reads_as_owner(db, user, horse)
+        if not grants.may_view(user, horse, owner=reads):
             raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn admin or manager "
                                      "may view leasee grants.")
         rows = await _grants_for_horse(horse_id)
@@ -183,7 +184,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"horse_id": horse_id, "items": items, "count": len(items),
                 # FF-07-R004: the lease decides, so a lapsed lessee is not shown as current.
                 "active_lessee_user_ids": await grants.active_lessee_ids(db, horse, now),
-                "viewer_role": grants.grantor_role(user, horse), **_terms_context()}
+                "viewer_role": grants.grantor_role(user, horse, owner=reads), **_terms_context()}
 
     @router.put("/horses/{horse_id}/leasee-grants/{grant_id}/terms")
     async def record_leasee_terms(horse_id: str, grant_id: str, body: RecordTermsIn, request: Request,
@@ -193,7 +194,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"id": grant_id, "horse_id": horse_id, "grant_type": grants.GRANT_TYPE}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Grant not found")
-        if not grants.may_revoke(user, horse, row):
+        if not grants.may_revoke(user, horse, row, owner=await grants.acts_as_owner(db, user, horse)):
             raise HTTPException(403, "Only the horse's owner, the trainer who issued this grant, or a barn admin "
                                      "or manager may record its lease terms.")
         terms = _clean_terms(body.terms)
@@ -220,7 +221,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"id": grant_id, "horse_id": horse_id, "grant_type": grants.GRANT_TYPE}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Grant not found")
-        if not grants.may_revoke(user, horse, row):
+        if not grants.may_revoke(user, horse, row, owner=await grants.acts_as_owner(db, user, horse)):
             raise HTTPException(403, "Only the horse's owner, the trainer who issued this grant, or a barn admin "
                                      "or manager may revoke it.")
         if row.get("status") in (grants.STATUS_REVOKED, grants.STATUS_EXPIRED):
