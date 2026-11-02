@@ -49,6 +49,27 @@ def test_with_nobody_left_there_is_no_addressee_and_the_policy_says_so():
     assert doc["minor_recipient_policy"]["addressee_withheld"] is True
 
 
+def test_a_child_whose_only_guardian_is_withheld_is_left_with_no_addressee():
+    """The guardian-only branch stands the child's guardians in as addressee;
+    with the only one withheld there is nobody, and compose refuses (it does
+    not depend on addressee_withheld, which only marks a withheld addressee)."""
+    doc, _ = mc.apply_minor_recipient_rules({"to_user_id": "kid", "participant_user_ids": ["kid", "g"], "guardian_user_ids": ["g"]},
+                                            [withheld_item()], sender_user_id="trainer")
+    assert doc["to_user_id"] is None and doc["participant_user_ids"] == [] and doc["guardian_user_ids"] == []
+
+
+def test_a_guardian_withheld_for_one_child_is_not_copied_back_in_through_another():
+    """g is withheld for kid-a (open report) but a guardian of kid-b; a message
+    naming both children neither copies g in through kid-b nor addresses g."""
+    items = [withheld_item("kid-a", withheld=("g",)),
+             withheld_item("kid-b", rule=mc.RULE_GUARDIAN_COPY, guardians=("g", "other"), withheld=())]
+    doc, _ = mc.apply_minor_recipient_rules({"to_user_id": "g", "participant_user_ids": ["g", "kid-a", "kid-b", "other"]},
+                                            items, sender_user_id="trainer")
+    assert "g" not in doc["participant_user_ids"] + doc["guardian_user_ids"] + [doc["to_user_id"]]
+    assert "g" not in doc["minor_recipient_policy"]["guardian_copies_added"]
+    assert doc["to_user_id"] == "kid-b"
+
+
 def test_an_addressee_who_is_not_withheld_is_untouched():
     doc, _ = mc.apply_minor_recipient_rules({"to_user_id": "parent", "participant_user_ids": ["parent", "kid"]},
                                             [withheld_item(guardians=["parent"])], sender_user_id="trainer")

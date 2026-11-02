@@ -578,6 +578,10 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
     for item in items:
         uid = str(item.get("user_id") or "")
         for gid in _clean_ids(item.get("guardian_user_ids")):
+            if gid in withheld_guardians:
+                # Withheld for one child the message names: not copied back in
+                # through another child it names.
+                continue
             if gid not in guardians:
                 guardians.append(gid)
                 added.append(gid)
@@ -606,7 +610,8 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
     # never left unaddressed, which would reach the barn.
     addressee_withheld = bool(to_user_id) and to_user_id in withheld_guardians
     if addressee_withheld:
-        to_user_id = next((p for p in chosen if p in participants and p != sender and p not in held), None)
+        to_user_id = next((p for p in chosen if p in participants and p != sender and p not in held
+                           and p not in withheld_guardians), None)
     strictest = max((a["rule"] for a in applied if a["role"] == "recipient"), key=_RULE_RANK.get,
                     default=RULE_GUARDIAN_COPY)
     doc["participant_user_ids"] = participants

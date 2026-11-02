@@ -151,6 +151,51 @@ def test_a_withheld_guardian_is_never_the_addressee_and_gets_no_notice(client, i
     assert db.message_recipient_outcomes.count_documents({"message_id": row["id"], "recipient_user_id": "e5_parent2"}) == 1
 
 
+def test_a_message_to_a_child_whose_only_guardian_is_withheld_is_refused_never_stored_unaddressed(client, isolated_app_database):
+    """HLF-115: an under-13 child's guardian stands in as addressee; when the
+    only guardian is withheld by an open report there is nobody, and the send
+    is refused (an unaddressed message would be readable across the barn)."""
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "e5_kid", "email": "e5_kid@example.test", "full_name": "Kit Kid", "role": "rider", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "under_13"})
+    _student(db, sid="stu_kid", user_id="e5_kid", birth="2018-05-01")
+    db.student_profiles.update_one({"id": "stu_kid"}, {"$set": {"minor_status": "under_13", "full_name": "Kit Kid"}})
+    admin, groom = _headers("e5_admin", "admin"), _headers("e5_groom", "groom")
+    r = client.post("/api/student-profiles/stu_kid/guardian-links", headers=admin, json={"guardian_user_id": "e5_parent", "relationship": "parent", "is_primary": True})
+    assert r.status_code in (200, 201), r.text
+    opened = client.post("/api/safeguarding/reports", headers=groom, json={"details": "Pat Parent shouted at Kit after the lesson and grabbed his arm in the aisle.", "about_user_id": "e5_parent", "student_profile_id": "stu_kid"})
+    assert opened.status_code == 201, opened.text
+    before = db.messages.count_documents({})
+    sent = client.post("/api/messages", headers=admin, json={"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_kid", "student_profile_id": "stu_kid",
+                                                             "participant_user_ids": ["e5_kid", "e5_parent"], "guardian_user_ids": ["e5_parent"], "visibility": "owner_visible"})
+    # The gates pass (naming Pat satisfies "guardian must be included"); the rules leave nobody.
+    assert sent.status_code == 422 and sent.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT", sent.text
+    assert "report" not in sent.text.lower() and "withheld" not in sent.text.lower()
+    assert db.messages.count_documents({}) == before            # never stored, so never a barn-wide notice
+
+
+def test_a_correction_to_an_older_message_never_reaches_a_now_withheld_guardian(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "message_corrections")
+    db = isolated_app_database
+    _seed(db); _student(db)
+    admin, groom = _headers("e5_admin", "admin"), _headers("e5_groom", "groom")
+    for gid in ("e5_parent", "e5_parent2"):
+        r = client.post("/api/student-profiles/stu_teen/guardian-links", headers=admin, json={"guardian_user_id": gid, "relationship": "parent", "is_primary": gid == "e5_parent"})
+        assert r.status_code in (200, 201), r.text
+    sent = client.post("/api/messages", headers=admin, json={"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_parent", "student_profile_id": "stu_teen",
+                                                             "participant_user_ids": ["e5_parent", "e5_teen", "e5_parent2"], "guardian_user_ids": ["e5_parent", "e5_parent2"], "visibility": "staff_only"})
+    assert sent.status_code == 200, sent.text
+    mid = sent.json()["id"]
+    assert db.messages.find_one({"id": mid})["to_user_id"] == "e5_parent"   # sent before any report
+    opened = client.post("/api/safeguarding/reports", headers=groom, json={"details": "Pat Parent shouted at Tina after the lesson and grabbed her arm in the aisle.", "about_user_id": "e5_parent", "student_profile_id": "stu_teen"})
+    assert opened.status_code == 201, opened.text
+    corrected = client.post(f"/api/messages/{mid}/corrections", headers=admin,
+                            json={"body": "Collect at 6", "expected_version": 1, "request_id": "corr-0001"})
+    assert corrected.status_code == 409 and corrected.json()["detail"]["code"] == "RECIPIENTS_CHANGED", corrected.text
+    assert "Collect at 6" not in str(db.messages.find_one({"id": mid}))
+
+
 def test_emergency_vet_authorization_is_the_owners_and_staff_read_it(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
