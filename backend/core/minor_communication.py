@@ -553,13 +553,17 @@ async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[
 
 
 def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict[str, Any]], *,
-                                sender_user_id: Optional[str] = None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+                                sender_user_id: Optional[str] = None, named_minor: bool = False,
+                                named_withheld: Iterable[str] = ()) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Rewrite a /messages payload per FD-2026-09-09-16 and record what was
     done. Returns (message, summary); the message is unchanged (and the
-    summary empty) when no minor is among the recipients."""
+    summary empty) when no minor is among the recipients. ``named_minor``
+    and ``named_withheld`` cover a minor the message names only by student
+    profile: it counts as concerning a minor, and that student's withheld
+    guardians are withheld here too (HLF-115)."""
     doc = dict(message)
     items = [dict(item) for item in resolved or []]
-    if not items:
+    if not items and not named_minor:
         return doc, {}
     participants = _clean_ids(doc.get("participant_user_ids"))
     guardians = _clean_ids(doc.get("guardian_user_ids"))
@@ -574,6 +578,9 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
     # G1 WS-E (HLF-115): a guardian under an open protected report about this
     # student is withheld even when the sender named them.
     withheld_guardians: List[str] = []
+    for gid in _clean_ids(named_withheld):
+        if gid not in withheld_guardians:
+            withheld_guardians.append(gid)
     for item in items:
         for gid in _clean_ids(item.get("withheld_guardian_user_ids")):
             if gid not in withheld_guardians:
@@ -662,14 +669,33 @@ async def apply_message_minor_recipient_rules(*, db: Any, actor_user: Dict[str, 
         ids.add(str(actor_user["id"]))
     resolved = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(ids))
     await mcr.enforce_for_sender(db, actor_user=actor_user, resolved=resolved, request=request)
-    return apply_minor_recipient_rules(message, resolved, sender_user_id=str(actor_user.get("id") or ""))
+    # HLF-115: a minor named only by student profile (their own account not
+    # among the recipients) still concerns a minor, and that student's
+    # withheld guardians are not reached through it.
+    seen = {str(item.get("student_profile_id")) for item in resolved if item.get("student_profile_id")}
+    named = sorted({str(x) for x in [message.get("student_profile_id"), *(message.get("student_profile_ids") or [])]
+                    if x} - seen)
+    named_minor, named_withheld = False, []
+    if named:
+        from core.safeguarding import guardian_notice_exceptions
+        for sid in named:
+            student = await db.student_profiles.find_one({"id": sid}, {"_id": 0})
+            if not student or recipient_rule_for(minor_status_for_student(student)) == RULE_DIRECT:
+                continue
+            named_minor = True
+            named_withheld.extend(sorted(await guardian_notice_exceptions(db, sid)))
+    return apply_minor_recipient_rules(message, resolved, sender_user_id=str(actor_user.get("id") or ""),
+                                       named_minor=named_minor, named_withheld=named_withheld)
 
 
 def apply_recipient_list_rules(recipient_user_ids: Iterable[Any], resolved: Iterable[Dict[str, Any]], *,
                                drop_withheld_guardians: bool = False) -> Tuple[List[str], Dict[str, Any]]:
     """The same rules for a plain recipient id list (Group Messaging custom
     audiences): guardian-only minors are replaced by their guardians,
-    guardian-copy minors keep their place and their guardians are added."""
+    guardian-copy minors keep their place and their guardians are added.
+    ``drop_withheld_guardians`` (a sender-written text: broadcasts, Group
+    Messaging) also drops a guardian withheld for any minor on the list, even
+    one named directly, and holds a minor left with no guardian."""
     ids = _clean_ids(recipient_user_ids)
     items = [dict(item) for item in resolved or []]
     if not items:
@@ -693,9 +719,9 @@ def apply_recipient_list_rules(recipient_user_ids: Iterable[Any], resolved: Iter
             if gid not in ids:
                 ids.append(gid)
                 added.append(gid)
-        if item_guardians and not copied and uid in ids:
-            # Every guardian of this minor was withheld for another on the list:
-            # nothing reaches them alone.
+        if drop_withheld_guardians and not copied and uid in ids:
+            # No guardian of this minor is left (withheld, for them or another
+            # minor on the list, or none current): nothing reaches them alone.
             ids.remove(uid)
             held.append(uid)
         elif item.get("rule") == RULE_GUARDIAN_ONLY and uid in ids:

@@ -87,10 +87,9 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
             db, actor_user=user, internal_reason=v11_gate.get("internal_reason_code"),
             student_profile_ids=v11_gate.get("student_profile_ids") or [])
         raise HTTPException(status_code=403, detail=detail)
-    had_addressee = bool(doc.get("to_user_id"))
     message_submitted_to = str(doc.get("to_user_id") or "") or None
     doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=actor, message=doc, request=request)
-    if (had_addressee or recipient_policy) and not doc.get("to_user_id"):
+    if recipient_policy and not doc.get("to_user_id"):
         # HLF-115: the rules left nobody the sender chose to receive it (a withheld
         # guardian, or a child whose only guardian is withheld or no longer
         # current), or a message naming a minor came with no addressee at all.
@@ -105,7 +104,8 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
             outcome="denied", status_code=422,
             metadata={"submitted_to_user_id": policy.get("submitted_to_user_id") or message_submitted_to,
                       "student_profile_ids": sorted({str(a.get("student_profile_id")) for a in policy.get("applied") or []
-                                                     if a.get("student_profile_id")})},
+                                                     if a.get("student_profile_id")}
+                                                    | {str(x) for x in [doc.get("student_profile_id"), *(doc.get("student_profile_ids") or [])] if x})},
         )
         raise HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
     if recipient_policy:

@@ -87,6 +87,23 @@ def test_a_list_for_a_sender_written_text_drops_a_withheld_guardian_even_when_na
     assert policy["held_from_user_ids"] == ["teen-b"] and "g" not in policy["guardian_copies_added"]
 
 
+def test_a_list_for_a_sender_written_text_holds_a_teen_whose_own_guardians_are_all_withheld():
+    """Group Messaging had no hold for a 13-17 minor left with no guardian
+    (broadcasts did); the flagged list rule holds them itself."""
+    ids, policy = mc.apply_recipient_list_rules(
+        ["teen-a", "owner"], [withheld_item("teen-a", rule=mc.RULE_GUARDIAN_COPY, guardians=(), withheld=("g",))],
+        drop_withheld_guardians=True)
+    assert ids == ["owner"] and policy["held_from_user_ids"] == ["teen-a"]
+
+
+def test_a_minor_named_only_by_profile_counts_and_their_withheld_guardian_is_not_the_addressee():
+    doc, summary = mc.apply_minor_recipient_rules({"to_user_id": "g", "participant_user_ids": ["g", "other"]}, [],
+                                                  sender_user_id="trainer", named_minor=True, named_withheld=["g"])
+    assert summary and doc["to_user_id"] == "other" and "g" not in doc["participant_user_ids"]
+    untouched, none = mc.apply_minor_recipient_rules({"to_user_id": "g"}, [], sender_user_id="trainer")
+    assert none == {} and untouched["to_user_id"] == "g"
+
+
 def test_a_list_for_a_system_notice_keeps_a_named_withheld_guardian():
     """HLC notices about a person's own horse do not drop a co-owner who is
     withheld for a minor on the list (the default)."""

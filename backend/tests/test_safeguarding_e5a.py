@@ -218,6 +218,31 @@ def test_a_message_naming_a_minor_with_no_addressee_is_refused_never_stored_as_a
     assert row and row["metadata"] == {"submitted_to_user_id": None, "student_profile_ids": ["stu_teen"]}
 
 
+def test_a_student_named_only_by_profile_still_withholds_their_guardian_and_needs_an_addressee(client, isolated_app_database):
+    """HLF-115 (review): with the teen's own account not among the recipients,
+    no minor was resolved, so a message about stu_teen still reached Pat, or
+    was stored unaddressed as a barn notice naming the student."""
+    db = isolated_app_database
+    _seed(db); _student(db)
+    admin = _headers("e5_admin", "admin")
+    for gid in ("e5_parent", "e5_parent2"):
+        r = client.post("/api/student-profiles/stu_teen/guardian-links", headers=admin, json={"guardian_user_id": gid, "relationship": "parent", "is_primary": gid == "e5_parent"})
+        assert r.status_code in (200, 201), r.text
+    _open_report_about_pat(client, "stu_teen")
+    sent = client.post("/api/messages", headers=admin, json={"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_parent", "student_profile_id": "stu_teen",
+                                                             "participant_user_ids": ["e5_parent", "e5_parent2"], "visibility": "staff_only"})
+    assert sent.status_code == 200, sent.text
+    row = db.messages.find_one({"id": sent.json()["id"]})
+    assert row["to_user_id"] == "e5_parent2"
+    assert "e5_parent" not in (row.get("participant_user_ids") or []) + (row.get("guardian_user_ids") or [])
+    assert db.notifications.count_documents({"user_id": "e5_parent", "event_type": "message.received"}) == 0
+    before = db.messages.count_documents({})
+    unaddressed = client.post("/api/messages", headers=admin, json={"subject": "Show day", "body": "Braiding at 6", "student_profile_id": "stu_teen",
+                                                                    "guardian_user_ids": ["e5_parent2"], "visibility": "parent_visible"})
+    assert unaddressed.status_code == 422 and unaddressed.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT", unaddressed.text
+    assert db.messages.count_documents({}) == before
+
+
 def test_the_sender_sees_the_addressee_they_chose_when_delivery_went_to_someone_else(client, isolated_app_database):
     db = isolated_app_database
     _seed(db); _student(db)
