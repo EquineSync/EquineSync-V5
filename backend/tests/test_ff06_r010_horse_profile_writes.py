@@ -159,3 +159,34 @@ def test_a_number_read_as_12_matches_12_0_and_a_change_still_lands(client, isola
     out = _edit(client, OWNER, "req-age-00001", {"age": 12}, age=13)
     assert out.status_code == 200, out.text
     assert _horse(db)["age"] == 13
+
+
+def test_a_save_that_keeps_colliding_answers_try_again_and_a_retry_lands(client, isolated_app_database, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    from pymongo.errors import OperationFailure
+    db = isolated_app_database
+    _seed(db)
+
+    async def gave_up(self, *args, **kwargs):
+        raise OperationFailure("WriteConflict", code=112)
+    with monkeypatch.context() as m:
+        m.setattr(AsyncIOMotorClientSession, "with_transaction", gave_up)
+        out = _edit(client, OWNER, "req-busy-00001", {"color": "brown"}, color="bay")
+    assert out.status_code == 409 and out.json()["detail"]["code"] == "horse_profile_retry"
+    assert db[hpw.RECEIPTS].find_one({"_id": "req-busy-00001"})["status"] == hpw.PENDING and _horse(db)["color"] == "brown"
+    assert _edit(client, OWNER, "req-busy-00001", {"color": "brown"}, color="bay").status_code == 200
+    assert (_horse(db)["color"], _horse(db)[hpw.VERSION_FIELD]) == ("bay", 1)
+
+
+def test_a_retry_that_sends_12_0_for_12_is_the_same_request(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, age=12)
+    assert _edit(client, OWNER, "req-num-00001", {"age": 12}, age=13).status_code == 200
+    assert _edit(client, OWNER, "req-num-00001", {"age": 12.0}, age=13.0).status_code == 200
+    assert _horse(db)[hpw.VERSION_FIELD] == 1
+
+
+def test_a_stored_datetime_compares_as_the_api_shows_it():
+    from datetime import datetime, timezone
+    stored = datetime(2026, 11, 2, 9, 30, tzinfo=timezone.utc)
+    assert hpw._same(stored, stored.isoformat()) and not hpw._same(stored, "2026-11-02")
