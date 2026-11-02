@@ -414,3 +414,35 @@ test("a stale active-barn refusal keeps the credentials", async () => {
   expect(tokens.getAccess()).toBe("access-a"); expect(tokens.getRefresh()).toBe("refresh-a");
 });
 
+test("the reconnect re-check cannot cancel a sign-out in progress", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  act(() => back());   // arms the reconnect re-check
+  expect(await screen.findByText("Bailey private page")).toBeVisible();
+  jest.spyOn(api, "post").mockResolvedValue({ data: { ok: true } });
+  const pending = defer(); push.disableNativePush.mockImplementationOnce(() => pending.promise);
+  let result;
+  act(() => { result = auth.logout(); });
+  await waitFor(() => expect(push.disableNativePush).toHaveBeenCalled());
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  await act(async () => pending.resolve());
+  expect(await result).toBe(true);
+  expect(tokens.getAccess()).toBeNull(); expect(tokens.getRefresh()).toBeNull();
+  expect(screen.getByText("Sign in")).toBeVisible();
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+test("after sign-out an unanswered check never brings the former account back", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  jest.spyOn(api, "post").mockResolvedValue({ data: { ok: true } });
+  await act(async () => { await auth.logout(); });
+  await screen.findByText("Sign in");
+  // Credentials bound to the same person again, without a confirmed account in this tab.
+  tokens.set({ token: "access-a", refresh_token: "refresh-a" }); sessionIdentity.set({ id: "a", barn_id: "barn-a" });
+  api.get.mockRejectedValueOnce(noAnswer());
+  act(() => back());
+  await screen.findByText("Sign in");
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+});
+

@@ -248,3 +248,11 @@ test("a refresh answered for a different person drops the owner and holds reques
   expect(adapter).toHaveBeenCalledTimes(1);
 });
 
+test("a refresh refused with 403 ends the session", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  jest.spyOn(axios, "post").mockRejectedValue(Object.assign(new Error("Request failed with status code 403"), { response: { status: 403 } }));
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  await api.get("/invoices", { adapter }).catch((error) => error);
+  expect(tokens.getAccess()).toBeNull(); expect(sessionIdentity.get()).toBeNull(); expect(redirect).toHaveBeenCalled();
+});
+

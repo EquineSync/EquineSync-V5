@@ -28,6 +28,8 @@ export const AuthProvider = ({ children }) => {
   // The last identity the server confirmed in this tab. Restored only when an
   // identity check gets no answer and this tab's own credentials are unchanged.
   const lastConfirmed = useRef(null);
+  // A sign-out in progress must not be undone by the reconnect re-check.
+  const signingOut = useRef(false);
   const hiddenVisibility = useRef(null);
   const restoreVisibility = useCallback(() => {
     if (hiddenVisibility.current !== null) {
@@ -46,7 +48,10 @@ export const AuthProvider = ({ children }) => {
   useEffect(() => {
     mounted.current = true;
     let awaitingConnection = false;
-    const reconnected = () => { awaitingConnection = false; window.removeEventListener("online", reconnected); validate(); };
+    const reconnected = () => {
+      if (signingOut.current) return;  // stays armed in case the sign-out does not finish
+      awaitingConnection = false; window.removeEventListener("online", reconnected); validate();
+    };
     const validate = async (resume = false) => {
       const attempt = ++generation.current;
       const access = tokens.getAccess();
@@ -184,6 +189,8 @@ export const AuthProvider = ({ children }) => {
   }, [finishSession]);
 
   const logout = useCallback(() => requestRecoveryLeave(async () => {
+    signingOut.current = true;
+    try {
     const attempt = generation.current;
     const access = tokens.getAccess();
     const refresh_token = tokens.getRefresh();
@@ -216,6 +223,7 @@ export const AuthProvider = ({ children }) => {
     lastConfirmed.current = null;
     setUser(null);
     return true;
+    } finally { signingOut.current = false; }
   }), []);
 
   const refreshMe = useCallback(async () => {
