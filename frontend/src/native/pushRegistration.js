@@ -44,7 +44,13 @@ const loadMessaging = async () => {
   }
 };
 
+// Set from the moment a sign-out starts disabling push until the next
+// registration: a token the plugin hands over meanwhile (deleteToken can
+// prompt a fresh one) must not re-enable push for the person signing out.
+let signedOutOfPush = false;
+
 export const registerNativePush = async () => {
+  signedOutOfPush = false;
   const messagingModule = await loadMessaging();
   const messaging = messagingModule ? messagingModule.FirebaseMessaging : null;
   if (!messaging) return { registered: false, reason: "not_native" };
@@ -95,7 +101,7 @@ const ensureTokenListener = async (messaging) => {
   if (tokenListenerHandle) return;
   tokenListenerHandle = await messaging.addListener("tokenReceived", async (event) => {
     const token = event?.token;
-    if (!token || token === lastPostedToken) return;
+    if (signedOutOfPush || !token || token === lastPostedToken) return;
     try {
       await postPushToken(token, "granted");
       lastPostedToken = token;
@@ -114,6 +120,8 @@ const withTimeout = (promise, ms) => {
 
 export const disableNativePush = async () => {
   if (!isNativeShell()) return { disabled: false, reason: "not_native" };
+  signedOutOfPush = true;
+  lastPostedToken = null;
   try {
     // F-37-1: name this device so the other phones keep their tokens.
     // A stalled connection must not hold sign-out open: give up after 10 s.

@@ -464,6 +464,10 @@ def test_notification_indexes_keep_push_lookup_and_sms_hash_indexes():
         for idx in db.push_device_tokens.indexes
     )
     assert any(
+        idx["args"][0] == [("token_hash", 1), ("enabled", 1)]
+        for idx in db.push_device_tokens.indexes
+    )
+    assert any(
         idx["args"][0] == [("phone_hash", 1), ("created_at", -1)]
         for idx in db.sms_consent_records.indexes
     )
