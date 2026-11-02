@@ -42,9 +42,9 @@ test.each(["admin", "barn_owner", "barn_manager", "trainer"])("%s sees Rider ass
 
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-test("with the switch off there is no entry, and a remount (the phone drawer) does not ask again", async () => {
+test.each([404, 403])("a %s means no entry, and a remount (the phone drawer) does not ask again", async (status) => {
   mockActor = { id: "synthetic-trainer", role: "trainer", barn_id: "barn" };
-  serve(null);
+  api.get.mockImplementation((url) => (url === "/rider-rubric" ? Promise.reject({ response: { status } }) : Promise.resolve({ data: [] })));
   const first = draw();
   await waitFor(() => expect(asked()).toBe(1));
   await settle();
@@ -57,9 +57,9 @@ test("with the switch off there is no entry, and a remount (the phone drawer) do
   expect(asked()).toBe(1);
 });
 
-test("a server error is asked again on the next mount", async () => {
+test.each([503, 429])("a %s is asked again on the next mount", async (status) => {
   mockActor = { id: "synthetic-trainer", role: "trainer", barn_id: "barn" };
-  api.get.mockImplementation((url) => (url === "/rider-rubric" ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: [] })));
+  api.get.mockImplementation((url) => (url === "/rider-rubric" ? Promise.reject({ response: { status } }) : Promise.resolve({ data: [] })));
   const first = draw();
   await waitFor(() => expect(asked()).toBe(1));
   await settle();
@@ -78,7 +78,7 @@ test("another person signed in on the same page gets their own answer", async ()
   await waitFor(() => expect(asked()).toBe(1));
   await settle();
   first.unmount();
-  mockActor = { id: "synthetic-manager", role: "barn_manager", barn_id: "barn" };
+  mockActor = { id: "synthetic-trainer-2", role: "trainer", barn_id: "barn" };  // only the person differs
   serve(RUBRIC);
   draw();
   openMenu();
