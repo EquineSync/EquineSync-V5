@@ -401,6 +401,8 @@ def build_router(*, db, get_current_user, payment_guard):
             return await journal.record(db, user, await invoice_for_issuer(user, target_id), entry, authorize=authority)
         result = await credit.claw_back(db, user, row, body.model_dump(mode='json'), record_on=record_on,
                                         current_of=lambda target_id: invoice_for_issuer(user, target_id))
+        if not result.pop('changed'):
+            return result  # a replay: audited when it was done
         await audit.record(action='barn_credit.surplus_returned', user=user, request=request, resource_type='invoice',
                            resource_id=row['id'], metadata={'payment_entry_id': body.payment_entry_id,
                                                             'credit_entry_id': result['credit']['id']}, _db=db)

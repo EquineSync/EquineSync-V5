@@ -101,10 +101,13 @@ LESS_THAN = "The payer's credit with this barn is less than that amount"
 
 
 async def _consume(db, session, wid: str, cents: int, *, lot_id: Optional[str] = None,
-                   short: str = LESS_THAN) -> List[Dict[str, Any]]:
+                   short: str = LESS_THAN, clawing_back: bool = False) -> List[Dict[str, Any]]:
     """Inside a transaction: take ``cents`` from the wallet's lots, oldest first, or from one named lot
-    (a refund by that payment's method, a clawback of that payment). Returns what came from each lot."""
+    (a refund by that payment's method, a clawback of that payment). A lot whose payment came back and is
+    being clawed back is spent by nothing but that clawback. Returns what came from each lot."""
     query = {"wallet_id": wid, "kind": {"$in": list(LOT_KINDS)}, "remaining_cents": {"$gt": 0}}
+    if not clawing_back:
+        query["claw_back"] = {"$exists": False}
     if lot_id:
         query["id"] = lot_id
     lots = await db[ENTRIES].find(query, {"_id": 0}, session=session).sort([("at", 1), ("id", 1)]).to_list(1000)
@@ -135,7 +138,7 @@ async def _restore(db, session, parts: List[Dict[str, Any]]) -> None:
 
 async def _entry(db, session, *, barn_id: str, payer_user_id: str, kind: str, delta: int, source_ref: str,
                  at: str, actor_id: Optional[str], lot_id: Optional[str] = None, restore_lots=None,
-                 short: str = LESS_THAN, **fields) -> Dict[str, Any]:
+                 short: str = LESS_THAN, clawing_back: bool = False, **fields) -> Dict[str, Any]:
     """Inside a transaction: one entry, its wallet change and its lots. ``delta`` is signed; a spend never
     takes the wallet (or a lot) below zero. Credit that comes in is a lot; a spend takes from lots oldest
     first (FF-34-R004 B2, lead 2 Nov) or from one named lot; a give-back restores exactly what its
@@ -151,7 +154,7 @@ async def _entry(db, session, *, barn_id: str, payer_user_id: str, kind: str, de
                                                 "$set": {"updated_at": at}}, session=session)
         if changed.matched_count != 1:
             raise HTTPException(409, short if lot_id else LESS_THAN)
-        extra["lots"] = await _consume(db, session, wid, -delta, lot_id=lot_id, short=short)
+        extra["lots"] = await _consume(db, session, wid, -delta, lot_id=lot_id, short=short, clawing_back=clawing_back)
     else:
         await db[WALLETS].update_one(
             {"_id": wid},
@@ -451,6 +454,12 @@ NOT_REFUNDABLE = "That is more than is left of that payment's credit to refund"
 PAYS_THEMSELVES = "Nobody records or approves credit moving to themselves; another billing person must"
 
 
+def _beneficiaries(lot: Dict[str, Any]) -> set:
+    """Who a refund of this lot pays: its holder, and for credit that came by transfer the original payer
+    whose payment method the money goes back to (#957 review)."""
+    return {p for p in (lot.get("payer_user_id"), lot.get("origin_payer_user_id")) if p}
+
+
 async def _surplus(db, invoice: Dict[str, Any], lot_id: str) -> Dict[str, Any]:
     """A lot of credit paid on this invoice: its own surplus, or credit that came from it by transfer
     (held by whoever received it). Its method is the original payment's."""
@@ -488,7 +497,7 @@ async def refund_credit(db, user: Dict[str, Any], invoice: Dict[str, Any], body:
     from core import refund_approval
     _barn_invoice(invoice)
     surplus = await _surplus(db, invoice, body["surplus_entry_id"])
-    if surplus["payer_user_id"] == user["id"]:
+    if user["id"] in _beneficiaries(surplus):
         raise HTTPException(403, PAYS_THEMSELVES)  # lead, #947 review
     amount = body["amount_cents"]
     # One request id is one refund, whichever surplus it names: its content must match on a replay.
@@ -522,14 +531,15 @@ async def _keep_refund(db, user, invoice, surplus, amount, source_ref, body, det
     created = False
     if existing is None:
         # Checked now as well as on approval, so a request nobody could approve is not kept waiting.
-        lot = await db[ENTRIES].find_one({"id": surplus["id"]}, {"remaining_cents": 1})
-        if amount > int((lot or {}).get("remaining_cents") or 0):
+        lot = await db[ENTRIES].find_one({"id": surplus["id"]}, {"remaining_cents": 1, "claw_back": 1})
+        if (lot or {}).get("claw_back") or amount > int((lot or {}).get("remaining_cents") or 0):
             raise HTTPException(409, NOT_REFUNDABLE)
         if amount > await _balance(db, surplus["barn_id"], surplus["payer_user_id"]):
             raise HTTPException(409, "The payer's credit with this barn is less than that amount")
         at = _now()
         row = {"id": f"creditrefund-{uuid.uuid4().hex}", "invoice_id": invoice["id"], "barn_id": invoice["barn_id"],
-               "payer_user_id": surplus["payer_user_id"], "surplus_entry_id": surplus["id"], "amount_cents": amount,
+               "payer_user_id": surplus["payer_user_id"], "origin_payer_user_id": surplus.get("origin_payer_user_id"),
+               "surplus_entry_id": surplus["id"], "amount_cents": amount,
                "payment_method": surplus.get("payment_method"), "source_ref": source_ref, "requested_by": user["id"],
                "request_id": body["request_id"], "state": refund_approval.PENDING, "created_at": at, "updated_at": at,
                **details}
@@ -585,7 +595,7 @@ async def approve_credit_refund(db, user: Dict[str, Any], invoice: Dict[str, Any
     row = await _waiting_refund(db, invoice, approval_id)
     if row["requested_by"] == user["id"]:
         raise HTTPException(403, R.SECOND_PERSON)
-    if row["payer_user_id"] == user["id"]:
+    if user["id"] in _beneficiaries(row):
         raise HTTPException(403, PAYS_THEMSELVES)  # lead, #947 review
     if row["requested_by"] not in await barn_billing_authority(db, invoice.get("barn_id") or "primary"):
         raise HTTPException(409, "The person who asked no longer holds the barn's billing authority; ask again")
@@ -655,25 +665,53 @@ async def claw_back(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dic
         raise HTTPException(409, "This payment's credit was never recorded; finish recording the overpayment first")
     returned = next((e for e in _journal_entries(invoice) if e.get("kind") == "payment_returned"
                      and e.get("related_entry_id") == payment["id"]), None)
+    if returned is None:
+        _return_would_record(invoice, payment)  # checked before any credit is taken (#957 review)
     clawed = await db[ENTRIES].find_one({"source_ref": f"clawback:{lot['id']}"}, {"_id": 0})
+    changed = False
     if clawed is None:
+        # Hold the lot first: from here nothing but this clawback spends it, so credit an unwound application
+        # gives back cannot be spent, refunded or transferred before it is taken (#957 review).
+        await db[ENTRIES].update_one({"id": lot["id"], "claw_back": {"$exists": False}},
+                                     {"$set": {"claw_back": {"payment_entry_id": payment["id"], "at": _now()}}})
         users = await db[ENTRIES].find({"lots.lot_id": lot["id"]}, {"_id": 0}).sort("at", -1).to_list(1000)
         gone = [e for e in users if e["kind"] in ("transferred_out", "refunded")]
         if gone:
+            # Nothing has been unwound (this is checked before every unwind, and nothing leaves a held lot):
+            # release the hold and change nothing.
+            await db[ENTRIES].update_one({"id": lot["id"]}, {"$unset": {"claw_back": ""}})
             raise HTTPException(409, NOT_CLAWED_BACK.format(what=", ".join(sorted({e["kind"].replace("_", " ") for e in gone}))))
         for applied in (e for e in users if e["kind"] == "applied"):
             await _unapply(db, user, applied, body, record_on=record_on, current_of=current_of)
         clawed = await _write(db, barn_id=lot["barn_id"], payer_user_id=lot["payer_user_id"], kind="clawed_back",
                               delta=-int(lot["amount_cents"]), source_ref=f"clawback:{lot['id']}", at=_now(),
-                              actor_id=user["id"], lot_id=lot["id"], invoice_id=invoice["id"],
+                              actor_id=user["id"], lot_id=lot["id"], clawing_back=True, invoice_id=invoice["id"],
                               payment_entry_id=payment["id"], reason=body["reason"],
                               short="This payment's credit changed meanwhile; repeat the same request")
+        changed = True
     if returned is None:
         await record_on(invoice["id"], {"request_id": body["request_id"], "kind": "payment_returned",
                                         "related_entry_id": payment["id"], "amount_cents": payment["amount_cents"],
                                         "reason": body["reason"], "evidence_reference": body["evidence_reference"],
                                         "confirmed": True, "barn_credit": "surplus_returned"})
-    return {"state": "completed", "invoice_id": invoice["id"], "credit": view(clawed)}
+        changed = True
+    return {"state": "completed", "invoice_id": invoice["id"], "credit": view(clawed), "changed": changed}
+
+
+def _return_would_record(invoice: Dict[str, Any], payment: Dict[str, Any]) -> None:
+    """The return this clawback ends with must be one the journal will accept, before credit is taken."""
+    from copy import deepcopy
+    from core import financial_journal as journal
+    if invoice.get("status") not in journal.ALLOCATABLE_STATUSES:
+        raise HTTPException(409, "This invoice is not available for financial allocations")
+    ledger = deepcopy(journal.initialize(invoice))
+    ledger["entries"].append({"id": "clawback-probe", "kind": "payment_returned", "amount_cents": payment["amount_cents"],
+                              "currency": ledger["currency"], "related_entry_id": payment["id"],
+                              "evidence_reference": "clawback-probe", "barn_credit": "surplus_returned"})
+    try:
+        journal.position({**invoice, "financial_ledger": ledger})
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
 
 
 async def _unapply(db, user, applied: Dict[str, Any], body: Dict[str, Any], *, record_on, current_of) -> None:

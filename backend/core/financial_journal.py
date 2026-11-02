@@ -387,9 +387,8 @@ async def _record(db, user, invoice, body, *, authorize):
 async def receipt(db, user, invoice, request_id):
     entry = next((e for e in (invoice.get('financial_ledger') or {}).get('entries', []) if e.get('request_id') == request_id and e.get('recorded_by') == user['id']), None)
     if entry: return {'state': 'completed', 'invoice_id': invoice['id'], 'entry_id': entry['id']}
-    # Only this journal's own claims: another command with the same request id (a barn credit give-back)
-    # is not an adjustment still pending.
-    claim = await db[commands.COLLECTION].find_one({'invoice_id': invoice['id'], 'barn_id': invoice['barn_id'], 'actor_id': user['id'], 'kind': 'allocation', 'details.request_id': request_id}, {'_id': 0})
+    # A barn credit give-back that shares this request id is not an adjustment still pending.
+    claim = await db[commands.COLLECTION].find_one({'invoice_id': invoice['id'], 'barn_id': invoice['barn_id'], 'actor_id': user['id'], 'kind': {'$ne': 'barn_credit_give_back'}, 'details.request_id': request_id}, {'_id': 0})
     if not claim: raise HTTPException(404, 'Adjustment receipt not found')
     return {'state': 'rejected' if claim.get('state') == 'rejected' else 'pending', 'invoice_id': invoice['id']}
 
