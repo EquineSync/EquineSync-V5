@@ -14,8 +14,11 @@ on days 1, 4 and 10 after the failure. The return handler already tells them on 
   invoice projection's ``pending_settlement`` and ``pending_confirmation`` holds).
 * The wording follows the invoice's current projection: payable, it points to Billing; held (a
   returned-payment fee still to be reconciled), it says the barn will confirm how to pay.
-* Never a minor account (billing's own rule, as checkout applies it); never while the invoice is in
-  dispute; never the reason for the failure beyond "returned unpaid".
+* Only to someone who may read the bill as their own now, by the rules payer visibility and checkout
+  use (billing_responsibility.can_read_personal: the current payer, never a minor or an ex-assigned
+  owner; billing_age: an available account with no conflicting minor profile); never while the invoice
+  is in dispute; never the reason for the failure beyond "returned unpaid". The date shown is the
+  barn's local date.
 
 Dormant: a no-op unless ``FINANCE_FEATURES`` names ``payment_recovery``.
 """
@@ -72,15 +75,30 @@ def owed_cents(invoice: Dict[str, Any], projection: Dict[str, Any]) -> Optional[
     return None
 
 
-def _summary(invoice: Dict[str, Any], projection: Dict[str, Any], failure_at: datetime, owed_cents_: int) -> str:
+def _summary(invoice: Dict[str, Any], projection: Dict[str, Any], failure_at: datetime, owed_cents_: int, zone) -> str:
     label = invoice.get("invoice_number") or invoice["id"]
     owed = owed_cents_ / 100
-    when = failure_at.date().isoformat()
+    when = failure_at.astimezone(zone).date().isoformat()
     then = ("You can pay it from Billing." if projection.get("collectable")
             else "The barn will confirm how to pay it.")
     fee = projection.get("returned_payment_fee_due_cents") or invoice.get("returned_payment_fee_due_cents")
     fee_text = f" A ${fee / 100:,.2f} returned-payment fee is also due." if isinstance(fee, int) and fee > 0 else ""
     return f"Your payment for barn invoice {label} was returned unpaid on {when}. ${owed:,.2f} is still owed.{fee_text} {then}"
+
+
+async def _may_be_reminded(db, invoice: Dict[str, Any]) -> bool:
+    """The payer may read this bill as their own now, by payer visibility's and checkout's rules."""
+    from fastapi import HTTPException
+    from core import billing_age, billing_responsibility
+    payer = await db.users.find_one({"id": invoice.get("owner_id")}, {"_id": 0})
+    if not payer or not billing_age.available(payer):
+        return False
+    try:
+        if not await billing_responsibility.can_read_personal(db, payer, invoice):
+            return False
+    except HTTPException:  # a minor account
+        return False
+    return not await billing_age.age_conflict(db, payer)
 
 
 async def sweep(db, *, now: Optional[datetime] = None) -> Dict[str, int]:
@@ -122,17 +140,27 @@ async def _remind(db, invoice: Dict[str, Any], now: datetime, enrich) -> str:
     step = due_step(failure_at, now, sent)
     if step is None:
         return "not_due"
-    from core.billing_access import is_minor_account
-    payer = await db.users.find_one({"id": invoice.get("owner_id")}, {"_id": 0, "id": 1, "minor_status": 1, "birthdate": 1})
-    if not payer or is_minor_account(payer):
+    if not await _may_be_reminded(db, invoice):
         return "finished"
     barn = invoice.get("barn_id") or "primary"
+    # Re-read just before writing: a payment or credit since the projection above means nothing is sent.
+    fresh = await db.invoices.find_one({"id": invoice["id"], "barn_id": invoice.get("barn_id")}, {"_id": 0})
+    if not fresh or fresh.get("status") not in OPEN or fresh.get("payment_returned_at") != failure_raw:
+        return "finished"
+    [reprojected] = await enrich(db, [dict(fresh)])
+    projection = reprojected.get("financial_projection") or {}
+    owed = owed_cents(fresh, projection)
+    if not isinstance(owed, int) or owed <= 0 or projection.get("in_dispute"):
+        return "finished"
+    from core.barn_clock import barn_zone
+    zone = await barn_zone(db, barn)
+    payer = {"id": fresh["owner_id"]}
     notice_id = f"payrecovery-{barn}-{invoice['id']}-{failure_raw}-{step}"
     at = now.isoformat()
     await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": {
         "id": notice_id, "user_id": payer["id"], "event_id": invoice["id"],
         "event_type": "invoice.payment_recovery_reminder", "category": "billing",
-        "title": "A returned payment is still owed", "summary": _summary(invoice, projection, failure_at, owed),
+        "title": "A returned payment is still owed", "summary": _summary(fresh, projection, failure_at, owed, zone),
         "link": f"/billing/invoices/{invoice['id']}", "link_label": "View invoice", "task_id": None,
         "subject_horse_ids": [invoice["horse_id"]] if invoice.get("horse_id") else [],
         "occurred_at": at, "read_at": None, "created_at": at}}, upsert=True)

@@ -141,3 +141,72 @@ def test_the_steps_and_the_due_step_rule():
     assert R.due_step(FAILED, FAILED + timedelta(days=12), []) == 10
     assert R.due_step(FAILED, FAILED + timedelta(days=13), []) is None  # past its window
     assert R.due_step(FAILED, FAILED + timedelta(days=7), [1]) is None   # day 4's window closed, day 10's not open
+
+
+def test_no_reminder_while_the_invoice_is_in_dispute(_require_mongo, monkeypatch):
+    async def run(db):
+        monkeypatch.setenv("FINANCE_FEATURES", "payment_recovery,invoice_disputes")
+        await db.invoices.insert_one(_returned())
+        await db.dispute_cases.insert_one({"id": "d1", "source": "barn_invoice", "barn_invoice_id": "invoice",
+                                           "barn_invoice_hold": True, "claimed_amount_cents": 1000})
+        counts = await R.sweep(db, now=FAILED + timedelta(days=1, hours=1))
+        assert (counts["sent"], counts["not_due"]) == (0, 1) and await _notices(db) == []
+    _scenario(run, monkeypatch)
+
+
+def test_two_barns_sharing_an_invoice_id_each_get_their_own_reminder(_require_mongo, monkeypatch):
+    async def run(db):
+        await db.users.insert_one({"id": "payer2", "role": "horse_owner", "minor_status": "adult"})
+        await db.invoices.insert_many([_returned(), _returned(barn_id="barn2", owner_id="payer2")])
+        assert (await R.sweep(db, now=FAILED + timedelta(days=1, hours=1)))["sent"] == 2
+        notes = await _notices(db)
+        assert {n["user_id"] for n in notes} == {"payer", "payer2"} and len({n["id"] for n in notes}) == 2
+        for barn in ("barn", "barn2"):
+            assert (await db.invoices.find_one({"barn_id": barn}))[R.STATE]["sent"] == [1], barn
+    _scenario(run, monkeypatch)
+
+
+def test_a_replay_after_the_state_was_lost_still_sends_once(_require_mongo, monkeypatch):
+    async def run(db):
+        await db.invoices.insert_one(_returned())
+        now = FAILED + timedelta(days=1, hours=1)
+        assert (await R.sweep(db, now=now))["sent"] == 1
+        await db.invoices.update_one({"id": "invoice"}, {"$unset": {R.STATE: ""}})  # as if the state write was lost
+        await R.sweep(db, now=now)
+        assert len(await _notices(db)) == 1
+    _scenario(run, monkeypatch)
+
+
+def test_a_partly_paid_invoice_names_what_is_still_owed(_require_mongo, monkeypatch):
+    async def run(db):
+        row = invoice(payment_returned_at=FAILED_AT, invoice_number="INV-9")
+        row["financial_ledger"] = journal.initialize(row)
+        row["financial_ledger"]["entries"] = [entry("p1", "external_payment", 3000), entry("p2", "external_payment", 4000),
+                                              entry("r2", "payment_returned", 4000, "p2")]
+        await db.invoices.insert_one(row)
+        assert (await R.sweep(db, now=FAILED + timedelta(days=1, hours=1)))["sent"] == 1
+        [note] = await _notices(db)
+        assert "$70.00 is still owed." in note["summary"]
+    _scenario(run, monkeypatch)
+
+
+def test_only_someone_who_may_read_the_bill_now_is_reminded(_require_mongo, monkeypatch):
+    async def run(db):
+        await db.users.insert_many([{"id": "away", "role": "horse_owner", "minor_status": "adult", "status": "suspended"},
+                                    {"id": "former", "role": "horse_owner", "minor_status": "adult"}])
+        await db.invoices.insert_many([_returned(id="suspended", owner_id="away"),
+                                       _returned(id="reassigned", owner_id="former", payer_assignment_id="assignment-gone")])
+        counts = await R.sweep(db, now=FAILED + timedelta(days=1, hours=1))
+        assert counts["sent"] == 0 and await _notices(db) == []
+    _scenario(run, monkeypatch)
+
+
+def test_the_date_shown_is_the_barns_local_date(_require_mongo, monkeypatch):
+    async def run(db):
+        late = datetime(2026, 11, 2, 3, 30, tzinfo=timezone.utc)  # still 1 November in Los Angeles
+        await db.barns.insert_one({"id": "barn", "name": "West barn", "timezone": "America/Los_Angeles"})
+        await db.invoices.insert_one(_returned(payment_returned_at=late.isoformat()))
+        assert (await R.sweep(db, now=late + timedelta(days=1, hours=1)))["sent"] == 1
+        [note] = await _notices(db)
+        assert "returned unpaid on 2026-11-01." in note["summary"]
+    _scenario(run, monkeypatch)
