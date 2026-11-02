@@ -27,7 +27,7 @@ Two measurements explain the reported thinness, and only one of them is about th
 
 Nothing in the codebase sets `font-optical-sizing`, so it is at the CSS default of `auto`, and Bodoni Moda ships an `opsz` axis spanning 6–96 with a default of 11. A hero at 48–72px therefore renders at opsz 48–72, the display end of the axis, where a Bodoni's hairlines are deliberately at their thinnest. Measured as ink area against each glyph's own bounding box, Bodoni Moda 500 loses about 10% of its ink on `H` between opsz 11 and opsz 72.
 
-The larger factor is the family itself. At the same weight 500, Bodoni Moda at opsz 72 inks **25% less than Libre Bodoni** (0.3172 against 0.4245 on `H`). Reaching Libre Bodoni's apparent weight within Bodoni Moda needs about weight 700. Since the landing hero sets white text over photography, where thin strokes read worst, and since contrast measurement cannot detect this — a hairline can clear 4.5:1 and still be hard to read, because the deficiency is stroke width rather than luminance — the family change was chosen over a weight increase.
+The larger factor is the family itself. At the same weight 500, Bodoni Moda at opsz 72 inks **25% less than Libre Bodoni** (0.3172 against 0.4245 on `H`); the selected Libre Bodoni 600 measures 0.4340, which is the +37% in the table below. Reaching Libre Bodoni's apparent weight within Bodoni Moda needs about weight 700. Since the landing hero sets white text over photography, where thin strokes read worst, and since contrast measurement cannot detect this — a hairline can clear 4.5:1 and still be hard to read, because the deficiency is stroke width rather than luminance — the family change was chosen over a weight increase.
 
 This narrows the brand distinction FD-2026-10-31-01 created. That decision chose Bodoni Moda specifically for hero presence, judging that Lora "reads as a well-set article rather than a brand statement". The Founder reviewed the rendered comparison with that trade-off visible and judged legibility the higher priority. Libre Bodoni was described in FD-2026-10-31-01 as "a sturdier Bodoni cut" that "carries the same voice down into the product", so the hero keeps a Bodoni voice; it loses only the separate display cut.
 
@@ -38,10 +38,10 @@ Rendered and reviewed at the live hero line and section-heading sizes, white-on-
 | Option | Ink vs current |
 | --- | --- |
 | Bodoni Moda 500, `font-optical-sizing: none` (pins opsz 11) | +11% |
-| Bodoni Moda 500, `opsz` pinned to 14 | +11% |
+| Bodoni Moda 500, `opsz` pinned to 14 | +8% |
 | Bodoni Moda 600, optical sizing auto | +14% |
 | Bodoni Moda 700, optical sizing auto | +30% |
-| **Libre Bodoni 600 (selected)** | **+34%** |
+| **Libre Bodoni 600 (selected)** | **+37%** |
 
 The options keeping Bodoni Moda at weight 500 were rejected as too small a change to address the report. Bodoni Moda 700 was rejected as reading too bold for the face.
 
