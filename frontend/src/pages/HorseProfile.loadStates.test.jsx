@@ -1,0 +1,119 @@
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import HorseProfile from "./HorseProfile";
+import { api } from "../lib/api";
+
+// FF-01-R010: loading, a failed read, an empty read and a horse that is not available each say so.
+let mockUser = { id: "mgr-1", role: "barn_manager", barn_id: "barn-a" };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
+jest.mock("../lib/api", () => ({
+  api: { get: jest.fn(), post: jest.fn() },
+  activeBarn: { get: () => null },
+  fmtDate: (v) => String(v),
+  money: (v) => String(v),
+}));
+// Child panels read their own data; stub them so these tests cover only the page's reads.
+const stub = (name) => () => <div data-testid={`stub-${name}`} />;
+jest.mock("../components/TackSetupsCard", () => ({ TackSetupsCard: stub("tack") }));
+jest.mock("../components/EquipmentComparisonCard", () => stub("equipment"));
+jest.mock("../components/TackRecommendationsCard", () => ({ TrainerTackCard: stub("trainer-tack") }));
+jest.mock("../components/RecurringSuppliesCard", () => ({ StaffSuppliesCard: stub("supplies") }));
+jest.mock("./HorseStays", () => ({ ArrivalEntryLink: stub("arrival") }));
+jest.mock("../components/BackLink", () => stub("back"));
+jest.mock("../components/CuratedTimeline", () => stub("timeline"));
+jest.mock("../components/HorseOwnerUpdates", () => stub("updates"));
+jest.mock("../components/LeaseeGrantsPanel", () => stub("leasee"));
+jest.mock("../components/HorseLedgerAccessPanel", () => stub("ledger"));
+jest.mock("../components/HorseRelationshipsPanel", () => stub("relationships"));
+jest.mock("../components/StallRestPanel", () => stub("stall-rest"));
+jest.mock("../components/HorseFeedPanel", () => stub("feed"));
+jest.mock("../components/HorseIdentityPanel", () => ({ onChanged }) => (
+  <button type="button" onClick={onChanged} data-testid="identity-changed">Changed</button>
+));
+jest.mock("./CareLedgerTab", () => stub("care-ledger"));
+jest.mock("../components/ContextualAssistantAvailability", () => stub("assistant"));
+jest.mock("../components/LifeEventsPanel", () => stub("life-events"));
+
+const HORSE = { id: "h-1", name: "Bella", discipline: "Hunter", status: "active", breed: "TB", age: 9, color: "bay", height_hands: 16 };
+const notFound = () => Promise.reject(Object.assign(new Error("404"), { response: { status: 404 } }));
+const offline = () => Promise.reject(new Error("Network Error"));
+
+// routes: path prefix -> a function returning the response promise; anything else is an empty list.
+const serve = (routes) => api.get.mockImplementation((url) => {
+  const hit = Object.keys(routes).find((prefix) => url.startsWith(prefix));
+  return hit ? routes[hit]() : Promise.resolve({ data: [] });
+});
+const mount = () => render(
+  <MemoryRouter initialEntries={["/horses/h-1"]}>
+    <Routes><Route path="/horses/:id" element={<HorseProfile />} /></Routes>
+  </MemoryRouter>,
+);
+
+beforeEach(() => {
+  mockUser = { id: "mgr-1", role: "barn_manager", barn_id: "barn-a" };
+  api.get.mockReset();
+});
+
+test("a horse outside the active barn (404) says it is not available instead of loading forever", async () => {
+  serve({ "/horses/h-1": notFound });
+  mount();
+  expect(await screen.findByText("This horse isn't available to you")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-loading")).not.toBeInTheDocument();
+});
+
+test("a failed record read says so and offers a retry; it never reads as no records", async () => {
+  let medsCalls = 0;
+  serve({
+    "/horses/h-1": () => Promise.resolve({ data: HORSE }),
+    "/medications": () => (++medsCalls === 1 ? offline() : Promise.resolve({ data: [{ id: "m1", name: "Bute", dosage: "1g", frequency: "daily", route: "oral" }] })),
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-medications"));
+  expect(await screen.findByTestId("horse-list-failed")).toBeInTheDocument();
+  expect(screen.queryByText("No records yet.")).not.toBeInTheDocument();
+
+  const before = api.get.mock.calls.length;
+  fireEvent.click(screen.getByTestId("horse-list-retry"));
+  expect(await screen.findByText("Bute")).toBeInTheDocument();
+  // The retry is reads only.
+  expect(api.get.mock.calls.length).toBeGreaterThan(before);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a record list shows loading until its read answers, then an empty read says no records", async () => {
+  let answer;
+  serve({
+    "/horses/h-1": () => Promise.resolve({ data: HORSE }),
+    "/vet-records": () => new Promise((resolve) => { answer = resolve; }),
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-health"));
+  expect(screen.getByTestId("horse-list-loading")).toBeInTheDocument();
+  expect(screen.queryByText("No records yet.")).not.toBeInTheDocument();
+  answer({ data: [] });
+  expect(await screen.findByText("No records yet.")).toBeInTheDocument();
+});
+
+test("the overview's recent wellness shows a failed read rather than nothing", async () => {
+  serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }), "/wellness": offline });
+  mount();
+  await screen.findByText("Bella");
+  expect(await screen.findByTestId("horse-list-failed")).toBeInTheDocument();
+});
+
+test.each([
+  ["the horse is no longer available (404)", notFound, "This horse isn't available to you"],
+  ["the network fails", offline, "This horse could not be loaded."],
+])("after a change, a failed re-read when %s says so instead of loading forever", async (_label, failure, message) => {
+  let horseCalls = 0;
+  serve({ "/horses/h-1": () => (++horseCalls === 1 ? Promise.resolve({ data: HORSE }) : failure()) });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-identity"));
+  fireEvent.click(screen.getByTestId("identity-changed"));
+  expect(await screen.findByText(message)).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByTestId("horse-loading")).not.toBeInTheDocument());
+});
