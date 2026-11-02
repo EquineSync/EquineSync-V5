@@ -13,6 +13,9 @@ reads its ratings.
 * **Minors.** Assessed only while they have a current verified guardian link, and only by
   management or their trainer of record: a named assessor who does not teach the minor
   may not. A rider is a minor unless every recorded fact says adult (rider_access).
+  Founder C34 (2 Nov): barn management may still correct an existing record once the link
+  has lapsed; the correction is marked and audited guardian_link_lapsed, and its guardian
+  notice is held (one per record) until a link is verified again.
 * **The record.** Discipline, level, the day, the horse, the lesson (if any), and every
   criterion of that level rated not_shown, developing or secure, with an optional note.
   It keeps the rubric version, and the barn's settings version, height and criteria wording
@@ -169,12 +172,14 @@ async def has_verified_guardian(db, rider: Dict[str, Any]) -> bool:
     return any(reason is None for _, reason in await _guardian_links(db, rider))
 
 
-async def require_assessor(db, user, rider: Dict[str, Any]) -> str:
+async def require_assessor(db, user, rider: Dict[str, Any], *, correcting: bool = False) -> str:
+    """Founder C34 (2 Nov): barn management may correct an existing record of a minor whose guardian link has
+    lapsed; a new assessment, and anyone else's correction, still needs a current verified link."""
     basis = await _basis(db, user, rider)
     if await _pa()._is_minor(db, user, rider):
         if basis == NAMED_ASSESSOR:
             raise HTTPException(403, "A minor is assessed only by barn management or a trainer who teaches them.")
-        if not await has_verified_guardian(db, rider):
+        if not await has_verified_guardian(db, rider) and not (correcting and basis == MANAGEMENT):
             raise HTTPException(409, {"code": "guardian_link_required",
                                       "message": "A minor is assessed only while they have a current verified guardian link."})
     return basis
@@ -267,7 +272,8 @@ def view(row: Dict[str, Any], *, current: bool = True) -> Dict[str, Any]:
     keys = ("id", "lineage_id", "version", "rider_id", "discipline", "level", "date", "horse_id", "lesson_id", "rubric_version",
             "settings_version", "height_cm", "criteria", "all_secure", "assessor_user_id", "assessor_basis", "signed_at",
             "corrects_id", "correction_reason")
-    return {**{k: row.get(k) for k in keys}, "current": current}
+    return {**{k: row.get(k) for k in keys}, "current": current,
+            **({"guardian_link_lapsed": True} if row.get("guardian_link_lapsed") else {})}
 
 
 async def _insert(db, row: Dict[str, Any], body_hash: str) -> Dict[str, Any]:
@@ -339,7 +345,9 @@ async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Tuple[D
         raise HTTPException(404, "Assessment not found")
     body_hash = te._digest(["correct", earlier["id"], body])
     rider = await pa._rider(db, user, earlier["rider_id"])
-    basis = await require_assessor(db, user, rider)
+    basis = await require_assessor(db, user, rider, correcting=True)
+    # Only management passes require_assessor for a minor with no current verified link (C34): mark it.
+    lapsed = await pa._is_minor(db, user, rider) and not await has_verified_guardian(db, rider)
     if basis != MANAGEMENT and earlier.get("assessor_user_id") != user.get("id"):
         raise HTTPException(403, "An assessment is corrected by its assessor or by barn management.")
     await _indexes(db)
@@ -366,7 +374,8 @@ async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Tuple[D
            "id": te._new("ras"), "version": earlier["version"] + 1, **evidence, "criteria": criteria,
            "all_secure": all(c["rating"] == "secure" for c in criteria), "assessor_user_id": user.get("id"),
            "assessor_basis": basis, "signed_at": now, "corrects_id": earlier["id"], "correction_reason": reason,
-           "create_request_id": request_id, "create_body_hash": body_hash}
+           "create_request_id": request_id, "create_body_hash": body_hash,
+           **({"guardian_link_lapsed": True} if lapsed else {})}
     saved = await _insert(db, row, body_hash)
     # Informational only: a lineage's current record is its highest version, whether or not this lands.
     await db[ASSESSMENTS].update_one({"id": earlier["id"], "superseded_by_id": {"$exists": False}},
@@ -477,6 +486,7 @@ async def staff_view(db, user, rider_id: str) -> Dict[str, Any]:
     """The rider's assessments for those who may assess them: current records, earlier versions, and standing."""
     rider = await _pa()._rider(db, user, rider_id)
     await _basis(db, user, rider)
+    await release_held_notices(db, user, rider)  # C34: a link verified by a path with no hook is caught here
     return {**await _full(db, rider), "reader": "staff"}
 
 
@@ -632,4 +642,79 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
             await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
                                resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
                                metadata={"guardian_user_id": guardian}, _db=db)
+    if corrected and not out["notified"] and not out["failed"] and not await has_verified_guardian(db, rider):
+        await _hold(db, signed, rider)  # C34: told once a link is verified again
+        out["held"] = [signed["id"]]
+        if fresh:
+            await audit.record(action="rider_assessment.guardian_notice_held", user=user, request=request,
+                               resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
+                               metadata={"rider_id": rider["id"], "lineage_id": signed.get("lineage_id")}, _db=db)
     return out
+
+
+HELD_NOTICES = "rider_assessment_held_notices"
+
+
+async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> None:
+    """One held notice per record (lineage): a later held correction replaces it, so release tells once."""
+    lineage = signed.get("lineage_id") or signed["id"]
+    await db[HELD_NOTICES].update_one(
+        {"_id": lineage},
+        {"$set": {"assessment_id": signed["id"], "rider_id": rider["id"], "barn_id": rider["barn_id"],
+                  "student_profile_id": rider.get("student_profile_id"), "held_at": _te()._now(), "released_at": None},
+         "$setOnInsert": {"id": lineage}},
+        upsert=True)
+
+
+async def release_held_notices(db, user, rider: Dict[str, Any], request=None) -> int:
+    """Send each held correction notice of this rider once a guardian link is verified again (C34). Called when a
+    link is created or a restriction lifted, and on the rider's next assessment write or staff read. Idempotent:
+    the notice is keyed on its version and guardian. Never raises; returns how many records were released."""
+    from core import audit
+    try:
+        rows = await db[HELD_NOTICES].find({"rider_id": rider.get("id"), "barn_id": rider.get("barn_id"),
+                                            "released_at": None}, {"_id": 1, "assessment_id": 1}).to_list(100)
+        if not rows or not await has_verified_guardian(db, rider):
+            return 0
+        released = 0
+        actor = {**(user or {}), "barn_id": rider["barn_id"]}
+        for row in rows:
+            signed = await db[ASSESSMENTS].find_one({"id": row["assessment_id"], "barn_id": rider["barn_id"]}, {"_id": 0})
+            if not signed:
+                continue
+            out = await notify_guardians(db, actor, view(signed), fresh=True, request=request)
+            if out.get("notified"):
+                done = await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
+                                                         {"$set": {"released_at": _te()._now()}})
+                if done.modified_count:
+                    released += 1
+                    await audit.record(action="rider_assessment.guardian_notice_released", user=actor, request=request,
+                                       resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
+                                       metadata={"rider_id": rider["id"], "guardians": out["notified"]}, _db=db)
+        return released
+    except Exception:
+        logger.exception("rider %s: held assessment notices not released; the next link change or read retries", rider.get("id"))
+        return 0
+
+
+async def release_held_notices_for_rider(db, user, rider_id: str, request=None) -> int:
+    """After an assessment write: the rider's held notices, if a link is verified now. Never raises."""
+    try:
+        rider = await db.riders.find_one({"id": rider_id, "barn_id": user.get("barn_id")}, {"_id": 0})
+    except Exception:
+        logger.exception("rider %s: not read for held assessment notices", rider_id)
+        return 0
+    return await release_held_notices(db, user, rider, request=request) if rider else 0
+
+
+async def release_held_notices_for_student(db, user, barn_id: str, student_profile_id: str, request=None) -> int:
+    """The guardian-link routes' hook: release for every rider of this student profile. Never raises."""
+    try:
+        riders = await db.riders.find({"barn_id": barn_id, "student_profile_id": student_profile_id}, {"_id": 0}).to_list(20)
+    except Exception:
+        logger.exception("student %s: riders not read for held assessment notices", student_profile_id)
+        return 0
+    total = 0
+    for rider in riders:
+        total += await release_held_notices(db, user, rider, request=request)
+    return total

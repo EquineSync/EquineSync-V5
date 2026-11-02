@@ -57,6 +57,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                          "version": view["version"]}, _db=db)
         # After the audit, and never raising: once per version, and a retried request writes a lost notice.
         await ra.notify_guardians(db, user, view, fresh=signed, request=request)
+        await ra.release_held_notices_for_rider(db, user, view["rider_id"], request=request)  # C34
         return view
 
     @router.post("/rider-assessments/{assessment_id}/corrections")
@@ -68,8 +69,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await audit.record(action="rider_assessment.corrected", user=user, request=request, resource_type="rider_assessment",
                                resource_id=view["id"], outcome="success", status_code=200,
                                metadata={"rider_id": view["rider_id"], "corrects_id": view["corrects_id"],
-                                         "version": view["version"]}, _db=db)
-        await ra.notify_guardians(db, user, view, fresh=signed, request=request)
+                                         "version": view["version"],
+                                         # C34: management corrected a minor whose guardian link had lapsed
+                                         "guardian_link_lapsed": bool(view.get("guardian_link_lapsed"))}, _db=db)
+        await ra.notify_guardians(db, user, view, fresh=signed, request=request)  # held while no link is verified
+        if not view.get("guardian_link_lapsed"):
+            await ra.release_held_notices_for_rider(db, user, view["rider_id"], request=request)
         return view
 
     return router
