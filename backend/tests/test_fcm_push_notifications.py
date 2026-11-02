@@ -312,10 +312,10 @@ def test_a_takeover_leaves_rows_that_are_already_disabled_as_they_were():
     first = {"id": "u-first", "role": "horse_owner", "barn_id": "barn-1", "email": "a@x.test"}
     second = {"id": "u-second", "role": "barn_manager", "barn_id": "barn-1", "email": "b@x.test"}
     _client(db, first).post("/api/notifications/push-token", json={"provider": "fcm", "push_token": FCM_TOKEN, "platform": "ios", "device_id": "shared-1"})
-    row = next(r for r in db[PUSH_TOKEN_COLLECTION].rows if r["user_id"] == "u-first")
+    row = next(stored for stored in db[PUSH_TOKEN_COLLECTION].rows if stored["user_id"] == "u-first")
     row.update({"enabled": False, "disabled_at": "2026-11-01T00:00:00+00:00", "disabled_reason": "signed_out", "updated_at": "2026-11-01T00:00:00+00:00"})
     before = dict(row)
     r = _client(db, second).post("/api/notifications/push-token", json={"provider": "fcm", "push_token": FCM_TOKEN, "platform": "ios", "device_id": "shared-1"})
     assert r.status_code == 200
-    assert next(r for r in db[PUSH_TOKEN_COLLECTION].rows if r["user_id"] == "u-first") == before
+    assert next(stored for stored in db[PUSH_TOKEN_COLLECTION].rows if stored["user_id"] == "u-first") == before
 
