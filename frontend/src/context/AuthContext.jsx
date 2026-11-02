@@ -258,6 +258,13 @@ export const AuthProvider = ({ children }) => {
 
   const setSession = useCallback((newUser) => {
     generation.current += 1; sessionIdentity.set(newUser); setUser(newUser); setLoading(false); restoreVisibility();
+    // Signup and invite acceptance sign the person in here, as finishSession
+    // does for sign-in: the user and the tokens come from one server response,
+    // and the caller stores the tokens first. Register this device's push and
+    // billing identity only then; a call with no stored credentials registers nothing.
+    if (newUser?.id && tokens.getAccess()) {
+      registerNativePush(); configureStoreBilling(newUser.id);
+    }
   }, [restoreVisibility]);
 
   const value = useMemo(

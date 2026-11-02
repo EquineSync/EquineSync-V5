@@ -462,3 +462,36 @@ test("sign-out turns push off while the identity is still confirmed, after stopp
   expect(sessionIdentity.get()).toBeNull(); expect(tokens.getAccess()).toBeNull();
 });
 
+test("signup and invite acceptance register this device's push and billing identity for the confirmed person", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const billing = jest.requireMock("../native/storeBilling");
+  mount(); await screen.findByText("Bailey private page");
+  push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
+  // As Signup and AcceptInvite do: store the server's tokens, then set the server's user.
+  act(() => { tokens.set({ token: "access-b", refresh_token: "refresh-b" }); auth.setSession(b); });
+  expect(screen.getByText("Alex private page")).toBeVisible();
+  expect(push.registerNativePush).toHaveBeenCalledTimes(1);
+  expect(billing.configureStoreBilling).toHaveBeenCalledWith("b");
+});
+
+test("setSession without a person registers nothing", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const billing = jest.requireMock("../native/storeBilling");
+  mount(); await screen.findByText("Bailey private page");
+  push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
+  act(() => { auth.setSession(null); });
+  expect(push.registerNativePush).not.toHaveBeenCalled();
+  expect(billing.configureStoreBilling).not.toHaveBeenCalled();
+});
+
+test("setSession with no stored credentials registers nothing", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const billing = jest.requireMock("../native/storeBilling");
+  mount(); await screen.findByText("Bailey private page");
+  push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
+  // A caller that skipped storing the response's tokens.
+  act(() => { tokens.clear(); auth.setSession(b); });
+  expect(push.registerNativePush).not.toHaveBeenCalled();
+  expect(billing.configureStoreBilling).not.toHaveBeenCalled();
+});
+

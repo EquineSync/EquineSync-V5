@@ -385,7 +385,7 @@ export default function Landing() {
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-6">
               Stable operating software
             </div>
-            <h1 className="es-hero text-5xl md:text-7xl font-medium leading-[1.04] text-white">
+            <h1 className="es-hero text-5xl md:text-7xl leading-[1.04] text-white">
               The operating home and{" "}
               <em className="es-hero-accent">lifetime record</em>{" "}
               for modern horse care.
@@ -439,7 +439,7 @@ export default function Landing() {
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-navy font-semibold mb-4">
               What <span className="normal-case">EquineSync</span> Offers
             </div>
-            <h2 className="es-hero text-4xl md:text-5xl font-medium text-equine-ink">
+            <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">
               One platform for the work around every horse.
             </h2>
             <p className="mt-5 text-[15px] md:text-base leading-relaxed text-equine-inkMuted max-w-2xl">
@@ -468,13 +468,13 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto px-6 md:px-12 py-20">
           <div className="max-w-3xl mb-10">
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
-              Capability posture
+              What you can use today
             </div>
-            <h2 className="es-hero text-4xl md:text-5xl font-medium text-white">
-              Clear about what is ready, gated, and provider-required.
+            <h2 className="es-hero text-4xl md:text-5xl text-white">
+              Straight answers about what's ready now, and what still needs setting up.
             </h2>
             <p className="mt-5 text-[15px] md:text-base leading-relaxed text-white/65 max-w-2xl">
-              EquineSync can sell the horse ledger and operating system vision while staying honest about which workflows need provider proof, deeper lifecycle controls, or later approval.
+              We would rather tell you plainly what EquineSync does today than promise what it might do later. Here is where each part of the platform stands.
             </p>
           </div>
 
@@ -500,7 +500,7 @@ export default function Landing() {
           <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
             Join as
           </div>
-          <h2 className="es-hero text-4xl md:text-5xl font-medium text-white">
+          <h2 className="es-hero text-4xl md:text-5xl text-white">
             Four public paths. Invitation-only barn roles.
           </h2>
         </div>
@@ -557,7 +557,7 @@ export default function Landing() {
               <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
                 Membership
               </div>
-              <h2 className="es-hero text-4xl md:text-5xl font-medium text-white">
+              <h2 className="es-hero text-4xl md:text-5xl text-white">
                 Pricing that respects your time.
               </h2>
               <p className="mt-4 text-white/65 text-[15px] leading-relaxed">

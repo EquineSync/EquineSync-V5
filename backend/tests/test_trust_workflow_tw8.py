@@ -77,16 +77,22 @@ def test_provider_access_registry_matches_shared_source():
 def test_provider_access_source_names_required_visit_and_access_boundaries():
     text = _read(PROVIDER_LIB)
 
+    # The TW-8 boundaries are unchanged; they are stated to the vet or
+    # farrier reading them rather than to the team that built them.
     for phrase in [
-        "explicit facility grant for a specific horse, service type, and time window",
-        "approved horse context, appointment details, care cautions, and provider-safe documents",
-        "owner or facility-visible revoke path",
-        "Provider notes and outcomes should enter review before broader owner or staff visibility.",
-        "Provider communication should stay inside reviewed EquineSync surfaces until external delivery is separately approved.",
-        "Provider billing can show handoff context without activating payments or invoice collection.",
-        "Emergency provider access needs narrow scope, reason capture, expiration, and visible audit evidence.",
-        "Provider users are not staff, trainer, owner, or admin substitutes.",
-        "No live invite, revoke, emergency, document upload, signature, payment, external message, or multi-facility action is created in TW-8.",
+        "a named horse, a type of service and a set period",
+        "any care cautions, and documents the barn has shared with you",
+        "A barn or owner will be able to end your access at any time",
+        "go to the barn for review before owners or staff see them more widely",
+        "Messages will stay inside EquineSync, where the barn can see them.",
+        "Taking payment is not part of this.",
+        "Urgent access will be narrow, will need a reason, will run out on its own, and will be recorded.",
+        "It is not a barn, trainer, owner or admin account.",
+        # The whole stop rule, not a fragment: "are not switched on yet"
+        # also appears in several nextStep strings, so pinning only that
+        # would still pass if the rule were deleted. Multi-facility is
+        # named here because the pre-rewrite rule named it.
+        "Invitations, ending access, urgent access, document upload, signing, payments, messages sent outside EquineSync, and working across more than one barn are not switched on yet.",
     ]:
         assert phrase in text
 
@@ -97,7 +103,7 @@ def test_provider_access_panel_renders_contract_markers():
     assert "PROVIDER_ACCESS_SIGNALS" in panel
     assert "PROVIDER_ACCESS_STATUS" in panel
     assert "PROVIDER_ACCESS_STOP_RULES" in panel
-    assert "Scoped Access Map" in panel
+    assert "What you can see" in panel
     assert 'data-testid={`provider-access-${item.id}`}' in panel
     assert 'data-testid="provider-access-stop-rules"' in panel
 

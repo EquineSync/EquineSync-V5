@@ -88,16 +88,20 @@ def test_role_north_star_registry_covers_primary_role_home_viewpoints():
     for role_key in EXPECTED_ROLE_KEYS:
         assert f"{role_key}: {{" in lib
 
+    # The contract keeps its internal name - ROLE_NORTH_STAR above, and
+    # "Role North Star Contract" in the gate document - while the strings the
+    # panel renders are written for the role reading them. The eyebrows and
+    # boundary sentences below are those rendered strings.
     for phrase in [
         "What changed",
-        "Trainer North Star",
-        "Owner North Star",
-        "Manager North Star",
-        "Provider North Star",
+        "Your teaching day",
+        "Your horse, today",
+        "Your barn, today",
+        "Your visits",
         "safe",
         "proof",
-        "Provider users are not staff, trainer, owner, or admin substitutes.",
-        "Billing, provider grants, staff admin, and multi-facility switching remain outside this trainer surface.",
+        "Your access covers your own visits. Barn management, billing and owner records stay with the barn.",
+        "Billing, provider access, staff admin and switching barns are not part of your view.",
     ]:
         assert phrase in lib
 
@@ -107,7 +111,7 @@ def test_trust_workflow_panel_renders_the_four_confidence_questions():
 
     assert 'ROLE_NORTH_STAR' in panel
     assert 'data-testid={testid || `trust-workflow-${roleKey}`}' in panel
-    for label in ["Changed", "Decision", "Safe To Ignore", "Proof"]:
+    for label in ["What's new", "Needs your decision", "No action needed", "Where this comes from"]:
         assert label in panel
     for icon in ["Eye", "ListChecks", "ShieldCheck", "CheckCircle2"]:
         assert icon in panel

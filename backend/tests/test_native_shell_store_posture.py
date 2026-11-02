@@ -211,7 +211,7 @@ def test_push_registration_uses_firebase_messaging_and_the_fcm_provider():
     assert "if (!isNativeShell()) return null;" in push  # never runs in a browser
     auth = _read("frontend/src/context/AuthContext.jsx")
     assert 'import { disableNativePush, registerNativePush } from "../native/pushRegistration";' in auth
-    assert auth.count("registerNativePush();") == 2  # restored session and fresh login
+    assert auth.count("registerNativePush();") == 3  # restored session, fresh login, and signup / invite acceptance (setSession)
     assert "await disableNativePush();" in auth  # before the session ends
 
 

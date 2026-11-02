@@ -34,6 +34,7 @@ import HorseWeek from "../components/HorseWeek";
 import OwnerWellnessPulse from "../components/OwnerWellnessPulse";
 import OwnerCareRecords from "../components/OwnerCareRecords";
 import HorsePassportView from "../components/HorsePassportView";
+import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "Care overview", message: "Review current instructions and recorded care activity below." },
@@ -300,6 +301,11 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {/* G1 WS-E: stall rest and care-plan changes, as the owner may see them */}
       <StallRestPanel horseId={horseId} readOnly />
       <CarePlanChangesPanel horseId={horseId} ownerView />
+
+      {/* FF-07-R001: everyone this horse is related to, in one read (hidden unless the viewer may see it) */}
+      <section data-testid="owner-relationships-section" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+        <HorseRelationshipsPanel horseId={horseId} />
+      </section>
 
       {/* FD-2026-09-09-08: leasee access, owner oversight (hidden unless the viewer may see it) */}
       <section

@@ -1,13 +1,16 @@
 import React from "react";
 import { CheckCircle2, Eye, ListChecks, ShieldCheck } from "lucide-react";
 import { ROLE_NORTH_STAR } from "../lib/trustWorkflow";
-import { Card, StatusPill } from "./Primitives";
+import { Card } from "./Primitives";
 
+// The four questions of the TW-2 Role North Star Contract, asked in the
+// reader's words: what changed, what needs a decision, what is safe to
+// ignore, what proof exists.
 const itemsFor = (config) => [
-  ["Changed", config.changed, Eye],
-  ["Decision", config.decision, ListChecks],
-  ["Safe To Ignore", config.safe, ShieldCheck],
-  ["Proof", config.proof, CheckCircle2],
+  ["What's new", config.changed, Eye],
+  ["Needs your decision", config.decision, ListChecks],
+  ["No action needed", config.safe, ShieldCheck],
+  ["Where this comes from", config.proof, CheckCircle2],
 ];
 
 export default function TrustWorkflowPanel({ roleKey, className = "", testid }) {
@@ -20,7 +23,6 @@ export default function TrustWorkflowPanel({ roleKey, className = "", testid }) 
           <div className="label-eyebrow mb-2">{config.eyebrow}</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">{config.title}</h2>
         </div>
-        <StatusPill tone="info" dot>{config.status}</StatusPill>
       </div>
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
         {itemsFor(config).map(([label, body, Icon]) => (

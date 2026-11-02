@@ -82,11 +82,11 @@ def test_business_source_declares_capability_and_portability_posture():
     text = _read(BUSINESS_LIB)
 
     for phrase in [
-        "Pricing and subscription surfaces should explain which plan fits the user's operating model.",
-        "Billing records, payment profiles, subscriptions, and provider processing must stay visibly separate.",
-        "Setup health and invite acceptance can show adoption signals without claiming production readiness.",
-        "Horse ledger, account data, and report exports need clear portability posture before live export promises.",
-        "Screenshots, demos, testimonials, and founder scenarios should only claim verified product behavior.",
+        "What each plan includes, so you can see which one fits your barn.",
+        "Your billing details, payment method and subscription are kept separate from one another.",
+        "How far your setup has got, and who has accepted their invitation.",
+        "Downloading your horse records, account data and reports is planned.",
+        "Anything we show publicly reflects what the platform actually does.",
         "Horse Ledger & Passport",
         "Provider Access",
         "Payments",
@@ -102,9 +102,9 @@ def test_business_readiness_panel_renders_contract_markers():
 
     assert "BUSINESS_PROOF_SIGNALS" in text
     assert "BUSINESS_STATUS" in text
-    assert "Business Proof" in text
+    assert "Your plan" in text
     assert 'data-testid={`business-proof-${item.id}`}' in text
-    assert "provider-backed launch claims" in text
+    assert "Your plan, what it includes, and anything that still needs setting up before it works." in text
 
 
 def test_tw9_surfaces_are_wired_into_subscription_reports_and_landing():
@@ -114,16 +114,16 @@ def test_tw9_surfaces_are_wired_into_subscription_reports_and_landing():
 
     assert "BusinessReadinessPanel" in subscription
     assert 'testid="subscription-business-readiness"' in subscription
-    assert "Plan Fit & Billing Proof" in subscription
+    assert "Plan and billing status" in subscription
 
     assert "BusinessReadinessPanel" in reports
     assert 'testid="reports-business-readiness"' in reports
-    assert "Reporting & Portability Proof" in reports
+    assert "Reports and your data" in reports
 
     assert "PUBLIC_CAPABILITY_MATRIX" in landing
     assert 'data-testid="landing-capability-matrix"' in landing
-    assert "Capability posture" in landing
-    assert "Clear about what is ready, gated, and provider-required." in landing
+    assert "What you can use today" in landing
+    assert "Straight answers about what's ready now, and what still needs setting up." in landing
 
 
 def test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible():
@@ -132,10 +132,12 @@ def test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible
     for phrase in [
         "horse ledger and horse passport",
         "Horse Ledger & Passport",
-        "Capability posture",
-        "EquineSync can sell the horse ledger and operating system vision while staying honest",
-        "Provider required",
-        "Multi-facility switching remains unavailable until permission-safe isolation is proven.",
+        "What you can use today",
+        "We would rather tell you plainly what EquineSync does today than promise what it might do later.",
+        # The matrix must keep naming a capability that is not switched on yet;
+        # "Needs setup" is the customer-facing wording for provider_required.
+        "Needs setup",
+        "Moving between two barns in one account is not available yet.",
     ]:
         assert phrase in text
 

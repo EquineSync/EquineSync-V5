@@ -84,7 +84,7 @@ def test_without_the_switch_every_route_but_capabilities_is_not_found(client, db
 
 
 @pytest.mark.parametrize("user,write,lines,read_own", [
-    ("owner_s", True, True, False), ("mgr_s", True, True, True), ("mgr2_s", False, True, True),
+    ("owner_s", True, True, False), ("mgr_s", True, True, True), ("mgr2_s", True, True, True),
     ("trainer_s", True, False, True), ("groom_s", False, False, True), ("groom2_s", False, False, True),
     ("horse_owner_s", False, False, False), ("rider_s", False, False, False)])
 def test_superiors_write_management_sets_lines_and_staff_read_their_own(client, db, lined, user, write, lines, read_own):
@@ -102,7 +102,7 @@ def test_the_supervisor_the_owner_and_no_one_else_reviews_a_person(client, db, l
     assert draft(client, user="trainer_s", subject="groom_s").status_code == 200
     assert draft(client, user="owner_s", subject="groom_s").status_code == 200
     assert draft(client, user="trainer_s", subject="groom2_s").status_code == 403   # not their supervisor
-    assert draft(client, user="mgr2_s", subject="groom_s").status_code == 403       # a manager, but not the supervisor
+    assert draft(client, user="mgr2_s", subject="groom_s").status_code == 200       # a manager is a superior of non-manager staff (C44)
     assert draft(client, user="mgr_s", subject="ws_s").status_code == 200
     assert draft(client, user="groom2_s", subject="groom_s").status_code == 403
     assert draft(client, user="mgr_s", subject="mgr_s").status_code == 403          # nobody reviews themselves
@@ -128,7 +128,7 @@ def test_supervisor_lines_are_set_by_management_and_checked(client, db, lined):
     assert line(client, "mgr_s", "groom2_s", "groom2_s").status_code == 422
     assert line(client, "mgr_s", "ws_s", "trainer_s").json()["detail"]["code"] == "review_changed"   # stale version
     assert line(client, "mgr_s", "ws_s", "trainer_s", version=1).status_code == 200
-    assert draft(client, user="mgr_s", subject="ws_s").status_code == 403   # no longer the supervisor
+    assert draft(client, user="trainer_s", subject="ws_s").status_code == 200   # the new supervisor reviews them
     assert line(client, "mgr_s", "groom_s", "mgr_s", version=1).status_code == 403   # the owner set this line
     listed = {p["user_id"]: p for p in client.get(f"{ROOT}/supervisors", headers=h("mgr_s")).json()["staff"]}
     assert (listed["ws_s"]["supervisor_name"], listed["groom_s"]["can_change"], listed["mgr2_s"]["can_change"],
@@ -136,7 +136,10 @@ def test_supervisor_lines_are_set_by_management_and_checked(client, db, lined):
     assert line(client, "owner_s", "groom_s", "mgr_s", version=1).status_code == 200
     row = db.audit_log.find_one({"action": "staff_supervisor.set", "resource_id": "groom_s", "metadata.supervisor_user_id": "mgr_s"})
     assert row["metadata"]["previous_supervisor_user_id"] == "trainer_s"
-    assert client.get(f"{ROOT}/supervisors", headers=h("trainer_s")).status_code == 403
+    assert draft(client, user="trainer_s", subject="groom_s").status_code == 403   # the old (non-manager) supervisor lost them
+    assert line(client, "mgr_s", "ws_s", "mgr_s", version=2).status_code == 200    # and trainer_s supervises no one now
+    assert client.get(ROOT, headers=h("trainer_s")).status_code == 403
+    assert client.get(f"{ROOT}/capabilities", headers=h("trainer_s")).json()["can_write"] is False
 
 
 def test_a_shared_review_stays_hidden_until_the_supervisor_makes_it_visible(client, db, lined):
@@ -150,7 +153,7 @@ def test_a_shared_review_stays_hidden_until_the_supervisor_makes_it_visible(clie
     assert out["state"] == "shared" and out["visible_to_employee"] is False
     assert client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"] == []          # hidden by default
     assert db.notifications.find_one({"user_id": "groom_s"}) is None
-    assert show(client, out, user="mgr2_s").status_code == 403                                 # not their supervisor
+    assert show(client, out, user="mgr2_s").status_code == 403                                 # a manager, but not the author, owner or admin
     visible = show(client, out).json()
     assert visible["visible_to_employee"] is True and visible["notice"] == "delivered"
     mine = client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"]
@@ -181,13 +184,14 @@ def test_supervisors_see_only_their_peoples_reviews_and_drafts_stay_with_the_aut
     owner_draft = draft(client, user="owner_s").json()
     mgr_review = shared(client, user="mgr_s", subject="ws_s")
     assert {r["id"] for r in client.get(ROOT, headers=h("trainer_s")).json()["reviews"]} == {by_trainer["id"]}
-    assert {r["id"] for r in client.get(ROOT, headers=h("mgr_s")).json()["reviews"]} == {mgr_review["id"]}
+    # A manager reads every shared review of non-manager staff here (C44), never someone else's draft.
+    assert {r["id"] for r in client.get(ROOT, headers=h("mgr_s")).json()["reviews"]} == {by_trainer["id"], mgr_review["id"]}
     assert {r["id"] for r in client.get(ROOT, headers=h("owner_s")).json()["reviews"]} == {
         by_trainer["id"], owner_draft["id"], mgr_review["id"]}
-    assert client.get(ROOT, headers=h("mgr_x")).status_code == 403
+    assert client.get(ROOT, headers=h("mgr_x")).json()["reviews"] == []   # another barn's manager sees none of these
 
 
-@pytest.mark.parametrize("user", ["mgr2_s", "groom_s", "groom2_s", "horse_owner_s", "rider_s"])
+@pytest.mark.parametrize("user", ["groom_s", "groom2_s", "horse_owner_s", "rider_s"])
 def test_no_one_who_supervises_nobody_lists_reviews(client, db, lined, user):
     shared(client)
     assert client.get(ROOT, headers=h(user)).status_code == 403
@@ -246,6 +250,7 @@ def test_former_staff_lose_all_access(client, db, lined):
     assert client.get(f"{ROOT}/mine", headers=h("groom_s")).status_code == 403
     assert [r["id"] for r in client.get(ROOT, headers=h("owner_s")).json()["reviews"]] == [made["id"]]  # stays with the barn
     assert client.get(ROOT, headers=h("trainer_s")).json()["reviews"] == []
+    assert client.get(ROOT, headers=h("mgr2_s")).json()["reviews"] == []                # nor a manager with no line (C44)
     db.users.update_one({"id": "groom_s"}, {"$set": {"role": "groom"}})
     db.users.update_one({"id": "trainer_s"}, {"$set": {"role": "horse_owner"}})         # the supervisor left
     assert client.get(ROOT, headers=h("trainer_s")).status_code == 403
@@ -472,3 +477,45 @@ def test_an_admin_is_a_superior_of_everyone_here(client, db, lined):
     assert client.post(f"{ROOT}/{replacement['id']}/share", headers=h("admin_s"), json={"version": 1}).status_code == 200
     assert line(client, "admin_s", "mgr2_s", "mgr_s").status_code == 200
     assert {r["id"] for r in client.get(ROOT, headers=h("admin_s")).json()["reviews"]} >= {by_admin["id"], replacement["id"]}
+
+
+def test_a_barn_manager_reviews_unassigned_non_manager_staff_in_their_own_barn_only(client, db, lined):
+    # Founder, 2 Nov ~12:59Z (C44): no supervisor line needed for a manager over trainers, grooms and working students.
+    assert line(client, "owner_s", "groom_s", None, version=1).status_code == 200            # the groom has no supervisor
+    for subject in ("groom_s", "groom2_s", "trainer_s", "ws_s"):
+        assert draft(client, user="mgr2_s", subject=subject).status_code == 200, subject
+    assert {p["user_id"] for p in client.get(f"{ROOT}/staff", headers=h("mgr2_s")).json()["staff"]} == {
+        "trainer_s", "groom_s", "groom2_s", "ws_s"}                                           # not the other manager
+    assert draft(client, user="mgr2_s", subject="mgr_s").status_code == 403                  # a manager needs an assignment
+    assert draft(client, user="mgr2_s", subject="owner_s").status_code == 422                # the owner and admins are not reviewed
+    assert draft(client, user="mgr2_s", subject="admin_s").status_code == 422
+    assert draft(client, user="mgr_x", subject="groom_s").status_code == 422                 # not staff of mgr_x's barn
+    assert client.get(f"{ROOT}/capabilities", headers=h("mgr_x")).json()["can_write"] is True
+    assert client.get(f"{ROOT}/staff", headers=h("mgr_x")).json()["staff"] == []
+
+
+def test_a_manager_still_cannot_show_hide_or_replace_someone_elses_review(client, db, lined):
+    by_trainer = shared(client)
+    trainer_draft = draft(client).json()
+    listed = {r["id"]: r for r in client.get(ROOT, headers=h("mgr2_s")).json()["reviews"]}
+    assert by_trainer["id"] in listed and trainer_draft["id"] not in listed
+    assert listed[by_trainer["id"]]["can_set_visibility"] is False
+    assert show(client, by_trainer, user="mgr2_s").status_code == 403
+    assert draft(client, user="mgr2_s", supersedes=by_trainer["id"]).status_code == 403
+    own = shared(client, user="mgr2_s")
+    assert show(client, own, user="mgr2_s").status_code == 200                                # their own review is theirs to show
+    about_peer = shared(client, user="owner_s", subject="mgr_s")                               # a review about the other manager
+    assert about_peer["id"] not in {r["id"] for r in client.get(ROOT, headers=h("mgr2_s")).json()["reviews"]}
+
+
+def test_a_large_barn_never_silently_drops_staff(client, db, on):
+    many = [{"id": f"groom_bulk_{i:03d}", "email": f"groom_bulk_{i:03d}@example.test", "full_name": f"Bulk Groom {i:03d}",
+             "role": "groom", "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"}
+            for i in range(505)]
+    db.users.insert_many(many)
+    listed = {p["user_id"] for p in client.get(f"{ROOT}/staff", headers=h("owner_s")).json()["staff"]}
+    assert {m["id"] for m in many} <= listed                                                 # all 505, past the old 500 cap
+    lines = {p["user_id"] for p in client.get(f"{ROOT}/supervisors", headers=h("owner_s")).json()["staff"]}
+    assert {m["id"] for m in many} <= lines
+    last = shared(client, user="owner_s", subject=many[-1]["id"])                              # a manager's own people, read in full
+    assert last["id"] in {r["id"] for r in client.get(ROOT, headers=h("mgr_s")).json()["reviews"]}
