@@ -672,7 +672,7 @@ def test_a_record_person_who_also_guards_a_minor_co_owner_asks_in_their_own_righ
 
 
 def test_a_payer_on_a_minors_record_who_also_guards_the_minor_still_cannot_ask(client, isolated_app_database,
-                                                                              enabled):
+                                                                              enabled, monkeypatch):
     # An account link on a minor's own owner record is never the owner side (founder B7-5); as the minor's guardian
     # they come back as guardian, which cannot ask while no care scope is named (lead R1).
     db = seed(isolated_app_database)
@@ -682,6 +682,10 @@ def test_a_payer_on_a_minors_record_who_also_guards_the_minor_still_cannot_ask(c
         db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": "vq-rec-kid"}})
         assert ask(client, guard).status_code == 404
         assert db.provider_visit_requests.count_documents({}) == 0
+        # The refusal is the guardian rule, not "nobody": once a care scope is named, the same person may ask.
+        from core import provider_visit_requests as vr
+        monkeypatch.setattr(vr, "GUARDIAN_VISIT_REQUEST_SCOPE", "COMMUNICATION")
+        assert ask(client, guard).status_code == 201
     finally:
         for uid in (kid, guard):
             ROLES.pop(uid, None)
