@@ -277,3 +277,94 @@ def test_direct_late_rechecks_still_work_and_still_refuse_a_disabled_barn(monkey
     with pytest.raises(HTTPException) as refused:
         asyncio.run(gate(dict(STAFF)))
     assert refused.value.status_code == 403
+
+
+def _held(subscription_id="sub_dunning_1"):
+    """A barn that points at its subscription, which starts with no dunning: the real stamping path."""
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id=subscription_id))
+    db.barns.rows.append({"id": "barn-dunning-1", "status": "active", "subscription_id": subscription_id})
+    return db
+
+
+def _at(db, days, status="past_due", sub="sub_dunning_1"):
+    return asyncio.run(dunning.sync_dunning_state(db, subscription_id=sub, status=status, now=START + timedelta(days=days)))
+
+
+def test_an_ended_or_replaced_subscription_leaves_no_past_due_banner(monkeypatch):
+    """Lead follow-up to #940: the barn's stage goes back to none on the same lifts, so the banner goes too."""
+    _fake_stripe(monkeypatch)
+    for switch in ("nonpayment_read_only", ""):
+        monkeypatch.setenv("FINANCE_FEATURES", switch)
+        db = _held()
+        _at(db, 0)
+        _at(db, 20)
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch  # stamped by the sync itself
+        _at(db, 21, "canceled")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE, switch
+        # "unpaid" is still unpaid: the stage stays.
+        db = _held()
+        _at(db, 0)
+        _at(db, 21, "unpaid")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
+        # A new subscription replaces it: the banner goes; a new past-due period stamps it again.
+        db = _held()
+        _at(db, 0)
+        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
+        db.barns.rows[0]["subscription_id"] = "sub_new"
+        _at(db, 22, "active", sub="sub_new")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE, switch
+        _at(db, 40, sub="sub_new")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
+        # The old subscription's cancel arriving late, while the new one holds the barn, changes nothing.
+        _at(db, 41, "canceled")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
+
+
+def test_a_subscription_that_never_paid_does_not_clear_another_still_past_due(monkeypatch):
+    """#955 review: a re-subscribe left incomplete_expired (it held the barn's pointer, never paid, was
+    never past due) must not reset the stage of the subscription that still is."""
+    _fake_stripe(monkeypatch)
+    for switch in ("nonpayment_read_only", ""):
+        monkeypatch.setenv("FINANCE_FEATURES", switch)
+        db = _held()
+        _at(db, 0)
+        _at(db, 20)
+        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_try", status="incomplete"))
+        db.barns.rows[0].update({"subscription_id": None, "last_inactive_subscription_id": "sub_try"})
+        _at(db, 21, "incomplete_expired", sub="sub_try")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
+
+
+def test_a_barn_pointing_at_another_subscription_is_not_lifted(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)
+    db.barns.rows[0]["subscription_id"] = "someone-elses-plan"
+    _at(db, 62, "canceled")
+    barn = db.barns.rows[0]
+    assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_RESTRICTED, True, True)
+
+
+def test_a_restricted_barn_keeps_its_stage_while_switched_off(monkeypatch):
+    _fake_stripe(monkeypatch)
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)  # restricted and read-only while switched on
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _at(db, 62, "canceled")
+    barn = db.barns.rows[0]
+    # The day-60 restriction stays (switched off), with the stage that explains it; the leftover
+    # read-only flag is cleared.
+    assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_RESTRICTED, True, False)
+    # Switched on, the restricted barn is lifted completely.
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)
+    _at(db, 62, "canceled")
+    barn = db.barns.rows[0]
+    assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_NONE, False, False)
