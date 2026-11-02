@@ -103,6 +103,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Hands lesson package purchases whose credits have expired to Finance's apply_expiry (forfeit, or "
             "held as refund due for the trainer to confirm); no-op unless TRAINING_FEATURES names packages.",
             "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 10 min warm-up"),
+    JobSpec("payment_recovery", "_payment_recovery_loop", "DISABLE_PAYMENT_RECOVERY", True,
+            "Reminds the payer on days 1, 4 and 10 after a failed or returned barn-invoice payment while it is "
+            "still owed; no-op unless FINANCE_FEATURES names payment_recovery.",
+            "Finance owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 12 min warm-up"),
     JobSpec("provider_succession_handover", "_provider_succession_handover_loop",
             "DISABLE_PROVIDER_SUCCESSION_HANDOVER", True,
             "Ends each departing provider's own grants once their handover date has come (FF-46-R009 C.4); "

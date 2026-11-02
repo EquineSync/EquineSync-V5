@@ -1,6 +1,6 @@
 # EquineSync typography
 
-The current decision is [FD-2026-10-31-01](FOUNDER_DECISIONS_2026-10-31.md): **Bodoni Moda** for spacious marketing display at 28px and above; **Libre Bodoni** for the wordmark and all other display roles; **Source Sans 3** for reading, interaction and operational information, carried forward unchanged from [FD-2026-10-19-01](FOUNDER_DECISIONS_2026-10-19.md). FD-2026-10-19-01's non-font controls remain in force, and its [exact Founder directive](founder_directives/FD-2026-10-19-01_TYPOGRAPHY.md) still governs their scope and acceptance. The [brand guide](BRAND_AND_LOGO_GUIDE.md) retains palette, horse-mark and identity guidance.
+The current decision is [FD-2026-10-31-01](FOUNDER_DECISIONS_2026-10-31.md), as amended for the hero role by [FD-2026-11-02-01](FOUNDER_DECISIONS_2026-11-02.md): **Libre Bodoni** for the wordmark and every display role including the marketing hero; **Bodoni Moda** remains the approved spacious-display face at 28px and above but is currently assigned to no role; **Source Sans 3** for reading, interaction and operational information, carried forward unchanged from [FD-2026-10-19-01](FOUNDER_DECISIONS_2026-10-19.md). FD-2026-10-19-01's non-font controls remain in force, and its [exact Founder directive](founder_directives/FD-2026-10-19-01_TYPOGRAPHY.md) still governs their scope and acceptance. The [brand guide](BRAND_AND_LOGO_GUIDE.md) retains palette, horse-mark and identity guidance.
 
 **Delivery status:** This branch introduces the independent typography foundation plus the specifically released sign-in typography/responsive layout in `Login.jsx`. Bounded local checks and remaining work are recorded in the implementation handoff. Other component/page migration and independent output renderers remain open and depend on G3's exact file handovers. Existing `.font-display` consumers are not automatically approved merely because the family token changes. Actual native-shell verification, full visual acceptance and deployment are not established by this document.
 
@@ -8,8 +8,9 @@ The current decision is [FD-2026-10-31-01](FOUNDER_DECISIONS_2026-10-31.md): **B
 
 | Role | Family / upright weight | Use |
 | --- | --- | --- |
-| Marketing hero | Bodoni Moda 500 | Spacious marketing display, normally at least 28px. **Never** on operational screens, interface text or email |
-| Headline accent | Bodoni Moda italic | One phrase per headline, in Smoky Lilac `#B8AECF`. **Dark surfaces only** |
+| Marketing hero | Libre Bodoni 600 | Landing hero and marketing section headings (FD-2026-11-02-01) |
+| Spacious marketing display | Bodoni Moda 500 | Approved but **currently unassigned**. At least 28px, and never on operational screens, interface text or email. Set `font-optical-sizing: none` if it returns at hero sizes |
+| Headline accent | Libre Bodoni italic | One phrase per headline, in Smoky Lilac `#B8AECF`. Inherits the headline's family. **Dark surfaces only** |
 | Wordmark | Libre Bodoni 600 | Exact `EquineSync`; preserve capital E/S, no hyphen or transform. Libre Bodoni at every breakpoint: the wordmark is 24px on narrow screens, below Bodoni Moda's 28px floor |
 | Prominent heading | Libre Bodoni 600 | Selected marketing or major page headings needing stronger hierarchy |
 | Major page/section title | Libre Bodoni 600 | Major visual hierarchy, with semantic heading order preserved |
@@ -25,7 +26,7 @@ Keep quantities, dates, times, doses, balances and other operational values in S
 Tokens live in `frontend/src/index.css`; Tailwind's `hero`, `display` and `sans` family aliases live in `frontend/tailwind.config.js`.
 
 ```css
---font-hero: 'Bodoni Moda', Didot, Georgia, 'Times New Roman', serif;
+--font-hero: 'Bodoni Moda', Didot, Georgia, 'Times New Roman', serif;  /* no current consumer */
 --font-display: 'Libre Bodoni', Didot, Georgia, 'Times New Roman', serif;
 --font-interface: 'Source Sans 3', 'Segoe UI', Arial, sans-serif;
 --font-weight-regular: 400;
@@ -37,8 +38,8 @@ At a 16px root size, the semantic defaults are:
 
 | Class | Family / weight | Narrow / desktop size | Role |
 | --- | --- | --- | --- |
-| `.es-hero` | Bodoni Moda 500 | Set by utilities | Marketing hero; `-0.01em` tracking, 1.05 line height. Size comes from the page |
-| `.es-hero-accent` | Bodoni Moda italic | Inherits | One accent phrase, Smoky Lilac. Dark surfaces only |
+| `.es-hero` | Libre Bodoni 600 | Set by utilities | Marketing hero; `-0.01em` tracking, 1.05 line height. Size comes from the page. Do not add a `font-*` weight utility: it would override the role's 600 |
+| `.es-hero-accent` | Libre Bodoni italic | Inherits | One accent phrase, Smoky Lilac. Dark surfaces only |
 | `.es-wordmark` | Libre Bodoni 600 | 24px / 28px | Compact shared logo; `-0.02em` tracking, 1.2 line height |
 | `.es-tagline` | Source Sans 3 500 | 14px / 14px | Compact tagline; normal spacing, 1.5 line height |
 | `.es-display` | Libre Bodoni 600 | 32px / 48px | Spacious display |

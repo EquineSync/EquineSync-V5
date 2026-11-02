@@ -44,7 +44,13 @@ const loadMessaging = async () => {
   }
 };
 
+// Set from the moment a sign-out starts disabling push until the next
+// registration: a token the plugin hands over meanwhile (deleteToken can
+// prompt a fresh one) must not re-enable push for the person signing out.
+let signedOutOfPush = false;
+
 export const registerNativePush = async () => {
+  signedOutOfPush = false;
   const messagingModule = await loadMessaging();
   const messaging = messagingModule ? messagingModule.FirebaseMessaging : null;
   if (!messaging) return { registered: false, reason: "not_native" };
@@ -95,7 +101,7 @@ const ensureTokenListener = async (messaging) => {
   if (tokenListenerHandle) return;
   tokenListenerHandle = await messaging.addListener("tokenReceived", async (event) => {
     const token = event?.token;
-    if (!token || token === lastPostedToken) return;
+    if (signedOutOfPush || !token || token === lastPostedToken) return;
     try {
       await postPushToken(token, "granted");
       lastPostedToken = token;
@@ -105,11 +111,21 @@ const ensureTokenListener = async (messaging) => {
   });
 };
 
+const DISABLE_TIMEOUT_MS = 10000;
+const withTimeout = (promise, ms) => {
+  let timer;
+  const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("push disable timed out")), ms); });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+};
+
 export const disableNativePush = async () => {
   if (!isNativeShell()) return { disabled: false, reason: "not_native" };
+  signedOutOfPush = true;
+  lastPostedToken = null;
   try {
     // F-37-1: name this device so the other phones keep their tokens.
-    const { data } = await api.post("/notifications/push-token/disable", { device_id: deviceId() });
+    // A stalled connection must not hold sign-out open: give up after 10 s.
+    const { data } = await withTimeout(api.post("/notifications/push-token/disable", { device_id: deviceId() }), DISABLE_TIMEOUT_MS);
     const messaging = await loadMessaging();
     if (messaging && typeof messaging.deleteToken === "function") {
       try { await messaging.deleteToken(); } catch { /* token already gone */ }
