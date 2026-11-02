@@ -77,12 +77,12 @@ def test_a_retry_lands_once_and_a_reused_id_is_refused(client, isolated_app_data
     assert reused.status_code == 409 and _horse(db)["training_goals"] == "flat"
 
 
-def test_after_a_to_b_to_a_an_interrupted_edit_is_not_applied_again(client, isolated_app_database):
+def test_after_a_to_b_to_a_a_retried_edit_is_not_applied_again(client, isolated_app_database):
+    # The receipt is settled in the same commit as the edit, so a retry after a lost response answers from it,
+    # whatever happened to the horse meanwhile.
     db = isolated_app_database
     _seed(db)
     assert _edit(client, OWNER, "req-r1-000001", {"color": "brown"}, color="bay").status_code == 200
-    # As if the first attempt stopped before its receipt was settled.
-    db[hpw.RECEIPTS].update_one({"_id": "req-r1-000001"}, {"$set": {"status": hpw.PENDING}})
     assert _edit(client, MANAGER, "req-u2-000001", {"color": "bay"}, color="brown").status_code == 200  # back to A
     retry = _edit(client, OWNER, "req-r1-000001", {"color": "brown"}, color="bay")
     assert retry.status_code == 200, retry.text
@@ -142,3 +142,20 @@ def test_the_write_controls_are_checked_and_the_legacy_path_holds(client, isolat
     assert client.patch(URL, headers=_headers(*OWNER), json={"color": "bay", "request_id": "req-nobase-001"}).status_code == 422
     assert client.patch(URL, headers=_headers(*OWNER), json={"color": "chestnut"}).status_code == 200
     assert (_horse(db)["color"], _horse(db)[hpw.VERSION_FIELD]) == ("chestnut", 1)
+
+
+def test_a_receipt_index_that_cannot_be_made_never_fails_an_edit(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    db.drop_collection(hpw.RECEIPTS)   # cleanup keeps indexes; start from an index made with other options
+    db[hpw.RECEIPTS].create_index("created_at", expireAfterSeconds=5, name="an_older_ttl")
+    monkeypatch.setattr(hpw, "_indexed", False)
+    assert _edit(client, OWNER, "req-idx-00001", {"color": "brown"}, color="bay").status_code == 200
+
+
+def test_a_number_read_as_12_matches_12_0_and_a_change_still_lands(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, age=12.0)
+    out = _edit(client, OWNER, "req-age-00001", {"age": 12}, age=13)
+    assert out.status_code == 200, out.text
+    assert _horse(db)["age"] == 13
