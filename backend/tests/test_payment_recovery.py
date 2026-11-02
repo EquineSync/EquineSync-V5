@@ -50,7 +50,7 @@ async def _notices(db):
     return await db.notifications.find({"event_type": "invoice.payment_recovery_reminder"}, {"_id": 0}).sort("created_at", 1).to_list(20)
 
 
-def test_switched_off_nothing_is_sent(monkeypatch):
+def test_switched_off_nothing_is_sent(_require_mongo, monkeypatch):
     async def run(db):
         await db.invoices.insert_one(_returned())
         assert (await R.sweep(db, now=FAILED + timedelta(days=4)))["sent"] == 0
@@ -58,7 +58,7 @@ def test_switched_off_nothing_is_sent(monkeypatch):
     _scenario(run, monkeypatch, on=False)
 
 
-def test_reminders_go_out_on_days_one_four_and_ten_and_then_stop(monkeypatch):
+def test_reminders_go_out_on_days_one_four_and_ten_and_then_stop(_require_mongo, monkeypatch):
     async def run(db):
         await db.invoices.insert_one(_returned())
         for days, sent in ((0, 0), (1, 1), (1, 0), (3, 0), (4, 1), (9, 0), (10, 1), (11, 0), (30, 0)):
@@ -68,14 +68,15 @@ def test_reminders_go_out_on_days_one_four_and_ten_and_then_stop(monkeypatch):
         assert {n["user_id"] for n in notes} == {"payer"} and notes[0]["link"] == "/billing/invoices/invoice"
         # Held for the barn's reconciliation: the payer is not told to pay where they cannot.
         assert notes[0]["summary"] == ("Your payment for barn invoice INV-7 was returned unpaid on 2026-11-01. "
-                                       "$100.00 is still owed. The barn will confirm how to pay it.")
+                                       "$100.00 is still owed. A $25.00 returned-payment fee is also due. "
+                                       "The barn will confirm how to pay it.")
         assert "fraud" not in " ".join(n["summary"].lower() for n in notes)
         state = (await db.invoices.find_one({"id": "invoice"}))[R.STATE]
         assert (state["failure_at"], state["sent"]) == (FAILED_AT, [1, 4, 10])
     _scenario(run, monkeypatch)
 
 
-def test_after_downtime_only_the_latest_due_reminder_is_sent(monkeypatch):
+def test_after_downtime_only_the_latest_due_reminder_is_sent(_require_mongo, monkeypatch):
     async def run(db):
         await db.invoices.insert_one(_returned())
         assert (await R.sweep(db, now=FAILED + timedelta(days=6)))["sent"] == 1   # day 4's, not day 1's as well
@@ -84,7 +85,7 @@ def test_after_downtime_only_the_latest_due_reminder_is_sent(monkeypatch):
     _scenario(run, monkeypatch)
 
 
-def test_a_payable_invoice_points_to_billing(monkeypatch):
+def test_a_payable_invoice_points_to_billing(_require_mongo, monkeypatch):
     async def run(db):
         await db.invoices.insert_one(_payable())
         assert (await R.sweep(db, now=FAILED + timedelta(days=1, hours=1)))["sent"] == 1
@@ -93,21 +94,25 @@ def test_a_payable_invoice_points_to_billing(monkeypatch):
     _scenario(run, monkeypatch)
 
 
-def test_nothing_while_a_new_payment_is_pending_nor_once_nothing_is_owed(monkeypatch):
+def test_nothing_while_a_new_payment_is_pending_nor_once_nothing_is_owed(_require_mongo, monkeypatch):
     async def run(db):
         await db.invoices.insert_many([
             _returned(id="pending", settlement_status="processing"),               # a new bank transfer in flight
             _returned(id="paid", status="paid"),                                    # no longer open
-            _returned(id="minor", owner_id="kid"),                                  # never a minor account
+            _returned(id="teen", owner_id="teen"),                                  # never a minor account,
+            _returned(id="child", owner_id="child"),                                # whatever its minor status,
+            _returned(id="unsure", owner_id="unsure"),                              # nor one whose age is unknown
         ])
-        await db.users.insert_one({"id": "kid", "role": "rider", "minor_status": "minor"})
+        await db.users.insert_many([{"id": "teen", "role": "rider", "minor_status": "minor_13_to_17"},
+                                    {"id": "child", "role": "rider", "minor_status": "under_13"},
+                                    {"id": "unsure", "role": "rider", "minor_status": "unknown"}])
         counts = await R.sweep(db, now=FAILED + timedelta(days=1, hours=1))
         assert (counts["sent"], counts["skipped_pending"]) == (0, 1)
         assert await _notices(db) == []
     _scenario(run, monkeypatch)
 
 
-def test_a_later_failure_starts_its_own_schedule(monkeypatch):
+def test_a_later_failure_starts_its_own_schedule(_require_mongo, monkeypatch):
     async def run(db):
         await db.invoices.insert_one(_returned())
         assert (await R.sweep(db, now=FAILED + timedelta(days=1, hours=1)))["sent"] == 1
@@ -120,9 +125,19 @@ def test_a_later_failure_starts_its_own_schedule(monkeypatch):
     _scenario(run, monkeypatch)
 
 
+def test_a_failure_long_past_gets_no_late_reminder_when_the_switch_comes_on(_require_mongo, monkeypatch):
+    async def run(db):
+        await db.invoices.insert_one(_returned())
+        counts = await R.sweep(db, now=FAILED + timedelta(days=60))
+        assert (counts["sent"], counts["not_due"]) == (0, 1) and await _notices(db) == []
+    _scenario(run, monkeypatch)
+
+
 def test_the_steps_and_the_due_step_rule():
     assert R.STEPS == (1, 4, 10)
     assert R.due_step(FAILED, FAILED + timedelta(hours=23), []) is None
     assert R.due_step(FAILED, FAILED + timedelta(days=4), [1]) == 4
     assert R.due_step(FAILED, FAILED + timedelta(days=4), [1, 4]) is None
-    assert R.due_step(FAILED, FAILED + timedelta(days=20), []) == 10
+    assert R.due_step(FAILED, FAILED + timedelta(days=12), []) == 10
+    assert R.due_step(FAILED, FAILED + timedelta(days=13), []) is None  # past its window
+    assert R.due_step(FAILED, FAILED + timedelta(days=7), [1]) is None   # day 4's window closed, day 10's not open
