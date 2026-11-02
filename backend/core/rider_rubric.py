@@ -155,9 +155,12 @@ def rubric(row: Dict[str, Any]) -> Dict[str, Any]:
         out.append({"key": discipline["key"], "label": discipline["label"], "levels": levels,
                     **({"requires_achieved": list(discipline["requires"])} if discipline.get("requires") else {})})
     return {"rubric_version": RUBRIC_VERSION, "settings_version": row.get("version", 0), "ratings": list(RATINGS),
-            "achieved_rule": "Every criterion Secure in two assessments on different days.",
-            "eventing_rule": "Eventing level N needs Dressage, Jumping and Cross-country each achieved at level N or above, "
-                             "plus the event-craft criteria at level N.",
+            "achieved_rule": "A skill is Achieved when it is rated Secure on one assessment. A level is Achieved when "
+                             "every skill is Achieved.",
+            "mastered_rule": "A skill is Mastered when it is rated Secure on two assessments on different days; two on "
+                             "the same day count once. A level is Mastered when every skill is Mastered.",
+            "eventing_rule": "Eventing level N needs Dressage, Jumping and Cross-country each Achieved (or Mastered) at "
+                             "level N or above, plus the event-craft skills at level N.",
             "orientation_only": "Levels are EquineSync's own and are not the certifications of any riding body.",
             "disciplines": out}
 
