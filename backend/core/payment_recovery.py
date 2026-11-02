@@ -1,0 +1,134 @@
+"""Failed-payment recovery reminders (FF-34-R006; founder, 2 Nov 2026, lead session 07:21Z).
+
+After a payment on a barn invoice fails or comes back (a returned bank transfer or a failed
+asynchronous payment, both recorded as ``payment_returned_at``), the payer is reminded three times:
+on days 1, 4 and 10 after the failure. The return handler already tells them on the day itself.
+
+* A reminder is sent once per step, keyed by invoice, failure time and step. A later failure starts
+  its own schedule.
+* After downtime only the latest step that is due is sent; earlier missed steps are skipped, not
+  sent in a burst.
+* Reminders stop once nothing is owed or the invoice is no longer open. While a new payment is
+  pending the tick is skipped (no new payment is taken while an earlier one is pending: the
+  invoice projection's ``pending_settlement`` and ``pending_confirmation`` holds).
+* The wording follows the invoice's current projection: payable, it points to Billing; held (a
+  returned-payment fee still to be reconciled), it says the barn will confirm how to pay.
+* Never a minor account; never the reason for the failure beyond "returned unpaid".
+
+Dormant: a no-op unless ``FINANCE_FEATURES`` names ``payment_recovery``.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+from core.finance_features import PAYMENT_RECOVERY, enabled as finance_enabled
+
+logger = logging.getLogger(__name__)
+
+STEPS = (1, 4, 10)
+STATE = "payment_recovery_reminders"
+OPEN = ("open", "overdue")
+PENDING = ("processing", "awaiting_authorization")
+
+
+def enabled() -> bool:
+    return finance_enabled(PAYMENT_RECOVERY)
+
+
+def _parse(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def due_step(failure_at: datetime, now: datetime, sent) -> Optional[int]:
+    """The latest step whose day has come and that has not been sent, or None."""
+    days = (now - failure_at).days
+    due = [step for step in STEPS if step <= days and step not in (sent or [])]
+    return max(due) if due else None
+
+
+def owed_cents(invoice: Dict[str, Any], projection: Dict[str, Any]) -> Optional[int]:
+    """What is still owed. A held invoice with no allocation ledger (an older one) projects no
+    remaining amount; it has no allocations, so its whole total is owed."""
+    remaining = projection.get("remaining_service_amount_cents")
+    if isinstance(remaining, int):
+        return remaining
+    if projection.get("state") == "returned_payment" and not invoice.get("financial_ledger"):
+        from core.billing_projection import cents
+        try:
+            return cents(invoice.get("total"))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _summary(invoice: Dict[str, Any], projection: Dict[str, Any], failure_at: datetime, owed_cents_: int) -> str:
+    label = invoice.get("invoice_number") or invoice["id"]
+    owed = owed_cents_ / 100
+    when = failure_at.date().isoformat()
+    then = ("You can pay it from Billing." if projection.get("collectable")
+            else "The barn will confirm how to pay it.")
+    return f"Your payment for barn invoice {label} was returned unpaid on {when}. ${owed:,.2f} is still owed. {then}"
+
+
+async def sweep(db, *, now: Optional[datetime] = None) -> Dict[str, int]:
+    """One pass. Counts: sent, not_due, skipped_pending, finished, failed."""
+    counts = {"sent": 0, "not_due": 0, "skipped_pending": 0, "finished": 0, "failed": 0}
+    if not enabled():
+        return counts
+    from core.billing_projection import enrich_invoices
+    now = now or datetime.now(timezone.utc)
+    cursor = db.invoices.find({"payment_returned_at": {"$type": "string"}, "status": {"$in": list(OPEN)}},
+                              {"_id": 0})
+    async for invoice in cursor:
+        try:
+            counts[await _remind(db, invoice, now, enrich_invoices)] += 1
+        except Exception:
+            logger.exception("payment recovery: invoice %s failed", invoice.get("id"))
+            counts["failed"] += 1
+    return counts
+
+
+async def _remind(db, invoice: Dict[str, Any], now: datetime, enrich) -> str:
+    failure_raw = invoice["payment_returned_at"]
+    failure_at = _parse(failure_raw)
+    state = invoice.get(STATE) if isinstance(invoice.get(STATE), dict) else {}
+    sent = state.get("sent") if state.get("failure_at") == failure_raw else []
+    if failure_at is None or len(sent or []) >= len(STEPS) or set(sent or []) >= set(STEPS):
+        return "finished"
+    if invoice.get("settlement_status") in PENDING or invoice.get("payment_pending"):
+        return "skipped_pending"
+    [projected] = await enrich(db, [dict(invoice)])
+    projection = projected.get("financial_projection") or {}
+    if projection.get("state") in {"pending_settlement", "pending_confirmation"}:
+        return "skipped_pending"
+    owed = owed_cents(invoice, projection)
+    if not isinstance(owed, int) or owed <= 0:
+        return "finished"
+    step = due_step(failure_at, now, sent)
+    if step is None:
+        return "not_due"
+    payer = await db.users.find_one({"id": invoice.get("owner_id")}, {"_id": 0, "id": 1, "minor_status": 1})
+    if not payer or payer.get("minor_status") == "minor":
+        return "finished"
+    notice_id = f"payrecovery-{invoice['id']}-{failure_raw}-{step}"
+    at = now.isoformat()
+    await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": {
+        "id": notice_id, "user_id": payer["id"], "event_id": invoice["id"],
+        "event_type": "invoice.payment_recovery_reminder", "category": "billing",
+        "title": "A returned payment is still owed", "summary": _summary(invoice, projection, failure_at, owed),
+        "link": f"/billing/invoices/{invoice['id']}", "link_label": "View invoice", "task_id": None,
+        "subject_horse_ids": [invoice["horse_id"]] if invoice.get("horse_id") else [],
+        "occurred_at": at, "read_at": None, "created_at": at}}, upsert=True)
+    # Steps up to this one are done: an earlier missed step is skipped, never sent late.
+    done = sorted({*(sent or []), *(s for s in STEPS if s <= step)})
+    await db.invoices.update_one({"id": invoice["id"], "payment_returned_at": failure_raw},
+                                 {"$set": {STATE: {"failure_at": failure_raw, "sent": done, "last_sent_at": at}}})
+    return "sent"
