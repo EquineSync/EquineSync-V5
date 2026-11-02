@@ -376,7 +376,7 @@ def test_a_refused_resend_withdraws_nothing_and_a_field_providers_never_see_need
         old = await mdb.provider_visit_requests.find_one({"id": sent.json()["request"]["id"]})
         assert old["status"] == "open" and await mdb.provider_visit_requests.count_documents({}) == 1
         row = await mdb.care_group_visits.find_one({"id": gid})
-        assert row["pending_send"] is None   # the refused send left no reservation behind
+        assert row["pending_send"] is None and row["version"] == version + 2   # nothing left, version unmoved
         back = await as_(MANAGER, "patch", f"/api/care/group-visits/{gid}",
                          json={"timing": BODY["timing"], "expected_version": row["version"]})
         assert back.json()["group_visit"]["resend_needed"] is False   # undone: matches what was sent
@@ -467,6 +467,14 @@ def test_a_record_that_keeps_losing_withdraws_the_request_or_keeps_a_visit_plann
         assert row["status"] == "draft" and row["pending_send"] is None
         assert row["history"][-1]["action"] == "send_taken_back"
         assert (await mdb.provider_visit_requests.find_one({"source.id": gid}))["status"] == "withdrawn"
+        # The taken-back number is never reused, so a changed group still sends (no operation-id wedge).
+        monkeypatch.setattr(gv, "_write", real)
+        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h2", json={})
+        ok = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        assert ok.status_code == 200, ok.text
+        assert (await mdb.provider_visit_requests.find_one({"id": ok.json()["request"]["id"]}))["operation_id"] \
+            == f"cgv-{gid}-v2"
+        monkeypatch.setattr(gv, "_write", always_loses)
         # The provider accepts before Care can withdraw it: the visit is kept, never reported as withdrawn.
         from core import provider_visit_requests as pvr
         other = await _group(as_, "gv-h2", key="planned")
@@ -500,6 +508,29 @@ def test_an_earlier_version_planned_between_create_and_withdraw_takes_the_new_on
         assert second["status"] == "withdrawn"
         row = await mdb.care_group_visits.find_one({"id": gid})
         assert row["request_id"] == first.json()["request"]["id"] and row["pending_send"] is None
+    run(db, steps)
+
+
+def test_a_send_stopped_before_its_request_id_was_kept_waits_for_a_manager_providers_will_answer(on, db,
+                                                                                                monkeypatch):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h3")   # only the other manager's own horse
+
+        async def restart(*_a, **_k):
+            raise RuntimeError("worker restarted")
+        monkeypatch.setattr(gv, "_note_request", restart)
+        with pytest.raises(RuntimeError):
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        monkeypatch.undo()
+        monkeypatch.setenv(gv.ENV, "1")
+        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+        # Providers refuses that manager's replay (their own horse): the reservation stays, nothing is cancelled.
+        r = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "group_visit_send_unsettled"
+        assert (await mdb.care_group_visits.find_one({"id": gid}))["pending_send"]["version"] == 1
+        done = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/cancel", json={})
+        assert done.status_code == 200 and done.json()["group_visit"]["status"] == "cancelled"
+        assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 0
     run(db, steps)
 
 
