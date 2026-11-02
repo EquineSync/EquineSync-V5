@@ -754,15 +754,18 @@ async def _dispatch_event(db, event: dict, mailer):
                     not await oue.each_email_taken(db, event["id"], uid, event.get("barn_id")):
                 # A later pass (after a hold) no longer emails this reader and none was taken.
                 await db.task_events.update_one({"id": event["id"]}, {"$pull": {oue.EACH_EMAILED: uid}})
+        delivered_now = False
         if inbox_ok and not event.get("inbox_delivered_at"):
             await _deliver_inbox(db, uid, event)
             channels_used.append("inbox")
-        if et == "message.received":
-            # FF-28-R009: recorded once the bell is written (or turned off), and
-            # never allowed to stop the other readers' notices.
+            delivered_now = True
+        if et == "message.received" and (delivered_now or not inbox_ok):
+            # FF-28-R009: "notified" only for a bell written in this pass, "turned
+            # off" only when their settings said so (a re-dispatch after the bells
+            # went out records nothing), and never allowed to stop other readers'.
             try:
                 from core import message_outcomes
-                await message_outcomes.record_notice(db, (event.get("payload_snapshot") or {}).get("message_id"), uid, bool(inbox_ok))
+                await message_outcomes.record_notice(db, (event.get("payload_snapshot") or {}).get("message_id"), uid, delivered_now)
             except Exception:
                 logger.exception("message notice outcome not recorded for event=%s", event.get("id"))
         if email_ok:
@@ -999,6 +1002,8 @@ async def start_dispatcher(db, mailer=None):
 async def ensure_indexes(db):
     await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
     await db.notifications.create_index([("user_id", 1), ("read_at", 1)])
+    # FF-28-R009: a message's recipient outcomes are read by message (core/message_outcomes).
+    await db["message_recipient_outcomes"].create_index([("message_id", 1)])
     await db.notification_preferences.create_index([("user_id", 1)], unique=True)
     await db[PUSH_TOKEN_COLLECTION].create_index(
         [("user_id", 1), ("token_hash", 1)],

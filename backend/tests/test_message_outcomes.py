@@ -264,6 +264,68 @@ def test_only_the_sender_and_the_barns_management_read_outcomes(on_mongo, who, m
     on_mongo(scenario)
 
 
+async def add_dad(db):
+    await db.users.insert_one({"id": "dad", "role": "parent", "barn_id": BARN, "full_name": "Dad", "email": "dad@example.invalid",
+                               "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    await db.account_memberships.insert_one({"id": "member-dad", "user_id": "dad", "account_id": BARN, "barn_id": BARN,
+                                             "account_type": "facility", "role": "parent", "role_status": "active",
+                                             "membership_status": "active"})
+
+
+def test_a_guardian_withheld_by_an_open_protected_report_gets_no_outcome_even_as_addressee(on_mongo):
+    """HLF-115: an open report about Dad naming the teen withholds him from the
+    teen's messages. Even while the message still names him as addressee (the
+    source fix is its own PR), he gets no record, so management's view cannot
+    hint at the report."""
+    async def scenario(db, get):
+        from core.safeguarding import REPORT_OPEN, REPORTS_COLLECTION
+        await add_dad(db)
+        await db.student_profiles.insert_one({"id": "sp-teen", "barn_id": BARN, "user_id": "teen", "minor_status": "minor_13_to_17"})
+        for gid in ("mom", "dad"):
+            await db.guardian_links.insert_one({"id": f"gl-teen-{gid}", "barn_id": BARN, "student_profile_id": "sp-teen",
+                                                "guardian_user_id": gid, "status": "active", "authority_scopes": ["COMMUNICATION"],
+                                                "version": 1})
+        await db[REPORTS_COLLECTION].insert_one({"id": "rep-1", "barn_id": BARN, "student_profile_id": "sp-teen", "about_user_id": "dad",
+                                                 "status": REPORT_OPEN, "guardian_notice_exception": True})
+        await send(db, "m-withheld", to_user_id="dad", participant_user_ids=["teen", "mom", "dad"], guardian_user_ids=["mom", "dad"],
+                   student_profile_id="sp-teen")
+        stored = await db.messages.find_one({"id": "m-withheld"}, {"_id": 0})
+        assert stored["minor_recipient_policy"]["guardian_notice_exceptions"] == ["dad"]
+        assert await db[outcomes.COLLECTION].find_one({"_id": outcomes.outcome_key("m-withheld", "dad")}) is None
+        names = [r["name"] for r in (await get(MANAGER, "m-withheld")).json()["recipients"]]
+        assert "Dad" not in names and "Mom" in names
+    on_mongo(scenario)
+
+
+def test_the_send_and_its_bells_survive_when_outcomes_cannot_be_recorded(on_mongo, monkeypatch):
+    async def scenario(db, get):
+        async def broken(*args, **kwargs):
+            raise RuntimeError("outcome store down")
+        monkeypatch.setattr(outcomes, "record_send", broken)
+        sent = await send(db, "m-survive", to_user_id="owner", participant_user_ids=["owner", "groom"])
+        assert sent["id"] == "m-survive" and await db.messages.count_documents({"id": "m-survive"}) == 1
+        bells = await db.notifications.find({}, {"_id": 0, "user_id": 1}).to_list(None)
+        assert sorted(b["user_id"] for b in bells) == ["groom", "owner"]
+        view = (await get(TRAINER, "m-survive")).json()
+        assert view["recorded"] is False                                  # truthfully: nothing was recorded
+    on_mongo(scenario)
+
+
+def test_a_re_dispatch_after_the_bells_went_out_records_no_notice(on_mongo):
+    async def scenario(db, get):
+        import notifications as N
+        from core import message_notices
+        await send(db, "m-again", to_user_id="owner", participant_user_ids=["owner"])
+        key = outcomes.outcome_key("m-again", "owner")
+        await db[outcomes.COLLECTION].update_one({"_id": key}, {"$unset": {"notice": ""}})
+        event = await db.task_events.find_one({"id": message_notices.event_id("m-again")}, {"_id": 0})
+        assert event.get("inbox_delivered_at") or event.get("dispatched_at")
+        await N._dispatch_event(db, {**event, "inbox_delivered_at": event.get("inbox_delivered_at") or event["dispatched_at"]}, None)
+        assert "notice" not in await db[outcomes.COLLECTION].find_one({"_id": key})   # no bell written in that pass, nothing claimed
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 1
+    on_mongo(scenario)
+
+
 def test_a_message_sent_before_outcomes_were_recorded_says_so(on_mongo):
     async def scenario(db, get):
         await db.messages.insert_one({"id": "m-old", "barn_id": BARN, "from_user_id": TRAINER["id"], "to_user_id": "owner",

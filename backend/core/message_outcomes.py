@@ -95,9 +95,13 @@ async def record_send(db, message: Dict[str, Any], readers: Iterable[str]) -> in
     policy = message.get("minor_recipient_policy") or {}
     held_from = [str(u) for u in (policy.get("held_from_user_ids") or []) if u]
     guardian_copies = {str(u) for u in (policy.get("guardian_copies_added") or []) if u}
+    # HLF-115: a guardian withheld by an open protected report about the student
+    # gets no record, wherever the message still names them: a row (even
+    # "may not be able to read it") would hint at the report.
+    withheld = {str(u) for u in (policy.get("guardian_notice_exceptions") or []) if u}
     written = 0
     for uid in list(dict.fromkeys([*named, *held_from])):
-        if uid == str(message.get("from_user_id") or ""):
+        if uid == str(message.get("from_user_id") or "") or uid in withheld:
             continue
         in_app = "available" if uid in admitted else ("guardian_instead" if uid in held_from else "not_available")
         doc = {"_id": outcome_key(message["id"], uid), "message_id": message["id"], "barn_id": message.get("barn_id"),
