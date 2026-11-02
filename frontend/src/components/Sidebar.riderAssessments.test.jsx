@@ -40,14 +40,50 @@ test.each(["admin", "barn_owner", "barn_manager", "trainer"])("%s sees Rider ass
   expect(links[links.indexOf("/training") + 1]).toBe("/rider-assessments");
 });
 
-test("with the switch off there is no entry, and the rubric is asked once", async () => {
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+test("with the switch off there is no entry, and a remount (the phone drawer) does not ask again", async () => {
   mockActor = { id: "synthetic-trainer", role: "trainer", barn_id: "barn" };
   serve(null);
+  const first = draw();
+  await waitFor(() => expect(asked()).toBe(1));
+  await settle();
+  first.unmount();
   draw();
   openMenu();
-  await waitFor(() => expect(asked()).toBe(1));
+  await settle();
   await screen.findByRole("link", { name: "Training Log" });
   expect(screen.queryByRole("link", { name: "Rider assessments" })).not.toBeInTheDocument();
+  expect(asked()).toBe(1);
+});
+
+test("a server error is asked again on the next mount", async () => {
+  mockActor = { id: "synthetic-trainer", role: "trainer", barn_id: "barn" };
+  api.get.mockImplementation((url) => (url === "/rider-rubric" ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: [] })));
+  const first = draw();
+  await waitFor(() => expect(asked()).toBe(1));
+  await settle();
+  first.unmount();
+  serve(RUBRIC);
+  draw();
+  openMenu();
+  expect(await screen.findByRole("link", { name: "Rider assessments" })).toBeInTheDocument();
+  expect(asked()).toBe(2);
+});
+
+test("another person signed in on the same page gets their own answer", async () => {
+  mockActor = { id: "synthetic-trainer", role: "trainer", barn_id: "barn" };
+  serve(null);
+  const first = draw();
+  await waitFor(() => expect(asked()).toBe(1));
+  await settle();
+  first.unmount();
+  mockActor = { id: "synthetic-manager", role: "barn_manager", barn_id: "barn" };
+  serve(RUBRIC);
+  draw();
+  openMenu();
+  expect(await screen.findByRole("link", { name: "Rider assessments" })).toBeInTheDocument();
+  expect(asked()).toBe(2);
 });
 
 test("an answer without a rubric is not a switch that is on", async () => {
@@ -64,7 +100,7 @@ test.each(["groom", "working_student", "horse_owner", "parent", "rider", "veteri
   serve(RUBRIC);
   draw();
   openMenu();
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await settle();
   expect(asked()).toBe(0);
   expect(screen.queryByRole("link", { name: "Rider assessments", hidden: true })).not.toBeInTheDocument();
 });
@@ -73,7 +109,7 @@ test("a platform admin outside a barn's menu never asks", async () => {
   mockActor = { id: "synthetic-platform", role: "admin", platform_role: "super_admin" };
   serve(RUBRIC);
   draw();
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await settle();
   expect(asked()).toBe(0);
   expect(screen.queryByRole("link", { name: "Rider assessments", hidden: true })).not.toBeInTheDocument();
 });

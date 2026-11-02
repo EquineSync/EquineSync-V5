@@ -1,20 +1,26 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { useAuth } from "../context/AuthContext";
+import { registerRecoveryLifecycle } from "./recoveryLifecycle";
 
 // FF-16-R008: whether rider assessments are switched on here and this person
 // may use them. The rubric answers only then (404 while the switch is off, 403
 // for anyone who is not the barn's trainers or management), so the menu entry
-// follows it. Asked once per page load and shared, so pages that remount do not
-// ask again.
+// follows it. Asked once per signed-in person and barn, and forgotten at
+// sign-out; a 404 or 403 is remembered, and only a network failure or a server
+// error is asked again (the phone drawer remounts the sidebar on every open).
 let pending = null;
+let pendingFor = null;
 
-export function riderAssessmentsAvailable() {
+export function riderAssessmentsAvailable(who = null) {
+  if (pendingFor !== who) { pending = null; pendingFor = who; }
   if (!pending) {
     pending = Promise.resolve()
       .then(() => api.get("/rider-rubric"))
       .then((response) => Boolean(response?.data?.rubric_version))
-      .catch(() => {
-        pending = null; // ask again next time rather than remembering a failure
+      .catch((error) => {
+        const status = error?.response?.status;
+        if (!status || status >= 500) pending = null; // ask again next time rather than remembering a failure
         return false;
       });
   }
@@ -23,10 +29,15 @@ export function riderAssessmentsAvailable() {
 
 export function resetRiderAssessmentsAvailable() {
   pending = null;
+  pendingFor = null;
+  return true;
 }
+registerRecoveryLifecycle({ seal: async () => resetRiderAssessmentsAvailable() });
 
 // null while the server has not answered yet, then true or false.
 export function useRiderAssessmentsAvailable(enabled = true) {
+  const auth = useAuth();
+  const who = auth?.user ? `${auth.user.id}:${auth.user.barn_id || ""}:${auth.user.role || ""}` : null;
   const [available, setAvailable] = useState(null);
   useEffect(() => {
     if (!enabled) {
@@ -34,8 +45,9 @@ export function useRiderAssessmentsAvailable(enabled = true) {
       return undefined;
     }
     let live = true;
-    riderAssessmentsAvailable().then((value) => { if (live) setAvailable(value); });
+    setAvailable(null);
+    riderAssessmentsAvailable(who).then((value) => { if (live) setAvailable(value); });
     return () => { live = false; };
-  }, [enabled]);
+  }, [enabled, who]);
   return available;
 }
