@@ -284,10 +284,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(404, "Horse not found")
             is_grantee = row.get("grantee_user_id") == user.get("id")
             if not is_grantee:
-                reads = await hlg.reads_as_owner(db, user, horse)
-                # A preview is for the owner side, or a grantor role in the horse's own barn (FF-07-R001).
-                elsewhere = user.get("barn_id") != horse.get("barn_id")
-                if not (reads or (not elsewhere and hlg.may_view(user, horse))):
+                # A preview shows a grantor what the grantee sees: for whoever acts as the owner, or a
+                # grantor role in the horse's own barn. Never a reader only (a payer, a guardian, a minor
+                # owner), nor a role held elsewhere (FF-07-R001; lead, 2 Nov 2026, under C27).
+                owner = await hlg.acts_as_owner(db, user, horse)
+                here = user.get("barn_id") == horse.get("barn_id")
+                if not (owner or (here and hlg.may_view(user, horse, owner=False))):
                     raise HTTPException(404, "Horse not found")
             if is_grantee and not hlg.in_effect(row, horse, _now()):  # FF-07-R004: the listing too
                 raise HTTPException(404, "Horse not found")

@@ -293,3 +293,30 @@ def test_a_known_minor_is_refused_even_when_another_record_reads_unknown():
         db = fd27._db()
         who = setup(db)
         assert fd27._grant(db, who, category="provider", user_id="vet-1").status_code == 403, name
+
+
+
+def test_only_who_acts_or_a_grantor_role_here_previews_a_grant(monkeypatch):
+    # Lead, 2 Nov 2026 (under C27): the preview is for whoever acts as the owner, or a grantor role in the
+    # horse's own barn; never a reader only, nor a role elsewhere.
+    db = fd27._db()
+    _record_owned(db)
+    db.users.rows.append({"id": "payer-1", "role": "horse_owner", "barn_id": "barn-1", "email": "p@x.test"})
+    next(r for r in db.owners.rows if r["id"] == "rec-1")["account_user_id"] = "payer-1"
+    gid = fd27._grant(db, REC_PERSON, category="provider", user_id="vet-1").json()["grant"]["id"]
+    preview = f"/api/horses/h-bella/ledger-view?grant_id={gid}"
+    payer = {"id": "payer-1", "role": "horse_owner", "barn_id": "barn-1"}
+    assert fd27._client(db, payer).get(preview).status_code == 404               # a payer reads the list only
+    assert fd27._client(db, REC_PERSON).get(preview).status_code == 200          # the record's own person
+    assert fd27._client(db, fd27.MANAGER).get(preview).status_code == 200        # a grantor role here
+
+
+def test_a_guardian_does_not_preview_a_grant_here_or_elsewhere():
+    for barn, role in (("barn-1", "parent"), ("barn-9", "barn_manager")):
+        db = fd27._db()
+        _minor_owned(db)
+        gid = fd27._grant(db, fd27.MANAGER, category="provider", user_id="vet-1").json()["grant"]["id"]
+        dad = {**DAD, "role": role, "barn_id": barn}
+        next(u for u in db.users.rows if u["id"] == "dad-1").update(dad)
+        out = fd27._client(db, dad).get(f"/api/horses/h-bella/ledger-view?grant_id={gid}")
+        assert out.status_code == 404, (barn, role)
