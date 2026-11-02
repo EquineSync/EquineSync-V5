@@ -77,6 +77,7 @@ class _FakeDB:
         self.sms_consent_records = _Collection()
         self.sms_delivery_events = _Collection()
         self.audit_log = _Collection()
+        self.message_recipient_outcomes = _Collection()   # FF-28-R009: indexed by notifications.ensure_indexes
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -471,3 +472,4 @@ def test_notification_indexes_keep_push_lookup_and_sms_hash_indexes():
         idx["args"][0] == [("phone_hash", 1), ("created_at", -1)]
         for idx in db.sms_consent_records.indexes
     )
+    assert any(idx["args"][0] == [("message_id", 1)] for idx in db.message_recipient_outcomes.indexes)
