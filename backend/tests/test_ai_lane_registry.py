@@ -197,15 +197,29 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     for key in ("healthkit", "NSBluetooth"):
         assert key.lower() not in (plist + entitlements).lower(), key
     assert not list((root / "android").glob("**/wear*"))
-    # The Apple Watch target (FF-48-R004, founder A27) exists but is not embedded in,
-    # or a dependency of, the iPhone app until its app id is registered: an embedded
-    # target with an unregistered id would break every iOS release build.
+    # The Apple Watch target (FF-48-R004, founder A27) is embedded in the iPhone app since
+    # its app id com.equinesync.app.watchkitapp was registered (2 Nov 2026, team D9UV2ZSFR5):
+    # the App target depends on it and copies it into Watch/, and App Store validation needs
+    # the watch's own icon and the same version and build number as the iPhone app.
     project = (root / "ios/App/App.xcodeproj/project.pbxproj").read_text()
     assert "/* EquineSyncWatch */ = {" in project and "com.equinesync.app.watchkitapp" in project
-    assert "Embed Watch Content" not in project and "$(CONTENTS_FOLDER_PATH)/Watch" not in project
     app_target = project[project.index("504EC3031FED79650016851F /* App */ = {"):]
     app_target = app_target[:app_target.index("};")]
-    assert "dependencies = (\n\t\t\t);" in app_target
+    assert "/* Embed Watch Content */," in app_target and "/* PBXTargetDependency */," in app_target
+    embed = project[project.index("/* Embed Watch Content */ = {"):]
+    embed = embed[:embed.index("};")]
+    assert 'dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";' in embed and "dstSubfolderSpec = 16;" in embed
+    assert "EquineSyncWatch.app in Embed Watch Content" in embed
+    dependency = project[project.index("/* Begin PBXTargetDependency section */"):project.index("/* End PBXTargetDependency section */")]
+    assert "target = FDA5E31C922E34C2A7B32D2C /* EquineSyncWatch */;" in dependency
+    import re
+    for setting in ("MARKETING_VERSION", "CURRENT_PROJECT_VERSION"):
+        assert len(set(re.findall(rf"{setting} = ([^;]+);", project))) == 1, setting  # watch matches the iPhone app
+    assert project.count("INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.equinesync.app;") == 2
+    assert project.count("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;") == 4  # iPhone and watch, Debug and Release
+    icon = json.loads((root / "ios/App/EquineSyncWatch/Assets.xcassets/AppIcon.appiconset/Contents.json").read_text())
+    assert [(i["platform"], i["size"]) for i in icon["images"]] == [("watchos", "1024x1024")]
+    assert (root / "ios/App/EquineSyncWatch/Assets.xcassets/AppIcon.appiconset" / icon["images"][0]["filename"]).exists()
     # Foreground dictation (FF-48-R002, founder A21) is the only capture the iOS shell
     # asks for: the microphone and on-device speech, never in the background.
     by_id = {row["id"]: row for row in rows}
