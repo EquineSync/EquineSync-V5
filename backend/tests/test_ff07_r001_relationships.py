@@ -114,3 +114,69 @@ def test_who_may_read_the_relationships():
     elsewhere = {**r001.DAD, "role": "barn_manager", "barn_id": "barn-9"}
     next(u for u in db2.users.rows if u["id"] == "dad-1").update(elsewhere)
     assert _read(db2, elsewhere).status_code == 200                        # the owner side, from another barn
+
+
+# --- review: who sees the whole roster, and "current" by the access rules ---------------------------------------
+
+def test_a_reader_who_does_not_act_sees_owners_and_custodians_only_and_no_minor_names():
+    db = _world()
+    r001._minor_owned(db)
+    db.users.rows.append({"id": "lessee-x", "role": "horse_owner", "barn_id": "barn-1", "full_name": "Lex"})
+    fd27._grant(db, fd27.MANAGER, category="provider", user_id="vet-1")
+    elsewhere = {**r001.DAD, "role": "barn_manager", "barn_id": "barn-9"}
+    next(u for u in db.users.rows if u["id"] == "dad-1").update(elsewhere)
+    items = _read(db, elsewhere).json()["items"]
+    assert {i["type"] for i in items} <= {"owner", "custodian"}
+    (owner,) = _by(items, "owner", "current")
+    assert owner["person"]["id"] is None and owner["person"]["withheld"] == "a minor co-owner"
+    full = _read(db, fd27.MANAGER).json()["items"]                         # a grantor role here sees everything
+    assert _by(full, "provider") and _by(full, "owner")[0]["person"]["id"] == "kid-owner"
+    mine = _read(db, r001.KID).json()["items"]                             # the minor sees their own name
+    assert _by(mine, "owner")[0]["person"]["id"] == "kid-owner"
+
+
+def test_a_paying_account_reads_owners_and_custodians_only():
+    db = _world()
+    r001._record_owned(db)
+    db.users.rows.append({"id": "payer-1", "role": "horse_owner", "barn_id": "barn-1", "email": "p@x.test"})
+    next(r for r in db.owners.rows if r["id"] == "rec-1")["account_user_id"] = "payer-1"
+    fd27._grant(db, r001.REC_PERSON, category="provider", user_id="vet-1")
+    items = _read(db, {"id": "payer-1", "role": "horse_owner", "barn_id": "barn-1"}).json()["items"]
+    assert {i["type"] for i in items} == {"owner", "custodian"}
+
+
+def test_current_follows_the_access_rules():
+    import datetime as dt
+    db = _world()
+    horse = next(h for h in db.horses.rows if h["id"] == "h-bella")
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    db.horse_access_grants.rows += [
+        # a lease the horse does not list (granted under another barn): on record, giving nothing
+        {"id": "lease-old", "horse_id": "h-bella", "barn_id": "barn-0", "grant_type": "lessee", "status": "active",
+         "grantee_user_id": "lessee-x", "created_at": now},
+        # a prospective-buyer grant whose listing was withdrawn
+        {"id": "buyer-g", "horse_id": "h-bella", "barn_id": "barn-1", "grant_type": "ledger_view",
+         "category": "prospective_buyer", "status": "active", "grantee_user_id": "buyer-1", "created_at": now},
+    ]
+    horse["ledger_viewer_user_ids"] = ["buyer-1"]
+    db.horse_provider_assignments.rows.append({"id": "pa-old", "horse_id": "h-bella", "barn_id": "barn-0",
+                                               "provider_user_id": "farrier-1", "status": "active"})
+    items = {i["source_record"]: i for i in _read(db, fd27.OWNER).json()["items"]}
+    assert items["grant:lease-old"]["status"] == "suspended" and items["grant:lease-old"]["authority"] == []
+    assert items["grant:buyer-g"]["status"] == "suspended"
+    assert items["provider_assignment:pa-old"]["status"] == "suspended"
+
+
+def test_an_owner_record_with_nobody_on_it_is_shown_by_name_and_past_owners_appear_once():
+    db = _world()
+    db.owners.rows.append({"id": "rec-co", "barn_id": "barn-1", "name": "Smith LLC"})
+    horse = next(h for h in db.horses.rows if h["id"] == "h-bella")
+    horse["secondary_owner_ids"] = ["rec-co"]
+    db.horse_transfer_requests.rows += [
+        {"id": f"t-{n}", "horse_id": "h-bella", "status": "accepted", "from_owner_user_id": "prior-1",
+         "to_owner_user_id": "owner-1", "accepted_at": f"2026-0{n}-01T00:00:00+00:00"} for n in (3, 5)]
+    items = _read(db, fd27.OWNER).json()["items"]
+    (company,) = [i for i in items if i["source_record"] == "owner_record:rec-co"]
+    assert company["person"]["name"] == "Smith LLC" and company["authority"] == []
+    past = [i for i in items if i["type"] == "owner" and i["status"] == "historical"]
+    assert len(past) == 1 and past[0]["until"] == "2026-05-01T00:00:00+00:00"

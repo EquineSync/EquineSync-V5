@@ -11,15 +11,18 @@ const TYPE_LABEL = {
   owner: "Owners", custodian: "Custodians", lessee: "Lessees", ledger_grantee: "Ledger access", provider: "Providers",
 };
 const ORDER = ["owner", "custodian", "lessee", "ledger_grantee", "provider"];
-const STATUS_TONE = { current: "success", pending: "warning", historical: "neutral" };
-const STATUS_LABEL = { current: "Current", pending: "Pending", historical: "Past" };
+const STATUS_TONE = { current: "success", pending: "warning", suspended: "warning", historical: "neutral" };
+const STATUS_LABEL = { current: "Current", pending: "Pending", suspended: "Suspended", historical: "Past" };
 const AUTHORITY_LABEL = {
   grant_access: "gives access", revoke_access: "ends access", set_listing: "sets the listing",
   approve_transfer_of_care: "approves a transfer of care", revoke_own_grants: "ends access they gave",
   read_ledger: "reads the ledger", read_horse: "reads the horse", request_care: "requests care", read: "reads only",
 };
 
-const who = (person) => person?.name || person?.invited_as || (person?.role === "facility" ? "The barn" : "Not named");
+const who = (person) => person?.name || person?.invited_as || (person?.withheld ? `Not shown (${person.withheld})` : null)
+  || (person?.role === "facility" ? "The barn" : "Not named");
+// One entry per person and record: two owners can share a record, so the person is part of the id.
+const entryId = (r) => `${r.source_record}:${r.person?.id || r.person?.invited_as || "none"}`;
 
 export default function HorseRelationshipsPanel({ horseId }) {
   const [data, setData] = useState(null);
@@ -45,8 +48,7 @@ export default function HorseRelationshipsPanel({ horseId }) {
           <h3 className="text-[12px] text-equine-platinum/70 mb-1">{TYPE_LABEL[type] || type}</h3>
           <ul className="space-y-1.5">
             {rows.map((r) => (
-              <li key={`${r.source_record}-${r.person?.id || r.person?.invited_as}`} className="text-[13px]"
-                  data-testid={`horse-relationship-${r.source_record}`}>
+              <li key={entryId(r)} className="text-[13px]" data-testid={`horse-relationship-${entryId(r)}`}>
                 <span className="text-equine-ivory">{who(r.person)}</span>
                 {" "}<StatusPill tone={STATUS_TONE[r.status] || "neutral"}>{STATUS_LABEL[r.status] || r.status}</StatusPill>
                 <div className="text-[11.5px] text-equine-platinum/60">

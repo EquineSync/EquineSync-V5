@@ -523,3 +523,14 @@ def test_a_minor_owner_with_someone_elses_request_id_gets_the_ordinary_answer(cl
                            json={"horse_ids": ["pcl-h3"], "operation_id": "op-approve-other"})
     assert response.status_code != 403 and response.status_code in (404, 409), response.text
     assert_untouched(db)
+
+
+def test_on_the_legacy_path_a_minor_owner_with_someone_elses_request_id_gets_not_found(client, isolated_app_database,
+                                                                                       monkeypatch):
+    monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": "pcl-other"}, {"$set": {"minor_status": "under_13"}})
+    response = client.post(f"/api/me/client-requests/{REQUEST}/approve", headers=headers("pcl-other", "horse_owner"),
+                           json={"horse_ids": ["pcl-h3"]})
+    assert response.status_code == 404, response.text
+    assert_untouched(db)

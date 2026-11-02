@@ -23,21 +23,27 @@ test("relationships are grouped with their status and what they allow", async ()
         scope: ["provider"], source_record: "grant:g2", authority: [] },
       { type: "ledger_grantee", person: { id: "v1", name: "Vic" }, status: "historical", until: "2026-10-01",
         scope: ["prospective_buyer"], source_record: "grant:g1", authority: [] },
+      { type: "owner", person: { id: null, name: null, role: null, withheld: "a minor co-owner" }, status: "current",
+        scope: ["owner"], source_record: "owner_record:r2", authority: ["read"] },
+      { type: "lessee", person: { id: "l1", name: "Lee" }, status: "suspended", scope: ["read"],
+        source_record: "grant:g3", authority: [] },
     ],
   } });
   render(<HorseRelationshipsPanel horseId="h1" />);
   expect(await screen.findByTestId("horse-relationships-panel")).toBeInTheDocument();
   expect(api.get).toHaveBeenCalledWith("/horses/h1/relationships");
-  expect(screen.getByTestId("horse-relationship-horse:h1:owner")).toHaveTextContent("Olive");
-  expect(screen.getByTestId("horse-relationship-horse:h1:owner")).toHaveTextContent("gives access, ends access");
-  expect(screen.getByTestId("horse-relationship-owner_record:r1")).toHaveTextContent("reads only");
-  expect(screen.getByTestId("horse-relationship-owner_record:r1")).toHaveTextContent("a guardian acts");
-  expect(screen.getByTestId("horse-relationship-barn:b1")).toHaveTextContent("The barn");
-  expect(screen.getByTestId("horse-relationship-grant:g2")).toHaveTextContent("n…@x.test");
-  expect(screen.getByTestId("horse-relationship-grant:g2")).toHaveTextContent("Pending");
-  expect(screen.getByTestId("horse-relationship-grant:g1")).toHaveTextContent("Ended 2026-10-01");
-  expect(screen.getByTestId("horse-relationship-grant:g1")).toHaveTextContent("It allows nothing now.");
+  expect(screen.getByTestId("horse-relationship-horse:h1:owner:u1")).toHaveTextContent("Olive");
+  expect(screen.getByTestId("horse-relationship-horse:h1:owner:u1")).toHaveTextContent("gives access, ends access");
+  expect(screen.getByTestId("horse-relationship-owner_record:r1:kid")).toHaveTextContent("reads only");
+  expect(screen.getByTestId("horse-relationship-owner_record:r1:kid")).toHaveTextContent("a guardian acts");
+  expect(screen.getByTestId("horse-relationship-barn:b1:b1")).toHaveTextContent("The barn");
+  expect(screen.getByTestId("horse-relationship-grant:g2:n…@x.test")).toHaveTextContent("n…@x.test");
+  expect(screen.getByTestId("horse-relationship-grant:g2:n…@x.test")).toHaveTextContent("Pending");
+  expect(screen.getByTestId("horse-relationship-grant:g1:v1")).toHaveTextContent("Ended 2026-10-01");
+  expect(screen.getByTestId("horse-relationship-grant:g1:v1")).toHaveTextContent("It allows nothing now.");
   expect(screen.getByTestId("horse-relationships-notice")).toHaveTextContent("no authority");
+  expect(screen.getByTestId("horse-relationship-owner_record:r2:none")).toHaveTextContent("Not shown (a minor co-owner)");
+  expect(screen.getByTestId("horse-relationship-grant:g3:l1")).toHaveTextContent("Suspended");
 });
 
 test("a refused read shows nothing", async () => {
