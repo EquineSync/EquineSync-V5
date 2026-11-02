@@ -123,12 +123,9 @@ async def _current_staff(db, barn_id: str) -> List[Dict[str, Any]]:
     ids += [r["user_id"] for r in await db.account_memberships.find(
         {"$or": [{"barn_id": barn_id}, {"account_id": barn_id}], "membership_status": "active", "account_type": "facility",
          "role": {"$in": sorted(REVIEWED_ROLES | SUPERVISOR_ROLES)}}, {"_id": 0, "user_id": 1}).to_list(None) if r.get("user_id")]
-    out = []
-    for uid in dict.fromkeys(ids):
-        person = await _here(db, barn_id, uid)
-        if person:
-            out.append(person)
-    return sorted(out, key=lambda p: (p["name"].lower(), p["id"]))
+    from core.facility_maintenance import barn_principals  # barn_principal's rules, two queries for the whole barn
+    people = await barn_principals(db, barn_id, ids)
+    return sorted(people.values(), key=lambda p: (p["name"].lower(), p["id"]))
 
 
 async def capabilities(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
