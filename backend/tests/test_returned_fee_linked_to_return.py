@@ -16,8 +16,6 @@ from tests.test_financial_allocation_and_disclosure import body, entry, invoice
 from tests.test_trainer_billing_authority import scenario
 
 RETURNED = [entry("p1", "external_payment", 4000), entry("r1", "payment_returned", 4000, "p1")]
-for _e in RETURNED:
-    _e["payment_basis"] = "issuer_reviewed_external_evidence"
 
 
 def fee(key, related=None):
@@ -103,9 +101,14 @@ def test_no_new_manual_fee_once_manual_fees_equal_returns():
     assert _preview(two, "r2")["after"]["returned_fee_due_cents"] == 2 * FEE
     processor = {**entry("pf", "returned_fee", FEE), "payment_basis": journal.PROCESSOR_BASIS}
     assert _preview(ledger_row(*RETURNED, processor), "r1")["after"]["returned_fee_due_cents"] == 2 * FEE
-    # A fee carried in from the historical reconciliation (an ACH return before the ledger) is not counted.
-    historical = {**entry("hf", "returned_fee", FEE), "payment_basis": "issuer_reviewed_historical_evidence"}
-    assert _preview(ledger_row(*RETURNED, historical), "r1")["after"]["returned_fee_due_cents"] == 2 * FEE
+    # A historical return with its historical fee (the reconciliation) is counted on the same basis: refused.
+    old = {"payment_basis": "issuer_reviewed_historical_evidence"}
+    reconciled = ledger_row({**entry("hp", "external_payment", 4000), **old},
+                            {**entry("hr", "payment_returned", 4000, "hp"), **old}, {**entry("hf", "returned_fee", FEE), **old})
+    for related in ("hr", None):
+        with pytest.raises(HTTPException) as caught:
+            _preview(reconciled, related)
+        assert "already has its fee" in caught.value.detail
 
 
 def test_the_server_stamps_the_link_when_a_fee_is_recorded_and_a_replay_completes(monkeypatch):
