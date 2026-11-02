@@ -68,13 +68,15 @@ jobs:
         run: |
           [[ "$BUILD" =~ ^[0-9]{1,6}$ ]] || { echo "build_number must be a whole number"; exit 1; }
 
+      # No token left in .git/config for npm, CocoaPods or Swift packages to read later in the job.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
+          # No npm cache: this signing job installs only what the lockfile resolves, never a cache another workflow saved.
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
 
       - name: Install web dependencies
         run: npm ci --legacy-peer-deps
