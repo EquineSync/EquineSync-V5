@@ -446,3 +446,19 @@ test("after sign-out an unanswered check never brings the former account back", 
   expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
 });
 
+test("sign-out turns push off while the identity is still confirmed, after stopping the queue", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const { setWriteQueueContext } = jest.requireMock("../lib/writeQueue");
+  mount(); await screen.findByText("Bailey private page");
+  jest.spyOn(api, "post").mockResolvedValue({ data: { ok: true } });
+  let identityAtDisable = "unset", queueStopped = false;
+  push.disableNativePush.mockImplementationOnce(async () => {
+    identityAtDisable = sessionIdentity.get()?.userId;
+    queueStopped = setWriteQueueContext.mock.calls.at(-1)[0] === null;
+  });
+  await act(async () => { expect(await auth.logout()).toBe(true); });
+  expect(identityAtDisable).toBe("a");
+  expect(queueStopped).toBe(true);
+  expect(sessionIdentity.get()).toBeNull(); expect(tokens.getAccess()).toBeNull();
+});
+

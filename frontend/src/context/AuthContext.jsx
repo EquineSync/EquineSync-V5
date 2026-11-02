@@ -192,17 +192,30 @@ export const AuthProvider = ({ children }) => {
     signingOut.current = true;
     try {
     const attempt = generation.current;
-    const access = tokens.getAccess();
-    const refresh_token = tokens.getRefresh();
+    let access = tokens.getAccess();
+    let refresh_token = tokens.getRefresh();
+    const actor = sessionIdentity.get()?.userId;
     const current = () => mounted.current && generation.current === attempt && tokens.getAccess() === access && tokens.getRefresh() === refresh_token;
     if (!await sealRecovery()) throw new Error("Private recovery needs attention before signing out.");
     if (!current()) return false;
-    sessionIdentity.set(null);
+    // Queued field writes stop first, so none leaves during sign-out.
     setWriteQueueContext(null);
     track(EVENTS.LOGOUT_CLICKED);
-    // Disable this device's push tokens before the session ends (no-op on the web).
+    // Disable this device's push tokens before the session ends (no-op on the
+    // web), while the identity is still confirmed: once it is cleared, the
+    // request barrier refuses the call and the device keeps notifications.
     await disableNativePush();
+    // A token refresh this tab made during the disable (an expired access
+    // token), or a same-person refreshMe, is still this sign-out: same
+    // generation, same confirmed person, credentials this tab confirmed. Carry
+    // the rotated tokens on, so the live refresh token is the one revoked;
+    // anything else (another tab, a page hide, a new sign-in) abandons it.
+    if (mounted.current && generation.current === attempt && actor && sessionIdentity.get()?.userId === actor &&
+        sessionIdentity.credentialsCurrent?.()) {
+      access = tokens.getAccess(); refresh_token = tokens.getRefresh();
+    }
     if (!current()) return false;
+    sessionIdentity.set(null);
     // Forget the RevenueCat user with the session (no-op on the web).
     await logOutStoreBilling();
     if (!current()) return false;
