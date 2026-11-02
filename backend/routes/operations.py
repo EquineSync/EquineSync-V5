@@ -1748,12 +1748,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not barn_scope.is_barn_staff(user):
             uid = user.get("id")
             from core import care_item_instructions as cii  # B7-5: a verified guardian, never the record alone
+            # Cheapest first: the horse's own fields, then the lease, then the guardian lookup.
             mine = (
                 is_owner_of(user, horse)
-                or await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
-                or await is_active_lessee(db, user, horse)  # FF-07-R004: the lease decides
                 or horse.get("rider_user_id") == uid
                 or uid in (horse.get("rider_user_ids") or [])
+                or await is_active_lessee(db, user, horse)  # FF-07-R004: the lease decides
+                or await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
             )
             if not mine:
                 raise HTTPException(404, "Horse not found")

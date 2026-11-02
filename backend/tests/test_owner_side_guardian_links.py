@@ -173,9 +173,10 @@ def test_more_link_rows_than_can_be_read_are_refused(monkeypatch):
 
 
 @pytest.mark.parametrize("lapsed", [{"status": "revoked", "disputed": True}, {"status": "revoked", "suspended_at": PAST},
-                                    {"status": "expired", "disputed": True}, {"expires_at": PAST, "disputed": True},
-                                    {"status": "pending", "restricted_scopes": ["COMMUNICATION"]}],
-                         ids=["revoked_disputed", "revoked_suspended", "expired_status", "expired_by_date", "pending"])
+                                    {"status": "expired", "disputed": True},
+                                    {"status": "pending", "restricted_scopes": ["COMMUNICATION"]},
+                                    {"expires_at": PAST}],
+                         ids=["revoked_disputed", "revoked_suspended", "expired_status", "pending", "clean_past_date"])
 def test_a_lapsed_row_keeps_its_markers_but_blocks_nothing(monkeypatch, lapsed):
     """Staff may revoke a disputed link and link the guardian again: the old row's markers do not shut the new one."""
     db = _world(monkeypatch)
@@ -188,3 +189,27 @@ def test_exactly_the_readable_number_of_clean_rows_still_stands(monkeypatch):
     db.seed("guardian_links", [{**VALID, "id": f"gl-x{n}"} for n in range(cii._LINK_ROWS_CAP - 1)])
     assert len([r for r in db.guardian_links.rows if r["guardian_user_id"] == "parent-1"]) == cii._LINK_ROWS_CAP
     assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) == cii.OWNER_SIDE_GUARDIAN
+
+
+@pytest.mark.parametrize("signal", [{"status": "suspended", "expires_at": PAST}, {"status": "disputed", "expires_at": PAST},
+                                    {"disputed": True, "expires_at": PAST}, {"suspended_at": PAST, "expires_at": PAST},
+                                    {"restricted_scopes": ["COMMUNICATION"], "expires_at": PAST},
+                                    {"restricted_workflows": ["messaging"], "expires_at": PAST}],
+                         ids=["status_suspended", "status_disputed", "marker_disputed", "marker_suspended",
+                              "restricted_scope", "restricted_workflow"])
+def test_a_suspension_or_dispute_outlasts_its_expiry_date(monkeypatch, signal):
+    """A suspension or dispute is a safety signal about the guardian (lead, 2 Nov 2026): a past expiry date does not
+    turn it into a lapsed row; only a revoked, expired or pending status does."""
+    db = _world(monkeypatch)
+    db.seed("guardian_links", [{**VALID, "id": "gl-sig", **signal}])
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) is None
+
+
+def test_own_authority_comes_before_acting_for_a_minor(monkeypatch):
+    """Providers, 2 Nov 2026: a person on an owner record of the horse who also guards its minor co-owner is
+    "record", so a caller that refuses guardians still admits them in their own right."""
+    db = _world(monkeypatch)
+    db.seed("owners", [{"id": "own-rec-p", "barn_id": BARN, "user_id": PARENT["id"]}])
+    horse = {**HORSE, "secondary_owner_ids": ["own-rec-p"]}
+    assert run(cii.owner_side_basis(db, PARENT, horse, BARN)) == cii.OWNER_SIDE_RECORD
+    assert run(cii.owner_side_basis(db, PARENT, HORSE, BARN)) == cii.OWNER_SIDE_GUARDIAN  # guardian only

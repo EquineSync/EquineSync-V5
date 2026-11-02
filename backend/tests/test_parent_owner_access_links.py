@@ -115,3 +115,69 @@ def test_a_disputed_duplicate_link_row_takes_the_parent_off_every_owner_surface(
     assert listed(client, "good_pl") == []
     assert client.get("/api/horse-ledger/h_pip/owner-summary", headers=h("good_pl")).status_code == 404
     assert listed(client, "new_pl") == ["h_pip", "h_rec"]  # another guardian's clean link is untouched
+
+
+def test_a_rider_passes_the_service_request_check_without_the_guardian_lookup(client, db, monkeypatch):
+    """The horse's own fields (and then the lease) come first; the guardian lookup runs only if they do not admit."""
+    db.users.insert_one({"id": "rider_pl", "email": "rider_pl@example.test", "full_name": "rider_pl", "role": "rider",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+    USERS["rider_pl"] = "rider"
+    db.horses.update_one({"id": "h_pip"}, {"$set": {"rider_user_ids": ["rider_pl"]}})
+
+    async def boom(*a, **k):
+        raise AssertionError("the guardian lookup ran for a rider")
+    monkeypatch.setattr("core.care_item_instructions.guardian_of_minor_owner", boom)
+    try:
+        r = client.post("/api/service-requests", headers=h("rider_pl"),
+                        json={"horse_id": "h_pip", "type": "farrier", "details": "Loose shoe"})
+        assert r.status_code != 500 and r.json().get("detail") != "Horse not found", r.text
+    finally:
+        USERS.pop("rider_pl", None)
+
+
+def test_the_guardian_lookups_are_indexed(db):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core.minor_safety import ensure_guardian_minor_safeguarding_indexes
+
+    async def ensure():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await ensure_guardian_minor_safeguarding_indexes(client[db.name])
+        finally:
+            client.close()
+    asyncio.run(ensure())
+    users = db.users.index_information()
+    assert users["users_student_profile_id"]["key"] == [("student_profile_id", 1)]
+    assert users["users_student_profile_id"]["sparse"] is True
+    owners = db.owners.index_information()
+    for field in ("id", "user_id", "owner_user_id", "linked_user_id", "user_ids"):
+        assert owners[f"owners_{field}"]["key"] == [(field, 1)] and owners[f"owners_{field}"]["sparse"] is True
+
+
+def test_an_equivalent_index_made_elsewhere_does_not_fail_startup(db):
+    """An index already made on the same key under another name with the same options (code 85), or under our name
+    with other options (code 86), serves the lookup: the ensure logs it and finishes, so the startup index block
+    stays healthy. (A plain non-sparse advisor index on the key simply coexists.)"""
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core.minor_safety import ensure_guardian_minor_safeguarding_indexes
+    for name in list(db.owners.index_information()):  # the app's startup already made ours: start from none
+        if name.startswith("owners_"):
+            db.owners.drop_index(name)
+    db.owners.create_index("user_id", name="user_id_sparse", sparse=True)   # same key and options, another name: 85
+    db.owners.create_index("owner_user_id", name="owners_owner_user_id")     # our name, other options: 86
+
+    async def ensure():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await ensure_guardian_minor_safeguarding_indexes(client[db.name])
+        finally:
+            client.close()
+    asyncio.run(ensure())  # does not raise
+    owners = db.owners.index_information()
+    assert "user_id_sparse" in owners and "owners_user_id" not in owners
+    assert owners["owners_owner_user_id"].get("sparse") is not True  # the existing one was kept as it was
+    assert "owners_linked_user_id" in owners and "owners_user_ids" in owners  # the rest were still made

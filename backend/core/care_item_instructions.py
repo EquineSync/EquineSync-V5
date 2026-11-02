@@ -99,7 +99,8 @@ OWNER_SIDE_OWNER, OWNER_SIDE_RECORD, OWNER_SIDE_GUARDIAN = "owner", "record", "g
 
 async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str, *,
                            guardian_scope: Optional[str] = None) -> Optional[str]:
-    """Why this person is on the horse's owner side, or None.
+    """Why this person is on the horse's owner side, or None, in this order: their own authority before acting for
+    someone else (Providers, 2 Nov 2026), so a record person who is also a minor co-owner's guardian is "record".
 
     "owner": named on the horse as its owner. "guardian": a verified guardian of a minor who owns it, through a
     guardian link that still stands (core.minor_safety.guardian_link_stands: active, not expired, suspended,
@@ -114,12 +115,7 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
         return None
     if owners.is_owner_of(user, horse):
         return OWNER_SIDE_OWNER
-    # A minor owner's guardians are those the message path resolves (an active guardian link, a current account,
-    # not withheld); never an account or paying link (founder B7-5, as core/provider_dormancy.py). Each must also
-    # hold a link that still stands.
     guarded, minor_records, person_of = await _minor_owners(db, horse, barn_id)
-    if await _guardian_among(db, uid, guarded, guardian_scope):
-        return OWNER_SIDE_GUARDIAN
     named = {horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])}
     named.discard(None)
     # The owner records this horse names that link this user, in whichever barn they were made: a horse
@@ -132,7 +128,14 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     # (the minor reads; _require_owner_side keeps them from acting) and through
     # the minor's verified guardians (above), never a payer or account linked to it.
     allowed = {n for n in named if n and (n not in minor_records or uid in person_of.get(n, set()))}
-    return OWNER_SIDE_RECORD if linked & allowed else None
+    if linked & allowed:
+        return OWNER_SIDE_RECORD
+    # A minor owner's guardians are those the message path resolves (an active guardian link, a current account,
+    # not withheld); never an account or paying link (founder B7-5, as core/provider_dormancy.py). Each must also
+    # hold a link that still stands.
+    if await _guardian_among(db, uid, guarded, guardian_scope):
+        return OWNER_SIDE_GUARDIAN
+    return None
 
 
 async def _guardian_among(db, uid: str, guarded: List[Dict[str, Any]], scope: Optional[str]) -> bool:
@@ -225,18 +228,15 @@ _KNOWN_LINK_STATUSES = _LAPSED_OR_PENDING | {"active"}
 
 
 def _link_blocks(link: Dict[str, Any]) -> bool:
-    """A live guardian link row that refuses the pair: suspended, disputed or restricted (by status or marker), or in
-    a status not known here. A lapsed row (revoked, expired by status or date) or a pending one never blocks: staff
-    may revoke a disputed link and link the guardian again, and the old row keeps its markers."""
+    """A guardian link row that refuses the pair: suspended, disputed or restricted (by status or marker), or in a
+    status not known here. Only a row whose status is revoked, expired or pending has lapsed and never blocks: staff
+    may revoke a disputed link and link the guardian again, and the old row keeps its markers. A suspension or
+    dispute is a safety signal about the guardian, so it blocks even once the row's expiry date has passed (lead,
+    2 Nov 2026); a clean row past its date blocks nothing (guardian_link_stands refuses that row itself)."""
     from core import minor_safety
     status = str(link.get("status") or "").strip().lower()
     if status in _LAPSED_OR_PENDING:
         return False
-    expires = link.get("expires_at")
-    if expires not in (None, ""):
-        instant = minor_safety._parse_instant(expires)
-        if instant is not None and instant < datetime.now(timezone.utc):
-            return False  # lapsed by date (an unreadable date is not a lapse: guardian_link_stands refuses that row)
     if status not in _KNOWN_LINK_STATUSES:
         return True
     try:
