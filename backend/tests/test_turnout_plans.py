@@ -189,8 +189,11 @@ def _lesson(db, lid, offset, **extra):
 
 
 def _enrollment(db, eid, state, start, end, **extra):
+    # Each real enrollment carries its own create_request_id (unique per barn, training_programs.ensure_indexes);
+    # without one, a second fixture row collides once another test has created that index.
     db.training_enrollments.insert_one({"id": eid, "barn_id": BARN, "horse_id": "h_duke", "trainer_user_id": "trainer_tp",
-                                        "state": state, "effective_from": start, "effective_to": end, **extra})
+                                        "state": state, "effective_from": start, "effective_to": end,
+                                        "create_request_id": f"create-{eid}", **extra})
 
 
 def test_a_past_cancelled_or_logged_relationship_grants_no_plan_authority(client, db, on):
