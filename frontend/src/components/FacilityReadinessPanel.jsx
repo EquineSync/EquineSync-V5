@@ -28,7 +28,7 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
     <Card hover={false} className="mb-8" data-testid={testid}>
       <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
         <div>
-          <div className="label-eyebrow mb-2">Launch Readiness</div>
+          <div className="label-eyebrow mb-2">Setup progress</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">Facility Readiness</h2>
           <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
             Setup, provider, and permission signals show what is ready, blocked, or still governed before a facility expands use.
