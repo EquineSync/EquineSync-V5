@@ -90,6 +90,9 @@ class RevokeIn(BaseModel):
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["leasee-grants"])
 
+    # What a reader who does not act sees of each lease (FF-07-R001, C27).
+    LIMITED_LEASE_KEYS = ("id", "horse_id", "grant_type", "status", "starts_at", "ends_at", "created_at")
+
     async def _load_horse(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0})
         if not horse:
@@ -174,16 +177,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "may view leasee grants.")
         rows = await _grants_for_horse(horse_id)
         now = _now()
+        # FF-07-R001 (C27): who holds a lease is for whoever acts as the owner and the grantor roles here; another
+        # owner-side reader (a paying-account link, a guardian, a minor owner) sees each lease's state and dates.
+        full = bool(grants.grantor_role(user, horse, owner=await grants.acts_as_owner(db, user, horse)))
         items = []
         for row in rows:
             item = grants.view(row, now)
+            if not full:
+                items.append({**{k: item.get(k) for k in LIMITED_LEASE_KEYS}, "grantee_withheld": True})
+                continue
             if row.get("grantee_user_id"):
                 who = await db.users.find_one({"id": row["grantee_user_id"]}, {"_id": 0, "full_name": 1, "role": 1})
                 item["grantee"] = {"full_name": (who or {}).get("full_name"), "role": (who or {}).get("role")}
             items.append(item)
         return {"horse_id": horse_id, "items": items, "count": len(items),
                 # FF-07-R004: the lease decides, so a lapsed lessee is not shown as current.
-                "active_lessee_user_ids": await grants.active_lessee_ids(db, horse, now),
+                "active_lessee_user_ids": await grants.active_lessee_ids(db, horse, now) if full else [],
+                "people_shown": full,
                 "viewer_role": grants.grantor_role(user, horse, owner=reads), **_terms_context()}
 
     @router.put("/horses/{horse_id}/leasee-grants/{grant_id}/terms")

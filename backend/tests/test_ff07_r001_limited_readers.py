@@ -102,3 +102,44 @@ def test_past_owners_are_never_gathered_for_a_reader_who_does_not_act(monkeypatc
     relt._accepted_transfer(db)
     items = relt._read(db, reader).json()["items"]
     assert not [i for i in items if i["type"] == "owner" and i["status"] == "historical"]
+
+
+# --- review of 5549fec9 ----------------------------------------------------------------------------------------------
+
+def test_the_lease_list_shows_a_reader_who_does_not_act_each_lease_but_not_who_holds_it():
+    db = fd08t._db()
+    r001._minor_owned(db)                                     # the minor owner reads; the manager grants
+    made = fd08t._grant(db, fd08t.MANAGER, user_id="lessee-1")
+    assert made.status_code == 200, made.text
+    body = fd08t._client(db, r001.KID).get("/api/horses/h-bella/leasee-grants").json()
+    assert body["people_shown"] is False and body["active_lessee_user_ids"] == []
+    (item,) = body["items"]
+    assert item["status"] == "active" and item["grantee_withheld"] is True
+    assert set(item) <= {"id", "horse_id", "grant_type", "status", "starts_at", "ends_at", "created_at",
+                         "grantee_withheld"}
+    full = fd08t._client(db, fd08t.MANAGER).get("/api/horses/h-bella/leasee-grants").json()
+    assert full["people_shown"] is True and full["items"][0]["grantee_user_id"] == "lessee-1"
+
+
+def test_the_access_list_gives_a_reader_who_does_not_act_no_listing_author_or_removed_ids():
+    db = relt._world()
+    reader = _payer(db)
+    horse = next(h for h in db.horses.rows if h["id"] == "h-bella")
+    horse["listing"] = {"state": "for_sale", "set_by_user_id": "mgr-1", "set_by_role": "barn_manager",
+                               "set_at": "2026-10-01T00:00:00+00:00"}
+    horse["removed_custodian_user_ids"] = ["trainer-2"]
+    body = fd27._client(db, reader).get(ACCESS).json()
+    assert body["listing"]["state"] == "for_sale" and set(body["listing"]) <= {"state", "set_at"}
+    assert body["removed_custodian_user_ids"] == []
+    full = fd27._client(db, fd27.MANAGER).get(ACCESS).json()
+    assert full["listing"]["set_by_user_id"] == "mgr-1" and full["removed_custodian_user_ids"] == ["trainer-2"]
+
+
+def test_a_guardian_who_trains_the_horse_from_another_barn_gets_no_custodian_candidates():
+    db = relt._world()
+    r001._minor_owned(db)
+    trainer_elsewhere = {**r001.DAD, "role": "trainer", "barn_id": "barn-9"}
+    next(u for u in db.users.rows if u["id"] == "dad-1").update(trainer_elsewhere)
+    next(h for h in db.horses.rows if h["id"] == "h-bella")["trainer_id"] = "dad-1"
+    body = fd27._client(db, trainer_elsewhere).get(ACCESS).json()
+    assert body["people_shown"] is False and body["custodian_candidates"] is None

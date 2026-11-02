@@ -173,7 +173,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "decision": hlg.DECISION,
             "viewer_role": viewer_role,
             "listing": {"state": state, **{k: v for k, v in (horse.get(hlg.LISTING_FIELD) or {}).items()
-                                            if k != "state"}},
+                                            if k != "state" and (full or k == "set_at")}},
             "listing_states": list(hlg.LISTING_STATES),
             "categories": [
                 {"key": c, "label": hlg.CATEGORY_LABELS[c], "requires": hlg.listing_requirement(c),
@@ -195,7 +195,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "owner_controls": owner,
             # FF-07-R006: who may be named, so nobody types a raw user id.
             "custodian_candidates": (await hlg.custodian_candidates(db, horse)
-                                     if (owner or hlg.custodian_role_of(user, horse))
+                                     if full and (owner or hlg.custodian_role_of(user, horse))
                                      and not hlg.is_removed_custodian(user, horse) else None),
         }
 

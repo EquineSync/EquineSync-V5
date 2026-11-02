@@ -136,7 +136,9 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
-  const canRevoke = (grant) => OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id;
+  // FF-07-R001 (C27): a reader who does not act sees each lease's state, not who holds it, and acts on nothing.
+  const peopleShown = data.people_shown !== false;
+  const canRevoke = (grant) => peopleShown && (OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id);
   const items = data.items || [];
   const useOptions = data.permitted_use_options || [];
   const fieldsDisabled = editor.busy || editor.pending || editor.locked;
@@ -200,7 +202,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     }
   };
 
-  const who = (grant) => grant.grantee?.full_name || grant.grantee_email || grant.grantee_user_id || "—";
+  const who = (grant) => (grant.grantee_withheld ? "Not shown" : grant.grantee?.full_name || grant.grantee_email || grant.grantee_user_id || "—");
 
   const GrantRow = ({ grant, showActions }) => (
     <li className={rowFrame} data-testid={`leasee-grant-${grant.id}`}>
@@ -209,7 +211,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
           <div className={`text-[14px] ${text} break-words`}>{who(grant)}</div>
           <div className={`text-[12px] ${muted}`}>
             {grant.grantee?.role ? `${grant.grantee.role.replace(/_/g, " ")} · ` : ""}
-            granted by {grant.granted_by_role?.replace(/_/g, " ")} on {fmtDate(grant.created_at)}
+            {grant.granted_by_role ? `granted by ${grant.granted_by_role.replace(/_/g, " ")}` : "granted"} on {fmtDate(grant.created_at)}
             {grant.ends_at ? ` · until ${fmtDate(grant.ends_at)}` : " · open-ended"}
             {grant.note ? ` · ${grant.note}` : ""}
             {grant.revoke_reason ? ` · revoked: ${grant.revoke_reason}` : ""}
@@ -218,9 +220,9 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
-          <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`leasee-grant-history-${grant.id}`}>
+          {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`leasee-grant-history-${grant.id}`}>
             history
-          </button>
+          </button>}
           {showActions && canRevoke(grant) && (
             <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => editor.guardLeave(() => { setTermsFor({ id: grant.id, version: grant.lease_terms_version || 0 }); setTermsDraft(termsForm(grant.lease_terms)); })} data-testid={`leasee-grant-terms-${grant.id}`}>
               terms
@@ -270,7 +272,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
             Read access to this horse for a lessee. The owner keeps oversight and may end any grant.
           </div>
         </div>
-        {viewerRole && (
+        {viewerRole && peopleShown && (
           <button type="button" onClick={() => editor.guardLeave(() => setShowForm((v) => !v))} className={`${button} ${text}`} data-testid="leasee-grant-open">
             {showForm ? "Close" : "Grant access"}
           </button>

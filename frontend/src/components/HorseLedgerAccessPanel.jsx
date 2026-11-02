@@ -137,8 +137,10 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
 
   const viewerRole = data.viewer_role;
   const isOwner = !!data.owner_controls;
+  // FF-07-R001 (C27): a reader who does not act sees what access exists, not who holds it, and acts on nothing.
+  const peopleShown = data.people_shown !== false;
   const canSetListing = isOwner || viewerRole === "admin" || viewerRole === "barn_manager";
-  const canRevoke = (grant) => OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id;
+  const canRevoke = (grant) => peopleShown && (OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id);
   const items = data.items || [];
   const live = items.filter((g) => g.status === "active" || g.status === "pending");
   const past = items.filter((g) => g.status === "revoked" || g.status === "expired");
@@ -264,21 +266,22 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
         <div className="min-w-0">
           <div className={`text-[14px] ${text} break-words`}>{who(grant)}</div>
           <div className={`text-[12px] ${muted}`}>
-            {grant.category_label} · granted by {nice(grant.granted_by_role)} on {fmtDate(grant.created_at)}
+            {grant.category_label}{grant.granted_by_role ? ` · granted by ${nice(grant.granted_by_role)}` : " · granted"} on {fmtDate(grant.created_at)}
             {grant.ends_at ? ` · until ${fmtDate(grant.ends_at)}` : " · open-ended"}
-            {(grant.redactions || []).length ? ` · redacted: ${grant.redactions.map(nice).join(", ")}` : " · nothing redacted"}
+            {(grant.redactions || []).length ? ` · redacted: ${grant.redactions.map(nice).join(", ")}`
+              : (grant.redacted_fields || []).length ? " · some records redacted" : " · nothing redacted"}
             {grant.note ? ` · ${grant.note}` : ""}
             {grant.revoke_reason ? ` · ended: ${grant.revoke_reason}` : ""}
           </div>
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
-          <a href={`/api/horses/${horseId}/ledger-view?grant_id=${grant.id}`} target="_blank" rel="noreferrer" className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
+          {peopleShown && <a href={`/api/horses/${horseId}/ledger-view?grant_id=${grant.id}`} target="_blank" rel="noreferrer" className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
             preview
-          </a>
-          <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
+          </a>}
+          {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
             history
-          </button>
+          </button>}
           {showActions && canRevoke(grant) && (
             <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setRevokeFor(grant.id); setRevokeReason(""); }} data-testid={`ledger-grant-revoke-${grant.id}`}>
               end access
@@ -307,9 +310,9 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
     <li className={rowFrame} data-testid={`custodian-removal-${row.id}`}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="min-w-0">
-          <div className={`text-[14px] ${text} break-words`}>Remove {named(row.target, row.target_user_id)}</div>
+          <div className={`text-[14px] ${text} break-words`}>Remove {peopleShown ? named(row.target, row.target_user_id) : `a ${nice(row.target_role || "custodian")}`}</div>
           <div className={`text-[12px] ${muted}`}>
-            asked by {nice(row.initiated_by_role)} on {fmtDate(row.created_at)} · {row.reason}
+            {peopleShown ? <>asked by {nice(row.initiated_by_role)} on {fmtDate(row.created_at)} · {row.reason}</> : <>requested {fmtDate(row.created_at)}</>}
             {row.successor_user_id ? ` · new authorized party: ${named(row.successor, row.successor_user_id)}` : ""}
           </div>
           {row.status === "blocked_account_standing" && row.account_standing?.remedy && (
@@ -381,7 +384,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
             Who may read this horse&apos;s ledger. {isOwner ? "You see everything about your horse and decide who else does." : "The owner sees everything and may end any access at any time."}
           </div>
         </div>
-        {viewerRole && (
+        {viewerRole && peopleShown && (
           <button type="button" onClick={() => editor.guardLeave(() => setShowForm((v) => !v))} className={`${button} ${text}`} data-testid="ledger-grant-open">
             {showForm ? "Close" : "Grant access"}
           </button>
@@ -478,7 +481,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
             Removing a barn owner, barn manager, or trainer needs a stated reason and is final only when the owner approves the new authorized party. Nothing the removed party already holds is taken away.
           </div>
         </div>
-        {viewerRole && (
+        {viewerRole && peopleShown && (
           <button type="button" onClick={() => setShowRemoval((v) => !v)} className={`${button} ${text}`} data-testid="custodian-removal-open">
             {showRemoval ? "Close" : "Request removal"}
           </button>
