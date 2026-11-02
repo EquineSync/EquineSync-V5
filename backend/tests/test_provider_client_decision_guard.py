@@ -498,3 +498,18 @@ def test_switch_off_decline_and_cancel_accept_the_optional_body(client, isolated
     row = request_row(db)
     assert row["status"] == ("declined" if action == "decline" else "cancelled")
     assert policy.DECISION not in row and policy.EFFECTS not in row
+
+
+@pytest.mark.parametrize("switch", ["client_decision_guard", None])
+def test_a_known_minor_owner_does_not_approve_and_nothing_is_granted(client, isolated_app_database, monkeypatch,
+                                                                     switch):
+    # FF-07-R001: approving issues the owner's own ledger grant, which a known minor owner does not do.
+    if switch:
+        monkeypatch.setenv("PROVIDER_FEATURES", switch)
+    else:
+        monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": OWNER}, {"$set": {"minor_status": "under_13"}})
+    response = approve(client)
+    assert response.status_code == 403, response.text
+    assert_untouched(db)
