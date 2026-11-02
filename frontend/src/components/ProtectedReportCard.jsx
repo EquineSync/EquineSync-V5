@@ -4,7 +4,9 @@ import CareEditorStatus from "./CareEditorStatus";
 // raise a concern about an adult; only the barn's safeguarding leads who are
 // not its subject read it; it is never copied to a guardian; and while it is
 // open and names a student, that guardian is not copied on messages to the
-// student. Staff may name the person from the student's guardians.
+// student. Staff may name the person from the student's guardians. Founder
+// C48: after a substantiated or referred close the guardian stays withheld
+// until a safeguarding lead lets them back in here.
 import React, { useCallback, useEffect, useState } from "react";
 import { ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
@@ -97,6 +99,18 @@ export default function ProtectedReportCard({ className = "" }) {
               )}
             </div>
           ))}
+          {(reports.withholding || []).length > 0 && (
+            <div className="mt-4" data-testid="protected-report-withholding">
+              <div className="label-eyebrow mb-1.5">Closed, guardian still withheld</div>
+              {reports.withholding.map((r) => (
+                <div key={r.id} className="py-2 hairline" data-testid={`protected-report-withheld-${r.id}`}>
+                  <div className="text-[12px] text-equine-platinum/55">{fmtDate(r.closed_at)} · closed {String(r.outcome).replace(/_/g, " ")}{r.about_description ? ` · about ${r.about_description}` : ""}</div>
+                  <div className="text-[12.5px] text-equine-platinum/70">This guardian gets no messages or notices about the student until a safeguarding lead lets them back in.</div>
+                  <ProtectedReportRestore report={r} onSaved={load} />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </Card>
@@ -111,5 +125,17 @@ function ProtectedReportCloseForm({ report, onSaved, onClose }) {
     <select disabled={editor.busy || editor.pending || editor.locked} value={form.outcome} onChange={e => setForm({ ...form, outcome: e.target.value })} data-testid={`protected-report-outcome-${report.id}`} className={input}><option value="substantiated">Substantiated</option><option value="unsubstantiated">Unsubstantiated</option><option value="referred_externally">Referred externally</option><option value="withdrawn">Withdrawn</option></select>
     <input disabled={editor.busy || editor.pending || editor.locked} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} placeholder="Closing note (required)" data-testid={`protected-report-note-${report.id}`} className={`${input} md:col-span-2`} />
     <div className="md:col-span-3 flex gap-2"><button type="button" disabled={!form.note.trim() || editor.disabled} onClick={submit} data-testid={`protected-report-confirm-${report.id}`} className="btn-primary">Close report</button><button type="button" onClick={() => editor.guardLeave(onClose)} className="btn-secondary">Keep open</button></div>
+  </div>;
+}
+
+function ProtectedReportRestore({ report, onSaved }) {
+  const [confirming, setConfirming] = useState(false);
+  const editor = useCareEditor({ name: "access_report_close", subjectId: report.id, form: {}, setForm: () => {}, label: "Let the guardian back in", onSuccess: onSaved });
+  const restore = async () => { if (editor.disabled) return; if (await editor.execute("restore", {})) toast.success("The guardian is back on the student's messages and notices"); };
+  return <div className="mt-2 flex flex-wrap gap-2 items-center"><CareEditorStatus editor={editor} />
+    {!confirming
+      ? <button type="button" onClick={() => setConfirming(true)} data-testid={`protected-report-restore-${report.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Let the guardian back in</button>
+      : <><button type="button" disabled={editor.disabled} onClick={restore} data-testid={`protected-report-restore-confirm-${report.id}`} className="btn-primary text-[12px]">Confirm: let them back in</button>
+          <button type="button" onClick={() => setConfirming(false)} className="btn-secondary text-[12px]">Keep withheld</button></>}
   </div>;
 }

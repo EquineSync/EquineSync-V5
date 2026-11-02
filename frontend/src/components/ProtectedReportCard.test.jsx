@@ -54,3 +54,24 @@ test("a lead reads open reports and closes one with an outcome and a note", asyn
   fireEvent.click(screen.getByTestId("protected-report-confirm-r1"));
   await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("close", { outcome: "substantiated", note: "Contact restriction recorded" }));
 });
+
+test("C48: a lead sees a closed report that still withholds the guardian and lets them back in after confirming", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [], withholding: [{ id: "r2", status: "closed", outcome: "referred_externally", closed_at: "2026-11-01", about_description: "Pat Parent", guardian_withheld: true }] });
+  render(<ProtectedReportCard />);
+  expect(await screen.findByTestId("protected-report-withheld-r2")).toHaveTextContent("closed referred externally");
+  expect(screen.getByTestId("protected-report-withheld-r2")).toHaveTextContent("gets no messages or notices about the student");
+  fireEvent.click(screen.getByTestId("protected-report-restore-r2"));
+  expect(mockAccessExecute).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("protected-report-restore-confirm-r2"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("restore", {}));
+  expect(mockAccessForms.access_report_close.subjectId).toBe("r2");
+});
+
+test("C48: no withheld section when nothing is withheld", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [] });
+  render(<ProtectedReportCard />);
+  await screen.findByTestId("protected-report-leads");
+  expect(screen.queryByTestId("protected-report-withholding")).not.toBeInTheDocument();
+});

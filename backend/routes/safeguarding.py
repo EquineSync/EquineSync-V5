@@ -72,6 +72,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await _release_held_assessment_notices(db, user, report_id, request)
         return row
 
+    @router.post("/safeguarding/reports/{report_id}/restore-guardian")
+    async def restore_protected_report_guardian(report_id: str, request: Request, user=Depends(get_current_user)):
+        # C48: after a substantiated or referred close the guardian stays withheld until a lead restores them here.
+        row = await sg.restore_guardian_notices(db, user, report_id)
+        # ids only: which report, which student, which guardian; never the report's text
+        await audit.record(action="safeguarding.guardian_restored", user=user, request=request, resource_type="safeguarding_report",
+                           resource_id=report_id, outcome="success", status_code=200,
+                           metadata={"student_profile_id": row.get("student_profile_id"), "guardian_user_id": row.get("about_user_id")}, _db=db)
+        await _release_held_assessment_notices(db, user, report_id, request)
+        return row
+
     @router.get("/horses/{horse_id}/emergency-authorization")
     async def read_emergency_authorization(horse_id: str, user=Depends(get_current_user)):
         horse, viewer = await resolve_horse_for_reader(db, user, horse_id)

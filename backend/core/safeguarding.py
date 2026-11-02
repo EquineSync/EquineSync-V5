@@ -7,7 +7,10 @@ the barn's safeguarding leads (admins and barn managers) who are not its
 subject; it is never copied to a guardian; and while it is open and names a
 student, that guardian is not copied on the platform's messages to the
 student (the guardian-notice exception), so a report about a guardian does
-not reach the guardian through the child's inbox.
+not reach the guardian through the child's inbox. Founder C48 ("Only if
+cleared", 2 Nov 2026): a report closed unsubstantiated or withdrawn lets the
+guardian back in; one closed substantiated or referred externally keeps them
+withheld until a safeguarding lead restores them.
 
 An emergency veterinary authorization is the owner's standing instruction
 for their horse: whether the barn may call the vet and authorize treatment
@@ -29,6 +32,8 @@ REPORTS_COLLECTION = "safeguarding_reports"
 LEAD_ROLES = {"admin", "barn_manager"}
 REPORT_OPEN, REPORT_CLOSED = "open", "closed"
 CLOSE_OUTCOMES = ("substantiated", "unsubstantiated", "referred_externally", "withdrawn")
+# C48: these closes keep the guardian withheld until a lead restores them.
+WITHHOLDING_CLOSE_OUTCOMES = ("substantiated", "referred_externally")
 
 
 def _now_iso() -> str:
@@ -43,10 +48,22 @@ def is_lead(user: Dict[str, Any]) -> bool:
     return (user.get("role") or "").strip().lower() in LEAD_ROLES
 
 
+def withholds_guardian(row: Dict[str, Any]) -> bool:
+    """Whether this report keeps its subject off the named student's notices
+    now: open, or closed substantiated or referred externally and not yet
+    restored by a lead (C48)."""
+    if not row.get("guardian_notice_exception") or not row.get("about_user_id"):
+        return False
+    if row.get("status") == REPORT_OPEN:
+        return True
+    return row.get("outcome") in WITHHOLDING_CLOSE_OUTCOMES and not row.get("guardian_restored_at")
+
+
 def safe_report(row: Dict[str, Any], *, for_reporter: bool = False) -> Dict[str, Any]:
     out = {k: row.get(k) for k in ("id", "barn_id", "status", "created_at", "about_user_id", "about_description", "about_role",
                                   "student_profile_id", "guardian_notice_exception", "closed_at", "outcome", "close_note",
-                                  "closed_by_name", "evidence_urls", "details")}
+                                  "closed_by_name", "evidence_urls", "details", "guardian_restored_at")}
+    out["guardian_withheld"] = withholds_guardian(row)
     out["reported_by_name"] = row.get("reported_by_name") if not row.get("anonymous") else None
     out["reported_by_user_id"] = row.get("reported_by_user_id") if (for_reporter or not row.get("anonymous")) else None
     out["anonymous"] = bool(row.get("anonymous"))
@@ -109,11 +126,16 @@ async def list_reports(db, user: Dict[str, Any], *, include_closed: bool = False
     rows = await db[REPORTS_COLLECTION].find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
     uid = user.get("id")
     mine = [safe_report(r, for_reporter=True) for r in rows if r.get("reported_by_user_id") == uid]
-    lead_rows = []
+    lead_rows, withholding = [], []
     if is_lead(user):
         # a lead never reads a report about themselves
         lead_rows = [safe_report(r) for r in rows if r.get("about_user_id") != uid]
-    return {"is_lead": is_lead(user), "reports": lead_rows, "mine": mine}
+        # C48: closed reports that still keep a guardian off the student's notices, for a lead to restore.
+        held = await db[REPORTS_COLLECTION].find(
+            {"barn_id": barn_id, "status": REPORT_CLOSED, "outcome": {"$in": list(WITHHOLDING_CLOSE_OUTCOMES)},
+             "guardian_notice_exception": True, "guardian_restored_at": None}, {"_id": 0}).sort("closed_at", -1).to_list(200)
+        withholding = [safe_report(r) for r in held if r.get("about_user_id") != uid and withholds_guardian(r)]
+    return {"is_lead": is_lead(user), "reports": lead_rows, "mine": mine, "withholding": withholding}
 
 
 async def close_report(db, user: Dict[str, Any], report_id: str, *, outcome: str, note: str) -> Dict[str, Any]:
@@ -137,13 +159,37 @@ async def close_report(db, user: Dict[str, Any], report_id: str, *, outcome: str
     return safe_report(await db[REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0}))
 
 
+async def restore_guardian_notices(db, user: Dict[str, Any], report_id: str) -> Dict[str, Any]:
+    """C48: a safeguarding lead lets the guardian of a report closed
+    substantiated or referred externally back onto the student's notices.
+    The same leads who may close it; never the report's subject or reporter."""
+    if not is_lead(user):
+        raise HTTPException(403, "Safeguarding leads only")
+    row = await db[REPORTS_COLLECTION].find_one({"id": report_id, "barn_id": user.get("barn_id")}, {"_id": 0})
+    if not row or row.get("about_user_id") == user.get("id"):
+        raise HTTPException(404, "Report not found")
+    if row.get("reported_by_user_id") == user.get("id"):
+        raise HTTPException(409, "The reporter cannot restore the guardian; another lead must")
+    if row.get("status") != REPORT_CLOSED or not withholds_guardian(row):
+        raise HTTPException(409, "This report does not keep a guardian off the student's notices")
+    now = _now_iso()
+    await access_update(db, REPORTS_COLLECTION, {"id": report_id, "guardian_restored_at": None}, {"$set": {
+        "guardian_restored_at": now, "guardian_restored_by_user_id": user.get("id")}},
+        final_result={"id": report_id, "guardian_restored_at": now})
+    return safe_report(await db[REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0}))
+
+
 async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> Set[str]:
     """Guardians who must not be copied on messages to this student: the
-    subjects of open protected reports that name the student."""
+    subjects of protected reports naming the student that are open, or were
+    closed substantiated or referred externally and not restored by a lead
+    (C48)."""
     if not student_profile_id:
         return set()
     rows = await db[REPORTS_COLLECTION].find(
-        {"student_profile_id": student_profile_id, "status": REPORT_OPEN, "guardian_notice_exception": True, "about_user_id": {"$ne": None}},
+        {"student_profile_id": student_profile_id, "guardian_notice_exception": True, "about_user_id": {"$ne": None},
+         "$or": [{"status": REPORT_OPEN},
+                 {"status": REPORT_CLOSED, "outcome": {"$in": list(WITHHOLDING_CLOSE_OUTCOMES)}, "guardian_restored_at": None}]},
         {"_id": 0, "about_user_id": 1},
     ).to_list(50)
     return {r["about_user_id"] for r in rows if r.get("about_user_id")}
