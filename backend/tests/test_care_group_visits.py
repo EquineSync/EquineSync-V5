@@ -253,8 +253,12 @@ def test_our_index_name_on_another_key_is_reported_not_called_equivalent(db, cap
             await ensure_guardian_minor_safeguarding_indexes(mongo[db.name])
         finally:
             mongo.close()
-    with caplog.at_level("INFO"):
-        asyncio.run(ensure())   # startup carries on
-    assert any(r.levelname == "ERROR" and "owners_user_id" in r.getMessage() for r in caplog.records)
-    assert not any("equivalent" in r.getMessage() and "owners_user_id" in r.getMessage() for r in caplog.records)
-    assert "owners_linked_user_id" in db.owners.index_information()
+    try:
+        with caplog.at_level("INFO"):
+            asyncio.run(ensure())   # startup carries on
+        assert any(r.levelname == "ERROR" and "owners_user_id" in r.getMessage() for r in caplog.records)
+        assert not any("equivalent" in r.getMessage() and "owners_user_id" in r.getMessage() for r in caplog.records)
+        assert "owners_linked_user_id" in db.owners.index_information()
+    finally:   # the database is shared by later tests: put our index back as startup makes it
+        db.owners.drop_index("owners_user_id")
+        db.owners.create_index("user_id", name="owners_user_id", sparse=True)
