@@ -484,3 +484,14 @@ test("setSession without a person registers nothing", async () => {
   expect(billing.configureStoreBilling).not.toHaveBeenCalled();
 });
 
+test("setSession with no stored credentials registers nothing", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const billing = jest.requireMock("../native/storeBilling");
+  mount(); await screen.findByText("Bailey private page");
+  push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
+  // A caller that skipped storing the response's tokens.
+  act(() => { tokens.clear(); auth.setSession(b); });
+  expect(push.registerNativePush).not.toHaveBeenCalled();
+  expect(billing.configureStoreBilling).not.toHaveBeenCalled();
+});
+
