@@ -27,6 +27,9 @@ class CloseReportIn(BaseModel):
     note: str = Field(..., min_length=1, max_length=2000)
 
 
+RELEASING_CLOSE_OUTCOMES = ("unsubstantiated", "withdrawn")
+
+
 async def _release_held_assessment_notices(db, user, report_id, request) -> None:
     """A closed report no longer withholds its guardian: a rider assessment notice parked for want of a guardian
     who may be told is looked at again (Training C34, lead 2 Nov). Imported at call time; never raises."""
@@ -63,7 +66,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await sg.close_report(db, user, report_id, outcome=body.outcome, note=body.note)
         await audit.record(action="safeguarding.report_closed", user=user, request=request, resource_type="safeguarding_report",
                            resource_id=report_id, outcome="success", status_code=200, metadata={"outcome": body.outcome}, _db=db)
-        await _release_held_assessment_notices(db, user, report_id, request)
+        # Lead (2 Nov), until the founder rules what a closed report means: only a close that clears the guardian
+        # looks at a parked notice again; a substantiated or referred close never sends one to the person reported.
+        if body.outcome in RELEASING_CLOSE_OUTCOMES:
+            await _release_held_assessment_notices(db, user, report_id, request)
         return row
 
     @router.get("/horses/{horse_id}/emergency-authorization")

@@ -348,6 +348,23 @@ def _protected_report(family, about="guardian_ra"):
                                             "guardian_notice_exception": True, "about_user_id": about})
 
 
+@pytest.mark.parametrize("outcome,sends", [("substantiated", False), ("referred_externally", False), ("withdrawn", True)])
+def test_only_a_clearing_report_close_sends_the_parked_notice(client, family, outcome, sends):
+    """Lead (2 Nov), until the founder rules: a substantiated or referred close never sends to the person reported."""
+    _protected_report(family)
+    row = ok(record(client, "fam-cls-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-cls-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["state"] == "waiting_no_guardian"
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"reported_by_user_id": "owner_ra"}})
+    closed = client.post("/api/safeguarding/reports/sg_1/close", headers=fh("manager_ra"), json={"outcome": outcome, "note": "Done"})
+    assert closed.status_code == 200, closed.text
+    told = fixed["id"] in {n["event_id"] for n in _notices(family)}
+    assert told is sends and (_held(family)[0]["released_at"] is not None) is sends
+
+
 def test_a_guardian_an_open_protected_report_names_is_never_told(client, family):
     """HLF-115 (lead review of #935): neither an ordinary notice nor a released one reaches that guardian."""
     _protected_report(family)
