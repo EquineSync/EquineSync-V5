@@ -80,6 +80,28 @@ class ApplyBarnCreditIn(Strict):
     confirmed: bool
 
 
+class BarnCreditTransferIn(Strict):
+    request_id: str = Field(min_length=8, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    recipient_user_id: str = Field(min_length=1, max_length=128)
+    amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
+    reason: str = Field(min_length=3, max_length=1000)
+    confirmed: bool
+
+
+class BarnCreditRefundIn(Strict):
+    request_id: str = Field(min_length=8, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    surplus_entry_id: str = Field(min_length=1, max_length=128)
+    amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
+    refund_date: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
+    reason: str = Field(min_length=3, max_length=1000)
+    evidence_reference: str = Field(min_length=3, max_length=500)
+    confirmed: bool
+
+
+class BarnCreditTransferAnswer(Strict):
+    confirmed: bool
+
+
 class DisputeLineIn(Strict):
     index: int = Field(ge=0, le=500, strict=True)
     amount_cents: int = Field(gt=0, le=journal.MAX_CENTS, strict=True)
@@ -251,8 +273,11 @@ def build_router(*, db, get_current_user, payment_guard):
         authority = _barn_issuer_authority(user, request, payment=False)
         await authority(row)
 
-        async def record(entry):
-            return await journal.record(db, user, await invoice_for_issuer(user, invoice_id), entry, authorize=authority)
+        async def record(entry, guard):
+            async def authorize(current):
+                await authority(current)
+                await guard(current)
+            return await journal.record(db, user, await invoice_for_issuer(user, invoice_id), entry, authorize=authorize)
         return await credit.apply_credit(db, user, row, body.model_dump(mode='json'), remaining_cents=_remaining,
                                          record=record, current=lambda: invoice_for_issuer(user, invoice_id))
 
@@ -273,16 +298,121 @@ def build_router(*, db, get_current_user, payment_guard):
 
     @router.get('/billing/my-barn-credit')
     async def my_barn_credit(response: Response, user=Depends(get_current_user)):
-        """The payer's own credit with their barn, whatever horses they own now."""
+        """The payer's own credit with the barn they are working in, and with any other barn that holds
+        some: credit stays with the barn it was paid to after a horse is sold or moved, so a payer who has
+        left that barn still sees it. Whatever horses they own now."""
         from core import barn_credit_ledger as credit
         from core import billing_access
+        from core.tenancy import find_barn_doc
         credit.require_enabled()
         billing_access.require_not_minor(user)
-        barn = user.get('barn_id') or 'primary'
-        wallet = await credit.wallets(db, barn_id=barn, payer_user_id=user['id'])
+        barn = user.get('barn_id') or 'primary'  # the active barn (core.auth applies the switcher's choice)
+        held = await credit.wallets_for_payer(db, user['id'])
+        here = next((w for w in held if w['barn_id'] == barn), None)
+        others = []
+        for wallet in held:
+            if wallet['barn_id'] != barn and wallet['balance_cents']:
+                doc = await find_barn_doc(db, wallet['barn_id'], {'_id': 0, 'name': 1}) or {}
+                others.append({'barn_id': wallet['barn_id'], 'barn_name': doc.get('name'),
+                               'balance_cents': wallet['balance_cents'],
+                               'entries': await credit.entries(db, barn_id=wallet['barn_id'], payer_user_id=user['id'])})
         response.headers['Cache-Control'] = 'no-store'
-        return {'balance_cents': wallet[0]['balance_cents'] if wallet else 0,
-                'entries': await credit.entries(db, barn_id=barn, payer_user_id=user['id'])}
+        return {'barn_id': barn, 'balance_cents': here['balance_cents'] if here else 0,
+                'entries': await credit.entries(db, barn_id=barn, payer_user_id=user['id']), 'other_barns': others}
+
+    def _credit_refund_authority(user, request):
+        async def authority(current):
+            if tba.program_bound(current):
+                raise HTTPException(409, "Barn credit is held with a barn; a trainer's invoice is not covered")
+            await disclosure.require_issuer(db, user, current)
+            await payment_guard(user=user, request=request, invoice_doc=current, action='invoice.refund')
+        return authority
+
+    @router.post('/invoices/{invoice_id}/barn-credit-refunds')
+    async def refund_barn_credit(invoice_id: str, body: BarnCreditRefundIn, request: Request, user=Depends(get_current_user)):
+        """The barn paid some of this invoice's surplus back by the payment's own method (FF-34-R004)."""
+        from core import audit, barn_credit_ledger as credit
+        credit.require_enabled()
+        if not body.confirmed:
+            raise HTTPException(422, 'Confirm the refund amount and its exact supporting record')
+        row = await invoice_for_issuer(user, invoice_id)
+        await _credit_refund_authority(user, request)(row)
+        result = await credit.refund_credit(db, user, row, body.model_dump(mode='json'))
+        if not result.pop('created'):
+            return result  # a replay: audited when it was first made
+        kept = result['state'] == 'awaiting_second_approval'
+        await audit.record(action='barn_credit.refund_approval_requested' if kept else 'barn_credit.refunded', user=user,
+                           request=request, resource_type='invoice', resource_id=row['id'],
+                           metadata={'amount_cents': body.amount_cents, 'surplus_entry_id': body.surplus_entry_id}, _db=db)
+        return result
+
+    @router.get('/invoices/{invoice_id}/barn-credit-refund-approvals')
+    async def barn_credit_refund_approvals(invoice_id: str, response: Response, user=Depends(get_current_user)):
+        from core import barn_credit_ledger as credit
+        credit.require_enabled()
+        row = await invoice_for_issuer(user, invoice_id)
+        if tba.program_bound(row):
+            raise HTTPException(404, 'Not found')
+        await disclosure.require_issuer(db, user, row)
+        response.headers['Cache-Control'] = 'no-store'
+        return await credit.credit_refund_approvals(db, row['id'])
+
+    @router.post('/invoices/{invoice_id}/barn-credit-refund-approvals/{approval_id}/{decision}')
+    async def decide_barn_credit_refund(invoice_id: str, approval_id: str, decision: Literal['approve', 'close'],
+                                        request: Request, user=Depends(get_current_user)):
+        """Another person with the barn's billing authority approves it; the requester withdraws or another
+        person declines it."""
+        from core import audit, barn_credit_ledger as credit
+        credit.require_enabled()
+        row = await invoice_for_issuer(user, invoice_id)
+        await _credit_refund_authority(user, request)(row)
+        if decision == 'approve':
+            result = await credit.approve_credit_refund(db, user, row, approval_id)
+            action, state = 'barn_credit.refund_approved', 'approved'
+        else:
+            result = await credit.close_credit_refund(db, user, row, approval_id)
+            action, state = 'barn_credit.refund_approval_closed', result['state']
+        await audit.record(action=action, user=user, request=request, resource_type='invoice', resource_id=row['id'],
+                           metadata={'approval_id': approval_id, 'state': state}, _db=db)
+        return result
+
+    @router.post('/invoices/{invoice_id}/barn-credit-transfers')
+    async def propose_barn_credit_transfer(invoice_id: str, body: BarnCreditTransferIn, request: Request,
+                                           user=Depends(get_current_user)):
+        """The barn asks this invoice's payer to move some of their credit to another person (FF-34-R004)."""
+        from core import audit, barn_credit_ledger as credit
+        credit.require_enabled()
+        if not body.confirmed:
+            raise HTTPException(422, 'Confirm the person and amount to propose')
+        row = await invoice_for_issuer(user, invoice_id)
+        await _barn_issuer_authority(user, request, payment=False)(row)
+        result = await credit.propose_transfer(db, user, row, body.model_dump(mode='json'))
+        await audit.record(action='barn_credit.transfer_proposed', user=user, request=request, resource_type='invoice',
+                           resource_id=row['id'], metadata={'transfer_id': result['id'], 'amount_cents': result['amount_cents']}, _db=db)
+        return result
+
+    @router.get('/billing/barn-credit-transfers')
+    async def my_barn_credit_transfers(response: Response, user=Depends(get_current_user)):
+        """Transfers of the payer's own credit waiting for the payer's answer."""
+        from core import barn_credit_ledger as credit, billing_access
+        credit.require_enabled()
+        billing_access.require_not_minor(user)
+        response.headers['Cache-Control'] = 'no-store'
+        return {'transfers': await credit.pending_transfers(db, user['id'])}
+
+    @router.post('/billing/barn-credit-transfers/{transfer_id}/{answer}')
+    async def answer_barn_credit_transfer(transfer_id: str, answer: Literal['accept', 'decline'], body: BarnCreditTransferAnswer,
+                                          request: Request, user=Depends(get_current_user)):
+        """Only the payer answers; accepting is their consent and moves the credit."""
+        from core import audit, barn_credit_ledger as credit
+        credit.require_enabled()
+        if not body.confirmed:
+            raise HTTPException(422, 'Confirm your answer')
+        result = await credit.decide_transfer(db, user, transfer_id, accept=answer == 'accept')
+        await audit.record(action=f'barn_credit.transfer_{result["status"]}', user=user, request=request,
+                           resource_type='barn_credit_transfer', resource_id=result['id'],
+                           metadata={'amount_cents': result['amount_cents']}, _db=db)
+        return result
 
     @router.post('/invoices/{invoice_id}/reconcile-legacy')
     async def reconcile_legacy(invoice_id: str, body: LegacyReconciliation, user=Depends(get_current_user)):

@@ -115,7 +115,9 @@ async def finalize(db, invoice, claim, actor_id, body, plan, result, approval=No
 
 
 async def reconcile(db, user, invoice, request_id, *, client):
-    claim = await db[commands.COLLECTION].find_one({'invoice_id': invoice['id'], 'barn_id': invoice['barn_id'], 'actor_id': user['id'], 'kind': 'ledger_processor_refund', 'details.request_id': request_id})
+    # Newest first: after a release and a re-approval by the same person, the older claim is the rejected one.
+    claim = await db[commands.COLLECTION].find_one({'invoice_id': invoice['id'], 'barn_id': invoice['barn_id'], 'actor_id': user['id'], 'kind': 'ledger_processor_refund', 'details.request_id': request_id},
+                                                   sort=[('started_at', -1)])
     if not claim or not claim.get('provider_refund_id') or (invoice.get('financial_command') or {}).get('id') != claim['_id']: return None
     result = client().v1.refunds.retrieve(claim['provider_refund_id'])
     result = result if isinstance(result, dict) else result.to_dict()
