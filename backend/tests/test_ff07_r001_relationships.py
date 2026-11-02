@@ -227,8 +227,10 @@ def test_an_empty_owner_record_never_shows_its_name_to_a_reader_who_does_not_act
     r001._minor_owned(db)
     db.owners.rows.append({"id": "rec-kid-empty", "barn_id": "barn-1", "full_name": "Kit Minor"})
     next(h for h in db.horses.rows if h["id"] == "h-bella")["secondary_owner_ids"] = ["rec-kid-empty"]
-    (shown,) = [i for i in _read(db, r001.KID).json()["items"] if i["source_record"] == "owner_record:rec-kid-empty"]
+    (shown,) = [i for i in _read(db, r001.KID).json()["items"]
+                if i["person"].get("withheld") == "an owner record"]       # limited readers see the record kind only
     assert shown["person"] == {"name": None, "kind": "owner", "withheld": "an owner record"}
+    assert shown["source_record"] == "owner_record"
     (full,) = [i for i in _read(db, fd27.MANAGER).json()["items"] if i["source_record"] == "owner_record:rec-kid-empty"]
     assert full["person"]["name"] == "Kit Minor"
 

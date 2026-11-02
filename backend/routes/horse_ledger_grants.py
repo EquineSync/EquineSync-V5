@@ -84,6 +84,11 @@ USER_PROJECTION = {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1, "full
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["horse-ledger-access"])
 
+    # What a reader who does not act sees of each grant and removal (FF-07-R001, C27).
+    LIMITED_GRANT_KEYS = ("id", "horse_id", "grant_type", "category", "category_label", "status", "in_effect",
+                          "starts_at", "ends_at", "created_at", "redacted_fields")
+    LIMITED_REMOVAL_KEYS = ("id", "horse_id", "status", "target_role", "created_at", "effective_at")
+
     async def _load_horse(horse_id: str) -> Dict[str, Any]:
         # No barn filter: a prospective trainer, facility, buyer, or lessee is
         # usually outside the barn. Authority comes from the grant rows and
@@ -137,18 +142,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn owner or manager "
                                      "may view ledger access.")
         now = _now()
+        # FF-07-R001 (C27, lead 2 Nov 2026): the people behind each grant and removal are for whoever acts as
+        # the owner and the grantor roles here. Any other owner-side reader (a paying-account link, a guardian,
+        # a minor owner) sees what access exists and its state, without who holds it.
+        here = horse.get("barn_id") == user.get("barn_id")
+        full = owner or bool(here and hlg.grantor_role(user, horse, owner=False))
         items = []
         for row in await _grants_for_horse(horse_id):
             item = hlg.view(row, now)
-            item["grantee"] = await _named(row.get("grantee_user_id"))
             # FF-07-R004: an active prospective grant the listing no longer admits gives nothing.
             item["in_effect"] = hlg.in_effect(row, horse, now)
+            if full:
+                item["grantee"] = await _named(row.get("grantee_user_id"))
+            else:
+                item = {k: item.get(k) for k in LIMITED_GRANT_KEYS}
+                item["grantee_withheld"] = True
             items.append(item)
         removals = []
         for row in await _removals_for_horse(horse_id):
             item = hlg.removal_view(row)
-            item["target"] = await _named(row.get("target_user_id"))
-            item["successor"] = await _named(row.get("successor_user_id"))
+            if full:
+                item["target"] = await _named(row.get("target_user_id"))
+                item["successor"] = await _named(row.get("successor_user_id"))
+            else:
+                item = {k: item.get(k) for k in LIMITED_REMOVAL_KEYS}
             removals.append(item)
         state = hlg.listing_state(horse)
         return {
@@ -156,7 +173,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "decision": hlg.DECISION,
             "viewer_role": viewer_role,
             "listing": {"state": state, **{k: v for k, v in (horse.get(hlg.LISTING_FIELD) or {}).items()
-                                            if k != "state"}},
+                                            if k != "state" and (full or k == "set_at")}},
             "listing_states": list(hlg.LISTING_STATES),
             "categories": [
                 {"key": c, "label": hlg.CATEGORY_LABELS[c], "requires": hlg.listing_requirement(c),
@@ -171,13 +188,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # FF-07-R004: only viewers whose grant is in effect now, not lapsed ones the horse still lists.
             "active_viewer_user_ids": sorted({i["grantee_user_id"] for i in items
                                               if i.get("in_effect") and i.get("grantee_user_id")}
-                                             & set(horse.get(hlg.HORSE_FIELD) or [])),
-            "removed_custodian_user_ids": list(horse.get(hlg.REMOVED_FIELD) or []),
+                                             & set(horse.get(hlg.HORSE_FIELD) or [])) if full else [],
+            "removed_custodian_user_ids": list(horse.get(hlg.REMOVED_FIELD) or []) if full else [],
+            "people_shown": full,
             "custodian_removals": removals,
             "owner_controls": owner,
             # FF-07-R006: who may be named, so nobody types a raw user id.
             "custodian_candidates": (await hlg.custodian_candidates(db, horse)
-                                     if (owner or hlg.custodian_role_of(user, horse))
+                                     if full and (owner or hlg.custodian_role_of(user, horse))
                                      and not hlg.is_removed_custodian(user, horse) else None),
         }
 
