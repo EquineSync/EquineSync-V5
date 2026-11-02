@@ -356,6 +356,28 @@ def test_a_guardian_whose_own_link_does_not_stand_is_not_told_while_another_is(c
     assert not _notices(family, "stranger_ra")
 
 
+def test_when_the_protected_report_check_fails_no_one_is_told_and_the_lapsed_notice_still_waits(client, family, monkeypatch):
+    from core import safeguarding
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("reports unreadable")
+    row = ok(record(client, "fam-down-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    readable = safeguarding.guardian_notice_exceptions
+    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", down)
+    signed = ok(record(client, "fam-down-0", rider="r_adult"))  # an adult: no guardian path at all, unaffected
+    assert signed["version"] == 1
+    fixed = ok(base.correct(client, row, "fam-down-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    assert [h["assessment_id"] for h in _held(family)] == [fixed["id"]]  # held although the check failed
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    held = _held(family)[0]
+    assert held["released_at"] is None and fixed["id"] not in {n["event_id"] for n in _notices(family)}  # waits, untold
+    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", readable)
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]  # told once readable
+
+
 def test_a_siblings_guardian_never_counts_for_this_rider(client, family):
     row = ok(record(client, "fam-sib-1", rider="r_minor", user="manager_ra"))
     _lapse(family)
@@ -368,11 +390,13 @@ def test_a_siblings_guardian_never_counts_for_this_rider(client, family):
     assert not _notices(family, "stranger_ra") and fixed["id"] not in {n["event_id"] for n in _notices(family)}
 
 
-@pytest.mark.parametrize("field", ["date", "horse_id"])
+@pytest.mark.parametrize("field", ["date", "horse_id", "lesson_id"])
 def test_a_lapsed_correction_changes_ratings_and_notes_only(client, family, field):
-    """Lead ruling under C34 (2 Nov): a new day or horse would be a new assessment, which needs a verified link."""
-    change = {"date": base.YESTERDAY} if field == "date" else {"horse_id": "h_two"}  # dates read at run time, never in ids
-    row = ok(record(client, "fam-ro-1", rider="r_minor", user="manager_ra"))
+    """Lead ruling under C34 (2 Nov): a new day, horse or lesson would be a new assessment, which needs a verified link."""
+    # Values are read at run time, never in the parametrize ids.
+    change = {"date": {"date": base.YESTERDAY}, "horse_id": {"horse_id": "h_two"}, "lesson_id": {"lesson_id": None}}[field]
+    with_lesson = {"lesson_id": "l_minor", "day": base.YESTERDAY} if field == "lesson_id" else {}  # the minor's lesson
+    row = ok(record(client, "fam-ro-1", rider="r_minor", user="manager_ra", **with_lesson))
     _lapse(family)
     refused = base.correct(client, row, "fam-ro-2", user="manager_ra", reason="Moved", ratings=rate(3, "developing"), **change)
     assert refused.status_code == 409 and base.code(refused) == "lapsed_correction_ratings_only"

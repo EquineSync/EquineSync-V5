@@ -612,8 +612,13 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
         if link.get("guardian_user_id"):
             by_guardian.setdefault(str(link["guardian_user_id"]), []).append((link, reason))
     # HLF-115: a guardian an open protected report names is never told (as messages, the inbox and adulthood do).
-    from core.safeguarding import guardian_notice_exceptions
-    withheld = await guardian_notice_exceptions(db, rider.get("student_profile_id"))
+    try:
+        from core.safeguarding import guardian_notice_exceptions
+        withheld = await guardian_notice_exceptions(db, rider.get("student_profile_id"))
+    except Exception:  # fail closed: no guardian is told while it cannot be known who is withheld
+        logger.exception("rider assessment %s: protected-report exceptions not read; no guardian told", signed.get("id"))
+        withheld = set(by_guardian)
+        out["uncertain"] = ["guardian_notice_exceptions"]
     for guardian, links in by_guardian.items():
         account = await db.users.find_one({"id": guardian}, {"_id": 0})
         if guardian in withheld:
@@ -733,7 +738,9 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None) ->
             out = await notify_guardians(db, actor, view(told), fresh=False, request=request)
             if out.get("notified"):
                 released += await close(row, told["id"], "sent" if told is signed else "superseded", out["notified"])
-            elif not out.get("failed"):  # a link stands, but every guardian is withheld or unavailable: nothing waits
+            # A link stands, but every guardian is withheld or unavailable: nothing waits. Not when the step failed,
+            # could not read who is withheld, or found no standing link after all (then it held, or tried to).
+            elif not (out.get("failed") or out.get("uncertain") or "held" in out):
                 released += await close(row, told["id"], "no_eligible_guardian")
         return released
     except Exception:
