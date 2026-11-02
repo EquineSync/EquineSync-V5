@@ -299,6 +299,25 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/admin/care-reminders/run"),
            "mute: an owner the schedule names; run: platform role with step-up",
            ("provider_care_schedules", "notifications")),
+    Action("group_provider_visit", "FF-10", ("FF-10-R004", "FF-10-R005", "FF-10-R006"),
+           "Organise a grouped provider visit and sign a horse up", HELD,
+           reason="Off here. A provider visit is requested horse by horse from the provider visits page.",
+           prerequisites=("environment_switch",), switch="core.care_group_visits",
+           switched_routes=_r("POST /api/care/group-visits", "GET /api/care/group-visits",
+                              "GET /api/care/group-visits/{gid}", "PATCH /api/care/group-visits/{gid}",
+                              "PUT /api/care/group-visits/{gid}/roster/{horse_id}",
+                              "DELETE /api/care/group-visits/{gid}/roster/{horse_id}",
+                              "POST /api/care/group-visits/{gid}/sign-up/{horse_id}",
+                              "POST /api/care/group-visits/{gid}/send", "POST /api/care/group-visits/{gid}/cancel"),
+           switched_authority="create, edit, roster, send and cancel: barn management of the barn "
+                              "(barn_scope.is_barn_management); sign-up: the horse's owner side for its own horse "
+                              "(care_item_instructions._require_owner_side, never the minor); read: management "
+                              "all, the owner side only its own horses' rows and the visit's arrangements",
+           switched_writers=("care_group_visits",),
+           on_note="Sending is one Providers visit request (provider_visit_requests.create as the organiser, "
+                   "operation cgv-<id>-v<n>); a change while it is open waits for a new send, which withdraws it. "
+                   "Care never writes the visit, the request or a prep list. A late sign-up stays unchecked until "
+                   "management reviews it; nothing is charged."),
     Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's emergency vet authorization",
            CURRENT,
            _r("POST /api/editor-commands/care_editor_emergency/save"),
