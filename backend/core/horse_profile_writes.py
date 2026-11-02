@@ -20,8 +20,10 @@ A caller that sends neither keeps the earlier behaviour (and still bumps ``profi
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
+import time
 import json
 import re
 from datetime import datetime, timezone
@@ -36,6 +38,7 @@ RECEIPTS = "horse_profile_write_receipts"
 VERSION_FIELD = "profile_version"
 LAST_REQUEST_FIELD = "profile_last_request_id"
 RECEIPT_TTL_DAYS = 30
+RETRY_SECONDS = 10  # a contended save answers "try again" within this, not the driver's two minutes
 PENDING, APPLIED, CONFLICT = "pending", "applied", "conflict"
 CONFLICT_CODE = "horse_profile_changed"
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{8,128}$")
@@ -111,6 +114,33 @@ async def _ensure_receipt_index(db) -> None:
     _indexed = True
 
 
+async def _decide_in_transaction(db, decide, request_id: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Run ``decide`` in a snapshot transaction, retrying a transient failure for at most
+    ``RETRY_SECONDS`` (not the driver's two minutes), so a contended save answers "try again" quickly.
+    Retrying the whole decision is safe even after an unknown commit result: it reads the receipt first."""
+    deadline = time.monotonic() + RETRY_SECONDS
+    attempt = 0
+    while True:
+        try:
+            async with await db.client.start_session() as session:
+                async with session.start_transaction(read_concern=ReadConcern("snapshot"),
+                                                     write_concern=WriteConcern("majority"),
+                                                     max_commit_time_ms=10000):
+                    return await decide(session)
+        except PyMongoError as exc:
+            transient = exc.has_error_label("TransientTransactionError") or \
+                exc.has_error_label("UnknownTransactionCommitResult")
+            if transient and time.monotonic() < deadline:
+                attempt += 1
+                await asyncio.sleep(min(0.05 * attempt, 0.5))
+                continue
+            # Other writes kept colliding (or the store failed): nothing was decided, the receipt stays
+            # pending, and a retry with the same request id picks it up.
+            logger.warning("horse profile write %s not decided", request_id, exc_info=True)
+            raise HTTPException(409, {"code": "horse_profile_retry",
+                                      "message": "This horse could not be saved just now. Try again."}) from None
+
+
 async def legacy_write(db, scope: Dict[str, Any], updates: Dict[str, Any]) -> None:
     """A caller without request_id or base: the earlier behaviour, with the version still bumped."""
     if updates:
@@ -160,17 +190,7 @@ async def guarded_write(db, *, scope: Dict[str, Any], horse_id: str, user: Dict[
                                       session=session)
         return APPLIED, None
 
-    try:
-        async with await db.client.start_session() as session:
-            status, detail = await session.with_transaction(
-                decide, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
-                max_commit_time_ms=10000)
-    except PyMongoError:
-        # Other writes kept colliding until the transaction gave up: nothing was decided, the receipt stays
-        # pending, and a retry with the same request id picks it up.
-        logger.warning("horse profile write %s not decided", request_id, exc_info=True)
-        raise HTTPException(409, {"code": "horse_profile_retry",
-                                  "message": "This horse could not be saved just now. Try again."}) from None
+    status, detail = await _decide_in_transaction(db, decide, request_id)
     if status == "missing":
         raise HTTPException(404, "Horse not found")
     if status == CONFLICT:

@@ -161,21 +161,30 @@ def test_a_number_read_as_12_matches_12_0_and_a_change_still_lands(client, isola
     assert _horse(db)["age"] == 13
 
 
-def test_a_save_that_keeps_colliding_answers_try_again_and_a_retry_lands(client, isolated_app_database, monkeypatch):
+def test_a_save_that_keeps_colliding_answers_try_again_quickly_and_a_retry_lands(client, isolated_app_database,
+                                                                                 monkeypatch):
+    import time
     from motor.motor_asyncio import AsyncIOMotorClientSession
     from pymongo.errors import OperationFailure
     db = isolated_app_database
     _seed(db)
+    calls = []
 
-    async def gave_up(self, *args, **kwargs):
-        raise OperationFailure("WriteConflict", code=112)
+    def colliding(self, *args, **kwargs):
+        calls.append(1)
+        raise OperationFailure("WriteConflict", code=112, details={"errorLabels": ["TransientTransactionError"]})
     with monkeypatch.context() as m:
-        m.setattr(AsyncIOMotorClientSession, "with_transaction", gave_up)
+        m.setattr(AsyncIOMotorClientSession, "start_transaction", colliding)
+        m.setattr(hpw, "RETRY_SECONDS", 0.5)
+        began = time.monotonic()
         out = _edit(client, OWNER, "req-busy-00001", {"color": "brown"}, color="bay")
+        took = time.monotonic() - began
     assert out.status_code == 409 and out.json()["detail"]["code"] == "horse_profile_retry"
+    assert len(calls) > 1 and took < 5                     # retried, within the bound, not the driver's two minutes
     assert db[hpw.RECEIPTS].find_one({"_id": "req-busy-00001"})["status"] == hpw.PENDING and _horse(db)["color"] == "brown"
     assert _edit(client, OWNER, "req-busy-00001", {"color": "brown"}, color="bay").status_code == 200
     assert (_horse(db)["color"], _horse(db)[hpw.VERSION_FIELD]) == ("bay", 1)
+    assert hpw.RETRY_SECONDS == 10
 
 
 def test_a_retry_that_sends_12_0_for_12_is_the_same_request(client, isolated_app_database):
@@ -190,3 +199,25 @@ def test_a_stored_datetime_compares_as_the_api_shows_it():
     from datetime import datetime, timezone
     stored = datetime(2026, 11, 2, 9, 30, tzinfo=timezone.utc)
     assert hpw._same(stored, stored.isoformat()) and not hpw._same(stored, "2026-11-02")
+
+
+def test_a_request_id_is_one_persons_edit_of_one_horse(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.insert_one({"id": "h_r011", "barn_id": BARN, "name": "Rex", "status": "active", "owner_id": OWNER[0],
+                          "color": "brown"})
+    assert _edit(client, OWNER, "req-own-00001", {"color": "brown"}, color="bay").status_code == 200
+    by_another = _edit(client, MANAGER, "req-own-00001", {"color": "brown"}, color="bay")   # same edit, other person
+    assert by_another.status_code == 409 and "already used" in by_another.text
+    other_horse = client.patch("/api/horses/h_r011", headers=_headers(*OWNER),
+                               json={"color": "bay", "request_id": "req-own-00001", "base": {"color": "brown"}})
+    assert other_horse.status_code == 409 and db.horses.find_one({"id": "h_r011"})["color"] == "brown"
+
+
+def test_a_provider_never_receives_who_last_edited_the_horse():
+    from core import provider_access
+    horse = {"id": "h1", "name": "Synthetic", "barn_id": "barn-1", "profile_updated_by": "staff-7",
+             "profile_last_request_id": "req-x-000001", "profile_version": 3}
+    shown = provider_access.provider_horse_view(horse, [{"horse_id": "h1", "redactions": []}])
+    assert "profile_updated_by" not in shown and "profile_last_request_id" not in shown
+    assert shown["name"] == "Synthetic"

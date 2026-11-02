@@ -171,8 +171,10 @@ def redact_for_grants(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Di
 # the horse, who was removed, and member sharing choices. A provider outside
 # the barn never needs these (FF-04-R011: no default all-record exchange).
 # Internal checks still read them from the stored row; only the response a
-# provider receives drops them.
-BARN_ACCESS_FIELDS = ("lessee_user_ids", "ledger_viewer_user_ids", "removed_custodian_user_ids", "member_sharing")
+# provider receives drops them. FF-06-R010: who last edited the horse's details
+# (a staff user id) and that edit's request id are the barn's too.
+BARN_ACCESS_FIELDS = ("lessee_user_ids", "ledger_viewer_user_ids", "removed_custodian_user_ids", "member_sharing",
+                      "profile_updated_by", "profile_last_request_id")
 
 
 def provider_horse_view(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Dict[str, Any]:
