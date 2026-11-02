@@ -105,7 +105,7 @@ def make_require_active_facility(db, get_current_user):
     from fastapi import Depends, HTTPException, Request
     from core.permissions import PLATFORM_ROLES, platform_role as _platform_role
 
-    async def _require_active_facility(request: Request, user=Depends(get_current_user)):
+    async def _require_active_facility(user=Depends(get_current_user), request: Request = None):
         # Codex round-1 fix: bypass only for KNOWN platform_role
         # values. `platform_role()` lowercases + strips; we check
         # the result against the canonical PLATFORM_ROLES set so an
@@ -143,9 +143,11 @@ def make_require_active_facility(db, get_current_user):
         if read_only_enabled():
             # FF-35-R006 (founder, C37): from day 14 past due the barn is read-only, replacing the
             # day-60 block. Reads and exports stay; nothing new is recorded or changed. An export is a
-            # POST on some routes, so a path with an /export segment is a read here.
+            # POST on some routes, so a path with an /export segment is a read here. A direct call with
+            # no request (report_selection's and ai_workflows' late re-checks) has no method to judge:
+            # its own HTTP request already passed this gate with one.
             if ((barn.get("dunning_read_only") or barn.get("dunning_restricted")) and not horse_owner
-                    and request.method not in ("GET", "HEAD", "OPTIONS") and not _is_export(request.url.path)):
+                    and request is not None and request.method not in ("GET", "HEAD", "OPTIONS") and not _is_export(request.url.path)):
                 raise HTTPException(
                     status_code=403,
                     detail="This barn is read-only until the subscription payment is made. "

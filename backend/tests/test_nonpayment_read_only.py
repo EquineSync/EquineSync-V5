@@ -126,3 +126,20 @@ def test_the_status_names_read_only_only_while_switched_on(monkeypatch):
     assert asyncio.run(dunning.dunning_status_for(db, STAFF)) == {"stage": dunning.STAGE_WARNING, "restricted": False}
     monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
     assert asyncio.run(dunning.dunning_status_for(db, STAFF))["read_only"] is True
+
+
+def test_direct_late_rechecks_still_work_and_still_refuse_a_disabled_barn(monkeypatch):
+    """report_selection calls the gate as gate(user=...) and ai_workflows as gate(user): no request, so no
+    method to judge (their own request already passed the gate); a disabled barn is still refused."""
+    import pytest
+    from fastapi import HTTPException
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    db = _FakeDB()
+    db.barns.rows.append({"id": "barn-1", "status": "active", "dunning_read_only": True})
+    gate = make_require_active_facility(db, lambda: None)
+    assert asyncio.run(gate(user=dict(STAFF)))["id"] == "u1"
+    assert asyncio.run(gate(dict(STAFF)))["id"] == "u1"
+    db.barns.rows[0]["status"] = "disabled"
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(gate(dict(STAFF)))
+    assert refused.value.status_code == 403
