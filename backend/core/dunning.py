@@ -175,17 +175,44 @@ async def _assess_reinstatement_fee(db, sub: Dict[str, Any], *, now_iso: str) ->
     return item_obj.get("id")
 
 
+async def _still_owed_elsewhere(db, barn_id: Optional[str], subscription_id: str) -> bool:
+    """Another subscription for this barn is still past due or unpaid. Full payment of the balance and the
+    fee restores access (module policy): a new subscription does not buy the barn out of an old debt."""
+    if not barn_id:
+        return False
+    return await db.subscriptions.find_one(
+        {"barn_id": barn_id, "stripe_subscription_id": {"$ne": subscription_id},
+         "status": {"$in": ["past_due", "unpaid"]}, "dunning_stage": {"$in": list(_STAGE_ORDER[1:])}},
+        {"_id": 0, "stripe_subscription_id": 1}) is not None
+
+
+async def _barn_now_paid(db, barn_id: Optional[str], sub: Dict[str, Any], subscription_id: str) -> bool:
+    """Whether a subscription that just paid in full may clear the barn: it holds the barn, or the barn has
+    moved to another subscription of its own that is active and nothing else is still owed."""
+    from core.billing_workspace import subscription_holds_barn
+    if not barn_id:
+        return False
+    if await subscription_holds_barn(db, barn_id, (sub.get("id"), subscription_id)):
+        return True
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1}) or {}
+    pointer = barn.get("subscription_id")
+    holder = pointer and await db.subscriptions.find_one({"stripe_subscription_id": pointer, "barn_id": barn_id},
+                                                         {"_id": 0, "status": 1})
+    return bool(holder and holder.get("status") in _RECOVERED_STATUSES
+                and not await _still_owed_elsewhere(db, barn_id, pointer))
+
+
 async def _lift_read_only(db, sub: Dict[str, Any], subscription_id: str, barn_id: Optional[str], *,
-                          paid: bool = False) -> None:
+                          paid: bool = False) -> bool:
     """FF-35-R006: clear read-only when the subscription that set it ended, or a new active one holds the
     barn. ``dunning_read_only`` is read only while the switch is on, so it is cleared whatever the switch;
     ``dunning_restricted`` is lifted here only while read-only replaces the day-60 block (with the switch
     off it keeps its existing behaviour). The barn's stage goes back to none with them, so the past-due
     banner does not outlive the subscription, except on a barn whose day-60 restriction stays (switch
-    off), where the banner still explains the block. ``paid`` (an active subscription now holds the barn, a
-    re-subscribe) lifts everything whatever the switch: the barn is paying, so no block stays (before this,
-    a barn restricted at day 60 that re-subscribed stayed blocked). Writes nothing for a barn with nothing
-    to lift."""
+    off), where the banner still explains the block. ``paid`` (an active or trialing subscription now holds
+    the barn, a re-subscribe, with nothing still owed on another) lifts everything whatever the switch, so a
+    barn restricted at day 60 that re-subscribed is no longer left blocked. Writes nothing for a barn with
+    nothing to lift; returns whether the barn had anything lifted."""
     from core.billing_workspace import subscription_holds_barn
     if sub.get("dunning_read_only"):
         await db.subscriptions.update_one({"stripe_subscription_id": subscription_id},
@@ -198,12 +225,14 @@ async def _lift_read_only(db, sub: Dict[str, Any], subscription_id: str, barn_id
         else:
             scope = {"dunning_restricted": {"$ne": True}, "$or": [{"dunning_read_only": True}, past_due]}
             fields = {"dunning_read_only": False, "dunning_stage": STAGE_NONE}
-        await db.barns.update_one({"id": barn_id, **scope}, {"$set": fields})
+        lifted = (await db.barns.update_one({"id": barn_id, **scope}, {"$set": fields})).matched_count == 1
         if not read_only_enabled():
             # A barn whose restriction stays still has a read-only flag left from while the switch was on
             # cleared (the gate ignores it while off; this keeps it from returning when switched on).
             await db.barns.update_one({"id": barn_id, "dunning_restricted": True, "dunning_read_only": True},
                                       {"$set": {"dunning_read_only": False}})
+        return lifted
+    return False
 
 
 async def sync_dunning_state(
@@ -238,8 +267,13 @@ async def sync_dunning_state(
 
     if status in _RECOVERED_STATUSES:
         if old_stage == STAGE_NONE:
-            # A new subscription for the barn (a re-subscribe): nothing the old one left carries over.
-            await _lift_read_only(db, sub, subscription_id, barn_id, paid=True)
+            # A new subscription for the barn (a re-subscribe): nothing the old one left carries over, unless
+            # the old one is still owed (it is then lifted when that is paid, below).
+            if await _still_owed_elsewhere(db, barn_id, subscription_id):
+                return {"changed": False, "old_stage": old_stage, "new_stage": STAGE_NONE}
+            if await _lift_read_only(db, sub, subscription_id, barn_id, paid=True):
+                await db.subscriptions.update_one({"stripe_subscription_id": subscription_id},
+                                                  {"$addToSet": {"pending_emails": "dunning_restored"}})
             return {"changed": False, "old_stage": old_stage, "new_stage": STAGE_NONE}
         await db.subscriptions.update_one(
             {"stripe_subscription_id": subscription_id},
@@ -251,9 +285,9 @@ async def sync_dunning_state(
                 "dunning_read_only": False,
             }},
         )
-        from core.billing_workspace import subscription_holds_barn
-        if barn_id and await subscription_holds_barn(db, barn_id, (sub.get("id"), subscription_id)):
-            # Only the barn's own subscription lifts its restriction.
+        if await _barn_now_paid(db, barn_id, sub, subscription_id):
+            # Only the barn's own subscription lifts its restriction, or this one paying off what was still
+            # owed after the barn moved to another of its own subscriptions.
             await db.barns.update_one(
                 {"id": barn_id},
                 {"$set": {"dunning_restricted": False, "dunning_read_only": False, "dunning_stage": STAGE_NONE}},

@@ -219,7 +219,9 @@ def test_an_ended_or_replaced_subscription_leaves_no_read_only_behind(monkeypatc
     _sync(db, 20)
     asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="unpaid", now=START + timedelta(days=21)))
     assert db.barns.rows[0]["dunning_read_only"] is True
-    # A new subscription for the barn (a re-subscribe) clears what the old one left.
+    # A new subscription for the barn (a re-subscribe) clears what the old one left, once the old one has
+    # ended (a new subscription never buys the barn out of a debt still owed: #960).
+    db.subscriptions.rows[0]["status"] = "canceled"
     db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
     db.barns.rows[0]["subscription_id"] = "sub_new"
     asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_new", status="active", now=START + timedelta(days=22)))
@@ -288,6 +290,10 @@ def _held(subscription_id="sub_dunning_1"):
 
 
 def _at(db, days, status="past_due", sub="sub_dunning_1"):
+    """As the webhook handlers do: the subscription's status is written, then dunning is synced."""
+    for row in db.subscriptions.rows:
+        if row.get("stripe_subscription_id") == sub:
+            row["status"] = status
     return asyncio.run(dunning.sync_dunning_state(db, subscription_id=sub, status=status, now=START + timedelta(days=days)))
 
 
@@ -307,9 +313,11 @@ def test_an_ended_or_replaced_subscription_leaves_no_past_due_banner(monkeypatch
         _at(db, 0)
         _at(db, 21, "unpaid")
         assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
-        # A new subscription replaces it: the banner goes; a new past-due period stamps it again.
+        # A new subscription replaces it: the banner goes; a new past-due period stamps it again. The old one
+        # has ended (its status written; its dunning event has not arrived yet).
         db = _held()
         _at(db, 0)
+        db.subscriptions.rows[0]["status"] = "canceled"
         db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
         db.barns.rows[0]["subscription_id"] = "sub_new"
         _at(db, 22, "active", sub="sub_new")
@@ -400,3 +408,39 @@ def test_switched_off_a_new_subscription_that_does_not_hold_the_barn_lifts_nothi
     db.subscriptions.rows.append(_sub_row(stripe_subscription_id="personal", status="active"))
     _at(db, 62, "active", sub="personal")  # a personal plan: the barn still points at its own subscription
     assert (db.barns.rows[0]["dunning_restricted"], db.barns.rows[0]["dunning_stage"]) == (True, dunning.STAGE_RESTRICTED)
+
+
+def test_a_new_subscription_does_not_buy_the_barn_out_of_an_old_debt(monkeypatch):
+    """#960 review: while the old subscription is still past due or unpaid, a new one lifts nothing; when
+    the old one is paid in full, the barn is lifted although it now points at the new one."""
+    _fake_stripe(monkeypatch)
+    for switch in ("", "nonpayment_read_only"):
+        for still in ("past_due", "unpaid"):
+            monkeypatch.setenv("FINANCE_FEATURES", switch)
+            db = _held()
+            _at(db, 0)
+            _at(db, 61)
+            _at(db, 62, still)  # "unpaid": Stripe's retries ran out, still owed
+            db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
+            db.barns.rows[0]["subscription_id"] = "sub_new"
+            _at(db, 63, "active", sub="sub_new")
+            assert db.barns.rows[0]["dunning_restricted"] is True, (switch, still)
+            assert "dunning_restored" not in (db.subscriptions.rows[1].get("pending_emails") or [])
+            _at(db, 64, "active")  # the old balance and fee are paid
+            barn = db.barns.rows[0]
+            assert (barn["dunning_restricted"], barn["dunning_stage"]) == (False, dunning.STAGE_NONE), (switch, still)
+
+
+def test_a_re_subscribe_that_lifts_the_block_says_so(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)
+    _at(db, 62, "canceled")
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
+    db.barns.rows[0]["subscription_id"] = "sub_new"
+    _at(db, 63, "active", sub="sub_new")
+    assert "dunning_restored" in db.subscriptions.rows[1]["pending_emails"]
+    _at(db, 64, "active", sub="sub_new")  # nothing more to lift: no second email
+    assert db.subscriptions.rows[1]["pending_emails"].count("dunning_restored") == 1
