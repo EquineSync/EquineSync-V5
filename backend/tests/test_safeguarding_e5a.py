@@ -146,6 +146,9 @@ def test_a_withheld_guardian_is_never_the_addressee_and_gets_no_notice(client, i
     assert db.notifications.count_documents({"user_id": "e5_parent", "event_type": "message.received"}) == 0
     assert db.notifications.count_documents({"user_id": "e5_teen", "event_type": "message.received"}) == 0   # a minor never has an inbox notice
     assert db.notifications.count_documents({"user_id": "e5_parent2", "event_type": "message.received"}) == 1
+    # FF-28-R009: no outcome row for the withheld guardian either.
+    assert db.message_recipient_outcomes.count_documents({"message_id": row["id"], "recipient_user_id": "e5_parent"}) == 0
+    assert db.message_recipient_outcomes.count_documents({"message_id": row["id"], "recipient_user_id": "e5_parent2"}) == 1
 
 
 def test_emergency_vet_authorization_is_the_owners_and_staff_read_it(client, isolated_app_database):
