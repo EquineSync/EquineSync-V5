@@ -94,3 +94,38 @@ describe("push registration on a device where the FCM token arrives after permis
     expect(api.post).toHaveBeenCalledWith("/notifications/push-token", expect.objectContaining({ push_token: "late-fcm-token", permission_status: "granted" }));
   }, 5000);
 });
+
+describe("push registration around a sign-out", () => {
+  test("a token the plugin hands over once sign-out starts disabling push is not posted, until the next registration", async () => {
+    jest.resetModules();
+    const listeners = {};
+    jest.doMock(
+      "@capacitor-firebase/messaging",
+      () => ({
+        FirebaseMessaging: capacitorPluginProxy({
+          checkPermissions: async () => ({ receive: "granted" }),
+          requestPermissions: async () => ({ receive: "granted" }),
+          getToken: async () => { throw new Error("No APNS token specified before fetching FCM Token"); },
+          addListener: async (name, fn) => { listeners[name] = fn; return { remove: async () => {} }; },
+          deleteToken: async () => { await listeners.tokenReceived({ token: "fresh-after-delete" }); },
+        }),
+      }),
+      { virtual: true }
+    );
+    const { registerNativePush, disableNativePush } = require("./pushRegistration");
+    const { api } = require("../lib/api");
+    api.post.mockClear();
+    expect(await registerNativePush()).toEqual({ registered: false, reason: "awaiting_token" });
+    // deleteToken prompts a fresh token while the identity is still confirmed.
+    await disableNativePush();
+    await listeners.tokenReceived({ token: "later-token" });
+    const registrations = () => api.post.mock.calls.filter(([url]) => url === "/notifications/push-token");
+    expect(registrations()).toEqual([]);
+    expect(api.post).toHaveBeenCalledWith("/notifications/push-token/disable", expect.anything());
+    // The next sign-in registers again; tokens are posted once more.
+    await registerNativePush();
+    await listeners.tokenReceived({ token: "next-session-token" });
+    expect(registrations()).toEqual([["/notifications/push-token", expect.objectContaining({ push_token: "next-session-token" })]]);
+  }, 5000);
+});
+

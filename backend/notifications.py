@@ -1465,6 +1465,14 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             {"$set": doc, "$setOnInsert": {"created_at": now}},
             upsert=True,
         )
+        if body.enabled:
+            # A device token belongs to whoever registered it last. If a
+            # sign-out could not disable it (offline, failed), the previous
+            # person's row would keep receiving this device's pushes.
+            await db[PUSH_TOKEN_COLLECTION].update_many(
+                {"token_hash": token_hash, "user_id": {"$ne": user["id"]}, "enabled": True},
+                {"$set": {"enabled": False, "disabled_at": now, "disabled_reason": "device_reassigned", "updated_at": now}},
+            )
         return {
             "ok": True,
             "provider": body.provider,
