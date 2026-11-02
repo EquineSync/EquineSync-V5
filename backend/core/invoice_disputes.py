@@ -219,10 +219,12 @@ async def add_evidence(db, user: Dict[str, Any], case_id: str, reference: Any) -
 
 async def _add_evidence_under_review(db, row: Dict[str, Any], update: Dict[str, Any]) -> Dict[str, Any]:
     from core import dispute_cases
-    if row.get("platform_review") or row.get("withdrawn_at") or await _review_state(db, row) != "needs_review":
+    if (row.get("closed_by_role") != "issuer" or row.get("platform_review") or row.get("withdrawn_at")
+            or await _review_state(db, row) != "needs_review"):
         raise HTTPException(409, "This report is no longer under review")
     changed = await db[dispute_cases.COLLECTION].update_one(
-        {"id": row["id"], "version": row["version"], "status": "resolved", "platform_review": None, "withdrawn_at": None},
+        {"id": row["id"], "version": row["version"], "status": "resolved", "closed_by_role": "issuer",
+         "platform_review": None, "withdrawn_at": None},
         {**update, "$inc": {"version": 1}})
     if changed.matched_count != 1:
         raise HTTPException(409, "This dispute changed; review its current state")
