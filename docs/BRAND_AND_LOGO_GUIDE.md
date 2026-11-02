@@ -65,13 +65,13 @@ Visual language combines: elite stable aesthetics, refined modern SaaS design, u
 
 ## Typography System
 
-**Bodoni Moda + Libre Bodoni + Source Sans 3** are the three approved families (FD-2026-10-31-01). The primary treatments are Bodoni Moda Medium, Libre Bodoni Semibold, Source Sans 3 Medium and Source Sans 3 Regular.
+**Bodoni Moda + Libre Bodoni + Source Sans 3** are the three approved families (FD-2026-10-31-01, amended for the hero role by FD-2026-11-02-01). The primary treatments are Libre Bodoni Semibold, Source Sans 3 Medium and Source Sans 3 Regular. Bodoni Moda Medium remains approved but is currently assigned to no treatment.
 
 | Treatment | Exact family / weight | Role |
 | --- | --- | --- |
-| Bodoni Moda Medium | `Bodoni Moda` 500, upright | Marketing hero headlines, normally at least 28px. Never on the wordmark, operational screens, interface text or email |
-| Bodoni Moda Italic | `Bodoni Moda` 500, italic | One accent phrase per headline, in Smoky Lilac `#B8AECF`. Dark surfaces only |
-| Libre Bodoni Semibold | `Libre Bodoni` 600 | The EquineSync wordmark, prominent headings, major page/section titles and spacious display within the product |
+| Libre Bodoni Semibold | `Libre Bodoni` 600 | Marketing hero headlines, the EquineSync wordmark, prominent headings, major page/section titles and spacious display within the product |
+| Libre Bodoni Italic | `Libre Bodoni` 600, italic | One accent phrase per headline, in Smoky Lilac `#B8AECF`. Dark surfaces only |
+| Bodoni Moda Medium | `Bodoni Moda` 500, upright | Approved, **currently assigned to no treatment** (FD-2026-11-02-01). If reinstated: spacious marketing display at 28px or more, never on the wordmark, operational screens, interface text or email |
 | Source Sans 3 Medium | `Source Sans 3` 500, upright | Entire tagline, navigation, tabs, buttons, labels and short functional headings |
 | Source Sans 3 Regular | `Source Sans 3` 400; 600 for meaningful emphasis | Body copy, instructions, care/task records, forms, tables, reports and operational values |
 

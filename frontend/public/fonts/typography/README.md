@@ -50,8 +50,12 @@ commits, versions, axes, name records, and conversion method for every file.
 ## Axes, weights and recorded evidence
 
 Bodoni Moda carries an optical-size axis (`opsz` 6–96, default 11) in addition to
-`wght`. The directive keeps it to marketing display at 28px and above, where its
-high-contrast hairlines hold; operational titles use Libre Bodoni. Libre Bodoni's
+`wght`. FD-2026-11-02-01 moved the marketing hero to Libre Bodoni 600 and left
+Bodoni Moda assigned to no role, so these two faces currently ship without a
+consumer. It remains approved for spacious marketing display at 28px and above;
+anything reinstating it at hero sizes should set `font-optical-sizing: none`,
+because the default `auto` drives `opsz` to the display end of the axis, where
+the hairlines thin out. Libre Bodoni's
 `wght` axis stops at **700**, so the semibold (600) role resolves to a genuine
 instance, but 800 and 900 are not available on that family and would be
 synthesized by the browser if requested.

@@ -9,9 +9,10 @@
 @layer base {
   :root {
     /* FD-2026-10-31-01: three families; font faces load once from public/index.html.
-       --font-hero is Bodoni Moda, reserved for spacious marketing display at 28px+,
-       where its high-contrast hairlines hold. --font-display is Libre Bodoni, a
-       sturdier Bodoni cut that stays solid at page- and card-title sizes.
+       --font-hero is Bodoni Moda. FD-2026-11-02-01 took it off the landing hero
+       for legibility, so no role currently uses this token; it is retained for a
+       future Bodoni Moda surface. --font-display is Libre Bodoni, a sturdier
+       Bodoni cut that stays solid from card titles up to hero sizes.
        --font-interface is unchanged: Source Sans 3 carries all operational reading. */
     --font-hero: 'Bodoni Moda', Didot, Georgia, 'Times New Roman', serif;
     --font-display: 'Libre Bodoni', Didot, Georgia, 'Times New Roman', serif;
@@ -191,16 +192,23 @@
   .es-page-title { font-size: var(--font-size-page-title); line-height: 1.3; }
   .es-section-title { font-size: var(--font-size-section-title); line-height: 1.4; }
   .es-display { font-size: var(--font-size-display); font-weight: var(--font-weight-semibold); line-height: 1.25; }
-  /* Spacious marketing display only. Bodoni Moda thins out below 28px; keep it
-     off operational screens, where .es-display or .es-page-title apply instead. */
+  /* Marketing display. FD-2026-11-02-01 moved this role from Bodoni Moda 500 to
+     Libre Bodoni 600: with font-optical-sizing at its default of auto, a hero at
+     48-72px drives Bodoni Moda's opsz axis (6-96) to the display end, where the
+     hairlines thin out. Measured against its own glyph box, Bodoni Moda 500 at
+     opsz 72 inks 25% less than Libre Bodoni 500, and the landing hero sets white
+     text over photography, where those hairlines read worst. Keep this role off
+     operational screens, where .es-display or .es-page-title apply instead. */
   .es-hero {
-    font-family: var(--font-hero);
-    font-weight: var(--font-weight-medium);
+    font-family: var(--font-display);
+    font-weight: var(--font-weight-semibold);
     letter-spacing: -0.01em;
     line-height: 1.05;
   }
   /* One accent phrase per headline: italic and Smoky Lilac change together.
-     Dark surfaces only - lilac on frost measures 1.98:1 and fails WCAG AA. */
+     Inherits its family from the headline, so it is Libre Bodoni italic since
+     FD-2026-11-02-01. Dark surfaces only - lilac on frost measures 1.98:1 and
+     fails WCAG AA. */
   .es-hero-accent { font-style: italic; color: var(--es-lilac); }
   .es-interface-heading, .es-body, .es-label, .es-operational {
     font-family: var(--font-interface);

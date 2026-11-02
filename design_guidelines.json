@@ -39,12 +39,12 @@
     }
   },
   "typography": {
-    "decision": "FD-2026-10-31-01",
+    "decision": "FD-2026-10-31-01, amended for the hero role by FD-2026-11-02-01",
     "implementation_reference": "docs/TYPOGRAPHY.md",
-    "supersession": "Bodoni Moda (marketing hero, 28px+), Libre Bodoni (wordmark and all other display roles) and Source Sans 3 (unchanged) supersede the Lora selection of FD-2026-10-19-01. FD-2026-10-19-01's non-font controls and its Source Sans 3 assignment remain in force. Historical supersession of Cormorant Garamond/Inter and NAV-FD-001/NAV-FD-005 is recorded in docs/FOUNDER_DECISIONS_2026-10-19.md; preserved historical sources remain unchanged.",
+    "supersession": "Libre Bodoni (the marketing hero, the wordmark and all other display roles) and Source Sans 3 (unchanged) supersede the Lora selection of FD-2026-10-19-01; Bodoni Moda remains approved for spacious marketing display at 28px+ but FD-2026-11-02-01 leaves it assigned to no role. FD-2026-10-19-01's non-font controls and its Source Sans 3 assignment remain in force. Historical supersession of Cormorant Garamond/Inter and NAV-FD-001/NAV-FD-005 is recorded in docs/FOUNDER_DECISIONS_2026-10-19.md; preserved historical sources remain unchanged.",
     "coverage": "Shared foundation only. Consumer migration, output renderers, actual Capacitor shell verification, Founder visual acceptance and deployment remain separate open work.",
     "fonts": {
-      "hero": "Bodoni Moda, Didot, Georgia, 'Times New Roman', serif",
+      "hero": "Bodoni Moda, Didot, Georgia, 'Times New Roman', serif (token --font-hero; no current consumer)",
       "display": "Libre Bodoni, Didot, Georgia, 'Times New Roman', serif",
       "body": "Source Sans 3, 'Segoe UI', Arial, sans-serif"
     },
@@ -55,7 +55,7 @@
       "tagline_and_interface_labels": "Source Sans 3 500 upright",
       "body_and_operational_content": "Source Sans 3 400",
       "meaningful_interface_emphasis": "Source Sans 3 600",
-      "marketing_hero": "Bodoni Moda 500, normally at least 28px; never on the wordmark, operational screens, interface text or email"
+      "marketing_hero": "Libre Bodoni 600 (FD-2026-11-02-01). Bodoni Moda 500 remains approved for spacious marketing display at 28px+ but is assigned to no role; set font-optical-sizing: none if it is reinstated at hero sizes"
     },
     "hierarchy": {
       "spacious_display": "es-display text-equine-platinum",
@@ -72,7 +72,7 @@
       "tagline": "Every Horse. Every Task. In Sync. \u2014 es-tagline, Source Sans 3 500 upright, sentence case, normal tracking, 14px compact; wrap between complete phrases or omit when constrained"
     },
     "readability": "Use relative units. Body and editable fields are 16px; essential instructions, care information, errors, payment values and actionable statuses are at least 14px. Use genuine weights/italic faces and tabular numerals for aligned operational values.",
-    "headline_accent": "One phrase per headline, maximum: Bodoni Moda italic in Smoky Lilac #B8AECF via .es-hero-accent. DARK SURFACES ONLY - 7.08:1 on #232734 and 5.74:1 on #2E3550 both pass WCAG AA, but 1.98:1 on #F7F8FA fails. On light surfaces use Slate #2E3550 italic, or no accent."
+    "headline_accent": "One phrase per headline, maximum: Libre Bodoni italic in Smoky Lilac #B8AECF via .es-hero-accent, which inherits the headline family. DARK SURFACES ONLY - 7.08:1 on #232734 and 5.74:1 on #2E3550 both pass WCAG AA, but 1.98:1 on #F7F8FA fails. On light surfaces use Slate #2E3550 italic, or no accent."
   },
   "layouts_and_spacing": {
     "global_spacing": "Generous spacing. Use py-24 to py-32 for major sections.",
