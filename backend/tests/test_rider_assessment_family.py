@@ -83,7 +83,7 @@ def test_a_minors_guardian_reads_the_full_record_and_the_minor_reads_levels_achi
     own = ok(read(client, "minor_ra", "r_minor"))
     assert own == {"rider_id": "r_minor", "reader": "rider",
                    "levels_achieved": [{"discipline": "jumping", "discipline_label": "Jumping", "level": 2,
-                                        "achieved_on": base.YESTERDAY}],
+                                        "status": "mastered", "achieved_on": base.EARLIER, "mastered_on": base.YESTERDAY}],
                    "note": own["note"]}
     assert "not the certifications of any riding body" in own["note"]
     text = read(client, "minor_ra", "r_minor").text

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { Card, PageHeader } from "../components/Primitives";
-import { RATINGS, RATING_LABELS, dayLabel, disciplineLabel, errorText, useRequestIds } from "../lib/riderAssessments";
+import { RATINGS, RATING_LABELS, dayLabel, disciplineLabel, errorText, phasesWaiting, statusLabel, useRequestIds } from "../lib/riderAssessments";
 
 // FF-16-R008: barn management and a rider's trainer of record (or a trainer the barn names) sign
 // assessments against the approved rubric, and correct them as new versions. The server decides
@@ -86,9 +86,14 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
     <Card>
       <h2 className="font-display text-2xl text-equine-ivory">Standing</h2>
       {view.standing.length === 0 ? <p className="mt-2 text-[13px]">Nothing assessed yet.</p> : <ul className="mt-2 space-y-1 text-[13px]">
-        {view.standing.map((s) => <li key={`${s.discipline}-${s.level}`} data-testid={`standing-${s.discipline}-${s.level}`}>
-          {disciplineLabel(s.discipline)} level {s.level}: {s.achieved ? `Achieved, ${dayLabel(s.achieved_on)}` : "Not yet"}
-          {s.phases_not_yet_achieved?.length ? ` · needs ${s.phases_not_yet_achieved.map(disciplineLabel).join(", ")}` : ""}
+        {view.standing.map((s) => <li key={`${s.discipline}-${s.level}`}>
+          <span data-testid={`standing-${s.discipline}-${s.level}`}>
+            {disciplineLabel(s.discipline)} level {s.level}: {statusLabel(s)}
+            {s.status !== "mastered" && phasesWaiting(s).length ? ` · needs ${phasesWaiting(s).map(disciplineLabel).join(", ")}` : ""}
+          </span>
+          {(s.skills || []).length > 0 && <ul className="ml-4 mt-1 space-y-0.5 text-[12px]" aria-label={`${disciplineLabel(s.discipline)} level ${s.level} skills`}>
+            {s.skills.map((k) => <li key={k.index} data-testid={`skill-${s.discipline}-${s.level}-${k.index}`}>{k.text}: {statusLabel(k)}</li>)}
+          </ul>}
         </li>)}</ul>}
     </Card>
     <RecordForm rubric={rubric} horses={horses} riderId={riderId} onSaved={reload} requestConfig={requestConfig} />
@@ -165,7 +170,7 @@ function RecordForm({ rubric, horses, riderId, onSaved, requestConfig }) {
     </div>
     {levelRow && <div className="mt-4"><Ratings criteria={levelRow.criteria} ratings={ratings} setRatings={setRatings} /></div>}
     {discipline && rubric.eventing_rule && discipline === "eventing" && <p className="mt-2 text-[12px]">{rubric.eventing_rule}</p>}
-    <p className="mt-3 text-[12px] text-equine-inkMuted">{rubric.achieved_rule}</p>
+    <p className="mt-3 text-[12px] text-equine-inkMuted">{rubric.achieved_rule}{rubric.mastered_rule ? ` ${rubric.mastered_rule}` : ""}</p>
     <button type="button" className="btn-primary mt-3" disabled={!ready || busy} onClick={save}>Sign assessment</button>
     {message && <p role="status" className="mt-2 text-[13px]">{message}</p>}
   </Card>;
