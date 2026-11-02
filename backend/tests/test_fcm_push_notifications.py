@@ -304,3 +304,18 @@ def test_a_device_token_belongs_to_whoever_registered_it_last():
     assert "disabled_reason" not in rows[("u-first", "shared-1")] and "disabled_at" not in rows[("u-first", "shared-1")]
     assert rows[("u-second", "shared-1")]["enabled"] is False
 
+
+def test_a_takeover_leaves_rows_that_are_already_disabled_as_they_were():
+    """Only another person's *enabled* row is taken over. A row already disabled
+    (here by an earlier sign-out) keeps its own disabled_at and reason."""
+    db = _DB()
+    first = {"id": "u-first", "role": "horse_owner", "barn_id": "barn-1", "email": "a@x.test"}
+    second = {"id": "u-second", "role": "barn_manager", "barn_id": "barn-1", "email": "b@x.test"}
+    _client(db, first).post("/api/notifications/push-token", json={"provider": "fcm", "push_token": FCM_TOKEN, "platform": "ios", "device_id": "shared-1"})
+    row = next(r for r in db[PUSH_TOKEN_COLLECTION].rows if r["user_id"] == "u-first")
+    row.update({"enabled": False, "disabled_at": "2026-11-01T00:00:00+00:00", "disabled_reason": "signed_out", "updated_at": "2026-11-01T00:00:00+00:00"})
+    before = dict(row)
+    r = _client(db, second).post("/api/notifications/push-token", json={"provider": "fcm", "push_token": FCM_TOKEN, "platform": "ios", "device_id": "shared-1"})
+    assert r.status_code == 200
+    assert next(r for r in db[PUSH_TOKEN_COLLECTION].rows if r["user_id"] == "u-first") == before
+
