@@ -80,7 +80,8 @@ test("a supervisor writes a review with every area, and 'Does not apply' is offe
 
 test("a shared review is hidden until the supervisor makes it visible, and is replaced rather than edited", async () => {
   api.get.mockImplementation(serve({ can_write: true }, { reviews: [
-    review(), review({ id: "r2", author_user_id: "someone-else" }), review({ id: "r3", state: "shared", version: 2 })] }));
+    review(), review({ id: "r2", author_user_id: "someone-else" }), review({ id: "r3", state: "shared", version: 2, can_set_visibility: true }),
+    review({ id: "r4", state: "shared", author_user_id: "o1", can_set_visibility: false })] }));
   api.post.mockResolvedValue({ data: {} });
   render(<StaffReviewsCard />);
   fireEvent.click(await screen.findByTestId("staff-review-share-r1"));
@@ -95,6 +96,16 @@ test("a shared review is hidden until the supervisor makes it visible, and is re
   await waitFor(() => expect(screen.getByTestId("staff-review-replace-r3")).not.toBeDisabled());
   fireEvent.click(screen.getByTestId("staff-review-replace-r3"));
   expect(screen.getByTestId("staff-review-form")).toHaveTextContent("This review replaces a shared one");
+  expect(screen.queryByTestId("staff-review-visibility-r4")).toBeNull();  // the owner's review: theirs to show
+});
+
+test("the author can discard a draft about someone who has left", async () => {
+  api.get.mockImplementation(serve({ can_write: true }, { reviews: [review({ id: "r9", subject_user_id: "gone" })] }));
+  api.post.mockResolvedValue({ data: {} });
+  render(<StaffReviewsCard />);
+  expect(screen.queryByTestId("staff-review-share-r9")).toBeNull();
+  fireEvent.click(await screen.findByTestId("staff-review-discard-r9"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/staff-reviews/r9/discard", { version: 1 }));
 });
 
 test("barn management sets supervisors; a line they may not change is locked", async () => {

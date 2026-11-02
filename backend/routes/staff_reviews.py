@@ -48,7 +48,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         line = await sr.set_line(db, resolve_barn_id(user), user, staff_user_id, body)
         await audit.record(action="staff_supervisor.set", user=user, request=request, barn_id=resolve_barn_id(user),
                            resource_type="user", resource_id=line["user_id"], outcome="success", status_code=200,
-                           metadata={"supervisor_user_id": line["supervisor_user_id"]}, _db=db)
+                           metadata={"supervisor_user_id": line["supervisor_user_id"],
+                                     "previous_supervisor_user_id": line["previous_supervisor_user_id"]}, _db=db)
         return line
 
     @router.get(f"{root}/mine")

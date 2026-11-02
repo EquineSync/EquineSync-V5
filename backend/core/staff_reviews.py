@@ -104,7 +104,9 @@ async def _actor(db, barn_id: str, user: Dict[str, Any]) -> Optional[Dict[str, A
 
 async def _current_staff(db, barn_id: str) -> List[Dict[str, Any]]:
     """Everyone who currently holds a reviewed role here (home barn or an active membership)."""
-    ids = [r["id"] for r in await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(REVIEWED_ROLES | SUPERVISOR_ROLES)}},
+    from core.tenancy import PRIMARY_BARN_ID
+    home = [{"barn_id": barn_id}] + ([{"barn_id": {"$in": [None, ""]}}] if barn_id == PRIMARY_BARN_ID else [])
+    ids = [r["id"] for r in await db.users.find({"$or": home, "role": {"$in": sorted(REVIEWED_ROLES | SUPERVISOR_ROLES)}},
                                                  {"_id": 0, "id": 1}).to_list(500) if r.get("id")]
     ids += [r["user_id"] for r in await db.account_memberships.find(
         {"$or": [{"barn_id": barn_id}, {"account_id": barn_id}], "membership_status": "active", "account_type": "facility",
@@ -154,9 +156,19 @@ async def lines(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         sup = row.get("supervisor_user_id")
         staff.append({"user_id": p["id"], "name": p["name"], "role": p["role"], "version": row.get("version", 0),
                       "supervisor_user_id": sup if sup in names else None, "supervisor_name": names.get(sup),
-                      "can_change": p["id"] != actor["id"] and (p["role"] != "barn_manager" or actor["role"] in SUPERIOR_ROLES)})
+                      "can_change": _may_set_line(actor, p, row)})
     return {"staff": staff, "supervisors": [{"user_id": p["id"], "name": p["name"], "role": p["role"]}
                                             for p in people if p["role"] in SUPERVISOR_ROLES]}
+
+
+def _may_set_line(actor: Dict[str, Any], person: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """Barn management sets lines, but not their own, and only the owner or an admin sets a barn
+    manager's line or changes a line the owner or an admin set."""
+    if person["id"] == actor["id"]:
+        return False
+    if actor["role"] in SUPERIOR_ROLES:
+        return True
+    return person["role"] != "barn_manager" and row.get("set_by_role") not in SUPERIOR_ROLES
 
 
 async def set_line(db, barn_id: str, user: Dict[str, Any], staff_user_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -166,18 +178,18 @@ async def set_line(db, barn_id: str, user: Dict[str, Any], staff_user_id: str, b
     person = await _here(db, barn_id, staff_user_id)
     if not person or person["role"] not in REVIEWED_ROLES:
         raise HTTPException(422, "Choose a current staff member of this barn.")
-    if person["id"] == actor["id"] or (person["role"] == "barn_manager" and actor["role"] not in SUPERIOR_ROLES):
-        raise HTTPException(403, "Only the barn owner sets a barn manager's supervisor.")
+    row = await _line(db, barn_id, person["id"]) or {}
+    if not _may_set_line(actor, person, row):
+        raise HTTPException(403, "Only the barn owner changes this person's supervisor.")
     sup_id = body.get("supervisor_user_id")
     if sup_id is not None:
         sup = await _here(db, barn_id, sup_id)
         if not sup or sup["role"] not in SUPERVISOR_ROLES or sup["id"] == person["id"]:
             raise HTTPException(422, "Choose a current member of barn staff or management as supervisor.")
-    row = await _line(db, barn_id, person["id"]) or {}
     if body.get("version") != row.get("version", 0):
         raise _changed("Someone changed this person's supervisor. Reload and try again.")
     doc = {"barn_id": barn_id, "user_id": person["id"], "supervisor_user_id": sup_id, "version": row.get("version", 0) + 1,
-           "set_by_user_id": actor["id"], "set_at": _now()}
+           "set_by_user_id": actor["id"], "set_by_role": actor["role"], "set_at": _now()}
     await db[LINES].create_index([("barn_id", 1), ("user_id", 1)], unique=True, name="staff_supervisors_person")
     from pymongo.errors import DuplicateKeyError
     try:
@@ -189,7 +201,8 @@ async def set_line(db, barn_id: str, user: Dict[str, Any], staff_user_id: str, b
             await db[LINES].insert_one(dict(doc))
     except DuplicateKeyError:
         raise _changed("Someone changed this person's supervisor. Reload and try again.")
-    return {"user_id": person["id"], "supervisor_user_id": sup_id, "version": doc["version"]}
+    return {"user_id": person["id"], "supervisor_user_id": sup_id, "version": doc["version"],
+            "previous_supervisor_user_id": row.get("supervisor_user_id")}
 
 
 # --- reviews -----------------------------------------------------------------------
@@ -293,11 +306,18 @@ async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: 
     if not actor or (actor["role"] not in SUPERIOR_ROLES and not (actor["role"] in SUPERVISOR_ROLES and await db[LINES].find_one(
             {"barn_id": barn_id, "supervisor_user_id": actor["id"]}, {"_id": 1}))):
         raise HTTPException(403, "Only a supervisor reads job-performance reviews.")
+    superior = actor["role"] in SUPERIOR_ROLES
     query: Dict[str, Any] = {"barn_id": barn_id, "state": {"$ne": DISCARDED}}
+    if not superior:  # only the people this supervisor has, and only their own drafts
+        supervised = [r["user_id"] for r in await db[LINES].find(
+            {"barn_id": barn_id, "supervisor_user_id": actor["id"]}, {"_id": 0, "user_id": 1}).to_list(1000)]
+        query["subject_user_id"] = {"$in": supervised}
+        query["$or"] = [{"state": {"$ne": DRAFT}}, {"author_user_id": actor["id"]}]
     if subject_user_id:
+        if not superior and str(subject_user_id) not in query["subject_user_id"]["$in"]:
+            return []
         query["subject_user_id"] = str(subject_user_id)
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort([("updated_at", -1), ("id", 1)]).to_list(LIMIT)
-    superior = actor["role"] in SUPERIOR_ROLES
     allowed: Dict[str, bool] = {}
     out = []
     for row in rows:
@@ -307,7 +327,7 @@ async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: 
             allowed[sid] = (superior and sid != actor["id"]) or await _may_review(db, barn_id, actor, subject)
         if not allowed[sid] or (row["state"] == DRAFT and row["author_user_id"] != actor["id"] and not superior):
             continue
-        out.append(_view(row))
+        out.append({**_view(row), "can_set_visibility": superior or row.get("author_user_id") == actor["id"]})
     return out
 
 
@@ -341,13 +361,21 @@ async def create(db, barn_id: str, user: Dict[str, Any], body: Dict[str, Any]) -
     return _view(row)
 
 
-async def _own_draft(db, barn_id: str, user: Dict[str, Any], review_id: str, version: Any) -> Dict[str, Any]:
+async def _own_draft(db, barn_id: str, user: Dict[str, Any], review_id: str, version: Any,
+                     subject_left_ok: bool = False) -> Dict[str, Any]:
     row = await _row(db, barn_id, review_id)
-    if row.get("author_user_id") != (user or {}).get("id"):
+    actor = await _actor(db, barn_id, user)
+    subject = await _here(db, barn_id, row["subject_user_id"])
+    left = not subject or subject.get("role") not in REVIEWED_ROLES
+    # Discarding a draft about someone who has left: its author, or the barn owner or an admin.
+    if subject_left_ok and left and actor and (row.get("author_user_id") == actor["id"] or actor["role"] in SUPERIOR_ROLES):
+        pass
+    elif row.get("author_user_id") != (user or {}).get("id"):
         raise HTTPException(403, "Only the person who wrote this draft can change it.")
     if row.get("state") != DRAFT:
         raise HTTPException(409, "A shared review can't be changed. Write a new review that replaces it.")
-    await _writer_for(db, barn_id, user, row["subject_user_id"])  # still this person's superior
+    if not (subject_left_ok and left):
+        await _writer_for(db, barn_id, user, row["subject_user_id"])  # still this person's superior
     if version != row.get("version"):
         raise _changed("This draft changed since you opened it. Reload it and try again.")
     return row
@@ -369,7 +397,7 @@ async def update(db, barn_id: str, user: Dict[str, Any], review_id: str, body: D
 
 
 async def discard(db, barn_id: str, user: Dict[str, Any], review_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    row = await _own_draft(db, barn_id, user, review_id, body.get("version"))
+    row = await _own_draft(db, barn_id, user, review_id, body.get("version"), subject_left_ok=True)
     done = await db[COLLECTION].update_one({"barn_id": barn_id, "id": review_id, "state": DRAFT, "version": row["version"]},
                                            {"$set": {"state": DISCARDED, "updated_at": _now(), "version": row["version"] + 1}})
     if not done.matched_count:
@@ -410,6 +438,9 @@ async def set_visibility(db, barn_id: str, user: Dict[str, Any], review_id: str,
     if not isinstance(visible, bool):
         raise HTTPException(422, "visible is true or false.")
     await _writer_for(db, barn_id, user, row["subject_user_id"])
+    actor = await _actor(db, barn_id, user)
+    if row.get("author_user_id") != actor["id"] and actor["role"] not in SUPERIOR_ROLES:
+        raise HTTPException(403, "Only the review's author, the barn owner or an admin decides whether it is shown.")
     if row.get("state") != SHARED:
         raise HTTPException(409, "Only a shared review can be shown to the person reviewed.")
     if body.get("version") != row.get("version"):
@@ -423,13 +454,13 @@ async def set_visibility(db, barn_id: str, user: Dict[str, Any], review_id: str,
         raise _changed("This review changed since you opened it. Reload it and try again.")
     view = _view({**row, **changes})
     if visible and not row.get("visible_to_employee"):
-        view["notice"] = await _notify(db, row)
+        view["notice"] = await _notify(db, {**row, **changes})
     return view
 
 
 async def _notify(db, row: Dict[str, Any]) -> str:
     """Tell the staff member a review is visible to them, without its ratings. Reported, never raised."""
-    nid = f"staff_review_visible:{row['id']}"
+    nid = f"staff_review_visible:{row['id']}:{row['version']}"
     ts = _now()
     try:
         await db.notifications.update_one({"_id": nid}, {"$setOnInsert": {

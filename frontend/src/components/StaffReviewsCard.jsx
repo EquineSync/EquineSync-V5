@@ -199,12 +199,14 @@ export default function StaffReviewsCard() {
                   {r.state === "draft" && own && canAct && <>
                     <button type="button" className="btn-secondary" disabled={busy} onClick={() => setForm(fromReview(r))}>Edit</button>
                     <button type="button" className="btn-primary" disabled={busy} onClick={() => share(r)} data-testid={`staff-review-share-${r.id}`}>Share</button>
-                    <button type="button" className="btn-secondary" disabled={busy} onClick={() => discard(r)}>Discard</button>
                   </>}
+                  {/* A draft about someone who has left can still be discarded. */}
+                  {r.state === "draft" && own && <button type="button" className="btn-secondary" disabled={busy} onClick={() => discard(r)}
+                    data-testid={`staff-review-discard-${r.id}`}>Discard</button>}
                   {r.state === "shared" && canAct && <>
-                    <button type="button" className="btn-secondary" disabled={busy} data-testid={`staff-review-visibility-${r.id}`}
+                    {r.can_set_visibility && <button type="button" className="btn-secondary" disabled={busy} data-testid={`staff-review-visibility-${r.id}`}
                       onClick={() => show(r, !r.visible_to_employee)}>
-                      {r.visible_to_employee ? `Hide from ${r.subject_name}` : `Make visible to ${r.subject_name}`}</button>
+                      {r.visible_to_employee ? `Hide from ${r.subject_name}` : `Make visible to ${r.subject_name}`}</button>}
                     <button type="button" className="btn-secondary" disabled={busy} data-testid={`staff-review-replace-${r.id}`}
                       onClick={() => { setSubject(r.subject_user_id); setForm(blank(r.subject_user_id, r.id)); }}>Write a replacement</button>
                   </>}
