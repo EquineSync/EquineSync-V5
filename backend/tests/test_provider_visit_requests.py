@@ -526,7 +526,11 @@ def test_an_owner_through_an_owner_record_asks_as_an_owner(client, isolated_app_
     assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_as"] == "owner"
 
 
-def test_a_minor_owners_verified_guardian_asks_for_them_and_a_leasee_does_not(client, isolated_app_database, enabled):
+def test_a_guardian_asks_only_once_a_care_scope_is_named_and_a_leasee_never(client, isolated_app_database, enabled,
+                                                                           monkeypatch):
+    # Lead, 1 Nov 2026 (R1): asking a provider to visit a minor's horse is a care decision; with no such scope
+    # named in minor_safety, a guardian cannot ask. Naming one admits a guardian whose standing link grants it.
+    from core import provider_visit_requests as vr
     db = seed(isolated_app_database)
     kid, guard, lessee = "vq-kid", "vq-guard", "vq-lessee"
     for uid, role, extra in ((kid, "horse_owner", {"minor_status": "minor_13_to_17", "student_profile_id": "s_vq"}),
@@ -547,12 +551,19 @@ def test_a_minor_owners_verified_guardian_asks_for_them_and_a_leasee_does_not(cl
                                        "grantee_user_id": lessee, "status": "active", "scope": ["read", "request"],
                                        "ends_at": later(days=30)})
     try:
-        out = ask(client, guard)                                     # the minor's guardian decides for them
+        assert vr.GUARDIAN_VISIT_REQUEST_SCOPE is None
+        assert ask(client, guard).status_code == 404                 # no care scope named: the guardian cannot ask
+        assert ask(client, kid).status_code == 403                   # the minor never sends one
+        assert ask(client, lessee).status_code == 404                # a leasee reads, and does not ask
+        monkeypatch.setattr(vr, "GUARDIAN_VISIT_REQUEST_SCOPE", "COMMUNICATION")   # a stand-in once one is named
+        out = ask(client, guard)
         assert out.status_code == 201, out.text
         row = db.provider_visit_requests.find_one({"id": out.json()["id"]})
         assert row["requested_as"] == "owner" and row["requested_by"] == guard
-        assert ask(client, kid).status_code == 403                   # the minor never sends one
-        assert ask(client, lessee).status_code == 404                # a leasee reads, and does not ask
+        db.guardian_links.update_one({"id": "gl_vq"}, {"$set": {"disputed": True}})
+        assert ask(client, guard, service="Farrier check").status_code == 404   # a link that does not stand
+        db.guardian_links.update_one({"id": "gl_vq"}, {"$set": {"disputed": False, "authority_scopes": ["WAIVER"]}})
+        assert ask(client, guard, service="Farrier check").status_code == 404   # a link without the scope
     finally:
         for uid in (kid, guard, lessee):
             ROLES.pop(uid, None)

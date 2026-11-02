@@ -3,9 +3,9 @@ behind PROVIDER_FEATURES=visit_requests (accepting also needs provider_visits).
 
 A visit request is never an access request (core/provider_client_requests.py
 handles those): the provider must already hold a grant on every requested
-horse. The horse's owner side (a direct owner, an owner-record person or a
-minor owner's verified guardian), or the barn's management in the horse's
-barn, asks a provider for a service, with preferred timing (the visit timing shapes:
+horse. The horse's owner side (a direct owner or an owner-record person; a
+minor owner's guardian only once ``GUARDIAN_VISIT_REQUEST_SCOPE`` is named), or
+the barn's management in the horse's barn, asks a provider for a service, with preferred timing (the visit timing shapes:
 exact, window or day) and a date by which to answer. The provider accepts,
 which plans the visit (core/provider_visits.plan, once, under the operation id
 ``visit-request-<id>``, optionally with adjusted timing), or declines with a
@@ -24,9 +24,9 @@ Providers, Care and the lead, 1 Nov 2026). A request made by the barn's
 management (``requested_as`` ``management``) belongs to the barn's management:
 only current barn management of its barn reads it (``get``), retries it or
 withdraws it, the manager who sent it included; an owner's own request (one
-whose requester is the owner side of every horse on it, ``is_owner_request``:
-a direct owner, an owner-record person or a minor owner's verified guardian;
-or one made before ``requested_as`` was recorded) stays the owner's alone. ``create`` takes an optional
+whose requester is the owner side of every horse on it, ``is_owner_request``,
+as asking reads it; or one made before ``requested_as`` was recorded) stays the
+owner's alone. ``create`` takes an optional
 ``operation_id``, scoped to the barn for a management request and to the
 requester for an owner's (the same id returns the same request; another
 request under it is refused) and, for a management request, a ``source``
@@ -68,6 +68,10 @@ MAX_RESPOND_DAYS = 30
 OPEN, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "open", "accepted", "declined", "withdrawn", "expired"
 OWNER, MANAGEMENT = "owner", "management"   # requested_as
 SOURCE_KINDS = ("care_group_visit",)
+# The minor_safety authority scope that lets a minor owner's guardian ask a provider for a visit: a care decision,
+# not messaging (lead, 1 Nov 2026, R1). None while minor_safety has no care or decision scope: a guardian then
+# cannot ask; the barn or an adult owner can. The founder names the scope.
+GUARDIAN_VISIT_REQUEST_SCOPE: Optional[str] = None
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,120}$")
 
 
@@ -121,10 +125,15 @@ def _is_management(user: Dict[str, Any], barn_id: Any) -> bool:
 
 
 async def _speaks(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    # The owner side as everywhere else (founder, 31 Oct 2026; lead, 1 Nov): a direct owner, an owner-record
-    # person, or a minor owner's verified guardian (core/care_item_instructions.speaks_for_horse).
-    from core.care_item_instructions import speaks_for_horse   # at call time: test harnesses stub core modules
-    return await speaks_for_horse(db, user, horse, horse.get("barn_id") or "")
+    """On the horse's owner side for asking (founder, 31 Oct 2026; lead, 1 Nov): a direct owner or an owner-record
+    person (core/care_item_instructions.owner_side_basis); a minor owner's guardian only through a link that stands
+    and grants GUARDIAN_VISIT_REQUEST_SCOPE, and not at all while that scope is unnamed (lead, R1)."""
+    from core import care_item_instructions as cii   # at call time: test harnesses stub core modules
+    basis = await cii.owner_side_basis(db, user, horse, horse.get("barn_id") or "",
+                                       guardian_scope=GUARDIAN_VISIT_REQUEST_SCOPE)
+    if basis in (cii.OWNER_SIDE_OWNER, cii.OWNER_SIDE_RECORD):
+        return True
+    return basis == cii.OWNER_SIDE_GUARDIAN and GUARDIAN_VISIT_REQUEST_SCOPE is not None
 
 
 async def _may_request(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
