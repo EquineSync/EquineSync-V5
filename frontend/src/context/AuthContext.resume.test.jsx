@@ -342,3 +342,51 @@ test("an unanswered check never restores an account whose credentials now belong
   expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
   expect(tokens.getAccess()).toBe("access-b"); expect(sessionIdentity.get()).toBeNull();
 });
+
+test("two storage events from another tab's sign-in never hand the old account to the new credentials", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  // Every identity check gets no answer; the first one is superseded by the next.
+  api.get.mockRejectedValue(noAnswer());
+  // Another tab's tokens.set writes both keys before this tab sees either event.
+  localStorage.setItem("equine_token", "access-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_token", newValue: "access-b" })));
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_refresh_token", newValue: "refresh-b" })));
+  await screen.findByText("Sign in");
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(sessionIdentity.get()).toBeNull(); expect(sessionIdentity.boundUser()).toBeNull();
+  expect(tokens.getAccess()).toBe("access-b");
+});
+
+test("a storage change then an unanswered Back never restores the old account", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  // Every identity check gets no answer; the first one is superseded by the next.
+  api.get.mockRejectedValue(noAnswer());
+  localStorage.setItem("equine_token", "access-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_token", newValue: "access-b" })));
+  act(() => back());
+  await screen.findByText("Sign in");
+  expect(sessionIdentity.get()).toBeNull(); expect(tokens.getAccess()).toBe("access-b");
+});
+
+test("an unanswered check after the active barn changed shows no cached account", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  localStorage.setItem("equine_active_barn", "barn-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_active_barn", newValue: "barn-b" })));
+  await screen.findByText("Sign in");
+  expect(screen.queryByTestId("barn")).not.toBeInTheDocument();
+  expect(sessionIdentity.get()).toBeNull(); expect(tokens.getAccess()).toBe("access-a");
+});
+
+test("a later successful check drops the pending reconnect re-check", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  act(() => back());
+  expect(await screen.findByText("Bailey private page")).toBeVisible();
+  act(() => window.dispatchEvent(persisted("pageshow")));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  await screen.findByText("Bailey private page");
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  expect(api.get).toHaveBeenCalledTimes(3);
+});
+

@@ -44,6 +44,7 @@ export const tokens = {
       confirmedAccessToken = null;
       confirmedRefreshToken = null;
       boundUserId = null;
+      boundBarnId = null;
       localStorage.removeItem(ACCESS_KEY);
       localStorage.removeItem(REFRESH_KEY);
       identityValidationRequired = false;
@@ -56,21 +57,24 @@ export const api = axios.create({ baseURL: API });
 // must not replay through a later person's token, even in the same barn.
 let currentSessionIdentity = null;
 let identityVersion = 0;
-// The person the confirmed credentials were confirmed for. Survives a page hide
-// and a token refresh, so an unanswered identity check can tell whether the
-// cached account still owns these credentials (FF-39-R005).
+// The person (and active barn) the confirmed credentials were confirmed for.
+// Survives a page hide and an own-tab token refresh, so an unanswered identity
+// check can tell whether the cached account still owns these credentials in
+// this barn (FF-39-R005). Anything else that re-binds the credentials drops it.
 let boundUserId = null;
+let boundBarnId = null;
 export const SESSION_INVALIDATED_EVENT = "equine:session-invalidated";
 const credentialsCurrent = () => tokens.getAccess() === confirmedAccessToken && tokens.getRefresh() === confirmedRefreshToken;
 export const sessionIdentity = {
   get: () => currentSessionIdentity,
   version: () => identityVersion,
   credentialsCurrent,
-  boundUser: () => (credentialsCurrent() ? boundUserId : null),
+  boundUser: () => (credentialsCurrent() && boundBarnId === activeBarn.get() ? boundUserId : null),
   set: (user) => {
     try {
       identityVersion += 1;
       boundUserId = user?.id || null;
+      boundBarnId = user?.id ? activeBarn.get() : null;
       currentSessionIdentity = user?.id ? { userId: user.id, barnId: user.barn_id || user.primary_barn_id || null } : null;
       confirmedAccessToken = user?.id ? tokens.getAccess() : null;
       confirmedRefreshToken = user?.id ? tokens.getRefresh() : null;
@@ -78,10 +82,18 @@ export const sessionIdentity = {
     } finally { notifyAuthorityChanges(); }
   },
   // Binding credentials here does not authorize domain requests. Only a
-  // current /auth/me result (or successful sign-in) may release this barrier.
+  // current /auth/me result, a successful sign-in, or (FF-39-R005) an
+  // unanswered check whose credentials and barn are still bound to the same
+  // confirmed person may release this barrier.
   beginValidation: () => {
     try {
       identityVersion += 1; currentSessionIdentity = null; identityValidationRequired = true;
+      // Credentials changed elsewhere, or the barn did: whoever they belong to
+      // now is unconfirmed, so the old owner must not carry over to them.
+      // Unreadable storage counts as changed.
+      let sameOwner = false;
+      try { sameOwner = credentialsCurrent() && boundBarnId === activeBarn.get(); }
+      finally { if (!sameOwner) { boundUserId = null; boundBarnId = null; } }
       confirmedAccessToken = tokens.getAccess(); confirmedRefreshToken = tokens.getRefresh();
       return { version: identityVersion, barnId: activeBarn.get() };
     } finally { notifyAuthorityChanges(); }

@@ -72,6 +72,7 @@ export const AuthProvider = ({ children }) => {
       try {
         const { data } = await api.get("/auth/me", currentIdentityRequest());
         if (!current()) return;
+        if (awaitingConnection) { awaitingConnection = false; window.removeEventListener("online", reconnected); }
         sessionIdentity.set(data); setUser(data); setLoading(false);
         registerNativePush(); configureStoreBilling(data?.id);
       } catch (err) {
