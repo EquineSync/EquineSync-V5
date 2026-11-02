@@ -1,11 +1,11 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import { Link, matchPath, useLocation } from "react-router-dom";
 import {
   LayoutDashboard, UserCircle2, Users, GraduationCap,
   Stethoscope, Receipt, AlertTriangle, MessageSquare, BarChart3,
   Settings, Sparkles, ListChecks, Map, ClipboardList,
   FileText, CalendarDays, UsersRound, PenLine, ShieldCheck,
-  Building2, Heart, LifeBuoy, Wrench,
+  Building2, Heart, LifeBuoy, Wrench, ChevronDown,
 } from "lucide-react";
 import { Logo } from "./Logo";
 import HorseshoeIcon from "./icons/HorseshoeIcon";
@@ -81,6 +81,43 @@ export function withMaintenance(sections, available) {
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, MAINTENANCE_ITEM] } : section));
 }
 
+// Expandable section headers (founder, 1 Nov 2026): selecting a header shows
+// its options beneath it in an alternate approved colour. The three open
+// choices are one constant each (founder question C21).
+export const NAV_START_OPEN = "current";   // "current": only the current page's section; "all": every section
+export const NAV_ONE_AT_A_TIME = false;    // true: opening a header closes the others
+export const NAV_SUBMENU_TONE = "ice";     // "ice" (Ice Blue) or "glacier" (Glacier Silver Blue)
+const SUBMENU_TONES = { ice: "bg-equine-ice", glacier: "bg-equine-glacier" };
+const OPEN_KEY = "es.nav.open.v1";
+
+export function navStorageKey(user) {
+  return `${OPEN_KEY}:${user?.id || "anon"}:${user?.barn_id || "none"}`;
+}
+
+export function readOpenSections(key) {
+  try {
+    const raw = window.localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) ? parsed.filter((label) => typeof label === "string") : null;
+  } catch {
+    return null;   // blocked or unreadable storage: the default applies
+  }
+}
+
+function writeOpenSections(key, labels) {
+  try { window.localStorage.setItem(key, JSON.stringify(labels)); } catch { /* a convenience only */ }
+}
+
+// The headers open after selecting `label`. The current page's section stays
+// open whatever is selected, so the current page is never hidden.
+export function toggleSection(open, label, { current = null, oneAtATime = NAV_ONE_AT_A_TIME } = {}) {
+  if (label === current) return open;
+  if (open.includes(label)) return open.filter((l) => l !== label);
+  return oneAtATime ? [label] : [...open, label];
+}
+
+const slug = (label) => label.toLowerCase().replace(/[^a-z]+/g, "-").replace(/^-|-$/g, "");
+
 export default function Sidebar({ onNavigate }) {
   const { user } = useAuth();
   const canReview = REVIEW_ROLES.includes(user?.role);
@@ -97,6 +134,39 @@ export default function Sidebar({ onNavigate }) {
     if (!matchPath({ path: entry.to, end: Boolean(entry.end) }, pathname)) return current;
     return !current || entry.to.length > current.to.length ? entry : current;
   }, null);
+
+  const currentSection = shownSections.find((section) => section.items.includes(activeItem))?.label || null;
+  const storageKey = navStorageKey(user);
+  const defaultOpen = useCallback(() => (NAV_START_OPEN === "all" ? shownSections.map((s) => s.label) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [storageKey]);
+  const [openSections, setOpenSections] = useState(() => readOpenSections(storageKey) ?? defaultOpen());
+  useEffect(() => { setOpenSections(readOpenSections(storageKey) ?? defaultOpen()); }, [storageKey, defaultOpen]);
+  const headerRefs = useRef({});
+  const panelRefs = useRef({});
+  const justOpened = useRef(null);
+  // A header opened near the bottom (the mobile drawer) brings its options into view; no timer is left behind.
+  useEffect(() => {
+    if (!justOpened.current) return;
+    panelRefs.current[justOpened.current]?.scrollIntoView?.({ block: "nearest" });
+    justOpened.current = null;
+  }, [openSections]);
+  const isOpen = (label) => label === currentSection || openSections.includes(label);
+  const toggle = (label) => {
+    const next = toggleSection(openSections, label, { current: currentSection });
+    if (next === openSections) return;
+    setOpenSections(next);
+    writeOpenSections(storageKey, next);
+    if (next.includes(label)) justOpened.current = label;
+  };
+  const closeFromPanel = (event, label) => {
+    if (event.key !== "Escape") return;
+    // In the mobile drawer Escape closes the drawer itself (its dialog listens first); the section stays as it was.
+    if (event.currentTarget.closest('[role="dialog"]')) return;
+    if (label !== currentSection) toggle(label);
+    headerRefs.current[label]?.focus();
+  };
+  const tone = SUBMENU_TONES[NAV_SUBMENU_TONE] || SUBMENU_TONES.ice;
 
   const refreshPending = useCallback(() => {
     if (!canReview) return;
@@ -127,13 +197,40 @@ export default function Sidebar({ onNavigate }) {
 
       {/* Nav sections */}
       <nav className="flex-1 overflow-y-auto scrollbar-luxe py-4 px-3">
-        {shownSections.map((sec, si) => (
-          <div key={sec.label} className={si > 0 ? "mt-5" : ""}>
-            <div className="px-3 pb-2 text-[9.5px] tracking-[0.28em] uppercase text-equine-lavender/70 font-semibold">{sec.label}</div>
+        {shownSections.map((sec, si) => {
+          const open = isOpen(sec.label);
+          const current = sec.label === currentSection;
+          const panelId = `nav-section-${slug(sec.label)}`;
+          return (
+          <div key={sec.label} className={si > 0 ? "mt-1.5" : ""}>
+            <h2 className="m-0">
+              <button
+                type="button"
+                ref={(el) => { headerRefs.current[sec.label] = el; }}
+                aria-expanded={open}
+                aria-controls={panelId}
+                onClick={() => toggle(sec.label)}
+                data-testid={`${panelId}-header`}
+                className={`nav-section-header w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl tap-44 text-left text-[12.5px] font-medium tracking-[0.12em] uppercase text-brand-frost focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-lilac ${open ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"}`}
+              >
+                <span>{sec.label}{current && <span className="sr-only"> (current section)</span>}</span>
+                <ChevronDown aria-hidden="true" strokeWidth={1.75} className={`w-4 h-4 shrink-0 motion-safe:transition-transform ${open ? "rotate-180" : ""}`} />
+              </button>
+            </h2>
+            <ul
+              id={panelId}
+              hidden={!open}
+              ref={(el) => { panelRefs.current[sec.label] = el; }}
+              role="list"
+              onKeyDown={(event) => closeFromPanel(event, sec.label)}
+              data-testid={`${panelId}-panel`}
+              className={`list-none mt-1 mb-2 mx-1 p-1.5 rounded-xl ${tone} space-y-0.5`}
+            >
             {sec.items.map((item) => {
               const Icon = ICONS[item.icon] || LayoutDashboard;
               const isActive = item === activeItem;
               return (
+                <li key={`${sec.label}:${item.label}:${item.to}`}>
                 <Link
                   key={`${sec.label}:${item.label}:${item.to}`}
                   to={item.to}
@@ -141,14 +238,14 @@ export default function Sidebar({ onNavigate }) {
                   onClick={onNavigate}
                   data-testid={`nav-${item.label.toLowerCase().replace(/[^a-z]+/g, '-')}`}
                   className={
-                    `relative group flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl mb-0.5 transition-all duration-200 tap-44 ${
+                    `relative group flex items-center gap-3.5 px-3.5 py-2.5 rounded-lg transition-colors duration-200 tap-44 focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy ${
                       isActive
-                        ? "nav-active-rail bg-gradient-to-r from-equine-lilac/20 via-equine-lilac/8 to-transparent text-white border border-white/10"
-                        : "text-equine-platinum/80 hover:bg-white/[0.04] hover:text-white border border-transparent"
+                        ? "nav-active-rail nav-active-rail-on-submenu bg-white/70 text-equine-navy font-semibold border border-equine-navy/15"
+                        : "text-equine-ink hover:bg-white/50 border border-transparent"
                     }`
                   }
                 >
-                      <Icon strokeWidth={1.5} className={`w-[18px] h-[18px] transition-colors ${isActive ? "text-equine-lavender" : "group-hover:text-equine-lavender/90"}`} />
+                      <Icon strokeWidth={1.5} className={`w-[18px] h-[18px] text-equine-navy ${isActive ? "" : "opacity-80 group-hover:opacity-100"}`} />
                       <span className="text-[13.5px] tracking-wide flex-1">{item.label}</span>
                       {item.reviewBadge && pendingCount > 0 && (
                         <span
@@ -158,12 +255,15 @@ export default function Sidebar({ onNavigate }) {
                           {pendingCount > 9 ? "9+" : pendingCount}
                         </span>
                       )}
-                      {isActive && <span className="w-1 h-1 rounded-full bg-equine-lavender shadow-[0_0_10px_rgba(194,205,236,0.9)]" />}
+                      {isActive && <span className="w-1.5 h-1.5 rounded-full bg-equine-navy" aria-hidden="true" />}
                 </Link>
+                </li>
               );
             })}
+            </ul>
           </div>
-        ))}
+          );
+        })}
       </nav>
 
       <div className="px-3 pb-5 pt-4 border-t border-white/[0.08]">

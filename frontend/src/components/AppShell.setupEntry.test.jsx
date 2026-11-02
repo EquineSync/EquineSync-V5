@@ -73,6 +73,8 @@ async function searchSetupWithRejectedEntities() {
 }
 
 
+// Expandable sidebar sections (1 Nov 2026): open every section header, as a person would to reach an item.
+const openMenu = () => document.querySelectorAll('button[aria-controls^="nav-section-"][aria-expanded="false"]').forEach(button => fireEvent.click(button));
 test("a completed manager can open Setup from the real sidebar and page search without resetting setup", async () => {
   open("barn_manager");
   const links = screen.getAllByRole("link", { name: "Setup", exact: true });
@@ -92,12 +94,14 @@ test("a completed manager can open Setup from the real sidebar and page search w
 
 test.each(["admin", "barn_owner"])("%s retains exactly one existing Setup entry", (role) => {
   open(role);
+  expect(screen.getAllByRole("link", { name: "Setup", exact: true, hidden: true })).toHaveLength(1);
+  openMenu();
   expect(screen.getAllByRole("link", { name: "Setup", exact: true })).toHaveLength(1);
 });
 
 test.each(["trainer", "groom", "working_student", "horse_owner", "parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s gains no Setup sidebar or search entry", async (role) => {
   open(role);
-  expect(screen.queryByRole("link", { name: "Setup", exact: true })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Setup", exact: true, hidden: true })).not.toBeInTheDocument();
   await searchSetupWithRejectedEntities();
   expect(screen.queryByRole("button", { name: /^Setup Open workspace page Page$/ })).not.toBeInTheDocument();
   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/manager");

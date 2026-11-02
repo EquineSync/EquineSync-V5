@@ -375,6 +375,13 @@
     background: linear-gradient(180deg, var(--es-lavender), var(--es-lilac));
     box-shadow: 0 0 14px rgba(184,174,207,0.42);
   }
+  /* Inside a header's options panel (alternate approved colour) the lilac rail
+     would be 1.8:1; there it is Slate Navy (10.4:1 on Ice Blue). */
+  .nav-active-rail.nav-active-rail-on-submenu::before {
+    left: 0;
+    background: #2E3448;
+    box-shadow: none;
+  }
 
   /* ============ Pills ============ */
   .pill {
