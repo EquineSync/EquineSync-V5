@@ -368,3 +368,35 @@ def test_a_restricted_barn_keeps_its_stage_while_switched_off(monkeypatch):
     _at(db, 62, "canceled")
     barn = db.barns.rows[0]
     assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_NONE, False, False)
+
+
+def test_a_restricted_barn_that_re_subscribes_is_lifted_whatever_the_switch(monkeypatch):
+    """Lead (2 Nov, found in #955's review; live in production): a day-60 restricted barn that cancels and
+    re-subscribes is paying again, so the new subscription lifts the block, the banner and read-only."""
+    _fake_stripe(monkeypatch)
+    for switch in ("", "nonpayment_read_only"):
+        monkeypatch.setenv("FINANCE_FEATURES", switch)
+        db = _held()
+        _at(db, 0)
+        _at(db, 61)
+        assert db.barns.rows[0]["dunning_restricted"] is True, switch
+        _at(db, 62, "canceled")
+        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
+        db.barns.rows[0]["subscription_id"] = "sub_new"
+        _at(db, 63, "active", sub="sub_new")
+        barn = db.barns.rows[0]
+        assert (barn["dunning_restricted"], barn.get("dunning_read_only", False), barn["dunning_stage"]) == (
+            False, False, dunning.STAGE_NONE), switch
+        blocked = _client(STAFF, {**barn, "id": "barn-1"})
+        assert blocked.get("/api/records").status_code == 200 and blocked.post("/api/records").status_code == 200, switch
+
+
+def test_switched_off_a_new_subscription_that_does_not_hold_the_barn_lifts_nothing(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="personal", status="active"))
+    _at(db, 62, "active", sub="personal")  # a personal plan: the barn still points at its own subscription
+    assert (db.barns.rows[0]["dunning_restricted"], db.barns.rows[0]["dunning_stage"]) == (True, dunning.STAGE_RESTRICTED)

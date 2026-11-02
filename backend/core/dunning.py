@@ -175,20 +175,24 @@ async def _assess_reinstatement_fee(db, sub: Dict[str, Any], *, now_iso: str) ->
     return item_obj.get("id")
 
 
-async def _lift_read_only(db, sub: Dict[str, Any], subscription_id: str, barn_id: Optional[str]) -> None:
+async def _lift_read_only(db, sub: Dict[str, Any], subscription_id: str, barn_id: Optional[str], *,
+                          paid: bool = False) -> None:
     """FF-35-R006: clear read-only when the subscription that set it ended, or a new active one holds the
     barn. ``dunning_read_only`` is read only while the switch is on, so it is cleared whatever the switch;
     ``dunning_restricted`` is lifted here only while read-only replaces the day-60 block (with the switch
     off it keeps its existing behaviour). The barn's stage goes back to none with them, so the past-due
     banner does not outlive the subscription, except on a barn whose day-60 restriction stays (switch
-    off), where the banner still explains the block. Writes nothing for a barn with nothing to lift."""
+    off), where the banner still explains the block. ``paid`` (an active subscription now holds the barn, a
+    re-subscribe) lifts everything whatever the switch: the barn is paying, so no block stays (before this,
+    a barn restricted at day 60 that re-subscribed stayed blocked). Writes nothing for a barn with nothing
+    to lift."""
     from core.billing_workspace import subscription_holds_barn
     if sub.get("dunning_read_only"):
         await db.subscriptions.update_one({"stripe_subscription_id": subscription_id},
                                           {"$set": {"dunning_read_only": False}})
     if barn_id and await subscription_holds_barn(db, barn_id, (sub.get("id"), subscription_id)):
         past_due = {"dunning_stage": {"$in": list(_STAGE_ORDER[1:])}}
-        if read_only_enabled():
+        if paid or read_only_enabled():
             scope = {"$or": [{"dunning_read_only": True}, {"dunning_restricted": True}, past_due]}
             fields = {"dunning_read_only": False, "dunning_restricted": False, "dunning_stage": STAGE_NONE}
         else:
@@ -234,8 +238,8 @@ async def sync_dunning_state(
 
     if status in _RECOVERED_STATUSES:
         if old_stage == STAGE_NONE:
-            # A new subscription for the barn (a re-subscribe): the old one's read-only does not carry over.
-            await _lift_read_only(db, sub, subscription_id, barn_id)
+            # A new subscription for the barn (a re-subscribe): nothing the old one left carries over.
+            await _lift_read_only(db, sub, subscription_id, barn_id, paid=True)
             return {"changed": False, "old_stage": old_stage, "new_stage": STAGE_NONE}
         await db.subscriptions.update_one(
             {"stripe_subscription_id": subscription_id},
