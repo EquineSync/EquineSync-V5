@@ -1,0 +1,312 @@
+"""FF-22-R010 (FACILITY_FEATURES=staff_reviews). Founder, 1 Nov 2026: staff job-performance
+reviews rated "exceeding expectations, meeting expectations, improvement needed, or does not
+apply", with no numbers. Founder, 2 Nov 06:10Z: the staff member's supervisor or superior writes
+the review; the staff member sees it only if that supervisor makes it visible; "does not apply"
+is allowed overall; the reviewed person has no comment section; former staff keep no access.
+Reviews stay off owner-facing surfaces, exports and AI context. Real app and MongoDB."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from core import staff_reviews as sr
+from core.auth import create_token
+
+BARN, OTHER = "barn_sr", "barn_sr_other"
+ROOT = "/api/staff-reviews"
+USERS = {"owner_s": ("barn_owner", BARN), "mgr_s": ("barn_manager", BARN), "mgr2_s": ("barn_manager", BARN),
+         "trainer_s": ("trainer", BARN), "groom_s": ("groom", BARN), "groom2_s": ("groom", BARN),
+         "ws_s": ("working_student", BARN), "horse_owner_s": ("horse_owner", BARN), "rider_s": ("rider", BARN),
+         "mgr_x": ("barn_manager", OTHER)}
+AREAS = {k: "meeting_expectations" for k in sr.AREAS}
+REPO = Path(__file__).resolve().parents[2]
+
+
+def h(user):
+    role, barn = USERS[user]
+    return {"Authorization": f"Bearer {create_token(user, role, barn)}", "Content-Type": "application/json"}
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_many([{"id": BARN, "name": "Review Barn", "status": "active"},
+                          {"id": OTHER, "name": "Other Barn", "status": "active"}])
+    for uid, (role, barn) in USERS.items():
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.replace("_", " ").title(),
+                             "role": role, "barn_id": barn, "email_verified": True, "account_status": "active",
+                             "role_status": "active"})
+    return db
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "staff_reviews")
+
+
+def line(client, actor, staff, supervisor, version=0):
+    return client.put(f"{ROOT}/supervisors/{staff}", headers=h(actor), json={"supervisor_user_id": supervisor, "version": version})
+
+
+@pytest.fixture
+def lined(client, db, on):
+    """trainer_s supervises groom_s; mgr_s supervises ws_s."""
+    assert line(client, "owner_s", "groom_s", "trainer_s").status_code == 200
+    assert line(client, "mgr_s", "ws_s", "mgr_s").status_code == 200
+
+
+def draft(client, user="trainer_s", subject="groom_s", **extra):
+    body = {"subject_user_id": subject, "period_start": "2026-10-01", "period_end": "2026-10-31",
+            "overall": "exceeding_expectations", "areas": dict(AREAS), "comment": "Steady with the young horses.", **extra}
+    return client.post(ROOT, headers=h(user), json=body)
+
+
+def shared(client, user="trainer_s", **extra):
+    made = draft(client, user=user, **extra).json()
+    out = client.post(f"{ROOT}/{made['id']}/share", headers=h(user), json={"version": made["version"]})
+    assert out.status_code == 200, out.text
+    return out.json()
+
+
+def show(client, review, visible=True, user="trainer_s"):
+    return client.post(f"{ROOT}/{review['id']}/visibility", headers=h(user), json={"version": review["version"], "visible": visible})
+
+
+def test_without_the_switch_every_route_but_capabilities_is_not_found(client, db):
+    assert client.get(f"{ROOT}/capabilities", headers=h("owner_s")).json()["enabled"] is False
+    assert draft(client, user="owner_s").status_code == 404
+    assert line(client, "owner_s", "groom_s", "trainer_s").status_code == 404
+    for path in (ROOT, f"{ROOT}/mine", f"{ROOT}/staff", f"{ROOT}/supervisors"):
+        assert client.get(path, headers=h("owner_s")).status_code == 404
+
+
+@pytest.mark.parametrize("user,write,lines,read_own", [
+    ("owner_s", True, True, False), ("mgr_s", True, True, True), ("mgr2_s", False, True, True),
+    ("trainer_s", True, False, True), ("groom_s", False, False, True), ("groom2_s", False, False, True),
+    ("horse_owner_s", False, False, False), ("rider_s", False, False, False)])
+def test_superiors_write_management_sets_lines_and_staff_read_their_own(client, db, lined, user, write, lines, read_own):
+    caps = client.get(f"{ROOT}/capabilities", headers=h(user)).json()
+    assert (caps["can_write"], caps["can_set_supervisors"], caps["can_read_own"]) == (write, lines, read_own)
+    assert [r["label"] for r in caps["ratings"]] == [
+        "Exceeding expectations", "Meeting expectations", "Improvement needed", "Does not apply"]
+    assert [a["label"] for a in caps["areas"]] == [
+        "Job knowledge and skills", "Quality of work", "Reliability, attendance and punctuality", "Horse care and safety",
+        "Communication and teamwork", "Initiative", "Following barn procedures"]
+    assert caps["overall_allows_does_not_apply"] is True
+
+
+def test_the_supervisor_the_owner_and_no_one_else_reviews_a_person(client, db, lined):
+    assert draft(client, user="trainer_s", subject="groom_s").status_code == 200
+    assert draft(client, user="owner_s", subject="groom_s").status_code == 200
+    assert draft(client, user="trainer_s", subject="groom2_s").status_code == 403   # not their supervisor
+    assert draft(client, user="mgr2_s", subject="groom_s").status_code == 403       # a manager, but not the supervisor
+    assert draft(client, user="mgr_s", subject="ws_s").status_code == 200
+    assert draft(client, user="groom2_s", subject="groom_s").status_code == 403
+    assert draft(client, user="mgr_s", subject="mgr_s").status_code == 403          # nobody reviews themselves
+    assert draft(client, user="owner_s", subject="horse_owner_s").status_code == 422
+    assert draft(client, user="mgr_x", subject="groom_s").status_code == 422        # another barn's manager
+    assert {p["user_id"] for p in client.get(f"{ROOT}/staff", headers=h("trainer_s")).json()["staff"]} == {"groom_s"}
+    assert {p["user_id"] for p in client.get(f"{ROOT}/staff", headers=h("owner_s")).json()["staff"]} == {
+        "mgr_s", "mgr2_s", "trainer_s", "groom_s", "groom2_s", "ws_s"}
+
+
+def test_a_barn_manager_is_reviewed_by_the_owner_or_their_assigned_supervisor(client, db, lined):
+    assert draft(client, user="mgr_s", subject="mgr2_s").status_code == 403
+    assert line(client, "mgr_s", "mgr2_s", "mgr_s").status_code == 403    # a manager does not set a peer's line
+    assert line(client, "mgr_s", "mgr_s", "owner_s").status_code == 403   # nor their own
+    assert line(client, "owner_s", "mgr2_s", "mgr_s").status_code == 200
+    assert draft(client, user="mgr_s", subject="mgr2_s").status_code == 200
+
+
+def test_supervisor_lines_are_set_by_management_and_checked(client, db, lined):
+    assert line(client, "groom_s", "groom2_s", "groom_s").status_code == 403
+    assert line(client, "trainer_s", "groom2_s", "trainer_s").status_code == 403
+    assert line(client, "mgr_s", "groom2_s", "horse_owner_s").status_code == 422
+    assert line(client, "mgr_s", "groom2_s", "groom2_s").status_code == 422
+    assert line(client, "mgr_s", "groom_s", "mgr_s").json()["detail"]["code"] == "review_changed"   # stale version
+    assert line(client, "mgr_s", "groom_s", "mgr_s", version=1).status_code == 200
+    assert draft(client, user="trainer_s", subject="groom_s").status_code == 403   # no longer the supervisor
+    listed = {p["user_id"]: p for p in client.get(f"{ROOT}/supervisors", headers=h("mgr_s")).json()["staff"]}
+    assert (listed["groom_s"]["supervisor_name"], listed["mgr2_s"]["can_change"], listed["mgr_s"]["can_change"]) == ("Mgr S", False, False)
+    assert client.get(f"{ROOT}/supervisors", headers=h("trainer_s")).status_code == 403
+
+
+def test_a_shared_review_stays_hidden_until_the_supervisor_makes_it_visible(client, db, lined):
+    made = draft(client).json()
+    assert made["state"] == "draft" and made["visible_to_employee"] is False and made["author_user_id"] == "trainer_s"
+    edited = client.put(f"{ROOT}/{made['id']}", headers=h("trainer_s"), json={
+        "version": 1, "period_start": "2026-10-01", "period_end": "2026-10-31",
+        "overall": "does_not_apply", "areas": dict(AREAS, quality="improvement_needed"), "comment": ""}).json()
+    assert edited["version"] == 2 and edited["overall"] == "does_not_apply"
+    out = client.post(f"{ROOT}/{made['id']}/share", headers=h("trainer_s"), json={"version": 2}).json()
+    assert out["state"] == "shared" and out["visible_to_employee"] is False
+    assert client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"] == []          # hidden by default
+    assert db.notifications.find_one({"user_id": "groom_s"}) is None
+    assert show(client, out, user="mgr2_s").status_code == 403                                 # not their supervisor
+    visible = show(client, out).json()
+    assert visible["visible_to_employee"] is True and visible["notice"] == "delivered"
+    mine = client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"]
+    assert [(r["id"], r["overall_label"], r["area_labels"]["quality"]) for r in mine] == [
+        (made["id"], "Does not apply", "Improvement needed")]
+    assert not {"author_user_id", "version", "visible_to_employee"} & set(mine[0])
+    assert client.get(f"{ROOT}/mine", headers=h("groom2_s")).json()["reviews"] == []          # another groom sees nothing
+    notice = db.notifications.find_one({"user_id": "groom_s", "event_type": "staff_review.visible"})
+    words = json.dumps(notice, default=str).lower()
+    assert notice["title"] == "A job-performance review was shared with you"
+    assert not any(label.lower() in words for label in sr.RATINGS.values()) and "expectation" not in words
+    assert show(client, visible, visible=False).json()["visible_to_employee"] is False
+    assert client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"] == []
+    actions = [r["metadata"].get("visible") for r in db.audit_log.find({"action": "staff_review.visibility_changed"}).sort("ts", 1)]
+    assert actions == [True, False]
+
+
+def test_drafts_are_never_visible_and_only_shared_reviews_can_be_shown(client, db, lined):
+    made = draft(client).json()
+    assert show(client, made).status_code == 409
+    db.staff_reviews.update_one({"id": made["id"]}, {"$set": {"visible_to_employee": True}})  # even if a draft carried the flag
+    assert client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"] == []
+
+
+def test_supervisors_see_only_their_peoples_reviews_and_drafts_stay_with_the_author(client, db, lined):
+    by_trainer = shared(client)
+    owner_draft = draft(client, user="owner_s").json()
+    mgr_review = shared(client, user="mgr_s", subject="ws_s")
+    assert {r["id"] for r in client.get(ROOT, headers=h("trainer_s")).json()["reviews"]} == {by_trainer["id"]}
+    assert {r["id"] for r in client.get(ROOT, headers=h("mgr_s")).json()["reviews"]} == {mgr_review["id"]}
+    assert {r["id"] for r in client.get(ROOT, headers=h("owner_s")).json()["reviews"]} == {
+        by_trainer["id"], owner_draft["id"], mgr_review["id"]}
+    assert client.get(ROOT, headers=h("mgr_x")).status_code == 403
+
+
+@pytest.mark.parametrize("user", ["mgr2_s", "groom_s", "groom2_s", "horse_owner_s", "rider_s"])
+def test_no_one_who_supervises_nobody_lists_reviews(client, db, lined, user):
+    shared(client)
+    assert client.get(ROOT, headers=h(user)).status_code == 403
+
+
+def test_owners_and_riders_have_no_reviews_of_their_own(client, db, lined):
+    for user in ("horse_owner_s", "rider_s", "owner_s"):
+        assert client.get(f"{ROOT}/mine", headers=h(user)).status_code == 403
+
+
+@pytest.mark.parametrize("change", [
+    {"overall": 3}, {"overall": "excellent"},
+    {"areas": dict(AREAS, quality=2)}, {"areas": {k: v for k, v in AREAS.items() if k != "quality"}},
+    {"areas": dict(AREAS, punctuality_score="meeting_expectations")},
+    {"period_start": "2026-11-01", "period_end": "2026-10-01"}, {"period_start": "October"},
+    {"comment": "x" * (sr.COMMENT_MAX + 1)}])
+def test_ratings_are_the_four_words_only(client, db, lined, change):
+    assert draft(client, **change).status_code == 422
+
+
+def test_does_not_apply_is_allowed_overall_and_on_any_area(client, db, lined):
+    assert draft(client, overall="does_not_apply", areas={k: "does_not_apply" for k in sr.AREAS}).status_code == 200
+
+
+def test_a_shared_review_is_replaced_never_edited(client, db, lined):
+    first = shared(client)
+    body = {"version": first["version"], "period_start": "2026-10-01", "period_end": "2026-10-31",
+            "overall": "meeting_expectations", "areas": dict(AREAS)}
+    assert client.put(f"{ROOT}/{first['id']}", headers=h("trainer_s"), json=body).status_code == 409
+    assert client.post(f"{ROOT}/{first['id']}/discard", headers=h("trainer_s"), json={"version": first["version"]}).status_code == 409
+    first = show(client, first).json()
+    second = draft(client, supersedes=first["id"], overall="meeting_expectations").json()
+    rival = draft(client, user="owner_s", supersedes=first["id"]).json()
+    assert client.post(f"{ROOT}/{second['id']}/share", headers=h("trainer_s"), json={"version": 1}).status_code == 200
+    old = db.staff_reviews.find_one({"id": first["id"]})
+    assert (old["state"], old["superseded_by"]) == ("superseded", second["id"])
+    assert client.post(f"{ROOT}/{rival['id']}/share", headers=h("owner_s"), json={"version": 1}).status_code == 409
+    assert db.staff_reviews.find_one({"id": rival["id"]})["state"] == "draft"
+    assert client.get(f"{ROOT}/mine", headers=h("groom_s")).json()["reviews"] == []   # replaced; the new one starts hidden
+    listed = {r["id"]: r["state"] for r in client.get(ROOT, headers=h("trainer_s")).json()["reviews"]}
+    assert listed[first["id"]] == "superseded"  # the barn keeps the history
+
+
+def test_a_draft_is_its_authors_to_change_share_or_discard(client, db, lined):
+    made = draft(client).json()
+    for path in (f"{ROOT}/{made['id']}/share", f"{ROOT}/{made['id']}/discard"):
+        assert client.post(path, headers=h("owner_s"), json={"version": 1}).status_code == 403
+    assert client.post(f"{ROOT}/{made['id']}/share", headers=h("trainer_s"), json={"version": 9}).json()["detail"]["code"] == "review_changed"
+    assert client.post(f"{ROOT}/{made['id']}/discard", headers=h("trainer_s"), json={"version": 1}).status_code == 200
+    assert client.get(ROOT, headers=h("trainer_s")).json()["reviews"] == []
+
+
+def test_former_staff_lose_all_access(client, db, lined):
+    made = show(client, shared(client)).json()
+    db.users.update_one({"id": "groom_s"}, {"$set": {"role": "horse_owner"}})            # the reviewed person left
+    assert client.get(f"{ROOT}/mine", headers=h("groom_s")).status_code == 403
+    assert [r["id"] for r in client.get(ROOT, headers=h("owner_s")).json()["reviews"]] == [made["id"]]  # stays with the barn
+    assert client.get(ROOT, headers=h("trainer_s")).json()["reviews"] == []
+    db.users.update_one({"id": "groom_s"}, {"$set": {"role": "groom"}})
+    db.users.update_one({"id": "trainer_s"}, {"$set": {"role": "horse_owner"}})         # the supervisor left
+    assert client.get(ROOT, headers=h("trainer_s")).status_code == 403
+    assert draft(client).status_code == 403
+
+
+def _numbers(value, path=""):
+    if isinstance(value, bool):
+        return []
+    if isinstance(value, (int, float)):
+        return [path]
+    if isinstance(value, dict):
+        return [p for k, v in value.items() for p in _numbers(v, f"{path}.{k}")]
+    if isinstance(value, list):
+        return [p for i, v in enumerate(value) for p in _numbers(v, f"{path}[{i}]")]
+    return []
+
+
+def test_no_numbers_scores_or_averages_anywhere(client, db, lined):
+    show(client, shared(client))
+    draft(client, user="mgr_s", subject="ws_s", overall="improvement_needed")
+    bodies = [client.get(ROOT, headers=h("owner_s")).json(), client.get(f"{ROOT}/mine", headers=h("groom_s")).json(),
+              client.get(f"{ROOT}/capabilities", headers=h("owner_s")).json(),
+              client.get(f"{ROOT}/supervisors", headers=h("owner_s")).json()]
+    numbers = [p for b in bodies for p in _numbers(b)]
+    assert all(p.endswith(".version") or p == ".comment_max" for p in numbers), numbers
+    text = json.dumps(bodies).lower()
+    for word in ("score", "average", "mean", "rank", "percent", "total", "count"):
+        assert word not in text, word
+    for review in bodies[0]["reviews"]:
+        assert review["overall"] in sr.RATINGS and set(review["areas"].values()) <= set(sr.RATINGS)
+
+
+def test_audit_rows_carry_ids_never_ratings_or_comments(client, db, lined):
+    show(client, shared(client, comment="PRIVATE REVIEW COMMENT"))
+    rows = list(db.audit_log.find({"action": {"$regex": "^staff_review\\."}}, {"_id": 0}))
+    assert {r["action"] for r in rows} == {"staff_review.drafted", "staff_review.shared", "staff_review.visibility_changed"}
+    text = json.dumps(rows, default=str)
+    assert "PRIVATE REVIEW COMMENT" not in text and not any(k in text for k in sr.RATINGS)
+
+
+def test_the_payroll_export_is_unchanged_by_reviews(client, db, lined):
+    before = client.post("/api/staff-portal/payroll-export", headers=h("mgr_s"), json={}).json()
+    show(client, shared(client, comment="PRIVATE REVIEW COMMENT"))
+    after = client.post("/api/staff-portal/payroll-export", headers=h("mgr_s"), json={}).json()
+    assert after["columns"] == before["columns"]
+    text = json.dumps(after)
+    assert "PRIVATE REVIEW COMMENT" not in text and not any(k in text for k in sr.RATINGS)
+
+
+# Reviews and reporting lines are read only through their own module and card. Any other
+# source naming the collections, the routes or the card (an owner page, a report, an export,
+# AI context, search, messaging) fails here and needs a deliberate decision.
+ALLOWED = {
+    "backend/core/staff_reviews.py", "backend/routes/staff_reviews.py", "backend/server.py",
+    "backend/tests/test_staff_reviews.py",
+    "frontend/src/components/StaffReviewsCard.jsx", "frontend/src/components/StaffReviewsCard.test.jsx",
+    "frontend/src/pages/StaffScheduling.jsx", "frontend/src/pages/MyWork.jsx",
+    "frontend/src/features/dashboards/TrainerDashboard.jsx",
+}
+
+
+def test_only_the_reviews_own_module_and_staff_pages_name_them():
+    pattern = re.compile(r"staff_reviews|staff-reviews|staff_supervisors|StaffReviewsCard")
+    found = set()
+    for root, suffixes in (("backend", (".py",)), ("frontend/src", (".js", ".jsx", ".ts", ".tsx"))):
+        for path in (REPO / root).rglob("*"):
+            if path.suffix in suffixes and "node_modules" not in path.parts and pattern.search(path.read_text(errors="ignore")):
+                found.add(path.relative_to(REPO).as_posix())
+    assert found == ALLOWED, sorted(found ^ ALLOWED)

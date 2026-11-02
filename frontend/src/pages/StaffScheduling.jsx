@@ -5,6 +5,7 @@ import { api, fmtDateTime as fmtDateTimeShared } from "../lib/api";
 import { normalizeStaffDirectory, staffNameById, staffOptions } from "../lib/staffDirectory";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import StaffReviewsCard from "../components/StaffReviewsCard";
 
 const fmtDateTime = (value) => fmtDateTimeShared(value, "TBD"); // G1 A17: shared, date-only safe
 
@@ -88,6 +89,8 @@ export default function StaffScheduling() {
           </div>
         }
       />
+
+      <StaffReviewsCard />
 
       <div className="grid grid-cols-3 gap-4 mb-6">
         {Object.entries(stats).map(([state, count]) => (
