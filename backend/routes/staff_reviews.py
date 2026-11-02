@@ -60,7 +60,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get(root)
     async def list_reviews(subject_user_id: Optional[str] = None, user=Depends(get_current_user)):
         _require_on()
-        return {"reviews": await sr.list_reviews(db, resolve_barn_id(user), user, subject_user_id)}
+        return await sr.list_reviews(db, resolve_barn_id(user), user, subject_user_id)
 
     @router.post(root)
     async def create(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):

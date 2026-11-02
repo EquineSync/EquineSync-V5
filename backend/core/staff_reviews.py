@@ -168,7 +168,8 @@ def _may_set_line(actor: Dict[str, Any], person: Dict[str, Any], row: Dict[str, 
         return False
     if actor["role"] in SUPERIOR_ROLES:
         return True
-    return person["role"] != "barn_manager" and row.get("set_by_role") not in SUPERIOR_ROLES
+    owner_named = row.get("set_by_role") in SUPERIOR_ROLES and row.get("supervisor_user_id") is not None
+    return person["role"] != "barn_manager" and not owner_named
 
 
 async def set_line(db, barn_id: str, user: Dict[str, Any], staff_user_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -298,10 +299,10 @@ async def staff(db, barn_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: Optional[str] = None) -> Dict[str, Any]:
     """The reviews of the people this user reviews now, newest first. A draft shows only to
     its author and to the barn owner or an admin. A former staff member's reviews stay with the
-    barn, read by the barn owner and admins."""
+    barn, read by the barn owner and admins. Returns the reviews and whether the list stopped at LIMIT."""
     actor = await _actor(db, barn_id, user)
     if not actor or (actor["role"] not in SUPERIOR_ROLES and not (actor["role"] in SUPERVISOR_ROLES and await db[LINES].find_one(
             {"barn_id": barn_id, "supervisor_user_id": actor["id"]}, {"_id": 1}))):
@@ -315,7 +316,7 @@ async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: 
         query["$or"] = [{"state": {"$ne": DRAFT}}, {"author_user_id": actor["id"]}]
     if subject_user_id:
         if not superior and str(subject_user_id) not in query["subject_user_id"]["$in"]:
-            return []
+            return {"reviews": [], "truncated": False}
         query["subject_user_id"] = str(subject_user_id)
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort([("updated_at", -1), ("id", 1)]).to_list(LIMIT)
     allowed: Dict[str, bool] = {}
@@ -328,7 +329,7 @@ async def list_reviews(db, barn_id: str, user: Dict[str, Any], subject_user_id: 
         if not allowed[sid] or (row["state"] == DRAFT and row["author_user_id"] != actor["id"] and not superior):
             continue
         out.append({**_view(row), "can_set_visibility": superior or row.get("author_user_id") == actor["id"]})
-    return out
+    return {"reviews": out, "truncated": len(rows) >= LIMIT}
 
 
 async def mine(db, barn_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:

@@ -38,6 +38,7 @@ export default function StaffReviewsCard() {
   const [lines, setLines] = useState(null);
   const [subject, setSubject] = useState("");
   const [reviews, setReviews] = useState([]);
+  const [truncated, setTruncated] = useState(false);
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
   const live = useRef(true);
@@ -46,8 +47,8 @@ export default function StaffReviewsCard() {
   const loadReviews = useCallback(async (who) => {
     try {
       const { data } = await api.get("/staff-reviews", { params: who ? { subject_user_id: who } : {} });
-      if (live.current) setReviews(data.reviews || []);
-    } catch { if (live.current) setReviews([]); }
+      if (live.current) { setReviews(data.reviews || []); setTruncated(Boolean(data.truncated)); }
+    } catch { if (live.current) { setReviews([]); setTruncated(false); } }
   }, []);
   const load = useCallback(() => api.get("/staff-reviews/capabilities").then((r) => {
     if (!live.current) return;
@@ -180,6 +181,8 @@ export default function StaffReviewsCard() {
               </div>
             </form>
           )}
+          {truncated && <div className="text-[12px] text-equine-inkMuted mb-2" data-testid="staff-reviews-truncated">
+            Showing the most recent reviews only. Choose a staff member to see theirs.</div>}
           {reviews.length === 0 ? <div className="text-[13px] text-equine-inkMuted">No reviews yet.</div> : reviews.map((r) => {
             const [label, tone] = STATE[r.state] || [r.state, "neutral"];
             const own = r.author_user_id === user?.id;

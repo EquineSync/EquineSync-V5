@@ -365,11 +365,11 @@ def test_another_barns_management_cannot_act_on_a_review_here(client, db, lined,
 def test_offboarding_to_a_private_workspace_or_a_suspension_ends_access(client, db, lined):
     shown = show(client, shared(client)).json()
     db.users.update_one({"id": "groom_s"}, {"$set": {"barn_id": "private_groom_s"}})   # what ending staff membership does
-    mine = client.get(f"{ROOT}/mine", headers=h("groom_s"))
-    assert mine.status_code != 200 or shown["id"] not in {r["id"] for r in mine.json()["reviews"]}
+    mine = client.get(f"{ROOT}/mine", headers=h("groom_s"))   # now acting in their own workspace
+    assert (mine.status_code, mine.json()["reviews"]) == (200, [])
+    assert shown["id"] and db.staff_reviews.count_documents({"barn_id": "private_groom_s"}) == 0
     db.users.update_one({"id": "groom_s"}, {"$set": {"barn_id": BARN, "account_status": "suspended"}})
-    mine = client.get(f"{ROOT}/mine", headers=h("groom_s"))
-    assert mine.status_code != 200 or mine.json()["reviews"] == []
+    assert client.get(f"{ROOT}/mine", headers=h("groom_s")).status_code == 401
 
 
 def test_a_supervising_manager_never_reads_reviews_about_themselves(client, db, lined):
@@ -386,6 +386,10 @@ def test_a_busy_barn_never_crowds_out_a_supervisors_own_people(client, db, lined
                                    "author_user_id": "owner_s", "updated_at": "2099-01-01T00:00:00+00:00"}
                                   for i in range(sr.LIMIT + 5)])
     assert [r["id"] for r in client.get(ROOT, headers=h("trainer_s")).json()["reviews"]] == [mine["id"]]
+    owner_view = client.get(ROOT, headers=h("owner_s")).json()
+    assert owner_view["truncated"] is True and len(owner_view["reviews"]) == sr.LIMIT
+    one = client.get(ROOT, headers=h("owner_s"), params={"subject_user_id": "groom_s"}).json()   # one person's: complete
+    assert (one["truncated"], [r["id"] for r in one["reviews"]]) == (False, [mine["id"]])
 
 
 def test_a_draft_about_someone_who_left_can_still_be_discarded(client, db, lined):
@@ -395,3 +399,28 @@ def test_a_draft_about_someone_who_left_can_still_be_discarded(client, db, lined
     assert client.post(f"{ROOT}/{made['id']}/share", headers=h("trainer_s"), json={"version": 1}).status_code == 422
     assert client.post(f"{ROOT}/{made['id']}/discard", headers=h("trainer_s"), json={"version": 1}).status_code == 200
     assert client.post(f"{ROOT}/{owner_draft['id']}/discard", headers=h("owner_s"), json={"version": 1}).status_code == 200
+
+
+def test_after_someone_leaves_only_the_author_or_a_superior_discards_a_draft_about_them(client, db, lined):
+    first, second = draft(client).json(), draft(client).json()
+    db.users.update_one({"id": "groom_s"}, {"$set": {"role": "horse_owner"}})
+    assert client.post(f"{ROOT}/{first['id']}/discard", headers=h("mgr_s"), json={"version": 1}).status_code == 403
+    assert client.post(f"{ROOT}/{first['id']}/discard", headers=h("owner_s"), json={"version": 1}).status_code == 200
+    assert client.post(f"{ROOT}/{second['id']}/share", headers=h("owner_s"), json={"version": 1}).status_code == 403
+
+
+def test_an_owner_cleared_line_is_managements_to_set_again(client, db, lined):
+    assert line(client, "owner_s", "groom_s", None, version=1).status_code == 200
+    assert line(client, "mgr_s", "groom_s", "mgr_s", version=2).status_code == 200
+
+
+def test_legacy_staff_with_no_barn_recorded_count_in_the_primary_barn(client, db, on):
+    from core.tenancy import PRIMARY_BARN_ID
+    db.barns.insert_one({"id": PRIMARY_BARN_ID, "name": "Primary", "status": "active"})
+    db.users.insert_one({"id": "owner_p", "email": "owner_p@example.test", "full_name": "Owner P", "role": "barn_owner",
+                         "barn_id": PRIMARY_BARN_ID, "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.users.insert_one({"id": "groom_legacy", "email": "groom_legacy@example.test", "full_name": "Groom Legacy", "role": "groom",
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    headers = {"Authorization": f"Bearer {create_token('owner_p', 'barn_owner', PRIMARY_BARN_ID)}", "Content-Type": "application/json"}
+    assert "groom_legacy" in {p["user_id"] for p in client.get(f"{ROOT}/staff", headers=headers).json()["staff"]}
+    assert "groom_legacy" in {p["user_id"] for p in client.get(f"{ROOT}/supervisors", headers=headers).json()["staff"]}
