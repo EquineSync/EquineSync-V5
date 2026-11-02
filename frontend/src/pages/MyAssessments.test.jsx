@@ -42,10 +42,10 @@ test("a minor's own login sees the levels achieved only", async () => {
   mockUser = { id: "m1", role: "rider", barn_id: "barn", minor_status: "minor_13_to_17" };
   api.get.mockResolvedValue({ data: { rider_id: "r1", reader: "rider", note: "EquineSync's own rubric.",
     levels_achieved: [{ discipline: "jumping", discipline_label: "Jumping", level: 2, status: "mastered", achieved_on: "2026-10-28",
-      mastered_on: "2026-10-29" }, { discipline: "dressage", discipline_label: "Dressage", level: 1, status: "achieved",
+      mastered_on: "2026-10-29", height_cm: 50 }, { discipline: "dressage", discipline_label: "Dressage", level: 1, status: "achieved",
       achieved_on: "2026-10-29", mastered_on: null }] } });
   show();
-  expect(await screen.findByText(/^Jumping level 2: Mastered, /)).toBeInTheDocument();
+  expect(await screen.findByText(/^Jumping level 2 at 50 cm: Mastered, /)).toBeInTheDocument();  // C39: the height it stands at
   expect(screen.getByText(/^Dressage level 1: Achieved, /)).toBeInTheDocument();
   expect(screen.queryByText(/Not yet|Standing|Developing|Secure/)).not.toBeInTheDocument();
 });

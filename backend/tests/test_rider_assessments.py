@@ -171,6 +171,23 @@ def test_a_changed_height_starts_that_levels_skills_over(client, db):
     ok(record(client, "ra-ht-6", discipline="flatwork", level=1, day=TODAY))
     flat = standing(client)[("flatwork", 1)]
     assert flat["status"] == "mastered" and "height_cm" not in flat  # a level with no height is not affected
+    # Back to 45 cm: the records at 45 count again and the one at 50 does not (built as derived; founder to confirm).
+    ok(client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                  json={"request_id": "ra-ht-back", "version": 1, "heights": {"jumping": {"2": 45, "3": 75, "4": 90, "5": 105}}}))
+    s = standing(client)[("jumping", 2)]
+    assert s["status"] == "mastered" and s["height_cm"] == 45 and s["assessments"] == 3
+
+
+def test_an_eventing_phase_is_judged_at_its_own_levels_height(client, db):
+    ok(record(client, "ra-evh-own", discipline="eventing", day=EARLIER))
+    for discipline in ("jumping", "cross_country", "dressage"):
+        ok(record(client, f"ra-evh-{discipline}", discipline=discipline, level=2, day=EARLIER))
+    assert standing(client)[("eventing", 2)]["status"] == "achieved"
+    heights = {"jumping": {"2": 45, "3": 75, "4": 90, "5": 105}, "cross_country": {"2": 60, "3": 75, "4": 90, "5": 105}}
+    ok(client.put("/api/rider-rubric/settings", headers=h("manager_ra"),
+                  json={"request_id": "ra-evh-set", "version": 0, "heights": heights}))  # cross-country 2 now 60 cm
+    ev = standing(client)[("eventing", 2)]
+    assert ev["status"] == "not_yet" and ev["phases_not_yet_achieved"] == ["cross_country"]
 
 
 def test_a_level_is_achieved_when_each_skill_is_secure_once_across_assessments(client, db):

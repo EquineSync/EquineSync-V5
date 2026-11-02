@@ -528,7 +528,8 @@ async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
         full = await _full(db, rider)
         labels = {d["key"]: d["label"] for d in rr.DISCIPLINES}
         achieved = [{"discipline": s["discipline"], "discipline_label": labels[s["discipline"]], "level": s["level"],
-                     "status": s["status"], "achieved_on": s["achieved_on"], "mastered_on": s["mastered_on"]}
+                     "status": s["status"], "achieved_on": s["achieved_on"], "mastered_on": s["mastered_on"],
+                     **({"height_cm": s["height_cm"]} if s.get("height_cm") is not None else {})}
                     for s in full["standing"] if s["achieved"]]
         return {"rider_id": rider["id"], "reader": "rider", "levels_achieved": achieved,
                 "note": "Levels achieved in EquineSync's own rubric. They are not the certifications of any riding body."}
