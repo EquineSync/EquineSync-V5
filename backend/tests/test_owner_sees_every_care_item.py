@@ -125,8 +125,13 @@ def test_a_minor_owners_verified_guardian_reads_them_too(monkeypatch):
     db = _ledger()
     db.horses.rows[0]["primary_owner_id"] = "minor-1"
 
+    db.student_profiles.rows.append({"id": "sp-minor-1", "barn_id": "barn-1", "user_id": "minor-1"})
+    db.guardian_links.rows.append({"id": "gl-1", "student_profile_id": "sp-minor-1", "guardian_user_id": "guardian-1",
+                                   "barn_id": "barn-1", "status": "active", "authority_scopes": ["COMMUNICATION"]})
+
     async def resolve(db_, *, barn_id, user_ids):
-        return [{"user_id": "minor-1", "guardian_user_ids": ["guardian-1"]}] if "minor-1" in list(user_ids) else []
+        return ([{"user_id": "minor-1", "student_profile_id": "sp-minor-1", "guardian_user_ids": ["guardian-1"]}]
+                if "minor-1" in list(user_ids) else [])
     monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
     guardian = ledger_client(db, GUARDIAN)
     for path in ("daily-checks", "alerts", "history"):

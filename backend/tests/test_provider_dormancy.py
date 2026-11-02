@@ -323,7 +323,7 @@ def guardianship(db):
     db.users.update_one({"id": KID}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "s_do"}})
     db.student_profiles.insert_one({"id": "s_do", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": KID})
     db.guardian_links.insert_one({"id": "gl_do", "barn_id": BARN, "guardian_user_id": GUARD,
-                                  "student_profile_id": "s_do", "status": "active"})
+                                  "student_profile_id": "s_do", "status": "active", "authority_scopes": ["COMMUNICATION"]})
     db.riders.insert_one({"id": "r_do", "barn_id": BARN, "student_profile_id": "s_do", "account_user_id": PAYER,
                           "minor_status": "minor_13_to_17"})
 
@@ -361,6 +361,21 @@ def test_an_ended_guardian_link_gives_nothing(client, isolated_app_database, ena
     run(client)
     assert db.notifications.count_documents({"user_id": GUARD}) == 0
     assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404
+
+
+@pytest.mark.parametrize("change", [{"suspended_at": "2026-10-01T00:00:00+00:00"}, {"disputed": True},
+                                    {"expires_at": "2026-10-01T00:00:00+00:00"}, {"restricted_scopes": ["COMMUNICATION"]},
+                                    {"authority_scopes": []}], ids=["suspended", "disputed", "expired", "restricted", "no_scopes"])
+def test_a_guardian_whose_link_does_not_stand_decides_nothing(client, isolated_app_database, enabled, change):
+    """An active link is not enough (lead, 1 Nov 2026): the decider's link must also stand, as Care's owner side reads it."""
+    db = seed(isolated_app_database)
+    guardianship(db)
+    db.guardian_links.update_one({"id": "gl_do"}, {"$set": change})
+    run(client)
+    assert db.notifications.count_documents({"user_id": GUARD}) == 0
+    assert client.get(MINE, headers=h(GUARD)).json()["items"] == []
+    assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404
+    assert db.horse_access_grants.find_one({"id": "do-g3"})["status"] == "active"
 
 
 @pytest.mark.parametrize("case", ["withheld", "ended_account"])

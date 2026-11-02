@@ -98,6 +98,15 @@ FORMS["profile"] = set().union(*PROFILE_FIELDS.values())
 FIELDS = {_PREFIX + name: {"form", "baseVersion", "pendingCreate", "acknowledged", "submittedAction"} for name in FORMS}
 FORM_FIELDS = {_PREFIX + name: fields for name, fields in FORMS.items()}
 MANAGERS = {"admin", "barn_manager"}  # parity with horse_ledger mutator gate
+
+
+async def _plan_draft(db, user, horse, name, record) -> bool:
+    """FF-08-R002: someone with turnout plan authority for the horse drafts a plan change, or a profile edit of a
+    section holding plan fields; horse_ledger then accepts only the plan fields from them."""
+    from core import care_plan_authority  # read when used: harnesses stub core modules
+    if name == "profile" and record not in care_plan_authority.PLAN_FIELDS:
+        return False
+    return name in {"profile", "plan_change"} and await care_plan_authority.plan_editor(db, user, horse)
 PROFILE_SECTIONS = {"feeding", "hay_access", "stall_bedding", "turnout", "handling_behavior", "riding_training"}
 
 
@@ -164,7 +173,7 @@ async def authorize(db, user, context):
         elif name == "alert_close":
             from core.barn_scope import DAILY_CHECK_ROLES  # read when used: harnesses stub barn_scope
             if role not in DAILY_CHECK_ROLES: deny()
-        elif role not in MANAGERS: deny()
+        elif role not in MANAGERS and not await _plan_draft(db, user, horse, name, record): deny()
     if name == "profile":
         if record not in PROFILE_SECTIONS: deny("Unknown care profile section.", 422)
     elif name in {"equipment", "assignment", "alert_close"}:

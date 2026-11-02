@@ -31,7 +31,9 @@ async def authorize_horse(db,user,horse_id):
     horse=await db.horses.find_one(horse_read_filter(user,{'id':horse_id}))
     uid=user['id']
     # FF-07-R004: a lessee through the lease itself, as routes/operations create_sr.
-    if not horse or (not barn_scope.is_barn_staff(user) and not (is_owner_of(user,horse) or horse.get('guardian_user_id')==uid or uid in horse.get('guardian_user_ids',[]) or horse.get('rider_user_id')==uid or uid in horse.get('rider_user_ids',[]) or await is_active_lessee(db,user,horse))):raise HTTPException(404,'Horse not found')
+    # B7-5: a minor owner's verified guardian through a link that stands, never the horse record's guardian fields.
+    from core import care_item_instructions as cii
+    if not horse or (not barn_scope.is_barn_staff(user) and not (is_owner_of(user,horse) or horse.get('rider_user_id')==uid or uid in horse.get('rider_user_ids',[]) or await is_active_lessee(db,user,horse) or await cii.guardian_of_minor_owner(db,user,horse,horse.get('barn_id') or ''))):raise HTTPException(404,'Horse not found')
     return horse
 async def verify_source(db,user,base):
     if version(await request_source(db,user))!=base:raise HTTPException(409,'The service request list changed. Review it before submitting.')

@@ -1,0 +1,109 @@
+"""Founder B7-5, lead 1 Nov 2026: a parent reaches a horse's owner surfaces (owner summary, owner service requests,
+owner horse lists, the owner-portal feeds, service requests) only as a verified guardian of a minor who owns it,
+through a guardian link that still stands. Being named on the horse record (guardian_user_id / guardian_user_ids)
+is not enough. Real app and MongoDB, with the minor resolved as issue-login writes it (no stubbed lookup)."""
+from __future__ import annotations
+
+import asyncio
+import os
+
+import pytest
+
+from core.auth import create_token
+
+BARN = "barn_pl"
+KID = "kid_pl"
+USERS = {"good_pl": "parent", "susp_pl": "parent", "rec_pl": "parent", "new_pl": "parent", "coown_pl": "parent",
+         "ownguard_pl": "horse_owner", KID: "rider"}
+LINK = {"student_profile_id": "sp_pl", "barn_id": BARN, "status": "active", "authority_scopes": ["COMMUNICATION"]}
+
+
+def h(user):
+    return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}", "Content-Type": "application/json"}
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Parent Barn", "status": "active"})
+    for uid, role in USERS.items():
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active",
+                             **({"minor_status": "minor_13_to_17", "student_profile_id": "sp_pl"} if uid == KID else {})})
+    # Issue-login writes the profile's linked_user_id and the minor account's student_profile_id (never user_id).
+    db.student_profiles.insert_one({"id": "sp_pl", "barn_id": BARN, "minor_status": "minor_13_to_17",
+                                    "linked_user_id": KID})
+    db.guardian_links.insert_many([
+        {"id": "gl_good", "guardian_user_id": "good_pl", **LINK},
+        {"id": "gl_susp", "guardian_user_id": "susp_pl", "suspended_at": "2026-10-01T00:00:00+00:00", **LINK},
+        {"id": "gl_new", "guardian_user_id": "new_pl", **LINK},
+        {"id": "gl_coown", "guardian_user_id": "coown_pl", **LINK},
+        {"id": "gl_ownguard", "guardian_user_id": "ownguard_pl", **LINK},
+    ])
+    db.horses.insert_many([
+        # The record names three parents; only the links decide. coown_pl also co-owns it.
+        {"id": "h_pip", "barn_id": BARN, "name": "Pip", "primary_owner_id": KID, "secondary_owner_ids": ["coown_pl"],
+         "guardian_user_ids": ["good_pl", "susp_pl", "rec_pl"], "status": "active"},
+        # Owned through the minor's owner record.
+        {"id": "h_rec", "barn_id": BARN, "name": "Rec", "owner_id": "own_kid", "status": "active"},
+    ])
+    db.owners.insert_one({"id": "own_kid", "barn_id": BARN, "linked_user_id": KID})
+    return db
+
+
+def listed(client, user):
+    r = client.get("/api/owner/horses", headers=h(user))
+    assert r.status_code == 200, r.text
+    return sorted(x["id"] for x in r.json()["items"])
+
+
+def test_the_owner_horse_lists_follow_the_links_not_the_horse_record(client, db):
+    assert listed(client, "good_pl") == ["h_pip", "h_rec"]  # issue-login minor, direct and through a record
+    assert listed(client, "new_pl") == ["h_pip", "h_rec"]   # verified, though the record does not name them
+    assert listed(client, "susp_pl") == [] and listed(client, "rec_pl") == []
+    portal = client.get("/api/owner-portal/horses", headers=h("good_pl"))
+    assert portal.status_code == 200 and sorted(x["id"] for x in portal.json()["items"]) == ["h_pip", "h_rec"]
+    # Other roles' lists are as before: a horse_owner who also holds a link is not listed the minor's horses.
+    assert listed(client, "ownguard_pl") == []
+
+
+@pytest.mark.parametrize("path", ["/api/horse-ledger/{}/owner-summary", "/api/horse-ledger/{}/owner-service-requests"])
+def test_only_a_guardian_whose_link_stands_opens_the_owner_surfaces(client, db, path):
+    for user in ("good_pl", "new_pl", "coown_pl"):  # a co-owning parent is still the minor's guardian
+        assert client.get(path.format("h_pip"), headers=h(user)).status_code == 200, user
+    assert client.get(path.format("h_rec"), headers=h("good_pl")).status_code == 200
+    for user in ("susp_pl", "rec_pl"):
+        assert client.get(path.format("h_pip"), headers=h(user)).status_code == 404, user  # no existence leak
+
+
+def test_a_verified_guardian_raises_an_owner_request_and_a_record_only_parent_cannot(client, db):
+    body = {"request_type": "question", "message": "Is Pip eating?", "preferred_contact": "app"}
+    ok = client.post("/api/horse-ledger/h_pip/owner-service-requests", headers=h("good_pl"), json=body)
+    assert ok.status_code == 200, ok.text
+    assert client.post("/api/horse-ledger/h_pip/owner-service-requests", headers=h("rec_pl"), json=body).status_code == 404
+    assert db.service_requests.count_documents({"owner_user_id": "rec_pl"}) == 0
+
+
+def test_a_service_request_on_the_horse_needs_a_verified_guardian(client, db):
+    body = {"horse_id": "h_pip", "type": "farrier", "details": "Loose shoe"}
+    refused = client.post("/api/service-requests", headers=h("rec_pl"), json=body)
+    assert refused.status_code == 404 and refused.json()["detail"] == "Horse not found"
+    assert client.post("/api/service-requests", headers=h("susp_pl"), json=body).status_code == 404
+    passed = client.post("/api/service-requests", headers=h("good_pl"), json=body)
+    assert passed.json().get("detail") != "Horse not found", passed.text  # past the horse check
+
+
+def test_the_owner_portal_feeds_use_the_same_horses(db):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from routes.backlog import _owned_horse_ids_for_user
+
+    async def owned(uid):
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            user = {"id": uid, "role": USERS[uid], "barn_id": BARN}
+            return sorted(await _owned_horse_ids_for_user(client[db.name], user, BARN))
+        finally:
+            client.close()
+    assert asyncio.run(owned("good_pl")) == ["h_pip", "h_rec"]
+    assert asyncio.run(owned("rec_pl")) == [] and asyncio.run(owned("susp_pl")) == []
+    assert asyncio.run(owned("coown_pl")) == ["h_pip", "h_rec"]  # co-owner of Pip, and the minor's guardian

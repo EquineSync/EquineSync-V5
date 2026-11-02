@@ -15,6 +15,7 @@ REFERRAL_CREDIT = "referral_credit"
 SERVICE_PLAN_INVOICES = "service_plan_invoices"
 ACCOUNT_CREDIT = "account_credit"  # FF-14-R006: payer-to-trainer account credit
 CHARGEBACKS = "chargebacks"  # FF-34-R005: non-subscription charge.dispute.* recorded as cases
+INVOICE_DISPUTES = "invoice_disputes"  # FF-34-R005 C2: payer disputes on barn/trainer invoices
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

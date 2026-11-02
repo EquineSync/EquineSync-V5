@@ -23,7 +23,8 @@ The model is core/horse_ledger_grants.py. Surfaces:
 Every write is audited and appended to the row's own history.
 """
 from __future__ import annotations
-from core.access_editor_commands import notify_final, notify_final_batch, acknowledge_noop
+from core import hlc_notices  # FF-07-R008: minor rules on grant notices
+from core.access_editor_commands import notify_final_batch, acknowledge_noop
 from core.access_editor_commands import CURRENT as command_identity
 
 from datetime import datetime
@@ -207,8 +208,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               grantee=grantee, grantee_email=checked["email"], redactions=checked["redactions"],
                               ends_at=checked["ends_at"], note=body.note, request=request, review=review)
         if grantee:
-            await notify_final(
-                db, [grantee["id"]], result=doc, event_type="ledger_grant.granted", category="ledger_access",
+            await hlc_notices.notify_grant(
+                db, horse=horse, collection=hlg.COLLECTION, user_ids=[grantee["id"]], result=doc, event_type="ledger_grant.granted", category="ledger_access",
                 title=f"Ledger access to {horse.get('name') or 'a horse'}",
                 summary=(f"{user.get('full_name') or 'The horse owner'} granted you "
                          f"{hlg.CATEGORY_LABELS[body.category].lower()} access to the ledger of "
@@ -237,8 +238,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return {"ok": True, "noop": True, "grant": hlg.view(row)}
         updated = await hlg.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request)
         if row.get("grantee_user_id"):
-            await notify_final(
-                db, [row["grantee_user_id"]], result=updated, event_type="ledger_grant.revoked", category="ledger_access",
+            await hlc_notices.notify_grant(
+                db, horse=horse, collection=hlg.COLLECTION, user_ids=[row["grantee_user_id"]], result=updated, event_type="ledger_grant.revoked", category="ledger_access",
                 title=f"Ledger access to {horse.get('name') or 'a horse'} ended",
                 summary="Your access to this horse's ledger has ended. Records you authored and any invoices or "
                         "payments made or due stay with you.",
@@ -404,8 +405,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                         successor=successor, request=request)
         owner_id = doc.get("owner_user_id")
         if owner_id and owner_id != user.get("id"):
-            await notify_final(
-                db, [owner_id], result=doc, event_type="custodian_removal.requested", category="ledger_access",
+            await hlc_notices.notify_grant(
+                db, horse=horse, collection=hlg.REMOVAL_COLLECTION, user_ids=[owner_id], result=doc, event_type="custodian_removal.requested", category="ledger_access",
                 title=f"Transfer of care requested for {horse.get('name') or 'your horse'}",
                 summary=(f"{user.get('full_name') or 'A custodian'} asked to remove a "
                          f"{target_role.replace('_', ' ')} from this horse. Nothing changes until you approve "
@@ -466,7 +467,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                 "summary": "The horse's owner ended this access when care passed to someone else.",
                                 "task_id": None, "subject_horse_ids": [horse_id], "occurred_at": stamp,
                                 "created_at": stamp, "read_at": None})
-        await notify_final_batch(db, notices, result=updated)
+        notices = await hlc_notices.route_notice_batch(db, horse=horse, notices=notices)
+        if notices:
+            await notify_final_batch(db, notices, result=updated)
+        else:
+            await acknowledge_noop(db, hlg.REMOVAL_COLLECTION, updated)
         return {"ok": True, "removal": hlg.removal_view(updated)}
 
     @router.get("/horses/{horse_id}/custodian-removals/{removal_id}/impact")

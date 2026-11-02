@@ -92,7 +92,9 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
             if aging.get("state") not in {"current", "due", "past_due"}:
                 g["aging_status"] = "unavailable"; g["aging_review_count"] += 1
             elif aging["state"] == "past_due":
-                g["overdue_service_amount_cents"] += row["remaining_service_amount_cents"]
+                # FF-34-R005 C2: an open dispute's amount is not overdue; the undisputed rest is (BPF-REQ-053).
+                disputed = row.get("disputed_amount_cents") if type(row.get("disputed_amount_cents")) is int else 0
+                g["overdue_service_amount_cents"] += max(0, row["remaining_service_amount_cents"] - disputed)
     for row in expenses:
         if row.get("collection_hold"): held += 1; continue
         group(row["currency"])["expense_amount_cents"] += row["amount_cents"]
@@ -1546,12 +1548,17 @@ async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> L
         clauses.extend([
             {"owner_user_id": user_id},
             {"owner_user_ids": user_id},
-            {"guardian_user_id": user_id},
-            {"guardian_user_ids": user_id},
             {"rider_user_id": user_id},
             {"rider_user_ids": user_id},
             fd08.lessee_ids_clause(await fd08.leased_horse_ids(db, user)),  # FD-08, through the lease (FF-07-R004)
         ])
+        # A parent reaches a minor owner's horse as a verified guardian, through a link that stands; the horse
+        # record's guardian fields alone are not enough (founder B7-5; lead, 1 Nov 2026).
+        if str(user.get("role") or "").lower() == "parent":
+            from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+            guarded = await cii.guardian_horse_ids(db, user, barn_id)
+            if guarded:
+                clauses.append({"id": {"$in": guarded}})
     horse_docs = await db.horses.find(
         {"barn_id": barn_id, "$or": clauses},
         {"_id": 0, "id": 1},

@@ -60,15 +60,14 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
     if et.startswith(("provider.kyc.", "practice.membership.")):
         return "/billing", "Open billing"
     if et == "message.received":
-        # FF-28-R001: the participant inbox opens the conversation itself (as
-        # its own conversationHref builds it); staff and providers read
-        # messages on one page.
+        # FF-28-R001: the participant inbox and the staff Messaging page both
+        # open the conversation itself (the frontend's conversationHref);
+        # providers read their messages on one dashboard card.
         conversation = notification.get("conversation_id")
-        if role in OWNER_ROLES:
-            return (f"/messaging?{urlencode({'conversation': conversation})}", "Open conversation") if conversation \
-                else ("/messaging", "Open messages")
         if role in PROVIDER_ROLES:
             return "/dashboard/service-provider", "Open messages"
+        if role in OWNER_ROLES | STAFF_ROLES and conversation:
+            return f"/messaging?{urlencode({'conversation': conversation})}", "Open conversation"
         return "/messaging", "Open messages"
     return None
 
