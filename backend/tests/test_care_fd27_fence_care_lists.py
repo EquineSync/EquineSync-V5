@@ -85,5 +85,12 @@ def test_the_missed_care_notice_never_tells_a_removed_custodian_about_that_horse
         return [n for n in db.notifications.find({"user_id": uid, "event_type": "care.missed"}, {"_id": 0})]
     removed, other = told("mgr_removed"), told("mgr_other")
     assert len(removed) == 1 and "Open hay" in removed[0]["summary"] and "Fenced" not in str(removed[0])
-    assert "h_fenced" not in str(removed[0])
+    assert "h_fenced" not in str(removed[0]) and removed[0]["title"] == "1 care task missed"
     assert len(other) == 1 and "Fenced hay" in other[0]["summary"] and "Open hay" in other[0]["summary"]
+    assert other[0]["title"] == "2 care tasks missed"
+    # Only the fenced horse's care missed next: the removed manager is not told at all.
+    db.tasks.insert_one({"id": "t_n_fenced2", "tenant_id": "default", "barn_id": BARN, "title": "Fenced water",
+                         "category": "feed", "status": "scheduled", "scheduled_at": old, "window_start": old,
+                         "window_end": old, "missed_at": None, "linked_horse_ids": ["h_fenced"]})
+    assert client.post("/api/care/missed/sweep", headers=h("mgr_other")).json()["stamped"] == 1
+    assert len(told("mgr_removed")) == 1 and len(told("mgr_other")) == 2
