@@ -1162,6 +1162,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             q["assignee_user_id"] = assignee_user_id
         if priority:
             q["priority"] = priority
+        from core.horse_scope import fence_clause   # FD-27: nothing for a horse whose owner removed the reader
+        fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
+        if fence:
+            q = {"$and": [q, fence]}
         items = await db.tasks.find(q, {"_id": 0}).sort("scheduled_at", 1).to_list(min(limit, 1000))
         # lazy status derivation
         now = now_utc()
@@ -1216,11 +1220,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         tz = await barn_zone(db, barn_id)
         start, end = local_day_bounds(anchor, tz)
+        from core.horse_scope import fence_clause   # FD-27: nothing for a horse whose owner removed the reader
+        fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
         items = await db.tasks.find(
             {
                 "tenant_id": DEFAULT_TENANT_ID,
                 "barn_id": barn_id,
                 "scheduled_at": {"$gte": iso(start), "$lt": iso(end)},
+                **fence,
             },
             {"_id": 0},
         ).sort("scheduled_at", 1).to_list(1000)
@@ -1232,6 +1239,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 "barn_id": barn_id,
                 "scheduled_at": {"$lt": iso(start)},
                 "status": {"$nin": ["completed", "skipped", "cancelled"]},
+                **fence,
             },
             {"_id": 0},
         ).sort("scheduled_at", 1).to_list(500)

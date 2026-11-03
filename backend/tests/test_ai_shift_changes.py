@@ -202,3 +202,22 @@ def test_a_reason_is_withheld_when_the_change_also_touched_a_section_never_shown
     assert row["values"]["reason"] is None and row["values"]["reason_withheld"] is True
     text = json.dumps(row)
     assert "bute" not in text and "no work" not in text and "1 lb" in row["values"]["feeding_now"]
+
+
+def test_a_removed_custodian_gets_no_change_to_that_horse(on):
+    # FD-27 (lead, 3 Nov 2026): the owner removed the reader from Juniper (h1); Pip (h2) is not fenced.
+    db, _, client = setup()
+    recent = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    db.horses.rows[0]["removed_custodian_user_ids"] = ["mgr"]
+    db.horses.rows.append({"id": "h2", "barn_id": "barn", "name": "Pip"})
+    db.care_plan_changes.rows.append({"id": "c-pip", "barn_id": "barn", "horse_id": "h2", "created_at": recent,
+                                      "effective_date": recent[:10], "reason": "More hay",
+                                      "sections": {"feeding": {"grain": "4 lb"}}, "previous": {"feeding": {"grain": "3 lb"}}})
+    db.horse_ledger_audit.rows.append({"id": "a-pip", "barn_id": "barn", "horse_id": "h2", "ts": recent, "section": "feeding",
+                                       "action": "updated", "actor_role": "barn_manager", "field_paths": ["feeding.hay"]})
+    db.audit_log.rows.append({"id": "l-pip", "barn_id": "barn", "ts": recent, "action": "horse.feed_schedule.off",
+                              "actor_role": "barn_manager", "resource_id": "h2", "metadata": {"meal": "noon"}})
+    ctx = client.get(ROOT + "/context").json()
+    assert {s["id"] for s in ctx["sources"]} == {"care_plan_change:c-pip", "profile_edit:a-pip", "meal:l-pip",
+                                                 "turnout_plan:e1"}
+    assert "Juniper" not in json.dumps(ctx) and ctx["omitted"] == 0

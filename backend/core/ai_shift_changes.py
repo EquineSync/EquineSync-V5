@@ -128,13 +128,17 @@ async def sources(db, reader):
     since = iso(start)
     clean = redactor(await barn_minor_names(db, reader))
     rows, omitted = [], 0
+    from core.horse_scope import fence_clause   # FD-27: nothing about a horse whose owner removed the reader
+    by_horse = await fence_clause(db, reader, "horse_id", barn_id)
+    by_resource = await fence_clause(db, reader, "resource_id", barn_id)
 
-    changes, beyond = await _window(db, "care_plan_changes", {"barn_id": barn_id, "created_at": {"$gte": since}}, "created_at")
+    changes, beyond = await _window(db, "care_plan_changes", {"barn_id": barn_id, "created_at": {"$gte": since},
+                                                             **by_horse}, "created_at")
     omitted += beyond
     audits, beyond = await _window(db, "horse_ledger_audit", {"barn_id": barn_id, "section": {"$in": list(SECTIONS)},
-                                                           "action": "updated", "ts": {"$gte": since}}, "ts")
+                                                           "action": "updated", "ts": {"$gte": since}, **by_horse}, "ts")
     omitted += beyond
-    meals, beyond = await _window(db, "audit_log", {"barn_id": barn_id, "ts": {"$gte": since},
+    meals, beyond = await _window(db, "audit_log", {"barn_id": barn_id, "ts": {"$gte": since}, **by_resource,
                                                  "action": {"$in": ["horse.feed_schedule.on", "horse.feed_schedule.off"]}}, "ts")
     omitted += beyond
 
