@@ -95,7 +95,12 @@ class RevokeIn(BaseModel):
 class LeaseTermsV2In(BaseModel):
     terms: Dict[str, Any]
     expected_version: Optional[int] = None
-    agree_show_disclosure: bool = False
+    # True records the owner's agreement, False withdraws it (before signing), None leaves it as it is.
+    agree_show_disclosure: Optional[bool] = None
+
+
+class ApproveTermsIn(BaseModel):
+    expected_version: int
 
 
 class SignedCopyIn(BaseModel):
@@ -302,19 +307,35 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not grants.may_revoke(user, horse, row, owner=owner):
             raise HTTPException(403, "Only the horse's owner, the trainer who issued this lease, or a barn admin or "
                                      "manager may set its terms.")
-        if body.agree_show_disclosure and not owner:
+        if body.agree_show_disclosure is not None and not owner:
             raise HTTPException(403, "Only the horse's owner can agree to share their contact with show organizers.")
         try:
             terms = lease_terms.clean(body.terms)
             updated = await grants.record_terms_v2(db, grant_row=row, actor=user, terms=terms,
                                                    expected_version=body.expected_version,
-                                                   agree_show_disclosure=body.agree_show_disclosure, request=request)
+                                                   agree_show_disclosure=body.agree_show_disclosure,
+                                                   actor_is_owner=owner, request=request)
         except lease_terms.TermsError as exc:
             raise HTTPException(422, str(exc)) from exc
         except grants.TermsConflict as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"ok": True, "grant": grants.view(updated), "disclosure_wording": lease_terms.DISCLOSURE_WORDING,
                 "standing_notices": list(lease_terms.STANDING_NOTICES)}
+
+    @router.post("/horses/{horse_id}/leasee-grants/{grant_id}/lease-terms/approve")
+    async def approve_lease_terms_v2(horse_id: str, grant_id: str, body: ApproveTermsIn, request: Request,
+                                     user=Depends(get_current_user)):
+        """Founder (3 Nov): a trainer brokering a lease (or management) suggests the terms; the owner approves them."""
+        horse = await _load_horse(horse_id, user)
+        row = await _lease_row(horse_id, grant_id)
+        if not await grants.acts_as_owner(db, user, horse):
+            raise HTTPException(403, "Only the horse's owner approves the lease terms.")
+        try:
+            updated = await grants.approve_terms_v2(db, grant_row=row, actor=user,
+                                                    expected_version=body.expected_version, request=request)
+        except grants.TermsConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True, "grant": grants.view(updated)}
 
     @router.post("/horses/{horse_id}/leasee-grants/{grant_id}/signed-copy")
     async def signed_copy_intent(horse_id: str, grant_id: str, body: SignedCopyIn, user=Depends(get_current_user)):

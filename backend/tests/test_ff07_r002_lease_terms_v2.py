@@ -43,6 +43,11 @@ def _put(db, by, gid, terms, **extra):
     return fd08t._client(db, by).put(f"/api/horses/h-bella/leasee-grants/{gid}/lease-terms", json={"terms": terms, **extra})
 
 
+def _approve(db, by, gid, version):
+    return fd08t._client(db, by).post(f"/api/horses/h-bella/leasee-grants/{gid}/lease-terms/approve",
+                                      json={"expected_version": version})
+
+
 def _permits(db, person, use):
     return asyncio.run(lease_terms.permits(db, horse_id="h-bella", person_user_id=person, use=use))
 
@@ -55,6 +60,8 @@ def test_terms_are_validated_and_full_care_means_every_cost():
                        ({"requirements": {"costs": {"categories": ["hay"]}}}, "categories"),
                        ({"requirements": {"custom": [{"text": "no label"}]}}, "label"),
                        ({"rights": {"lessons": "yes"}}, "lessons"),
+                       ({"rights": {"other_riders": {"barn_trainers": True}}}, "Unknown"),
+                       ({"requirements": {"training_minimum": {"trainer_confirms": True}}}, "level"),
                        ({"surprise": 1}, "Unknown")):
         with pytest.raises(lease_terms.TermsError, match=field):
             lease_terms.clean(bad)
@@ -84,6 +91,7 @@ def test_only_the_owner_agrees_to_share_their_contact_with_show_organizers(stora
     terms = {"rights": {"compete_and_haul": True, "riding": {"mode": "unlimited"}}}
     assert _put(db, MANAGER, gid, terms, agree_show_disclosure=True).status_code == 403
     assert _put(db, MANAGER, gid, terms).status_code == 200
+    _approve(db, OWNER, gid, 1)
     _signed_copy(db, MANAGER, gid)
     assert _permits(db, "lessee-1", "compete") == {"restricted": True, "role": "lessee", "allowed": False,
                                                    "reason": "owner_disclosure_missing", "lease_id": gid}
@@ -113,3 +121,51 @@ def test_permits_answers_the_lessee_from_their_rights_and_others_from_the_lease(
     student = _permits(db, "rider-1", "lesson")
     assert student["allowed"] is False and student["reason"] == "rider_not_allowed_by_lease"
     assert _permits(db, "rider-1", "compete")["reason"] == "not_the_lessee"
+
+
+def test_a_trainers_draft_waits_for_the_owners_approval_before_the_agreement_goes_out(storage):
+    """Founder (3 Nov): trainers broker leases and send suggested requirements to the owner for approval."""
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    draft = _put(db, MANAGER, gid, LEASE_A).json()["grant"]
+    assert draft["lease_terms_v2_owner_approved"] is False
+    assert _signed_copy(db, MANAGER, gid).status_code == 409                # not approved: nothing goes out
+    assert _approve(db, MANAGER, gid, 1).status_code == 403                 # only the owner approves
+    assert _approve(db, OWNER, gid, 0).status_code == 409                   # stale version
+    assert _approve(db, OWNER, gid, 1).json()["grant"]["lease_terms_v2_owner_approved"] is True
+    _put(db, MANAGER, gid, LEASE_A)                                         # a new draft needs approving again
+    assert _signed_copy(db, MANAGER, gid).status_code == 409
+
+
+def test_terms_changed_after_the_agreement_went_out_never_start_the_lease(storage):
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    _put(db, OWNER, gid, LEASE_A)
+    client = fd08t._client(db, MANAGER)
+    intent = client.post(f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy",
+                         json={"filename": "lease.pdf", "mime_type": "application/pdf", "byte_size": 2048}).json()
+    _put(db, OWNER, gid, {**LEASE_A, "rights": {**LEASE_A["rights"], "lessons": False}})   # v2 after the copy
+    late = client.post(f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy/{intent['copy']['id']}/confirm", json={})
+    assert late.status_code == 409 and "changed after this agreement went out" in late.json()["detail"]
+    assert fd08t._grant_row(db, gid)["status"] == "pending"
+
+
+def test_the_owner_may_withdraw_the_show_contact_agreement_before_signing():
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    terms = {"rights": {"compete_and_haul": True}}
+    assert _put(db, OWNER, gid, terms, agree_show_disclosure=True).json()["grant"]["show_disclosure"]
+    assert _put(db, OWNER, gid, terms, agree_show_disclosure=False).json()["grant"]["show_disclosure"] is None
+
+
+def test_a_lease_without_its_own_terms_limits_nothing_and_the_owner_always_sees_their_horse(storage, monkeypatch):
+    db = fd08t._db()
+    monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
+    fd08t._grant(db, OWNER, user_id="rider-1")                               # an earlier lease, no terms
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.LEASE_AGREEMENT_ACTIVATION)
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    _put(db, OWNER, gid, LEASE_A)
+    _signed_copy(db, MANAGER, gid)
+    assert _permits(db, "rider-1", "visit") == {"restricted": False, "allowed": True, "role": "lessee"}
+    assert _permits(db, "owner-1", "visit") == {"restricted": False, "allowed": True, "role": "owner"}
+    assert _permits(db, "owner-1", "compete")["allowed"] is True

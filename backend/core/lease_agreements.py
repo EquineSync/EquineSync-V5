@@ -54,6 +54,12 @@ def require_management(user: Dict[str, Any], horse: Dict[str, Any]) -> None:
         raise HTTPException(403, "Only the barn's admin or manager marks a signed lease copy in effect.")
 
 
+def require_terms_approved(grant_row: Dict[str, Any]) -> None:
+    """A lease with its own terms goes out for signature only once the owner approved the current version."""
+    if grant_row.get("lease_terms_v2") and not grants.terms_v2_owner_approved(grant_row):
+        raise HTTPException(409, "The owner must approve the lease terms before the agreement goes out.")
+
+
 def require_awaiting(grant_row: Dict[str, Any]) -> None:
     if grant_row.get("status") != grants.STATUS_PENDING or not grant_row.get("awaiting_agreement"):
         raise HTTPException(409, "This lease is not awaiting its signed agreement.")
@@ -63,6 +69,7 @@ async def create_upload_intent(db, user: Dict[str, Any], horse: Dict[str, Any], 
                                filename: str, mime_type: str, byte_size: int) -> Dict[str, Any]:
     require_management(user, horse)
     require_awaiting(grant_row)
+    require_terms_approved(grant_row)
     clean_name = "".join(ch for ch in (filename or "").strip() if ch.isprintable() and ch not in "/\\")[:160]
     if not clean_name:
         raise HTTPException(422, "A file name is required")
@@ -77,6 +84,7 @@ async def create_upload_intent(db, user: Dict[str, Any], horse: Dict[str, Any], 
         "id": uuid.uuid4().hex, "grant_id": grant_row["id"], "horse_id": horse["id"], "barn_id": horse.get("barn_id"),
         "filename": clean_name, "mime_type": mime_type, "byte_size": int(byte_size), "status": STATUS_PENDING,
         "storage_key": intent.storage_key, "storage_provider": get_provider().name(),
+        "terms_version": grant_row.get("lease_terms_v2_version") or 0,
         "uploaded_by_user_id": user.get("id"), "created_at": _now_iso(), "uploaded_at": None,
     }
     await db[COLLECTION].insert_one(dict(row))
@@ -111,7 +119,8 @@ async def confirm(db, user: Dict[str, Any], horse: Dict[str, Any], grant_row: Di
     try:
         started = await grants.mark_agreement_in_effect(
             db, grant_row=grant_row, actor=user, request=request,
-            agreement={"kind": "signed_copy", "document_id": copy_id, "marked_by_user_id": user.get("id")})
+            agreement={"kind": "signed_copy", "document_id": copy_id, "marked_by_user_id": user.get("id"),
+                       "terms_version_sent": row.get("terms_version", grant_row.get("lease_terms_v2_version") or 0)})
     except grants.AgreementConflict as exc:
         # A confirm alongside this one may have started the lease with this same copy: that is success, not a conflict.
         latest = await db[grants.COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0}) or {}
@@ -136,6 +145,7 @@ async def grant_for_signature_request(db, user: Dict[str, Any], grant_id: str, s
     if not row:
         raise HTTPException(404, "Lease not found in this barn")
     require_awaiting(row)
+    require_terms_approved(row)
     if not row.get("grantee_user_id") or row["grantee_user_id"] != subject_user_id:
         raise HTTPException(422, "The lease agreement is signed by the lease's own lessee, once they have an account.")
     if subject_student_profile_id:
@@ -168,7 +178,9 @@ async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
         return False
     try:
         started = await grants.mark_agreement_in_effect(
-            db, grant_row=row, actor=None, agreement={"kind": "docusign", "request_id": request_doc.get("id")})
+            db, grant_row=row, actor=None,
+            agreement={"kind": "docusign", "request_id": request_doc.get("id"),
+                       "terms_version_sent": request_doc.get("lease_terms_v2_version") or 0})
     except grants.AgreementConflict as exc:
         # A signed agreement that cannot start its lease (revoked or past its end meanwhile) is recorded, not lost.
         # Once per request: later webhook events on the same envelope add nothing.

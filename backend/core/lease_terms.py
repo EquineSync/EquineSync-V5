@@ -35,11 +35,31 @@ class TermsError(ValueError):
     """The terms as entered cannot be stored; the message says which field and why."""
 
 
+KNOWN_KEYS = {
+    "rights": {"riding", "lessons", "compete_and_haul", "visit_at_will", "other_riders", "no_sublease"},
+    "rights.riding": {"mode", "rides_per_week", "independent"},
+    "rights.other_riders": {*OTHER_RIDERS, "named_user_ids"},
+    "requirements": {"costs", "lease_fee", "training_minimum", "ride_notice_hours", "rider_restrictions",
+                     "exercise_minimum_per_week", "incident_reporting_hours", "off_property", "deposit", "equipment",
+                     "ending", "own_professionals", "custom"},
+    "requirements.costs": {"full_care", "categories"},
+    "requirements.lease_fee": {"amount_cents", "interval"},
+    "requirements.training_minimum": {"level", "trainer_confirms"},
+    "requirements.deposit": {"amount_cents", "return_conditions"},
+    "requirements.ending": {"notice_days", "trial_days", "return_condition"},
+    "requirements.own_professionals": set(PROFESSIONALS),
+}
+
+
 def _obj(raw: Any, field: str) -> Dict[str, Any]:
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise TermsError(f"{field} must be an object")
+    known = KNOWN_KEYS.get(field.split("[")[0]) if "[" not in field else {"label", "text"}
+    unknown = set(raw) - known if known is not None else set()
+    if unknown:   # a misspelt term is refused, never silently dropped
+        raise TermsError(f"Unknown {field} terms: " + ", ".join(sorted(unknown)))
     return raw
 
 
@@ -138,6 +158,8 @@ def clean(raw: Any) -> Dict[str, Any]:
             raise TermsError(f"requirements.custom[{i}].label is required")
         custom_items.append({"label": label, "text": _text(item, "text", f"requirements.custom[{i}]", 500)})
     level = _choice(training, "level", "requirements.training_minimum", TRAINING_LEVELS)
+    if training and not level:
+        raise TermsError("requirements.training_minimum.level is required")
     requirements = {
         # "Full care": the lessee pays every cost of the horse. Who is invoiced is Finance's, after its review.
         "costs": {"full_care": full_care,
@@ -217,23 +239,28 @@ async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None)
     if use not in USES:
         raise ValueError(f"unknown use: {use}")
     rows = await db[grants.COLLECTION].find(
-        {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE, "status": grants.STATUS_ACTIVE,
-         "lease_terms_v2": {"$ne": None}}, {"_id": 0}).to_list(50)
-    leases = [r for r in rows if r.get("lease_terms_v2") and grants.effective_status(r, now) == grants.STATUS_ACTIVE]
+        {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE, "status": grants.STATUS_ACTIVE}, {"_id": 0}).to_list(50)
+    in_effect = [r for r in rows if grants.effective_status(r, now) == grants.STATUS_ACTIVE]
+    leases = [r for r in in_effect if r.get("lease_terms_v2")]
     if not leases:
         return {"restricted": False, "allowed": True}
-    own = [r for r in leases if r.get("grantee_user_id") == person_user_id]
+    own = [r for r in in_effect if r.get("grantee_user_id") == person_user_id]
+    if any(not r.get("lease_terms_v2") for r in own):
+        # A lease without its own terms (made before them) limits nothing its lessee does.
+        return {"restricted": False, "allowed": True, "role": "lessee"}
     if own:
         answers = [{**_lessee_allowed(r["lease_terms_v2"], r, use), "lease_id": r["id"]} for r in own]
         best = next((a for a in answers if a["allowed"]), answers[0])
         return {"restricted": True, "role": "lessee", **best}
-    if use in ("compete", "visit"):
-        return {"restricted": True, "role": "other", "allowed": False, "reason": "not_the_lessee"}
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}
-    person = await db.users.find_one({"id": person_user_id}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1}) or {}
-    is_owner = grants.is_owner_of(person or {"id": person_user_id}, horse)
-    is_trainer = (person.get("role") == "trainer" and person.get("barn_id") == horse.get("barn_id")) or \
-        horse.get("trainer_id") == person_user_id
+    person = await db.users.find_one({"id": person_user_id}, {"_id": 0}) or {"id": person_user_id}
+    is_owner = await grants.acts_as_owner(db, person, horse)   # the same owner test the lease routes use
+    if use in ("compete", "visit"):
+        if is_owner:   # a lease never limits the owner seeing or showing their own horse
+            return {"restricted": False, "allowed": True, "role": "owner"}
+        return {"restricted": True, "role": "other", "allowed": False, "reason": "not_the_lessee"}
+    is_trainer = grants.is_assigned_trainer(person, horse) or (
+        (person.get("role") or "").strip().lower() == "trainer" and person.get("barn_id") == horse.get("barn_id"))
     blocked = [r["id"] for r in leases if not _other_allowed(r["lease_terms_v2"], use=use, person_user_id=person_user_id,
                                                              is_owner=is_owner, is_trainer=is_trainer)]
     if blocked:
