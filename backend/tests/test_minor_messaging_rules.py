@@ -52,6 +52,11 @@ def _quiet_audit(monkeypatch):
 
 def _db() -> _DB:
     db = _DB()
+    # The people these tests address are accounts in barn-1 (a message to a
+    # person needs an active member of the barn); ages come from the profiles.
+    db.users.rows += [{"id": uid, "role": role, "barn_id": "barn-1", "full_name": uid, "account_status": "active"} for uid, role in (
+        ("kid-1", "rider"), ("teen-1", "rider"), ("grown-1", "horse_owner"), ("mystery-1", "rider"), ("trainer-1", "trainer"),
+        ("admin-1", "admin"), ("mom-1", "parent"), ("dad-1", "parent"), ("aunt-1", "parent"), ("uncle-1", "parent"))]
     db.student_profiles.rows += [
         {"id": "sp-kid", "barn_id": "barn-1", "user_id": "kid-1", "minor_status": "under_13"},
         {"id": "sp-teen", "barn_id": "barn-1", "rider_user_id": "teen-1", "birthdate": "2011-05-01"},

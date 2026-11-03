@@ -63,17 +63,21 @@ async def _barn_memberships(db, user_id: Optional[str], barn_id: Optional[str]) 
 
 
 async def member_of_barn(db, user_id: Optional[str], barn_id: Optional[str]) -> bool:
-    """An active account whose home barn, or an active membership, is this barn."""
+    """An active account whose home barn, or an active membership, is this
+    barn, or a service provider with an active grant on a horse here (an
+    owner replies to their farrier or vet by id)."""
     from core.communication_commands import require_active
-    row = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "barn_id": 1, "disabled": 1, "status": 1,
-                                                    "account_status": 1}) if user_id and barn_id else None
+    row = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0}) if user_id and barn_id else None
     if not row:
         return False
     try:
         require_active(row)
     except HTTPException:
         return False
-    return row.get("barn_id") == barn_id or bool(await _barn_memberships(db, user_id, barn_id))
+    if row.get("barn_id") == barn_id or await _barn_memberships(db, user_id, barn_id):
+        return True
+    from core.provider_access import is_provider_user, provider_grants
+    return is_provider_user(row) and any(g.get("barn_id") == barn_id for g in await provider_grants(db, row))
 
 
 async def manages_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:
