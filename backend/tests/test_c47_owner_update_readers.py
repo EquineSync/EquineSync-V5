@@ -302,3 +302,32 @@ def test_a_failed_author_check_hides_the_update(monkeypatch):
         assert (await as_("kid").get("/api/owner-updates")).json() == []
         assert (await as_("kid").get("/api/owner-updates/old")).status_code == 404
     _scenario(check)
+
+
+def test_training_counts_every_ward_who_owns_the_horse_whatever_their_role_and_never_a_lease():
+    """Re-check: training updates go to owners (owner_ids_of, no role rule, no leases), so a rider-role ward who
+    owns the horse counts, two wards are both read, and a ward who only leases it gives the guardian nothing."""
+    async def seed(db):
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["rkid"]}})
+        await db.horses.insert_one({"id": "h5", "barn_id": BARN, "name": "Echo", "owner_id": "adult", "lessee_user_ids": ["sib"]})
+        await db.horse_access_grants.insert_one({"id": "lease-h5", "horse_id": "h5", "barn_id": BARN, "grant_type": "lessee",
+                                                 "grantee_user_id": "sib", "status": "active", "ends_at": None})
+        await _ward(db, "rkid", "sp-rkid")
+        await _ward(db, "sib", "sp-sib")
+
+    async def check(db, as_):
+        from fastapi import HTTPException
+        from core import training_program_updates as tpu
+        base = {"barn_id": BARN, "horse_id": "h1", "superseded_by": None, "revision": 1, "date": "2026-10-02", "text": "Hi.",
+                "author_may_reach_minors": True, "published_by_user_id": "tr"}
+        await db[tpu.UPDATES].insert_many([{**base, "id": "to-kid", "work_id": "w1", "audience_user_ids": ["kid"]},
+                                           {**base, "id": "to-rkid", "work_id": "w2", "audience_user_ids": ["rkid"]},
+                                           {**base, "id": "h5-sib", "work_id": "w3", "horse_id": "h5", "audience_user_ids": ["sib"]}])
+        mom = {"id": "mom", "barn_id": BARN, **PEOPLE["mom"]}
+        got = await tpu.owner_updates(db, mom, "h1")
+        assert sorted(i["id"] for i in got["items"]) == ["to-kid", "to-rkid"]
+        assert {i["for_child"] for i in got["items"]} == {"Tia and Rae"}
+        with pytest.raises(HTTPException) as refused:
+            await tpu.owner_updates(db, mom, "h5")            # sib only leases h5: training is owners only
+        assert refused.value.status_code == 404
+    _scenario(check, seed=seed)
