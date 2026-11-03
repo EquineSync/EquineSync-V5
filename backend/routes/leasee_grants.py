@@ -20,6 +20,10 @@ core/leasee_grants.py; these are the surfaces:
   uses from the fixed list plus a note, proposed end) on a pending or current
   grant; whoever may revoke the grant may record them. A record, not a rule:
   access is unchanged and nothing implies the lessee accepted the terms.
+* ``POST /horses/{horse_id}/leasee-grants/{grant_id}/signed-copy`` (then ``…/signed-copy/{copy_id}/confirm``) —
+  FF-07-R002, with ``HLC_FEATURES=lease_agreement_activation``: a lease awaits its signed agreement; barn
+  management uploads a signed paper copy and confirming it marks the agreement in effect (core/lease_agreements.py).
+  ``GET …/signed-copy`` gives the owner, the lessee and management a short-lived read link.
 * ``GET /me/leasee-grants`` — a lessee's own active grants.
 * ``POST /leasee-grants/expire-run`` — barn admin/manager: make expiry
   durable for grants past ``ends_at``.
@@ -37,6 +41,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import leasee_grants as grants
+from core import lease_agreements
 from core import provider_kyc as kyc
 from core.tenancy import barn_filter
 from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
@@ -85,6 +90,16 @@ def _terms_context() -> Dict[str, Any]:
 
 class RevokeIn(BaseModel):
     reason: str = Field(..., min_length=3, max_length=500)
+
+
+class SignedCopyIn(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=200)
+    mime_type: str = Field(..., min_length=1, max_length=100)
+    byte_size: int = Field(..., gt=0)
+
+
+class SignedCopyConfirmIn(BaseModel):
+    byte_size: Optional[int] = Field(default=None, gt=0)
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -148,6 +163,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 {"_id": 0, "id": 1, "status": 1, "ends_at": 1})
             if dup and grants.effective_status(dup) == grants.STATUS_ACTIVE:
                 raise HTTPException(409, "That account already holds an active leasee grant on this horse.")
+            if await db[grants.COLLECTION].find_one(  # FF-07-R002: one awaiting its agreement
+                    {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE, "grantee_user_id": grantee["id"],
+                     "status": grants.STATUS_PENDING}, {"_id": 0, "id": 1}):
+                raise HTTPException(409, "A lease for that account is already awaiting its signed agreement.")
         else:
             dup = await db[grants.COLLECTION].find_one(
                 {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE, "grantee_email": body.email.strip().lower(),
@@ -162,7 +181,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await hlc_notices.notify_grant(
                 db, horse=horse, collection=grants.COLLECTION, user_ids=[grantee["id"]], result=doc, event_type="leasee_grant.granted", category="leasee_access",
                 title=f"Leasee access to {horse.get('name') or 'a horse'}",
-                summary=(f"{user.get('full_name') or 'The owner'} granted you leasee access to "
+                summary=(f"{user.get('full_name') or 'The owner'} set up a lease of {horse.get('name') or 'a horse'} "
+                         "for you. It starts when the lease agreement is signed."
+                         if doc.get("awaiting_agreement") else
+                         f"{user.get('full_name') or 'The owner'} granted you leasee access to "
                          f"{horse.get('name') or 'a horse'}. Open your owner portal to see it."),
                 resource_id=doc["id"], now=_now(),
             )
@@ -194,7 +216,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # FF-07-R004: the lease decides, so a lapsed lessee is not shown as current.
                 "active_lessee_user_ids": await grants.active_lessee_ids(db, horse, now) if full else [],
                 "people_shown": full,
-                "viewer_role": grants.grantor_role(user, horse, owner=reads), **_terms_context()}
+                "viewer_role": grants.grantor_role(user, horse, owner=reads),
+                # FF-07-R002: barn management marks a signed paper lease in effect, whatever else they are.
+                "can_mark_agreement": lease_agreements.may_mark(user, horse),
+                **_terms_context()}
 
     @router.put("/horses/{horse_id}/leasee-grants/{grant_id}/terms")
     async def record_leasee_terms(horse_id: str, grant_id: str, body: RecordTermsIn, request: Request,
@@ -246,14 +271,56 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await hlc_notices.notify_grant(
                 db, horse=horse, collection=grants.COLLECTION, user_ids=[row["grantee_user_id"]], result=updated, event_type="leasee_grant.revoked", category="leasee_access",
                 title=f"Leasee access to {horse.get('name') or 'a horse'} ended",
-                summary="Your leasee access to this horse has been revoked.",
+                summary=("The lease set up for you on this horse was cancelled before its agreement was signed."
+                         if row.get("awaiting_agreement") else "Your leasee access to this horse has been revoked."),
                 resource_id=grant_id, now=_now(),
             )
         return {"ok": True, "grant": grants.view(updated)}
 
+    async def _lease_row(horse_id: str, grant_id: str) -> Dict[str, Any]:
+        row = await db[grants.COLLECTION].find_one(
+            {"id": grant_id, "horse_id": horse_id, "grant_type": grants.GRANT_TYPE}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Grant not found")
+        return row
+
+    @router.post("/horses/{horse_id}/leasee-grants/{grant_id}/signed-copy")
+    async def signed_copy_intent(horse_id: str, grant_id: str, body: SignedCopyIn, user=Depends(get_current_user)):
+        horse = await _load_horse(horse_id, user)
+        row = await _lease_row(horse_id, grant_id)
+        return await lease_agreements.create_upload_intent(db, user, horse, row, filename=body.filename,
+                                                           mime_type=body.mime_type, byte_size=body.byte_size)
+
+    @router.post("/horses/{horse_id}/leasee-grants/{grant_id}/signed-copy/{copy_id}/confirm")
+    async def signed_copy_confirm(horse_id: str, grant_id: str, copy_id: str, body: SignedCopyConfirmIn,
+                                  request: Request, user=Depends(get_current_user)):
+        horse = await _load_horse(horse_id, user)
+        row = await _lease_row(horse_id, grant_id)
+        result = await lease_agreements.confirm(db, user, horse, row, copy_id, byte_size=body.byte_size,
+                                                request=request)
+        started = result["grant"]
+        # Only the confirm that started the lease tells the lessee; one that lost a race to it says nothing.
+        if result.get("started_now") and started.get("status") == grants.STATUS_ACTIVE and started.get("grantee_user_id"):
+            await hlc_notices.notify_grant(
+                db, horse=horse, collection=grants.COLLECTION, user_ids=[started["grantee_user_id"]], result=started,
+                event_type="leasee_grant.agreement_in_effect", category="leasee_access",
+                title=f"Your lease of {horse.get('name') or 'a horse'} has started",
+                summary="The signed lease agreement is in effect. Open your owner portal to see the horse.",
+                resource_id=grant_id, now=_now(),
+            )
+        return {"ok": True, **result}
+
+    @router.get("/horses/{horse_id}/leasee-grants/{grant_id}/signed-copy")
+    async def signed_copy_read(horse_id: str, grant_id: str, user=Depends(get_current_user)):
+        horse = await _load_horse(horse_id, user)
+        row = await _lease_row(horse_id, grant_id)
+        if not lease_agreements.may_read(user, horse, row, owner=await grants.acts_as_owner(db, user, horse)):
+            raise HTTPException(403, "Only the horse's owner, the lessee, or barn management reads the signed lease.")
+        return await lease_agreements.read_url(db, row)
+
     @router.get("/me/leasee-grants")
     async def my_leasee_grants(user=Depends(get_current_user)):
-        rows = await grants.active_grants_for_user(db, user)
+        rows = await grants.active_grants_for_user(db, user) + await grants.awaiting_grants_for_user(db, user)
         items = []
         for row in rows:
             horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})

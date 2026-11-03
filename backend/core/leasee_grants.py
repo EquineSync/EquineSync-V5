@@ -342,11 +342,21 @@ def _history(entry_type: str, actor_id: Optional[str], now: datetime, **extra) -
     return {"at": iso(now), "event": entry_type, "actor_user_id": actor_id, **extra}
 
 
+def agreement_required() -> bool:
+    """FF-07-R002 (founder, 31 Oct): with ``lease_agreement_activation`` on, a new lease starts when its
+    agreement is signed (a completed DocuSign envelope, or a signed copy management marks in effect)."""
+    from core import hlc_features
+    return hlc_features.enabled(hlc_features.LEASE_AGREEMENT_ACTIVATION)
+
+
 def new_grant(*, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str,
               grantee_user_id: Optional[str], grantee_email: Optional[str], ends_at: Optional[str],
-              note: Optional[str], now: datetime, terms: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+              note: Optional[str], now: datetime, terms: Optional[Dict[str, Any]] = None,
+              awaiting_agreement: bool = False) -> Dict[str, Any]:
     ts = iso(now)
-    status = STATUS_ACTIVE if grantee_user_id else STATUS_PENDING
+    # Awaiting its agreement, a lease stays pending (it gives nothing) even when the lessee has an account; every
+    # check that treats a pending grant as open (offboarding, account end, transfers) keeps treating it so.
+    status = STATUS_ACTIVE if grantee_user_id and not awaiting_agreement else STATUS_PENDING
     lease_terms = _stamped_terms(terms, grantor.get("id"), now)
     return {
         "id": new_id(),
@@ -373,6 +383,7 @@ def new_grant(*, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: s
         "revoke_reason": None,
         "lease_terms": lease_terms,
         "lease_terms_version": 1 if lease_terms else 0,
+        **({"awaiting_agreement": True, "agreement": None} if awaiting_agreement else {}),
     }
 
 
@@ -393,7 +404,10 @@ def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any
         "granted_by_role", "scope", "starts_at", "ends_at", "note", "created_at", "updated_at", "activated_at",
         "revoked_at", "revoked_by_user_id", "revoke_reason", "history", "lease_terms")}
     out["lease_terms_version"] = grant.get("lease_terms_version") or 0
+    out["agreement"] = agreement_view(grant.get("agreement"))
     out["status"] = effective_status(grant, now)
+    # Only a lease still pending awaits its agreement; a revoked one keeps the flag but no longer waits.
+    out["awaiting_agreement"] = bool(grant.get("awaiting_agreement")) and out["status"] == STATUS_PENDING
     return out
 
 
@@ -464,7 +478,7 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
     doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind,
                     grantee_user_id=(grantee or {}).get("id"),
                     grantee_email=grantee_email or (grantee or {}).get("email"),
-                    ends_at=ends_at, note=note, now=current, terms=terms)
+                    ends_at=ends_at, note=note, now=current, terms=terms, awaiting_agreement=agreement_required())
     staged = await insert_grant_pending(db, COLLECTION, doc)
     if doc["status"] == STATUS_ACTIVE:
         await _add_to_horse(db, horse["id"], doc["grantee_user_id"])
@@ -475,6 +489,7 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
         metadata={"horse_id": horse.get("id"), "grantee_user_id": doc["grantee_user_id"],
                   "grantee_email_domain": (doc["grantee_email"].split("@")[-1] if doc["grantee_email"] else None),
                   "granted_by_role": grantor_kind, "status": doc["status"], "ends_at": ends_at,
+                  **({"awaiting_agreement": True} if doc.get("awaiting_agreement") else {}),
                   **_terms_audit(doc["lease_terms"])},
     )
     return doc
@@ -509,6 +524,8 @@ def lessee_view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[s
     out = view(grant, now)
     out["history"] = [{k: v for k, v in h.items() if k not in ("lease_terms", "previous_lease_terms")}
                       for h in (out.get("history") or [])]
+    if out.get("agreement"):
+        out["agreement"] = {k: v for k, v in out["agreement"].items() if k != "marked_by_user_id"}
     return out
 
 
@@ -570,6 +587,63 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
+AGREEMENT_KINDS = ("docusign", "signed_copy")
+
+
+def agreement_view(agreement: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What a reader sees of the agreement that started a lease: its kind and when, never a file location."""
+    if not agreement:
+        return None
+    return {k: agreement.get(k) for k in ("kind", "in_effect_at", "document_id", "request_id", "marked_by_user_id")
+            if agreement.get(k) is not None}
+
+
+class AgreementConflict(ValueError):
+    """The grant is not awaiting an agreement (already started, revoked or ended)."""
+
+
+async def mark_agreement_in_effect(db, *, grant_row: Dict[str, Any], agreement: Dict[str, Any],
+                                   actor: Optional[Dict[str, Any]], request=None,
+                                   now: Optional[datetime] = None) -> Dict[str, Any]:
+    """FF-07-R002: the lease's agreement is signed. A lease awaiting its agreement starts now if the lessee has an
+    account, and otherwise when they join (``activate_pending_grants``). Compare-and-set on the awaiting state, so
+    a repeated signal, or one arriving after a revoke, changes nothing; it raises AgreementConflict instead."""
+    if agreement.get("kind") not in AGREEMENT_KINDS:
+        raise ValueError("unknown agreement kind")
+    current = now or now_utc()
+    ends = parse_iso(grant_row.get("ends_at"))
+    if ends and ends <= current:
+        raise AgreementConflict("This lease's end date has passed; grant a new lease instead.")
+    grantee = grant_row.get("grantee_user_id")
+    starts = bool(grantee)
+    record = {**agreement, "in_effect_at": iso(current)}
+    history = list(grant_row.get("history") or []) + [
+        _history("agreement_in_effect", (actor or {}).get("id"), current, kind=agreement["kind"],
+                 status=STATUS_ACTIVE if starts else STATUS_PENDING)]
+    # The terms version rides in the guard so a terms write meanwhile is never dropped from the history.
+    guard = {"id": grant_row["id"], "status": STATUS_PENDING, "awaiting_agreement": True,
+             "lease_terms_version": grant_row.get("lease_terms_version")}
+    update = {"awaiting_agreement": False, "agreement": record, "history": history, "updated_at": iso(current)}
+    if starts:
+        update.update(status=STATUS_ACTIVE, activated_at=iso(current))
+    guard = {**guard, "grantee_user_id": grantee}
+    if not await db[COLLECTION].find_one(guard, {"_id": 0, "id": 1}):
+        raise AgreementConflict("This lease is not awaiting its agreement. Reload it.")
+    result = await access_update(db, COLLECTION, guard, {"$set": update})
+    if result is not None and not getattr(result, "matched_count", 1):  # changed between the read and the write
+        raise AgreementConflict("This lease is not awaiting its agreement. Reload it.")
+    if starts:
+        await _add_to_horse(db, grant_row["horse_id"], grantee)
+    await audit.record(
+        action="leasee_grant.agreement_in_effect", user=actor, actor_role=None if actor else "system",
+        request=request, barn_id=grant_row.get("barn_id"), resource_type="horse_access_grant",
+        resource_id=grant_row["id"],
+        metadata={"horse_id": grant_row.get("horse_id"), "grantee_user_id": grantee, "kind": agreement["kind"],
+                  "started": starts},
+    )
+    return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
+
+
 async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
     """Called when an account is created or accepts a barn invite: every
     pending grant addressed to this email, on a horse in this user's barn,
@@ -584,6 +658,11 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
     ).to_list(200)
     activated = 0
     for row in rows:
+        if row.get("awaiting_agreement"):
+            # FF-07-R002: the account names the lessee; the lease still starts only with its signed agreement.
+            await access_update(db, COLLECTION, {"id": row["id"], "status": STATUS_PENDING, "grantee_user_id": None},
+                                {"$set": {"grantee_user_id": user.get("id"), "updated_at": iso(current)}})
+            continue
         history = list(row.get("history") or []) + [_history("activated", user.get("id"), current, via="account")]
         await access_update(db, COLLECTION,
             {"id": row["id"]},
@@ -669,6 +748,13 @@ async def active_lessee_ids(db, horse: Dict[str, Any], now: Optional[datetime] =
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     people = await db.users.find({"id": {"$in": sorted(ids)}}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1}).to_list(len(ids))
     return sorted(p["id"] for p in people if is_lessee_role(p) and principal_is_current(p))
+
+
+async def awaiting_grants_for_user(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """FF-07-R002: leases addressed to this person that wait for their signed agreement."""
+    return await db[COLLECTION].find(
+        {"grant_type": GRANT_TYPE, "grantee_user_id": user.get("id"), "status": STATUS_PENDING,
+         "awaiting_agreement": True}, {"_id": 0}).to_list(200)
 
 
 async def active_grants_for_user(db, user: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:

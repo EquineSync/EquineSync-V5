@@ -19,6 +19,8 @@ INBOX_GMAIL = "inbox_gmail"
 TRANSFER_GRANT_REVIEW = "transfer_grant_review"
 # FF-06-R004: the passport projection read (core/horse_passport_projection.py).
 PASSPORT_PROJECTION = "passport_projection"
+# FF-07-R002: a lease starts when its agreement is signed (core/leasee_grants.py), not when it is granted.
+LEASE_AGREEMENT_ACTIVATION = "lease_agreement_activation"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

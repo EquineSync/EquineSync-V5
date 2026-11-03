@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
+import { putToIntent } from "../lib/uploads";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
 
@@ -155,9 +156,11 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
       const body = { note: form.note || null, ends_at: endOfDayIso(form.ends_at), terms: termsBody(form.terms) };
       if (target.includes("@")) body.email = target; else body.user_id = target;
       const r = await editor.execute("create", body); if (!r) return;
-      toast.success(r.data?.status === "pending"
-        ? "Grant recorded; it activates when that email joins the barn."
-        : "Leasee access granted.");
+      toast.success(r.data?.awaiting_agreement
+        ? "Lease recorded; it starts when the signed agreement is in effect."
+        : r.data?.status === "pending"
+          ? "Grant recorded; it activates when that email joins the barn."
+          : "Leasee access granted.");
       setForm(EMPTY_GRANT);
       setShowForm(false);
       await load();
@@ -202,6 +205,34 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     }
   };
 
+  // FF-07-R002: upload the signed paper lease, then confirm it; confirming puts the agreement in effect.
+  const uploadSignedCopy = async (grant, file) => {
+    if (!file) return;
+    setSaving(true);
+    try {
+      const base = `/horses/${horseId}/leasee-grants/${grant.id}/signed-copy`;
+      const { data: intent } = await api.post(base, { filename: file.name, mime_type: file.type || "application/pdf", byte_size: file.size });
+      await putToIntent(intent.upload, file);
+      const { data: done } = await api.post(`${base}/${intent.copy.id}/confirm`, { byte_size: file.size });
+      toast.success(done.grant?.status === "active" ? "Signed lease in effect; the lease has started."
+        : "Signed lease in effect; the lease starts when the lessee joins the barn.");
+      await load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not record the signed lease.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openSignedCopy = async (grant) => {
+    try {
+      const { data: read } = await api.get(`/horses/${horseId}/leasee-grants/${grant.id}/signed-copy`);
+      window.open(read.url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not open the signed lease.");
+    }
+  };
+
   const who = (grant) => (grant.grantee_withheld ? "Not shown" : grant.grantee?.full_name || grant.grantee_email || grant.grantee_user_id || "—");
 
   const GrantRow = ({ grant, showActions }) => (
@@ -217,9 +248,31 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
             {grant.revoke_reason ? ` · revoked: ${grant.revoke_reason}` : ""}
           </div>
           <LeaseTermsSummary terms={grant.lease_terms} options={useOptions} className={`text-[12px] ${muted} mt-1 break-words`} />
+          {grant.awaiting_agreement && (
+            <div className={`text-[12px] ${muted} mt-1`} data-testid={`leasee-grant-awaiting-${grant.id}`}>
+              Awaiting the signed lease agreement. The lease starts when it is in effect.
+            </div>
+          )}
+          {grant.agreement && (
+            <div className={`text-[12px] ${muted} mt-1`} data-testid={`leasee-grant-agreement-${grant.id}`}>
+              Agreement in effect {fmtDate(grant.agreement.in_effect_at)}
+              {grant.agreement.kind === "signed_copy" ? " · signed copy" : " · signed via DocuSign"}
+              {grant.agreement.kind === "signed_copy" && peopleShown && (
+                <> · <button type="button" className="underline" onClick={() => openSignedCopy(grant)} data-testid={`leasee-grant-signed-copy-${grant.id}`}>view</button></>
+              )}
+            </div>
+          )}
+          {grant.awaiting_agreement && showActions && data.can_mark_agreement && (
+            <label className={`text-[12px] ${muted} mt-1 inline-flex items-center gap-2`}>
+              Upload the signed lease (PDF or image)
+              <input type="file" accept="application/pdf,image/jpeg,image/png" disabled={saving}
+                onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; uploadSignedCopy(grant, file); }}
+                data-testid={`leasee-grant-upload-${grant.id}`} />
+            </label>
+          )}
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
-          <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
+          <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.awaiting_agreement ? "awaiting agreement" : grant.status}</StatusPill>
           {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`leasee-grant-history-${grant.id}`}>
             history
           </button>}
@@ -344,6 +397,11 @@ export function MyLeaseeAccessCard({ className = "" }) {
               <span className="text-equine-ink">{g.horse?.name || g.horse_id}</span>
               <span className="text-equine-inkMuted">{g.ends_at ? `until ${fmtDate(g.ends_at)}` : "open-ended"}</span>
             </div>
+            {g.awaiting_agreement && (
+              <div className="text-[12px] text-equine-inkMuted mt-1" data-testid={`my-leasee-awaiting-${g.id}`}>
+                Starts when the lease agreement is signed.
+              </div>
+            )}
             <LeaseTermsSummary terms={g.lease_terms} options={context.permitted_use_options} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
           </li>
         ))}

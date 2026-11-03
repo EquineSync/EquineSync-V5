@@ -1,0 +1,133 @@
+"""core/lease_agreements.py — the signed copy that starts a paper lease (FF-07-R002).
+
+Founder rule (31 Oct 2026): a lease starts when its agreement is signed. A DocuSign envelope is the usual way; for
+a paper lease, management uploads the signed copy and marks it in effect. This is that copy: one file per lease,
+held privately with the storage plumbing the horse documents use (presigned PUT, store-verified confirm, signed
+reads), linked to the grant it started.
+
+Access:
+  upload, confirm   barn management (admin or manager) of the horse's barn, while the lease awaits its agreement.
+  read              the horse's owner, the lessee, and barn management.
+Confirming the upload marks the agreement in effect (core/leasee_grants.mark_agreement_in_effect): the lease starts
+then if the lessee has an account, otherwise when they join. A repeated confirm finishes what an interrupted one
+left undone and never starts a lease twice.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+from fastapi import HTTPException
+
+from core import leasee_grants as grants
+from core.tenancy import resolve_barn_id
+from storage import UploadIntent, build_key, get_provider, validate_upload
+
+COLLECTION = "lease_agreement_copies"
+STORAGE_KIND = "document"  # pdf, jpeg, png up to 20 MB (storage.ALLOWED_MIME / MAX_BYTES)
+STATUS_PENDING = "upload_pending"
+STATUS_UPLOADED = "uploaded"
+UPLOAD_TTL_MINUTES = 15
+READ_TTL_MINUTES = 15
+SAFE_KEYS = ("id", "grant_id", "horse_id", "filename", "mime_type", "byte_size", "status", "uploaded_by_user_id",
+             "created_at", "uploaded_at")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def safe_copy(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: row.get(k) for k in SAFE_KEYS}
+
+
+def may_mark(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    return grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id")
+
+
+def require_management(user: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    if not may_mark(user, horse):
+        raise HTTPException(403, "Only the barn's admin or manager marks a signed lease copy in effect.")
+
+
+def require_awaiting(grant_row: Dict[str, Any]) -> None:
+    if grant_row.get("status") != grants.STATUS_PENDING or not grant_row.get("awaiting_agreement"):
+        raise HTTPException(409, "This lease is not awaiting its signed agreement.")
+
+
+async def create_upload_intent(db, user: Dict[str, Any], horse: Dict[str, Any], grant_row: Dict[str, Any], *,
+                               filename: str, mime_type: str, byte_size: int) -> Dict[str, Any]:
+    require_management(user, horse)
+    require_awaiting(grant_row)
+    clean_name = "".join(ch for ch in (filename or "").strip() if ch.isprintable() and ch not in "/\\")[:160]
+    if not clean_name:
+        raise HTTPException(422, "A file name is required")
+    validate_upload(STORAGE_KIND, mime_type, byte_size)
+    key = build_key("default", STORAGE_KIND, f"lease-agreements/{grant_row['id']}", clean_name,
+                    barn_id=horse.get("barn_id"))
+    from core import upload_verification
+    intent: UploadIntent = get_provider().prepare_upload(
+        key=key, mime=mime_type, byte_size=byte_size, ttl_minutes=UPLOAD_TTL_MINUTES,
+        **upload_verification.signed_length_kwargs(byte_size))
+    row = {
+        "id": uuid.uuid4().hex, "grant_id": grant_row["id"], "horse_id": horse["id"], "barn_id": horse.get("barn_id"),
+        "filename": clean_name, "mime_type": mime_type, "byte_size": int(byte_size), "status": STATUS_PENDING,
+        "storage_key": intent.storage_key, "storage_provider": get_provider().name(),
+        "uploaded_by_user_id": user.get("id"), "created_at": _now_iso(), "uploaded_at": None,
+    }
+    await db[COLLECTION].insert_one(dict(row))
+    return {"copy": safe_copy(row), "upload": {"upload_url": intent.upload_url, "upload_method": intent.upload_method,
+                                              "expires_at": intent.expires_at, "mime_type": mime_type}}
+
+
+async def confirm(db, user: Dict[str, Any], horse: Dict[str, Any], grant_row: Dict[str, Any], copy_id: str, *,
+                  byte_size: Optional[int] = None, request=None) -> Dict[str, Any]:
+    """The store says the file arrived; the copy is claimed once, then the agreement is marked in effect."""
+    require_management(user, horse)
+    row = await db[COLLECTION].find_one({"id": copy_id, "grant_id": grant_row["id"]}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Signed copy not found")
+    agreement = grant_row.get("agreement") or {}
+    if row.get("status") == STATUS_UPLOADED and agreement.get("document_id") == copy_id:
+        return {"copy": safe_copy(row), "grant": grants.view(grant_row), "started_now": False}  # already done
+    require_awaiting(grant_row)
+    if row.get("status") == STATUS_PENDING:
+        if byte_size is not None and int(byte_size) != int(row.get("byte_size") or 0):
+            raise HTTPException(409, "Uploaded size does not match the intent")
+        from core import upload_verification
+        stored = await upload_verification.require_stored_object(
+            get_provider(), row.get("storage_key"), byte_size=row.get("byte_size"), mime=row.get("mime_type"))
+        update = {"status": STATUS_UPLOADED, "uploaded_at": _now_iso()}
+        if stored is not None:
+            update.update(storage_verified_at=update["uploaded_at"], storage_etag=stored.get("etag"))
+        await db[COLLECTION].update_one({"id": copy_id, "status": STATUS_PENDING}, {"$set": update})
+        row = await db[COLLECTION].find_one({"id": copy_id}, {"_id": 0})
+    if row.get("status") != STATUS_UPLOADED:
+        raise HTTPException(409, "This upload is no longer pending")
+    try:
+        started = await grants.mark_agreement_in_effect(
+            db, grant_row=grant_row, actor=user, request=request,
+            agreement={"kind": "signed_copy", "document_id": copy_id, "marked_by_user_id": user.get("id")})
+    except grants.AgreementConflict as exc:
+        # A confirm alongside this one may have started the lease with this same copy: that is success, not a conflict.
+        latest = await db[grants.COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0}) or {}
+        if (latest.get("agreement") or {}).get("document_id") == copy_id:
+            return {"copy": safe_copy(row), "grant": grants.view(latest), "started_now": False}
+        raise HTTPException(409, str(exc)) from exc
+    return {"copy": safe_copy(row), "grant": grants.view(started), "started_now": True}
+
+
+def may_read(user: Dict[str, Any], horse: Dict[str, Any], grant_row: Dict[str, Any], *, owner: bool) -> bool:
+    return owner or user.get("id") == grant_row.get("grantee_user_id") or (
+        grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id"))
+
+
+async def read_url(db, grant_row: Dict[str, Any]) -> Dict[str, Any]:
+    document_id = (grant_row.get("agreement") or {}).get("document_id")
+    row = await db[COLLECTION].find_one({"id": document_id, "grant_id": grant_row["id"],
+                                         "status": STATUS_UPLOADED}, {"_id": 0}) if document_id else None
+    if not row:
+        raise HTTPException(404, "No signed copy is linked to this lease")
+    url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=READ_TTL_MINUTES)
+    return {"copy": safe_copy(row), "url": url, "ttl_minutes": READ_TTL_MINUTES, "mime_type": row.get("mime_type")}
