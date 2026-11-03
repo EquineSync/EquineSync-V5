@@ -898,13 +898,18 @@ def test_with_c72_off_a_horse_page_change_still_clears_the_note(client, db, on, 
 def test_production_is_its_one_pinned_database_on_a_non_loopback_host():
     # Not monkeypatched: the value the script ships with.
     assert cli.PRODUCTION_DB == "equinesync_production"
-    remote = "mongodb+srv://cluster.example.test/"
-    ok = {"MONGO_URL": remote, "DB_NAME": "equinesync_production"}
-    assert cli.refusal("production", "equinesync_production", ok) is None
-    for other in ("equinesync_prod", "equinesync_production_copy", cli.STAGING_DB, "rehearsal", ""):
-        refused = cli.refusal("production", other or "x", {**ok, "DB_NAME": other})
-        assert refused, other
-    for host in ("localhost", "127.0.0.1", "[::1]", "0.0.0.0"):
-        assert "loopback" in cli.refusal("production", "equinesync_production",
-                                         {"MONGO_URL": f"mongodb://{host}:27017/", "DB_NAME": "equinesync_production"}), host
-    assert "does not match" in cli.refusal("production", "equinesync_staging", ok)
+    good = "equinesync_production"
+    for remote in ("mongodb+srv://cluster.example.test/", "mongodb://203.0.113.5:27017/"):   # a seed list; an address
+        assert cli.refusal("production", good, {"MONGO_URL": remote, "DB_NAME": good}) is None, remote
+    remote = {"MONGO_URL": "mongodb+srv://cluster.example.test/"}
+    for other in ("equinesync_prod", "equinesync_production_copy", "Equinesync_production", " equinesync_production",
+                  "equinesync_production\n", cli.STAGING_DB, "rehearsal"):
+        assert cli.refusal("production", other, {**remote, "DB_NAME": other}) == "DB_NAME is not the production database", other
+    # A local restore of the production backup keeps its name: no form of this machine passes.
+    for url in ("mongodb://localhost:27017/", "mongodb://127.0.0.1/", "mongodb://[::1]/", "mongodb://0.0.0.0/",
+                "mongodb://127.1/", "mongodb://localhost./", "mongodb://2130706433/", "mongodb://0x7f000001/",
+                "mongodb://ip6-localhost/", "mongodb://[::ffff:127.0.0.1]/", "mongodb+srv://localhost/",
+                "mongodb://%2Ftmp%2Fmongodb-27017.sock/", "mongodb://203.0.113.5,127.0.0.1/"):
+        assert cli.refusal("production", good, {"MONGO_URL": url, "DB_NAME": good}) == \
+            "production runs never use a loopback MongoDB", url
+    assert "does not match" in cli.refusal("production", "equinesync_staging", {**remote, "DB_NAME": good})

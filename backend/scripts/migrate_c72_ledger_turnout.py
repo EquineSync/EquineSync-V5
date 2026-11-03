@@ -44,23 +44,50 @@ load_dotenv(ROOT / ".env")
 
 STAGING_DB = "equinesync_gate_d_app_development"   # the staging API's database (scripts/apg_staging_operator_verify)
 # The production API's database (lead, 3 Nov 2026). The production run itself waits for the founder's approval.
-PRODUCTION_DB: Optional[str] = "equinesync_production"
+PRODUCTION_DB = "equinesync_production"
+
+
+SRV = "srv:"   # a DNS seed list's host, judged by its name alone (never looked up here)
+
+
+def _loopback_address(text: str) -> bool:
+    import ipaddress
+    try:
+        address = ipaddress.ip_address(text.split("%")[0])
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified or \
+        bool(getattr(address, "ipv4_mapped", None) and (address.ipv4_mapped.is_loopback or address.ipv4_mapped.is_unspecified))
 
 
 def _loopback(host: str) -> bool:
-    import ipaddress
-    if host.lower() in ("localhost", "localhost.localdomain") or host.lower().endswith(".localhost"):
+    """A host on this machine: a socket path, a localhost name, a loopback or unspecified address, or (not for a
+    seed list) a name that resolves to one. A local restore of a production backup keeps its database name, so the
+    name alone never decides."""
+    srv = host.startswith(SRV)
+    name = host[len(SRV):] if srv else host
+    name = name.strip().strip("[]").rstrip(".").lower()
+    if not name or name.startswith("/") or name.endswith(".sock"):
         return True
-    try:
-        address = ipaddress.ip_address(host.strip("[]"))
-    except ValueError:
+    if name in ("localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback") or name.endswith(".localhost"):
+        return True
+    if _loopback_address(name):
+        return True
+    if srv:
         return False
-    return address.is_loopback or address.is_unspecified
+    import socket
+    try:
+        resolved = socket.getaddrinfo(name, None)
+    except (OSError, UnicodeError):
+        return False   # unresolvable here: it cannot be reached either, and the run stops at its connection
+    return any(_loopback_address(info[4][0]) for info in resolved)
 
 
 def _hosts(url: str) -> Optional[set]:
-    if url.startswith("mongodb+srv://"):   # a DNS seed list: never a loopback MongoDB, and not looked up here
-        return {"(srv)"}
+    if url.startswith("mongodb+srv://"):
+        rest = url[len("mongodb+srv://"):]
+        host = rest.split("/", 1)[0].split("?", 1)[0].rsplit("@", 1)[-1]
+        return {SRV + host} if host else None
     from pymongo.uri_parser import parse_uri
     try:
         return {h for h, _ in parse_uri(url)["nodelist"]}
@@ -84,11 +111,8 @@ def refusal(environment: str, database: str, env: Mapping[str, str]) -> Optional
         return f"{environment} runs never use a loopback MongoDB"
     if environment == "staging" and connected != STAGING_DB:
         return "DB_NAME is not the staging database"
-    if environment == "production":
-        if not PRODUCTION_DB:
-            return "the production database is not pinned in this script yet"
-        if connected != PRODUCTION_DB:
-            return "DB_NAME is not the production database"
+    if environment == "production" and connected != PRODUCTION_DB:
+        return "DB_NAME is not the production database"
     return None
 
 
