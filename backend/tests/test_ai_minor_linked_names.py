@@ -110,7 +110,6 @@ def test_an_adult_riders_linked_names_are_not_withheld():
     ("O'Brien-Smith Jr", ["Brien Smith"]),  # split as the redactor splits; the lone "O" and the suffix are not names
     ("pip", ["pip"]),  # case is not a test: a name typed in lower case is still withheld
     ("花子", ["花子"]),
-    ("प्रिया", ["प्रिया"]),  # vowel signs stay with their letters
 ])
 def test_a_typed_name_adds_only_name_shaped_words(typed, kept):
     db = linked_barn()
@@ -118,6 +117,23 @@ def test_a_typed_name_adds_only_name_shaped_words(typed, kept):
     db.rider_profiles.rows[0]["preferred_name"] = ""
     names = other_names(db)["r-young"]
     assert sorted(set(names) - {"Philippa", "Pippa Grant"}) == kept
+
+
+@pytest.mark.parametrize("typed,said", [
+    ("Pip!", "Pip rode"), ("Pip/Pippa", "Pippa rode"), ("Emma_R", "Emma rode"), ("Ava13", "Ava rode"),
+    ("Ava2015", "Ava rode"), ("Pip\U0001F434", "Pip rode"), ("Ava&Mia", "Mia rode"), ("Ava\uff0813\uff09", "Ava rode"),
+    ("pip", "Pip rode"),                                  # case is not a test
+    ("\u0928\u093f\u0926", "\u0928\u093f\u0926 rode"),                # Devanagari: the vowel sign stays with its letter
+    ("\u0e2a\u0e21\u0e0a\u0e32\u0e22", "\u0e2a\u0e21\u0e0a\u0e32\u0e22 rode"),  # Thai
+    ("\u0645\u062d\u0645\u062f", "\u0645\u062d\u0645\u062f rode"),           # Arabic
+    ("Nguye\u0302\u0303n", "Nguy\u1ec5n rode"),             # typed decomposed, written composed
+    ("\u82b1\u5b505\u6b73", "\u82b1\u5b50 rode"),                    # a name joined to a digit
+])
+def test_a_name_joined_to_digits_punctuation_or_written_in_any_script_is_withheld(typed, said):
+    db = linked_barn()
+    db.guardian_minor_rider_profiles.rows[0]["minor_display_name"] = typed
+    minors = asyncio.run(barn_minor_names(db, READER))
+    assert redactor(minors)(said) == f"{THE_RIDER} rode"
 
 
 def test_ordinary_words_numbers_and_a_horse_named_like_the_nickname_are_left_alone():

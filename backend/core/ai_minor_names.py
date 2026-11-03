@@ -226,10 +226,11 @@ async def barn_minor_names(db, reader, max_riders=None):
 
 # Every other record that names a rider (lead, 3 Nov 2026): the student profile, the rider's own account and its
 # rider profile, and the name a guardian typed on their minor-rider intake. Riders and guardians type some of these,
-# so each value is split as a name is split (the redactor's separators, after NFC) and only its name parts are kept:
-# no lone letter outside scripts written without spaces, no part with a digit, no ordinary word ("the", "kid", "age", "beginner", "Jr"), and no word of the barn's horse
-# names. "Emma (age 13)" keeps "Emma"; "the kid" keeps nothing; "pip" stays (case is not a test); a nickname that is
-# also a horse's name is left alone. What is kept then goes through the redactor exactly like the rider's own names.
+# so each value is split at anything that is not a letter or a mark, in its own and its folded form, and only its
+# name parts are kept: no lone letter outside scripts written without spaces, no ordinary word ("the", "kid", "age",
+# "beginner", "Jr") and no word of the barn's horse names. "Emma (age 13)" keeps "Emma", "Ava13" keeps "Ava", "the
+# kid" keeps nothing, "pip" stays (case is not a test), and a nickname that is also a horse's name is left alone.
+# What is kept then goes through the redactor exactly like the rider's own names.
 _NAME_FIELDS = ("display_name", "full_name", "preferred_name", "name", "first_name", "nickname")
 _ACCOUNT_LINKS = ("linked_user_id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")
 _NOT_NAMES = frozenset("""the a an and or of to in on at for with by from my our his her their your its this that
@@ -239,16 +240,32 @@ madam mum mom dad mother father parent guardian family""".split())
 
 
 def _parts(value):
-    return [p for p in re.split(_SEPARATORS, unicodedata.normalize("NFC", value)) if p]
+    """The runs of letters and marks in a typed value, in its own form and its folded form (as the redactor
+    reads names): a digit, "_", "/", "!", an emoji or a fullwidth bracket ends a part ("Ava13", "Pip/Pippa",
+    "Ava（13）"), while vowel signs and accents stay with their letters."""
+    parts = []
+    for form in (unicodedata.normalize("NFC", value), unicodedata.normalize("NFC", plain(value))):
+        run = []
+        for char in form + " ":
+            if unicodedata.category(char)[0] in "LM":
+                run.append(char)
+            elif run:
+                parts.append("".join(run))
+                run = []
+    return list(dict.fromkeys(parts))
 
 
 def _typed_name(value, blocked):
     """The name parts of a typed value, as one name for the redactor, or None."""
     if not isinstance(value, str):
         return None
-    kept = [p for p in _parts(value)
-            if (_letters(p) >= 2 or NO_SPACE.search(plain(p)))  # not a lone Latin initial ("G", the "s" of "Tommy's")
-            and not any(c.isdigit() for c in p) and plain(p).lower() not in _NOT_NAMES and plain(p).lower() not in blocked]
+    kept = []
+    for part in _parts(value):
+        word = plain(part).lower()
+        if _letters(part) < 2 and not NO_SPACE.search(plain(part)):
+            continue  # a lone Latin initial: "G", the "s" of "Tommy's"
+        if word not in _NOT_NAMES and word not in blocked:
+            kept.append(part)
     return " ".join(kept) or None
 
 
