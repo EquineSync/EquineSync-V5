@@ -22,6 +22,12 @@ const detailText = (err, fallback) => {
   return detail?.message || fallback;
 };
 
+// Today as the viewer's calendar reads it (a show's dates are calendar days).
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
 const fmtDates = (show) => (show?.starts_on === show?.ends_on ? show?.starts_on : `${show?.starts_on} to ${show?.ends_on}`);
 
 export default function ShowApprovalsPanel({ horseId, className = "" }) {
@@ -114,7 +120,7 @@ export default function ShowApprovalsPanel({ horseId, className = "" }) {
               aria-label={`Decline ${name}`}
               onClick={() => act(item, "decide", { approve: false }, "Declined; the lessee is told.")}>Decline</button>
           </>}
-          {meta.owner && item.status === "approved" && (
+          {meta.owner && item.status === "approved" && String(item.show?.ends_on || "") >= localToday() && (
             <button type="button" className="underline" disabled={busy} data-testid={`show-approval-revoke-${item.id}`}
               aria-label={`Withdraw the approval for ${name}`}
               onClick={() => act(item, "revoke", {}, "Approval withdrawn; the lessee is told.")}>Withdraw approval</button>

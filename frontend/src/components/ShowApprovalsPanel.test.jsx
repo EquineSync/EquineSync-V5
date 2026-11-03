@@ -102,3 +102,11 @@ test("the owner may approve sharing no contact, without the disclosure agreement
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/show-approvals/sa_1/decide",
     { approve: true, contact_kind: "none" }));
 });
+
+test("a show that is over offers no revoke", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner" };
+  listing([{ ...approved, show: { ...show, starts_on: "2001-01-01", ends_on: "2001-01-02" }, organizer_contact: null }], { owner: true });
+  render(<ShowApprovalsPanel horseId="h1" />);
+  await screen.findByTestId("show-approval-sa_2");
+  expect(screen.queryByTestId("show-approval-revoke-sa_2")).not.toBeInTheDocument();
+});

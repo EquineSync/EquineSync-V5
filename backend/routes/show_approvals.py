@@ -67,12 +67,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_show_approvals(horse_id: str, user=Depends(get_current_user)):
         _on()
         horse = await _horse(horse_id, user)
-        owner = await grants.acts_as_owner(db, user, horse)
-        from core.provider_lessee_reads import is_active_lessee
+        # Owner-side readers (a minor owner, a guardian) read; only acts_as_owner decides (core).
+        owner = await grants.reads_as_owner(db, user, horse)
+        decides = await grants.acts_as_owner(db, user, horse)
         from core.tenancy import resolve_barn_id
-        me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or user
         manages = grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id")
-        lessee = await is_active_lessee(db, me, horse)
+        # The same lessee test as asking: a grantee of a lease in effect on the horse.
+        lessee = bool(await approvals.lessee_leases(db, horse, user.get("id")))
         items = await approvals.list_for(db, actor=user, horse=horse, owner=owner)
         # Only the owner, barn management, the lessee, or someone with requests of their own reads them.
         if not (owner or manages or lessee or items):
@@ -81,7 +82,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if lessee:
             answer = await lease_terms.permits(db, horse_id=horse["id"], person_user_id=user["id"], use="compete")
             can_request = bool(answer.get("restricted")) and answer.get("reason") in approvals.NEEDS_APPROVAL
-        return {"horse_id": horse_id, "items": items, "count": len(items), "viewer_is_owner": owner,
+        return {"horse_id": horse_id, "items": items, "count": len(items), "viewer_is_owner": decides,
                 "can_request": can_request, "disclosure_wording": lease_terms.DISCLOSURE_WORDING}
 
     @router.post("/horses/{horse_id}/show-approvals")

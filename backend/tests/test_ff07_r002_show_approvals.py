@@ -294,7 +294,82 @@ def test_the_permits_contract_training_calls_for_a_show(_require_mongo):
         await _call(db, OWNER, "POST", f"{PATH}/{row['id']}/decide", {"approve": True, "contact_kind": "none"})
         covered = {"restricted": True, "role": "lessee", "allowed": True, "lease_id": lease, "show_approval_id": row["id"]}
         assert await _compete(db, event_id="ev-show") == covered
-        assert await _compete(db, on_date=_day(14)) == covered
+        assert await _compete(db, on_date=_day(14)) == before      # an outside show that day is another show
         assert await _compete(db) == before                        # no show named: nothing is covered
-        assert await _compete(db, on_date=_day(15)) == before
+        outside = (await _call(db, LESSEE, "POST", PATH, {"name": "Open Show", "starts_on": _day(20)})).json()["approval"]
+        await _call(db, OWNER, "POST", f"{PATH}/{outside['id']}/decide", {"approve": True, "contact_kind": "none"})
+        assert await _compete(db, on_date=_day(20)) == {**covered, "show_approval_id": outside["id"]}
+        assert await _compete(db, on_date=_day(21)) == before
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_show_days_are_the_barns_days(_require_mongo, monkeypatch):
+    """At 21:00 in New York on a show's last day, UTC is already the next day; the show is still on."""
+    async def check(db):
+        await _seed(db)
+        await db.barns.insert_one({"id": BARN, "name": "Barn", "timezone": "America/New_York"})
+        last_day = "2030-05-06"
+        monkeypatch.setattr(show_approvals, "now_utc", lambda: datetime(2030, 5, 7, 1, 0, tzinfo=timezone.utc))
+        made = await _call(db, LESSEE, "POST", PATH, {"name": "Evening Show", "starts_on": last_day, "ends_on": last_day})
+        assert made.status_code == 200, made.text
+        row = made.json()["approval"]
+        await _call(db, OWNER, "POST", f"{PATH}/{row['id']}/decide",
+                    {"approve": True, "agree_disclosure": True, "contact_kind": "email"})
+        assert (await _call(db, LESSEE, "GET", PATH)).json()["items"][0]["organizer_contact"]["kind"] == "email"
+        assert (await _call(db, OWNER, "POST", f"{PATH}/{row['id']}/revoke", {})).status_code == 200
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_each_approval_covers_only_its_own_show(_require_mongo):
+    async def check(db):
+        await _seed(db)
+        await db.training_events.insert_one({"id": "ev-show", "barn_id": BARN, "kind": "show", "status": "open",
+                                             "title": "Spring Show", "start_date": _day(14), "end_date": _day(14)})
+        row = (await _call(db, LESSEE, "POST", PATH, {"event_id": "ev-show"})).json()["approval"]
+        await _call(db, OWNER, "POST", f"{PATH}/{row['id']}/decide", {"approve": True, "contact_kind": "none"})
+        assert (await _compete(db, event_id="ev-show"))["allowed"] is True
+        # The Training show's approval does not cover an outside show on the same day.
+        assert (await _compete(db, on_date=_day(14)))["allowed"] is False
+        # A rescheduled or cancelled show needs asking again.
+        await db.training_events.update_one({"id": "ev-show"}, {"$set": {"start_date": _day(15), "end_date": _day(15)}})
+        assert (await _compete(db, event_id="ev-show"))["allowed"] is False
+        await db.training_events.update_one({"id": "ev-show"}, {"$set": {"start_date": _day(14), "end_date": _day(14),
+                                                                         "status": "cancelled"}})
+        assert (await _compete(db, event_id="ev-show"))["allowed"] is False
+        with pytest.raises(ValueError):
+            await _compete(db, on_date="not-a-date")
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_request_under_an_ended_lease_cannot_be_approved_and_past_shows_keep_no_contact(_require_mongo):
+    async def check(db):
+        lease = await _seed(db)
+        asked = (await _call(db, LESSEE, "POST", PATH, _show())).json()["approval"]
+        done = (await _call(db, LESSEE, "POST", PATH, _show(days=3))).json()["approval"]
+        await _call(db, OWNER, "POST", f"{PATH}/{done['id']}/decide",
+                    {"approve": True, "agree_disclosure": True, "contact_kind": "email"})
+        await db[show_approvals.COLLECTION].update_one({"id": done["id"]}, {"$set": {
+            "show.starts_on": _day(-3), "show.ends_on": _day(-2)}})
+        listed = {i["id"]: i for i in (await _call(db, OWNER, "GET", PATH)).json()["items"]}
+        assert listed[done["id"]]["status"] == "approved" and listed[done["id"]]["organizer_contact"] is None
+        # The lease passed its end before any expiry pass ran: the request cannot be approved, and it closes.
+        await db[lg.COLLECTION].update_one({"id": lease}, {"$set": {"ends_at": (lg.now_utc() - timedelta(hours=1)).isoformat()}})
+        late = await _call(db, OWNER, "POST", f"{PATH}/{asked['id']}/decide",
+                           {"approve": True, "agree_disclosure": True, "contact_kind": "email"})
+        assert late.status_code == 409 and late.json()["detail"]["code"] == "lease_ended"
+        assert (await db[show_approvals.COLLECTION].find_one({"id": asked["id"]}))["status"] == "lease_ended"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_two_retries_at_once_make_one_request(_require_mongo):
+    async def check(db):
+        await _seed(db)
+        both = await asyncio.gather(*[_call(db, LESSEE, "POST", PATH, _show(request_id="show-attempt-9")) for _ in range(2)])
+        assert all(r.status_code == 200 for r in both), [r.text for r in both]
+        assert len({r.json()["approval"]["id"] for r in both}) == 1
+        assert await db[show_approvals.COLLECTION].count_documents({}) == 1
     run_db(check)

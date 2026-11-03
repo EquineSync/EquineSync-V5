@@ -48,6 +48,16 @@ def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def _today(db, barn_id: Optional[str]) -> date:
+    """Today on the barn's clock: a show's dates are the barn's days, not UTC's."""
+    from core.barn_clock import barn_zone
+    try:
+        zone = await barn_zone(db, barn_id)
+    except (TypeError, ValueError):
+        zone = timezone.utc
+    return now_utc().astimezone(zone).date()
+
+
 def _day(value: Any, field: str) -> date:
     try:
         return date.fromisoformat(str(value)[:10])
@@ -77,8 +87,13 @@ def view(row: Dict[str, Any], *, contact: Optional[Dict[str, Any]] = None) -> Di
 async def _contacts(db, rows: List[Dict[str, Any]]) -> Dict[str, Optional[Dict[str, Any]]]:
     """For each approved row that shares a contact: the owner's name and that one field, read from the owner's
     account now (privacy, lead 3 Nov: the organizer of this show only; the record holds the field's name)."""
+    todays: Dict[Any, str] = {}
+    for barn_id in {r.get("barn_id") for r in rows}:
+        todays[barn_id] = (await _today(db, barn_id)).isoformat()
+    # Shown while the show is still to come or on; a past show's approval keeps no contact on view.
     wanted = [r for r in rows if r.get("status") == APPROVED
-              and ((r.get("disclosure") or {}).get("contact_kind") in ("email", "phone"))]
+              and ((r.get("disclosure") or {}).get("contact_kind") in ("email", "phone"))
+              and str((r.get("show") or {}).get("ends_on") or "") >= todays[r.get("barn_id")]]
     owner_ids = sorted({(r.get("disclosure") or {}).get("agreed_by_user_id") for r in wanted} - {None})
     users = {u["id"]: u for u in await db.users.find(
         {"id": {"$in": owner_ids}}, {"_id": 0, "id": 1, "full_name": 1, "name": 1, "email": 1, "phone": 1}
@@ -130,7 +145,7 @@ def _manages(actor: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     return grants.has_oversight(actor) and resolve_barn_id(actor) == horse.get("barn_id")
 
 
-async def _lessee_leases(db, horse: Dict[str, Any], user_id: str) -> List[Dict[str, Any]]:
+async def lessee_leases(db, horse: Dict[str, Any], user_id: str) -> List[Dict[str, Any]]:
     rows = await db[grants.COLLECTION].find(
         {"horse_id": horse["id"], "grant_type": grants.GRANT_TYPE, "grantee_user_id": user_id,
          "status": grants.STATUS_ACTIVE}, {"_id": 0}).to_list(20)
@@ -163,15 +178,31 @@ async def _show_from(db, horse: Dict[str, Any], body: Dict[str, Any]) -> Dict[st
             "location": place}
 
 
+_INDEXED: set = set()
+
+
+async def _ensure_index(db) -> None:
+    """One request per (horse, lessee, request_id), so two retries at once make one row. Made once per database."""
+    key = getattr(db, "name", None)
+    if key not in _INDEXED:
+        await db[COLLECTION].create_index(
+            [("barn_id", 1), ("horse_id", 1), ("lessee_user_id", 1), ("request_id", 1)], unique=True,
+            partialFilterExpression={"request_id": {"$type": "string"}}, name="show_approvals_request_once")
+        _INDEXED.add(key)
+
+
+async def _earlier(db, horse: Dict[str, Any], actor: Dict[str, Any], request_id: str) -> Optional[Dict[str, Any]]:
+    return await db[COLLECTION].find_one({"barn_id": horse.get("barn_id"), "horse_id": horse["id"],
+                                          "request_id": request_id, "lessee_user_id": actor.get("id")}, {"_id": 0})
+
+
 async def request(db, *, actor: Dict[str, Any], horse: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
     request_id = body.get("request_id")
     if request_id:
-        earlier = await db[COLLECTION].find_one({"barn_id": horse.get("barn_id"), "horse_id": horse["id"],
-                                                 "request_id": request_id, "lessee_user_id": actor.get("id")},
-                                                {"_id": 0})
+        earlier = await _earlier(db, horse, actor, request_id)
         if earlier:   # a retried request answers with the record it made
             return {"approval": await _view_one(db, earlier), "replayed": True}
-    leases = await _lessee_leases(db, horse, actor.get("id"))
+    leases = await lessee_leases(db, horse, actor.get("id"))
     if not leases:
         raise HTTPException(403, "Show approval is asked for by the lessee of an active lease on this horse.")
     show = await _show_from(db, horse, body)
@@ -183,7 +214,7 @@ async def request(db, *, actor: Dict[str, Any], horse: Dict[str, Any], body: Dic
         raise HTTPException(409, {"code": answer.get("reason") or "compete_not_allowed",
                                   "message": "This lease does not allow asking to show the horse."})
     lease = next((r for r in leases if r["id"] == answer.get("lease_id")), leases[0])
-    today = now_utc().date()
+    today = await _today(db, horse.get("barn_id"))
     if date.fromisoformat(show["ends_on"]) < today:
         raise HTTPException(422, "That show has already ended.")
     lease_end = grants.parse_iso(lease.get("ends_at"))
@@ -194,7 +225,15 @@ async def request(db, *, actor: Dict[str, Any], horse: Dict[str, Any], body: Dic
            "lease_id": lease["id"], "lessee_user_id": actor["id"], "show": show,
            "note": _text(body.get("note"), "note", 500), "status": REQUESTED, "request_id": request_id,
            "created_at": stamp, "updated_at": stamp}
-    await db[COLLECTION].insert_one(dict(doc))
+    from pymongo.errors import DuplicateKeyError
+    await _ensure_index(db)
+    try:
+        await db[COLLECTION].insert_one(dict(doc))
+    except DuplicateKeyError:
+        earlier = await _earlier(db, horse, actor, request_id) if request_id else None
+        if not earlier:
+            raise
+        return {"approval": await _view_one(db, earlier), "replayed": True}
     await _audit("requested", actor, doc, starts_on=show["starts_on"], ends_on=show["ends_on"])
     dates = show["starts_on"] if show["starts_on"] == show["ends_on"] else f"{show['starts_on']} to {show['ends_on']}"
     await _owner_notice(db, horse, event="requested", approval_id=doc["id"],
@@ -227,6 +266,10 @@ async def decide(db, *, actor: Dict[str, Any], horse: Dict[str, Any], row: Dict[
         raise HTTPException(403, "Only the horse's owner approves taking it to a show.")
     if row.get("status") != REQUESTED:
         raise HTTPException(409, {"code": "not_requested", "message": "Only a request waiting for you is decided."})
+    lease = await db[grants.COLLECTION].find_one({"id": row.get("lease_id")}, {"_id": 0})
+    if not lease or grants.effective_status(lease) != grants.STATUS_ACTIVE:
+        await end_lease_approvals(db, lease_id=row.get("lease_id"))
+        raise HTTPException(409, {"code": "lease_ended", "message": "The lease this request was made under has ended."})
     stamp = now_utc().isoformat()
     show = row.get("show") or {}
     if approve:
@@ -262,7 +305,7 @@ async def revoke(db, *, actor: Dict[str, Any], horse: Dict[str, Any], row: Dict[
         raise HTTPException(403, "Only the horse's owner revokes a show approval.")
     if row.get("status") != APPROVED:
         raise HTTPException(409, {"code": "not_approved", "message": "Only an approved show can be revoked."})
-    if date.fromisoformat((row.get("show") or {}).get("ends_on")) < now_utc().date():
+    if date.fromisoformat((row.get("show") or {}).get("ends_on")) < await _today(db, horse.get("barn_id")):
         raise HTTPException(409, {"code": "show_over", "message": "That show is over."})
     updated = await _move(db, row, frm=(APPROVED,), to=REVOKED, fields={
         "ended_at": now_utc().isoformat(), "decline_reason": _text(reason, "reason", 500)})
@@ -300,16 +343,28 @@ async def list_for(db, *, actor: Dict[str, Any], horse: Dict[str, Any], owner: b
 
 async def approval_covering(db, *, lease_ids: List[str], person_user_id: str, on_date: Optional[str] = None,
                             event_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """The approval that lets this lessee show the horse: the same Training event, or a show whose dates include
-    ``on_date``. None while the feature is off or nothing covers it."""
+    """The approval that lets this lessee show the horse: one for the same Training event (still a show, not
+    cancelled, on the dates approved), or one for an outside show whose dates include ``on_date``. Each approval
+    covers its one show. None while the feature is off or nothing covers it."""
     if not enabled() or not lease_ids or not (on_date or event_id):
         return None
     query: Dict[str, Any] = {"lease_id": {"$in": lease_ids}, "lessee_user_id": person_user_id, "status": APPROVED}
     if event_id:
         query["show.event_id"] = event_id
-    else:
-        day = _day(on_date, "on_date").isoformat()
-        query.update({"show.starts_on": {"$lte": day}, "show.ends_on": {"$gte": day}})
+        row = await db[COLLECTION].find_one(query, {"_id": 0})
+        if not row:
+            return None
+        event = await db.training_events.find_one({"id": event_id, "barn_id": row.get("barn_id")}, {"_id": 0}) or {}
+        moved = (str(event.get("start_date") or "")[:10] != row["show"]["starts_on"]
+                 or str(event.get("end_date") or event.get("start_date") or "")[:10] != row["show"]["ends_on"])
+        if event.get("kind") != "show" or event.get("status") in ("draft", "cancelled") or moved:
+            return None   # a cancelled or rescheduled show needs asking again
+        return row
+    try:
+        day = date.fromisoformat(str(on_date)[:10]).isoformat()
+    except (TypeError, ValueError):
+        raise ValueError("on_date is a date (YYYY-MM-DD)") from None
+    query.update({"show.event_id": None, "show.starts_on": {"$lte": day}, "show.ends_on": {"$gte": day}})
     return await db[COLLECTION].find_one(query, {"_id": 0})
 
 
