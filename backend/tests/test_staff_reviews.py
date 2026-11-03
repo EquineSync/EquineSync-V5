@@ -627,6 +627,7 @@ def _minor_groom(db, birthdate, status, guardian):
 
 
 @pytest.mark.parametrize("birthdate,status,guardian,notice,readers", [
+    ("1990-05-01", "adult", False, "delivered", ["groom_s"]),                     # an adult is unchanged with C47 on
     ("2011-05-01", "minor_13_to_17", True, "delivered", ["groom_s", "mom_s"]),   # C78: the teen keeps it, a copy to mom
     ("2018-05-01", "under_13", True, "guardian_copies", ["mom_s"]),
     (None, "unknown", False, "held", []),                                       # no guardian who may receive it

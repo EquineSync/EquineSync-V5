@@ -486,7 +486,8 @@ async def set_visibility(db, barn_id: str, user: Dict[str, Any], review_id: str,
 async def _notify(db, row: Dict[str, Any]) -> str:
     """Tell the staff member a review is visible to them, without its ratings. Reported, never raised:
     "delivered" (their own row), "guardian_copies" (only their guardians got it: founder C47 and C78, a minor staff
-    member), "held" (a minor with no guardian who may receive it: nobody got it) or "failed"."""
+    member), "held" (a minor, or someone whose age is recorded as unknown, with no guardian who may receive it: nobody got
+    it) or "failed"."""
     nid = f"staff_review_visible:{row['id']}:{row['version']}"
     ts = _now()
     try:
