@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -134,7 +135,9 @@ def test_the_recorded_start_day_and_a_pending_invite_set_the_window_right(_requi
         await db[lg.COLLECTION].insert_one(revoked)
         await db[lg.COLLECTION].insert_one(stale)
         # A lesson stored with a space before its time is read at that time, not as a bare day.
-        when = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
+        # Written on the barn's clock (a time with no offset is read on it), whatever zone _seed set.
+        barn = await db.barns.find_one({"id": BARN})
+        when = (datetime.now(timezone.utc) - timedelta(hours=3)).astimezone(ZoneInfo(barn["timezone"])).strftime("%Y-%m-%d %H:%M")
         await db.lessons.insert_one({"id": "l-space", "barn_id": BARN, "horse_id": "h-bella", "rider_id": "rec-x",
                                      "start_time": when, "status": "scheduled"})
         row = (await _call(db, OWNER, "GET", PATH)).json()["items"][0]
