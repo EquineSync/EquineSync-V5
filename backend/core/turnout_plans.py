@@ -130,6 +130,14 @@ def _names(value: Any) -> List[str]:
     return [n for n in _split_horse_names(value) if n]
 
 
+async def _known_horse_ids(db, barn_id: str, names: List[str]) -> Set[str]:
+    """The horses among these names that are on record; names matching none (free text, a renamed horse) drop out."""
+    found: Set[str] = set()
+    for name in sorted({" ".join(n.split()).lower() for n in names}):  # as _horse_ids_for matches them
+        found |= (await _horse_ids_for(db, barn_id, [name])) or set()
+    return found
+
+
 async def _horse_ids_for(db, barn_id: str, names: List[str]) -> Optional[Set[str]]:
     """The horses these names refer to, or None when any name matches no horse
     (a roster-scoped planner cannot plan for a horse they cannot identify)."""
@@ -200,6 +208,14 @@ async def check(db, user: Dict[str, Any], barn_id: str, module_key: str, data: D
         return
     if not is_plan_change(module_key, data, previous, archive):
         return
+    from core import turnout_approvals
+    if turnout_approvals.enabled():  # C72: the owner decides, or the barn under the owner's standing authority
+        field = "horse_names" if module_key == "pasture-schedule" else "horse_name"
+        names = _names((data or {}).get(field)) + _names((previous or {}).get(field))
+        ids = await _known_horse_ids(db, barn_id, names)
+        await turnout_approvals.gate(db, user, barn_id, ids, names_given=bool(names),
+                                     what="a turnout plan" if module_key == "pasture-schedule" else "a stall assignment")
+        return
     auth = await authority(db, barn_id, user)
     if auth is None:
         raise HTTPException(403, {"code": "plan_authority_required", "message": REFUSAL})
@@ -230,7 +246,13 @@ def move_entry(previous: Optional[Dict[str, Any]], data: Dict[str, Any], user: D
 
 async def check_horse_record(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any], updates: Dict[str, Any]) -> None:
     """The horse record's own turnout group and stall fields are plan fields too."""
-    if not enabled() or not any(k in updates and updates[k] != horse.get(k) for k in ("turnout_group", "stall")):
+    if not enabled() or not any(k in updates and updates[k] != horse.get(k) for k in ("turnout_group", "stall", "turnout_schedule")):
+        return
+    from core import turnout_approvals
+    if turnout_approvals.enabled():  # C72: the owner decides, or the barn under the owner's standing authority
+        changed = [k for k in ("turnout_group", "stall", "turnout_schedule") if k in updates and updates[k] != horse.get(k)]
+        await turnout_approvals.gate(db, user, barn_id, {horse["id"]}, names_given=True,
+                                     what=" and ".join(k.replace("_", " ") for k in changed))
         return
     auth = await authority(db, barn_id, user)
     if auth is None or (auth["scope"] == "roster" and horse.get("id") not in auth["horse_ids"]):

@@ -57,7 +57,19 @@ class HorseIn(BaseModel):
     training_goals: Optional[str] = None
     feed_plan: Optional[str] = None
     turnout_group: Optional[str] = None
+    # C72 (founder, 3 Nov): day turnout (out after morning feed, in at evening feed) or night (out after
+    # evening feed, in at morning feed). Unset for horses whose schedule is not recorded.
+    turnout_schedule: Optional[str] = None
     behavior_flags: Optional[List[str]] = []
+
+    @field_validator("turnout_schedule")
+    @classmethod
+    def _schedule(cls, value):
+        if value in (None, ""):
+            return None
+        if value not in TURNOUT_SCHEDULES:
+            raise ValueError("turnout_schedule is day or night")
+        return value
 
 
 class HorsePassportIn(BaseModel):
@@ -102,9 +114,11 @@ class HorseTransferIn(BaseModel):
 
 
 _HORSE_MANAGER_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
+TURNOUT_SCHEDULES = ("day", "night")
 _HORSE_EDIT_FIELDS = frozenset({
     "name", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "photo_url",
     "allergies", "emergency_notes", "insurance", "training_goals", "feed_plan", "turnout_group", "behavior_flags",
+    "turnout_schedule",
 })
 _HORSE_MANAGER_FIELDS = frozenset({"trainer_id", "rider_id", "status", "wellness_score"})
 
@@ -273,6 +287,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         refused = sorted(k for k in updates if k not in allowed)
         if refused:
             raise HTTPException(422, f"These fields cannot be changed here: {', '.join(refused)}")
+        if "turnout_schedule" in updates:
+            if updates["turnout_schedule"] in ("", None):
+                updates["turnout_schedule"] = None
+            elif updates["turnout_schedule"] not in TURNOUT_SCHEDULES:
+                raise HTTPException(422, "turnout_schedule is day or night")
         # FF-18-R004 (turnout_plans): turnout group and stall are plan fields (QR-094).
         from core import turnout_plans
         await turnout_plans.check_horse_record(db, user, existing.get("barn_id"), existing, updates)
@@ -282,6 +301,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             # Once per request id, and only over the values the editor read (no last write wins).
             await horse_profile_writes.guarded_write(db, scope=scope, horse_id=horse_id, user=user, updates=updates,
                                                      request_id=request_id, base=base)
+        from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
+        await turnout_approvals.send_owner_notices(db)
         return await db.horses.find_one(scope, {"_id": 0})
 
     @router.post(

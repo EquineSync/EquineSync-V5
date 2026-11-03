@@ -1,0 +1,422 @@
+"""Who may change a horse's turnout, and the requests the owner approves (C72 slice b).
+
+Dormant: only while both FACILITY_FEATURES=turnout_plans and FACILITY_FEATURES=trainer_authority are on.
+
+Founder, Facilities session, 3 Nov 2026. 08:51Z: if a trainer changes a horse's turnout location or schedule where
+the horse lives at a facility the trainer works in, "the change must first be approved by the horse's owner or the
+facility's owner or manager assuming the horse's owner has granted the facility the right to make care
+determinations without the owner's explicit approval for each decision". 08:58Z: "Facility owners and mangers who
+have been granted approval to make care changes for horses by the horse's owner can apply changes directly but the
+owner should be sent a notification of the change being made." 09:11Z (defaults accepted): that standing care
+authority is per horse; trainer requests are one horse at a time. Lead rulings 3 Nov: an approved request changes the
+horse record's own turnout fields (turnout_group, stall, turnout_schedule); pasture blocks stay management-run; the
+request store is general (target, field, value, base) so Care's ledger fields can join it.
+
+* Standing care authority: per horse, set by the owner side (never a minor's own account). A horse with no record
+  has EXISTING_HORSES_START_GRANTED (C73, founder's answer pending; one line).
+* Direct changes: barn management only, for horses with standing authority, and the owner side is notified after
+  the write. Everyone else sends a request.
+* Founder, 3 Nov ~10:03Z: "owner's can send requests for changes in turnout times, but cannot change turnout
+  location". The owner side asks for a turnout_schedule change only, and barn management decides it.
+* Requests: one horse, one field. pending -> approved (applied, if the field still has the value the request saw) |
+  declined (with a reason) | withdrawn (by its requester) | lapsed (the requester's grounds ended). A trainer's or
+  the barn's request: the owner side decides, or barn management where the horse has standing authority. Nobody
+  decides their own request.
+"""
+from __future__ import annotations
+
+import uuid
+from contextvars import ContextVar
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+
+from fastapi import HTTPException
+
+AUTHORITY = "horse_facility_care_authority"
+REQUESTS = "turnout_change_requests"
+# C73 (founder's answer pending; the lead recommends True): a horse with no record of the owner's choice starts with
+# the facility holding standing care authority (each owner told once and able to withdraw), or without it.
+EXISTING_HORSES_START_GRANTED = True
+OPERATORS = frozenset({"admin", "barn_owner", "barn_manager"})
+PENDING, APPROVED, DECLINED, WITHDRAWN, LAPSED = "pending", "approved", "declined", "withdrawn", "lapsed"
+SCHEDULES = ("day", "night")
+OWNER_REQUEST_FIELDS = ("turnout_schedule",)  # founder ~10:03Z: owners ask about turnout times, never location
+_NOTICES: ContextVar = ContextVar("turnout_owner_notices", default=None)
+
+
+def enabled() -> bool:
+    from core import trainer_authority, turnout_plans
+    return turnout_plans.enabled() and trainer_authority.enabled()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _role(user: Dict[str, Any]) -> str:
+    return str((user or {}).get("role") or "").strip().lower()
+
+
+# --- the owner side -----------------------------------------------------------------
+
+async def _speaks(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    from core import care_item_instructions as ci
+    return await ci.speaks_for_horse(db, user, horse, barn_id)
+
+
+async def _acting_owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    """The owner side acting for the horse: never a minor's own account (their guardian acts)."""
+    if not await _speaks(db, user, horse, barn_id):
+        return False
+    from core.minor_communication import resolve_minor_recipients
+    return not await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]])
+
+
+async def owner_side_recipients(db, barn_id: str, horse: Dict[str, Any]) -> List[str]:
+    """Who hears about the horse: the people named on it or on its owner records; a minor's verified guardians
+    instead of the minor."""
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+    named = {horse.get(f) for f in OWNER_FIELDS} | {v for f in OWNER_LIST_FIELDS for v in (horse.get(f) or [])}
+    named.discard(None)
+    people, account_links = set(named), {}
+    async for rec in db.owners.find({"id": {"$in": sorted(n for n in named if isinstance(n, str))}}, {"_id": 0}):
+        own = {rec.get(k) for k in ("user_id", "owner_user_id", "linked_user_id")} | set(rec.get("user_ids") or [])
+        own.discard(None)
+        people.update(own)
+        if rec.get("account_user_id"):
+            account_links.setdefault(rec["account_user_id"], []).append(own)
+    from core.minor_communication import resolve_minor_recipients
+    asked = sorted(p for p in people | set(account_links) if isinstance(p, str))
+    minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=asked)
+    minor_ids = {m.get("user_id") for m in minors}
+    # An account link on a minor's owner record (a payer) is not the owner side (founder B7-5); on an adult's it is,
+    # and one on any adult's record counts. A minor account link is told through their guardians, like any minor.
+    linked = {a for a, owns in account_links.items() if any(not own & minor_ids for own in owns)}
+    people.update(linked)
+    minors = [m for m in minors if m.get("user_id") in people]
+    users = {u["id"] for u in await db.users.find({"id": {"$in": sorted(p for p in people if isinstance(p, str))}},
+                                                  {"_id": 0, "id": 1}).to_list(None)}
+    out = users - minor_ids
+    for m in minors:
+        out.update(g for g in (m.get("guardian_user_ids") or []) if g)
+    return sorted(out)
+
+
+async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, title: str, summary: str) -> None:
+    ts = _now()
+    for uid in user_ids:
+        nid = f"{event_type}:{event_id}:{uid}"
+        try:
+            await db.notifications.update_one({"_id": nid}, {"$setOnInsert": {
+                "id": nid, "user_id": uid, "event_id": event_id, "event_type": event_type, "category": "turnout",
+                "title": title, "summary": summary[:200], "occurred_at": ts, "read_at": None, "created_at": ts}}, upsert=True)
+        except Exception:  # the change stands; a lost notice is not raised
+            pass
+
+
+# --- standing care authority -----------------------------------------------------------
+
+async def has_authority(db, barn_id: str, horse_id: str) -> bool:
+    row = await db[AUTHORITY].find_one({"barn_id": barn_id, "horse_id": horse_id}, {"_id": 0, "granted": 1})
+    return EXISTING_HORSES_START_GRANTED if row is None else bool(row.get("granted"))
+
+
+async def _horse(db, barn_id: str, horse_id: Any) -> Dict[str, Any]:
+    if not isinstance(horse_id, str) or not horse_id:
+        raise HTTPException(422, "Choose a horse.")
+    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0})
+    if not horse:
+        raise HTTPException(404, "Horse not found")
+    return horse
+
+
+async def authority_view(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
+    from core import barn_scope
+    horse = await _horse(db, barn_id, horse_id)
+    if not (await _speaks(db, user, horse, barn_id) or barn_scope.is_barn_management(user)):
+        raise HTTPException(403, "Only the horse's owner or barn management sees this.")
+    row = await db[AUTHORITY].find_one({"barn_id": barn_id, "horse_id": horse["id"]}, {"_id": 0})
+    return {"horse_id": horse["id"], "granted": await has_authority(db, barn_id, horse["id"]),
+            "by_default": row is None, "version": (row or {}).get("version", 0),
+            "set_at": (row or {}).get("set_at")}
+
+
+async def set_authority(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    horse = await _horse(db, barn_id, horse_id)
+    if not await _acting_owner_side(db, user, horse, barn_id):
+        raise HTTPException(403, "Only the horse's owner (or a minor owner's guardian) decides this.")
+    granted = body.get("granted")
+    if not isinstance(granted, bool):
+        raise HTTPException(422, "granted is true or false.")
+    row = await db[AUTHORITY].find_one({"barn_id": barn_id, "horse_id": horse["id"]}, {"_id": 0}) or {}
+    if body.get("version") != row.get("version", 0):
+        raise HTTPException(409, {"code": "authority_changed", "message": "This changed since you opened it. Reload and try again."})
+    doc = {"barn_id": barn_id, "horse_id": horse["id"], "granted": granted, "version": row.get("version", 0) + 1,
+           "set_by_user_id": user["id"], "set_at": _now()}
+    await db[AUTHORITY].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name="facility_care_authority_horse")
+    from pymongo.errors import DuplicateKeyError
+    try:
+        if row:
+            done = await db[AUTHORITY].update_one({"barn_id": barn_id, "horse_id": horse["id"], "version": row["version"]},
+                                                  {"$set": doc})
+            if not done.matched_count:
+                raise DuplicateKeyError("changed")
+        else:
+            await db[AUTHORITY].insert_one(dict(doc))
+    except DuplicateKeyError:
+        raise HTTPException(409, {"code": "authority_changed", "message": "This changed since you opened it. Reload and try again."})
+    return await authority_view(db, barn_id, user, horse["id"])
+
+
+# --- direct changes (turnout_plans.check / check_horse_record) ---------------------------------
+
+def _stash_notice(barn_id: str, horse_ids: Set[str], user: Dict[str, Any], what: str) -> None:
+    pending = list(_NOTICES.get() or [])
+    item = {"barn_id": barn_id, "horse_ids": sorted(horse_ids), "by": user.get("full_name") or "Barn management", "what": what}
+    if item not in pending:  # a preflight and its write both check the same change
+        pending.append(item)
+    _NOTICES.set(pending)
+
+
+async def send_owner_notices(db) -> None:
+    """After a direct change by barn management under standing authority was written: tell each horse's owner side.
+    Called by the write's own route after a successful write; nothing is sent for a write that failed."""
+    pending = _NOTICES.get() or []
+    _NOTICES.set(None)
+    for item in pending:
+        for horse_id in item["horse_ids"]:
+            horse = await db.horses.find_one({"id": horse_id, "barn_id": item["barn_id"]}, {"_id": 0})
+            if not horse:
+                continue
+            await _notify(db, await owner_side_recipients(db, item["barn_id"], horse),
+                          event_id=f"{horse_id}:{uuid.uuid4().hex[:12]}", event_type="turnout.changed_by_facility",
+                          title=f"{horse.get('name') or 'Your horse'}'s turnout was changed",
+                          summary=f"{item['by']} changed {item['what']} under the care authority you gave the barn.")
+
+
+async def gate(db, user: Dict[str, Any], barn_id: str, horse_ids: Set[str], *, what: str,
+               names_given: bool) -> None:
+    """Refuse a direct turnout change this person may not make; stash an owner notice for one they may."""
+    role = _role(user)
+    if role in OPERATORS:
+        if not names_given or not horse_ids:
+            return  # names matching no horse on record (free text, a renamed horse) touch no owner's horse
+        missing = sorted([h for h in horse_ids if not await has_authority(db, barn_id, h)])
+        if missing:
+            raise HTTPException(403, {"code": "owner_approval_required", "horse_ids": missing,
+                                      "message": "These horses' owners decide their turnout. Send each owner a turnout request."})
+        _stash_notice(barn_id, horse_ids, user, what)
+        return
+    raise HTTPException(403, {"code": "turnout_request_required",  # owners too (founder ~10:03Z)
+                              "message": "Turnout changes go through a turnout request, which applies once approved."})
+
+
+# --- requests ------------------------------------------------------------------------
+
+def _horse_value(field: str, value: Any) -> Any:
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or len(value) > 200:
+        raise HTTPException(422, f"{field} is a short text.")
+    value = value.strip()
+    if field == "turnout_schedule" and value not in SCHEDULES:
+        raise HTTPException(422, "turnout_schedule is day or night.")
+    return value or None
+
+
+async def _read_horse_field(db, barn_id: str, horse: Dict[str, Any], field: str) -> Any:
+    return horse.get(field)
+
+
+async def _apply_horse_field(db, barn_id: str, horse: Dict[str, Any], field: str, base: Any, value: Any) -> bool:
+    """Write the value only if the field still holds what the request saw (no lost update)."""
+    query: Dict[str, Any] = {"id": horse["id"], "barn_id": barn_id}
+    query[field] = base if base is not None else None
+    done = await db.horses.update_one(query, {"$set": {field: value, "updated_at": _now()}})
+    return bool(done.matched_count)
+
+
+# Targets a request can change. Care adds its ledger fields here (its own PR): same store, same flow.
+TARGETS: Dict[str, Dict[str, Any]] = {
+    "horse": {"fields": ("turnout_group", "stall", "turnout_schedule"), "clean": _horse_value,
+              "read": _read_horse_field, "apply": _apply_horse_field},
+}
+
+
+def register_target(name: str, *, fields: tuple, clean: Callable, read: Callable[..., Awaitable[Any]],
+                    apply: Callable[..., Awaitable[bool]]) -> None:
+    TARGETS[name] = {"fields": fields, "clean": clean, "read": read, "apply": apply}
+
+
+async def _requester_kind(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any]) -> str:
+    """"facility" (barn management), "trainer" (grounds for the horse, core/trainer_authority), "owner" (the owner
+    side, asking about turnout times only), or "" (may not ask)."""
+    role = _role(user)
+    if role in OPERATORS:
+        return "facility"
+    if role == "trainer":
+        from core import community_help as ch
+        if horse["id"] in await ch.trainer_roster_horse_ids(db, barn_id, user.get("id")):
+            return "trainer"
+    if await _acting_owner_side(db, user, horse, barn_id):
+        return "owner"
+    return ""
+
+
+def _kind_may_ask(kind: str, field: str) -> bool:
+    return bool(kind) and (kind != "owner" or field in OWNER_REQUEST_FIELDS)
+
+
+async def _may_decide(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any], row: Dict[str, Any]) -> str:
+    if user.get("id") == row["requested_by_user_id"]:
+        return ""  # nobody decides their own request
+    if not row.get("owner_side_request") and await _acting_owner_side(db, user, horse, barn_id):
+        return "owner"
+    if _role(user) in OPERATORS and (row.get("owner_side_request") or await has_authority(db, barn_id, horse["id"])):
+        return "facility"  # the owner's own request is the barn's to decide (founder ~10:03Z)
+    return ""
+
+
+def _view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: row.get(k) for k in ("id", "horse_id", "horse_name", "target", "field", "value", "base", "state",
+                                     "requested_by_user_id", "requested_by_name", "requested_at", "decided_by_user_id",
+                                     "decided_at", "reason", "owner_side_request", "version")}
+
+
+async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    horse = await _horse(db, barn_id, horse_id)
+    target = body.get("target") or "horse"
+    spec = TARGETS.get(target) if isinstance(target, str) else None
+    field = body.get("field")
+    if not spec or field not in spec["fields"]:
+        raise HTTPException(422, "Choose a turnout field this request can change.")
+    kind = await _requester_kind(db, user, barn_id, horse)
+    if kind == "owner" and field not in OWNER_REQUEST_FIELDS:
+        raise HTTPException(403, {"code": "turnout_location_is_the_barns",
+                                  "message": "Owners can ask for a turnout time change; the barn sets turnout location."})
+    if not _kind_may_ask(kind, field):
+        raise HTTPException(403, "Only this horse's owner, trainer or barn management asks for a turnout change.")
+    # Asked by someone on the owner side (an owner, or a trainer who owns the horse): barn management decides.
+    owner_side_request = kind == "owner" or await _speaks(db, user, horse, barn_id)
+    value = spec["clean"](field, body.get("value"))
+    rid = body.get("request_id")
+    if rid is not None and (not isinstance(rid, str) or not 8 <= len(rid) <= 100):
+        raise HTTPException(422, "request_id is 8-100 characters.")
+    await db[REQUESTS].create_index([("barn_id", 1), ("request_id", 1)], unique=True, name="turnout_requests_once",
+                                    partialFilterExpression={"request_id": {"$type": "string"}})
+    if rid:  # a retry answers with the request it made, even once that request has been applied
+        seen = await db[REQUESTS].find_one({"barn_id": barn_id, "request_id": rid}, {"_id": 0})
+        if seen:
+            if (seen["horse_id"], seen["target"], seen["field"], seen["value"], seen["requested_by_user_id"]) != (
+                    horse["id"], target, field, value, user["id"]):
+                raise HTTPException(409, {"code": "request_id_reused", "message": "That request id was used for something else."})
+            return {**_view(seen), "replayed": True}
+    base = await spec["read"](db, barn_id, horse, field)
+    if value == base:
+        raise HTTPException(422, "That is already the horse's turnout.")
+    now = _now()
+    row = {"id": f"tcr_{uuid.uuid4().hex}", "barn_id": barn_id, "horse_id": horse["id"], "horse_name": horse.get("name"),
+           "target": target, "field": field, "value": value, "base": base, "state": PENDING, "version": 1,
+           "requested_by_user_id": user["id"], "requested_by_name": user.get("full_name") or "Trainer",
+           "requested_at": now, "decided_by_user_id": None, "decided_at": None, "reason": None,
+           "owner_side_request": owner_side_request}
+    if rid:
+        row["request_id"] = rid
+    from pymongo.errors import DuplicateKeyError
+    try:
+        await db[REQUESTS].insert_one(dict(row))
+    except DuplicateKeyError:
+        seen = await db[REQUESTS].find_one({"barn_id": barn_id, "request_id": rid}, {"_id": 0})
+        return {**_view(seen), "replayed": True}
+    from core.horse_documents import manager_user_ids
+    if owner_side_request:
+        approvers = await manager_user_ids(db, barn_id)
+    else:
+        approvers = await owner_side_recipients(db, barn_id, horse)
+        if await has_authority(db, barn_id, horse["id"]):
+            approvers = sorted(set(approvers) | set(await manager_user_ids(db, barn_id)))
+    await _notify(db, [a for a in approvers if a != user["id"]], event_id=row["id"], event_type="turnout.request",
+                  title=f"Turnout change requested for {horse.get('name') or 'a horse'}",
+                  summary=f"{row['requested_by_name']} asks to change {field.replace('_', ' ')}.")
+    return {**_view(row), "replayed": False}
+
+
+async def list_for_horse(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> List[Dict[str, Any]]:
+    from core import barn_scope
+    horse = await _horse(db, barn_id, horse_id)
+    query: Dict[str, Any] = {"barn_id": barn_id, "horse_id": horse["id"]}
+    if not (await _speaks(db, user, horse, barn_id) or barn_scope.is_barn_management(user)):
+        query["requested_by_user_id"] = user.get("id")  # a requester sees their own
+    rows = await db[REQUESTS].find(query, {"_id": 0}).sort([("requested_at", -1), ("id", 1)]).to_list(200)
+    return [_view(r) for r in rows]
+
+
+async def _pending(db, barn_id: str, request_id: str, version: Any) -> Dict[str, Any]:
+    row = await db[REQUESTS].find_one({"barn_id": barn_id, "id": request_id}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Request not found")
+    if row["state"] != PENDING:
+        raise HTTPException(409, {"code": "request_decided", "message": f"This request is already {row['state']}."})
+    if version != row["version"]:
+        raise HTTPException(409, {"code": "request_changed", "message": "This request changed. Reload it."})
+    return row
+
+
+async def _close(db, row: Dict[str, Any], state: str, user: Optional[Dict[str, Any]], reason: Optional[str]) -> Dict[str, Any]:
+    changes = {"state": state, "decided_by_user_id": (user or {}).get("id"), "decided_at": _now(), "reason": reason,
+               "version": row["version"] + 1}
+    done = await db[REQUESTS].update_one({"id": row["id"], "state": PENDING, "version": row["version"]}, {"$set": changes})
+    if not done.matched_count:
+        raise HTTPException(409, {"code": "request_changed", "message": "This request changed. Reload it."})
+    return {**row, **changes}
+
+
+async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    row = await _pending(db, barn_id, request_id, body.get("version"))
+    horse = await _horse(db, barn_id, row["horse_id"])
+    as_whom = await _may_decide(db, user, barn_id, horse, row)
+    if not as_whom:
+        raise HTTPException(403, "Only the horse's owner, or barn management where the owner allows it, decides this.")
+    decision = body.get("decision")
+    if decision not in ("approve", "decline"):
+        raise HTTPException(422, "decision is approve or decline.")
+    title_horse = horse.get("name") or "the horse"
+    if decision == "decline":
+        reason = body.get("reason").strip() if isinstance(body.get("reason"), str) else ""
+        if not reason or len(reason) > 500:
+            raise HTTPException(422, "Say why (up to 500 characters).")
+        out = await _close(db, row, DECLINED, user, reason)
+        await _notify(db, [row["requested_by_user_id"]], event_id=row["id"], event_type="turnout.request_declined",
+                      title=f"Turnout request for {title_horse} declined", summary=reason)
+        return _view(out)
+    requester = {"id": row["requested_by_user_id"], "role": await _role_here(db, barn_id, row["requested_by_user_id"])}
+    if not _kind_may_ask(await _requester_kind(db, requester, barn_id, horse), row["field"]):
+        out = await _close(db, row, LAPSED, None, "The requester no longer has authority for this horse.")
+        raise HTTPException(409, {"code": "request_lapsed", "message": out["reason"]})
+    spec = TARGETS[row["target"]]
+    out = await _close(db, row, APPROVED, user, None)  # claim it first: a concurrent decline cannot follow an applied change
+    if not await spec["apply"](db, barn_id, horse, row["field"], row["base"], row["value"]):
+        await db[REQUESTS].update_one({"id": row["id"], "state": APPROVED, "version": out["version"]}, {"$set": {
+            "state": PENDING, "decided_by_user_id": None, "decided_at": None, "version": out["version"] + 1}})
+        raise HTTPException(409, {"code": "turnout_changed",
+                                  "message": "The horse's turnout changed since this was asked. Decline it, or ask again."})
+    await _notify(db, [row["requested_by_user_id"]], event_id=row["id"], event_type="turnout.request_approved",
+                  title=f"Turnout request for {title_horse} approved", summary=f"{row['field'].replace('_', ' ')} changed.")
+    if as_whom == "facility" and not row.get("owner_side_request"):  # under the owner's standing authority (Q5)
+        await _notify(db, await owner_side_recipients(db, barn_id, horse), event_id=row["id"],
+                      event_type="turnout.changed_by_facility", title=f"{title_horse}'s turnout was changed",
+                      summary=f"The barn approved a change to {row['field'].replace('_', ' ')} under the care authority you gave it.")
+    return _view(out)
+
+
+async def _role_here(db, barn_id: str, user_id: str) -> Optional[str]:
+    from core.facility_maintenance import barn_principal
+    person = await barn_principal(db, barn_id, user_id)
+    return (person or {}).get("role")
+
+
+async def withdraw(db, barn_id: str, user: Dict[str, Any], request_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    row = await _pending(db, barn_id, request_id, body.get("version"))
+    if row["requested_by_user_id"] != user.get("id"):
+        raise HTTPException(403, "Only the person who asked withdraws a request.")
+    return _view(await _close(db, row, WITHDRAWN, user, None))

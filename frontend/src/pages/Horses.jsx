@@ -19,6 +19,8 @@ const ADD_FIELDS = [
   { key: "discipline", label: "Discipline", placeholder: "Discipline" },
   { key: "stall", label: "Stall / Location", placeholder: "Stall ID" },
   { key: "turnout_group", label: "Turnout group", placeholder: "Turnout group" },
+  { key: "turnout_schedule", label: "Turnout schedule", kind: "select", opts: [
+    { v: "day", l: "Day (out after morning feed)" }, { v: "night", l: "Night (out after evening feed)" }] },
   { key: "status", label: "Status", kind: "select", opts: ["active", "stall_rest", "rehab", "retired"] },
   { key: "feed_plan", label: "Feed notes", full: true, kind: "textarea", rows: 2 },
 ];
@@ -146,6 +148,8 @@ export default function Horses() {
                   <div className="text-right">
                     <div className="label-eyebrow text-[10px]">Turnout</div>
                     <div className="text-[13px] text-equine-silver">{h.turnout_group || "—"}</div>
+                    {h.turnout_schedule && <div className="text-[11px] text-equine-silver" data-testid={`horse-turnout-schedule-${h.id}`}>
+                      {h.turnout_schedule === "night" ? "Night turnout" : "Day turnout"}</div>}
                   </div>
                 </div>
               </div>

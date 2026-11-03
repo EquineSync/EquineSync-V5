@@ -1,0 +1,333 @@
+"""C72 slice b (FACILITY_FEATURES=turnout_plans,trainer_authority). Founder, 3 Nov 2026: a trainer's turnout change
+needs the horse owner's approval, or the facility's under the owner's standing care authority; the facility changes
+directly only under that authority, and the owner is notified; standing authority is per horse; requests are one horse
+at a time. Lead rulings: requests change the horse record's turnout fields (turnout_group, stall, turnout_schedule);
+turnout_schedule is day or night; C73's default is one line. Real app and MongoDB."""
+from __future__ import annotations
+
+import pytest
+
+from core.auth import create_token
+
+BARN = "barn_tap"
+ROOT = "/api/trainer-authority"
+USERS = {"owner_o": "horse_owner", "mgr_m": "barn_manager", "trainer_t": "trainer", "trainer_u": "trainer",
+         "groom_g": "groom", "parent_p": "parent"}
+PASTURE = "/api/feature-modules/pasture-schedule"
+
+
+def h(user):
+    return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}", "Content-Type": "application/json"}
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Approvals Barn", "status": "active"})
+    for uid, role in USERS.items():
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.replace("_", " ").title(),
+                             "role": role, "barn_id": BARN, "email_verified": True, "account_status": "active",
+                             "role_status": "active"})
+    db.horses.insert_one({"id": "h_ace", "barn_id": BARN, "name": "Ace", "owner_id": "owner_o", "turnout_group": "geldings"})
+    return db
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans,trainer_authority")
+
+
+def edit(client, user, **fields):
+    return client.patch("/api/horses/h_ace", headers=h(user), json=fields)
+
+
+def ask(client, user="trainer_t", field="turnout_schedule", value="night", **extra):
+    return client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=h(user), json={"field": field, "value": value, **extra})
+
+
+def decide(client, req, user="owner_o", decision="approve", **extra):
+    return client.post(f"{ROOT}/turnout-requests/{req['id']}/decide", headers=h(user),
+                       json={"decision": decision, "version": req["version"], **extra})
+
+
+def notices(db, user, kind):
+    return db.notifications.count_documents({"user_id": user, "event_type": kind})
+
+
+def grant_trainer(client):
+    assert client.post(f"{ROOT}/horses/h_ace/grants", headers=h("owner_o"),
+                       json={"trainer_user_id": "trainer_t", "kind": "care_changes"}).status_code == 200
+
+
+def test_with_only_turnout_plans_on_the_barn_plans_as_before(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    assert client.get(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o")).status_code == 404
+    assert edit(client, "mgr_m", turnout_group="mares").json()["turnout_group"] == "mares"
+    assert db.notifications.count_documents({"category": "turnout"}) == 0
+
+
+def test_with_the_switches_off_nothing_new_runs(client, db):
+    assert client.get(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o")).status_code == 404
+    assert ask(client).status_code == 404
+    assert edit(client, "mgr_m", turnout_schedule="day").json()["turnout_schedule"] == "day"
+
+
+def test_turnout_schedule_is_day_or_night(client, db, on):
+    assert edit(client, "mgr_m", turnout_schedule="noon").status_code == 422
+    assert edit(client, "mgr_m", turnout_schedule="night").json()["turnout_schedule"] == "night"
+    made = client.post("/api/horses", headers=h("mgr_m"), json={"name": "Pip", "turnout_schedule": "dusk"})
+    assert made.status_code == 422
+
+
+def test_the_facility_changes_directly_under_standing_authority_and_the_owner_hears(client, db, on):
+    out = edit(client, "mgr_m", turnout_group="mares")
+    assert out.status_code == 200 and out.json()["turnout_group"] == "mares"          # C73 default: granted
+    assert notices(db, "owner_o", "turnout.changed_by_facility") == 1
+    view = client.get(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o")).json()
+    assert (view["granted"], view["by_default"]) == (True, True)
+
+
+def test_without_standing_authority_the_facility_must_ask(client, db, on):
+    set_ = client.put(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o"), json={"granted": False, "version": 0})
+    assert set_.status_code == 200 and set_.json()["granted"] is False
+    refused = edit(client, "mgr_m", turnout_group="mares")
+    assert refused.status_code == 403 and refused.json()["detail"]["code"] == "owner_approval_required"
+    assert notices(db, "owner_o", "turnout.changed_by_facility") == 0
+    req = ask(client, user="mgr_m", field="turnout_group", value="mares").json()
+    assert decide(client, req, user="mgr_m").status_code == 403                      # not without the owner's authority
+    assert decide(client, req).json()["state"] == "approved"
+    assert db.horses.find_one({"id": "h_ace"})["turnout_group"] == "mares"
+
+
+def test_c73_default_is_one_flag(client, db, on, monkeypatch):
+    from core import turnout_approvals
+    monkeypatch.setattr(turnout_approvals, "EXISTING_HORSES_START_GRANTED", False)
+    assert edit(client, "mgr_m", turnout_group="mares").json()["detail"]["code"] == "owner_approval_required"
+
+
+@pytest.mark.parametrize("field,value", [("turnout_schedule", "night"), ("turnout_group", "mares"), ("stall", "B4")])
+def test_trainers_and_owners_never_change_turnout_directly(client, db, on, field, value):
+    grant_trainer(client)
+    for user in ("trainer_t", "owner_o"):
+        refused = edit(client, user, **{field: value})
+        assert refused.status_code == 403 and refused.json()["detail"]["code"] == "turnout_request_required"
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "trainer_t"}})          # a trainer who owns the horse
+    assert edit(client, "trainer_t", **{field: value}).json()["detail"]["code"] == "turnout_request_required"
+
+
+def test_an_owner_asks_the_barn_about_turnout_times_but_not_location(client, db, on):
+    """Founder ~10:03Z: "owner's can send requests for changes in turnout times, but cannot change turnout location"."""
+    for field, value in (("turnout_group", "mares"), ("stall", "B4")):
+        refused = ask(client, user="owner_o", field=field, value=value)
+        assert refused.status_code == 403 and refused.json()["detail"]["code"] == "turnout_location_is_the_barns"
+    req = ask(client, user="owner_o").json()
+    assert req["owner_side_request"] is True and notices(db, "mgr_m", "turnout.request") == 1
+    assert decide(client, req, user="owner_o").status_code == 403                       # not their own request
+    client.put(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o"), json={"granted": False, "version": 0})
+    assert decide(client, req, user="mgr_m").json()["state"] == "approved"              # the barn's call regardless
+    assert db.horses.find_one({"id": "h_ace"})["turnout_schedule"] == "night"
+    assert notices(db, "owner_o", "turnout.request_approved") == 1
+    assert notices(db, "owner_o", "turnout.changed_by_facility") == 0
+
+
+def test_a_trainer_who_owns_the_horse_asks_the_barn(client, db, on):
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "trainer_t"}})
+    req = ask(client, field="turnout_group", value="mares").json()
+    assert req["owner_side_request"] is True
+    assert decide(client, req, user="trainer_t").status_code == 403
+    assert decide(client, req, user="mgr_m").json()["state"] == "approved"
+
+
+def test_a_trainers_request_is_approved_by_the_owner_and_applied(client, db, on):
+    grant_trainer(client)
+    req = ask(client).json()
+    assert (req["state"], req["base"], req["value"]) == ("pending", None, "night")
+    assert notices(db, "owner_o", "turnout.request") == 1
+    out = decide(client, req).json()
+    assert out["state"] == "approved" and db.horses.find_one({"id": "h_ace"})["turnout_schedule"] == "night"
+    assert notices(db, "trainer_t", "turnout.request_approved") == 1
+    assert decide(client, req).json()["detail"]["code"] == "request_decided"
+
+
+def test_the_facility_may_approve_under_authority_and_the_owner_hears(client, db, on):
+    grant_trainer(client)
+    req = ask(client).json()
+    assert decide(client, req, user="mgr_m").json()["state"] == "approved"
+    assert notices(db, "owner_o", "turnout.changed_by_facility") == 1
+
+
+def test_decline_needs_a_reason_and_withdraw_is_the_requesters(client, db, on):
+    grant_trainer(client)
+    req = ask(client).json()
+    assert decide(client, req, decision="decline").status_code == 422
+    out = decide(client, req, decision="decline", reason="Night turnout is full this month").json()
+    assert out["state"] == "declined" and notices(db, "trainer_t", "turnout.request_declined") == 1
+    other = ask(client, value="day").json()
+    assert client.post(f"{ROOT}/turnout-requests/{other['id']}/withdraw", headers=h("owner_o"),
+                       json={"version": 1}).status_code == 403
+    assert client.post(f"{ROOT}/turnout-requests/{other['id']}/withdraw", headers=h("trainer_t"),
+                       json={"version": 1}).json()["state"] == "withdrawn"
+
+
+def test_a_stale_request_or_a_lapsed_requester_is_not_applied(client, db, on):
+    grant_trainer(client)
+    req = ask(client, field="turnout_group", value="mares").json()
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"turnout_group": "show horses"}})   # changed meanwhile
+    assert decide(client, req).json()["detail"]["code"] == "turnout_changed"
+    req = client.get(f"{ROOT}/horses/h_ace/turnout-requests", headers=h("owner_o")).json()["requests"][0]
+    assert (req["state"], req["decided_by_user_id"]) == ("pending", None)                # still open to decide
+    assert db.horses.find_one({"id": "h_ace"})["turnout_group"] == "show horses"
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"turnout_group": "geldings"}})
+    grants = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("owner_o")).json()["grants"]
+    client.post(f"{ROOT}/grants/{grants[0]['id']}/revoke", headers=h("owner_o"))
+    assert decide(client, req).json()["detail"]["code"] == "request_lapsed"
+    assert db.turnout_change_requests.find_one({"id": req["id"]})["state"] == "lapsed"
+
+
+def test_who_may_ask_and_what_a_request_carries(client, db, on):
+    assert ask(client).status_code == 403                                               # a trainer with no grounds
+    grant_trainer(client)
+    assert ask(client, field="feed_plan").status_code == 422
+    assert ask(client, field="turnout_schedule", value="noon").status_code == 422
+    assert ask(client, field="turnout_group", value="geldings").status_code == 422      # already so
+    assert ask(client, user="groom_g").status_code == 403
+    first = ask(client, request_id="req-00000001").json()
+    again = ask(client, request_id="req-00000001").json()
+    assert again["replayed"] is True and again["id"] == first["id"]
+    assert ask(client, value="day", request_id="req-00000001").json()["detail"]["code"] == "request_id_reused"
+    mine = client.get(f"{ROOT}/horses/h_ace/turnout-requests", headers=h("trainer_u")).json()["requests"]
+    assert mine == []                                                                    # another trainer sees none
+
+
+def test_a_minors_own_account_cannot_set_the_facilitys_authority(client, db, on, monkeypatch):
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": "owner_o", "guardian_user_ids": ["parent_p"]}] if "owner_o" in list(user_ids) else []
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+    assert client.put(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o"),
+                      json={"granted": False, "version": 0}).status_code == 403
+    edit(client, "mgr_m", turnout_group="mares")
+    assert notices(db, "parent_p", "turnout.changed_by_facility") == 1                   # the guardian hears, not the minor
+    assert notices(db, "owner_o", "turnout.changed_by_facility") == 0
+
+
+def test_pasture_blocks_follow_the_same_rule(client, db, on):
+    body = {"data": {"pasture": "North", "horse_names": "Ace", "status": "planned"}}
+    assert client.post(f"{PASTURE}/records", headers=h("mgr_m"), json=body).status_code == 200
+    assert notices(db, "owner_o", "turnout.changed_by_facility") == 1
+    assert client.post(f"{PASTURE}/records", headers=h("mgr_m"),
+                       json={"data": {"pasture": "South", "status": "planned"}}).status_code == 200   # names no horse
+    client.put(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o"), json={"granted": False, "version": 0})
+    refused = client.post(f"{PASTURE}/records", headers=h("mgr_m"), json=body)
+    assert refused.status_code == 403 and refused.json()["detail"]["horse_ids"] == ["h_ace"]
+    grant_trainer(client)
+    assert client.post(f"{PASTURE}/records", headers=h("trainer_t"), json=body).json()["detail"]["code"] == "turnout_request_required"
+
+
+def test_a_refused_write_sends_no_notice_and_free_text_names_do_not_block_the_barn(client, db, on):
+    client.put(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o"), json={"granted": False, "version": 0})
+    assert client.post(f"{PASTURE}/records", headers=h("mgr_m"),
+                       json={"data": {"pasture": "North", "horse_names": "Ace", "status": "planned"}}).status_code == 403
+    visitor = {"data": {"pasture": "Paddock 3", "horse_names": "Visiting mare", "status": "planned"}}
+    assert client.post(f"{PASTURE}/records", headers=h("mgr_m"), json=visitor).status_code == 200
+    assert db.notifications.count_documents({"event_type": "turnout.changed_by_facility"}) == 0
+
+
+def test_with_approvals_on_the_care_ledger_is_no_way_around_the_owner(client, db, on):
+    grant_trainer(client)
+    r = client.patch("/api/horse-ledger/h_ace/care-profile", headers=h("trainer_t"),
+                     json={"turnout": {"turnout_group": "Mares"}})
+    assert r.status_code == 403 and r.json()["detail"] == "Insufficient role for Care Ledger edit."
+
+
+def test_a_guardian_acts_for_a_minor_owner_and_the_minor_does_not(client, db, on, monkeypatch):
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": "owner_o", "guardian_user_ids": ["parent_p"]}] if "owner_o" in list(user_ids) else []
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+    from core import care_item_instructions as ci
+    real = ci.speaks_for_horse
+
+    async def guardian(db_, user, horse, barn_id):
+        return user.get("id") == "parent_p" or await real(db_, user, horse, barn_id)
+    monkeypatch.setattr(ci, "speaks_for_horse", guardian)
+    grant = client.post(f"{ROOT}/horses/h_ace/grants", headers=h("parent_p"),
+                        json={"trainer_user_id": "trainer_t", "kind": "care_changes"})
+    assert grant.status_code == 200
+    req = ask(client).json()
+    assert decide(client, req, user="owner_o").status_code == 403                       # the minor's own account
+    set_ = client.put(f"{ROOT}/horses/h_ace/facility-care", headers=h("parent_p"), json={"granted": False, "version": 0})
+    assert set_.status_code == 200
+    assert decide(client, req, user="parent_p").json()["state"] == "approved"
+
+
+def test_a_payer_linked_to_a_minors_owner_record_hears_nothing(client, db, on, monkeypatch):
+    db.owners.insert_one({"id": "own_rec", "barn_id": BARN, "user_id": "owner_o", "account_user_id": "parent_p"})
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "own_rec"}})
+    db.users.insert_one({"id": "guard_q", "email": "guard_q@example.test", "full_name": "Guard Q", "role": "parent",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": "owner_o", "guardian_user_ids": ["guard_q"]}] if "owner_o" in list(user_ids) else []
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+    edit(client, "mgr_m", turnout_group="mares")
+    assert notices(db, "guard_q", "turnout.changed_by_facility") == 1
+    assert notices(db, "parent_p", "turnout.changed_by_facility") == 0
+
+
+def test_requests_stay_in_their_barn_and_bad_bodies_are_refused(client, db, on):
+    db.users.insert_one({"id": "mgr_x", "email": "mgr_x@example.test", "full_name": "Mgr X", "role": "barn_manager",
+                         "barn_id": "barn_x", "email_verified": True, "account_status": "active", "role_status": "active"})
+    grant_trainer(client)
+    req = ask(client, request_id="req-00000009").json()
+    other = {"Authorization": f"Bearer {create_token('mgr_x', 'barn_manager', 'barn_x')}"}
+    assert client.post(f"{ROOT}/turnout-requests/{req['id']}/decide", headers=other,
+                       json={"decision": "approve", "version": 1}).status_code == 404
+    assert decide(client, req, decision="decline", reason=["no"]).status_code == 422
+    assert ask(client, target=["horse"]).status_code == 422
+    assert ask(client, field="turnout_group", value="   ").json()["value"] is None        # blank asks to clear it
+    assert decide(client, req).json()["state"] == "approved"
+    again = ask(client, request_id="req-00000009").json()                                 # a retry after approval
+    assert again["replayed"] is True and again["state"] == "approved"
+
+
+def test_one_name_on_record_is_gated_even_beside_free_text(client, db, on):
+    client.put(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o"), json={"granted": False, "version": 0})
+    mixed = {"data": {"pasture": "North", "horse_names": "Ace, Visiting mare", "status": "planned"}}
+    refused = client.post(f"{PASTURE}/records", headers=h("mgr_m"), json=mixed)
+    assert refused.status_code == 403 and refused.json()["detail"]["horse_ids"] == ["h_ace"]
+
+
+def test_an_account_link_on_an_adults_owner_record_is_told(client, db, on):
+    db.owners.insert_one({"id": "own_adult", "barn_id": BARN, "user_id": "owner_o", "account_user_id": "parent_p"})
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "own_adult"}})
+    edit(client, "mgr_m", turnout_group="mares")
+    assert notices(db, "parent_p", "turnout.changed_by_facility") == 1
+    assert notices(db, "owner_o", "turnout.changed_by_facility") == 1
+
+
+def _two_owner_records(db, monkeypatch, *, payer_on_minor, payer_on_adult, minor_accounts):
+    """h_ace co-owned through a minor's record (owner_o) and an adult's (trainer_u stands in as the adult)."""
+    db.owners.insert_many([
+        {"id": "rec_minor", "barn_id": BARN, "user_id": "owner_o", **({"account_user_id": payer_on_minor} if payer_on_minor else {})},
+        {"id": "rec_adult", "barn_id": BARN, "user_id": "trainer_u", **({"account_user_id": payer_on_adult} if payer_on_adult else {})}])
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "rec_minor", "secondary_owner_ids": ["rec_adult"]}})
+    db.users.insert_one({"id": "guard_q", "email": "guard_q@example.test", "full_name": "Guard Q", "role": "parent",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": m, "guardian_user_ids": [g]} for m, g in minor_accounts.items() if m in list(user_ids)]
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+
+
+def test_a_payer_on_both_a_minors_and_an_adults_record_is_told(client, db, on, monkeypatch):
+    _two_owner_records(db, monkeypatch, payer_on_minor="parent_p", payer_on_adult="parent_p",
+                       minor_accounts={"owner_o": "guard_q"})
+    edit(client, "mgr_m", turnout_group="mares")
+    assert [notices(db, u, "turnout.changed_by_facility") for u in ("parent_p", "guard_q", "trainer_u", "owner_o")] == [1, 1, 1, 0]
+
+
+def test_a_minor_account_link_is_told_through_their_guardian_only_where_it_counts(client, db, on, monkeypatch):
+    _two_owner_records(db, monkeypatch, payer_on_minor="groom_g", payer_on_adult="parent_p",
+                       minor_accounts={"owner_o": "guard_q", "parent_p": "mgr_m", "groom_g": "trainer_t"})
+    edit(client, "mgr_m", turnout_group="mares")
+    told = {u: notices(db, u, "turnout.changed_by_facility") for u in ("parent_p", "mgr_m", "groom_g", "trainer_t")}
+    assert told == {"parent_p": 0, "mgr_m": 1, "groom_g": 0, "trainer_t": 0}   # minor link on an adult record: guardian
