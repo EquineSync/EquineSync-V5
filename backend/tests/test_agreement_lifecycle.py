@@ -457,6 +457,23 @@ def test_a_decided_version_still_compares_with_what_it_followed_after_a_later_on
         assert cmp["changed"] == {"price_cents": {"from": 9000, "to": 9500}}, seen_on
 
 
+def test_an_accepted_superseding_version_reads_the_same_after_what_it_replaced_would_have_started():
+    agr = accept(fresh())                                                      # v1 9000, starts 2026-01-01
+    agr = accept(al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9500},
+                            effective_from="2026-03-01", today="2026-01-10"), 2, today="2026-01-10")
+    agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9700},
+                     effective_from="2026-02-15", supersede=True, today="2026-02-01")
+    agr = accept(agr, 3, today="2026-02-01")
+    v3 = next(v for v in agr["versions"] if v["number"] == 3)
+    assert v3["replaced_versions"] == [2]                                      # kept on the accepted version
+    assert next(v for v in agr["versions"] if v["number"] == 2).get("replaced_versions") == []
+    for seen_on in ("2026-02-01", "2026-03-10"):        # before and after the replaced v2 would have started
+        cmp = al.compare(agr, 3, today=seen_on)
+        assert cmp["current_number"] == 1 and cmp["supersedes"] == [2], seen_on
+        assert cmp["changed"] == {"price_cents": {"from": 9000, "to": 9700}}, seen_on
+    assert al.governing_version(agr, "2026-03-10")["number"] == 3                 # v2 never governed
+
+
 def test_a_first_offer_compares_with_nothing():
     cmp = al.compare(fresh(), 1, today=SET_UP)
     assert cmp["current_number"] is None and cmp["changed"]["price_cents"] == {"from": None, "to": 9000}

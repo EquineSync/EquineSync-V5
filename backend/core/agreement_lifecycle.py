@@ -309,11 +309,13 @@ def compare(agreement: Dict[str, Any], number: int, *, today: Optional[str] = No
     that day (a change taking effect on or before the agreed version's own start, which it would replace), it
     compares with the latest agreed version before it, so the other side sees what moves (lead, 2 Nov 2026).
     Only versions numbered before it count, so a version already decided is never compared with a later one
-    agreed since. (A decided version that superseded an earlier one can still read differently once that one's
-    start date has passed: the comparison date is today, not the day it was decided.)"""
+    agreed since; and an accepted version keeps the versions it replaced (``replaced_versions``), which never
+    count, so it reads the same on any later day."""
     target = _find(agreement.get("versions"), "number", number, "Version")
     before = (date.fromisoformat(target["effective_from"]) - timedelta(days=1)).isoformat()
-    others = {**agreement, "versions": [v for v in agreement.get("versions") or [] if v["number"] < number]}
+    replaced = set(target.get("replaced_versions") or [])
+    others = {**agreement, "versions": [v for v in agreement.get("versions") or []
+                                        if v["number"] < number and v["number"] not in replaced]}
     current = governing_version(others, max(before, _today(today))) or max(
         (v for v in others["versions"] if v.get("status") == ACCEPTED), key=lambda v: v["number"], default=None) or {}
     old, new = current.get("terms") or {}, target.get("terms") or {}
@@ -327,7 +329,8 @@ def compare(agreement: Dict[str, Any], number: int, *, today: Optional[str] = No
         changed["ends_on"]["from_effective"] = effective_end(agreement, current)
     return {"number": number, "status": target["status"], "effective_from": target["effective_from"],
             "current_number": current.get("number"), "changed": changed, "terms_hash": target["terms_hash"],
-            "supersedes": _superseded(agreement, number, target["effective_from"], _today(today))}
+            "supersedes": list(target["replaced_versions"]) if "replaced_versions" in target
+            else _superseded(agreement, number, target["effective_from"], _today(today))}
 
 
 def decide(agreement: Dict[str, Any], number: int, *, by: str, accept: bool, terms_hash_seen: Optional[str],
@@ -348,6 +351,8 @@ def decide(agreement: Dict[str, Any], number: int, *, by: str, accept: bool, ter
                    or terms_hash(target, agreement["id"]) != target["terms_hash"]):
         raise HTTPException(409, "These are not the terms on record. Reload them and decide again.")
     decided = {**target, "status": ACCEPTED if accept else DECLINED, "decided_by": by, "decided_at": _now()}
+    if accept:   # kept, so a later compare shows what this replaced, whatever day it is read (lead, 2 Nov 2026)
+        decided["replaced_versions"] = _superseded(agreement, number, target["effective_from"], _today(today))
     return {**agreement, "versions": _replace(agreement["versions"], "number", decided)}
 
 
