@@ -93,10 +93,12 @@ def message_visibility_clause(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     role = role_of(user)
     unaddressed = {"to_user_id": {"$in": [None, ""]}, "to_role": {"$in": [None, ""]}}
     notice = dict(unaddressed) if is_barn_staff(user) else {**unaddressed, "visibility": {"$nin": ["staff_only", "internal", "provider"]}}
-    return {"$or": [
-        {"from_user_id": uid}, {"to_user_id": uid}, {"participant_user_ids": uid}, {"guardian_user_ids": uid},
-        {"to_role": role}, notice,
-    ]}
+    named = [{"from_user_id": uid}, {"to_user_id": uid}, {"participant_user_ids": uid}, {"guardian_user_ids": uid}]
+    if user.get("minor_reader"):
+        # Founder C47: a minor reads only what names them (with their guardian attached), never a role or
+        # barn-wide message (core.minor_communication.with_minor_reader marks the reader).
+        return {"$or": named}
+    return {"$or": [*named, {"to_role": role}, notice]}
 
 
 def message_visible_to(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
@@ -107,6 +109,8 @@ def message_visible_to(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     if uid and (row.get("from_user_id") == uid or row.get("to_user_id") == uid
                 or uid in (row.get("participant_user_ids") or []) or uid in (row.get("guardian_user_ids") or [])):
         return True
+    if user.get("minor_reader"):
+        return False
     if row.get("to_role") and row.get("to_role") == role_of(user):
         return True
     if row.get("to_user_id") or row.get("to_role"):

@@ -230,6 +230,14 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
     alone = {str(r.get("user_id")) for r in allowed_resolved if not r.get("guardian_user_ids")}
     held_alone = [uid for uid in recipients if uid in alone]
     recipients = sorted(set(uid for uid in recipients if uid not in alone))
+    # Founder C47: a sender who may not message minors did not pick the child here, so an audience
+    # send reaches the minor's guardians (already added by the rule) instead of the minor.
+    from core import minor_sender_policy
+    minor_ids = {str(r.get("user_id")) for r in allowed_resolved}
+    through_guardians = []
+    if minor_ids & set(recipients) and not await minor_sender_policy.may_message_minors(db, barn_id, user):
+        through_guardians = [uid for uid in recipients if uid in minor_ids]
+        recipients = [uid for uid in recipients if uid not in minor_ids]
     names = {row["id"]: row.get("full_name") or "" for row in await db.users.find(
         {"id": {"$in": recipients}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(recipients) or 1)}
     return {
@@ -238,7 +246,8 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
         "recipients": [{"user_id": uid, "name": names.get(uid, "")} for uid in recipients],
         "not_eligible_user_ids": not_eligible,
         "minor_rule": {"held": len(policy.get("held_from_user_ids") or []) + len(held_alone),
-                       "guardian_copies": len(policy.get("guardian_copies_added") or [])},
+                       "guardian_copies": len(policy.get("guardian_copies_added") or []),
+                       "through_guardians": len(through_guardians)},
         "held_by_guardian_restriction": len(restricted_ids),
         "channels": list(CHANNELS),
         "held_channels": list(HELD_CHANNELS),

@@ -1738,8 +1738,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.get("/messages")
     async def list_messages(user=Depends(get_current_user)):
         # Audit finding 2 (2 Oct 2026): the inbox was the barn's every message.
+        from core.minor_communication import with_minor_reader
+        user = await with_minor_reader(db, user)   # founder C47: a minor reads only what names them
         rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
-        return message_corrections.annotate(user, rows, [message_response_projection(row) for row in rows])
+        return message_corrections.annotate(user, rows, [message_response_projection(row, viewer_id=user.get('id')) for row in rows])
 
     @router.get("/messages/recipient-contexts")
     async def message_recipient_contexts(q: Optional[str] = None, user=Depends(get_current_user)):
@@ -1847,7 +1849,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """A short-lived signed read for anyone who can read the message."""
         from storage import get_provider
         message = await db.messages.find_one(barn_filter(user, {"id": message_id}), {"_id": 0})
-        if not message or not barn_scope.message_visible_to(user, message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
+        from core.minor_communication import with_minor_reader
+        if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
             raise HTTPException(404, "Attachment not found")
         row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded"}, {"_id": 0})
         if not row:

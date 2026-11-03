@@ -134,6 +134,25 @@ async def refuse_no_eligible(db, user: Dict[str, Any], request: Optional[Request
     raise HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
 
 
+async def require_sender_for_minors(db, actor: Dict[str, Any], doc: Dict[str, Any], request: Optional[Request]) -> None:
+    """Founder C47: a message naming a minor as a recipient comes only from a
+    trainer, or barn management who runs a training program, in the barn it is
+    sent in (core/minor_sender_policy.py). Checked before the guardian gates."""
+    from core.minor_communication import _clean_ids, resolve_minor_recipients
+    from core import minor_sender_policy
+    from core.tenancy import resolve_barn_id
+    named = set(_clean_ids(doc.get("participant_user_ids")))
+    if str(doc.get("to_user_id") or "").strip():
+        named.add(str(doc["to_user_id"]).strip())
+    named.discard(str(actor.get("id") or ""))
+    if not named:
+        return
+    barn = resolve_barn_id(actor)
+    resolved = await resolve_minor_recipients(db, barn_id=barn, user_ids=sorted(named))
+    await minor_sender_policy.require_may_message(db, barn_id=barn, user=actor,
+                                                  minors=minor_sender_policy.minors_among(resolved, actor.get("id")), request=request)
+
+
 async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request: Optional[Request], *,
                           new_id, barn_id: Optional[str] = None) -> Dict[str, Any]:
     """The one send path: gates, recipient rules, delivery record, insert.
@@ -141,6 +160,7 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     provider writing about a horse in the horse's barn); the gates then see
     the sender in that barn's context."""
     actor = {**user, "barn_id": barn_id} if barn_id else user
+    await require_sender_for_minors(db, actor, doc, request)
     gate = await message_minor_communication_gate(db=db, actor_user=actor, message=doc)
     if gate["decision"] != "allow":
         await audit.record(
@@ -230,7 +250,7 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         await message_notices.emit(db, doc, user, audience=audience)
     except Exception:
         logger.exception("message notice not queued for %s", doc["id"])
-    return message_response_projection(doc)
+    return message_response_projection(doc, viewer_id=user.get('id'))
 
 
 async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict[str, Any]:
@@ -239,7 +259,8 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict
     acknowledged by the sender."""
     row = await db.messages.find_one({"id": message_id, "barn_id": user.get("barn_id")}, {"_id": 0})
     from core.barn_scope import message_visible_to
-    if not row or not message_visible_to(user, row):  # audit finding 2
+    from core.minor_communication import with_minor_reader
+    if not row or not message_visible_to(await with_minor_reader(db, user), row):  # audit finding 2; C47
         raise HTTPException(404, "Message not found")
     if row.get("from_user_id") == user.get("id"):
         raise HTTPException(409, "You sent this message")
@@ -248,7 +269,7 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict
     # current one. Rows never corrected behave as before (version 1).
     version = row.get("correction_version") if isinstance(row.get("correction_version"), int) else 1
     if any(r.get("user_id") == user.get("id") and (r.get("version") or 1) >= version for r in (row.get("read_by") or [])):
-        return message_response_projection(row)
+        return message_response_projection(row, viewer_id=user.get('id'))
     entry = {"user_id": user.get("id"), "name": user.get("full_name") or user.get("email"), "role": user.get("role"), "at": _now_iso()}
     if version > 1:
         entry["version"] = version
@@ -259,7 +280,7 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict
         {"id": message_id, "correction_version": row.get("correction_version") if version > 1 else {"$in": [None, 1]}}, update)
     if result.matched_count != 1:
         raise HTTPException(409, "This message was just corrected. Read the current wording and acknowledge again.")
-    return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}))
+    return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}), viewer_id=user.get('id'))
 
 
 async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
@@ -313,4 +334,4 @@ async def list_provider_messages(db, user: Dict[str, Any], *, horse_id: Optional
     if horse_id:
         query["horse_id"] = horse_id
     rows = await db.messages.find(query, {"_id": 0}).sort("created_at", -1).to_list(max(1, min(int(limit or 200), 500)))
-    return [message_response_projection(r) for r in rows]
+    return [message_response_projection(r, viewer_id=user.get('id')) for r in rows]
