@@ -74,7 +74,8 @@ const detailsFor = (ev) => {
 
 // FF-06-R003: when the care happened (the server's happened_at; older responses carry occurred_at only).
 const happened = (ev) => {
-  const value = ev.happened_at || ev.occurred_at;
+  if (ev.time_known === false) return null;   // the server could not read it: never guessed from occurred_at here
+  const value = ev.time_known === undefined ? ev.occurred_at : ev.happened_at;
   if (typeof value !== "string" || !value) return null;   // new Date(null) would be 1970, never a real time
   const t = new Date(value);
   return Number.isFinite(t.getTime()) ? t : null;

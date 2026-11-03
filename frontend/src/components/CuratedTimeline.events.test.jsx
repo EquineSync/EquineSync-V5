@@ -40,3 +40,12 @@ test('FF-06-R003: items group by when they happened, and one with no recorded ti
   // The late-recorded item sits on the day it happened (30 Oct), not the day it was entered.
   expect(screen.getByText('Hay recorded late completed').closest('section')).not.toHaveTextContent('Time not recorded');
 });
+
+
+test('FF-06-R003: a time the server could not read is never guessed from occurred_at on the screen',async()=>{
+  api.get.mockResolvedValue({data:{items:[
+    {...ev('naive','task.created','feed',{title:'No offset'}),occurred_at:'2026-11-02T09:00:00',happened_at:null,entered_at:null,time_known:false},
+  ]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  expect(await screen.findByTestId('timeline-time-not-recorded')).toHaveTextContent('No offset scheduled');
+});
