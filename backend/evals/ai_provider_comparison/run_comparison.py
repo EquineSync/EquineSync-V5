@@ -34,7 +34,7 @@ from services.ai_usage_estimator import IMAGE_DETAIL  # the app's own image deta
 
 RUNS = HERE / "runs"
 # Outside any checkout, so a fresh worktree cannot reset the whole-task total. LEDGER_PATH overrides.
-LEDGER = Path(os.environ.get("LEDGER_PATH", Path.home() / ".equinesync-evals" / "ai_provider_comparison_spend.json"))
+LEDGER = Path(os.environ.get("LEDGER_PATH", Path.home() / ".EquineSync-evals" / "ai_provider_comparison_spend.json"))
 PRICES = json.loads((HERE / "prices.json").read_text())
 
 # The model under test in each arm. "today" is the app as configured; the rest change one thing each.

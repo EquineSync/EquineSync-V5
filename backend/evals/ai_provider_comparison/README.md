@@ -71,7 +71,7 @@ python3 report.py runs/<scored run>
 
 Use `OPENAI_KEY_REF`, `ANTHROPIC_KEY_REF` or `ANTHROPIC_WORKSPACE_REF` to point elsewhere.
 
-**Spend cap.** Each run prints its estimate and won't start if the estimate plus earlier spend would pass the cap. The cap is US$15 for the whole task unless `--cap` raises it, which needs the lead's OK. Ctrl-C stops new calls. The running total lives outside any checkout, so a fresh worktree can't reset it: `~/.equinesync-evals/ai_provider_comparison_spend.json`, or `LEDGER_PATH`. It is written atomically, under a lock shared by every process. Set provider-side limits as well: the Anthropic workspace spend limit, and an OpenAI project budget.
+**Spend cap.** Each run prints its estimate and won't start if the estimate plus earlier spend would pass the cap. The cap is US$15 for the whole task unless `--cap` raises it, which needs the lead's OK. Ctrl-C stops new calls. The running total lives outside any checkout, so a fresh worktree can't reset it: `~/.EquineSync-evals/ai_provider_comparison_spend.json`, or `LEDGER_PATH`. It is written atomically, under a lock shared by every process. Set provider-side limits as well: the Anthropic workspace spend limit, and an OpenAI project budget.
 
 ## Scoring
 
