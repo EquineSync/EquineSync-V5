@@ -68,7 +68,7 @@ def view(ride: Dict[str, Any]) -> Dict[str, Any]:
     return {k: ride.get(k) for k in ("id", "horse_id", "lease_id", "rider_user_id", "start_time", "duration_min", "note",
                                      "status", "short_notice", "notice_hours_required", "created_by_user_id",
                                      "created_at", "updated_at", "cancelled_at", "cancelled_inside_notice",
-                                     "outcome_at")}
+                                     "cancelled_reason", "outcome_at")}
 
 
 def over_rolling_limit(starts: List[datetime], new_start: datetime, limit: int) -> bool:

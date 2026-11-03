@@ -10,6 +10,8 @@ import { StatusPill } from "./Primitives";
 
 const STATUS_TONE = { planned: "success", ridden: "neutral", not_ridden: "neutral", cancelled: "neutral" };
 const STATUS_LABEL = { planned: "planned", ridden: "ridden", not_ridden: "not ridden", cancelled: "cancelled" };
+// Why a ride was cancelled, when it was not the rider's own choice: a lease that ended is never a late cancel.
+const CANCEL_REASON = { lease_ended: "Cancelled: the lease ended" };
 
 const detailText = (err, fallback) => {
   const detail = err?.response?.data?.detail;
@@ -100,7 +102,9 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
           <span>{fmtWhen(ride.start_time)} · {ride.duration_min} min{ride.note ? ` · ${ride.note}` : ""}</span>
           <span className="flex items-center gap-2">
             {ride.short_notice && <StatusPill tone="warning">short notice</StatusPill>}
-            <StatusPill tone={STATUS_TONE[ride.status] || "neutral"}>{STATUS_LABEL[ride.status] || ride.status}</StatusPill>
+            <StatusPill tone={STATUS_TONE[ride.status] || "neutral"}>
+              {(ride.status === "cancelled" && CANCEL_REASON[ride.cancelled_reason]) || STATUS_LABEL[ride.status] || ride.status}
+            </StatusPill>
           </span>
         </div>
         {canChange && ride.status === "planned" && (

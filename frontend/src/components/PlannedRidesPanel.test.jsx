@@ -105,3 +105,15 @@ test("a failed load says so instead of showing an empty list", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
   expect(screen.queryByText("No rides planned yet.")).not.toBeInTheDocument();
 });
+
+test("a ride the lease's end cancelled says so, not just cancelled", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner" };
+  const ended = { ...upcoming, id: "pr_9", status: "cancelled", cancelled_reason: "lease_ended", short_notice: false };
+  const own = { ...upcoming, id: "pr_8", status: "cancelled", cancelled_reason: null, short_notice: false };
+  listing([ended, own], false);
+  render(<PlannedRidesPanel horseId="h1" />);
+  await userEvent.click(await screen.findByText(/Earlier and cancelled rides/));
+  expect(screen.getByTestId("planned-ride-pr_9")).toHaveTextContent("Cancelled: the lease ended");
+  expect(screen.getByTestId("planned-ride-pr_8")).not.toHaveTextContent("the lease ended");
+  expect(screen.getByTestId("planned-ride-pr_8")).toHaveTextContent("cancelled");
+});
