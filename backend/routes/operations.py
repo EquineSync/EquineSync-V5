@@ -2484,9 +2484,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # what the proposal binds, so a proposal the lease would refuse never shows as ready to apply.
         from core import lesson_leases
         lease = await lesson_leases.lesson_refusal(db, lesson, start_time=f"{arena_data['date']}T{arena_data['start_time']}")
-        if lease:
+        result["version_material"] = {"rider": rider, **result["version_material"]}
+        if lease:  # bound only when the lease refuses, so a proposal reviewed with no lease limit keeps its version
             result["blockers"] = [*result["blockers"], lease["code"]]
-        result["version_material"] = {"rider": rider, **result["version_material"], "lease": (lease or {}).get("code")}
+            result["version_material"]["lease"] = lease["code"]
         return result
 
     from routes.schedule_change_proposals import build_router as schedule_proposals_router
