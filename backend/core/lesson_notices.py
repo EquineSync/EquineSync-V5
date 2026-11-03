@@ -40,6 +40,27 @@ OPS = ("booked", "cancelled", "completed", "stopped", "updated")   # "updated": 
 DELIVERIES = "lesson_notice_deliveries"
 
 
+def on() -> bool:
+    """``TRAINING_FEATURES`` names ``lesson_notices`` (lead, 3 Nov: lessons are live, so notices start dormant). With
+    it off nothing is owed, written or sent, and every lesson write is as it was."""
+    from core import training_features
+    return training_features.enabled(training_features.LESSON_NOTICES)
+
+
+def with_owed(update: Dict[str, Any], op: str, ref: str, by: Optional[str]) -> Dict[str, Any]:
+    """An operation's own lesson update with what it owes pushed on, or the update unchanged while notices are off."""
+    if not on():
+        return update
+    return {**update, "$push": {**update.get("$push", {}), "notice_outbox": entry(op, ref, by)}}
+
+
+async def reopen_set(db, lesson: Dict[str, Any], by: Optional[str], session=None) -> Dict[str, Any]:
+    """The undo's own $set fields for notices (none while notices are off)."""
+    if not on():
+        return {}
+    return {"notice_outbox": reopen_outbox(lesson, by, await completion_told(db, lesson, session)), "completion_notice_ref": None}
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -76,7 +97,10 @@ def reopen_outbox(lesson: Dict[str, Any], by: Optional[str], told: Optional[Dict
 
 
 async def deliver_safely(db, lesson_id: str, barn_id: Optional[str]) -> Dict[str, int]:
-    """deliver after an effect committed: a notice failure never fails the request (what is owed stays owed)."""
+    """deliver after an effect committed: a notice failure never fails the request (what is owed stays owed). Nothing
+    is sent while notices are off."""
+    if not on():
+        return {}
     try:
         return await deliver(db, lesson_id, barn_id) if lesson_id and barn_id else {}
     except Exception:
@@ -261,6 +285,8 @@ async def deliver_stop(db, stop_id: str, barn_id: str) -> Dict[str, int]:
     from core.barn_scope import BARN_MANAGEMENT_ROLES
     from core.hlc_notices import barn_management_ids
     counts = {"sent": 0, "failed": 0}
+    if not on():
+        return counts
     stop = await db.safety_stops.find_one({"id": stop_id, "barn_id": barn_id, STOP_OWED: True}, {"_id": 0})
     if not stop:
         return counts

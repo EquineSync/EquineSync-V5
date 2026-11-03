@@ -932,7 +932,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["guardian_guard_policy_version"] = "lesson-ready-v1"
         doc["guardian_guard_state_token"] = gate.get("state_token")
         from core import lesson_notices
-        doc["notice_outbox"] = [lesson_notices.entry("booked", doc["id"], user.get("id"))]  # C52: owed with the insert
+        if lesson_notices.on():  # C52: owed with the insert (TRAINING_FEATURES=lesson_notices)
+            doc["notice_outbox"] = [lesson_notices.entry("booked", doc["id"], user.get("id"))]
         return doc
 
     @router.post("/lessons/{lesson_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
@@ -963,7 +964,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "cancel_request": op_identity.stamp(op, user) or None,
             "updated_at": now,
         }
-        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates, "$push": {"notice_outbox": lesson_notices.entry("cancelled", lesson_id, user["id"])}}))
+        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update(lesson_notices.with_owed({"$set": updates}, "cancelled", lesson_id, user["id"])))
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
@@ -1018,10 +1019,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 await db.safety_stops.insert_one(dict(stop), session=session)
                 await db.lessons.update_one(
                     {**scope, "completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}},
-                    {"$set": {"status": "cancelled", "cancelled": True, "cancelled_at": now,
+                    lesson_notices.with_owed({"$set": {"status": "cancelled", "cancelled": True, "cancelled_at": now,
                               "cancelled_by_user_id": user["id"], "cancel_reason": f"Safety stop: {reason[:480]}",
-                              "safety_stop": True, "safety_stop_id": stop["id"], "updated_at": now},
-                     "$push": {"notice_outbox": lesson_notices.entry("stopped", stop["id"], user["id"])}},
+                              "safety_stop": True, "safety_stop_id": stop["id"], "updated_at": now}},
+                                             "stopped", stop["id"], user["id"]),
                     session=session)
                 # The training event commits with the stop, so a stop never lacks it (as completion records its own).
                 await db.lesson_training_events.insert_one({
@@ -1077,7 +1078,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         }
         stamp_barn(user, stop)
         from core import lesson_notices
-        stop[lesson_notices.STOP_OWED] = True  # C52: barn management is told of every stop raised
+        if lesson_notices.on():  # C52: barn management is told of every stop raised
+            stop[lesson_notices.STOP_OWED] = True
         await _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now)  # records its training event too
         await audit.record(
             action="safety_stop.raised", user=user, request=request,
@@ -1290,7 +1292,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await coverage.bind_authority(db,user,existing,session)
             updates = {"completed": True, "completed_at": completed_at,
                 "completed_by_user_id": user["id"], "complete_request": op_identity.stamp(op, user) or None, "updated_at": now,
-                "completion_notice_ref": event_id}  # whom this completion told is found by it (lesson_notices.completion_told)
+                # whom this completion told is found by it (lesson_notices.completion_told); notices on only
+                **({"completion_notice_ref": event_id} if lesson_notices.on() else {})}
             if body.notes:
                 updates["completion_notes"] = body.notes[:2000]
             metadata = {}
@@ -1319,7 +1322,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     package_allocation_state="completed", lesson_credits_remaining=remaining)
             changed = await db.lessons.update_one({**current_scope, **{key: existing[key] if key in existing else {"$exists": False}
                 for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}},
-                proven_update({"$set": updates, "$push": {"notice_outbox": lesson_notices.entry("completed", event_id, user["id"])}}),
+                proven_update(lesson_notices.with_owed({"$set": updates}, "completed", event_id, user["id"])),
                 session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
@@ -1537,9 +1540,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "package_credit_purchase_id":None,"package_credit_event_id":None,"package_allocation_state":None,
                 "package_allocation_reason":None,"lesson_credits_remaining":None,"reopened_at":now,"reopened_by_user_id":user["id"],
                 "reopen_reason":(body.reason or "")[:500] or None,"reopen_request":op_identity.stamp(op,user) or None,"updated_at":now,
-                "notice_outbox":lesson_notices.reopen_outbox(existing,user["id"],
-                                                             await lesson_notices.completion_told(db,existing,session)),
-                "completion_notice_ref":None}  # C52/D5: a correction only to those told of this completion
+                **(await lesson_notices.reopen_set(db,existing,user["id"],session))}  # C52/D5: a correction only to those told
             changed=await db.lessons.update_one({**scope,"completed":True,"completed_at":existing.get("completed_at"),
                 "updated_at":existing["updated_at"] if "updated_at" in existing else {"$exists":False}},proven_update({"$set":updates}),session=session)
             if changed.matched_count!=1:

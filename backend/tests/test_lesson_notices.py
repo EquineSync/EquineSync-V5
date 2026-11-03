@@ -8,10 +8,46 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
 from test_lesson_booking_requests import BARN, db, h, ok  # noqa: F401 (db is the shared fixture)
 
 START = (datetime.now(timezone.utc) + timedelta(days=5)).replace(hour=10, minute=0, second=0, microsecond=0).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def _notices_on(db, monkeypatch):
+    """Lesson notices are dormant until TRAINING_FEATURES names lesson_notices (lead, 3 Nov); after the db fixture's own
+    switch, so both are named."""
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,lesson_notices")
+
+
+NOTICE_FIELDS = {"notice_outbox", "notice_deliveries", "completion_notice_ref"}
+
+
+def test_with_notices_off_nothing_is_owed_written_or_sent(client, db, monkeypatch):
+    """The switch off (the production default): every lesson write is as it was, and no notice exists anywhere."""
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons")
+    db.horses.insert_one({"id": "h_off", "barn_id": BARN, "name": "Comet", "status": "active"})
+    lesson = _book(client, user="manager_br", horse_id="h_off")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("manager_br"), json={}))
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("manager_br"), json={}))
+    other = _book(client, user="manager_br")
+    held = _book(client, user="manager_br")
+    db.lessons.update_one({"id": held["id"]}, {"$set": {"notice_outbox": [  # owed while notices were on, then switched off
+        {"op": "booked", "ref": held["id"], "by": "manager_br", "at": START}]}})
+    ok(client.post(f"/api/lessons/{held['id']}/cancel", headers=h("manager_br"), json={"reason": "Weather"}))
+    ok(client.post(f"/api/lessons/{other['id']}/cancel", headers=h("manager_br"), json={"reason": "Weather"}))
+    stop = ok(client.post(f"/api/lessons/{lesson['id']}/safety-stop", headers=h("trainer_br"),
+                          json={"subject": "horse", "reason": "Lame"}))
+    for lid in (lesson["id"], other["id"]):
+        assert not NOTICE_FIELDS & set(db.lessons.find_one({"id": lid}))
+    # what was owed before the switch went off is neither sent nor changed, and nothing new joins it
+    assert [o["op"] for o in db.lessons.find_one({"id": held["id"]})["notice_outbox"]] == ["booked"]
+    assert "management_notice_owed" not in db.safety_stops.find_one({"id": stop["id"]})
+    assert db.notifications.count_documents({}) == 0 and db.lesson_notice_deliveries.count_documents({}) == 0
+    assert _staff(client, lesson["id"])["outcome"]["notice"] == "not_sent"
 
 
 def _consent(db):
