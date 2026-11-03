@@ -560,3 +560,63 @@ async def inbox(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
                  if (out := await _row_for(db, barn_id, user, row, horses.get(row["horse_id"]), memo))["can_decide"]]
     mine = [await _row_for(db, barn_id, user, row, horses.get(row["horse_id"]), memo) for row in own]
     return {"to_decide": to_decide, "mine": mine, "truncated": len(rows) == 500}
+
+
+# --- C73: each owner told once that the barn holds standing care authority by default ------------
+# Founder via the lead, 3 Nov 11:33Z: "Yes" to (a): existing horses start with the barn holding standing care
+# authority; each owner is told once and can withdraw it.
+
+C73_NOTICES = "facility_care_authority_notices"
+
+
+async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
+    """Tell each horse's owner side, once, that the barn holds standing care authority over the horse's turnout
+    time because they have not chosen, and where to change it. A horse whose owner side has chosen (a recorded
+    choice) is never told; nor an archived horse. A horse with no one to tell is left for a later sweep (an owner
+    may be linked later). One marker per horse, claimed before the notice, so two workers cannot both send it.
+    No-op unless the switches are on and the default is granted. Returns counts."""
+    counts = {"told": 0, "no_owner": 0}
+    if not enabled() or not EXISTING_HORSES_START_GRANTED:
+        return counts
+    from pymongo.errors import DuplicateKeyError
+    await db[C73_NOTICES].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name="c73_notice_once")
+    cursor = db.horses.find({"archived_at": {"$exists": False}}, {"_id": 0}).sort("id", 1)
+    batch: List[Dict[str, Any]] = []
+
+    async def run(horses: List[Dict[str, Any]]) -> bool:
+        keys = [{"barn_id": h.get("barn_id"), "horse_id": h.get("id")} for h in horses]
+        chosen = {(r["barn_id"], r["horse_id"]) async for r in db[AUTHORITY].find({"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1})}
+        told = {(r["barn_id"], r["horse_id"]) async for r in db[C73_NOTICES].find({"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1})}
+        for horse in horses:
+            key = (horse.get("barn_id"), horse.get("id"))
+            if not all(key) or key in chosen or key in told:
+                continue
+            people = await owner_side_recipients(db, key[0], horse)
+            if not people:
+                counts["no_owner"] += 1
+                continue
+            try:
+                await db[C73_NOTICES].insert_one({"barn_id": key[0], "horse_id": key[1], "told_user_ids": people,
+                                                  "told_at": _now()})
+            except DuplicateKeyError:
+                continue  # another worker told them
+            name = horse.get("name") or "your horse"
+            await _notify(db, people, event_id=f"c73:{key[1]}", event_type="turnout.facility_authority_default",
+                          link=f"/horses/{key[1]}", title=f"The barn can set {name}'s turnout time",
+                          summary=(f"Until you choose, the barn can change {name}'s turnout time (day or night) without "
+                                   "asking you first, and tells you each time. You can change this on the horse's page."))
+            counts["told"] += 1
+            if counts["told"] >= limit:
+                return False
+        return True
+
+    async for horse in cursor:
+        batch.append(horse)
+        if len(batch) == 200:
+            if not await run(batch):
+                return counts
+            batch = []
+    if batch:
+        await run(batch)
+    return counts
+

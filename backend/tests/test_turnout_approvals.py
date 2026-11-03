@@ -525,3 +525,67 @@ def test_a_request_for_an_unregistered_target_is_decided_by_no_one(client, db, o
     db.turnout_change_requests.update_one({"id": req["id"]}, {"$set": {"target": "gone"}})
     assert decide(client, req).status_code == 403
     assert client.get(f"{ROOT}/turnout-requests", headers=h("owner_o")).json()["to_decide"] == []
+
+
+# --- C73: each owner told once (founder via the lead, 3 Nov 11:33Z) ---
+
+def _sweep(db, **kw):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import turnout_approvals
+
+    async def run():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await turnout_approvals.c73_notice_sweep(motor[db.name], **kw)
+        finally:
+            motor.close()
+    return asyncio.run(run())
+
+
+def test_c73_notice_waits_for_the_switches(client, db):
+    assert _sweep(db) == {"told": 0, "no_owner": 0}
+    assert db.notifications.count_documents({"event_type": "turnout.facility_authority_default"}) == 0
+
+
+def test_c73_each_owner_is_told_once_where_they_have_not_chosen(client, db, on):
+    db.horses.insert_many([{"id": "h_bo", "barn_id": BARN, "name": "Bo", "owner_id": "owner_o"},
+                           {"id": "h_old", "barn_id": BARN, "name": "Old", "owner_id": "owner_o",
+                            "archived_at": "2026-11-01T00:00:00+00:00"}])
+    client.put(f"{ROOT}/horses/h_bo/facility-care", headers=h("owner_o"), json={"granted": True, "version": 0})  # chose
+    assert _sweep(db)["told"] == 1
+    told = list(db.notifications.find({"event_type": "turnout.facility_authority_default"}))
+    assert [(n["user_id"], n["link"]) for n in told] == [("owner_o", "/horses/h_ace")]
+    assert "change this on the horse's page" in told[0]["summary"]
+    assert _sweep(db)["told"] == 0                                                     # once
+    assert db.notifications.count_documents({"event_type": "turnout.facility_authority_default"}) == 1
+
+
+def test_c73_a_minor_owners_guardian_is_told(client, db, on, monkeypatch):
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": "owner_o", "guardian_user_ids": ["parent_p"]}] if "owner_o" in list(user_ids) else []
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+    _sweep(db)
+    assert notices(db, "parent_p", "turnout.facility_authority_default") == 1
+    assert notices(db, "owner_o", "turnout.facility_authority_default") == 0
+
+
+def test_c73_nothing_is_said_when_the_default_is_not_granted(client, db, on, monkeypatch):
+    from core import turnout_approvals
+    monkeypatch.setattr(turnout_approvals, "EXISTING_HORSES_START_GRANTED", False)
+    assert _sweep(db)["told"] == 0
+
+
+def test_c73_a_horse_with_no_one_to_tell_waits_for_an_owner(client, db, on):
+    db.horses.update_one({"id": "h_ace"}, {"$unset": {"owner_id": ""}})
+    assert _sweep(db) == {"told": 0, "no_owner": 1}
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "owner_o"}})
+    assert _sweep(db)["told"] == 1
+
+
+def test_c73_a_sweep_tells_at_most_its_limit(client, db, on):
+    db.horses.insert_many([{"id": f"h_{i}", "barn_id": BARN, "name": f"H{i}", "owner_id": "owner_o"} for i in range(3)])
+    assert _sweep(db, limit=2)["told"] == 2
+    assert _sweep(db, limit=2)["told"] == 2                                            # the rest, next time
+    assert db.facility_care_authority_notices.count_documents({}) == 4

@@ -634,6 +634,24 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_package_credit_expiry_loop())
 
+        # C73 (founder 3 Nov): each owner is told once that the barn holds standing care authority over the
+        # horse's turnout time until they choose; a no-op unless the C72 turnout switches are on.
+        async def _c73_owner_notice_loop():
+            await asyncio.sleep(15 * 60)
+            while True:
+                try:
+                    from core.turnout_approvals import c73_notice_sweep
+                    c73_counts = await c73_notice_sweep(db)
+                    if c73_counts.get("told"):
+                        logger.info("C73 owner notice sweep: %s", c73_counts)
+                except Exception:
+                    logger.exception("C73 owner notice sweep failed")
+                    runtime_state.mark_job_failure("facility_authority_notice")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_C73_OWNER_NOTICE", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_c73_owner_notice_loop())
+
         # FF-34-R006: reminders on days 1, 4 and 10 after a failed barn-invoice payment
         # (Finance's payment_recovery); a no-op unless FINANCE_FEATURES names payment_recovery.
         async def _payment_recovery_loop():
