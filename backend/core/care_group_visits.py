@@ -455,13 +455,19 @@ async def _keep_planned(db, user: Dict[str, Any], fresh: Dict[str, Any], request
                                                 "withdrew": withdrawn})}
     if not any(r.get("request_id") == request_id for r in requests):
         push["requests"] = entry
-    result = await db[COLLECTION].update_one(
-        {"id": fresh["id"], "request_id": fresh.get("request_id"), "visit_id": None},
+    result = await db[COLLECTION].update_one(   # the status too, so the history names the status it overwrote
+        {"id": fresh["id"], "request_id": fresh.get("request_id"), "visit_id": None, "status": fresh.get("status")},
         {"$set": {"status": SENT, "send_version": n, "request_id": request_id, "visit_id": state["visit_id"],
                   "resend_needed": False, "held_changes_not_sent": _resend_needed(after)},
          "$inc": {"version": 1}, "$push": push})
     if result.matched_count != 1:
         return False
+    # Held changes are judged against the row as stored now (an edit may have landed after it was read); once the
+    # visit is kept the roster and fields are frozen, so one read settles it.
+    kept = await db[COLLECTION].find_one({"id": fresh["id"]}, {"_id": 0})
+    held = {"checked": entry.get("checked"), "fields": entry.get("fields")} != _snapshot(kept)
+    await db[COLLECTION].update_one({"id": fresh["id"], "request_id": request_id, "visit_id": state["visit_id"]},
+                                    {"$set": {"held_changes_not_sent": held}})
     await _mark_withdrawn(db, fresh["id"], withdrawn, _now().isoformat())
     # Only this send's own reservation is cleared: another send's stays, so it finds this visit and backs off.
     await _clear_pending(db, fresh["id"], n)
@@ -471,11 +477,11 @@ async def _keep_planned(db, user: Dict[str, Any], fresh: Dict[str, Any], request
 async def _take_back_own(db, user: Dict[str, Any], barn_id: str, gid: str, request_id: str, n: int,
                          entry: Dict[str, Any], *, other_planned: Optional[Dict[str, Any]] = None) -> None:
     """Take back the request this send made, then refuse the send. When the provider planned it in the moment before
-    the withdraw, its visit stands: it is kept on the group (``_keep_planned``, written over the row as read, again
-    until it holds) unless another request of this group is planned too (``other_planned``, or the group's own
-    request found planned); one group cannot hold both, so the second visit is written to the history for
-    management to take up with the provider. A request another send recorded meanwhile that is still open is
-    withdrawn in the same write that keeps this one."""
+    the withdraw, its visit stands: it is kept on the group (``_keep_planned``, written while the group still holds
+    the request it was read with, read again until it holds) unless another request of this group is planned too
+    (``other_planned``, or the group's own request found planned); one group cannot hold both, so the second visit
+    is written to the history for management to take up with the provider. A request another send recorded
+    meanwhile that is still open is withdrawn first and marked right after the keep."""
     planned = await _take_back(db, user, request_id)
     if planned and not other_planned:
         for _ in range(5):

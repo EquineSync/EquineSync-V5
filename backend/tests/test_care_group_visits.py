@@ -789,6 +789,19 @@ def test_keeping_a_planned_request_never_writes_over_another_sends_request(on, d
     run(db, steps)
 
 
+def test_a_kept_planned_visit_names_an_edit_that_landed_after_it_was_read(on, db):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="heldedit")
+        stale = await mdb.care_group_visits.find_one({"id": gid}, {"_id": 0})
+        entry = {"version": 1, "request_id": "pvr_k", "horse_ids": ["gv-h1"], **gv._snapshot(stale)}
+        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h2", json={})   # lands after the read
+        assert await gv._keep_planned(mdb, MGR, stale, "pvr_k", 1, entry, {"visit_id": "pvisit_k"}) is True
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["held_changes_not_sent"] is True and row["resend_needed"] is False
+        assert row["history"][-1]["before"] == {"status": "draft"}
+    run(db, steps)
+
+
 def test_two_planned_requests_for_one_group_keep_the_first_and_name_the_second(on, db):
     async def steps(as_, mdb):
         from core import provider_visit_requests as pvr
