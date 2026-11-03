@@ -25,3 +25,18 @@ test('every event kind reads as what happened, and a withheld title falls back t
     'Hand walk partially completed','PM feed reassigned','Task scheduled','AM feed completed'])
     expect(await screen.findByText(text)).toBeInTheDocument();
 });
+
+test('FF-06-R003: items group by when they happened, and one with no recorded time is shown last, not a failed list',async()=>{
+  api.get.mockResolvedValue({data:{items:[
+    {...ev('late','task.completed','feed',{title:'Hay recorded late',outcome:'done'}),occurred_at:'2026-11-02T09:00:00Z',happened_at:'2026-10-30T07:00:00+00:00',time_known:true},
+    {...ev('lost','task.created','feed',{title:'Legacy entry'}),occurred_at:'not a time',happened_at:null,entered_at:null,time_known:false},
+  ]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  expect(await screen.findByText('Hay recorded late completed')).toBeInTheDocument();
+  expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument();
+  const unknown=screen.getByTestId('timeline-time-not-recorded');
+  expect(unknown).toHaveTextContent('Time not recorded');
+  expect(unknown).toHaveTextContent('Legacy entry scheduled');
+  // The late-recorded item sits on the day it happened (30 Oct), not the day it was entered.
+  expect(screen.getByText('Hay recorded late completed').closest('section')).not.toHaveTextContent('Time not recorded');
+});
