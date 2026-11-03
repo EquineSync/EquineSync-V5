@@ -909,7 +909,8 @@ def test_production_is_its_one_pinned_database_on_a_non_loopback_host():
     for url in ("mongodb://localhost:27017/", "mongodb://127.0.0.1/", "mongodb://[::1]/", "mongodb://0.0.0.0/",
                 "mongodb://127.1/", "mongodb://localhost./", "mongodb://2130706433/", "mongodb://0x7f000001/",
                 "mongodb://ip6-localhost/", "mongodb://[::ffff:127.0.0.1]/", "mongodb+srv://localhost/",
-                "mongodb://%2Ftmp%2Fmongodb-27017.sock/", "mongodb://203.0.113.5,127.0.0.1/"):
+                "mongodb://%2Ftmp%2Fmongodb-27017.sock/", "mongodb://203.0.113.5,127.0.0.1/",
+                "mongodb://[fe80::1%25lo0]:27017/", "mongodb://[fe80::1]:27017/", "mongodb+srv://LOCALHOST.:27017/"):
         assert cli.refusal("production", good, {"MONGO_URL": url, "DB_NAME": good}) == \
             "production runs never use a loopback MongoDB", url
     assert "does not match" in cli.refusal("production", "equinesync_staging", {**remote, "DB_NAME": good})

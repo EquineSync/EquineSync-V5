@@ -52,11 +52,13 @@ SRV = "srv:"   # a DNS seed list's host, judged by its name alone (never looked 
 
 def _loopback_address(text: str) -> bool:
     import ipaddress
+    if "%" in text:   # a zone id names an interface on this machine (fe80::1%lo0)
+        return True
     try:
-        address = ipaddress.ip_address(text.split("%")[0])
+        address = ipaddress.ip_address(text)
     except ValueError:
         return False
-    return address.is_loopback or address.is_unspecified or \
+    return address.is_loopback or address.is_unspecified or address.is_link_local or \
         bool(getattr(address, "ipv4_mapped", None) and (address.ipv4_mapped.is_loopback or address.ipv4_mapped.is_unspecified))
 
 
@@ -87,6 +89,7 @@ def _hosts(url: str) -> Optional[set]:
     if url.startswith("mongodb+srv://"):
         rest = url[len("mongodb+srv://"):]
         host = rest.split("/", 1)[0].split("?", 1)[0].rsplit("@", 1)[-1]
+        host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host   # a port, which a seed list never has
         return {SRV + host} if host else None
     from pymongo.uri_parser import parse_uri
     try:
