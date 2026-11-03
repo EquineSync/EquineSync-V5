@@ -48,9 +48,12 @@ async def _rider(db, barn_id: str, rider_id: Any) -> Dict[str, Any]:
     return rider
 
 
-async def _current_horses(db, barn_id: str, horse_ids: List[str]) -> List[Dict[str, Any]]:
-    """The barn's current horses among ``horse_ids``, in the list's order."""
-    rows = await db.horses.find({"id": {"$in": horse_ids}, "barn_id": barn_id}, {"_id": 0}).to_list(LIST_LIMIT)
+async def _current_horses(db, barn_id: str, trainer_user_id: str, horse_ids: List[str]) -> List[Dict[str, Any]]:
+    """The barn's current horses among ``horse_ids``, in the list's order, never one whose owner removed this trainer
+    (core/horse_scope: nothing reveals that such a horse exists to them, nor through their list)."""
+    from core.horse_scope import removed_custodian_exclusion
+    rows = await db.horses.find({"id": {"$in": horse_ids}, "barn_id": barn_id,
+                                 **removed_custodian_exclusion({"id": trainer_user_id})}, {"_id": 0}).to_list(LIST_LIMIT)
     current = {row["id"]: row for row in rows if _current(row)}
     return [{"id": hid, "name": current[hid].get("name")} for hid in horse_ids if hid in current]
 
@@ -68,7 +71,8 @@ async def trainer_read(db, user, rider_id: str) -> Dict[str, Any]:
     trainer_user_id, barn_id = _trainer(user), resolve_barn_id(user)
     rider = await _rider(db, barn_id, rider_id)
     row = await _row(db, barn_id, trainer_user_id, rider["id"])
-    return _trainer_view(rider["id"], row, await _current_horses(db, barn_id, list((row or {}).get("horse_ids") or [])))
+    return _trainer_view(rider["id"], row, await _current_horses(db, barn_id, trainer_user_id,
+                                                                list((row or {}).get("horse_ids") or [])))
 
 
 async def trainer_set(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -83,7 +87,7 @@ async def trainer_set(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str
     if type(version) is not int or version < 0:
         raise HTTPException(422, "version must be the version you read.")
     horse_ids = list(dict.fromkeys(horse_ids))
-    horses = await _current_horses(db, barn_id, horse_ids)
+    horses = await _current_horses(db, barn_id, trainer_user_id, horse_ids)
     if len(horses) != len(horse_ids):
         raise HTTPException(422, "Every approved horse must be a current horse in this barn.")
     from pymongo.errors import DuplicateKeyError
@@ -115,16 +119,17 @@ async def family_read(db, user, rider_id: Any, trainer_user_id: Any) -> Dict[str
     if not (row or {}).get("enabled"):
         return {"rider_id": rider["id"], "trainer_user_id": trainer_user_id, "label": LABEL, "enabled": False, "horses": []}
     return {"rider_id": rider["id"], "trainer_user_id": trainer_user_id, "label": LABEL, "enabled": True,
-            "horses": await _current_horses(db, barn_id, list(row.get("horse_ids") or []))}
+            "horses": await _current_horses(db, barn_id, trainer_user_id, list(row.get("horse_ids") or []))}
 
 
 async def requested_horse(db, barn_id: str, rider_id: str, trainer_user_id: str, horse_id: Any) -> Dict[str, Any]:
-    """The horse a family names on a request: on the rider's current approved list for that trainer, else 422."""
+    """The horse a family names on a request: on the rider's current approved list for that trainer, else 409
+    ``horse_not_approved``."""
     from core import training_events as te
     row = await _row(db, barn_id, trainer_user_id, rider_id) if isinstance(horse_id, str) and horse_id else None
     if not (row or {}).get("enabled") or horse_id not in (row.get("horse_ids") or []):
         raise te._changed("horse_not_approved", "That horse is not one of this rider's lesson horses with this trainer.")
-    horses = await _current_horses(db, barn_id, [horse_id])
+    horses = await _current_horses(db, barn_id, trainer_user_id, [horse_id])
     if not horses:
         raise te._changed("horse_not_approved", "That horse is not one of this rider's lesson horses with this trainer.")
     return horses[0]

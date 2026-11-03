@@ -287,8 +287,18 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, req
     fields = {**lesson, "rider_id": row["rider_id"], "trainer_id": row["trainer_user_id"],
               "start_time": row["start_time"], "duration_min": row["duration_min"]}
     if row.get("horse_id") and "horse_id" not in lesson:
-        # FF-15-R004: the horse the family chose from the rider's approved list, unless the approver assigns another;
-        # the booking's own checks (safety stop, lease, overlaps) still decide.
+        # FF-15-R004: the horse the family chose, while it is still one of the rider's current approved horses with this
+        # trainer (and the option is still on), unless the approver assigns another or none. The booking's own checks
+        # (safety stop, lease, overlaps) still decide.
+        from core import lesson_horse_choice, training_features
+        try:
+            if not training_features.enabled(training_features.LESSON_HORSE_CHOICE):
+                raise HTTPException(409)
+            await lesson_horse_choice.requested_horse(db, row["barn_id"], row["rider_id"], row["trainer_user_id"], row["horse_id"])
+        except HTTPException:
+            raise te._changed("horse_no_longer_approved",
+                              "The horse this request names is no longer one of the rider's lesson horses. Assign a horse, "
+                              "or none, to approve it.", _view(row, staff=True)) from None
         fields["horse_id"] = row["horse_id"]
 
     async def settle(session, booked):

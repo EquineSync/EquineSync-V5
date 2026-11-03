@@ -114,6 +114,37 @@ def test_an_approved_horse_never_bypasses_a_safety_stop(client, db, opening):
     assert db.lessons.count_documents({}) == 0
 
 
+@pytest.mark.parametrize("change", ["removed", "disabled", "archived", "switch_off", "owner_removed_the_trainer"])
+def test_a_choice_that_stopped_being_current_before_approval_is_not_booked(client, db, opening, monkeypatch, change):
+    """The approver is asked to assign a horse (or none) instead; the family's choice is never booked stale."""
+    ok(_set(client))
+    req = ok(ask(client, opening, horse_id="h2"))
+    if change == "removed":
+        ok(_set(client, horse_ids=["h1"], version=1))
+    elif change == "disabled":
+        ok(_set(client, enabled=False, version=1))
+    elif change == "archived":
+        db.horses.update_one({"id": "h2"}, {"$set": {"status": "archived"}})
+    elif change == "switch_off":
+        monkeypatch.setenv("TRAINING_FEATURES", "lessons")
+    else:
+        db.horses.update_one({"id": "h2"}, {"$set": {"removed_custodian_user_ids": ["trainer_br"]}})
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_no_longer_approved", refused.text
+    assert db.lessons.count_documents({}) == 0
+    done = ok(decide(client, req, rid="br-dec-2", decision="approve", lesson={"horse_id": None}))   # staff assign none
+    assert db.lessons.find_one({"id": done["lesson_id"]}).get("horse_id") is None
+
+
+def test_a_horse_whose_owner_removed_the_trainer_is_never_shown_or_accepted(client, db):
+    db.horses.update_one({"id": "h2"}, {"$set": {"removed_custodian_user_ids": ["trainer_br"]}})
+    assert _set(client).status_code == 422                               # the trainer cannot name it
+    ok(_set(client, horse_ids=["h1"]))
+    db.lesson_horse_choices.update_one({}, {"$set": {"horse_ids": ["h1", "h2"]}})   # a list saved before the removal
+    assert [x["id"] for x in ok(client.get("/api/lesson-horse-choices/r_a", headers=h("trainer_br")))["horses"]] == ["h1"]
+    assert [x["id"] for x in ok(_family(client))["horses"]] == ["h1"]
+
+
 def test_the_approver_may_assign_another_horse(client, db, opening):
     ok(_set(client))
     req = ok(ask(client, opening, horse_id="h1"))
