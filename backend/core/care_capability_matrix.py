@@ -304,6 +304,7 @@ ACTIONS: Tuple[Action, ...] = (
            reason="Off here. A provider visit is requested horse by horse from the provider visits page.",
            prerequisites=("environment_switch",), switch="core.care_group_visits",
            switched_routes=_r("POST /api/care/group-visits", "GET /api/care/group-visits",
+                              "GET /api/care/group-visits/providers",
                               "GET /api/care/group-visits/{gid}", "PATCH /api/care/group-visits/{gid}",
                               "PUT /api/care/group-visits/{gid}/roster/{horse_id}",
                               "DELETE /api/care/group-visits/{gid}/roster/{horse_id}",
