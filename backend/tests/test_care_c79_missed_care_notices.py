@@ -106,10 +106,15 @@ def test_suspended_closed_or_pending_accounts_are_not_told(client, db):
     db.users.update_one({"id": "bo"}, {"$set": {"account_status": "suspended"}})
     db.users.update_one({"id": "tr_june"}, {"$set": {"role_status": "pending_review"}})
     db.users.update_one({"id": "adm"}, {"$set": {"account_status": "closed"}})
+    db.users.update_one({"id": "tr_pip"}, {"$set": {"disabled": True}})
+    db.users.insert_one({"id": "mgr_off", "email": "mgr_off@example.test", "full_name": "Off", "role": "barn_manager",
+                         "barn_id": BARN, "account_status": "disabled"})
+    task(db, "t_pip", "Pip water", ["h_pip"], 2)
     task(db, "t_june", "June hay", ["h_june"], 1)
     client.post("/api/care/missed/sweep", headers=h("mgr"))
     assert told(db, "bo") == [] and told(db, "tr_june") == [] and told(db, "adm") == []
-    assert told(db, "mgr") == ["June hay. Open Today to acknowledge each one."]
+    assert told(db, "tr_pip") == [] and told(db, "mgr_off") == []
+    assert told(db, "mgr") == ["June hay, Pip water. Open Today to acknowledge each one."]
 
 
 def test_two_sweeps_at_once_stamp_and_tell_once(client, db):

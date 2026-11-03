@@ -52,8 +52,9 @@ def new_id(prefix: str) -> str:
 # C79 (founder, 3 Nov 2026): who hears that care was missed, besides each horse's assigned trainer. The same set as
 # barn_scope.BARN_MANAGEMENT_ROLES, spelled out here because test harnesses stub barn_scope.
 MISS_NOTICE_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
-# Accounts that are not told: closed or suspended, or a role still under review (core/horse_stays, core/auth).
-_NOT_TOLD = {"account_status": {"$nin": ["suspended", "closed", "deleted"]},
+# Accounts that are not told: one sign-in refuses (core/auth: disabled, suspended, closed, deleted) or a role still
+# under review.
+_NOT_TOLD = {"account_status": {"$nin": ["suspended", "closed", "deleted", "disabled"]}, "disabled": {"$ne": True},
              "role_status": {"$nin": ["pending_review", "rejected", "suspended"]}}
 
 
