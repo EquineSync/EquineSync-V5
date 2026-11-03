@@ -189,10 +189,13 @@ def _command(client, lesson_id, request_id, start):
 def test_the_lessons_screen_move_is_rejected_not_left_pending(client, db):
     from core.editor_commands import COLLECTION
     _lease(db, ends_at=_day(10).isoformat())
-    later = ok(_book(client, rider="r_b", start=_day(12).isoformat()))
-    refused = _command(client, later["id"], "lc-cmd-0001", _day(6).isoformat())
+    day6, day12 = _day(6).isoformat(), _day(12).isoformat()
+    later = ok(_book(client, rider="r_b", start=day12))
+    _refused(_move(client, later["id"], day6), "rider_not_allowed_by_lease")   # the lease is what refuses day 6
+    refused = _command(client, later["id"], "lc-cmd-0001", day6)
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected", refused.text
-    assert (db[COLLECTION].find_one({"request_id": "lc-cmd-0001"}) or {}).get("state") != "pending"
+    assert db[COLLECTION].find_one({"request_id": "lc-cmd-0001"}) is None      # rejected before a receipt is held
+    assert db.lessons.find_one({"id": later["id"]})["start_time"] == day12
     assert ok(_command(client, later["id"], "lc-cmd-0002", _day(14).isoformat()))
 
 
