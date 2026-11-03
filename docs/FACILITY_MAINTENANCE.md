@@ -16,9 +16,9 @@ With the switch off, every route except `GET /api/facility-maintenance/capabilit
 | `maintenance_visits` | A planned work visit grouping open issues, with time, materials and access plan. |
 
 The dormant FAC-I1/B1/S1/B2 modules from #496 and #502 (`core/facility_issues.py`, `facility_issue_store.py`,
-`recovery_facility_issues.py`, `facility_report_sources.py`, `facility_issue_bindings.py`) are not registered
-and are not the canonical owner. Nothing imports them. Their `facility_maintenance_*` collection
-names are deliberately not reused.
+`recovery_facility_issues.py`, `facility_report_sources.py`, `facility_issue_bindings.py`) were never registered
+and were removed on 3 Nov 2026; `core/facility_maintenance.py` is the canonical owner. Their `facility_maintenance_*`
+collection names are still not reused.
 
 ## Who does what
 
