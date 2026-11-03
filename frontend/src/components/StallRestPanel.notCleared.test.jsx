@@ -2,8 +2,9 @@ import React from "react";
 import { render, screen } from "@testing-library/react";
 // FF-10-R007: while a horse is on stall rest, the panel says a logged step never lifts the order or certifies fitness.
 let mockData;
+const mockRead = () => Promise.resolve({ data: mockData });   // stable, so the panel loads once
 jest.mock("../hooks/useCareEditor", () => () => ({
-  read: () => Promise.resolve({ data: mockData }), execute: jest.fn(), disabled: false, busy: false, pending: false, locked: false,
+  read: mockRead, execute: jest.fn(), disabled: false, busy: false, pending: false, locked: false,
 }));
 jest.mock("./CareEditorStatus", () => () => null);
 jest.mock("./OwnerReadsHint", () => () => null);

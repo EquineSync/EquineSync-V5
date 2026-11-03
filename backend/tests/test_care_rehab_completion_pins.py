@@ -1,6 +1,7 @@
 """FF-10-R007, slice 1: what already holds, pinned. Completing or skipping a rehab or care step on a horse on stall
-rest never ends the order, changes the horse's status or certifies fitness; only someone who manages stall rest ends
-it, as its own decision. The dental, nutrition and clinical-AI lanes stay held, with no route. Real app and MongoDB."""
+rest never ends the order, changes the horse's status or certifies fitness; the end-stall-rest route needs
+stall_rest:manage. (The horse record's own edit can still change status while an order is open: a
+follow-up for slice 2, not pinned here.) The dental, nutrition and clinical-AI lanes stay held, with no route. Real app and MongoDB."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -41,7 +42,8 @@ def test_completing_or_skipping_a_step_never_ends_stall_rest_or_changes_the_hors
                           json={"reason": "Tendon strain", "turnout": "hand_walk", "hand_walk_minutes": 10})
     assert started.status_code == 200, started.text
     order_id = started.json()["id"]
-    before = db.horses.find_one({"id": "h_r7"}, {"_id": 0, "status": 1, "stall_rest": 1})
+    horse_before = db.horses.find_one({"id": "h_r7"}, {"_id": 0})
+    order_before = db.stall_rest_orders.find_one({"id": order_id}, {"_id": 0})
     for tid, category in (("r7_walk", "rehab"), ("r7_skip", "rehab"), ("r7_muck", "stall_clean"), ("r7_check", "custom")):
         _task(db, tid, category)
     for tid in ("r7_walk", "r7_muck", "r7_check"):
@@ -51,15 +53,16 @@ def test_completing_or_skipping_a_step_never_ends_stall_rest_or_changes_the_hors
         assert r.status_code == 200, r.text
     assert client.post("/api/tasks/r7_skip/skip", headers=h("r7_groom"),
                        json={"client_completion_id": "r7-skip-0001", "reason": "Lame today"}).status_code == 200
-    # The horse, its denormalised stall-rest copy and the order are exactly as the order left them.
-    assert db.horses.find_one({"id": "h_r7"}, {"_id": 0, "status": 1, "stall_rest": 1}) == before
-    assert before["status"] == "stall_rest"
-    order = db.stall_rest_orders.find_one({"id": order_id})
-    assert order["ended_at"] is None and order["restrictions"] == {"turnout": "hand_walk", "hand_walk_minutes": 10, "notes": ""}
-    assert "fit" not in db.horses.find_one({"id": "h_r7"}) and "fitness" not in db.horses.find_one({"id": "h_r7"})
+    # The steps were recorded...
+    statuses = {t["id"]: t["status"] for t in db.tasks.find({"id": {"$in": ["r7_walk", "r7_muck", "r7_check", "r7_skip"]}})}
+    assert statuses == {"r7_walk": "completed", "r7_muck": "completed", "r7_check": "completed", "r7_skip": "skipped"}
+    # ...and the horse and the order are exactly as the order left them, every field.
+    assert db.horses.find_one({"id": "h_r7"}, {"_id": 0}) == horse_before
+    assert db.stall_rest_orders.find_one({"id": order_id}, {"_id": 0}) == order_before
+    assert horse_before["status"] == "stall_rest" and order_before["ended_at"] is None
 
 
-def test_only_someone_who_manages_stall_rest_ends_it(client, isolated_app_database):
+def test_the_end_stall_rest_route_needs_stall_rest_manage(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
     assert client.post("/api/horses/h_r7/stall-rest", headers=h("r7_admin"),
@@ -67,6 +70,7 @@ def test_only_someone_who_manages_stall_rest_ends_it(client, isolated_app_databa
     body = {"reason": "Looks sound", "outcome": "returned_to_work"}
     assert client.post("/api/horses/h_r7/stall-rest/end", headers=h("r7_groom"), json=body).status_code == 403
     assert db.horses.find_one({"id": "h_r7"})["status"] == "stall_rest"
+    assert db.stall_rest_orders.find_one({"horse_id": "h_r7"})["ended_at"] is None
     ended = client.post("/api/horses/h_r7/stall-rest/end", headers=h("r7_trainer"), json=body)
     assert ended.status_code == 200, ended.text
     assert db.horses.find_one({"id": "h_r7"})["status"] == "active"
