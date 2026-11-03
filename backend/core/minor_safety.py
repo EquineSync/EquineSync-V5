@@ -1181,10 +1181,11 @@ _DUPLICATE_KEY = 11000
 
 async def _ensure_recovery_owner_index(collection, owner_key: str) -> None:
     """The one-profile-per-owner index the profile save path makes on its first save (core/recovery_profiles.py),
-    made here at startup with the same key, options and name, so each call is a no-op for the other. A different
-    index on the owner key would make that save path's unique create_index fail. Nothing here stops startup: an
-    equivalent index, a name taken by another index, or legacy duplicate profiles (which the save path already
-    refuses) is logged, and the lookup is then served by that index or stays unindexed."""
+    made here at startup with the same key, options and name, so each call is a no-op for the other. (An identical
+    unique index under another name, or this name on another key or options, would make the save path's call fail;
+    a plain or sparse index on the key would not.) Nothing here stops startup: an equivalent index, a name taken by
+    another index, or legacy duplicate or missing owner keys (which the save path already refuses) is logged, and the
+    lookup is then served by that index or stays unindexed."""
     import logging
     from pymongo.errors import OperationFailure
     try:
@@ -1192,12 +1193,17 @@ async def _ensure_recovery_owner_index(collection, owner_key: str) -> None:
     except OperationFailure as exc:
         log = logging.getLogger(__name__)
         code = getattr(exc, "code", None)
-        if code in _INDEX_EXISTS_CODES:
-            log.info("recovery_profile_owner on %s.%s: an index on that key or name already exists (code %s)",
+        existing = (await collection.index_information()).get("recovery_profile_owner") if code == 86 else None
+        if code == 86 and existing is not None and list(existing.get("key") or []) != [(owner_key, 1)]:
+            # Our name holds an index on another key: the lookup is not indexed, and every first save will fail.
+            log.error("recovery_profile_owner on %s is on %s, not %s: this lookup is not indexed; drop or rename it",
+                      collection.name, existing.get("key"), owner_key)
+        elif code in _INDEX_EXISTS_CODES:
+            log.info("recovery_profile_owner on %s.%s: an equivalent index on that key or name already exists (code %s)",
                      collection.name, owner_key, code)
         elif code == _DUPLICATE_KEY:
-            log.error("recovery_profile_owner on %s.%s not created: duplicate profiles for one owner; the lookup is "
-                      "unindexed until they are merged", collection.name, owner_key)
+            log.error("recovery_profile_owner on %s.%s not created: duplicate or missing owner keys; the lookup is "
+                      "unindexed until those profiles are merged or fixed", collection.name, owner_key)
         else:
             raise
 

@@ -59,8 +59,15 @@ def test_legacy_duplicate_profiles_are_logged_and_startup_carries_on(db, caplog)
     db.rider_profiles.insert_many([{"user_id": "u1", "preferred_name": "A"}, {"user_id": "u1", "preferred_name": "B"}])
     ensure(db)  # does not raise
     assert "recovery_profile_owner" not in db.rider_profiles.index_information()
-    assert "duplicate profiles for one owner" in caplog.text
+    assert "duplicate or missing owner keys" in caplog.text
     assert "recovery_profile_owner" in db.guardian_minor_rider_profiles.index_information()  # the next one was still made
+
+
+def test_our_name_on_another_key_is_reported_as_unindexed(db, caplog):
+    db.rider_profiles.create_index("preferred_name", name="recovery_profile_owner")
+    ensure(db)  # does not raise
+    assert db.rider_profiles.index_information()["recovery_profile_owner"]["key"] == [("preferred_name", 1)]
+    assert "this lookup is not indexed" in caplog.text
 
 
 def test_an_index_already_on_the_owner_key_is_kept_and_startup_carries_on(db):
