@@ -1279,18 +1279,17 @@ def test_switch_mounts_the_routes_only_when_on():
 
 def test_our_index_name_on_another_key_is_reported_not_called_equivalent(db, caplog):
     from core.minor_safety import ensure_guardian_minor_safeguarding_indexes
-    for name in list(db.owners.index_information()):
-        if name.startswith("owners_"):
-            db.owners.drop_index(name)
-    db.owners.create_index("account_user_id", name="owners_user_id")   # our name, another key
-
     async def ensure():
         mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
         try:
             await ensure_guardian_minor_safeguarding_indexes(mongo[db.name])
         finally:
             mongo.close()
-    try:
+    try:  # the setup too, so a failure in it still reaches the clean-up below
+        for name in list(db.owners.index_information()):
+            if name.startswith("owners_"):
+                db.owners.drop_index(name)
+        db.owners.create_index("account_user_id", name="owners_user_id")   # our name, another key
         with caplog.at_level("INFO"):
             asyncio.run(ensure())   # startup carries on
         assert any(r.levelname == "ERROR" and "owners_user_id" in r.getMessage() for r in caplog.records)

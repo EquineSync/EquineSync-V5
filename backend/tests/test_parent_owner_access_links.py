@@ -164,19 +164,18 @@ def test_an_equivalent_index_made_elsewhere_does_not_fail_startup(db):
     import os
     from motor.motor_asyncio import AsyncIOMotorClient
     from core.minor_safety import ensure_guardian_minor_safeguarding_indexes
-    for name in list(db.owners.index_information()):  # the app's startup already made ours: start from none
-        if name.startswith("owners_"):
-            db.owners.drop_index(name)
-    db.owners.create_index("user_id", name="user_id_sparse", sparse=True)   # same key and options, another name: 85
-    db.owners.create_index("owner_user_id", name="owners_owner_user_id")     # our name, other options: 86
-
     async def ensure():
         client = AsyncIOMotorClient(os.environ["MONGO_URL"])
         try:
             await ensure_guardian_minor_safeguarding_indexes(client[db.name])
         finally:
             client.close()
-    try:
+    try:  # the setup too, so a failure in it still reaches the clean-up below
+        for name in list(db.owners.index_information()):  # the app's startup already made ours: start from none
+            if name.startswith("owners_"):
+                db.owners.drop_index(name)
+        db.owners.create_index("user_id", name="user_id_sparse", sparse=True)   # same key and options, another name: 85
+        db.owners.create_index("owner_user_id", name="owners_owner_user_id")     # our name, other options: 86
         asyncio.run(ensure())  # does not raise
         owners = db.owners.index_information()
         assert "user_id_sparse" in owners and "owners_user_id" not in owners
