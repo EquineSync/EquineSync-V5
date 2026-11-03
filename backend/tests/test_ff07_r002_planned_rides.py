@@ -220,6 +220,21 @@ def test_a_ride_overlapping_the_riders_own_lesson_is_refused(_require_mongo):
 
 
 @pytest.mark.requires_mongo
+def test_the_list_says_who_may_plan_a_ride(_require_mongo):
+    async def check(db):
+        await _seed(db)
+        assert (await _call(db, LESSEE, "GET", "/horses/h-bella/planned-rides")).json()["can_plan"] is True
+        # The screen books as the viewer, so management (who books for a lessee through the API) gets no form.
+        manager = (await _call(db, MANAGER, "GET", "/horses/h-bella/planned-rides")).json()
+        assert manager["can_plan"] is False and manager["viewer_manages"] is True
+        owner = (await _call(db, OWNER, "GET", "/horses/h-bella/planned-rides")).json()
+        assert owner["can_plan"] is False and owner["viewer_manages"] is False
+        # Anyone else would read an empty list as "no rides", so they are refused and the panel hides.
+        assert (await _call(db, STRANGER, "GET", "/horses/h-bella/planned-rides")).status_code == 403
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
 def test_c76_the_limit_counts_rides_across_a_renewal_of_the_lease(_require_mongo):
     """Founder C76 (3 Nov): the same arrangement continuing does not restart the rolling 7-day count."""
     async def check(db):
@@ -260,6 +275,9 @@ def test_a_lease_that_ends_cancels_its_rides_still_to_come_and_never_as_a_late_c
         await lg.revoke(db, grant_row=row, actor=OWNER, reason="lease ended early")
         ended = await db[planned_rides.COLLECTION].find_one({"id": ride["id"]})
         assert (ended["status"], ended["cancelled_reason"], ended["cancelled_inside_notice"]) == ("cancelled", "lease_ended", False)
+        # The screen shows the reason, so nobody reads the lease's end as a late cancel.
+        listed = (await _call(db, OWNER, "GET", "/horses/h-bella/planned-rides")).json()["items"]
+        assert [(r["id"], r["cancelled_reason"]) for r in listed] == [(ride["id"], "lease_ended")]
     run_db(check)
 
 

@@ -140,10 +140,53 @@ const renderFeedingStructured = (s) => (
   </>
 );
 
-const renderTurnoutStructured = (s) => (
+// C72: a turnout group or stall the Care Ledger held before the horse record became their one source, kept by the
+// switch-on migration where it differed (or for a moved horse). The server sends it to barn management only, at the
+// barn it was made at, with C72 on, while it differs from the horse record. It clears when the field's value changes
+// (a resent value keeps it), or when barn management dismisses it (lead, 3 Nov).
+const hasNote = (value) => value != null && value !== "";
+
+export function LedgerHadNote({ field, value, onDismiss }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (!hasNote(value)) return null;
+  const dismiss = async () => {
+    setBusy(true); setFailed(false);
+    try { await onDismiss(); } catch (e) { setFailed(true); } finally { setBusy(false); }
+  };
+  return (
+    <div className="pb-1.5 sm:pl-[152px] text-[12px] text-equine-platinum/70 break-words" data-testid={`ledger-had-${field}`}>
+      Care Ledger had: <span className="text-equine-silver">{String(value)}</span>
+      <span className="block text-equine-platinum/55">Kept from before the horse record held this field. It clears when the field's value changes, or when you dismiss it.</span>
+      {onDismiss && (
+        <button type="button" disabled={busy} onClick={dismiss} data-testid={`ledger-had-dismiss-${field}`}
+                className="mt-1 min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-platinum/70 hover:text-equine-silver disabled:opacity-40">
+          Dismiss note
+        </button>
+      )}
+      {failed && <span className="block text-equine-clay" role="alert">The note could not be dismissed. Try again.</span>}
+    </div>
+  );
+}
+
+export const renderTurnoutStructured = (s, onDismiss) => (
   <>
     {s.pasture_paddock_assignment && <KV label="Paddock" value={s.pasture_paddock_assignment} />}
     {s.turnout_group && <KV label="Group" value={s.turnout_group} />}
+    {hasNote(s.ledger_had?.turnout_group) && !s.turnout_group && <KV label="Group" value={null} />}
+    <LedgerHadNote field="turnout_group" value={s.ledger_had?.turnout_group}
+                   onDismiss={onDismiss && (() => onDismiss("turnout", "turnout_group"))} />
+  </>
+);
+
+export const renderStallStructured = (s, onDismiss) => (
+  <>
+    <KV label="Stall" value={s.stall_number} />
+    <LedgerHadNote field="stall_number" value={s.ledger_had?.stall_number}
+                   onDismiss={onDismiss && (() => onDismiss("stall_bedding", "stall_number"))} />
+    <KV label="Bedding type" value={s.bedding_type} />
+    <KV label="Depth" value={s.bedding_depth_preference} />
+    <KV label="Banked" value={s.banked_bedding_required ? "Required" : "—"} />
   </>
 );
 
@@ -433,6 +476,19 @@ export default function CareLedgerTab({ horseId }) {
       .catch((e) => setErr(e?.response?.data?.detail || "Could not load Care Ledger."))
       .finally(() => setLoading(false));
   };
+  // C72: the server sends a "Care Ledger had" note only to barn management, who may dismiss it.
+  const dismissLedgerNote = async (section, field) => {
+    await api.post(`/horse-ledger/${horseId}/ledger-had/dismiss`, { section, field });
+    // A quiet reload: the page keeps its place instead of showing the loading state. The dismiss is done either
+    // way; a reload that fails falls back to the full one, never to "could not be dismissed".
+    try {
+      const r = await read(`/horse-ledger/${horseId}`);
+      setData(r.data);
+    } catch (e) {
+      refetch();
+    }
+  };
+  const renderTurnoutWithDismiss = (s) => renderTurnoutStructured(s, dismissLedgerNote);
 
   // WS-D4: when a queued daily check for this horse finishes sending, refetch
   // so the recent list shows it and the pending chip retires. Subscribed once
@@ -543,14 +599,7 @@ export default function CareLedgerTab({ horseId }) {
       <SectionShell id="stall_bedding" title={SECTION_LABELS.stall_bedding}
                     canEdit={(canEdit && !isOwner) || planEdits("stall_bedding")}
                     onEdit={() => openDrawer("stall_bedding")}>
-        {data.stall_bedding?.structured ? (
-          <>
-            <KV label="Stall" value={data.stall_bedding.structured.stall_number} />
-            <KV label="Bedding type" value={data.stall_bedding.structured.bedding_type} />
-            <KV label="Depth" value={data.stall_bedding.structured.bedding_depth_preference} />
-            <KV label="Banked" value={data.stall_bedding.structured.banked_bedding_required ? "Required" : "—"} />
-          </>
-        ) : (
+        {data.stall_bedding?.structured ? renderStallStructured(data.stall_bedding.structured, dismissLedgerNote) : (
           <KV label="Status" value="No structured bedding profile yet." />
         )}
       </SectionShell>
@@ -559,7 +608,7 @@ export default function CareLedgerTab({ horseId }) {
       <SectionShell id="turnout" title={SECTION_LABELS.turnout}
                     canEdit={(canEdit && !isOwner) || planEdits("turnout")}
                     onEdit={() => openDrawer("turnout")}>
-        <StructuredLegacyEnvelope envelope={data.turnout} renderStructured={renderTurnoutStructured} />
+        <StructuredLegacyEnvelope envelope={data.turnout} renderStructured={renderTurnoutWithDismiss} />
       </SectionShell>
 
       {/* Handling & Behavior — owners never see this section */}

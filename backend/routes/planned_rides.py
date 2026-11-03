@@ -57,8 +57,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _on()
         horse = await _horse(horse_id, user)
         owner = await grants.acts_as_owner(db, user, horse)
+        from core.provider_lessee_reads import is_active_lessee
+        from core.tenancy import resolve_barn_id
+        me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or user
+        manages = grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id")
+        lessee = await is_active_lessee(db, me, horse)
         items = await rides.rides_for(db, actor=user, horse=horse, owner=owner)
-        return {"horse_id": horse_id, "items": items, "count": len(items)}
+        # Only the owner, barn management, the lessee, or someone with rides of their own reads the rides; anyone
+        # else would see an empty list that looks complete.
+        if not (owner or manages or lessee or items):
+            raise HTTPException(403, "Planned rides are for the horse's owner, its lessee, and barn management.")
+        # The panel books as the viewer, so only the lessee plans here (management books for a lessee via the API).
+        return {"horse_id": horse_id, "items": items, "count": len(items), "can_plan": bool(lessee),
+                "viewer_manages": manages}
 
     @router.post("/horses/{horse_id}/planned-rides")
     async def plan_ride(horse_id: str, body: PlannedRideIn, user=Depends(get_current_user)):
