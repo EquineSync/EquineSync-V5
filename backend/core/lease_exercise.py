@@ -65,14 +65,15 @@ def _lease_began(lease: Dict[str, Any], zone) -> Optional[datetime]:
     """When a lease that took effect began: its recorded start day (``lease_terms.starts_on``, the start of that day
     on the barn's clock), else when it was activated. A lease that never took effect (still pending, or revoked or
     expired without being activated) began nothing."""
+    took_effect = lease.get("status") == grants.STATUS_ACTIVE or bool(lease.get("activated_at"))
+    if lease.get("status") == grants.STATUS_PENDING or not took_effect:
+        return None
     starts_on = (lease.get("lease_terms") or {}).get("starts_on")
     if isinstance(starts_on, str) and len(starts_on) >= 10:
         try:
             return datetime.combine(date.fromisoformat(starts_on[:10]), time(0), tzinfo=zone)
         except ValueError:
             pass
-    if lease.get("status") == grants.STATUS_PENDING:
-        return None
     return grants.parse_iso(lease.get("activated_at")) or (
         grants.parse_iso(lease.get("created_at")) if lease.get("status") == grants.STATUS_ACTIVE else None)
 

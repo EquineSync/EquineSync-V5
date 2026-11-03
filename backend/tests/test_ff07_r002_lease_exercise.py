@@ -127,8 +127,11 @@ def test_the_recorded_start_day_and_a_pending_invite_set_the_window_right(_requi
         # An invitation that never took effect does not move the start earlier.
         stale = lg.new_grant(horse=rides_t.HORSE, grantor=OWNER, grantor_kind="owner", grantee_user_id="lessee-1",
                              grantee_email=LESSEE["email"], ends_at=None, note=None, now=lg.now_utc() - timedelta(days=30))
-        stale.update({"status": lg.STATUS_PENDING, "created_at": (lg.now_utc() - timedelta(days=30)).isoformat()})
+        stale.update({"status": lg.STATUS_PENDING, "created_at": (lg.now_utc() - timedelta(days=30)).isoformat(),
+                      "lease_terms": {"starts_on": _day(-30)}})   # an invitation carries its proposed start day
         stale.pop("activated_at", None)
+        revoked = dict(stale, id="hag_never_started", status=lg.STATUS_REVOKED)   # revoked before it took effect
+        await db[lg.COLLECTION].insert_one(revoked)
         await db[lg.COLLECTION].insert_one(stale)
         # A lesson stored with a space before its time is read at that time, not as a bare day.
         when = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
