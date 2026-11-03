@@ -305,6 +305,19 @@ async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None,
     answers = [{**_lessee_allowed(r["lease_terms_v2"], r, use), "lease_id": r["id"],
                 "lessee_user_id": r.get("grantee_user_id")} for r in guardians]
     best = next((a for a in answers if a["allowed"]), answers[0])
+    if use == "compete" and not best["allowed"] and (on_date or event_id):
+        # A show the guardian's lease needs approved for: the owner's approval of the guardian's request for that show
+        # covers the minors the lease covers (C80 with slice S).
+        from core import show_approvals
+        for answer in answers:
+            if answer.get("reason") not in show_approvals.NEEDS_APPROVAL:
+                continue
+            approval = await show_approvals.approval_covering(
+                db, lease_ids=[answer["lease_id"]], person_user_id=answer["lessee_user_id"], on_date=on_date,
+                event_id=event_id)
+            if approval:
+                return {"restricted": True, "role": "lessee_minor", "allowed": True, "lease_id": answer["lease_id"],
+                        "lessee_user_id": answer["lessee_user_id"], "show_approval_id": approval["id"]}
     if not best["allowed"] and (other.get("allowed") or not other.get("restricted")):
         # The guardian's lease only adds: what the minor may do as an owner or a named rider stands (C71, C80).
         return other

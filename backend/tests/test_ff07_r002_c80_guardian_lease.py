@@ -219,3 +219,43 @@ def test_a_ride_recorded_not_ridden_frees_the_rest_of_its_window(_require_mongo)
         free = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(0.5)})
         assert free.status_code == 200, free.text
     run_db(check)
+
+
+
+@pytest.mark.requires_mongo
+def test_a_covered_minor_shows_only_under_an_approval_of_the_guardians_request(_require_mongo, monkeypatch):
+    """C80 with slice S: the guardian's lease needs the owner's approval for each show; the minor it covers is
+    answered from it, and an approval the owner gave the guardian for that show covers the minor too."""
+    async def check(db):
+        from datetime import datetime, timedelta, timezone
+        from core import hlc_features, show_approvals
+        from routes.show_approvals import build_router as shows_router
+        import httpx
+        from fastapi import FastAPI
+        monkeypatch.setenv(hlc_features.ENV_VAR, f"{hlc_features.PLANNED_RIDES},{hlc_features.SHOW_APPROVALS}")
+        await _seed(db, terms=lease_terms.clean({"rights": {"riding": {"mode": "unlimited"}}}))
+        await db.users.update_one({"id": "owner-1"}, {"$set": {"phone": "+15550100"}})
+        await _minor(db, monkeypatch)
+        day = (datetime.now(timezone.utc) + timedelta(days=10)).date().isoformat()
+        asked = await lease_terms.permits(db, horse_id="h-bella", person_user_id="kid-1", use="compete", on_date=day)
+        assert (asked["role"], asked["allowed"], asked["reason"]) == ("lessee_minor", False, "owner_approval_needed")
+
+        async def call(user, method, path, body=None):
+            app = FastAPI()
+            app.include_router(shows_router(db=db, get_current_user=lambda: dict(user)), prefix="/api")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.request(method, f"/api{path}", json=body)
+        row = (await call(LESSEE, "POST", "/horses/h-bella/show-approvals",
+                          {"name": "County Fair", "starts_on": day})).json()["approval"]
+        assert (await lease_terms.permits(db, horse_id="h-bella", person_user_id="kid-1", use="compete",
+                                          on_date=day))["allowed"] is False   # asked, not yet approved
+        await call(OWNER, "POST", f"/horses/h-bella/show-approvals/{row['id']}/decide",
+                   {"approve": True, "contact_kind": "none"})
+        covered = await lease_terms.permits(db, horse_id="h-bella", person_user_id="kid-1", use="compete", on_date=day)
+        assert covered == {"restricted": True, "role": "lessee_minor", "allowed": True, "lease_id": row["lease_id"],
+                           "lessee_user_id": "lessee-1", "show_approval_id": row["id"]}
+        other_day = (datetime.now(timezone.utc) + timedelta(days=20)).date().isoformat()
+        assert (await lease_terms.permits(db, horse_id="h-bella", person_user_id="kid-1", use="compete",
+                                          on_date=other_day))["allowed"] is False
+        assert show_approvals.COLLECTION == "show_approvals"
+    run_db(check)
