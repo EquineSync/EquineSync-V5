@@ -70,6 +70,7 @@ test("a routine change only flags; where reviews are off nothing changes", async
   mine = () => Promise.reject({ response: { status: 404 } });
   await rehab();
   await screen.findByTestId("rehab-complete-walk");
+  await waitFor(() => expect(reads()).toBeGreaterThan(0));   // the reviews read has answered 404
   expect(screen.queryByTestId("task-instruction-review-comet")).not.toBeInTheDocument();
   fireEvent.click(screen.getByTestId("rehab-complete-walk"));
   await waitFor(() => expect(enqueueComplete).toHaveBeenCalledTimes(1));
@@ -86,6 +87,22 @@ test("a record the server refuses no longer reads as recorded, and the reviews a
   expect(await screen.findByTestId("rehab-complete-walk")).toBeInTheDocument();   // back to open, not logged
   await waitFor(() => expect(reads()).toBe(before + 1));
   expect(await screen.findByTestId("task-instruction-review-comet")).toHaveTextContent("Urgent");
+  // The refused record stays listed as failed until dismissed; after reviewing, the worker can record the task again.
+  getPendingForTask.mockImplementation(() => [{ id: "q1", state: "failed", task_id: "walk" }]);
+  mine = () => Promise.resolve({ data: { items: [] } });
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await waitFor(() => expect(screen.queryByTestId("task-instruction-review-comet")).not.toBeInTheDocument());
+  fireEvent.click(screen.getByTestId("rehab-complete-walk"));
+  await waitFor(() => expect(enqueueComplete).toHaveBeenCalledTimes(2));
+});
+
+test("a record still on its way blocks another for the same task", async () => {
+  mine = () => Promise.resolve({ data: { items: [] } });
+  getPendingForTask.mockImplementation(() => [{ id: "q9", state: "queued", task_id: "walk" }]);
+  await rehab();
+  fireEvent.click(await screen.findByTestId("rehab-complete-walk"));
+  await act(async () => { await Promise.resolve(); });
+  expect(enqueueComplete).not.toHaveBeenCalled();
 });
 
 test("turnout: an urgent change holds the recorded move, and an exception can still be recorded", async () => {
@@ -93,4 +110,19 @@ test("turnout: an urgent change holds the recorded move, and an exception can st
   expect(await screen.findByTestId("task-instruction-review-comet")).toHaveTextContent("Urgent");
   expect(screen.getByTestId("turnout-complete-out")).toBeDisabled();
   expect(screen.getByTestId("turnout-skip-out")).toBeEnabled();
+});
+
+test("turnout: a retained move opened from recovery is held too, before anything is preserved", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/care/instruction-reviews/mine") return mine();
+    if (url === "/horses") return Promise.resolve({ data: [{ id: "comet", name: "Comet" }] });
+    if (url.startsWith("/tasks?task_id=")) return Promise.resolve({ data: { items: [turnoutTask] } });
+    if (url.startsWith("/tasks?category=turnout_out")) return Promise.resolve({ data: { items: [turnoutTask] } });
+    if (url.startsWith("/tasks?")) return Promise.resolve({ data: { items: [] } });
+    return Promise.reject({ response: { status: 404 } });
+  });
+  await act(async () => { render(<MemoryRouter initialEntries={[`/turnout?recoverTask=out&recoverSource=${"a".repeat(64)}`]}><Turnout /></MemoryRouter>); });
+  expect(await screen.findByTestId("turnout-recovery-entry")).toBeInTheDocument();
+  expect(await screen.findByTestId("turnout-held-out")).toHaveTextContent("Review the change before saving the move");
+  expect(screen.getByRole("button", { name: "Save completed move" })).toBeDisabled();
 });

@@ -163,7 +163,7 @@ const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, read
   </div>;
 };
 
-function TurnoutRecoveryEntry({ taskId, sourceVersion, horses, onComplete, onSkip }) {
+function TurnoutRecoveryEntry({ taskId, sourceVersion, horses, onComplete, onSkip, reviews }) {
   const [task, setTask] = useState(null), [message, setMessage] = useState('Checking the retained turnout occurrence…');
   const scope = useOperationalContext(() => { setTask(null); setMessage('Sign in again to review this retained turnout input.'); });
   const { capture, requestConfig, locked } = scope;
@@ -182,7 +182,7 @@ function TurnoutRecoveryEntry({ taskId, sourceVersion, horses, onComplete, onSki
     <div className="flex gap-3"><Link className="underline" to="/account/private-drafts">Back to Private drafts</Link><Link className="underline" to="/turnout">Today’s turnout</Link></div>
     {message && <p role="status" className="mt-2">{message}</p>}
     {task && !locked && <><p className="text-sm mt-2">{task.title} · {new Date(task.scheduled_at).toLocaleString()}</p>
-      <TurnoutRecord key={`${task.id}:${sourceVersion}`} task={task} horses={horses} exception={false} recoveryOnly onComplete={onComplete} onSkip={onSkip} onCancel={() => { setTask(null); setMessage('Retained record closed. Your ordinary turnout plan is below.'); }} /></>}
+      <TurnoutRecord key={`${task.id}:${sourceVersion}`} task={task} horses={horses} exception={false} recoveryOnly onComplete={onComplete} onSkip={onSkip} onCancel={() => { setTask(null); setMessage('Retained record closed. Your ordinary turnout plan is below.'); }} held={urgentHeldHorses(task, reviews).length > 0} /></>}
   </Card>;
 }
 
@@ -199,7 +199,7 @@ export default function Turnout() {
   const groups = [{ key: "out", label: "Turnout out", items: tasks.filter(task => task.category === "turnout_out"), icon: Sunrise }, { key: "in", label: "Bring in", items: tasks.filter(task => task.category === "turnout_in"), icon: Sunset }];
   return <div data-testid="turnout-page" className="pb-20 lg:pb-8">
     <PageHeader eyebrow="Turnout & Pastures" title="Today's Turnout" subtitle="Follow the assigned turnout plan, then record each actual move or exception." action={<Link to="/today" data-testid="turnout-open-today" className="inline-flex items-center gap-1 text-sm">Open Today <ChevronRight className="w-4 h-4" /></Link>} />
-    {recoveryTask && <TurnoutRecoveryEntry key={`${recoveryTask}:${recoverySource}`} taskId={recoveryTask} sourceVersion={recoverySource} horses={horses} onComplete={complete} onSkip={skip} />}
+    {recoveryTask && <TurnoutRecoveryEntry key={`${recoveryTask}:${recoverySource}`} taskId={recoveryTask} sourceVersion={recoverySource} horses={horses} onComplete={complete} onSkip={skip} reviews={instructionReviews} />}
     <Card className="mb-6 flex items-center justify-between flex-wrap gap-3" data-testid="turnout-summary">
       <div className="flex items-center gap-3"><Trees aria-hidden="true" className="w-5 h-5" /><div><div className="text-sm">{completed} of {tasks.length} moves confirmed</div><p className="text-sm">{exceptions} {exceptions === 1 ? "exception" : "exceptions"} · {remaining} remaining{cancelled > 0 && ` · ${cancelled} cancelled`}</p></div></div>
       {!loading && !error && tasks.length > 0 && completed === tasks.length && (tasks.every(gearConfirmed) ? <StatusPill tone="success" dot>All scheduled moves confirmed</StatusPill> : <StatusPill tone="warning">Moves recorded; review gear evidence</StatusPill>)}

@@ -132,7 +132,11 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
     if (!current() || submissions.current.has(task.id)) return false;
     submissions.current.add(task.id);
     try {
-      if (getPendingForTask(task.id).some(item => item.state !== "synced")) return false;
+      // A record still on its way blocks another. One the server refused (failed) does not, except for turnout,
+      // whose original outcome must be checked first: a refused record is not recorded, so the worker may record
+      // the task again (after reviewing a changed instruction, say), as on Today.
+      const turnout = task.category === "turnout_out" || task.category === "turnout_in";
+      if (getPendingForTask(task.id).some(item => item.state !== "synced" && (turnout || item.state !== "failed"))) return false;
       const id = await enqueue(task.id, { ...opts, ...(task.category === "turnout_out" || task.category === "turnout_in" ? { turnout: true } : {}) });
       if (!current()) return false;
       if (!id) throw new Error("The record could not be saved on this device. Keep this form open.");
