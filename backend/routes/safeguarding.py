@@ -27,7 +27,8 @@ class CloseReportIn(BaseModel):
     note: str = Field(..., min_length=1, max_length=2000)
 
 
-RELEASING_CLOSE_OUTCOMES = ("unsubstantiated", "withdrawn")
+# C48: the closes that clear the guardian (the rest keep them withheld until a lead restores them).
+RELEASING_CLOSE_OUTCOMES = tuple(o for o in sg.CLOSE_OUTCOMES if o not in sg.WITHHOLDING_CLOSE_OUTCOMES)
 
 
 async def _release_held_assessment_notices(db, user, report_id, request) -> None:
@@ -70,6 +71,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # a substantiated or referred close never sends one to the person reported.
         if body.outcome in RELEASING_CLOSE_OUTCOMES:
             await _release_held_assessment_notices(db, user, report_id, request)
+        return row
+
+    @router.post("/safeguarding/reports/{report_id}/restore-guardian")
+    async def restore_protected_report_guardian(report_id: str, request: Request, user=Depends(get_current_user)):
+        # C48: after a substantiated or referred close the guardian stays withheld until a lead restores them here.
+        row = await sg.restore_guardian_notices(db, user, report_id)
+        # The report id only (lead review): no guardian or student id, which a subject or reporter with
+        # audit:read could join to the close; leads read the rest from the report itself.
+        await audit.record(action="safeguarding.guardian_restored", user=user, request=request, resource_type="safeguarding_report",
+                           resource_id=report_id, outcome="success", status_code=200, metadata={}, _db=db)
+        await _release_held_assessment_notices(db, user, report_id, request)
         return row
 
     @router.get("/horses/{horse_id}/emergency-authorization")

@@ -418,3 +418,41 @@ def test_access_report_without_recipients_has_final_canonical_proof(_require_mon
         assert (await client.get(path+'/no-report-recipients')).json()['state']=='completed'
         assert await db.notifications.count_documents({})==0
  run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_lead_restores_a_withheld_guardian_through_the_editor_command(_require_mongo, monkeypatch):
+    """C48: the restore through the access editor (access_report_close / restore),
+    end to end, with its ids-only audit row."""
+    from core import audit
+    captured = []
+
+    async def record(**kwargs):
+        captured.append(kwargs)
+    monkeypatch.setattr(audit, 'record', record)
+
+    async def check(db):
+        await access_seed(db)
+        await db.safeguarding_reports.update_one({'id': 'report'}, {'$set': {
+            'about_user_id': 'parent', 'student_profile_id': 'student', 'guardian_notice_exception': True,
+            'status': 'closed', 'outcome': 'substantiated', 'close_note': 'Synthetic private closing note'}})
+        from core.safeguarding import guardian_notice_exceptions
+        assert 'parent' in await guardian_notice_exceptions(db, 'student')
+        user = {'id': 'manager', 'barn_id': 'barn', 'role': 'barn_manager'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(db, user)), base_url='http://test') as client:
+            adapter = 'care_editor_access_report_close'
+            source = await client.get('/editor-sources/' + adapter, params={'subject_id': 'report'})
+            assert source.status_code == 200, source.text
+            body = {'request_id': 'access-restore-command', 'context': {'subject_id': 'report', 'record_id': None, 'source_version': SOURCE_VERSION},
+                    'base_version': source.json()['source_version'], 'data': {}}
+            response = await client.post('/editor-commands/' + adapter + '/restore', json=body)
+            assert response.status_code == 200 and response.json()['state'] == 'completed', response.text
+            assert 'Synthetic' not in str(response.json())
+        row = await db.safeguarding_reports.find_one({'id': 'report'})
+        assert row['guardian_restored_at'] and row['guardian_restored_by_user_id'] == 'manager'
+        assert 'parent' not in await guardian_notice_exceptions(db, 'student')
+        rows = [c for c in captured if c.get('action') == 'safeguarding.guardian_restored']
+        assert len(rows) == 1 and rows[0]['resource_id'] == 'report'
+        assert rows[0]['metadata'] == {}   # the report id is the resource; no guardian or student id
+        assert 'Synthetic' not in str(rows[0].get('metadata'))
+    run_db(check)

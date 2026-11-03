@@ -121,8 +121,12 @@ def test_protected_report_is_read_by_leads_only_never_its_subject_and_withholds_
     closed = client.post(f"/api/safeguarding/reports/{rid}/close", headers=mgr, json={"outcome": "referred_externally", "note": "Referred to the safeguarding officer; contact restriction recorded."})
     assert closed.status_code == 200 and closed.json()["status"] == "closed" and closed.json()["closed_by_name"] == "Max Manager"
     assert client.post(f"/api/safeguarding/reports/{rid}/close", headers=mgr, json={"outcome": "withdrawn", "note": "again"}).status_code == 409
+    # Founder C48: a referred close keeps Pat withheld until a lead restores them.
     after = client.post("/api/messages", headers=admin, json={"subject": "Later", "body": "All clear", "to_user_id": "e5_teen", "student_profile_id": "stu_teen", "guardian_user_ids": ["e5_parent", "e5_parent2"], "visibility": "staff_only"})
-    assert set(db.messages.find_one({"id": after.json()["id"]}).get("guardian_user_ids") or []) == {"e5_parent", "e5_parent2"}
+    assert set(db.messages.find_one({"id": after.json()["id"]}).get("guardian_user_ids") or []) == {"e5_parent2"}
+    assert client.post(f"/api/safeguarding/reports/{rid}/restore-guardian", headers=admin).status_code == 200
+    restored = client.post("/api/messages", headers=admin, json={"subject": "Restored", "body": "All clear", "to_user_id": "e5_teen", "student_profile_id": "stu_teen", "guardian_user_ids": ["e5_parent", "e5_parent2"], "visibility": "staff_only"})
+    assert set(db.messages.find_one({"id": restored.json()["id"]}).get("guardian_user_ids") or []) == {"e5_parent", "e5_parent2"}
 
 
 def test_a_withheld_guardian_is_never_the_addressee_and_gets_no_notice(client, isolated_app_database):

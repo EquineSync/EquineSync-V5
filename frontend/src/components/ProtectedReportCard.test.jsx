@@ -54,3 +54,46 @@ test("a lead reads open reports and closes one with an outcome and a note", asyn
   fireEvent.click(screen.getByTestId("protected-report-confirm-r1"));
   await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("close", { outcome: "substantiated", note: "Contact restriction recorded" }));
 });
+
+test("C48: a lead sees a closed report that still withholds the guardian and lets them back in after confirming", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [], withholding: [{ id: "r2", status: "closed", outcome: "referred_externally", closed_at: "2026-11-01", closed_by_name: "Max Manager", guardian_name: "Pat Parent", student_name: "Tina Teen", guardian_withheld: true }] });
+  render(<ProtectedReportCard />);
+  expect(await screen.findByTestId("protected-report-withheld-r2")).toHaveTextContent("closed referred externally");
+  expect(screen.getByTestId("protected-report-withheld-r2")).toHaveTextContent("Pat Parent, guardian of Tina Teen");
+  expect(screen.getByTestId("protected-report-withheld-r2")).toHaveTextContent("by Max Manager");
+  expect(screen.getByTestId("protected-report-withheld-r2")).toHaveTextContent("Pat Parent gets no messages or notices about Tina Teen");
+  fireEvent.click(screen.getByTestId("protected-report-restore-r2"));
+  expect(mockAccessExecute).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("protected-report-restore-confirm-r2"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("restore", {}));
+  expect(mockAccessForms.access_report_close.subjectId).toBe("r2");
+});
+
+test("C48: no withheld section when nothing is withheld", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [] });
+  render(<ProtectedReportCard />);
+  await screen.findByTestId("protected-report-leads");
+  expect(screen.queryByTestId("protected-report-withholding")).not.toBeInTheDocument();
+});
+
+test("C48: when another report still withholds the guardian, the restore says so", async () => {
+  const { toast } = require("sonner");
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [], withholding: [{ id: "r3", status: "closed", outcome: "substantiated", closed_at: "2026-11-01", guardian_name: "Pat Parent", student_name: "Tina Teen", guardian_withheld: true }] });
+  mockAccessExecute.mockResolvedValue({ data: { ok: true, guardian_withheld: true } });
+  render(<ProtectedReportCard />);
+  fireEvent.click(await screen.findByTestId("protected-report-restore-r3"));
+  fireEvent.click(screen.getByTestId("protected-report-restore-confirm-r3"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Another report still keeps this guardian off")));
+});
+
+
+test("C48: a lead's own report shows no close button", async () => {
+  useAuth.mockReturnValue({ user: { id: "me", role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [{ id: "r9", status: "open", details: "My concern", created_at: "2026-11-01", reported_by_user_id: "me", reported_by_name: "Me", guardian_notice_exception: true }] });
+  render(<ProtectedReportCard />);
+  expect(await screen.findByTestId("protected-report-own-r9")).toHaveTextContent("another safeguarding lead closes it");
+  expect(screen.queryByTestId("protected-report-close-r9")).not.toBeInTheDocument();
+});

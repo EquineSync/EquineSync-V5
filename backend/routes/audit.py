@@ -83,6 +83,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if ts:
             q["ts"] = ts
 
+        # A safeguarding case's audit rows are not for anyone party to it (C48 lead ruling): the subject or reporter
+        # of any report about the same guardian for the same student could read a withholding or a restore.
+        from core.safeguarding import case_report_ids_for_party
+        involved = await case_report_ids_for_party(db, user.get("id"), barn_filter(user)["barn_id"])
+        if involved:
+            from core.safeguarding import case_rows_hidden
+            q.update(case_rows_hidden(involved))
+
         # barn_filter forces barn_id last — caller can never escape their barn.
         scoped = barn_filter(user, q)
         total = await db.audit_log.count_documents(scoped)
@@ -94,7 +102,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(
             action="audit_logs.view", user=user, request=request,
             resource_type="audit_log", outcome="success", status_code=200,
-            metadata={"filters": echoed, "result_count": len(items), "total": total},
+            # No counts (C48 lead review): a count of rows hidden from some viewers would reveal they changed.
+            metadata={"filters": echoed},
         )
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 

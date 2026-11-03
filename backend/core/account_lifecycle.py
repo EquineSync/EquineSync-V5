@@ -352,6 +352,8 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if uid
         else []
     )
+    # The person's own actor rows. A safeguarding case's notice rows are system rows (no actor), so they are never
+    # here; filtering this further would only drop rows the person wrote themselves (C48 lead review).
     out["audit_log_about_me"] = (
         await db.audit_log.find({"actor_user_id": uid}, {"_id": 0}).to_list(2000) if uid else []
     )
