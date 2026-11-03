@@ -6,15 +6,16 @@ recorded overlap, says what the subject is already booked for. Real app and Mong
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from test_lesson_booking_requests import BARN, ask, db, decide, h, ok, opening  # noqa: F401 (shared fixtures)
+from test_lesson_booking_requests import (BARN, _dates_now, ask, db, decide, h, ok,  # noqa: F401 (shared fixtures;
+                                          opening)  # _dates_now resets DAY3 when each test starts)
 
 
 def _start(hour=10, minute=0):
-    # The opening fixture's time (10:00 UTC, three days ahead), read when each test runs (the module's DAY3 is reset).
+    # The opening fixture's day (three days ahead), as _dates_now set it for this test.
     import test_lesson_booking_requests as br
     return datetime(*br.DAY3.timetuple()[:3], hour, minute).isoformat() + "+00:00"
 
@@ -52,6 +53,14 @@ def test_a_ride_that_does_not_hold_the_horse_at_that_time_refuses_nothing(client
     lesson = ok(_book(client, horse="h_other" if case == "other_horse" else "h_ride",
                       start=_start(11) if case == "after" else None))   # the ride is 10:00 to 11:00
     assert lesson["overlaps"] == []
+
+
+def test_a_lesson_already_past_is_a_record_and_only_warns_of_a_ride(client, db):
+    """A lesson entered after the fact is not refused by a ride still marked planned at that time."""
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
+    _ride(db, start=past.isoformat())
+    lesson = ok(_book(client, start=(past + timedelta(minutes=30)).isoformat()))
+    assert {"subject": "horse", "state": "recorded_conflict", "with": ["planned_ride"]} in lesson["overlaps"]
 
 
 def test_the_trainers_own_lesson_on_the_horse_still_only_warns(client, db):
