@@ -82,6 +82,38 @@ async def visible_to_minor(db, docs: Iterable[Dict[str, Any]], *, author_field: 
     return kept
 
 
+
+async def email_audience(db, doc: Dict[str, Any], audience: List[str], *, author_field: str) -> List[str]:
+    """The same rule for who is told about an update by email or digest (core/owner_update_email; lead, 3 Nov).
+    A minor reader to whom this update is hidden is not told, and their guardians who stand for them with the
+    COMMUNICATION scope are told in their place, as they read it in the app. A minor it is not hidden from stays:
+    the delivery rules already copy their guardians (or reach them instead), so nobody is told twice. Unchanged
+    with C47 off."""
+    if not in_effect() or not audience:
+        return audience
+    from core import minor_safety
+    from core.care_item_instructions import guardian_stands_for_minor
+    from core.minor_communication import resolve_minor_recipients
+    resolved = await resolve_minor_recipients(db, barn_id=str(doc.get("barn_id") or "primary"), user_ids=audience)
+    if not resolved:
+        return audience
+    ok = doc.get(STAMP)
+    if ok is None:
+        try:
+            ok = await _eligible(db, doc.get("barn_id"), doc.get(author_field))
+        except Exception:  # noqa: BLE001 - fail closed: the update is hidden from the minor
+            ok = False
+    if ok is True:
+        return audience
+    hidden = {item["user_id"] for item in resolved}
+    guardians = set()
+    for item in resolved:
+        for gid in item.get("guardian_user_ids") or []:
+            if gid not in hidden and await guardian_stands_for_minor(
+                    db, gid, item, scope=minor_safety.AUTHORITY_SCOPE_COMMUNICATION):
+                guardians.add(gid)
+    return sorted((set(audience) - hidden) | guardians)
+
 async def _first_name(db, user_id: str) -> str:
     row = await db.users.find_one({"id": user_id}, {"_id": 0, "full_name": 1, "name": 1})
     name = str((row or {}).get("full_name") or (row or {}).get("name") or "").strip()
