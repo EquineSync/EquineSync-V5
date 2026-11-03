@@ -140,6 +140,8 @@ import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
 import { GroupVisitsList, GroupVisitDetail, OwnerGroupVisit } from "./pages/CareGroupVisits";
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES } from "./lib/groupVisitsCapability";
+import { InstructionReviewsPage, InstructionReviewStatus } from "./pages/CareInstructionReviews";
+import { INSTRUCTION_REVIEW_LEAD_ROLES, INSTRUCTION_REVIEW_STAFF_ROLES } from "./lib/instructionReviews";
 import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
 import NativeGmailReturn from "./components/NativeGmailReturn";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
@@ -498,6 +500,8 @@ function App() {
               <Route path="/care/group-visits/:gid" element={permit(<GroupVisitDetail />, GROUP_VISIT_MANAGEMENT_ROLES)} />
               <Route path="/owner/group-visits" element={permit(<GroupVisitsList />, GROUP_VISIT_OWNER_ROLES)} />
               <Route path="/owner/group-visits/:gid" element={permit(<OwnerGroupVisit />, GROUP_VISIT_OWNER_ROLES)} />
+              <Route path="/care/instruction-reviews" element={permit(<InstructionReviewsPage />, INSTRUCTION_REVIEW_STAFF_ROLES)} />
+              <Route path="/care/instruction-reviews/horses/:horseId" element={permit(<InstructionReviewStatus />, INSTRUCTION_REVIEW_LEAD_ROLES)} />
               <Route path="/training-events" element={permit(<TrainingEventsList />, TRAINING_EVENT_ROLES)} />
               <Route path="/training-events/:eventId" element={permit(<TrainingEventDetail />, TRAINING_EVENT_ROLES)} />
               <Route path="/add-people" element={permit(<AddPeople />, ["admin", "barn_owner", "barn_manager", "trainer"])} />

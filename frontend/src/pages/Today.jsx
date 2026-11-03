@@ -25,6 +25,7 @@ import OperationalResources from "../components/OperationalResources";
 import { feedInstructionBinding } from "../hooks/useFeedInstructionReview";
 import DayPlanCard from "../components/DayPlanCard";
 import ShiftChangesCard from "../components/ShiftChangesCard";
+import { useMyInstructionReviews, urgentHeldHorses } from "../lib/instructionReviews";
 
 /**
  * Today — the unified operational hub. State + composition only; visual
@@ -55,6 +56,13 @@ export default function Today() {
   const scope = useOperationalContext(() => { setData(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
+  // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
+  const instructionReviews = useMyInstructionReviews();
+  const heldByReview = (task, outcome = "done") =>
+    ["done", "partial"].includes(outcome) && urgentHeldHorses(task, instructionReviews.byHorse).length > 0;
+  const heldNames = (tasks) => [...new Set(tasks.flatMap((task) => urgentHeldHorses(task, instructionReviews.byHorse))
+    .map((id) => horses[id]?.name || instructionReviews.byHorse[id]?.horseName || "a horse"))].join(", ");
+  const reloadReviews = instructionReviews.reload;
   const reportFeedReview = useCallback((id,state)=>{
     const previous=feedReviews.current.get(id);
     if(previous?.binding===state.binding&&previous?.ready===state.ready)return;
@@ -94,11 +102,30 @@ export default function Today() {
   }, [reload]);
 
   // Subscribe to queue state for sync dots & detect when items synced (then reload).
+  // A newly failed completion may be the server's instruction-review hold (C65): read the reviews again so the flag
+  // shows what the server said.
   useEffect(() => {
     let lastSyncedCount = 0;
+    let lastFailed = null;   // the first snapshot sets the baseline, so failures already queued at mount reload nothing
     return subscribeSyncState((q) => {
       const map = {};
       let synced = 0;
+      const failedItems = q.filter((item) => item.state === "failed");
+      const failed = new Set(failedItems.map((item) => item.id));
+      const fresh = lastFailed ? failedItems.filter((item) => !lastFailed.has(item.id)) : [];
+      if (fresh.length) {
+        reloadReviews();
+        // A record the server just refused is no longer shown as done: the task returns to its own group with its
+        // failed state (and any instruction-review flag). Only at the refusal, so a later attempt shows as before.
+        const refused = new Set(fresh.flatMap((item) => (item.kind === "bulk" ? item.task_ids || [] : [item.task_id])));
+        setOptimistic((prev) => {
+          if (![...refused].some((tid) => tid in prev)) return prev;
+          const next = { ...prev };
+          refused.forEach((tid) => { delete next[tid]; });
+          return next;
+        });
+      }
+      lastFailed = failed;
       for (const item of q) {
         if (item.state === "synced") { synced += 1; continue; }
         const ids = item.kind === "bulk" ? (item.task_ids || []) : [item.task_id];
@@ -115,7 +142,7 @@ export default function Today() {
         reload();
       }
     });
-  }, [reload]);
+  }, [reload, reloadReviews]);
 
   const syncStateForTask = useCallback((id) => queueState[id], [queueState]);
 
@@ -147,6 +174,7 @@ export default function Today() {
   const onComplete = async (task, options = {}) => {
     if (scope.locked || submissions.current.has(task.id)) return false;
     if(!feedReady(task)){toast.error("Review the current feed instructions before recording completion.");return false;}
+    if(heldByReview(task, options.outcome || "done")){toast.error(`Care instructions for ${heldNames([task])} changed urgently. Review the change before marking this task done.`);return false;}
     submissions.current.add(task.id); const current = scope.capture();
     try {
       if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
@@ -186,6 +214,7 @@ export default function Today() {
     const ids = Array.from(selected); if (ids.some(id => submissions.current.has(id))) return;
     const chosen=GROUP_ORDER.flatMap(key=>data.groups[key]||[]).filter(task=>ids.includes(task.id));
     if(chosen.some(task=>!feedReady(task))){toast.error("Review the current feed instructions for each selected feeding task first.");return;}
+    if(chosen.some(task=>heldByReview(task))){toast.error(`Care instructions for ${heldNames(chosen)} changed urgently. Review the change before marking those tasks done.`);return;}
     ids.forEach(id => submissions.current.add(id)); const current = scope.capture();
     try {
       const turnoutRows = GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category));
@@ -333,6 +362,7 @@ export default function Today() {
               syncStateForTask={syncStateForTask}
               onSelectGroup={selectGroup}
               onFeedReviewChange={reportFeedReview}
+              instructionReviews={instructionReviews.byHorse}
             />
           ))}
           {!totalActionable && (
