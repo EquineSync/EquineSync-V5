@@ -282,6 +282,9 @@ def test_a_minor_sender_has_their_guardians_copied_and_is_never_held(_quiet_audi
 
 def test_group_message_custom_audience_applies_the_rule_and_sent_is_logged_and_held():
     db = _db()
+    # Founder C47: the barn admin naming minors here runs a training program in barn-1.
+    db.users.rows.append({"id": "admin-1", "role": "admin", "barn_id": "barn-1", "full_name": "Ada", "account_status": "active"})
+    db.training_program_runners.rows.append({"_id": "tpr:barn-1:admin-1", "barn_id": "barn-1", "user_id": "admin-1", "on": True})
     client = _backlog_client(db, ADMIN)
     r = client.post("/api/feature-modules/group-messaging/records", json={"data": {
         "subject": "Barn closed Monday", "body": "Farrier day", "audience": "custom", "channel": "in_app",

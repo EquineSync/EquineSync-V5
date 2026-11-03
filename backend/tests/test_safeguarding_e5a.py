@@ -26,6 +26,8 @@ def _seed(db):
         db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": name, "role": role, "barn_id": barn,
                              "email_verified": True, "account_status": "active", "role_status": "active"})
     db.horses.insert_one({"id": "h_comet", "barn_id": BARN, "name": "Comet", "status": "active", "owner_id": "e5_owner"})
+    # Founder C47: the barn admin who sends these messages to minors runs a training program here.
+    db.training_program_runners.insert_one({"_id": f"tpr:{BARN}:e5_admin", "barn_id": BARN, "user_id": "e5_admin", "on": True, "version": 1})
 
 
 def _student(db, sid="stu_teen", user_id="e5_teen", birth="2011-05-01"):
