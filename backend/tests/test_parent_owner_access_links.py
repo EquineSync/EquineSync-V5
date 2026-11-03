@@ -176,8 +176,14 @@ def test_an_equivalent_index_made_elsewhere_does_not_fail_startup(db):
             await ensure_guardian_minor_safeguarding_indexes(client[db.name])
         finally:
             client.close()
-    asyncio.run(ensure())  # does not raise
-    owners = db.owners.index_information()
-    assert "user_id_sparse" in owners and "owners_user_id" not in owners
-    assert owners["owners_owner_user_id"].get("sparse") is not True  # the existing one was kept as it was
-    assert "owners_linked_user_id" in owners and "owners_user_ids" in owners  # the rest were still made
+    try:
+        asyncio.run(ensure())  # does not raise
+        owners = db.owners.index_information()
+        assert "user_id_sparse" in owners and "owners_user_id" not in owners
+        assert owners["owners_owner_user_id"].get("sparse") is not True  # the existing one was kept as it was
+        assert "owners_linked_user_id" in owners and "owners_user_ids" in owners  # the rest were still made
+    finally:  # the database is shared by later tests: remove what this test made and put startup's indexes back
+        for name in ("user_id_sparse", "owners_owner_user_id"):
+            if name in db.owners.index_information():
+                db.owners.drop_index(name)
+        asyncio.run(ensure())
