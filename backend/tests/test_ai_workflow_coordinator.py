@@ -1378,20 +1378,34 @@ def test_workflow_role_only_assignment_uses_existing_allowed_roles():
     asyncio.run(run())
 
 
-def test_the_workflow_view_previews_exactly_what_confirm_writes():
+@pytest.mark.parametrize(
+    "source_type,extraction,collection",
+    [
+        ("photo_inventory", None, "inventory"),
+        ("training_note", {"draft_work_ticket_candidates": [{"title": "Fix stall 4 latch", "details": "Sticks when wet"}]},
+         "ai_work_repair_tickets"),
+    ],
+    ids=["inventory", "work_ticket"],
+)
+def test_the_workflow_view_previews_exactly_what_confirm_writes(source_type, extraction, collection):
     # FF-05-R008: the confirmation shows the server's own values, so it can't drift from the save.
     async def run():
         async with Harness() as h:
-            await h.create()
+            if extraction is not None:
+                async def extract(**kwargs):
+                    return deepcopy(extraction)
+                h.extractor.extract = extract
+            await h.create(source_type=source_type)
             await h.generate()
             await h.review()
             unit = h.w["units"][0]
             preview = unit["official_preview"]
+            assert unit["lane"] == ("inventory_supply" if collection == "inventory" else "work_task_repair")
             await h.cmd("confirm", h.selection([unit]), "preview_confirm_1")
-            saved = await h.db.inventory.find_one(
+            saved = await h.db[collection].find_one(
                 {"source_workflow_unit_id": unit["id"]}, {"_id": 0}
             )
-            assert {key: saved[key] for key in preview} == preview
+            assert saved and {key: saved[key] for key in preview} == preview
             done = (await h.refresh())["units"][0]
             assert done["state"] == "completed" and "official_preview" not in done
 
