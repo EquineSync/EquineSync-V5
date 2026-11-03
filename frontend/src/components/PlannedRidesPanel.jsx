@@ -30,7 +30,8 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
   const [canPlan, setCanPlan] = useState(false);
   const [manages, setManages] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  // The lease's exercise minimum against the rides recorded ridden (founder: the owner can see it).
+  // The lease's exercise minimum against every session the horse was ridden or worked, by kind (founder: the owner
+  // can see it; counts only, never who rode or taught).
   const [exercise, setExercise] = useState([]);
   // One id per booking attempt: a retried submit of the same attempt is safe, and a new attempt is never mistaken
   // for an earlier ride (a new id after each success or edit).
@@ -137,13 +138,19 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
   return (
     <div className={className} data-testid="planned-rides-panel">
       <div className="label-eyebrow mb-2">Planned rides</div>
-      {exercise.map((ex, i) => (
-        <p key={ex.lease_id || i} className="text-[12px] mb-2" data-testid="planned-rides-exercise">
-          {exercise.length > 1 ? `Lease ${i + 1}: ` : ""}Exercise minimum {ex.ridden_last_7_days} of {ex.minimum_per_week} rides
-          in the last 7 days{ex.planned_next_7_days ? `, ${ex.planned_next_7_days} planned in the next 7` : ""}.{" "}
-          <StatusPill tone={ex.met ? "success" : "warning"}>{ex.met ? "met" : "below the minimum"}</StatusPill>
-        </p>
-      ))}
+      {exercise.map((ex, i) => {
+        const done = ex.worked_last_7_days || {};
+        const next = ex.upcoming_next_7_days || {};
+        const ahead = (next.planned_rides || 0) + (next.lessons || 0);
+        return (
+          <p key={ex.lease_id || i} className="text-[12px] mb-2" data-testid="planned-rides-exercise">
+            {exercise.length > 1 ? `Lease ${i + 1}: ` : ""}Exercise minimum: worked {done.total || 0} of {ex.minimum_per_week} times
+            in the last 7 days ({done.planned_rides || 0} rides, {done.lessons || 0} lessons, {done.training || 0} training)
+            {ahead ? `; ${ahead} booked in the next 7` : ""}.{" "}
+            <StatusPill tone={ex.met ? "success" : "warning"}>{ex.met ? "met" : "below the minimum"}</StatusPill>
+          </p>
+        );
+      })}
       {canPlan && <form onSubmit={book} className="flex flex-wrap items-end gap-2 mb-3 text-[13px]" data-testid="planned-ride-form">
         <label className="flex flex-col">
           <span className="text-[12px]">When</span>

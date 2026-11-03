@@ -4,70 +4,154 @@ Founder checklist, 3 Nov 2026: "Exercise minimum. The horse must be ridden or wo
 the same planned-ride schedule, and the owner can see it." A lease's terms carry it as
 ``requirements.exercise_minimum_per_week`` (core/lease_terms.py).
 
-This is a read, nothing more: no notice and no job (the owner sees it). For each lease in effect on the horse whose
-terms set a minimum, it counts the planned rides recorded ridden that started in the last rolling 7 days, and the
-planned rides still to come in the next 7, on that lessee's leases of the horse (by the ride's lease, so a renewal of
-the same arrangement and a minor the lease covers both count). Lessons and training sessions are not counted here.
-Dormant with planned rides (``HLC_FEATURES=planned_rides``).
+Lead ruling, 3 Nov: the minimum is about the horse being exercised, so every session counts where the horse was
+actually ridden or worked while the lease was in effect, by kind:
+
+* planned rides on the horse recorded ridden;
+* lessons and training sessions on the horse that took place: completed, or past their start and not cancelled (the
+  availability rule, ``schedule_participant_availability``; Training's collections are read, never written).
+
+The window is the last rolling 7 days, from no earlier than the lessee's first lease on the horse began. Upcoming is
+the planned rides on the horse in the next 7 days, and the lessons booked on the horse for the lessee. Only counts are
+returned, never who rode or taught. A read only: no notice, no job. Dormant with planned rides
+(``HLC_FEATURES=planned_rides``).
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core import leasee_grants as grants
 
 WEEK = timedelta(days=7)
+ROW_LIMIT = 1000
 
 
 def now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _start(value: Any) -> Optional[datetime]:
-    try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except (TypeError, ValueError):
+def _when(value: Any, zone) -> Optional[datetime]:
+    """A session's time as an instant: an aware time as it is, a naive one or a bare day read on the barn's clock (a
+    bare day as its midday, so it falls inside the day whatever the offset)."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)   # a BSON date reads back as naive UTC
+    if not isinstance(value, str) or not value:
         return None
-    return parsed if parsed.tzinfo else None
+    try:
+        if "T" not in value and len(value) >= 10:
+            return datetime.combine(date.fromisoformat(value[:10]), time(12), tzinfo=zone)
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)
+
+
+def _cancelled(row: Dict[str, Any]) -> bool:
+    return row.get("status") == "cancelled" or row.get("cancelled") is True
+
+
+def _completed(row: Dict[str, Any]) -> bool:
+    return row.get("status") == "completed" or row.get("completed") is True
+
+
+def _took_place(row: Dict[str, Any], at: Optional[datetime], current: datetime) -> bool:
+    if _cancelled(row):
+        return False
+    return _completed(row) or (at is not None and at <= current)
+
+
+def _lease_began(lease: Dict[str, Any]) -> Optional[datetime]:
+    for key in ("starts_on", "activated_at", "created_at"):
+        parsed = grants.parse_iso(lease.get(key))
+        if parsed:
+            return parsed
+    return None
+
+
+async def _zone(db, barn_id: Optional[str]):
+    from core.barn_clock import barn_zone
+    try:
+        return await barn_zone(db, barn_id)
+    except (TypeError, ValueError):
+        return timezone.utc
+
+
+async def _sessions(db, horse: Dict[str, Any], collection: str, field: str, zone) -> List[Dict[str, Any]]:
+    """Lessons or training sessions using this horse (a substitute horse counts as the horse used), with their time."""
+    from core.schedule_participant_availability import PROJECTION, effective_participants
+    rows = await db[collection].find(
+        {"barn_id": horse.get("barn_id"), "$or": [{"horse_id": horse["id"]}, {"substitute_horse_id": horse["id"]}]},
+        PROJECTION).to_list(ROW_LIMIT)
+    return [{**r, "_at": _when(r.get(field), zone)} for r in rows if effective_participants(r).get("horse") == horse["id"]]
+
+
+async def _lessee_rider_ids(db, horse: Dict[str, Any], lessee_id: str) -> set:
+    """The lessee's rider records in the horse's barn (a lesson names a rider record), and their login (older records
+    share it)."""
+    from core.lesson_leases import RIDER_USER_FIELDS
+    rows = await db.riders.find({"barn_id": horse.get("barn_id"), "$or": [{f: lessee_id} for f in RIDER_USER_FIELDS]},
+                                {"_id": 0, "id": 1}).to_list(50)
+    return {r["id"] for r in rows if r.get("id")} | {lessee_id}
 
 
 async def summary(db, *, horse: Dict[str, Any], viewer_id: Optional[str] = None,
                   everyone: bool = False) -> List[Dict[str, Any]]:
     """One row per lessee whose lease in effect sets an exercise minimum. ``everyone`` (the owner, barn management)
-    sees every lessee's row; otherwise only the viewer's own."""
+    sees every lessee's row; otherwise only the viewer's own. Counts only."""
     from core import planned_rides
-    rows = await db[grants.COLLECTION].find(
-        {"horse_id": horse["id"], "grant_type": grants.GRANT_TYPE}, {"_id": 0}).to_list(200)
+    grant_rows = await db[grants.COLLECTION].find(
+        # The horse's barn now (a lease left behind by a facility move is not this barn's to show).
+        {"horse_id": horse["id"], "grant_type": grants.GRANT_TYPE, "barn_id": horse.get("barn_id")}, {"_id": 0}).to_list(200)
     current = now_utc()
-    in_effect = [r for r in rows if r.get("status") == grants.STATUS_ACTIVE
+    in_effect = [r for r in grant_rows if r.get("status") == grants.STATUS_ACTIVE
                  and grants.effective_status(r, current) == grants.STATUS_ACTIVE]
-    out: List[Dict[str, Any]] = []
+    wanted = []
     for lessee in sorted({r.get("grantee_user_id") for r in in_effect} - {None}):
         if not everyone and lessee != viewer_id:
             continue
         mine = [r for r in in_effect if r.get("grantee_user_id") == lessee]
-        minimum = max([((r.get("lease_terms_v2") or {}).get("requirements") or {}).get("exercise_minimum_per_week") or 0
-                       for r in mine] or [0])
-        if not minimum:
-            continue
-        # Every lease this lessee has held on the horse: the same arrangement continuing counts across a renewal.
-        lease_ids = [r["id"] for r in rows if r.get("grantee_user_id") == lessee]
-        rides = await db[planned_rides.COLLECTION].find(
-            {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "lease_id": {"$in": lease_ids},
-             "status": {"$in": [planned_rides.STATUS_RIDDEN, planned_rides.STATUS_PLANNED]}},
-            {"_id": 0, "status": 1, "start_time": 1}).to_list(1000)
-        ridden = planned = 0
-        for ride in rides:
-            start = _start(ride.get("start_time"))
-            if start is None:
-                continue
-            if ride["status"] == planned_rides.STATUS_RIDDEN and current - WEEK <= start <= current:
-                ridden += 1
-            elif ride["status"] == planned_rides.STATUS_PLANNED and current < start <= current + WEEK:
-                planned += 1
-        out.append({"lessee_user_id": lessee, "lease_id": next((r["id"] for r in mine), None),
-                    "minimum_per_week": minimum, "ridden_last_7_days": ridden, "planned_next_7_days": planned,
-                    "met": ridden >= minimum, "as_of": current.isoformat(),
-                    "counts": "planned rides recorded ridden (lessons and training sessions are not counted)"})
+
+        def minimum_of(lease: Dict[str, Any]) -> int:
+            return ((lease.get("lease_terms_v2") or {}).get("requirements") or {}).get("exercise_minimum_per_week") or 0
+        deciding = max(mine, key=minimum_of)   # the lease whose minimum applies
+        if minimum_of(deciding):
+            wanted.append((lessee, deciding, minimum_of(deciding)))
+    if not wanted:
+        return []
+    zone = await _zone(db, horse.get("barn_id"))
+    rides = await db[planned_rides.COLLECTION].find(
+        {"horse_id": horse["id"], "barn_id": horse.get("barn_id"),
+         "status": {"$in": [planned_rides.STATUS_RIDDEN, planned_rides.STATUS_PLANNED]}},
+        {"_id": 0, "status": 1, "start_time": 1}).to_list(ROW_LIMIT)
+    rides = [{**r, "_at": _when(r.get("start_time"), zone)} for r in rides]
+    lessons = await _sessions(db, horse, "lessons", "start_time", zone)
+    training = await _sessions(db, horse, "training", "date", zone)
+    out: List[Dict[str, Any]] = []
+    for lessee, deciding, minimum in wanted:
+        # The lessee's arrangement on the horse began with their first lease on it (a renewal continues it).
+        began = [b for b in (_lease_began(r) for r in grant_rows if r.get("grantee_user_id") == lessee) if b]
+        since = max([current - WEEK, *([min(began)] if began else [])])
+
+        def inside(at: Optional[datetime]) -> bool:
+            return at is not None and since <= at <= current
+
+        worked = {
+            "planned_rides": sum(1 for r in rides if r["status"] == planned_rides.STATUS_RIDDEN and inside(r["_at"])),
+            "lessons": sum(1 for r in lessons if inside(r["_at"]) and _took_place(r, r["_at"], current)),
+            "training": sum(1 for r in training if inside(r["_at"]) and _took_place(r, r["_at"], current)),
+        }
+        worked["total"] = sum(worked.values())
+        riders = await _lessee_rider_ids(db, horse, lessee)
+        from core.schedule_participant_availability import effective_participants
+        upcoming = {
+            "planned_rides": sum(1 for r in rides if r["status"] == planned_rides.STATUS_PLANNED and r["_at"]
+                                 and current < r["_at"] <= current + WEEK),
+            "lessons": sum(1 for r in lessons if r["_at"] and current < r["_at"] <= current + WEEK
+                           and not _cancelled(r) and not _completed(r)
+                           and effective_participants(r).get("rider") in riders),
+        }
+        out.append({"lessee_user_id": lessee, "lease_id": deciding["id"],
+                    "minimum_per_week": minimum, "worked_last_7_days": worked, "upcoming_next_7_days": upcoming,
+                    "met": worked["total"] >= minimum, "since": since.isoformat(), "as_of": current.isoformat()})
     return out
