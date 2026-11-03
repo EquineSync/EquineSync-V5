@@ -677,6 +677,81 @@ def test_an_older_version_recorded_while_a_newer_one_was_in_flight_is_withdrawn(
     run(db, steps)
 
 
+def test_a_late_create_the_provider_planned_before_its_withdraw_is_kept(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="keepown")
+        real, tasks = pvr.create, []
+        b_in_create, release = asyncio.Event(), asyncio.Event()
+
+        async def create(db_, user_, body_):
+            op = body_["operation_id"]
+            if op.endswith("-v1") and not tasks:   # A in flight; its reservation looks stale and B takes over
+                await db_.care_group_visits.update_one({"id": gid},
+                                                       {"$set": {"pending_send.reserved_at": earlier(minutes=5)}})
+                tasks.append(asyncio.create_task(gv.send(db_, OTHER, BARN, gid, {"respond_by": later(days=3)})))
+                await b_in_create.wait()
+                made = await real(db_, user_, body_)
+                await pvr.accept(db_, VET_USER, made["id"])   # the provider plans A's request at once
+                return made
+            if op.endswith("-v2"):
+                b_in_create.set()
+                await release.wait()
+            return await real(db_, user_, body_)
+        monkeypatch.setattr(pvr, "create", create)
+        with pytest.raises(Exception) as a:
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        assert a.value.detail["code"] == "group_visit_planned"
+        a_req = await mdb.provider_visit_requests.find_one({"operation_id": f"cgv-{gid}-v1"})
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["status"] == "sent" and row["request_id"] == a_req["id"] and row["visit_id"] == a_req["visit_id"]
+        assert row["history"][-1]["action"] == "planned_before_withdraw"
+        release.set()
+        with pytest.raises(Exception) as b:   # B's request is not the group's now: B takes its own back
+            await tasks[0]
+        assert b.value.detail["code"] in ("group_visit_changed", "group_visit_planned")
+        assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 0
+    run(db, steps)
+
+
+def test_two_planned_requests_for_one_group_keep_the_first_and_name_the_second(on, db):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="twice")
+        before = await mdb.care_group_visits.find_one({"id": gid}, {"_id": 0})
+        first = await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        await pvr.accept(mdb, VET_USER, first["request"]["id"])
+        made = await pvr.create(mdb, OTHER, {
+            "horse_ids": ["gv-h1"], "category": before["category"], "service": before["service"],
+            "preferred_timing": before["timing"], "provider_user_id": before["provider_user_id"],
+            "respond_by": later(days=3), "note": before.get("note"), "operation_id": f"cgv-{gid}-v2",
+            "source": {"kind": "care_group_visit", "id": gid}})
+        await pvr.accept(mdb, VET_USER, made["id"])
+        entry = {**first["group_visit"]["requests"][0], "version": 2, "request_id": made["id"]}
+        with pytest.raises(Exception) as late:
+            await gv._record_send(mdb, OTHER, BARN, gid, before, made["id"], 2, entry, None)
+        assert late.value.detail["code"] == "group_visit_planned"
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["request_id"] == first["request"]["id"]   # the first planned visit is the group's
+        named = [h for h in row["history"] if h["action"] == "also_planned"]
+        assert named and named[0]["after"]["request_id"] == made["id"] and named[0]["after"]["kept_request_id"] \
+            == first["request"]["id"]
+    run(db, steps)
+
+
+def test_the_owner_sees_the_planned_visit_with_no_management_read(on, db):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="ownerread")
+        sent = await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        await pvr.accept(mdb, VET_USER, sent.json()["request"]["id"])
+        assert (await mdb.care_group_visits.find_one({"id": gid})).get("visit_id") is None   # no link written yet
+        mine = (await as_(OWNER1, "get", f"/api/care/group-visits/{gid}")).json()
+        visit_id = (await mdb.provider_visit_requests.find_one({"id": sent.json()["request"]["id"]}))["visit_id"]
+        assert mine["visit"] and mine["visit"]["id"] == visit_id and "request_id" not in mine["visit"]
+    run(db, steps)
+
+
 def test_a_request_under_this_operation_id_that_is_not_this_groups_is_not_adopted(on, db, monkeypatch):
     async def steps(as_, mdb):
         gid = await _group(as_, "gv-h1", key="foreign")
