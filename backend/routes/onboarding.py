@@ -701,6 +701,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 "review_summary": {"ready": 0, "warnings": 0, "holds": 0, "errors": 0},
                 "row_reviews": [],
             }
+        columns = list(rows[0].keys())  # the file's header, before a retry keeps only some rows
         retry_indexes = None
         source_indexes = list(range(len(rows)))
         if body.retry_batch_id:
@@ -727,7 +728,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "source_version": commands.version({"kind": kind, "rows": rows}),
             "retry_batch_id": body.retry_batch_id, "retry_indexes": retry_indexes,
             "source_indexes": source_indexes,
-            "dry_run": dry_run_statement(spec, list(rows[0].keys()), {"id": barn_id, "name": barn.get("name")}),
+            "dry_run": dry_run_statement(spec, columns, {"id": barn_id, "name": barn.get("name")}),
             **review,
         }
 

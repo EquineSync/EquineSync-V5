@@ -36,6 +36,7 @@ from core.minor_safety import (
     MINOR_STATUS_UNDER_13,
     MINOR_STATUS_UNKNOWN,
     minor_status_for_student,
+    normalize_minor_status,
     requires_guardian,
 )
 from core.tenancy import barn_filter, resolve_barn_id
@@ -232,11 +233,18 @@ async def _horses_context(db, user, rows, settings) -> ImportContext:
     ctx = ImportContext(user=user, barn_id=resolve_barn_id(user), settings=settings)
     ctx.existing = set((await _horses_by_name(db, user)).keys())
     owners = await _rows(db.owners.find(barn_filter(user), {"_id": 0, "id": 1, "full_name": 1}))
-    ctx.lookups["owners"] = {(o.get("full_name") or "").lower(): o["id"] for o in owners if o.get("id")}
-    # FF-05-R003: as on the add-horse form, the owner is an owner record or a member of this barn.
+    # FF-05-R003: as on the add-horse form, the owner is an owner record or a member of this barn. Every id a name
+    # or email points to is kept, so a name that fits more than one person is refused rather than guessed.
     members = await _rows(db.users.find(barn_filter(user), {"_id": 0, "id": 1, "full_name": 1, "email": 1}))
-    ctx.lookups["members"] = {key.lower(): m["id"] for m in members if m.get("id")
-                              for key in (m.get("full_name"), m.get("email")) if key}
+    candidates: Dict[str, Set[str]] = {}
+    for o in owners:
+        if o.get("id") and o.get("full_name"):
+            candidates.setdefault(o["full_name"].lower(), set()).add(o["id"])
+    for m in members:
+        for key in (m.get("full_name"), m.get("email")):
+            if m.get("id") and key:
+                candidates.setdefault(key.lower(), set()).add(m["id"])
+    ctx.lookups["owner_candidates"] = candidates
     return ctx
 
 
@@ -257,11 +265,14 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     owner_name = _first(row, "owner", "owner_name")
     owner_id, messages = None, []
     if owner_name:
-        owner_id = ctx.lookups.get("owners", {}).get(owner_name.lower()) \
-            or ctx.lookups.get("members", {}).get(owner_name.lower())
-        if not owner_id:
+        matches = ctx.lookups.get("owner_candidates", {}).get(owner_name.lower(), set())
+        if not matches:
             return RowResult(STATUS_ERROR, [f"Owner {owner_name!r} not found in this barn. Name an owner record or a "
                                             "member of this barn, or leave the owner blank."])
+        if len(matches) > 1:
+            return RowResult(STATUS_ERROR, [f"More than one owner in this barn is named {owner_name!r}. Use the "
+                                            "owner's email, or add this horse from the horse page."])
+        owner_id = next(iter(matches))
     else:
         messages.append("No owner named; the horse is saved without one. Choose its owner on the horse's page.")
     doc = {
@@ -616,7 +627,22 @@ async def _training_context(db, user, rows, settings) -> ImportContext:
     # As on the form: a rider id with no rider record names no one, so it brings no guardian check.
     ctx.lookups["guarded_horses"] = {h["id"] for h in ridden
                                      if h["rider_id"] in riders and not _rider_is_adult(riders[h["rider_id"]])}
+    # The form refuses training for a horse under a Safety Stop (or whose safety status cannot be read).
+    stopped = await _rows(db.safety_stops.find(barn_filter(user, {"status": {"$in": ["active", "hard_stop"]}}),
+                                               {"_id": 0, "subject_id": 1}))
+    flagged = await _rows(db.horses.find(horse_read_filter(user, {"$or": [
+        {"safety_stop_active": {"$nin": [None, False]}}, {"suitability_status": {"$nin": [None, ""]}}]}),
+        {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}))
+    ctx.lookups["stopped_horses"] = {s.get("subject_id") for s in stopped if s.get("subject_id")} | {
+        h["id"] for h in flagged if h.get("id") and _horse_safety_blocked(h)}
     return ctx
+
+
+def _horse_safety_blocked(horse: Dict[str, Any]) -> bool:
+    flag, suitability = horse.get("safety_stop_active"), horse.get("suitability_status")
+    if (flag is not None and type(flag) is not bool) or (suitability is not None and not isinstance(suitability, str)):
+        return True
+    return flag is True or (suitability or "").strip().lower() in {"blocked", "not_suitable", "safety_stop"}
 
 
 def _rider_is_adult(rider: Dict[str, Any]) -> bool:
@@ -624,9 +650,12 @@ def _rider_is_adult(rider: Dict[str, Any]) -> bool:
     reads the profile; an import holds it."""
     if rider.get("student_profile_id"):
         return False
-    status = minor_status_for_student({"minor_status": rider.get("minor_status"), "birthdate": rider.get("birthdate")})
+    # The training form's order (routes/operations.py _student_from_rider): the stated status, else the age; then
+    # the birthdate, which keeps whichever of the two is stricter.
+    status = normalize_minor_status(rider.get("minor_status") or MINOR_STATUS_UNKNOWN)
     if status == MINOR_STATUS_UNKNOWN and rider.get("age") is not None:
         status = _minor_status_from_age(rider.get("age"))
+    status = minor_status_for_student({"minor_status": status, "birthdate": rider.get("birthdate")})
     return status == MINOR_STATUS_ADULT
 
 
@@ -640,6 +669,9 @@ def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     horse = ctx.lookups.get("horses", {}).get(horse_name.lower())
     if not horse:
         return RowResult(STATUS_ERROR, [f"Horse {horse_name!r} not found in this barn."])
+    if horse.get("id") in ctx.lookups.get("stopped_horses", set()):
+        return RowResult(STATUS_ERROR, ["A Safety Stop blocks training for this horse, as on the training page."],
+                         display=f"{horse_name} {date_value}")
     if horse.get("id") in ctx.lookups.get("guarded_horses", set()):
         return RowResult(STATUS_HOLD, ["This horse's rider is not recorded as an adult. Record this session from "
                                        "the training page so the guardian checks apply."],
@@ -791,7 +823,7 @@ def import_kind_catalog() -> List[Dict[str, Any]]:
 # Columns a kind reads besides its template, and the template field each one fills.
 COLUMN_ALIASES: Dict[str, Dict[str, str]] = {
     "horses": {"owner_name": "owner"},
-    "owners": {"name": "full_name", "date_of_birth": "birthdate", "dob": "birthdate"},
+    "owners": {"name": "full_name"},
     "riders": {"name": "full_name", "trainer_name": "trainer", "trainer_email": "trainer",
                "date_of_birth": "birthdate", "dob": "birthdate"},
     "staff": {"name": "full_name"},
@@ -802,7 +834,7 @@ COLUMN_ALIASES: Dict[str, Dict[str, str]] = {
     "service_providers": {"full_name": "name"},
 }
 # Fields a kind reads that its template does not list.
-EXTRA_FIELDS: Dict[str, Tuple[str, ...]] = {"owners": ("minor_status", "birthdate", "age")}
+EXTRA_FIELDS: Dict[str, Tuple[str, ...]] = {"riders": ("minor_status",)}
 
 # Who may commit each kind; the same authority the commit checks (core/recovery_onboarding.py).
 COMMIT_AUTHORITY: Dict[str, str] = {
@@ -819,7 +851,8 @@ SIDE_EFFECTS: Dict[str, Tuple[str, ...]] = {
     "riders": ("A rider whose birthdate or age is missing or under 18 is held for guardian review, not created.",),
     "horses": ("An owner named in the file must already be an owner record or a member of this barn.",),
     "medications": ("Creates medication records for the named horses. No dose is given or logged.",),
-    "training": ("Imported sessions are internal: not shown to owners, with no safety stop or student link.",
+    "training": ("Imported sessions are internal: not shown to owners, and linked to no student.",
+                 "A horse under a Safety Stop is refused, as on the training page.",
                  "A session for a horse whose rider is not recorded as an adult is held for the training page.",),
 }
 NO_SIDE_EFFECTS = ("Creates records only. No one is notified.",)

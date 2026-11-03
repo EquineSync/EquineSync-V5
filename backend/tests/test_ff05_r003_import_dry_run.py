@@ -118,3 +118,80 @@ def test_training_for_a_horse_whose_rider_is_not_a_proven_adult_is_held_for_the_
             assert [r["status"] for r in reviews] == ["hold", "ready", "ready", "ready"]
             assert "guardian checks" in reviews[0]["messages"][0]
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_rider_adulthood_is_decided_in_the_training_forms_order(_require_mongo):
+    async def check(db):
+        user = actor()
+        barn = user["barn_id"]
+        await db.riders.insert_many([
+            # The age says minor though the birthdate says adult: the form keeps the stricter, so it guards.
+            {"id": "r003-age-minor", "barn_id": barn, "full_name": "A", "age": 15, "birthdate": "1990-01-01"},
+            # The birthdate cannot be read: the form cannot prove adulthood, whatever the age says.
+            {"id": "r003-bad-date", "barn_id": barn, "full_name": "B", "age": 30, "birthdate": "2999-01-01"}])
+        await db.horses.insert_many([
+            {"id": "r003-h-a", "barn_id": barn, "name": "R003 Age Minor", "rider_id": "r003-age-minor"},
+            {"id": "r003-h-b", "barn_id": barn, "name": "R003 Bad Date", "rider_id": "r003-bad-date"}])
+        async with _client(db, user) as client:
+            plan = (await _preview(client, "training",
+                                   "horse,date\nR003 Age Minor,2026-11-01\nR003 Bad Date,2026-11-01")).json()
+            assert [r["status"] for r in plan["row_reviews"]] == ["hold", "hold"]
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_training_for_a_horse_under_a_safety_stop_is_refused(_require_mongo):
+    async def check(db):
+        user = actor()
+        barn = user["barn_id"]
+        await db.horses.insert_many([
+            {"id": "r003-h-stop", "barn_id": barn, "name": "R003 Stopped"},
+            {"id": "r003-h-flag", "barn_id": barn, "name": "R003 Flagged", "safety_stop_active": True},
+            {"id": "r003-h-ok", "barn_id": barn, "name": "R003 Clear", "safety_stop_active": False}])
+        await db.safety_stops.insert_one({"id": "r003-stop", "barn_id": barn, "subject_id": "r003-h-stop", "status": "active"})
+        async with _client(db, user) as client:
+            plan = (await _preview(client, "training", "horse,date\nR003 Stopped,2026-11-01\n"
+                                   "R003 Flagged,2026-11-01\nR003 Clear,2026-11-01")).json()
+            assert [r["status"] for r in plan["row_reviews"]] == ["error", "error", "ready"]
+            assert "Safety Stop" in plan["row_reviews"][0]["messages"][0]
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_owner_name_that_fits_two_people_is_refused_not_guessed(_require_mongo):
+    async def check(db):
+        user = actor()
+        barn = user["barn_id"]
+        await db.owners.insert_one({"id": "r003-rec-sam", "barn_id": barn, "full_name": "Sam Same"})
+        await db.users.insert_many([
+            {"id": "r003-sam-1", "barn_id": barn, "role": "horse_owner", "full_name": "Sam Same", "email": "r003-sam1@example.com"},
+            {"id": "r003-sam-2", "barn_id": barn, "role": "horse_owner", "full_name": "Pat Twin", "email": "r003-pat@example.com"},
+            {"id": "r003-sam-3", "barn_id": barn, "role": "horse_owner", "full_name": "Pat Twin", "email": "r003-pat2@example.com"}])
+        async with _client(db, user) as client:
+            plan = (await _preview(client, "horses", "name,owner\nR003 A,Sam Same\nR003 B,Pat Twin\n"
+                                   "R003 C,r003-pat2@example.com")).json()
+            assert [r["status"] for r in plan["row_reviews"]] == ["error", "error", "ready"]
+            assert "More than one owner" in plan["row_reviews"][0]["messages"][0]
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_mapping_reports_only_what_the_builders_read_and_a_finished_retry_previews_empty(_require_mongo):
+    async def check(db):
+        user = actor()
+        async with _client(db, user) as client:
+            owners = (await _preview(client, "owners", "full_name,dob\nR003 Owner,1990-01-01")).json()["dry_run"]
+            assert owners["ignored_columns"] == ["dob"]
+            riders = (await _preview(client, "riders", "full_name,minor_status,age\nR003 Rider,adult,30")).json()["dry_run"]
+            assert riders["ignored_columns"] == []
+            plan = (await _preview(client, "horses", "name\nR003 Done")).json()
+            data = {"kind": "horses", "rows": plan["rows"], "reviewed": True, "selected_indexes": [0]}
+            done = await client.post("/onboarding/commands/csv-horses",
+                                     json=body(data, "r003-done-0001", plan["source_version"]))
+            assert done.status_code == 200, done.text
+            retry = await client.post("/onboarding/csv-preview", json={
+                "kind": "horses", "csv_text": "name\nR003 Done", "retry_batch_id": done.json()["result"]["batch_id"]})
+            assert retry.status_code == 200, retry.text
+            assert retry.json()["count"] == 0 and retry.json()["dry_run"]["mapping"] == [{"column": "name", "field": "name"}]
+    run_db(check)
