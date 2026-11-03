@@ -1376,3 +1376,38 @@ def test_workflow_role_only_assignment_uses_existing_allowed_roles():
             )
 
     asyncio.run(run())
+
+
+def test_the_workflow_view_previews_exactly_what_confirm_writes():
+    # FF-05-R008: the confirmation shows the server's own values, so it can't drift from the save.
+    async def run():
+        async with Harness() as h:
+            await h.create()
+            await h.generate()
+            await h.review()
+            unit = h.w["units"][0]
+            preview = unit["official_preview"]
+            await h.cmd("confirm", h.selection([unit]), "preview_confirm_1")
+            saved = await h.db.inventory.find_one(
+                {"source_workflow_unit_id": unit["id"]}, {"_id": 0}
+            )
+            assert {key: saved[key] for key in preview} == preview
+            done = (await h.refresh())["units"][0]
+            assert done["state"] == "completed" and "official_preview" not in done
+
+    asyncio.run(run())
+
+
+def test_official_values_apply_the_ticket_defaults_and_list_notes():
+    from core.ai_workflows import official_values
+
+    assert official_values(
+        "work_task_repair", {"name": "Latch", "notes": "Stall 4", "due_date": "2026-11-05"}
+    ) == {
+        "name": "Latch", "notes": ["Stall 4"], "title": "Latch", "type": "repair",
+        "details": "Latch", "priority": "standard", "due_date": "2026-11-05",
+        "assigned_user_id": None, "assigned_role": None, "status": "open",
+    }
+    inventory = official_values("inventory_supply", {"name": "Hay", "category": "", "storage_location": "Loft"})
+    assert inventory["category"] == "uncategorized" and inventory["location"] == inventory["storage_location"] == "Loft"
+    assert inventory["notes"] == [] and inventory["quantity"] is None
