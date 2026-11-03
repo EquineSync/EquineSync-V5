@@ -87,10 +87,20 @@ def book(db, lid="l_booked", rider="r_a", trainer="trainer_br", start=None):
                            "start_time": start or f"{DAY3.isoformat()}T10:00:00+00:00"})
 
 
-def test_my_lessons_says_whether_requests_are_on_here(client, db, monkeypatch):
-    assert ok(client.get("/api/my-lessons", headers=h()))["lesson_requests_available"] is True
+def test_my_lessons_says_whether_this_person_may_ask(client, db, monkeypatch):
+    def may_ask(user):
+        return ok(client.get("/api/my-lessons", headers=h(user)))["lesson_requests_available"]
+    assert may_ask("rider_br") is True and may_ask("guardian_br") is True
+    assert may_ask("minor_br") is False                                 # a minor's own login: their guardian asks
+    assert may_ask("stranger_br") is False                              # no rider to ask for
+    db.student_profiles.update_one({"id": "s_a"}, {"$set": {"minor_status": "unknown"}})
+    db.riders.update_one({"id": "r_a"}, {"$set": {"minor_status": "unknown"}})
+    assert may_ask("rider_br") is False                                 # an age not recorded: the server would refuse
+    db.guardian_links.insert_one({"id": "gl_2", "barn_id": BARN, "guardian_user_id": "rider_br", "student_profile_id": "s_m",
+                                  "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    assert may_ask("rider_br") is True                                  # refused for themselves, but may ask for Tia
     monkeypatch.setenv("TRAINING_FEATURES", "")
-    assert ok(client.get("/api/my-lessons", headers=h()))["lesson_requests_available"] is False
+    assert may_ask("guardian_br") is False                              # the environment does not offer it
 
 
 def test_a_family_asks_for_an_opening_date_and_nothing_is_booked(client, db, opening):

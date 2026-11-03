@@ -16,7 +16,7 @@ const when = (value, zone) => {
     return date.toLocaleString([], format);
   }
 };
-const STATUS = { pending: "Waiting for the trainer", approved: "Booked", declined: "Declined", withdrawn: "Withdrawn" };
+const STATUS = { pending: "Waiting for the trainer", approved: "Approved", declined: "Declined", withdrawn: "Withdrawn" };
 const refusal = (error, fallback) => {
   const detail = error?.response?.data?.detail;
   return detail?.message || (typeof detail === "string" ? detail : fallback);
@@ -30,22 +30,29 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
   const [chosen, setChosen] = useState({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
-  // One id per attempt, kept until the server answers, so a lost reply can be retried without asking twice.
+  // One id per attempt, kept until the server answers, so a retry after a lost reply replays it. If the page reloads
+  // the id goes, and the server's one-waiting-request rule still stops a second request.
   const attempts = useRef({});
+  const loads = useRef(0);
   const { capture, requestConfig, locked } = useOperationalContext(() => { setOpen(false); setView(null); setNotice(null); });
   const riderName = (id) => riders.find((rider) => rider.id === id)?.name || "This rider";
 
   const load = useCallback(async () => {
     const current = capture();
+    const turn = ++loads.current; // only the newest load may fill the panel
+    const latest = () => current() && turn === loads.current;
     setFailed(false);
     try {
       const [times, requests] = await Promise.all([
         api.get("/my-lessons/find-a-time", requestConfig), api.get("/my-lessons/booking-requests", requestConfig)]);
-      if (!current()) return;
+      if (!latest()) return;
       if (!Array.isArray(times.data?.times) || !Array.isArray(requests.data?.requests)) throw new Error("Unavailable");
+      // A request on the list arrived, so an attempt with a lost reply is over: replaying its id would only return that
+      // old row. A row from an earlier request can match too, which costs nothing for the same reason as above.
+      requests.data.requests.forEach((row) => { delete attempts.current[`ask:${row.opening_id}:${row.date}:${row.rider_id}`]; });
       setView({ times: times.data.times, zone: times.data.barn_timezone, note: requests.data.note, requests: requests.data.requests });
     } catch {
-      if (current()) { setView(null); setFailed(true); }
+      if (latest()) { setView(null); setFailed(true); }
     }
   }, [capture, requestConfig]);
 
@@ -61,10 +68,10 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
     attempts.current[attemptKey] = attempts.current[attemptKey] || newRequestId();
     setBusy(true); setNotice(null);
     try {
-      await post(attempts.current[attemptKey]);
+      const reply = await post(attempts.current[attemptKey]);
       delete attempts.current[attemptKey];
       if (!current()) return;
-      setNotice({ ok: true, text: done });
+      setNotice(typeof done === "function" ? done(reply?.data) : { ok: true, text: done });
       await load();
     } catch (error) {
       if (!current()) return;
@@ -84,7 +91,9 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
     const riderId = askable(time).includes(chosen[key(time)]) ? chosen[key(time)] : askable(time)[0];
     return send(`ask:${key(time)}:${riderId}`, (requestId) => api.post("/my-lessons/booking-requests", {
       request_id: requestId, kind: "opening", opening_id: time.opening_id, date: time.date, rider_id: riderId,
-    }, requestConfig), "Your request is with the trainer. It isn't booked until they confirm it.");
+    }, requestConfig), (row) => (row?.status && row.status !== "pending"
+      ? { ok: false, text: "That request was already answered. Check your requests, then ask again if you still want this time." }
+      : { ok: true, text: "Your request is with the trainer. It isn't booked until they confirm it." }));
   };
 
   const withdraw = (request) => send(`withdraw:${request.id}`, (requestId) => api.post(

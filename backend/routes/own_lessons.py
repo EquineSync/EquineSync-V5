@@ -5,6 +5,21 @@ from core.own_lessons import workspace
 from core.lesson_preparation import preparation
 
 
+async def _may_ask(db, user, riders) -> bool:
+    """Whether this page should offer Find a lesson time: the environment has lesson requests, and this person may ask
+    for at least one of these riders (a minor's own login may not, nor anyone whose age is unknown; the server decides)."""
+    if not training_features.enabled(training_features.LESSONS):
+        return False
+    from core.lesson_booking_requests import _asker
+    for rider in riders:
+        try:
+            await _asker(db, user, rider['id'])
+            return True
+        except HTTPException:
+            continue
+    return False
+
+
 def build_router(*, db, get_current_user):
     router = APIRouter()
 
@@ -12,8 +27,8 @@ def build_router(*, db, get_current_user):
     async def own_lessons(response: Response, user=Depends(get_current_user)):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Vary'] = 'Authorization, X-Active-Barn'
-        # Whether this environment offers Find a lesson time and lesson requests, so the page never shows a dead end.
-        return {**await workspace(db, user), 'lesson_requests_available': training_features.enabled(training_features.LESSONS)}
+        view = await workspace(db, user)
+        return {**view, 'lesson_requests_available': await _may_ask(db, user, view['riders'])}
 
     @router.get('/my-lessons/{lesson_id}/preparation')
     async def lesson_preparation(lesson_id: str, request: Request, response: Response, user=Depends(get_current_user)):

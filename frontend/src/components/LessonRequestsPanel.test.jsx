@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import LessonRequestsPanel from "./LessonRequestsPanel";
 import { api } from "../lib/api";
@@ -59,6 +59,7 @@ test("asking sends one request for the time and rider, and the list refreshes", 
   await screen.findByText(/isn't booked until they confirm/);
   const [url, body] = api.post.mock.calls[0];
   expect(url).toBe("/my-lessons/booking-requests");
+  expect(api.post).toHaveBeenCalledTimes(1);
   expect(body).toEqual({ request_id: expect.any(String), kind: "opening", opening_id: "o1", date: "2026-11-10", rider_id: "r1" });
   expect(screen.getByText("Waiting for the trainer")).toBeInTheDocument();
   expect(screen.getByText(/outside the trainer's usual booking window/)).toBeInTheDocument();
@@ -118,11 +119,62 @@ test("a pending request can be withdrawn with its version; an answered one canno
   expect(api.post.mock.calls[0][1]).toEqual({ request_id: expect.any(String), version: 1 });
 });
 
-test("a lesson's time reads on the barn's clock, not the viewer's", async () => {
+test.each([["Asia/Tokyo", /7:00\sPM/], ["America/New_York", /5:00\sAM/]])("the same instant reads on the barn's clock in %s", async (zone, hour) => {
   api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("find-a-time")
-    ? { times: [{ ...open, start_time: "2026-11-10T10:00:00+00:00" }], barn_timezone: "UTC" } : { requests: [] } }));
+    ? { times: [{ ...open, start_time: "2026-11-10T10:00:00+00:00" }], barn_timezone: zone } : { requests: [] } }));
   await openPanel();
-  expect(screen.getByText(/10:00/)).toBeInTheDocument();
+  expect(screen.getByText(hour)).toBeInTheDocument();
+});
+
+test("a request that landed ends its attempt, so asking again after it is answered is a new request", async () => {
+  const user = await openPanel();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await screen.findByRole("alert");
+  const lost = api.post.mock.calls[0][1].request_id;
+  requests = [{ ...pending, opening_id: "o1", date: "2026-11-10", status: "declined", outside_limits: false }];
+  await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
+  await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
+  await screen.findByText("Declined");
+  api.post.mockResolvedValue({ data: { status: "pending" } });
+  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].request_id).not.toBe(lost);
+});
+
+test.each([
+  ["answers", (reply) => reply.resolve({ data: reply.url.includes("find-a-time") ? { times: [] } : { requests: [pending] } })],
+  ["fails", (reply) => reply.reject(new Error("Network Error"))],
+])("an older load that %s last cannot replace the newest", async (_, settle) => {
+  const replies = [];
+  api.get.mockImplementation((url) => new Promise((resolve, reject) => replies.push({ url, resolve, reject })));
+  const user = userEvent.setup();
+  render(<LessonRequestsPanel riders={riders} />);
+  const button = screen.getByRole("button", { name: "Find a lesson time" });
+  await user.click(button);
+  await user.click(button);
+  await user.click(button);
+  expect(replies).toHaveLength(4);
+  await act(async () => { replies[2].resolve({ data: { times } }); replies[3].resolve({ data: { requests: [] } }); });
+  expect(await screen.findByText("No lesson requests yet.")).toBeInTheDocument();
+  await act(async () => { settle(replies[0]); settle(replies[1]); });
+  expect(screen.getByText("No lesson requests yet.")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("a reply carrying a settled request is not reported as sent", async () => {
+  const user = await openPanel();
+  api.post.mockResolvedValue({ data: { status: "declined" } });
+  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("already answered");
+  expect(screen.queryByText(/isn't booked until/)).not.toBeInTheDocument();
+});
+
+test("an approved request says approved, and leaves the booking to the schedule", async () => {
+  requests = [{ ...pending, status: "approved", outside_limits: false }];
+  await openPanel();
+  expect(screen.getByText("Approved")).toBeInTheDocument();
+  expect(screen.queryByText("Booked")).not.toBeInTheDocument();
 });
 
 test("a rider already waiting on a time has nothing more to ask, and another rider still can", async () => {
