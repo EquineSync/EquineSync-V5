@@ -39,11 +39,18 @@ export const shownVersion = (current) => {
   return Object.fromEntries(orders.map((o) => [o.order_id, o.version]));
 };
 
+/** Why the minutes typed cannot be recorded, or "" when they can (blank, or a whole or decimal number of minutes).
+ *  Anything else is refused before recording, never dropped: a dropped figure could never be checked. */
+export const minutesProblem = (minutes) => {
+  const text = String(minutes ?? "").trim();
+  return text === "" || /^\d+(\.\d+)?$/.test(text) ? "" : "Enter the minutes as a number, like 25.";
+};
+
 /** What a completion carries: the observation, and the version shown. Empty fields are left out. */
 export const observationPayload = (current, { minutes, surface, notes }) => {
   const observed = {};
   const mins = String(minutes ?? "").trim();
-  if (mins !== "" && Number.isFinite(Number(mins))) observed.minutes = Number(mins);
+  if (mins !== "" && !minutesProblem(mins)) observed.minutes = Number(mins);
   if (String(surface || "").trim()) observed.surface = String(surface).trim();
   if (String(notes || "").trim()) observed.notes = String(notes).trim();
   const out = { observed };

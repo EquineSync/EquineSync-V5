@@ -28,13 +28,13 @@ const bulk=async()=>{
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
  await screen.findByTestId('complete-btn-walk');
  fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
- fireEvent.click(screen.getByTestId('bulk-complete-confirm'));
+ await act(async()=>{fireEvent.click(screen.getByTestId('bulk-complete-confirm'));});
 };
 test('a bulk completion that includes a rehab session with limits is not sent',async()=>{
  tasks=[{id:'walk',category:'rehab',title:'Walk Comet',status:'due',scheduled_at:'2026-10-19T12:00:00Z',linked_horse_ids:['comet'],current_limits:limits},
         {id:'gate',category:'custom',title:'Check gate',status:'due',scheduled_at:'2026-10-19T12:00:00Z'}];
  await bulk();
- await waitFor(()=>expect(toast.error).toHaveBeenCalledWith('Log rehab sessions with limits one at a time, so what was done is recorded.'));
+ await waitFor(()=>expect(toast.error).toHaveBeenCalledWith('Log Walk Comet on its own, so what was done is recorded.'));
  expect(enqueueBulkComplete).not.toHaveBeenCalled();
 });
 test('with no limits in force a rehab session completes in bulk as before',async()=>{
@@ -43,4 +43,12 @@ test('with no limits in force a rehab session completes in bulk as before',async
  await bulk();
  await waitFor(()=>expect(enqueueBulkComplete).toHaveBeenCalledTimes(1));
  expect(enqueueComplete).not.toHaveBeenCalled();
+});
+test('a turnout task with stall-rest limits still completes in bulk',async()=>{
+ tasks=[{id:'walk',category:'turnout_out',title:'Turn out Comet',status:'due',scheduled_at:'2026-10-19T12:00:00Z',linked_horse_ids:['comet'],
+         current_limits:{task:null,stall_rest:limits.stall_rest}},
+        {id:'gate',category:'custom',title:'Check gate',status:'due',scheduled_at:'2026-10-19T12:00:00Z'}];
+ await bulk();
+ await waitFor(()=>expect(enqueueBulkComplete).toHaveBeenCalledTimes(1));
+ expect(toast.error).not.toHaveBeenCalled();
 });

@@ -11,8 +11,7 @@ import { SyncDot } from "./SyncBadges";
 import FeedTaskInstructions from "../FeedTaskInstructions";
 import useFeedInstructionReview from "../../hooks/useFeedInstructionReview";
 import { limitLines, observationPayload } from "../../lib/rehabLimits";
-
-const field = "bg-equine-soft border border-equine-hairline rounded-lg px-2.5 py-1.5 text-[12.5px] text-equine-ink outline-none";
+import RehabObservationForm, { emptyObservation } from "../RehabObservationForm";
 
 /**
  * TaskCard — swipe right/left on touch, button on desktop. Bulk-select
@@ -88,7 +87,8 @@ const TaskCard = ({
     } catch (error) { if (current()) setAttachmentError(error.message || "Evidence could not be preserved. The task was not submitted."); }
   };
 
-  const startComplete = () => (observes ? setObserving({ minutes: "", surface: "", notes: "" }) : completeWithEvidence());
+  // While the form is open another tap or swipe never clears what was typed.
+  const startComplete = () => (observes ? (observing || setObserving(emptyObservation())) : completeWithEvidence());
   const recordObserved = () => completeWithEvidence({ payload_actual: observationPayload(task.current_limits, observing) });
 
   const onTouchStart = (e) => {
@@ -238,17 +238,8 @@ const TaskCard = ({
           </div>
         )}
         {!completed && !bulkMode && observing && (
-          <div className="mt-2 ml-[54px] flex flex-wrap items-center gap-2" data-testid={`task-observe-${task.id}`}>
-            <input autoFocus aria-label="Minutes done" inputMode="numeric" value={observing.minutes} placeholder="Minutes done"
-              onChange={(e) => setObserving({ ...observing, minutes: e.target.value })} data-testid={`task-observe-minutes-${task.id}`} className={`${field} w-28`} />
-            <input aria-label="Surface" value={observing.surface} placeholder="Surface"
-              onChange={(e) => setObserving({ ...observing, surface: e.target.value })} data-testid={`task-observe-surface-${task.id}`} className={`${field} w-28`} />
-            <input aria-label="Notes" value={observing.notes} placeholder="Notes"
-              onChange={(e) => setObserving({ ...observing, notes: e.target.value })} data-testid={`task-observe-notes-${task.id}`} className={`${field} flex-1 min-w-[8rem]`} />
-            <button type="button" onClick={recordObserved} disabled={files.busy || editor.locked || !feedReview.ready}
-              data-testid={`task-observe-save-${task.id}`} className="min-h-[44px] px-3 rounded-lg bg-equine-navy text-white text-[12px] disabled:opacity-40">Record</button>
-            <button type="button" onClick={() => setObserving(null)} className="min-h-[44px] px-2 text-[12px] text-equine-inkMuted">Cancel</button>
-          </div>
+          <RehabObservationForm value={observing} onChange={setObserving} onRecord={recordObserved} onCancel={() => setObserving(null)}
+            disabled={files.busy || editor.locked || !feedReview.ready} testPrefix="task-observe" taskId={task.id} className="mt-2 ml-[54px]" />
         )}
         {!completed && <InstructionReviewNotices task={task} horses={horses} reviews={instructionReviews} />}
         {/* FF-08-R009: the horse's current care plan, one tap from the task. */}

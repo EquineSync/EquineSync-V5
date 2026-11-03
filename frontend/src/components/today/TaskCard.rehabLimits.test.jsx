@@ -1,7 +1,7 @@
 // FF-10-R007 slice 2: on Today, a rehab session with limits in force shows them and asks what was done before it is
 // recorded, as the Rehab page does. With no limits (or the lane off) a tap or a swipe records it as before.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 const mockFiles = { ready: true, busy: false, files: [], preserve: () => {}, reference: () => {} };
 const mockRecovery = { flush: () => Promise.resolve(), complete: () => Promise.resolve() };
@@ -58,18 +58,75 @@ test("a refused record keeps the form open with what was typed", async () => {
   expect(screen.getByTestId("task-observe-minutes-walk")).toHaveValue("12");
 });
 
-test("a swipe on a session with limits opens the same question", async () => {
+const swipeRight = (el) => {
+  fireEvent.touchStart(el, { touches: [{ clientX: 0 }] });
+  fireEvent.touchMove(el, { touches: [{ clientX: 120 }] });
+  fireEvent.touchEnd(el);
+  act(() => { jest.advanceTimersByTime(200); });
+};
+const swipeable = () => screen.getByTestId("task-row-walk").lastElementChild;
+
+test("a swipe on a session with limits opens the same question, and records nothing yet", () => {
   jest.useFakeTimers();
   try {
     const complete = jest.fn(async () => true);
     card({ ...base, current_limits: limits }, complete);
-    const row = screen.getByTestId("task-row-walk").firstElementChild.nextElementSibling || screen.getByTestId("task-row-walk").lastElementChild;
-    fireEvent.touchStart(row, { touches: [{ clientX: 0 }] });
-    fireEvent.touchMove(row, { touches: [{ clientX: 120 }] });
-    fireEvent.touchEnd(row);
-    jest.advanceTimersByTime(200);
+    swipeRight(swipeable());
+    expect(screen.getByTestId("task-observe-walk")).toBeInTheDocument();
+    expect(complete).not.toHaveBeenCalled();
   } finally { jest.useRealTimers(); }
-  expect(await screen.findByTestId("task-observe-walk")).toBeInTheDocument();
+});
+
+test("another tap or swipe while the form is open keeps what was typed", () => {
+  jest.useFakeTimers();
+  try {
+    const complete = jest.fn(async () => true);
+    card({ ...base, current_limits: limits }, complete);
+    fireEvent.click(screen.getByTestId("complete-btn-walk"));
+    fireEvent.change(screen.getByTestId("task-observe-minutes-walk"), { target: { value: "25" } });
+    fireEvent.click(screen.getByTestId("complete-btn-walk"));
+    swipeRight(swipeable());
+    expect(screen.getByTestId("task-observe-minutes-walk")).toHaveValue("25");
+    expect(complete).not.toHaveBeenCalled();
+  } finally { jest.useRealTimers(); }
+});
+
+test("minutes that cannot be read are refused with a message, never dropped", async () => {
+  const complete = jest.fn(async () => true);
+  card({ ...base, current_limits: limits }, complete);
+  await userEvent.click(screen.getByTestId("complete-btn-walk"));
+  for (const typed of ["25 min", "-5", "1,5"]) {
+    await userEvent.clear(screen.getByTestId("task-observe-minutes-walk"));
+    await userEvent.type(screen.getByTestId("task-observe-minutes-walk"), typed);
+    await userEvent.click(screen.getByTestId("task-observe-save-walk"));
+    expect(screen.getByTestId("task-observe-problem-walk")).toHaveTextContent("Enter the minutes as a number, like 25.");
+    expect(screen.getByTestId("task-observe-minutes-walk")).toHaveAttribute("aria-invalid", "true");
+  }
+  expect(complete).not.toHaveBeenCalled();
+  await userEvent.clear(screen.getByTestId("task-observe-minutes-walk"));
+  await userEvent.type(screen.getByTestId("task-observe-minutes-walk"), "12.5{Enter}");   // Enter records
+  await waitFor(() => expect(complete).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    payload_actual: { observed: { minutes: 12.5 }, limits_version: { sro1: 2 } } })));
+});
+
+test("Escape cancels, and a drag inside the form never swipes the card", () => {
+  jest.useFakeTimers();
+  try {
+    const complete = jest.fn(async () => true);
+    const skip = jest.fn();
+    render(<TaskCard task={{ ...base, current_limits: limits }} horses={horses} onComplete={complete} onSkip={skip}
+      syncStateForTask={() => null} />);
+    fireEvent.click(screen.getByTestId("complete-btn-walk"));
+    const notes = screen.getByTestId("task-observe-notes-walk");
+    fireEvent.touchStart(notes, { touches: [{ clientX: 200 }] });
+    fireEvent.touchMove(notes, { touches: [{ clientX: 0 }] });
+    fireEvent.touchEnd(notes);
+    act(() => { jest.advanceTimersByTime(200); });
+    expect(skip).not.toHaveBeenCalled();
+    expect(screen.getByRole("group", { name: "What was done" })).toBeInTheDocument();
+    fireEvent.keyDown(notes, { key: "Escape" });
+    expect(screen.queryByTestId("task-observe-walk")).not.toBeInTheDocument();
+  } finally { jest.useRealTimers(); }
 });
 
 test("a turnout task shows the stall-rest limits but records as before", async () => {
