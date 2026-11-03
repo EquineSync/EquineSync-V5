@@ -45,6 +45,9 @@ LABELS: Mapping[str, str] = {
     PADDOCK: "turnout location", SLOT_PADDOCKS: "turnout paddock",
 }
 LEDGER_HAD = "ledger_had"   # the read-only note on a field whose old ledger copy differs from the horse record
+NOTE_BARN = "_barn_id"      # inside the note: the barn it was made at (a move never carries it to the next barn)
+NOTE_HORSE = "_horse"       # inside the note: {key: the horse record's value when the note was made}; once any writer
+                            # changes the field (here, the horse page, an approved request), the note is not shown
 _registered = False
 
 
@@ -157,17 +160,87 @@ def _copy_paths(fields: Iterable[str]) -> List[str]:
 
 
 async def write_horse_fields(db, horse: Mapping[str, Any], changes: Mapping[str, Any], taken: Mapping[str, Any]) -> None:
-    """After the ledger write: the horse record's fields (as the horse page writes them, its version moving too), and
-    for every field the save sent, any ledger copy and its "Care Ledger had" note cleared, so the horse record is the
-    only place they live."""
+    """After the ledger write: the horse record's fields (as the horse page writes them, its version moving too); for
+    every field the save sent, any ledger copy cleared, so the horse record is the only place they live; and for every
+    field whose value changed, its "Care Ledger had" note cleared (lead, 3 Nov: a resent value keeps the note)."""
     if changes:
         from core import horse_profile_writes
         await horse_profile_writes.legacy_write(db, {"id": horse["id"], "barn_id": horse["barn_id"]},
                                                 {**changes, "updated_at": _now()})
     paths = _copy_paths(taken)
     if paths:
-        notes = [f"{p.partition('.')[0]}.{LEDGER_HAD}.{p.partition('.')[2]}" for p in paths]
-        await db.horse_care_profiles.update_one({"horse_id": horse["id"]}, {"$unset": {p: "" for p in paths + notes}})
+        await db.horse_care_profiles.update_one({"horse_id": horse["id"]}, {"$unset": {p: "" for p in paths}})
+    await _clear_notes(db, horse, _copy_paths(changes))
+
+
+async def _clear_notes(db, horse: Mapping[str, Any], paths: Iterable[str]) -> bool:
+    """Clear the "Care Ledger had" note of each path (section.key), with the horse value it was made against; a note
+    left with only its stamps (whatever barn) goes too. Returns whether anything was cleared."""
+    paths = list(paths)
+    if not paths:
+        return False
+    notes = [f"{p.partition('.')[0]}.{LEDGER_HAD}.{p.partition('.')[2]}" for p in paths]
+    stamps = [f"{p.partition('.')[0]}.{LEDGER_HAD}.{NOTE_HORSE}.{p.partition('.')[2]}" for p in paths]
+    done = await db.horse_care_profiles.update_one(
+        {"horse_id": horse["id"], "$or": [{n: {"$exists": True}} for n in notes]},
+        {"$unset": {n: "" for n in notes + stamps}})
+    profile = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0, **{
+        f"{p.partition('.')[0]}.{LEDGER_HAD}": 1 for p in paths}}) or {}
+    for section in {p.partition(".")[0] for p in paths}:
+        note = (profile.get(section) or {}).get(LEDGER_HAD) if isinstance(profile.get(section), Mapping) else None
+        if isinstance(note, Mapping) and not [k for k in note if not str(k).startswith("_")]:
+            await db.horse_care_profiles.update_one({"horse_id": horse["id"], f"{section}.{LEDGER_HAD}": note},
+                                                    {"$unset": {f"{section}.{LEDGER_HAD}": ""}})
+    return bool(done.modified_count)
+
+
+def _norm(value: Any) -> Any:
+    return None if _blank(value) else value
+
+
+def _note_shown(note: Any, key: str, field: str, horse: Mapping[str, Any], ledger_barn_id: Any) -> bool:
+    """A note on this field is shown (and so can be dismissed) only: at the barn it was made at, on a ledger written
+    there, while the horse record still holds the value it held when the note was made, and while the note says
+    something different from it."""
+    if not isinstance(note, Mapping) or _blank(note.get(key)):
+        return False
+    made_against = note.get(NOTE_HORSE)
+    return (note.get(NOTE_BARN) == horse.get("barn_id") and _same_barn(horse, ledger_barn_id)
+            and isinstance(made_against, Mapping) and key in made_against
+            and _norm(horse.get(field)) == _norm(made_against[key]) and note[key] != horse.get(field))
+
+
+async def dismiss_note(db, horse: Mapping[str, Any], section: str, key: str) -> bool:
+    """Barn management dismisses a "Care Ledger had" note (lead, 3 Nov), with C72 on, at the horse's own barn: the
+    note is shown nowhere else, so nowhere else is it dismissed. A note already gone is not an error. Returns whether
+    a note was removed."""
+    path = f"{section}.{key}"
+    if path not in HORSE_FIELDS or path not in _copy_paths(HORSE_FIELDS.values()):
+        raise HTTPException(422, "Only a turnout group or stall note can be dismissed.")
+    profile = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0, "barn_id": 1, section: 1})
+    note = ((profile or {}).get(section) or {}).get(LEDGER_HAD) if isinstance((profile or {}).get(section), Mapping) else None
+    if not _note_shown(note, key, HORSE_FIELDS[path], horse, (profile or {}).get("barn_id")):
+        return False
+    return await _clear_notes(db, horse, [path])
+
+
+def carry_notes(written: Dict[str, Any], existing: Optional[Mapping[str, Any]], changes: Mapping[str, Any]) -> Dict[str, Any]:
+    """A section saved whole replaces the stored one; keep its "Care Ledger had" note, less the fields whose value
+    this save changes (horse_changes, against the value before the save: the drawer resends every shown field, and a
+    resent value keeps the note; lead, 3 Nov). On or off: with C72 off nothing changes here and the note waits,
+    unseen, for C72."""
+    out = dict(written)
+    for section, body in written.items():
+        note = ((existing or {}).get(section) or {}).get(LEDGER_HAD) if isinstance((existing or {}).get(section), Mapping) else None
+        if not isinstance(body, Mapping) or not isinstance(note, Mapping):
+            continue
+        gone = {k for k in note if not str(k).startswith("_") and HORSE_FIELDS.get(f"{section}.{k}") in changes}
+        keep = {k: v for k, v in note.items() if k not in gone}
+        if isinstance(keep.get(NOTE_HORSE), Mapping):
+            keep[NOTE_HORSE] = {k: v for k, v in keep[NOTE_HORSE].items() if k not in gone}
+        if [k for k in keep if not str(k).startswith("_")]:
+            out[section] = {**body, LEDGER_HAD: keep}
+    return out
 
 
 async def send_notices(db) -> None:
@@ -201,8 +274,9 @@ def project(section: str, body: Any, horse: Mapping[str, Any], show_had: bool = 
         else:
             out[key] = canonical
     note = out.pop(LEDGER_HAD, None)
-    had = {k: v for k, v in note.items() if k in mine and not _blank(v)} if isinstance(note, Mapping) else {}
-    if had and show_had and _same_barn(horse, ledger_barn_id):
+    note = note if isinstance(note, Mapping) else {}
+    had = {k: note[k] for k in mine if _note_shown(note, k, mine[k], horse, ledger_barn_id)}
+    if had and show_had:
         out[LEDGER_HAD] = had
     if out:
         return out
@@ -459,7 +533,9 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
             change: Dict[str, Any] = {"$unset": {path: ""}}
             # Finishing a stopped take over a copy saved since: the horse keeps what was taken, the newer copy is noted.
             if kind in ("noted", "moved_noted", "dealt_with_before") or (finishing and value != row.get("value")):
-                change["$set"] = {f"{section}.{LEDGER_HAD}.{key}": stored}
+                change["$set"] = {f"{section}.{LEDGER_HAD}.{key}": value,   # as the horse page would store it
+                                  f"{section}.{LEDGER_HAD}.{NOTE_BARN}": horse["barn_id"],
+                                  f"{section}.{LEDGER_HAD}.{NOTE_HORSE}.{key}": _norm(canonical)}
             done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], path: stored}, change)
             counts[kind if done.matched_count else
                    "copy_changed_after_take" if kind == "taken" else "changed_since_read"] += 1
