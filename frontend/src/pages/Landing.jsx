@@ -372,28 +372,46 @@ export default function Landing() {
 
             The clear point is scoped per breakpoint because the copy sits in a
             centred `max-w-7xl` container, so its position AS A FRACTION of the
-            viewport moves as the window grows. The body paragraph is the
-            binding constraint at every width, and it is unforgiving: measured
-            on the built page, a single 55% stop gives body 2.80:1 at 1024,
-            3.66:1 at 1280 and only clears AA by 1920. 1024 tolerates no
+            viewport moves as the window grows. From `lg` up the body paragraph
+            is the binding constraint, and it is unforgiving: measured on the
+            built page, a single 55% stop gives body 2.80:1 at 1024, 3.66:1 at
+            1280 and 3.67:1 at 1536, clearing AA only by 1920. 1024 tolerates no
             earlier than 72% (4.81:1), which is why `lg` holds 76% and the
-            opening waits for `xl`.
+            opening waits for `xl`. Below `lg` the EYEBROW binds instead, not
+            the body: it is 11px Dusty Lavender near the top of the frame, so it
+            is the top stop that protects it, which is why that stop is 0.28
+            below `lg` and only 0.18 from `lg` up, where the text sits lower and
+            the body takes over as the constraint.
+
+            Tailwind gotcha, learned the hard way here: `from-*` does not only
+            set the first stop. It rewrites `--tw-gradient-stops` to the
+            two-stop form and resets `--tw-gradient-to`. A bare `lg:from-*`
+            therefore DROPS the via and the to at that breakpoint - the vertical
+            layer silently became `0.18 -> transparent`, losing the 0.30 bottom,
+            and only a computed-style check caught it. All three stops are
+            re-declared at `lg` for that reason; do not collapse them.
 
             Measured in the browser over the real glyph rectangles, worst case
-            per breakpoint (390 / 768 / 1024 / 1280 / 1440 / 1920):
-            eyebrow 4.59/5.41/6.07/5.95/5.69/5.74,
-            headline 8.26/7.72/8.72/6.04/9.21/9.20,
-            accent 3.93/4.16/4.72/4.53/4.56/4.57,
-            body 4.98/5.15/5.99/5.42/5.62/5.96.
-            All clear AA: the eyebrow is 11px so it needs 4.5, the body needs
-            4.5, and the headline and accent are display sizes needing 3.0.
+            per breakpoint.
+            Below `lg` (320 / 375 / 390 / 414 / 767):
+              eyebrow  4.83 4.83 4.86 4.93 5.98
+              headline 8.57 8.59 8.62 8.65 8.03
+              accent   4.23 4.10 4.10 4.12 3.82
+              body     4.95 4.98 4.98 5.00 4.99
+            From `lg` (1024 / 1280 / 1440 / 1920):
+              eyebrow  6.07 5.95 5.69 5.74
+              headline 8.72 6.04 9.21 9.20
+              accent   4.72 4.53 4.56 4.57
+              body     5.99 5.42 5.62 5.96
+            All clear AA: the eyebrow is 11px and the body 18px so both need
+            4.5; the headline and accent are display sizes needing 3.0.
 
             Photo transmission across the whole band, which is what the veil
-            costs the photograph: 14.0% -> 16.2% below `lg`, 16.9% -> 21.1% at
+            costs the photograph: 14.0% -> 15.7% below `lg`, 16.9% -> 21.1% at
             1024, and 17.0% -> 25.3% from 1280 up. Most of that comes from
             thinning the vertical layer, which used to dim the open right half
             where no text ever goes. */}
-        <div className="absolute inset-0 bg-gradient-to-b from-equine-navyDeep/[0.18] via-equine-navyDeep/[0.02] to-equine-navyDeep/[0.30]" />
+        <div className="absolute inset-0 bg-gradient-to-b from-equine-navyDeep/[0.28] via-equine-navyDeep/[0.02] to-equine-navyDeep/[0.30] lg:from-equine-navyDeep/[0.18] lg:via-equine-navyDeep/[0.02] lg:to-equine-navyDeep/[0.30]" />
         <div className="absolute inset-0 bg-gradient-to-r from-equine-navyDeep/[0.93] via-equine-navyDeep/[0.76] lg:via-equine-navyDeep/[0.80] via-[62%] lg:via-[76%] xl:via-[66%] to-equine-navyDeep/[0.76] lg:to-transparent" />
         <div className="relative max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-28">
           <div className="max-w-3xl">
