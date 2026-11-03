@@ -100,7 +100,8 @@ async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str
     now = _now()
     for uid in dict.fromkeys(u for u in user_ids if u):
         notice_id = "ntf_" + hashlib.sha256(f"{parent['id']}|{event}|{uid}".encode()).hexdigest()[:32]
-        await db.notifications.update_one({"id": notice_id}, {"$setOnInsert": {
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
             "id": notice_id, "user_id": uid, "event_id": parent["id"], "event_type": f"document_request.{event}",
             "category": NOTICE_CATEGORY, "title": title[:200], "summary": summary[:300], "link": NOTICE_LINK,
             "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)

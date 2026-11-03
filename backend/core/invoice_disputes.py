@@ -433,7 +433,8 @@ async def _notify(db, row: Dict[str, Any], invoice: Dict[str, Any], *, to: str, 
                   "summary": summary, "link": link, "link_label": "Review", "task_id": None, "subject_horse_ids": [],
                   "occurred_at": _now(), "read_at": None, "created_at": _now()}
         try:
-            await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)
         except Exception:
             logger.exception("invoice dispute %s: notice to %s not written", row["id"], uid)
 

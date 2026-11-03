@@ -93,12 +93,13 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
         stamp = occurred_at or datetime.now(timezone.utc).isoformat()
         for uid, as_guardian in people:
             key = f"htn:{transfer.get('id')}:{stage}:{uid}"
-            await db.notifications.update_one({"id": key}, {"$setOnInsert": {
+            from core import in_app_notices  # C47: the one in-app notice writer (call time); already routed: HLC routes its own readers (routed / _standing_guardians_only)
+            await in_app_notices.update_one(db, {"id": key}, {"$setOnInsert": {
                 "id": key, "user_id": uid, "event_type": f"horse_transfer.{stage}", "category": CATEGORY_TRANSFER,
                 "title": GUARDIAN_TITLE if as_guardian else title,
                 "summary": GUARDIAN_SUMMARY if as_guardian else summary,
                 "event_id": transfer.get("id"), "task_id": None, "subject_horse_ids": [transfer.get("horse_id")],
-                "occurred_at": stamp, "created_at": stamp, "read_at": None}}, upsert=True)
+                "occurred_at": stamp, "created_at": stamp, "read_at": None}}, upsert=True, already_routed=True)
         return [u for u, _g in people]
     except Exception:  # the stage stands; a notice failure is logged, never undoes it
         for pending in (user_ids, title):

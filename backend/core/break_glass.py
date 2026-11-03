@@ -185,7 +185,8 @@ async def _barn_management_ids(db, barn_id: str) -> List[str]:
 
 
 async def _store_notice(db, grant_id: str, uid: str, summary: str, now: str) -> None:
-    await db.notifications.update_one(
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.update_one(db, 
         {"event_id": grant_id, "event_type": "break_glass_used", "user_id": uid},
         {"$setOnInsert": {
             "id": str(uuid.uuid4()), "user_id": uid, "event_id": grant_id, "event_type": "break_glass_used",
@@ -301,7 +302,8 @@ async def flag_overdue_reviews(db) -> int:
             continue
         now = iso(now_utc())
         for admin in await db.users.find({"platform_role": OPERATOR_ROLE}, {"_id": 0, "id": 1}).to_list(10):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": admin["id"], "event_id": row["id"],
                 "event_type": "break_glass_review_overdue", "category": "break_glass",
                 "title": "An emergency access review is overdue",

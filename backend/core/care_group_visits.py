@@ -1082,7 +1082,8 @@ async def _notify(db, row: Dict[str, Any], event: str, horse: Dict[str, Any], re
         for uid in recipients:
             nid = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{row['id']}|{event}|{horse['id']}|{uid}").hex
             try:
-                await db.notifications.insert_one({
+                from core import in_app_notices  # C47: the one in-app notice writer (call time)
+                await in_app_notices.insert_one(db, {
                     "_id": nid, "id": nid, "user_id": uid, "event_id": row["id"],
                     "event_type": f"{NOTICE_CATEGORY}.{event}", "category": NOTICE_CATEGORY,
                     "title": title[:200], "summary": summary[:200], "link": link, "link_label": "Open group visit",

@@ -955,7 +955,8 @@ async def notify(db, case: Dict[str, Any], horse: Dict[str, Any], *, event_key: 
         await db[COLLECTION].update_one({"id": case["id"], "notices.event_key": event_key},
                                         {"$set": {"notices.$.notice_ids": ids}})
         for uid, notice_id in zip(recipients, ids):
-            await db.notifications.update_one({"id": notice_id}, {"$setOnInsert": {
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
                 "id": notice_id, "user_id": uid, "event_id": case["id"], "event_type": f"horse_stay.{event_key.split(':')[0]}",
                 "category": "horse_stay", "title": title[:200],
                 "summary": f"{'Arrival' if case['kind'] == ARRIVAL else 'Departure'} checklist for {horse.get('name') or 'a horse'}",

@@ -180,7 +180,8 @@ def build_router(*, db) -> APIRouter:
         await financial_commands.finish_webhook(db, existing, obj, state="returned")
         await fe.record_audit(db, existing, action="invoice.processor_returned", metadata=terminal["links"])
         if existing.get("owner_id"):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": existing["owner_id"], "event_id": invoice_id,
                 "event_type": "invoice.payment_returned", "category": "billing",
                 "title": "Bank transfer returned for a barn invoice",

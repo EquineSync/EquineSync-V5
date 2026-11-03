@@ -577,7 +577,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return
         now = _now()
         for uid in recipients:
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": uid, "event_id": invoice["id"],
                 "event_type": f"provider_invoice.{stage}", "category": "billing",
                 "title": text["title"], "summary": text["summary"],
@@ -1145,7 +1146,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if changed.matched_count != 1: return ledger.STATUS_FAILED, f"invoice_changed_during_return {invoice_id}", invoice_id
         paid_by = (existing.get("checkout_payer") or {}).get("by")
         for payer_user_id in sorted({*(await _payer_recipients(existing)), *([paid_by] if paid_by else [])}):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": payer_user_id, "event_id": invoice_id,
                 "event_type": "provider_invoice.payment_returned", "category": "billing",
                 "title": f"Bank transfer returned for {existing.get('provider_name') or 'a provider'} invoice",

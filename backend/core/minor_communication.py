@@ -6,6 +6,7 @@ thread model, notification channel, or frontend surface.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from core import audit
@@ -28,6 +29,8 @@ from core.minor_safety import (
     normalize_minor_status,
     requires_guardian,
 )
+
+logger = logging.getLogger(__name__)
 
 # FD-2026-09-09-16 (founder decision, 9 Sep 2026): guardian-only under 13,
 # guardian-copy for 13 to 17; direct minor messaging is not approved for
@@ -505,6 +508,48 @@ async def barn_records_age_for(db: Any, user: Dict[str, Any]) -> bool:
         if await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user["student_profile_id"])}, {"_id": 0, "id": 1}):
             return True
     return bool(await _recorded_student_for_user(db, barn_id=str(user.get("barn_id") or ""), user_id=str(user.get("id") or "")))
+
+
+def _holds_age(row: Optional[Dict[str, Any]]) -> bool:
+    if not row:
+        return False
+    if row.get("birthdate") or row.get("age") is not None:
+        return True
+    status = str(row.get("minor_status") or "").strip()
+    return bool(status) and normalize_minor_status(status) != MINOR_STATUS_UNKNOWN
+
+
+async def no_age_on_file(db: Any, *, user_id: str) -> bool:
+    """Founder C77: whether no record anywhere holds an age for this account, so it is unknown only because
+    nothing was ever recorded. The account, the profile it links, every student profile and rider row naming it,
+    and the profile each such rider row links: none may hold a birthdate, an age or a status other than unknown.
+    The resolver folds a recorded 13-17 profile and an unknown account into unknown (the protective direction);
+    this tells the two apart. Any read failure answers False: an age may be on file."""
+    try:
+        users = getattr(db, "users", None)
+        user_row = await _find_one(users, {"id": user_id}, {"_id": 0}) if users is not None else None
+        if _holds_age(user_row):
+            return False
+        if user_row and user_row.get("student_profile_id"):
+            linked = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user_row["student_profile_id"])}, {"_id": 0})
+            if _holds_age(linked):
+                return False
+        for collection, fields in ((db[STUDENT_PROFILE_COLLECTION], _STUDENT_USER_FIELDS),
+                                   (getattr(db, "riders", None), _RIDER_USER_FIELDS)):
+            if collection is None:
+                continue
+            rows = await collection.find({"$or": [{f: user_id} for f in fields]}, {"_id": 0}).to_list(None)
+            if any(_holds_age(row) for row in rows):
+                return False
+            # A rider row's age may live on the profile it links (any barn: stricter than the resolver's read).
+            for row in rows:
+                if row.get("student_profile_id") and _holds_age(await _find_one(
+                        db[STUDENT_PROFILE_COLLECTION], {"id": str(row["student_profile_id"])}, {"_id": 0})):
+                    return False
+        return True
+    except Exception:  # noqa: BLE001 - fail closed: the notice is held
+        logger.warning("C77 age check failed; treating the age as possibly on file", exc_info=True)
+        return False
 
 
 def _stricter(a: Any, b: Any) -> str:

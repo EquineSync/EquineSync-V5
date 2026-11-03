@@ -294,7 +294,8 @@ async def _notify(db, user_ids: List[str], plan: Dict[str, Any], event: str, tit
                   link: str) -> None:
     now = datetime.now(timezone.utc).isoformat()
     for uid in user_ids:
-        await db.notifications.insert_one({
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, {
             "id": str(uuid.uuid4()), "user_id": uid, "event_id": plan["id"], "event_type": event,
             "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Review",
             "task_id": None, "subject_horse_ids": [plan.get("subject_id")], "occurred_at": now, "read_at": None,
