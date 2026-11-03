@@ -31,6 +31,18 @@ def test_a_stop_bumps_the_subject_revision_completion_fences_on(client, isolated
     assert db.lessons.find_one({"id": lid})["cancelled"] is True  # the lesson still ends now
 
 
+def test_a_stop_on_a_horse_moved_to_another_barn_is_still_raised_and_ends_the_lesson(client, isolated_app_database):
+    """FD-48/50: a horse moved away leaves no row here to fence on; completion refuses such a lesson anyway."""
+    db = isolated_app_database
+    _seed(db)
+    lid = _lesson(client, _headers("a16_admin", "admin")).json()["id"]
+    db.horses.update_one({"id": "horse_a16"}, {"$set": {"barn_id": "barn_elsewhere"}})
+    assert _stop(client, lid).status_code == 200
+    assert db.lessons.find_one({"id": lid})["cancelled"] is True
+    assert db.safety_stops.count_documents({"subject_id": "horse_a16", "status": "active"}) == 1
+    assert db.lesson_training_events.count_documents({"record_id": lid, "event_type": "lesson.safety_stop"}) == 1
+
+
 def test_a_stop_on_a_completed_lesson_never_cancels_it(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)

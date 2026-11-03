@@ -884,7 +884,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from pymongo.write_concern import WriteConcern
         collection = "horses" if subject == "horse" else "riders"
         try:
-            for name in ("safety_stops", "lessons", collection):  # a collection cannot be created inside the transaction
+            for name in ("safety_stops", "lessons", "lesson_training_events", collection):  # none can be created in the txn
                 try:
                     await db.create_collection(name, check_exists=False)
                 except CollectionInvalid:
@@ -894,10 +894,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                         raise
 
             async def apply(session):
-                fenced = await db[collection].update_one(barn_filter(user, {"id": subject_id}),
-                                                         {"$inc": {"lesson_completion_authority_revision": 1}}, session=session)
-                if fenced.matched_count != 1:
-                    raise HTTPException(409, f"This lesson's {subject} record is unavailable")
+                # A subject not in this barn (a horse moved away, FD-48/50, or a removed rider record) has no row to
+                # fence on; completion refuses such a lesson too, so there is no race to close, and the stop is still
+                # raised and the lesson still ends.
+                await db[collection].update_one(barn_filter(user, {"id": subject_id}),
+                                                {"$inc": {"lesson_completion_authority_revision": 1}}, session=session)
                 already = await db.safety_stops.find_one(
                     barn_filter(user, {"subject_id": subject_id, "status": {"$in": SAFETY_STOP_ACTIVE}}),
                     {"_id": 0, "id": 1}, session=session)
@@ -910,6 +911,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                               "cancelled_by_user_id": user["id"], "cancel_reason": f"Safety stop: {reason[:480]}",
                               "safety_stop": True, "safety_stop_id": stop["id"], "updated_at": now}},
                     session=session)
+                # The training event commits with the stop, so a stop never lacks it (as completion records its own).
+                await db.lesson_training_events.insert_one({
+                    "id": new_id(), "barn_id": user.get("barn_id") or "primary", "collection": "lessons",
+                    "record_id": stop["lesson_id"], "event_type": "lesson.safety_stop",
+                    "metadata": {"safety_stop_id": stop["id"], "subject_type": subject, "subject_id": subject_id,
+                                 "reason": reason[:500]},
+                    "created_at": now, "created_by_user_id": user["id"]}, session=session)
 
             async with await db.client.start_session() as session:
                 await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
@@ -956,11 +964,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "raised_at": now,
         }
         stamp_barn(user, stop)
-        await _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now)
-        await _record_lesson_training_event(
-            "lessons", lesson_id, "lesson.safety_stop", user,
-            {"safety_stop_id": stop["id"], "subject_type": subject, "subject_id": subject_id, "reason": reason[:500]},
-        )
+        await _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now)  # records its training event too
         await audit.record(
             action="safety_stop.raised", user=user, request=request,
             resource_type="safety_stop", resource_id=stop["id"], outcome="success", status_code=200,
