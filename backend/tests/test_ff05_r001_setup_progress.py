@@ -1,0 +1,127 @@
+"""FF-05-R001: resumable setup progress that is honest about what is done.
+
+- Progress is kept per person and barn: setting up a second barn never shows or overwrites the first barn's
+  steps; a record from before, with no barn on it, is adopted by the barn being read.
+- PATCH /onboarding/progress is for the barn's setup roles, takes only known steps and statuses, carries only the
+  current step's data, and marks a step complete only when the barn's saved records show it (review once every
+  other required step is).
+- The staff step counts people who accepted their invitation; an invitation still waiting is listed apart as a
+  pending approval and never counts as done.
+"""
+from __future__ import annotations
+
+import sys
+import uuid
+from pathlib import Path
+from typing import Any, Dict
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+for p in (BACKEND, BACKEND / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from test_owner_sees_everything import _RichDB  # noqa: E402
+from core.permissions import require_setup_role  # noqa: E402
+from routes import onboarding  # noqa: E402
+
+OWNER_A = {"id": "u-setup", "role": "barn_owner", "barn_id": "barn-a", "email": "o@x.test"}
+OWNER_B = {**OWNER_A, "barn_id": "barn-b"}            # the same person, signed in to a second barn
+GROOM = {"id": "u-groom", "role": "groom", "barn_id": "barn-a", "email": "g@x.test"}
+
+
+def _db() -> _RichDB:
+    db = _RichDB()
+    db.barns.rows += [{"id": "barn-a", "name": "Alpha"}, {"id": "barn-b", "name": "Beta"}]
+    return db
+
+
+def _client(db: _RichDB, user: Dict[str, Any]) -> TestClient:
+    async def get_current_user():
+        return dict(user)
+
+    def clean(doc):
+        if doc:
+            doc.pop("_id", None)
+        return doc
+
+    async def list_collection(coll, query=None, sort_field=None, limit=500):
+        return [clean(r) for r in await db[coll].find(query or {}, {"_id": 0}).to_list(limit)]
+
+    app = FastAPI()
+    app.include_router(onboarding.build_router(db=db, get_current_user=get_current_user, list_collection=list_collection,
+                                               clean=clean, new_id=lambda: str(uuid.uuid4()),
+                                               require_setup_role=require_setup_role, roles=[]), prefix="/api")
+    return TestClient(app)
+
+
+def _patch(db, user, body):
+    return _client(db, user).patch("/api/onboarding/progress", json=body)
+
+
+def test_a_second_barn_has_its_own_progress_and_never_overwrites_the_first():
+    db = _db()
+    db.locations.rows.append({"id": "loc-a", "barn_id": "barn-a", "name": "Barn A"})
+    assert _patch(db, OWNER_A, {"step_id": "locations", "status": "complete"}).status_code == 200
+    assert _patch(db, OWNER_A, {"current_step": "owners"}).status_code == 200
+    second = _client(db, OWNER_B).get("/api/onboarding/progress").json()
+    assert second["barn_id"] == "barn-b" and second["steps"]["locations"] == "pending" and second["current_step"] == "barn"
+    assert _patch(db, OWNER_B, {"current_step": "horses"}).status_code == 200
+    first = _client(db, OWNER_A).get("/api/onboarding/progress").json()
+    assert (first["steps"]["locations"], first["current_step"]) == ("complete", "owners")
+    assert len([r for r in db.onboarding_progress.rows if r["user_id"] == "u-setup"]) == 2
+
+
+def test_a_record_from_before_with_no_barn_is_adopted_by_the_barn_read():
+    db = _db()
+    db.onboarding_progress.rows.append({"user_id": "u-setup", "steps": {"barn": "complete"}, "current_step": "owners",
+                                        "data": {}, "completed": False})
+    got = _client(db, OWNER_A).get("/api/onboarding/progress").json()
+    assert got["current_step"] == "owners" and got["barn_id"] == "barn-a"
+    assert [r["barn_id"] for r in db.onboarding_progress.rows] == ["barn-a"]
+
+
+def test_only_known_steps_and_statuses_and_only_the_current_steps_data():
+    db = _db()
+    assert _patch(db, OWNER_A, {"step_id": "nonsense", "status": "in_progress"}).status_code == 422
+    assert _patch(db, OWNER_A, {"step_id": "owners", "status": "done"}).status_code == 422
+    assert _patch(db, OWNER_A, {"current_step": "nowhere"}).status_code == 422
+    assert _patch(db, OWNER_A, {"step_id": "owners", "status": "in_progress",
+                                "data": {"owners": {"draft": 1}}}).status_code == 200
+    assert _patch(db, OWNER_A, {"current_step": "owners", "data": {"horses": {"x": 1}}}).status_code == 422
+    assert _patch(db, OWNER_A, {"step_id": "owners", "status": "skipped"}).status_code == 200
+
+
+def test_a_step_is_complete_only_when_the_saved_records_show_it():
+    db = _db()
+    refused = _patch(db, OWNER_A, {"step_id": "horses", "status": "complete"})
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "step_not_complete"
+    db.horses.rows.append({"id": "h-1", "barn_id": "barn-a", "name": "Duke"})
+    assert _patch(db, OWNER_A, {"step_id": "horses", "status": "complete"}).status_code == 200
+    # A step with no records behind it cannot be declared complete; review waits for every other required step.
+    assert _patch(db, OWNER_A, {"step_id": "operations_setup", "status": "complete"}).status_code == 409
+    assert _patch(db, OWNER_A, {"step_id": "review", "status": "complete"}).status_code == 409
+
+
+def test_progress_is_written_only_by_the_barns_setup_roles():
+    db = _db()
+    assert _patch(db, GROOM, {"current_step": "owners"}).status_code == 403
+    assert _client(db, GROOM).post("/api/onboarding/reset").status_code == 403
+
+
+def test_staff_counts_people_who_accepted_and_lists_invitations_still_waiting():
+    db = _db()
+    db.invites.rows += [{"id": "inv-p", "barn_id": "barn-a", "email": "wait@x.test", "role": "groom", "status": "pending"},
+                        {"id": "inv-x", "barn_id": "barn-b", "email": "other@x.test", "role": "groom", "status": "pending"}]
+    ready = _client(db, OWNER_A).get("/api/onboarding/readiness").json()
+    staff = next(s for s in ready["optional_steps"] if s["id"] == "staff")
+    assert staff["status"] == "pending"
+    assert [p["id"] for p in ready["pending_approvals"]] == ["inv-p"]                 # this barn's only
+    assert _patch(db, OWNER_A, {"step_id": "staff", "status": "complete"}).status_code == 409
+    db.invites.rows.append({"id": "inv-a", "barn_id": "barn-a", "email": "in@x.test", "role": "groom", "status": "accepted"})
+    staff = next(s for s in _client(db, OWNER_A).get("/api/onboarding/readiness").json()["optional_steps"]
+                 if s["id"] == "staff")
+    assert staff["status"] == "complete"

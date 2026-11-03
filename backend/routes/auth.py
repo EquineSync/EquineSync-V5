@@ -261,9 +261,8 @@ async def user_safe_with_context(db, user: dict) -> dict:
     for internal in ("home_role", "active_membership_id"):
         safe.pop(internal, None)
     if role in {"admin", "barn_owner"} and not safe.get("platform_role"):
-        progress = await db.onboarding_progress.find_one(
-            {"user_id": safe["id"]}, {"_id": 0, "completed": 1}
-        )
+        from core.onboarding_progress import find_progress  # FF-05-R001: this barn's setup, not another's
+        progress = await find_progress(db, safe["id"], safe.get("barn_id"), {"_id": 0, "completed": 1})
         completed = bool(progress.get("completed")) if progress else False
         safe["onboarding_completed"] = completed
         safe["facility_setup_complete"] = completed

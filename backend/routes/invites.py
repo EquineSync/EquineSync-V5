@@ -408,7 +408,9 @@ def build_router(
             )
 
             has_setup_role = inv["role"] in ("admin", "barn_manager")
-            if not await db.onboarding_progress.find_one({"user_id": accepted_user["id"]}, {"_id": 0, "id": 1}):
+            # FF-05-R001: progress is per person and barn; joining this barn starts this barn's.
+            if not await db.onboarding_progress.find_one({"user_id": accepted_user["id"], "barn_id": invite_barn},
+                                                         {"_id": 0, "user_id": 1}):
                 progress = {
                     "user_id": accepted_user["id"],
                     "barn_id": invite_barn,

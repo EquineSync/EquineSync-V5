@@ -147,6 +147,8 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
   const currentStatusLabel = currentStatus.replace(/_/g, " ");
   const readinessBlockers = readiness?.blockers || [];
   const readinessWarnings = readiness?.warnings || [];
+  // FF-05-R001: waiting on someone else (an invitation not yet accepted); shown apart, never counted as done.
+  const pendingApprovals = readiness?.pending_approvals || [];
   const canFinalizeSetup = readiness?.can_finalize === true;
 
   const next = () => leave(async () => {
@@ -256,6 +258,20 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
           {readinessWarnings.length > 0 && (
             <div className="mt-3 text-[12px] text-equine-platinum/60" data-testid="setup-readiness-warnings">
               {readinessWarnings.length} non-blocking setup note{readinessWarnings.length === 1 ? "" : "s"} recorded.
+            </div>
+          )}
+          {pendingApprovals.length > 0 && (
+            <div className="mt-3" data-testid="setup-readiness-pending">
+              <p className="text-[12px] text-equine-platinum/70">
+                Waiting on {pendingApprovals.length} {pendingApprovals.length === 1 ? "person" : "people"}. These do not count as done until they accept.
+              </p>
+              <ul className="mt-1 space-y-0.5 text-[12px] text-equine-platinum/60">
+                {pendingApprovals.slice(0, 6).map((item) => (
+                  <li key={item.id || item.email} data-testid={`setup-pending-${item.id || item.email}`}>
+                    {item.email || "An invitation"}{item.role ? ` (${item.role.replace(/_/g, " ")})` : ""}: {item.reason}
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </Card>
