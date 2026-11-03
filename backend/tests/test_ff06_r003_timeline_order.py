@@ -58,3 +58,9 @@ def test_the_owner_view_never_gets_a_time_typed_on_an_event_owners_did_not_see()
     assert "completed_at" not in row["payload_snapshot"]
     [staff] = timeline_order([skipped])
     assert staff["happened_at"] == "2026-11-01T09:00:00+00:00"
+
+
+
+def test_a_reported_time_without_a_server_entry_time_is_not_believed():
+    [row] = timeline_order([_ev("orphan", None, completed="2099-01-01T00:00:00Z")])
+    assert (row["happened_at"], row["time_known"]) == (None, False)

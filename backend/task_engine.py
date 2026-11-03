@@ -100,7 +100,8 @@ def timeline_order(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         snap = event.get("payload_snapshot") or {}
         entered = _instant(event.get("occurred_at"))
         reported = next((t for t in (_instant(snap.get(k)) for k in _HAPPENED_AT_KEYS) if t), None)
-        believable = reported and (entered is None or entered - HAPPENED_WINDOW <= reported <= entered)
+        # Without a server time to bound it, a reported time is not believed: the item is unknown, not dated by it.
+        believable = reported and entered is not None and entered - HAPPENED_WINDOW <= reported <= entered
         happened = reported if believable else entered
         row = {**event, "entered_at": event.get("occurred_at") if entered else None,
                "happened_at": happened.isoformat() if happened else None, "time_known": happened is not None}
