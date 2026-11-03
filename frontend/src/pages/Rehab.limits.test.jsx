@@ -62,3 +62,13 @@ test("a session on two horses sends the version of each order it showed", async 
   await waitFor(() => expect(mockComplete).toHaveBeenCalledWith(task, {
     payload_actual: { observed: { minutes: 12 }, limits_version: { sro1: 2, sro2: 1 } } }));
 });
+
+test("another Log while the form is open keeps what was typed", async () => {
+  mockTasks = [{ ...base, current_limits: { task: { minutes: 10 }, stall_rest: [] } }];
+  view();
+  await userEvent.click(screen.getByTestId("rehab-complete-t1"));
+  await userEvent.type(screen.getByTestId("rehab-observe-minutes-t1"), "25");
+  await userEvent.click(screen.getByTestId("rehab-complete-t1"));
+  expect(screen.getByTestId("rehab-observe-minutes-t1")).toHaveValue("25");
+  expect(mockComplete).not.toHaveBeenCalled();
+});

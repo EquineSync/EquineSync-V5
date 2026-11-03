@@ -36,6 +36,7 @@ from core import fcm_push
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 
 logger = logging.getLogger(__name__)
+_no_barn_events = 0
 
 POLL_INTERVAL_SECONDS = int(os.environ.get("NOTIFY_POLL_SECONDS", "10"))
 BATCH_SIZE = int(os.environ.get("NOTIFY_BATCH_SIZE", "50"))
@@ -661,7 +662,9 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
       the hold gets no pending send.
     """
     actor = event.get("actor_user_id")
-    barn_id = event.get("barn_id") or event.get("tenant_id")
+    # task_engine.DEFAULT_TENANT_ID ("default") is stamped on every writer's events; it isn't a barn.
+    tenant = event.get("tenant_id")
+    barn_id = event.get("barn_id") or (tenant if tenant != "default" else None)
     from core import owner_update_email as oue
     if event.get("event_type") == oue.EVENT_TYPE:
         # FF-29-R009: an owner update names its audience (who reads it in the
@@ -677,13 +680,18 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         from core import message_notices
         still = set(await message_notices.current_readers(db, event))
         return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
+    if not barn_id:
+        # No barn, no audience: without one the queries below would reach admins and owners of every barn.
+        # The count shows whether any writer sends such events (3 Nov 2026).
+        global _no_barn_events
+        _no_barn_events += 1
+        logger.warning("task event %s (%s) names no barn or tenant, so nobody was told; %d this process",
+                       event.get("id"), event.get("event_type"), _no_barn_events)
+        return []
     recipients = set()
     # Staff/admins
-    staff_q = {"role": {"$in": ["admin", "barn_manager"]}}
-    if barn_id:
-        staff_q["barn_id"] = barn_id
     staff = await db.users.find(
-        staff_q, PRINCIPAL_STATUS_PROJECTION,
+        {"role": {"$in": ["admin", "barn_manager"]}, "barn_id": barn_id}, PRINCIPAL_STATUS_PROJECTION,
     ).to_list(100)
     for u in staff:
         if principal_is_current(u):
@@ -691,11 +699,8 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
     # Horse owners whose horses are subjects of this event — curated categories only
     subjects = event.get("subject_horse_ids") or []
     if subjects and event.get("category") in {"medication", "farrier", "vet", "rehab", "feed"}:
-        horse_q = {"id": {"$in": subjects}}
-        if barn_id:
-            horse_q["barn_id"] = barn_id
         horses = await db.horses.find(
-            horse_q, {"_id": 0, "owner_id": 1},
+            {"id": {"$in": subjects}, "barn_id": barn_id}, {"_id": 0, "owner_id": 1},
         ).to_list(200)
         owner_ids = [h.get("owner_id") for h in horses if h.get("owner_id")]
         if owner_ids:
@@ -705,11 +710,8 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
             # the guardian-copy path for owner notices was unreachable. Any
             # same-barn user the horse names as owner is a candidate; the
             # delivery chokepoint decides what a minor owner may receive.
-            owner_q = {"id": {"$in": owner_ids}}
-            if barn_id:
-                owner_q["barn_id"] = barn_id
             owner_users = await db.users.find(
-                owner_q,
+                {"id": {"$in": owner_ids}, "barn_id": barn_id},
                 PRINCIPAL_STATUS_PROJECTION,
             ).to_list(200)
             for u in owner_users:

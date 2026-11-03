@@ -221,7 +221,7 @@ function QuickAddEditor({
       if(!current())return false;
       if (acknowledged) { setError("The record was accepted. Refresh this list; do not submit the same record again."); return true; }
       // Post-claim HTTP errors can follow effects. Keep the exact attempt held
-      // unless the server marks a refusal before any receipt claim.
+      // unless the server marks a clean refusal (no receipt is held).
       const detail = err?.response?.data?.detail;
       const rejected = submitted && err?.response?.data?.code === "quick_add_rejected";
       if (!submitted) setSubmission(null);

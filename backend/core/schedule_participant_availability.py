@@ -107,7 +107,8 @@ def _row_time(collection: str, row: Dict[str, Any], zone: ZoneInfo) -> Dict[str,
 
 
 def _verdict(collection: str, row: Dict[str, Any], proposed: Window, day: date,
-             participants: Dict[str, Optional[str]], zone: ZoneInfo) -> Tuple[List[str], Optional[str]]:
+             participants: Dict[str, Optional[str]], zone: ZoneInfo,
+             last_day: Optional[date] = None) -> Tuple[List[str], Optional[str]]:
     """(subjects this row touches, CONFLICT / UNKNOWN / None for no effect)."""
     if _inactive(row):
         return [], None
@@ -130,7 +131,8 @@ def _verdict(collection: str, row: Dict[str, Any], proposed: Window, day: date,
     # A naive time's barn-local day is uncertain by one either way; a
     # training session's day is exact but it has no time window.
     reach = 0 if known["day_exact"] else 1
-    return hits, UNKNOWN if abs((known["day"] - day).days) <= reach else None
+    # A booking across barn midnight touches both of its days.
+    return hits, UNKNOWN if day - timedelta(days=reach) <= known["day"] <= (last_day or day) + timedelta(days=reach) else None
 
 
 def _view(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -155,7 +157,8 @@ def malformed_participants(record: Dict[str, Any]) -> set:
 
 def classify(proposed: Window, day: date, participants: Dict[str, Optional[str]],
              rows: List[Tuple[str, Dict[str, Any]]], zone: ZoneInfo, *, truncated: bool = False,
-             malformed: frozenset = frozenset(), explain: bool = False) -> Tuple[Dict[str, Any], list]:
+             malformed: frozenset = frozenset(), explain: bool = False,
+             last_day: Optional[date] = None) -> Tuple[Dict[str, Any], list]:
     """Pure classification of (collection, row) pairs; returns (view, deciding rows). ``explain`` adds ``"with"``
     to a conflicting subject: the kinds of booking it overlaps (KIND), never which one or whose."""
     def initial(subject):
@@ -167,7 +170,7 @@ def classify(proposed: Window, day: date, participants: Dict[str, Optional[str]]
     result = {subject: {"state": initial(subject), "conflict_count": 0} for subject in SUBJECTS}
     deciding = []
     for collection, row in rows:
-        hits, verdict = _verdict(collection, row, proposed, day, participants, zone)
+        hits, verdict = _verdict(collection, row, proposed, day, participants, zone, last_day)
         if verdict is None:
             continue
         deciding.append([collection, row])
@@ -220,13 +223,19 @@ async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: 
     try:
         zone = await _zone(db, resolve_barn_id(actor))
         day = date.fromisoformat(arena_data["date"])
-        start_local, end_local = time.fromisoformat(arena_data["start_time"]), time.fromisoformat(arena_data["end_time"])
-        minutes = (end_local.hour * 60 + end_local.minute) - (start_local.hour * 60 + start_local.minute)
-        start = datetime.combine(day, start_local, zone).astimezone(timezone.utc)
+        last_day = day
+        if arena_data.get("start_at"):   # the booking's real span (schedule_fences.window), across barn midnight too
+            start = datetime.fromisoformat(arena_data["start_at"]).astimezone(timezone.utc)
+            minutes = arena_data["minutes"]
+            last_day = date.fromisoformat(arena_data["end_date"])
+        else:   # an arena form's one-day window
+            start_local, end_local = time.fromisoformat(arena_data["start_time"]), time.fromisoformat(arena_data["end_time"])
+            minutes = (end_local.hour * 60 + end_local.minute) - (start_local.hour * 60 + start_local.minute)
+            start = datetime.combine(day, start_local, zone).astimezone(timezone.utc)
         proposed = (start, start + timedelta(minutes=minutes))
         # Stored times are ISO strings, so a lexical range covers the local day
         # in any zone; rows whose time is not ISO-shaped are read separately.
-        low, high = (day - timedelta(days=1)).isoformat(), (day + timedelta(days=2)).isoformat()
+        low, high = (day - timedelta(days=1)).isoformat(), (last_day + timedelta(days=2)).isoformat()
         ors = [{key: value} for subject, value in participants.items() if value for key in _keys(subject)]
         rows: List[Tuple[str, Dict[str, Any]]] = []
         truncated = False
@@ -241,7 +250,7 @@ async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: 
                 truncated = truncated or len(found) > ROW_LIMIT
                 rows.extend((collection, row) for row in found[:ROW_LIMIT])
         view, deciding = classify(proposed, day, participants, rows, zone, truncated=truncated,
-                                  malformed=frozenset(malformed_participants(lesson)), explain=explain)
+                                  malformed=frozenset(malformed_participants(lesson)), explain=explain, last_day=last_day)
     except Exception as error:  # noqa: BLE001 - any failure (PyMongoError, BSON decode, bad zone) is "unknown", never clear
         from pymongo.errors import PyMongoError
         if session is not None and isinstance(error, PyMongoError):

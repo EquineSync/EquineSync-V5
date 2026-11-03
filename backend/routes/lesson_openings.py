@@ -95,6 +95,34 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
         await _audit("lesson_request.decided", user, request, booking_request_id, {"status": view["status"], "lesson_id": view.get("lesson_id")})
         return view
 
+    # FF-15-R004: Select a lesson horse (QR-115/117), behind TRAINING_FEATURES naming lesson_horse_choice as well.
+    def _choice_on() -> None:
+        _on()
+        if not training_features.enabled(training_features.LESSON_HORSE_CHOICE):
+            raise HTTPException(404, "Not found")
+
+    @router.get("/lesson-horse-choices/{rider_id}")
+    async def horse_choices(rider_id: str, user=Depends(get_current_user)):
+        from core import lesson_horse_choice
+        _choice_on()
+        return await lesson_horse_choice.trainer_read(db, user, rider_id)
+
+    @router.put("/lesson-horse-choices/{rider_id}")
+    async def set_horse_choices(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        from core import lesson_horse_choice
+        _choice_on()
+        view = await lesson_horse_choice.trainer_set(db, user, rider_id, body)
+        await audit.record(action="lesson_horse_choice.set", user=user, request=request, resource_type="rider",
+                           resource_id=view["rider_id"], outcome="success", status_code=200,
+                           metadata={"enabled": view["enabled"], "horse_count": len(view["horse_ids"])}, _db=db)
+        return view
+
+    @router.get("/my-lessons/horse-choices")
+    async def my_horse_choices(rider_id: str, trainer_user_id: str, user=Depends(get_current_user)):
+        from core import lesson_horse_choice
+        _choice_on()
+        return await lesson_horse_choice.family_read(db, user, rider_id, trainer_user_id)
+
     @router.get("/my-lessons/find-a-time")
     async def find(days: int = 14, user=Depends(get_current_user)):
         _on()

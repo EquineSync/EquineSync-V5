@@ -53,7 +53,7 @@ def _role(user) -> str:
 
 def _view(row: Dict[str, Any], *, staff: bool) -> Dict[str, Any]:
     keys = ("id", "version", "kind", "status", "rider_id", "opening_id", "date", "start_time", "duration_min", "trainer_name",
-            "outside_limits", "note", "decision_reason", "lesson_id", "created_at", "decided_at")
+            "outside_limits", "note", "decision_reason", "lesson_id", "created_at", "decided_at", "horse_id", "horse_name")
     view = {k: row.get(k) for k in keys}
     if staff:
         view.update({"trainer_user_id": row.get("trainer_user_id"), "requested_by_user_id": row.get("requested_by_user_id")})
@@ -157,6 +157,12 @@ async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
                     "dedupe_key": f"extra:{trainer['id']}:{start.isoformat()}:{rider['id']}"})
     else:
         raise HTTPException(422, 'kind must be "opening" or "extra".')
+    if body.get("horse_id") is not None:  # FF-15-R004: a horse from the rider's approved list with this trainer
+        from core import lesson_horse_choice, training_features
+        if not training_features.enabled(training_features.LESSON_HORSE_CHOICE):
+            raise HTTPException(422, "A lesson request names no horse; the trainer assigns one.")
+        horse = await lesson_horse_choice.requested_horse(db, barn_id, rider["id"], row["trainer_user_id"], body["horse_id"])
+        row.update({"horse_id": horse["id"], "horse_name": horse["name"]})
     from pymongo.errors import DuplicateKeyError
     try:
         await db[REQUESTS].insert_one(dict(row))
@@ -280,6 +286,20 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, req
     from core import lesson_booking_writer
     fields = {**lesson, "rider_id": row["rider_id"], "trainer_id": row["trainer_user_id"],
               "start_time": row["start_time"], "duration_min": row["duration_min"]}
+    if row.get("horse_id") and "horse_id" not in lesson:
+        # FF-15-R004: the horse the family chose, while it is still one of the rider's current approved horses with this
+        # trainer (and the option is still on), unless the approver assigns another or none. The booking's own checks
+        # (safety stop, lease, overlaps) still decide.
+        from core import lesson_horse_choice, training_features
+        try:
+            if not training_features.enabled(training_features.LESSON_HORSE_CHOICE):
+                raise HTTPException(409)
+            await lesson_horse_choice.requested_horse(db, row["barn_id"], row["rider_id"], row["trainer_user_id"], row["horse_id"])
+        except HTTPException:
+            raise te._changed("horse_no_longer_approved",
+                              "The horse this request names is no longer one of the rider's lesson horses. Assign a horse, "
+                              "or none, to approve it.", _view(row, staff=True)) from None
+        fields["horse_id"] = row["horse_id"]
 
     async def settle(session, booked):
         return await _settle(db, user, row, body, request_id, body_hash, {"status": APPROVED, "lesson_id": booked["id"]},

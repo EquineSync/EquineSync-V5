@@ -598,6 +598,11 @@ async def run_daily_digest_pass(db, mailer) -> dict:
             readers |= {u for u in await db[oue.TRAINING_UPDATES].distinct(
                 "audience_user_ids", {"delivery.notice": oue.TRAINING_NOTICE, "superseded_by": None,
                                       "published_at": {"$gt": recent}}) if u}
+        from core import owner_update_readers
+        if owner_update_readers.in_effect():
+            # C47 row 13: a guardian is told of a ward's owner update hidden from the ward. Any active link: the
+            # digest (owner_update_email) checks the link's scope and standing in full for each update.
+            readers |= {g for g in await db.guardian_links.distinct("guardian_user_id", {"status": "active"}) if g}
         extra = sorted(readers - known)
         if extra:
             more = [u for u in await db.users.find({"id": {"$in": extra}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(extra))
