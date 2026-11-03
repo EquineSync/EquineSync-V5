@@ -5,59 +5,112 @@ so it creates one through the API key on every run (shown in the developer porta
 private key leaves with the runner. Left alone these pile up until Apple's per-team limit stops new runs. The
 upload is signed with Apple's cloud-managed distribution certificate, which this never touches.
 
-The certificate is found by its serial number in this runner's keychain, and is revoked only when App Store
-Connect lists exactly one certificate with that serial, of a development type, named "Created via API". Nothing
-else is ever revoked. Run from .github/workflows/ios-testflight.yml with ASC_KEY_ID, ASC_ISSUER_ID and the key file;
-it prints no key, token or id.
+Only certificates whose private key is in this runner's keychain count (a signing identity), so the candidates are
+what this run created. Each is revoked only when App Store Connect lists exactly one development certificate with
+its serial, named "Created via API". Nothing else is ever revoked. Run from .github/workflows/ios-testflight.yml
+with ASC_KEY_ID, ASC_ISSUER_ID and the key file; it prints no key, token or id. Standard library plus the
+runner's openssl only, so nothing is downloaded while the key file is on disk.
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Tuple
 
 API = "https://api.appstoreconnect.apple.com/v1/certificates"
 MARK = "Created via API"
-DEVELOPMENT_TYPES = {"DEVELOPMENT", "IOS_DEVELOPMENT"}
+DEVELOPMENT_TYPES = ("DEVELOPMENT", "IOS_DEVELOPMENT")
+MAX_PAGES = 10
 
 
-def serials_in(pem_text: str) -> List[str]:
-    """Upper-case hex serial numbers (no leading zeros) of every certificate in a PEM bundle."""
-    from cryptography import x509
-    serials = []
-    for block in pem_text.split("-----END CERTIFICATE-----"):
-        start = block.find("-----BEGIN CERTIFICATE-----")
-        if start < 0:
-            continue
-        pem = block[start:] + "-----END CERTIFICATE-----\n"
-        serials.append(format(x509.load_pem_x509_certificate(pem.encode()).serial_number, "X"))
-    return serials
+def _der_len(der: bytes, i: int) -> Tuple[int, int]:
+    """(length, index of the first content byte) for the DER length starting at i."""
+    first = der[i]
+    if first < 0x80:
+        return first, i + 1
+    n = first & 0x7F
+    return int.from_bytes(der[i + 1:i + 1 + n], "big"), i + 1 + n
 
 
-def keychain_serials() -> List[str]:
-    """Serials of the API-made development certificates in this runner's keychains."""
-    out = subprocess.run(["security", "find-certificate", "-a", "-c", MARK, "-p"], capture_output=True, text=True)
-    return serials_in(out.stdout) if out.returncode == 0 else []
+def _serial_of(der: bytes) -> int:
+    """The serial number of an X.509 certificate: Certificate > TBSCertificate > [0] version? > INTEGER."""
+    if der[0] != 0x30:
+        raise ValueError("not a certificate")
+    _, i = _der_len(der, 1)
+    if der[i] != 0x30:
+        raise ValueError("not a certificate")
+    _, i = _der_len(der, i + 1)
+    if der[i] == 0xA0:
+        length, start = _der_len(der, i + 1)
+        i = start + length
+    if der[i] != 0x02:
+        raise ValueError("no serial number")
+    length, start = _der_len(der, i + 1)
+    return int.from_bytes(der[start:start + length], "big")
 
 
-def token(key_path: str, key_id: str, issuer: str, now: Optional[int] = None) -> str:
-    import jwt
+def certs_in(pem_text: str) -> List[Tuple[str, str]]:
+    """(upper-case hex serial without leading zeros, upper-case SHA-1 of the DER) for each certificate in a PEM bundle."""
+    out = []
+    for body in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", pem_text, re.S):
+        der = base64.b64decode("".join(body.split()))
+        out.append((format(_serial_of(der), "X"), hashlib.sha1(der).hexdigest().upper()))
+    return out
+
+
+def keychain_serials(run=subprocess.run) -> List[str]:
+    """Serials of the "Created via API" certificates whose private key is in this runner's keychains."""
+    identities = run(["security", "find-identity", "-p", "codesigning"], capture_output=True, text=True)
+    held = set(re.findall(r"\b([0-9A-F]{40})\b", identities.stdout)) if identities.returncode == 0 else set()
+    found = run(["security", "find-certificate", "-a", "-c", MARK, "-p"], capture_output=True, text=True)
+    if found.returncode != 0:
+        return []
+    return [serial for serial, sha1 in certs_in(found.stdout) if sha1 in held]
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _raw_signature(der: bytes) -> bytes:
+    """An ECDSA DER signature (SEQUENCE of r, s) as the 64-byte r || s that ES256 uses."""
+    _, i = _der_len(der, 1)
+    parts = []
+    for _ in range(2):
+        length, start = _der_len(der, i + 1)
+        parts.append(der[start:start + length].lstrip(b"\x00").rjust(32, b"\x00"))
+        i = start + length
+    return b"".join(parts)
+
+
+def token(key_path: str, key_id: str, issuer: str, now: Optional[int] = None, run=subprocess.run) -> str:
+    """A 10-minute ES256 token for the App Store Connect API, signed by openssl with the .p8 key."""
     now = int(now if now is not None else time.time())
-    with open(key_path) as fh:
-        key = fh.read()
-    return jwt.encode({"iss": issuer, "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"}, key,
-                      algorithm="ES256", headers={"kid": key_id, "typ": "JWT"})
+    header = {"alg": "ES256", "kid": key_id, "typ": "JWT"}
+    claims = {"iss": issuer, "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"}
+    signing_input = ".".join(_b64(json.dumps(part, separators=(",", ":")).encode()) for part in (header, claims))
+    signed = run(["openssl", "dgst", "-sha256", "-sign", key_path], input=signing_input.encode(), capture_output=True)
+    if signed.returncode != 0 or not signed.stdout:
+        raise RuntimeError("openssl could not sign the token")
+    return f"{signing_input}.{_b64(_raw_signature(signed.stdout))}"
 
 
-def pick(listing: dict, serial: str) -> Optional[str]:
+def _norm(serial: str) -> str:
+    return str(serial or "").upper().lstrip("0")
+
+
+def pick(rows: List[dict], serial: str) -> Optional[str]:
     """The id of the one development certificate named "Created via API" with this serial, or None."""
-    rows = [r for r in listing.get("data") or []
-            if (r.get("attributes") or {}).get("serialNumber", "").upper().lstrip("0") == serial.upper().lstrip("0")]
+    rows = [r for r in rows if _norm((r.get("attributes") or {}).get("serialNumber")) == _norm(serial)]
     if len(rows) != 1:
         return None
     attrs = rows[0].get("attributes") or {}
@@ -67,7 +120,8 @@ def pick(listing: dict, serial: str) -> Optional[str]:
     return rows[0].get("id")
 
 
-def _call(method: str, url: str, bearer: str) -> tuple[int, dict]:
+def _call(method: str, url: str, bearer: str) -> Tuple[int, dict]:
+    """(HTTP status, JSON body); status 0 when App Store Connect could not be reached."""
     req = urllib.request.Request(url, method=method, headers={"Authorization": f"Bearer {bearer}"})
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -75,19 +129,37 @@ def _call(method: str, url: str, bearer: str) -> tuple[int, dict]:
             return resp.status, (json.loads(body) if body else {})
     except urllib.error.HTTPError as exc:
         return exc.code, {}
+    except (urllib.error.URLError, OSError, ValueError):
+        return 0, {}
+
+
+def development_certificates(bearer: str, call=_call) -> Tuple[int, List[dict]]:
+    """Every development certificate on the team, matched locally so serial formatting can't hide one."""
+    fields = "certificateType,serialNumber,name,displayName"
+    url = f"{API}?filter[certificateType]={','.join(DEVELOPMENT_TYPES)}&fields[certificates]={fields}&limit=200"
+    rows: List[dict] = []
+    for _ in range(MAX_PAGES):
+        status, page = call("GET", url, bearer)
+        if status != 200:
+            return status, []
+        rows.extend(page.get("data") or [])
+        url = (page.get("links") or {}).get("next")
+        if not url:
+            return 200, rows
+    return -1, []
 
 
 def revoke(serials: Iterable[str], bearer: str, call=_call) -> List[str]:
     """Revoke each matching certificate; return one line per serial, naming only its last six characters."""
+    serials = list(serials)
+    status, rows = development_certificates(bearer, call)
+    if status != 200:
+        why = "more pages than expected" if status == -1 else f"App Store Connect answered {status}"
+        return [f"…{s[-6:]}: not checked ({why}); left in place" for s in serials]
     lines = []
     for serial in serials:
-        fields = "certificateType,serialNumber,name,displayName,expirationDate"
-        status, listing = call("GET", f"{API}?filter[serialNumber]={serial}&fields[certificates]={fields}", bearer)
         tail = serial[-6:]
-        if status != 200:
-            lines.append(f"…{tail}: not checked (App Store Connect answered {status}); left in place")
-            continue
-        cert_id = pick(listing, serial)
+        cert_id = pick(rows, serial)
         if cert_id is None:
             lines.append(f"…{tail}: not one API-made development certificate; left in place")
             continue
@@ -97,17 +169,21 @@ def revoke(serials: Iterable[str], bearer: str, call=_call) -> List[str]:
 
 
 def main() -> int:
-    serials = keychain_serials()
-    if not serials:
-        print("no API-made development certificate on this runner; nothing to revoke")
-        return 0
-    key_id, issuer = os.environ["ASC_KEY_ID"], os.environ["ASC_ISSUER_ID"]
-    key_path = os.path.join(os.environ["RUNNER_TEMP"], "asc", f"AuthKey_{key_id}.p8")
-    lines = revoke(serials, token(key_path, key_id, issuer))
+    try:
+        serials = keychain_serials()
+        if not serials:
+            print("no API-made development certificate on this runner; nothing to revoke")
+            return 0
+        key_id, issuer = os.environ["ASC_KEY_ID"], os.environ["ASC_ISSUER_ID"]
+        key_path = os.path.join(os.environ["RUNNER_TEMP"], "asc", f"AuthKey_{key_id}.p8")
+        lines = revoke(serials, token(key_path, key_id, issuer))
+    except Exception as exc:  # never a traceback, and never any value from the environment
+        lines = [f"stopped before revoking ({type(exc).__name__}); left in place"]
     for line in lines:
         print(line)
-    if any("revoked" not in line for line in lines):
-        print("::warning::a development certificate made by this run is still active; revoke it in the developer portal")
+    if any(not line.endswith(": revoked") for line in lines):
+        print("::warning::a certificate this run made may still be active; revoke any leftover "
+              "\"Created via API\" development certificate in the developer portal")
     return 0
 
 

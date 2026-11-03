@@ -169,19 +169,16 @@ jobs:
       - name: Revoke this run's development certificate
         # Xcode makes a development certificate for the archive on every fresh runner (its private key leaves with
         # the runner); left alone they pile up until Apple's per-team limit stops new runs. This revokes the one this
-        # run made, matched by serial number from this runner's keychain, and nothing else. A problem here leaves a
-        # warning, not a failed build.
+        # run made (a certificate whose private key is in this runner's keychain), matched by serial number, and
+        # nothing else. Standard library and the runner's openssl only: nothing is downloaded while the key file is
+        # on disk. A problem here leaves a warning, not a failed build.
         if: ${{ always() && steps.archive.outcome != 'skipped' }}
         continue-on-error: true
         working-directory: .
         env:
           ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/certvenv"
-          "$RUNNER_TEMP/certvenv/bin/pip" install --quiet --disable-pip-version-check "PyJWT==2.12.1" "cryptography==48.0.1"
-          "$RUNNER_TEMP/certvenv/bin/python" .github/scripts/revoke_run_dev_cert.py
+        run: python3 -I .github/scripts/revoke_run_dev_cert.py
 
       - name: Remove the private files
         if: ${{ always() }}
