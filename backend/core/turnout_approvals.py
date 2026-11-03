@@ -29,6 +29,7 @@ request store is general (target, field, value, base) so Care's ledger fields ca
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -50,6 +51,7 @@ SCHEDULES = ("day", "night")
 # them (not a shared facility). Each request target declares which of its fields are location (register_target).
 LOCATION_FIELDS = ("turnout_group", "stall")  # the horse record's
 _NOTICES: ContextVar = ContextVar("turnout_owner_notices", default=None)
+logger = logging.getLogger(__name__)
 
 
 def enabled() -> bool:
@@ -570,46 +572,56 @@ C73_NOTICES = "facility_care_authority_notices"
 
 
 async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
-    """Tell each horse's owner side, once, that the barn holds standing care authority over the horse's turnout
-    time because they have not chosen, and where to change it. A horse whose owner side has chosen (a recorded
-    choice) is never told; nor an archived horse. A horse with no one to tell is left for a later sweep (an owner
-    may be linked later). One marker per horse, claimed before the notice, so two workers cannot both send it.
-    No-op unless the switches are on and the default is granted. Returns counts."""
-    counts = {"told": 0, "no_owner": 0}
+    """Tell each horse's owner side, once per person, that the barn holds standing care authority over the horse's
+    turnout time because no choice is recorded, and where to change it. A new owner (a sale, a co-owner added) is
+    told too; those already told are not. Never told: a horse whose owner side has chosen (a recorded choice), an
+    archived or merged horse. A horse with no one to tell is simply passed over until someone is linked. The marker
+    records who was told; the notice's id is per person, so a retry or a second worker never repeats it. One bad
+    horse record is counted as failed and the sweep goes on. No-op unless the switches are on and the default is
+    granted. At most `limit` horses' owners are told per sweep; the rest on the next. Returns counts."""
+    counts = {"told": 0, "no_owner": 0, "failed": 0}
     if not enabled() or not EXISTING_HORSES_START_GRANTED:
         return counts
-    from pymongo.errors import DuplicateKeyError
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
     await db[C73_NOTICES].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name="c73_notice_once")
-    cursor = db.horses.find({"archived_at": {"$exists": False}}, {"_id": 0}).sort("id", 1)
-    batch: List[Dict[str, Any]] = []
+    fields = {"_id": 0, "id": 1, "barn_id": 1, "name": 1, **{f: 1 for f in OWNER_FIELDS + OWNER_LIST_FIELDS}}
+    cursor = db.horses.find({"archived_at": {"$exists": False}, "lifecycle_state": {"$ne": "merged"}}, fields).sort("_id", 1)
 
     async def run(horses: List[Dict[str, Any]]) -> bool:
         keys = [{"barn_id": h.get("barn_id"), "horse_id": h.get("id")} for h in horses]
         chosen = {(r["barn_id"], r["horse_id"]) async for r in db[AUTHORITY].find({"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1})}
-        told = {(r["barn_id"], r["horse_id"]) async for r in db[C73_NOTICES].find({"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1})}
+        told = {(r["barn_id"], r["horse_id"]): set(r.get("told_user_ids") or [])
+                async for r in db[C73_NOTICES].find({"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1, "told_user_ids": 1})}
         for horse in horses:
             key = (horse.get("barn_id"), horse.get("id"))
-            if not all(key) or key in chosen or key in told:
-                continue
-            people = await owner_side_recipients(db, key[0], horse)
-            if not people:
-                counts["no_owner"] += 1
+            if not all(key) or key in chosen:
                 continue
             try:
-                await db[C73_NOTICES].insert_one({"barn_id": key[0], "horse_id": key[1], "told_user_ids": people,
-                                                  "told_at": _now()})
-            except DuplicateKeyError:
-                continue  # another worker told them
-            name = horse.get("name") or "your horse"
-            await _notify(db, people, event_id=f"c73:{key[1]}", event_type="turnout.facility_authority_default",
-                          link=f"/horses/{key[1]}", title=f"The barn can set {name}'s turnout time",
-                          summary=(f"Until you choose, the barn can change {name}'s turnout time (day or night) without "
-                                   "asking you first, and tells you each time. You can change this on the horse's page."))
+                people = await owner_side_recipients(db, key[0], horse)
+                new = [p for p in people if p not in told.get(key, set())]
+                if not people:
+                    counts["no_owner"] += 1
+                    continue
+                if not new:
+                    continue
+                name = horse.get("name") or "your horse"
+                await _notify(db, new, event_id=f"c73:{key[1]}", event_type="turnout.facility_authority_default",
+                              link=f"/horses/{key[1]}", title=f"The barn can set {name}'s turnout time",
+                              summary=("Until you choose, the barn can change this horse's turnout time (day or night) "
+                                       "without asking you first, and tells you each time. You can change this on the "
+                                       "horse's page."))
+                await db[C73_NOTICES].update_one({"barn_id": key[0], "horse_id": key[1]}, {
+                    "$addToSet": {"told_user_ids": {"$each": new}}, "$set": {"told_at": _now()}}, upsert=True)
+            except Exception:  # one bad record must not stop every later horse, every hour
+                logger.exception("C73 notice failed for horse %s", key[1])
+                counts["failed"] += 1
+                continue
             counts["told"] += 1
             if counts["told"] >= limit:
                 return False
         return True
 
+    batch: List[Dict[str, Any]] = []
     async for horse in cursor:
         batch.append(horse)
         if len(batch) == 200:
@@ -619,4 +631,3 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
     if batch:
         await run(batch)
     return counts
-

@@ -545,14 +545,15 @@ def _sweep(db, **kw):
 
 
 def test_c73_notice_waits_for_the_switches(client, db):
-    assert _sweep(db) == {"told": 0, "no_owner": 0}
+    assert _sweep(db) == {"told": 0, "no_owner": 0, "failed": 0}
     assert db.notifications.count_documents({"event_type": "turnout.facility_authority_default"}) == 0
 
 
 def test_c73_each_owner_is_told_once_where_they_have_not_chosen(client, db, on):
     db.horses.insert_many([{"id": "h_bo", "barn_id": BARN, "name": "Bo", "owner_id": "owner_o"},
                            {"id": "h_old", "barn_id": BARN, "name": "Old", "owner_id": "owner_o",
-                            "archived_at": "2026-11-01T00:00:00+00:00"}])
+                            "archived_at": "2026-11-01T00:00:00+00:00"},
+                           {"id": "h_dup", "barn_id": BARN, "name": "Ace", "owner_id": "owner_o", "lifecycle_state": "merged"}])
     client.put(f"{ROOT}/horses/h_bo/facility-care", headers=h("owner_o"), json={"granted": True, "version": 0})  # chose
     assert _sweep(db)["told"] == 1
     told = list(db.notifications.find({"event_type": "turnout.facility_authority_default"}))
@@ -579,7 +580,7 @@ def test_c73_nothing_is_said_when_the_default_is_not_granted(client, db, on, mon
 
 def test_c73_a_horse_with_no_one_to_tell_waits_for_an_owner(client, db, on):
     db.horses.update_one({"id": "h_ace"}, {"$unset": {"owner_id": ""}})
-    assert _sweep(db) == {"told": 0, "no_owner": 1}
+    assert _sweep(db) == {"told": 0, "no_owner": 1, "failed": 0}
     db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "owner_o"}})
     assert _sweep(db)["told"] == 1
 
@@ -589,3 +590,24 @@ def test_c73_a_sweep_tells_at_most_its_limit(client, db, on):
     assert _sweep(db, limit=2)["told"] == 2
     assert _sweep(db, limit=2)["told"] == 2                                            # the rest, next time
     assert db.facility_care_authority_notices.count_documents({}) == 4
+
+
+
+def test_c73_a_new_owner_is_told_and_those_told_are_not_again(client, db, on):
+    assert _sweep(db)["told"] == 1
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"secondary_owner_ids": ["parent_p"]}})   # a co-owner added
+    assert _sweep(db)["told"] == 1
+    assert notices(db, "parent_p", "turnout.facility_authority_default") == 1
+    assert notices(db, "owner_o", "turnout.facility_authority_default") == 1
+
+
+def test_c73_one_bad_horse_does_not_stop_the_sweep(client, db, on):
+    db.horses.insert_many([{"id": "h_0bad", "barn_id": BARN, "name": "Bad", "owner_id": {"odd": "shape"}},
+                           {"id": "h_zed", "barn_id": BARN, "name": "Zed", "owner_id": "owner_o"}])
+    out = _sweep(db)
+    assert out["failed"] == 1 and out["told"] == 2                                   # Ace and Zed still told
+
+
+def test_c73_horses_past_the_first_batch_are_told(client, db, on):
+    db.horses.insert_many([{"id": f"h_b{i:03d}", "barn_id": BARN, "name": f"B{i}", "owner_id": "owner_o"} for i in range(205)])
+    assert _sweep(db)["told"] == 206

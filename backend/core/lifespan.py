@@ -644,6 +644,8 @@ def register_lifecycle(app, *, send_nudges):
                     c73_counts = await c73_notice_sweep(db)
                     if c73_counts.get("told"):
                         logger.info("C73 owner notice sweep: %s", c73_counts)
+                    if c73_counts.get("failed"):  # a horse whose notice raised; the rest went on
+                        runtime_state.mark_job_failure("facility_authority_notice")
                 except Exception:
                     logger.exception("C73 owner notice sweep failed")
                     runtime_state.mark_job_failure("facility_authority_notice")
