@@ -226,8 +226,8 @@ async def notify_final_batch(db, notices, *, result):
     from uuid import uuid4
     claim=CURRENT.get()
     if not claim:
-        from core import in_app_notices  # C47: the one in-app notice writer (call time)
-        for notice in notices:await in_app_notices.insert_one(db, {'id':uuid4().hex,**notice})
+        from core import in_app_notices  # C47: the one in-app notice writer (call time); already routed: hlc_notices.notify_grant
+        for notice in notices:await in_app_notices.insert_one(db, {'id':uuid4().hex,**notice}, already_routed=True)
         return
     from core.access_notification_repair import save_plan,deliver
     plan=await save_plan(db,claim,safe_result(result),notices)

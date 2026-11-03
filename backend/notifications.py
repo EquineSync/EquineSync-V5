@@ -482,11 +482,19 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
         key = _delivery_key(event["id"], recipient_user_id, "inbox")
         doc["id"] = key
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
-        result = await in_app_notices.update_one(db, {"_id": key}, {"$setOnInsert": doc}, upsert=True)
+        result = await in_app_notices.update_one(db, {"_id": key}, {"$setOnInsert": doc}, upsert=True,
+                                                 already_routed=_message_event(event))
         return getattr(result, "upserted_id", None) is not None
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
-    await in_app_notices.insert_one(db, doc)
+    await in_app_notices.insert_one(db, doc, already_routed=_message_event(event))
     return True
+
+
+def _message_event(event: dict) -> bool:
+    """A message's own notice: its readers are the message's recipients, who already went through the
+    recipient rules when it was sent (a minor's guardians are recipients themselves), so it is not routed
+    again (founder C47 PR 2)."""
+    return str(event.get("event_type") or "").startswith("message.")
 
 
 def _summarize(event: dict) -> str:

@@ -17,10 +17,17 @@ rule as a message:
 - no guardian who may receive it (none current, or withheld under HLF-115):
   nothing is written, never the minor alone.
 
-A guardian's copy is the same row for that guardian, with its own stable id
-(``<id>:guardian:<guardian id>``, written once), ``guardian_copy_for`` naming the
-minor and the title prefixed with the minor's first name. Marking a row read and
-other updates are not creation and stay where they are.
+Only a guardian whose own link to the minor stands gets a copy (the full check
+HLC notices use, core.care_item_instructions.guardian_stands_for_minor: a
+restricted, disputed, suspended or expired link refuses it). A copy is the same
+row for that guardian, with its own stable id (``<id>:guardian:<guardian id>``,
+written once, before the minor's own row), ``guardian_copy_for`` naming the
+minor, the title prefixed with the minor's first name and no link (the minor's
+page is not the guardian's). A writer that has already applied the rules to its
+own rows (HLC notices, transfer reviews, planned rides, access notices,
+broadcasts, message notices) passes ``already_routed=True`` and is written as
+given. Marking a row read and other updates are not creation and stay where they
+are.
 
 Every row rerouted or held while C47 is on leaves one ids-free audit row
 (``minor_communication.in_app_notice_routed``: the event type, what happened and
@@ -29,12 +36,15 @@ how many guardian copies), so a notice a minor did not get is visible.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import logging
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
 COLLECTION = "notifications"
+_COPY_DROPS = ("link", "link_label")
 
 
 class _Result:
@@ -65,8 +75,17 @@ async def _first_name(db, user_id: str) -> str:
     return name.split()[0] if name else "your rider"
 
 
-def _copy_id(base: Any, guardian_id: str) -> str:
-    return f"{base}:guardian:{guardian_id}"
+def _base(doc: Mapping[str, Any], filter: Optional[Mapping[str, Any]] = None) -> str:
+    """A stable id to derive copy ids from: the row's (or the upsert key's) id, else a hash of the upsert filter."""
+    if filter:   # an upsert: its key decides, never a row id that may be new on each retry
+        for key in ("_id", "id"):
+            if filter.get(key):
+                return str(filter[key])
+        return "n" + hashlib.sha256(json.dumps(filter, sort_keys=True, default=str).encode()).hexdigest()[:24]
+    for key in ("_id", "id"):
+        if doc.get(key):
+            return str(doc[key])
+    return ""
 
 
 async def _note(db, doc: Mapping[str, Any], keep: bool, copies: List[Dict[str, Any]]) -> None:
@@ -79,94 +98,99 @@ async def _note(db, doc: Mapping[str, Any], keep: bool, copies: List[Dict[str, A
                        _db=db)
 
 
-async def _route(db, doc: Mapping[str, Any]) -> Tuple[bool, List[Dict[str, Any]]]:
-    """(keep the row for its own reader, guardian copies to write); a changed row is audited."""
-    keep, copies = await _decide(db, doc)
-    if not keep or copies:
-        await _note(db, doc, keep, copies)
-    return keep, copies
-
-
-async def _decide(db, doc: Mapping[str, Any]) -> Tuple[bool, List[Dict[str, Any]]]:
+async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, List[Dict[str, Any]]]:
+    """(the rules changed this row, keep it for its own reader, guardian copies to write)."""
     uid = str(doc.get("user_id") or "").strip()
     if not uid:
-        return True, []
+        return False, True, []
     from core.minor_communication import RULE_GUARDIAN_COPY, resolve_minor_recipients
     resolved = await resolve_minor_recipients(db, barn_id=str(doc.get("barn_id") or "primary"), user_ids=[uid])
     if not resolved:
-        return True, []
+        return False, True, []
     item = resolved[0]
-    guardians = [str(g) for g in item.get("guardian_user_ids") or [] if g and str(g) != uid]
+    from core.care_item_instructions import guardian_stands_for_minor
+    guardians = [str(g) for g in item.get("guardian_user_ids") or []
+                 if g and str(g) != uid and await guardian_stands_for_minor(db, str(g), item)]
     keep = item.get("rule") == RULE_GUARDIAN_COPY and bool(guardians)
     if not guardians:
         logger.info("in-app notice held: no guardian may receive it (event_type=%s)", doc.get("event_type"))
-        return False, []
+        return True, False, []
     name = await _first_name(db, uid)
-    base = doc.get("id") or doc.get("_id")
     copies = []
     for gid in guardians:
         row = copy.deepcopy(dict(doc))
+        for key in _COPY_DROPS:
+            row.pop(key, None)
         row.update({"user_id": gid, "guardian_copy_for": uid,
                     "title": f"For {name}: {row.get('title') or ''}".strip()[:200]})
-        new_id = _copy_id(base, gid) if base else None
+        new_id = f"{base}:guardian:{gid}" if base else None
         if new_id:
-            row["id"] = new_id
-            if "_id" in row:
-                row["_id"] = new_id
+            row["id"] = row["_id"] = new_id
         else:
             row.pop("_id", None)
         copies.append(row)
-    return keep, copies
+    return True, keep, copies
 
 
-async def _write_copies(db, copies: List[Dict[str, Any]], **kwargs) -> Any:
-    last = None
+async def _write_copies(db, copies: List[Dict[str, Any]], session: Any = None) -> Tuple[Any, int]:
+    """Each copy written once (an upsert on its own id), in the caller's session if any."""
+    extra = {"session": session} if session is not None else {}
+    last, created = None, 0
     for row in copies:
-        key = row.get("_id") or row.get("id")
-        if key is not None:
-            row.setdefault("_id", key)
-            last = await _collection(db).update_one({"_id": key}, {"$setOnInsert": row}, upsert=True, **kwargs)
+        if row.get("_id") is not None:
+            last = await _collection(db).update_one({"_id": row["_id"]}, {"$setOnInsert": row}, upsert=True, **extra)
+            created += 1 if getattr(last, "upserted_id", None) is not None else 0
         else:
-            last = await _collection(db).insert_one(row, **kwargs)
-    return last
+            last = await _collection(db).insert_one(row, **extra)
+            created += 1
+    return last, created
 
 
-async def insert_one(db, doc: Dict[str, Any], **kwargs) -> Any:
+async def insert_one(db, doc: Dict[str, Any], *, already_routed: bool = False, **kwargs) -> Any:
     """``db.notifications.insert_one(doc, **kwargs)``, routed for a minor reader while C47 is on."""
-    if not _in_effect():
+    if already_routed or not _in_effect():
         return await _collection(db).insert_one(doc, **kwargs)
-    keep, copies = await _route(db, doc)
+    changed, keep, copies = await _decide(db, doc, _base(doc))
+    copied, _n = await _write_copies(db, copies, kwargs.get("session"))
     result = await _collection(db).insert_one(doc, **kwargs) if keep else None
-    copied = await _write_copies(db, copies, **kwargs)
+    if changed:
+        await _note(db, doc, keep, copies)
     if result is not None:
         return result
     return _Result(inserted_id=getattr(copied, "upserted_id", None) or getattr(copied, "inserted_id", None))
 
 
-async def insert_many(db, docs: List[Dict[str, Any]], **kwargs) -> Any:
+async def insert_many(db, docs: List[Dict[str, Any]], *, already_routed: bool = False, **kwargs) -> Any:
     """``db.notifications.insert_many(docs, **kwargs)``, each row routed while C47 is on."""
-    if not _in_effect():
+    if already_routed or not _in_effect():
         return await _collection(db).insert_many(docs, **kwargs)
-    kept, copies = [], []
+    kept, notes = [], []
     for doc in docs:
-        keep, extra = await _route(db, doc)
+        changed, keep, copies = await _decide(db, doc, _base(doc))
+        await _write_copies(db, copies, kwargs.get("session"))
         if keep:
             kept.append(doc)
-        copies.extend(extra)
+        if changed:
+            notes.append((doc, keep, copies))
     result = await _collection(db).insert_many(kept, **kwargs) if kept else _Result()
-    await _write_copies(db, copies, **kwargs)
+    for doc, keep, copies in notes:
+        await _note(db, doc, keep, copies)
     return result
 
 
-async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upsert: bool = False, **kwargs) -> Any:
+async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upsert: bool = False,
+                     already_routed: bool = False, **kwargs) -> Any:
     """An upsert that creates a row (``{"$setOnInsert": row}``, ``upsert=True``), routed while C47 is on.
     Any other update is passed through unchanged."""
     row = (update or {}).get("$setOnInsert")
-    if not _in_effect() or not upsert or not isinstance(row, dict) or set(update) != {"$setOnInsert"}:
+    if (already_routed or not _in_effect() or not upsert or not isinstance(row, dict)
+            or set(update) != {"$setOnInsert"}):
         return await _collection(db).update_one(filter, update, upsert=upsert, **kwargs)
-    keep, copies = await _route(db, row)
+    changed, keep, copies = await _decide(db, row, _base(row, filter))
+    copied, created = await _write_copies(db, copies, kwargs.get("session"))
     result = await _collection(db).update_one(filter, update, upsert=True, **kwargs) if keep else None
-    copied = await _write_copies(db, copies, **kwargs)
+    if changed and (created or getattr(result, "upserted_id", None) is not None or (not keep and not copies)):
+        await _note(db, row, keep, copies)
     if result is not None:
         return result
     return _Result(upserted_id=getattr(copied, "upserted_id", None))
