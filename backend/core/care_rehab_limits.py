@@ -271,6 +271,10 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
         reasons = _over({**observed, "minutes": total}, own, orders)
         if _stale(shown, orders):
             reasons.append("limits_changed_since_shown")
+        # What this record itself shows: its own minutes, surface or version. A record that adds nothing (skipped,
+        # refused, or no minutes of its own) only joins an open item; the partials before it were judged as recorded.
+        adds = bool(_stale(shown, orders) or _over(observed, own, orders) or
+                    (_minutes(observed.get("minutes")) or 0) > 0)
         check = {"limits": own, "stall_rest": [{"order_id": o["id"], "version": version_of(o),
                                                 "restrictions": o.get("restrictions")} for o in orders],
                  "shown_version": shown if isinstance(shown, (int, Mapping)) and not isinstance(shown, bool) else None,
@@ -278,13 +282,20 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
                  "closing": closing, "over": sorted(set(reasons))}
         if check["over"]:
             # The review item first: a check that says "over" always has its item. One open item per step.
+            await _ensure_flag_index(db)
             stamp = _now()
-            flag = await db[FLAGS].find_one_and_update(
-                {"task_id": task.get("id"), "barn_id": task.get("barn_id"), "status": "open"},
-                {"$addToSet": {"reasons": {"$each": check["over"]}, "completion_ids": completion["id"]},
-                 "$set": {"check": check, "updated_at": stamp}},
-                projection={"_id": 0}, return_document=True)
-            if flag is None:
+            step = {"task_id": task.get("id"), "barn_id": task.get("barn_id")}
+
+            async def join_open():
+                return await db[FLAGS].find_one_and_update(
+                    {**step, "status": "open"},
+                    {"$addToSet": {"reasons": {"$each": check["over"]}, "completion_ids": completion["id"]},
+                     "$set": {"check": check, "updated_at": stamp}},
+                    projection={"_id": 0}, return_document=True)
+            flag = await join_open()
+            if flag is None and not adds and await db[FLAGS].find_one(step, {"_id": 1}):
+                pass   # nothing new since the step's item was resolved: no second item, no notice
+            elif flag is None:
                 flag = {"id": "crf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"rehab|{completion['id']}").hex,
                         "barn_id": task.get("barn_id"), "horse_ids": horse_ids,
                         "task_id": task.get("id"), "task_title": task.get("title"), "completion_id": completion["id"],
@@ -293,8 +304,12 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
                         "reasons": check["over"], "check": check, "status": "open", "created_at": stamp,
                         "updated_at": stamp, "resolved_at": None, "resolved_by_user_id": None,
                         "resolution_note": None}
-                done = await db[FLAGS].update_one({"id": flag["id"]}, {"$setOnInsert": dict(flag)}, upsert=True)
-                created = bool(done.upserted_id)
+                from pymongo.errors import DuplicateKeyError
+                try:
+                    done = await db[FLAGS].update_one({"id": flag["id"]}, {"$setOnInsert": dict(flag)}, upsert=True)
+                    created = bool(done.upserted_id)
+                except DuplicateKeyError:   # another record of this step opened its item first: join it
+                    flag = await join_open()
         await db.task_completions.update_one({"id": completion["id"]}, {"$set": {"limits_check": check}})
     except Exception:  # noqa: BLE001 - the completion stands; the missing check is logged
         _log.exception("Rehab limits check for task %s failed", task.get("id"))
@@ -305,6 +320,18 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
         except Exception:  # noqa: BLE001 - the item stands for management to find; the notice is logged
             _log.exception("Rehab limits notice for %s failed", flag["id"])
     return check
+
+
+_flag_indexed: set = set()
+
+
+async def _ensure_flag_index(db) -> None:
+    """One open review item per step, enforced (two records of a step saved at once cannot open two)."""
+    if db.name in _flag_indexed:
+        return
+    await db[FLAGS].create_index([("barn_id", 1), ("task_id", 1)], unique=True, name="crf_one_open_per_step",
+                                 partialFilterExpression={"status": "open"})
+    _flag_indexed.add(db.name)
 
 
 async def _tell_management(db, flag: Mapping[str, Any]) -> None:

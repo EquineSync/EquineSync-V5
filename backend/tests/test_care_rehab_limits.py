@@ -529,3 +529,131 @@ def test_a_multi_horse_step_is_judged_stale_per_order(client, db, on):
     assert current.json()["completion"]["limits_check"]["over"] == []
     old = complete(client, "rl_pair_old", observed={"minutes": 5}, version={first: 1, second: 1})
     assert old.json()["completion"]["limits_check"]["over"] == ["limits_changed_since_shown"]
+
+
+def _notices(db):
+    return db.notifications.count_documents({"category": limits.NOTICE_CATEGORY})
+
+
+def test_a_record_that_adds_nothing_never_reopens_a_resolved_item(client, db, on, monkeypatch):
+    from core import care_task_outcomes
+    monkeypatch.setenv(care_task_outcomes.ENV, "1")
+    start_order(client, minutes=60)
+    rehab_task(db, "rl_again", own={"minutes": 20})
+    complete(client, "rl_again", observed={"minutes": 45}, version=1, outcome="partial", notes="Pulled up")
+    item = db.care_rehab_flags.find_one({"task_id": "rl_again"})
+    db.care_rehab_flags.update_one({"id": item["id"]}, {"$set": {"status": "resolved"}})
+    told = _notices(db)
+    db.users.insert_one({"id": "mgr_new", "email": "mgr_new@example.test", "full_name": "Mgr_New",
+                         "role": "barn_manager", "barn_id": BARN, "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+    refused = complete(client, "rl_again", outcome="refused", key="0002", notes="Would not walk on")
+    assert refused.json()["completion"]["limits_check"]["over"] == ["minutes_over_task_limit"]   # still recorded
+    assert db.care_rehab_flags.count_documents({"task_id": "rl_again"}) == 1 and _notices(db) == told
+
+
+def test_a_later_record_joins_the_open_item_and_tells_nobody_again(client, db, on, monkeypatch):
+    from core import care_task_outcomes
+    monkeypatch.setenv(care_task_outcomes.ENV, "1")
+    start_order(client, minutes=60)
+    rehab_task(db, "rl_join", own={"minutes": 20})
+    complete(client, "rl_join", observed={"minutes": 25}, version=1, outcome="partial", notes="Part one")
+    told = _notices(db)
+    db.users.insert_one({"id": "mgr_new", "email": "mgr_new@example.test", "full_name": "Mgr_New",
+                         "role": "barn_manager", "barn_id": BARN, "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+    complete(client, "rl_join", observed={"minutes": 10}, version=1, key="0002")
+    assert db.care_rehab_flags.count_documents({"task_id": "rl_join"}) == 1
+    assert _notices(db) == told and not db.notifications.find_one({"user_id": "mgr_new"})
+
+
+def test_two_records_saved_at_once_open_one_item(db, on, monkeypatch):
+    monkeypatch.setattr(limits, "_flag_indexed", set())
+    db.stall_rest_orders.insert_one({"id": "sro_x", "barn_id": BARN, "horse_id": "h_rest", "ended_at": None,
+                                     "restrictions": {"turnout": "none"}})
+    rehab_task(db, "rl_race", own={"minutes": 10})
+    task = db.tasks.find_one({"id": "rl_race"}, {"_id": 0})
+    rows = [{"id": f"tc_{n}", "task_id": "rl_race", "barn_id": BARN, "outcome": "done", "client_completion_id": f"race-{n}",
+             "payload_actual": {"observed": {"minutes": 30}, "limits_version": 1}} for n in (1, 2)]
+    db.task_completions.insert_many([dict(r) for r in rows])
+
+    class Flags:   # both records look for an open item before either opens one: the race, every time
+        def __init__(self, real):
+            self.real, self.looked, self.both = real, 0, asyncio.Event()
+
+        async def find_one_and_update(self, *a, **k):
+            self.looked += 1
+            if self.looked <= 2:
+                if self.looked == 2:
+                    self.both.set()
+                await self.both.wait()
+            return await self.real.find_one_and_update(*a, **k)
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+    class Db:
+        def __init__(self, real):
+            self.real, self.name, self.flags = real, real.name, Flags(real[limits.FLAGS])
+
+        def __getitem__(self, name):
+            return self.flags if name == limits.FLAGS else self.real[name]
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            groom = {"id": "groom_rl", "role": "groom", "barn_id": BARN, "full_name": "Groom_Rl"}
+            racing = Db(mongo[db.name])
+            return await asyncio.gather(*(limits.after_completion(racing, task, r, groom) for r in rows))
+        finally:
+            mongo.close()
+    checks = asyncio.run(go())
+    assert all(c["over"] == ["minutes_over_task_limit"] for c in checks)
+    items = list(db.care_rehab_flags.find({"task_id": "rl_race"}))
+    assert len(items) == 1 and sorted(items[0]["completion_ids"]) == ["tc_1", "tc_2"]   # the loser joined it
+    assert _notices(db) == 2   # told once
+    assert db.care_rehab_flags.count_documents({"task_id": "rl_race", "status": "open"}) == 1
+
+
+def test_management_is_told_even_if_the_check_cannot_be_saved(db, on):
+    db.stall_rest_orders.insert_one({"id": "sro_y", "barn_id": BARN, "horse_id": "h_rest", "ended_at": None,
+                                     "restrictions": {"turnout": "none"}})
+    rehab_task(db, "rl_lost", own={"minutes": 10})
+    task = db.tasks.find_one({"id": "rl_lost"}, {"_id": 0})
+    row = {"id": "tc_lost", "task_id": "rl_lost", "barn_id": BARN, "outcome": "done", "client_completion_id": "lost-1",
+           "payload_actual": {"observed": {"minutes": 30}}}
+
+    class Broken:
+        def __init__(self, real):
+            self.real = real
+
+        async def update_one(self, *a, **k):
+            raise RuntimeError("write lost")
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+    class Db:
+        def __init__(self, real):
+            self.real, self.name = real, real.name
+            self.task_completions = Broken(real.task_completions)
+
+        def __getitem__(self, name):
+            return self.task_completions if name == "task_completions" else self.real[name]
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            groom = {"id": "groom_rl", "role": "groom", "barn_id": BARN, "full_name": "Groom_Rl"}
+            return await limits.after_completion(Db(mongo[db.name]), task, row, groom)
+        finally:
+            mongo.close()
+    assert asyncio.run(go()) is None   # the check is lost and logged...
+    item = db.care_rehab_flags.find_one({"task_id": "rl_lost"})
+    assert item and _notices(db) == 2   # ...but the review item stands and management was told
