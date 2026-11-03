@@ -41,7 +41,59 @@ from core.tenancy import stamp_barn
 
 logger = logging.getLogger(__name__)
 CAPABILITY = "messaging"
+# HLF-115: one answer, word for word, whatever leaves nobody the sender chose
+# able to receive a message (a guardian withheld by a protected report, a
+# guardian whose account ended, a child with no standing guardian), so the
+# answer never tells the sender which.
+NO_ELIGIBLE_RECIPIENT = {"code": "NO_ELIGIBLE_RECIPIENT",
+                         "message": "No one you chose can receive this message. Choose another recipient."}
 RECIPIENT_ROLES = {"admin", "barn_manager"}
+# A message with no person addressed reaches every member who may read it;
+# only barn management posts one (lead, 2 Nov 2026).
+async def _memberships_elsewhere(db, user_id: Optional[str], home_barn_id: Optional[str]) -> List[Dict[str, Any]]:
+    """This person's active facility memberships outside their home barn, one
+    per barn, chosen as core.active_barn chooses them (never the users-mirror
+    row; a row's barn_id before its account_id), with a current role."""
+    from core.active_barn import _other_memberships
+    if not user_id:
+        return []
+    rows = await _other_memberships(db, {"id": user_id, "barn_id": home_barn_id})
+    return [r for r in rows if str(r.get("role_status") or "active").strip().lower() == "active"]
+
+
+async def member_of_barn(db, user_id: Optional[str], barn_id: Optional[str]) -> bool:
+    """A current account whose home barn, or an active membership, is this
+    barn, or a service provider with an active grant on a horse here (an
+    owner replies to their farrier or vet by id)."""
+    from core.account_memberships import principal_is_current
+    from core.tenancy import resolve_barn_id
+    row = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0}) if user_id and barn_id else None
+    if not row or row.get("disabled") or not principal_is_current(row):
+        return False
+    home = resolve_barn_id(row)
+    if home == barn_id or any(m.get("barn_id") == barn_id for m in await _memberships_elsewhere(db, user_id, home)):
+        return True
+    from core.provider_access import is_provider_user, provider_grants
+    return is_provider_user(row) and any(g.get("barn_id") == barn_id for g in await provider_grants(db, row))
+
+
+async def manages_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:
+    """Barn management in the barn a message is sent in: the active barn's
+    role, or for a message pinned to another barn, the sender's role there
+    (their home role there, or an active membership's)."""
+    from core.barn_scope import BARN_MANAGEMENT_ROLES, is_barn_management
+    from core.tenancy import resolve_barn_id
+    if not barn_id or barn_id == resolve_barn_id(user):
+        return is_barn_management(user)
+    home = user.get("home_barn_id") or user.get("barn_id")
+    if home == barn_id:
+        return str(user.get("home_role") or "").strip().lower() in BARN_MANAGEMENT_ROLES
+    return any(m.get("barn_id") == barn_id and str(m.get("role") or "").strip().lower() in BARN_MANAGEMENT_ROLES
+               for m in await _memberships_elsewhere(db, user.get("id"), home))
+
+
+BARN_NOTICE_MANAGEMENT_ONLY = {"code": "BARN_NOTICE_MANAGEMENT_ONLY",
+                               "message": "Only barn management can post a message that is not addressed to a person. Choose a horse and the people you want to reach."}
 MAX_SUBJECT, MAX_BODY = 160, 4000
 
 
@@ -81,13 +133,37 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
             db, actor_user=user, internal_reason=v11_gate.get("internal_reason_code"),
             student_profile_ids=v11_gate.get("student_profile_ids") or [])
         raise HTTPException(status_code=403, detail=detail)
+    message_submitted_to = str(doc.get("to_user_id") or "") or None
     doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=actor, message=doc, request=request)
+    if recipient_policy and not doc.get("to_user_id"):
+        # HLF-115: the rules left nobody the sender chose to receive it (a withheld
+        # guardian, or a child whose only guardian is withheld or no longer
+        # current), or a message naming a minor came with no addressee at all.
+        # Refused with the same words for every cause, since a report behind it
+        # is protected, and never stored unaddressed, which would reach the
+        # barn (a withheld guardian included). Safeguarding leads see the
+        # refused attempt (ids only).
+        policy = doc.get("minor_recipient_policy") or {}
+        await audit.record(
+            action="minor_communication.no_eligible_recipient", user=user, request=request,
+            resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
+            outcome="denied", status_code=422,
+            metadata={"submitted_to_user_id": policy.get("submitted_to_user_id") or message_submitted_to,
+                      "student_profile_ids": sorted({str(a.get("student_profile_id")) for a in policy.get("applied") or []
+                                                     if a.get("student_profile_id")}
+                                                    | {str(x) for x in [doc.get("student_profile_id"), *(doc.get("student_profile_ids") or [])] if x})},
+        )
+        raise HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
     if recipient_policy:
         await audit.record(
             action="minor_communication.recipients_adjusted", user=user, request=request,
             resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
             metadata=recipient_policy,
         )
+    if not str(doc.get("to_user_id") or "").strip() and not await manages_barn(db, user, barn_id):
+        # Nobody is addressed once the rules ran (or none was given): stored,
+        # it would reach every member as a barn-wide notice.
+        raise HTTPException(status_code=403, detail=dict(BARN_NOTICE_MANAGEMENT_ONLY))
     doc.update({"id": new_id(), "from_user_id": user["id"], "from_name": user.get("full_name") or user.get("email"),
                 "created_at": _now_iso(), "read": False, "read_by": []})
     # G1 WS-E (ES-FEAT-COMMUNICATIONS-010): attachments are the sender's own

@@ -16,6 +16,7 @@ const HOMES = [
   "/audit-log", "/reports", "/owner-portal", "/lesson-packages", "/owner-documents",
   "/profile", "/account", "/settings", "/support", "/barn-access", "/horse-moves",
   "/add-people", "/service-provider/invoices", "/setup/facility", "/horse-stays", "/maintenance", "/rider-assessments",
+  "/care/group-visits", "/owner/group-visits",
 ];
 const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents" };
 
@@ -30,6 +31,8 @@ export const featureHomeForPath = (pathname) => {
   if (/^\/billing\/(invoices|provider-invoices)\/[^/]+$/.test(path)) return "/my-bills";
   if (/^\/horses\/[^/]+$/.test(path)) return "/horses";
   if (/^\/horse-stays\/[^/]+$/.test(path)) return "/horse-stays";
+  if (/^\/care\/group-visits\/[^/]+$/.test(path)) return "/care/group-visits";
+  if (/^\/owner\/group-visits\/[^/]+$/.test(path)) return "/owner/group-visits";
   if (/^\/maintenance\/issues\/[^/]+$/.test(path)) return "/maintenance";
   if (path === "/my-horses/care") return "/my-horses/care";
   if (/^\/owner\/horses\/[^/]+$/.test(path)) return "/my-horses";

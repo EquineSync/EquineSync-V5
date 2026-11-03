@@ -471,7 +471,7 @@ async def predecessor_records(db, user: Dict[str, Any], horse_id: str) -> Dict[s
             # This barn, this horse's part only, with what the predecessor typed on each result: the owner's
             # acceptance of the handover is their approval to share it (founder B17; lead, 31 Oct 2026).
             visits_here = await pv.for_horse(db, stored, owner=False, provider_words=True)
-        visits = [{**{k: v for k, v in row.items() if k != "provider_user_id"},
+        visits = [{**{k: v for k, v in row.items() if k not in ("provider_user_id", "request_id")},
                    "result": _strip_result(row.get("result")),
                    "result_history": [_strip_result(r) for r in row.get("result_history") or []]}
                   for row in visits_here if row.get("provider_user_id") == pid]

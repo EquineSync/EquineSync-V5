@@ -501,7 +501,9 @@ export function MaintenanceIssueDetail() {
     return <div>{header}<p role="alert" data-testid="issue-unavailable">This maintenance record is unavailable. It may not exist, or you may not have access to it.</p>
       <Link to={HOME}>Go to Maintenance</Link></div>;
   }
-  if (state === "error") return <div>{header}<p role="alert">Could not load this issue. Try again.</p></div>;
+  // FF-01-R010: a failed read offers a retry; the retry is the same read, never a write.
+  if (state === "error") return <div>{header}<p role="alert">Could not load this issue.</p>
+    <button type="button" className="btn-secondary min-h-[44px]" onClick={() => { setState("loading"); load(); }} data-testid="issue-retry">Try again</button></div>;
   if (!issue) return <div>{header}<p>Loading…</p></div>;
   return (
     <div className="space-y-5" data-testid="maintenance-issue-detail">

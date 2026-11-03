@@ -418,10 +418,9 @@ def _skills(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _same_height(a: Any, b: Any) -> bool:
-    try:
-        return a is not None and b is not None and int(a) == int(b)
-    except (TypeError, ValueError):
-        return False
+    """Heights are whole centimetres (rider_rubric._clean accepts plain ints only): anything else never matches,
+    so 50.9, "50" or True is never taken for a height (lead, 2 Nov)."""
+    return type(a) is int and type(b) is int and a == b
 
 
 def standing(current: List[Dict[str, Any]], heights: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
@@ -587,6 +586,27 @@ async def notify_guardians(db, user, signed: Dict[str, Any], *, fresh: bool, req
         return {"notified": [], "skipped": [], "failed": ["*"]}
 
 
+NOT_CLEARED_OUTCOMES = ("substantiated", "referred_externally")
+
+
+async def _closed_report_withholds(db, student_profile_id: Optional[str]) -> set:
+    """INTERIM until Comms' C48 change to core.safeguarding.guardian_notice_exceptions (lead, 2 Nov): that counts
+    only open reports, but under founder C48 ("Only if cleared") a guardian is let back in only when the report
+    about them closes unsubstantiated or withdrawn. So a report closed substantiated or referred_externally keeps
+    withholding its guardian from Training's notices, unless a lead restored them (the report's
+    guardian_notice_exception cleared, or guardian_restored_at set). Raises on a read error, so the caller fails
+    closed. Remove once guardian_notice_exceptions applies C48 itself."""
+    if not student_profile_id:
+        return set()
+    from core.safeguarding import REPORTS_COLLECTION
+    rows = await db[REPORTS_COLLECTION].find(
+        {"student_profile_id": student_profile_id, "status": "closed", "outcome": {"$in": list(NOT_CLEARED_OUTCOMES)},
+         "guardian_notice_exception": True, "about_user_id": {"$ne": None},
+         "$or": [{"guardian_restored_at": None}, {"guardian_restored_at": {"$exists": False}}]},
+        {"_id": 0, "about_user_id": 1}).to_list(50)
+    return {r["about_user_id"] for r in rows if r.get("about_user_id")}
+
+
 def _restricts_communication(link: Dict[str, Any]) -> bool:
     from core.minor_safety import AUTHORITY_SCOPE_COMMUNICATION, WORKFLOW_MESSAGING
     scopes = {str(x).strip().upper() for x in (link.get("restricted_scopes") or [])}
@@ -615,6 +635,7 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
     try:
         from core.safeguarding import guardian_notice_exceptions
         withheld = await guardian_notice_exceptions(db, rider.get("student_profile_id"))
+        withheld |= await _closed_report_withholds(db, rider.get("student_profile_id"))
     except Exception:  # fail closed: no guardian is told while it cannot be known who is withheld
         logger.exception("rider assessment %s: protected-report exceptions not read; no guardian told", signed.get("id"))
         withheld = set(by_guardian)
@@ -787,6 +808,36 @@ async def release_held_notices_for_rider(db, user, rider_id: str, request=None) 
         logger.exception("rider %s: not read for held assessment notices", rider_id)
         return 0
     return await release_held_notices(db, user, rider, request=request) if rider else 0
+
+
+async def release_held_notices_for_guardian(db, actor, guardian_user_id: str, request=None) -> int:
+    """The account-reinstatement hook (Reliability's reactivate_user, lead 2 Nov): when a guardian's account is
+    active again, look again at held and parked notices for every student they have an active link to. Checks the
+    account itself rather than trusting the caller; idempotent (a notice is keyed on its version and guardian, so a
+    retried reactivation sends nothing new); never raises; returns how many records were released."""
+    try:
+        account = await db.users.find_one({"id": guardian_user_id}, {"_id": 0, "account_status": 1, "disabled": 1})
+        if (not account or account.get("disabled")
+                or str(account.get("account_status") or "active").lower() != "active"):
+            return 0
+        links = await db.guardian_links.find({"guardian_user_id": guardian_user_id, "status": "active"},
+                                             {"_id": 0, "barn_id": 1, "student_profile_id": 1}).to_list(200)
+        students = set()
+        for link in links:
+            sid, barn = link.get("student_profile_id"), link.get("barn_id")
+            if sid and not barn:
+                # A legacy link with no barn may still stand (minor_safety._legacy_link_barn_proven); the student's
+                # own barn is where its riders and held notices are, and guardian_link_stands decides the rest.
+                barn = ((await db.student_profiles.find_one({"id": sid}, {"_id": 0, "barn_id": 1})) or {}).get("barn_id")
+            if sid and barn:
+                students.add((barn, sid))  # stored values as they are, so the student release matches them
+        total = 0
+        for barn, sid in students:
+            total += await release_held_notices_for_student(db, actor, barn, sid, request=request)
+        return total
+    except Exception:
+        logger.exception("guardian %s: held assessment notices not looked at again", guardian_user_id)
+        return 0
 
 
 async def release_held_notices_for_student(db, user, barn_id: str, student_profile_id: str, request=None, *,

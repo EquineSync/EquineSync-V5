@@ -627,7 +627,7 @@ def test_the_successor_reads_the_predecessors_records_on_an_accepted_horse_label
     assert visit["state"] == "completed" and visit["result"]["notes"] == "Sound"          # this horse's own state
     assert "Duke" not in str(visit) and "su-h2" not in str(visit) and "other_horses" not in visit   # no group
     assert "operation_id" not in visit["result"] and "recorded_by" not in visit["result"]
-    assert "provider_user_id" not in visit
+    assert "provider_user_id" not in visit and "request_id" not in visit      # not which visits were requested
     assert [n["id"] for n in one["visit_notes"]] == ["n-mine"]                 # their own, this barn only
     assert one["visit_notes"][0]["title"] == "Lameness check" and "notes" not in one["visit_notes"][0]
     assert "Jane" not in str(one) and "Emma" not in str(one)                  # the free-text body never leaves

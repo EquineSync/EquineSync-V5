@@ -358,3 +358,39 @@ test("an entry shows its ride time with the source version", async () => {
   renderAt("/training-events/tev_1");
   expect(await screen.findByText(/rides 2026-11-14 09:10 Ring 1 \(Prize list v2\)/)).toBeInTheDocument();
 });
+
+test("an event detail shows loading until its read answers", async () => {
+  serve();
+  let answer;
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === "/training-events/tev_1" ? new Promise((resolve) => { answer = resolve; }) : base(url)));
+  renderAt("/training-events/tev_1");
+  expect(await screen.findByTestId("event-loading")).toBeInTheDocument();
+  answer({ data: event() });
+  expect(await screen.findByText("Autumn Classic")).toBeInTheDocument();
+  expect(screen.queryByTestId("event-loading")).not.toBeInTheDocument();
+});
+
+test("an expired event link (404) says it is not available, with the way back to Training events", async () => {
+  serve();
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === "/training-events/tev_gone"
+    ? Promise.reject({ response: { status: 404, data: { detail: "Not found" } } }) : base(url)));
+  renderAt("/training-events/tev_gone");
+  expect(await screen.findByTestId("event-unavailable")).toBeInTheDocument();
+  expect(screen.queryByTestId("event-retry")).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: /Training events/ })).toHaveAttribute("href", "/training-events");
+});
+
+test("an event read that fails on the network offers a retry that reads it again", async () => {
+  serve();
+  let calls = 0;
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === "/training-events/tev_1" && ++calls === 1 ? Promise.reject(new Error("Network Error")) : base(url)));
+  renderAt("/training-events/tev_1");
+  expect(await screen.findByText("This event could not be loaded.")).toBeInTheDocument();
+  expect(screen.queryByTestId("event-unavailable")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("event-retry"));
+  expect(await screen.findByText("Autumn Classic")).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});

@@ -1479,7 +1479,7 @@ async def _apply_group_message_minor_rules(db, user: Dict[str, Any], module_key:
         # FD-2026-09-20-02: a restricted adult-minor pair is refused before the rule runs.
         from core import minor_contact_restrictions as mcr
         await mcr.enforce_for_sender(db, actor_user=user, resolved=resolved)
-        recipient_ids, policy = minor_comms.apply_recipient_list_rules(recipient_ids, resolved)
+        recipient_ids, policy = minor_comms.apply_recipient_list_rules(recipient_ids, resolved, drop_withheld_guardians=True)
         normalized["recipient_user_ids"] = recipient_ids
         if policy:
             normalized["minor_recipient_policy"] = policy

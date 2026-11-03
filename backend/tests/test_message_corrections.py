@@ -569,12 +569,13 @@ def test_a_second_guardians_ended_account_blocks_the_correction(on_mongo):
 
 def test_the_inbox_judges_correction_on_the_stored_recipients(on_mongo):
     async def scenario(db, as_, seed, audits):
-        mid = await compose(db, seed, "trainer-1", participant_user_ids=["owner-1", "owner-2"], to_user_id=None)
+        # Only barn management posts a message with no person addressed (2 Nov 2026).
+        mid = await compose(db, seed, "mgr", participant_user_ids=["owner-1", "owner-2"], to_user_id=None)
         row = await db.messages.find_one({"id": mid})
         assert not row.get("to_user_id") and "owner-1" in row["participant_user_ids"]
-        listed = {m["id"]: m for m in (await as_("trainer-1").get("/api/messages")).json()}
+        listed = {m["id"]: m for m in (await as_("mgr").get("/api/messages")).json()}
         assert listed[mid]["can_correct"] is True and "participant_user_ids" not in listed[mid]
-        assert (await correct(as_("trainer-1"), mid)).status_code == 200
+        assert (await correct(as_("mgr"), mid)).status_code == 200
     on_mongo(scenario)
 
 

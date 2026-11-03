@@ -196,6 +196,7 @@ class TrainingShareIn(BaseModel):
 class LessonCancelIn(BaseModel):
     reason: str
     cancelled_at: Optional[str] = None
+    request_id: Optional[str] = None  # FF-15-R010: a retry with the same id answers the lesson as it stands
 
 
 class SafetyStopIn(BaseModel):
@@ -226,6 +227,7 @@ class LessonSubstitutionIn(BaseModel):
 class LessonCompleteIn(BaseModel):
     completed_at: Optional[str] = None
     notes: Optional[str] = None
+    request_id: Optional[str] = None  # FF-15-R010: a retry with the same id answers the lesson as it stands
 
 
 logger = logging.getLogger("equinesync.operations")
@@ -250,6 +252,7 @@ class LessonRescheduleIn(BaseModel):
 class LessonReopenIn(BaseModel):
     """Undo a completion marked on the wrong lesson; the credit it spent is restored."""
     reason: Optional[str] = None
+    request_id: Optional[str] = None  # FF-15-R010: a retry with the same id answers the lesson as it stands
 
 
 class TrainingCancelIn(BaseModel):
@@ -846,7 +849,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Lesson not found")
         from core.finance_editor_commands import assert_source_record
         assert_source_record("lessons", existing)
-        if existing.get("cancelled") or existing.get("status") == "cancelled":
+        from core import lesson_op_identity as op_identity
+        op = op_identity.request_of("cancel", lesson_id, body)
+        cancelled = bool(existing.get("cancelled") or existing.get("status") == "cancelled")
+        if op_identity.replayed(existing, "cancel", op, user, outcome_holds=cancelled):
+            return clean(existing)
+        if cancelled:
             raise HTTPException(409, "Lesson is already cancelled")
         now = _iso(_now_utc())
         cancelled_at = body.cancelled_at or now
@@ -856,6 +864,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "cancelled_at": cancelled_at,
             "cancelled_by_user_id": user["id"],
             "cancel_reason": body.reason[:500],
+            "cancel_request": op_identity.stamp(op, user) or None,
             "updated_at": now,
         }
         changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
@@ -869,6 +878,64 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"reason": body.reason[:500], "cancelled_at": cancelled_at},
         )
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
+
+    async def _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now):
+        """FF-15-R010 slice 1: a stop joins the subject revision fence lesson completion uses, in one transaction.
+
+        Completion bumps lesson_completion_authority_revision on the rider and horse rows in its snapshot
+        transaction (core.lesson_coverage_safety). Bumping the same row here makes a completion and a stop on one
+        subject conflict, so one retries and sees the other: a lesson is never completed (and its credit drawn)
+        after a stop was raised, nor cancelled by a stop after it was completed. Two stops on one subject conflict
+        the same way, so the active-stop check below cannot be raced. The lesson is cancelled only while it is
+        neither completed nor cancelled."""
+        from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+        collection = "horses" if subject == "horse" else "riders"
+        try:
+            for name in ("safety_stops", "lessons", "lesson_training_events", collection):  # none can be created in the txn
+                try:
+                    await db.create_collection(name, check_exists=False)
+                except CollectionInvalid:
+                    pass
+                except OperationFailure as error:
+                    if error.code != 48:
+                        raise
+
+            async def apply(session):
+                # A subject not in this barn (a horse moved away, FD-48/50, or a removed rider record) has no row to
+                # fence on; completion refuses such a lesson too, so there is no race to close, and the stop is still
+                # raised and the lesson still ends. (Narrow: a horse moved back into this barn during this transaction
+                # could let another of its lessons complete alongside the stop; the same lesson is still safe.)
+                await db[collection].update_one(barn_filter(user, {"id": subject_id}),
+                                                {"$inc": {"lesson_completion_authority_revision": 1}}, session=session)
+                already = await db.safety_stops.find_one(
+                    barn_filter(user, {"subject_id": subject_id, "status": {"$in": SAFETY_STOP_ACTIVE}}),
+                    {"_id": 0, "id": 1}, session=session)
+                if already:
+                    raise HTTPException(409, f"A safety stop is already active for this {subject}")
+                await db.safety_stops.insert_one(dict(stop), session=session)
+                await db.lessons.update_one(
+                    {**scope, "completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}},
+                    {"$set": {"status": "cancelled", "cancelled": True, "cancelled_at": now,
+                              "cancelled_by_user_id": user["id"], "cancel_reason": f"Safety stop: {reason[:480]}",
+                              "safety_stop": True, "safety_stop_id": stop["id"], "updated_at": now}},
+                    session=session)
+                # The training event commits with the stop, so a stop never lacks it (as completion records its own).
+                await db.lesson_training_events.insert_one({
+                    "id": new_id(), "barn_id": user.get("barn_id") or "primary", "collection": "lessons",
+                    "record_id": stop["lesson_id"], "event_type": "lesson.safety_stop",
+                    "metadata": {"safety_stop_id": stop["id"], "subject_type": subject, "subject_id": subject_id,
+                                 "reason": reason[:500]},
+                    "created_at": now, "created_by_user_id": user["id"]}, session=session)
+
+            async with await db.client.start_session() as session:
+                await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except HTTPException:
+            raise
+        except PyMongoError:
+            raise HTTPException(503, "Safety stop not confirmed. Refresh the lesson and the stop list before trying again.") from None
 
     @router.post(
         "/lessons/{lesson_id}/safety-stop",
@@ -893,11 +960,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         subject_id = lesson.get(f"{subject}_id")
         if not subject_id:
             raise HTTPException(409, f"This lesson has no {subject} to stop")
-        already = await db.safety_stops.find_one(
-            barn_filter(user, {"subject_id": subject_id, "status": {"$in": SAFETY_STOP_ACTIVE}}), {"_id": 0, "id": 1}
-        )
-        if already:
-            raise HTTPException(409, f"A safety stop is already active for this {subject}")
         now = _iso(_now_utc())
         stop = {
             "id": new_id(),
@@ -912,22 +974,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "raised_at": now,
         }
         stamp_barn(user, stop)
-        await db.safety_stops.insert_one(stop)
-        if not (lesson.get("cancelled") or lesson.get("status") == "cancelled"):
-            await db.lessons.update_one(scope, {"$set": {
-                "status": "cancelled",
-                "cancelled": True,
-                "cancelled_at": now,
-                "cancelled_by_user_id": user["id"],
-                "cancel_reason": f"Safety stop: {reason[:480]}",
-                "safety_stop": True,
-                "safety_stop_id": stop["id"],
-                "updated_at": now,
-            }})
-        await _record_lesson_training_event(
-            "lessons", lesson_id, "lesson.safety_stop", user,
-            {"safety_stop_id": stop["id"], "subject_type": subject, "subject_id": subject_id, "reason": reason[:500]},
-        )
+        await _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now)  # records its training event too
         await audit.record(
             action="safety_stop.raised", user=user, request=request,
             resource_type="safety_stop", resource_id=stop["id"], outcome="success", status_code=200,
@@ -1086,6 +1133,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         db.lesson_training_events for its own audit trail.
         """
         from core import lesson_coverage_safety as coverage
+        from core import lesson_op_identity as op_identity
+        op = op_identity.request_of("complete", lesson_id, body)
         scope = await _session_scope(user, lesson_id)
         initial = await db.lessons.find_one(scope, {"_id": 0})
         if not initial:
@@ -1106,7 +1155,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(404, "Lesson not found")
             if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
                 raise HTTPException(409, "The lesson trainer changed; refresh this lesson before acting.")
-            if existing.get("cancelled") or existing.get("status") == "cancelled":
+            cancelled = bool(existing.get("cancelled") or existing.get("status") == "cancelled")
+            if op_identity.replayed(existing, "complete", op, user, outcome_holds=bool(existing.get("completed")) and not cancelled):
+                return existing, existing.get("rider_id"), None  # nothing written; no second audit row
+            if cancelled:
                 raise HTTPException(409, "Cancelled lessons cannot be marked complete")
             if existing.get("completed"):
                 raise HTTPException(409, "Lesson is already marked complete")
@@ -1127,7 +1179,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 coverage.reject(user, lesson_id, "lesson_coverage_review_required", coverage.MESSAGE)
             await coverage.bind_authority(db,user,existing,session)
             updates = {"completed": True, "completed_at": completed_at,
-                "completed_by_user_id": user["id"], "updated_at": now}
+                "completed_by_user_id": user["id"], "complete_request": op_identity.stamp(op, user) or None, "updated_at": now}
             if body.notes:
                 updates["completion_notes"] = body.notes[:2000]
             metadata = {}
@@ -1167,6 +1219,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return result, rider_id, metadata
 
         result, rider_id, decrement_metadata = await coverage.transaction(db, user, trainer_id, apply, completion_id=lesson_id)
+        if decrement_metadata is None:  # a retry of the request that completed this lesson
+            return clean(result)
         # The existing audit service is observational/fail-open. Canonical
         # completion, exact credit attribution and its event commit together.
         await audit.record(action="lesson.completed", user=user, request=request,
@@ -1300,6 +1354,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         completion spent a package credit, that credit is restored to the
         same purchase (a depleted purchase becomes active again)."""
         from core import lesson_coverage_safety as coverage
+        from core import lesson_op_identity as op_identity
+        op = op_identity.request_of("reopen", lesson_id, body)
         initial_scope = await _session_scope(user, lesson_id)
         initial = await db.lessons.find_one(initial_scope, {"_id":0})
         if not initial: raise HTTPException(404,"Lesson not found")
@@ -1314,6 +1370,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if not existing: raise HTTPException(404,"Lesson not found")
             if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
                 coverage.reject(user,lesson_id,"lesson_source_changed","Undo not recorded. The lesson trainer changed; refresh status.")
+            if op_identity.replayed(existing,"reopen",op,user,outcome_holds=not existing.get("completed")):
+                return existing,None  # nothing written; no second audit row
             if not existing.get("completed"):
                 raise HTTPException(409,"Lesson is not marked complete")
             from core.finance_editor_commands import assert_source_record
@@ -1364,7 +1422,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             updates={"reopen_command":None,"completed":False,"completed_at":None,"completed_by_user_id":None,
                 "package_credit_purchase_id":None,"package_credit_event_id":None,"package_allocation_state":None,
                 "package_allocation_reason":None,"lesson_credits_remaining":None,"reopened_at":now,"reopened_by_user_id":user["id"],
-                "reopen_reason":(body.reason or "")[:500] or None,"updated_at":now}
+                "reopen_reason":(body.reason or "")[:500] or None,"reopen_request":op_identity.stamp(op,user) or None,"updated_at":now}
             changed=await db.lessons.update_one({**scope,"completed":True,"completed_at":existing.get("completed_at"),
                 "updated_at":existing["updated_at"] if "updated_at" in existing else {"$exists":False}},proven_update({"$set":updates}),session=session)
             if changed.matched_count!=1:
@@ -1376,6 +1434,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "created_at":now,"created_by_user_id":user["id"],"editor_proof":command_proof or None},session=session)
             return await db.lessons.find_one(scope,{"_id":0},session=session),restore
         result,restore=await coverage.transaction(db,user,trainer_id,apply,completion_id=lesson_id)
+        if restore is None:  # a retry of the request that reopened this lesson
+            return clean(result)
         await audit.record(action="lesson.reopened",user=user,request=request,resource_type="lesson",resource_id=lesson_id,
             outcome="success",status_code=200,metadata={"reason":(body.reason or "")[:500] or None,**restore})
         return clean(result)
@@ -1613,6 +1673,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not payload.get("horse_id"):
             if payload.get("selected_recipient_ids") or payload.get("recipient_context_version"):
                 raise HTTPException(422, "Choose the current horse-care context before sending to selected contacts.")
+            # A message with no person addressed, or addressed to a role, reaches
+            # every member who may read it, so only barn management posts one
+            # (lead, 2 Nov 2026). compose_message checks again after the rules.
+            # Everyone named must be a current member of this barn (or a provider
+            # with a grant here), or made-up or outside ids would carry a notice past
+            # this check; naming only yourself names nobody.
+            payload["to_user_id"] = str(payload.get("to_user_id") or "").strip() or None
+            if not barn_scope.is_barn_management(user):
+                me = str(user.get("id") or "")
+                others = {str(v).strip() for key in ("participant_user_ids", "guardian_user_ids")
+                          for v in (payload.get(key) or []) if str(v or "").strip()} - {me}
+                named = ({payload["to_user_id"]} | others) - {me, None}
+                barn = resolve_barn_id(user)
+                if (not payload["to_user_id"] or payload.get("to_role") or not named
+                        or not all([await pm.member_of_barn(db, uid, barn) for uid in sorted(named)])):
+                    raise HTTPException(403, dict(pm.BARN_NOTICE_MANAGEMENT_ONLY))
             # Preserve existing receipt fingerprints for legacy/general sends.
             for key in ("horse_id", "selected_recipient_ids", "recipient_context_version"):
                 payload.pop(key, None)

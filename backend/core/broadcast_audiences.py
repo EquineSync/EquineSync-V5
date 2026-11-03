@@ -225,7 +225,7 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
                       if str(r.get("student_profile_id")) in restricted_students}
     chosen = [uid for uid in chosen if uid not in restricted_ids]
     allowed_resolved = [r for r in resolved if str(r.get("user_id")) not in restricted_ids]
-    recipients, policy = minors.apply_recipient_list_rules(chosen, allowed_resolved)
+    recipients, policy = minors.apply_recipient_list_rules(chosen, allowed_resolved, drop_withheld_guardians=True)
     # Nothing goes to a minor alone: one left with no current guardian is held.
     alone = {str(r.get("user_id")) for r in allowed_resolved if not r.get("guardian_user_ids")}
     held_alone = [uid for uid in recipients if uid in alone]
