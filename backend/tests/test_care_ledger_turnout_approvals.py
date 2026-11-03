@@ -32,7 +32,8 @@ def db(isolated_app_database):
     db.horses.insert_one({"id": "h_ace", "barn_id": BARN, "name": "Ace", "owner_id": "owner_o"})
     db.horse_care_profiles.insert_one({"id": "hcp_ace", "horse_id": "h_ace", "barn_id": BARN,
                                        "turnout": {"turnout_group": "geldings", "pasture_paddock_assignment": "North",
-                                                   "buddies": "Juno"},
+                                                   "buddies": "Juno",
+                                                   "schedule": [{"time": "07:00", "label": "Out", "paddock": "North"}]},
                                        "stall_bedding": {"stall_number": "A1", "bedding_type": "shavings"},
                                        "feeding": {"amount": "2 qt"}})
     return db
@@ -67,7 +68,8 @@ def test_off_management_edits_the_ledger_turnout_as_before(client, db, monkeypat
 def test_under_standing_authority_management_changes_directly_and_the_owner_is_told(client, db, on):
     # C73's default: a horse with no record of the owner's choice starts with the barn holding authority.
     r = client.patch(PROFILE, headers=h("mgr_m"), json={"turnout": {"turnout_group": "mares", "pasture_paddock_assignment": "North",
-                                                                    "buddies": "Juno"}})
+                                                                    "buddies": "Juno",
+                                                                    "schedule": [{"time": "07:00", "label": "Out", "paddock": "North"}]}})
     assert r.status_code == 200, r.text
     assert ledger(db)["turnout"]["turnout_group"] == "mares"
     assert owner_told(db) == 1
@@ -87,7 +89,8 @@ def test_without_standing_authority_the_turnout_write_is_refused_and_other_field
     assert ledger(db)["stall_bedding"]["stall_number"] == "A1" and ledger(db)["turnout"]["pasture_paddock_assignment"] == "North"
     # A write that leaves the governed fields as they are is not a turnout change.
     r = client.patch(PROFILE, headers=h("mgr_m"), json={"turnout": {"turnout_group": "geldings", "pasture_paddock_assignment": "North",
-                                                                    "buddies": "Max"}})
+                                                                    "buddies": "Max",
+                                                                    "schedule": [{"time": "07:00", "label": "Out", "paddock": "North"}]}})
     assert r.status_code == 200, r.text
     assert client.post(CHANGES, headers=h("mgr_m"), json={"reason": "less grain", "sections": {"feeding": {"amount": "1 qt"}}}).status_code == 200
     assert owner_told(db) == 0
@@ -180,3 +183,44 @@ def test_with_c72_on_the_ledger_schedule_follows_the_horse_pages_rule(client, db
     assert r.status_code == 403 and r.json()["detail"]["code"] == "owner_approval_required"
     assert db.horses.find_one({"id": "h_ace"}).get("turnout_schedule") is None
     assert client.patch("/api/horses/h_ace", headers=h("mgr_m"), json={"turnout_schedule": "night"}).status_code == 403   # same rule
+
+
+# --- the schedule slots: times are the barn's detail, a slot's paddock is a location (lead, 3 Nov) ----------
+
+SLOTS = lambda **slot: {"turnout": {"turnout_group": "geldings", "pasture_paddock_assignment": "North", "buddies": "Juno",
+                                    "schedule": [{"time": "07:00", "label": "Out", "paddock": "North", **slot}]}}
+
+
+def test_a_slot_paddock_change_is_gated_like_the_turnout_location_and_a_time_change_is_not(client, db, on):
+    withdraw_authority(client)
+    paddock = client.patch(PROFILE, headers=h("mgr_m"), json=SLOTS(paddock="South"))
+    location = client.patch(PROFILE, headers=h("mgr_m"), json={"turnout": {**SLOTS()["turnout"], "pasture_paddock_assignment": "South"}})
+    assert paddock.status_code == location.status_code == 403
+    assert paddock.json()["detail"]["code"] == location.json()["detail"]["code"] == "owner_approval_required"
+    added = client.post(CHANGES, headers=h("mgr_m"), json={"reason": "x", "sections": {"turnout": {"schedule": [
+        {"time": "07:00", "label": "Out", "paddock": "North"}, {"time": "16:00", "label": "Second", "paddock": "East"}]}}})
+    assert added.status_code == 403 and added.json()["detail"]["code"] == "owner_approval_required"
+    # Times, labels and durations, and reordering the same paddocks, are the barn's operational detail.
+    timed = client.patch(PROFILE, headers=h("mgr_m"), json=SLOTS(time="08:30", label="Later out", duration="4h"))
+    assert timed.status_code == 200, timed.text
+    assert ledger(db)["turnout"]["schedule"][0]["time"] == "08:30" and owner_told(db) == 0
+
+
+def test_a_trainer_changing_a_slot_paddock_is_refused_exactly_like_changing_the_turnout_location(client, db, on):
+    assert client.post(f"{ROOT}/horses/h_ace/grants", headers=h("owner_o"),
+                       json={"trainer_user_id": "trainer_t", "kind": "care_changes"}).status_code == 200
+    paddock = client.patch(PROFILE, headers=h("trainer_t"), json=SLOTS(paddock="South"))
+    location = client.patch(PROFILE, headers=h("trainer_t"), json={"turnout": {**SLOTS()["turnout"], "pasture_paddock_assignment": "South"}})
+    assert paddock.status_code == location.status_code == 403
+    assert ledger(db)["turnout"]["schedule"][0]["paddock"] == "North"
+    # The trainer's way to move the horse is a turnout request, which the owner approves.
+    req = client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=h("trainer_t"),
+                      json={"target": "care_ledger", "field": "pasture_paddock_assignment", "value": "South"})
+    assert req.status_code == 200 and req.json()["state"] == "pending"
+
+
+def test_under_standing_authority_a_slot_paddock_change_is_made_and_the_owner_is_told(client, db, on):
+    r = client.patch(PROFILE, headers=h("mgr_m"), json=SLOTS(paddock="South"))
+    assert r.status_code == 200, r.text
+    assert owner_told(db) == 1
+    assert "turnout paddock" in db.notifications.find_one({"user_id": "owner_o", "event_type": "turnout.changed_by_facility"})["summary"]

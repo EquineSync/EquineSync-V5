@@ -41,6 +41,11 @@ LABELS: Mapping[str, str] = {
     "turnout.pasture_paddock_assignment": "turnout location",
     "stall_bedding.stall_number": "stall",
 }
+# Each turnout.schedule slot may name a paddock: a location too (lead, 3 Nov 2026), so a write that adds, changes or
+# removes a slot's paddock is gated like the location fields. Slot times, labels and durations are the barn's
+# operational detail and are not.
+SLOT_PADDOCKS = "turnout.schedule.paddock"
+SLOT_LABEL = "turnout paddock"
 _registered = False
 
 
@@ -55,9 +60,22 @@ def _value_at(profile: Optional[Mapping[str, Any]], path: str) -> Any:
     return body.get(key) if isinstance(body, Mapping) else None
 
 
+def _slot_paddocks(profile: Optional[Mapping[str, Any]]) -> List[str]:
+    """The paddocks the turnout schedule's slots name, in a stable order (reordering slots is not a location change)."""
+    slots = _value_at(profile, "turnout.schedule")
+    if not isinstance(slots, list):
+        return []
+    return sorted(str(slot.get("paddock")).strip() for slot in slots
+                  if isinstance(slot, Mapping) and slot.get("paddock") not in (None, ""))
+
+
 def changed_paths(before: Optional[Mapping[str, Any]], after: Optional[Mapping[str, Any]]) -> List[str]:
-    """The governed turnout paths a ledger write changes (a value resent unchanged is not a change)."""
-    return [p for p in LABELS if _value_at(before, p) != _value_at(after, p)]
+    """The governed turnout paths a ledger write changes (a value resent unchanged is not a change), with
+    SLOT_PADDOCKS when the paddocks the schedule's slots name change."""
+    paths = [p for p in LABELS if _value_at(before, p) != _value_at(after, p)]
+    if _slot_paddocks(before) != _slot_paddocks(after):
+        paths.append(SLOT_PADDOCKS)
+    return paths
 
 
 async def gate_write(db, user: Mapping[str, Any], horse: Mapping[str, Any], before: Optional[Mapping[str, Any]],
@@ -70,7 +88,7 @@ async def gate_write(db, user: Mapping[str, Any], horse: Mapping[str, Any], befo
     if paths:
         from core import turnout_approvals
         await turnout_approvals.gate(db, dict(user), horse["barn_id"], {horse["id"]}, names_given=True,
-                                     what=" and ".join(LABELS[p] for p in paths))
+                                     what=" and ".join(LABELS.get(p, SLOT_LABEL) for p in paths))
     return paths
 
 
