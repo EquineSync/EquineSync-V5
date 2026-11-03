@@ -283,3 +283,81 @@ test("the confirmation lists each selected item's destination and the exact valu
   expect(row(items[1], "Assigned to")).toBe("Unassigned"); expect(row(items[1], "Notes")).toBe("Stall 4");
   expect(row(items[1], "Status")).toBe("open"); expect(region).toHaveTextContent("If a matching record already exists, nothing new is saved");
 });
+test("one confirmed command cancels the whole intake: every cancellable source, plus items whose source can't be (FF-05-R012)", async () => {
+  const done = source({ id: "source2", client_id: "client2", label: "Old list", state: "cancelled", capabilities: { can_cancel: false } });
+  const running = source({ id: "source3", client_id: "client3", label: "Tack room", version: "s3-v2", generation_request_id: "gen-7" });
+  const orphan = { ...unit("Orphan"), source_slot_id: "source2" };
+  const saved = { ...unit("Saved", "completed"), capabilities: {} };
+  current = workflow({ sources: [source(), done, running], units: [unit("A"), orphan, saved] }); await open();
+  const box = screen.getByRole("region", { name: "Cancel this intake" });
+  fireEvent.click(within(box).getByText("Cancel this intake")); expect(api.post).not.toHaveBeenCalled();
+  expect(within(box).getByText(/2 sources and 1 item in this intake/)).toHaveFocus();
+  api.post.mockImplementation(async (_path, body) => result(body, current));
+  fireEvent.click(within(box).getByText("Yes, cancel this intake"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0]).toEqual(["/ai/workflows/w1/commands", expect.objectContaining({ action: "cancel", payload: {
+    sources: [{ source_slot_id: "source1", expected_source_version: "source-v1" },
+      { source_slot_id: "source3", expected_source_version: "s3-v2", generation_request_id: "gen-7" }],
+    units: [{ unit_id: "Orphan", expected_unit_version: "version-Orphan" }],
+  } })]);
+});
+test("keep working sends nothing and returns focus; an intake with nothing left to cancel shows no button", async () => {
+  await open();
+  const box = screen.getByRole("region", { name: "Cancel this intake" });
+  fireEvent.click(within(box).getByText("Cancel this intake")); fireEvent.click(within(box).getByText("Keep working"));
+  expect(api.post).not.toHaveBeenCalled(); expect(within(box).getByText("Cancel this intake")).toHaveFocus();
+  fireEvent.click(screen.getByText("Back to workflows"));
+  current = workflow({ sources: [source({ state: "cancelled", capabilities: { can_cancel: false } })], units: [{ ...unit("Saved", "completed"), capabilities: {} }] });
+  fireEvent.click(await screen.findByRole("button", { name: /Open Barn transition/ })); await screen.findByText("Review individual items");
+  expect(screen.queryByRole("region", { name: "Cancel this intake" })).not.toBeInTheDocument();
+});
+test("the intake cancel re-reads the workflow and names the current version and attempt; a refusal takes focus", async () => {
+  await open();
+  const box = screen.getByRole("region", { name: "Cancel this intake" });
+  fireEvent.click(within(box).getByText("Cancel this intake"));
+  current = workflow({ revision: 2, sources: [source({ version: "source-v2", state: "running", generation_request_id: "gen-9" })] }); // an extraction started meanwhile
+  api.post.mockImplementation(async (_path, body) => result(body, current, "rejected"));
+  fireEvent.click(within(box).getByText("Yes, cancel this intake"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1].payload.sources).toEqual([{ source_slot_id: "source1", expected_source_version: "source-v2", generation_request_id: "gen-9" }]);
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("rejected"));
+  expect(screen.getByRole("status")).toHaveFocus();
+});
+test("another action closes the open question quietly, and a pending intake cancel locks only what it named", async () => {
+  const other = source({ id: "source2", client_id: "client2", label: "Old list", state: "cancelled", capabilities: { can_generate: true, can_cancel: false } });
+  current = workflow({ sources: [source(), other], units: [unit("A")] }); await open();
+  const box = screen.getByRole("region", { name: "Cancel this intake" });
+  fireEvent.click(within(box).getByText("Cancel this intake"));
+  fireEvent.click(screen.getByText("Refresh workflow"));
+  await waitFor(() => expect(within(box).getByText("Cancel this intake")).toBeInTheDocument());
+  expect(within(box).queryByText("Yes, cancel this intake")).not.toBeInTheDocument();
+  const pending = deferred(); api.post.mockReturnValue(pending.promise);
+  fireEvent.click(within(box).getByText("Cancel this intake")); fireEvent.click(within(box).getByText("Yes, cancel this intake"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(within(screen.getByRole("region", { name: "Source Feed room" })).getByText(/Request (another )?extraction/).closest("fieldset")).toBeDisabled();
+  expect(within(screen.getByRole("region", { name: "Source Old list" })).getByText(/Request (another )?extraction/).closest("fieldset")).not.toBeDisabled();
+  expect(within(screen.getByRole("region", { name: "Item A" })).getByText("Cancel remaining A")).toBeDisabled();
+});
+test("if the intake changed since the question, nothing is sent and it asks again with the new counts", async () => {
+  await open();
+  const box = screen.getByRole("region", { name: "Cancel this intake" });
+  fireEvent.click(within(box).getByText("Cancel this intake")); expect(within(box).getByText(/1 source in this intake/)).toBeInTheDocument();
+  current = workflow({ revision: 2, sources: [source(), source({ id: "source2", client_id: "client2", label: "Old list", state: "running" })] }); // re-extracted meanwhile
+  fireEvent.click(within(box).getByText("Yes, cancel this intake"));
+  await waitFor(() => expect(within(box).getByText(/2 sources in this intake/)).toBeInTheDocument());
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByRole("status")).toHaveTextContent("changed since you were asked");
+  expect(within(box).getByText(/2 sources in this intake/)).toHaveFocus();
+});
+test("a failed re-read cancels nothing, and the buttons wait while it is in flight", async () => {
+  await open();
+  const box = screen.getByRole("region", { name: "Cancel this intake" });
+  fireEvent.click(within(box).getByText("Cancel this intake"));
+  const read = deferred(); api.get.mockReturnValueOnce(read.promise);
+  fireEvent.click(within(box).getByText("Yes, cancel this intake"));
+  expect(within(box).getByText("Cancel this intake")).toBeDisabled();
+  await act(async () => { read.reject(new Error("offline")); });
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByRole("status")).toHaveTextContent("could not be refreshed, so nothing was cancelled");
+  expect(within(box).getByText("Cancel this intake")).not.toBeDisabled();
+});

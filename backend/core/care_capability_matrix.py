@@ -348,6 +348,25 @@ ACTIONS: Tuple[Action, ...] = (
                    "provider_visit_prep.list_for_horse, with missing arrangements shown. Care's own notices are "
                    "in-app only: sign-up opening to the owner side of roster horses, a late sign-up to "
                    "management; every notice about the visit itself is Providers'."),
+    Action("rehab_limits", "FF-10", ("FF-10-R007",),
+           "Revise stall-rest restrictions and review rehab steps over their limits", HELD,
+           reason="Off here. Stall-rest restrictions are set when the order starts; a rehab step is recorded "
+                  "without being checked against them.",
+           prerequisites=("environment_switch",), switch="core.care_rehab_limits",
+           switched_routes=_r("PATCH /api/horses/{horse_id}/stall-rest/restrictions",
+                              "GET /api/care/rehab-flags", "POST /api/care/rehab-flags/{flag_id}/resolve"),
+           switched_authority="restrictions: require_capability('stall_rest:manage'), horse in the barn, never a "
+                              "horse whose owner removed the caller; review items: barn management or a trainer "
+                              "(barn_scope.require_barn_lead), fenced the same way",
+           switched_writers=("stall_rest_orders", "horses", "care_rehab_flags", "task_completions", "notifications",
+                             "audit_log"),
+           on_note="A revision is a new version of the order's restrictions, written only over the version read, "
+                   "with who, when and why kept, and is a material change for review (FF-08-R005). A rehab task's "
+                   "own limits (activity, minutes, surface, notes) are set only by whoever manages stall rest. A "
+                   "rehab or turnout task shows the limits in force when it is read. A rehab step recorded over its "
+                   "limits, or against an older version, is recorded and flagged for barn management, never "
+                   "refused; nothing clears a restriction or certifies fitness. While an order is open the horse "
+                   "edit does not change the horse's status."),
     Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's emergency vet authorization",
            CURRENT,
            _r("POST /api/editor-commands/care_editor_emergency/save"),

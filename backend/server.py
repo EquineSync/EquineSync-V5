@@ -1013,6 +1013,16 @@ if _care_instruction_reviews.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-10-R007 slice 2: stall-rest restrictions as versions and rehab review items (routes/care_rehab_limits.py):
+# mounts only when CARE_REHAB_LIMITS_ENABLED is true for this environment.
+from core import care_rehab_limits as _care_rehab_limits  # noqa: E402
+if _care_rehab_limits.enabled():
+    from routes.care_rehab_limits import build_router as build_care_rehab_limits_router  # noqa: E402
+    api_router.include_router(build_care_rehab_limits_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth
