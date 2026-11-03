@@ -217,3 +217,35 @@ def test_a_ride_overlapping_the_riders_own_lesson_is_refused(_require_mongo):
         busy = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(60)})
         assert busy.status_code == 409 and busy.json()["detail"]["code"] == "rider_busy"
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_c76_the_limit_counts_rides_across_a_renewal_of_the_lease(_require_mongo):
+    """Founder C76 (3 Nov): the same arrangement continuing does not restart the rolling 7-day count."""
+    async def check(db):
+        old = await _seed(db)
+        for hours in (30, 54):
+            assert (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(hours)})).status_code == 200
+        await db[lg.COLLECTION].update_one({"id": old}, {"$set": {"status": "expired"}})       # the old lease ends
+        renewal = lg.new_grant(horse=HORSE, grantor=OWNER, grantor_kind="owner", grantee_user_id="lessee-1",
+                               grantee_email=LESSEE["email"], ends_at=None, note=None, now=lg.now_utc())
+        renewal["lease_terms_v2"] = TERMS
+        await db[lg.COLLECTION].insert_one(renewal)
+        third = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(100)})
+        assert third.status_code == 409 and third.json()["detail"]["code"] == "ride_limit_reached"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_c74_a_cancellation_records_whether_it_fell_inside_the_notice_window(_require_mongo):
+    """Founder C74: Finance charges a per-ride lease from these facts (ridden; a late cancel at the owner's choice)."""
+    async def check(db):
+        await _seed(db)
+        soon = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(10)})).json()["ride"]
+        later = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(60)})).json()["ride"]
+        late = (await _call(db, LESSEE, "POST", f"/horses/h-bella/planned-rides/{soon['id']}/cancel")).json()["ride"]
+        early = (await _call(db, LESSEE, "POST", f"/horses/h-bella/planned-rides/{later['id']}/cancel")).json()["ride"]
+        assert late["cancelled_inside_notice"] is True and late["cancelled_at"]
+        assert early["cancelled_inside_notice"] is False
+        assert later["notice_hours_required"] == 24
+    run_db(check)
