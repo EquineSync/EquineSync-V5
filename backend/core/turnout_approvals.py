@@ -315,6 +315,12 @@ def is_location(target: str, field: str) -> bool:
     return field in (TARGETS.get(target) or {}).get("location", ())
 
 
+def _register_care_targets() -> None:
+    """Care's ledger turnout fields (core/care_ledger_turnout), registered when first needed."""
+    from core import care_ledger_turnout
+    care_ledger_turnout.register()
+
+
 async def _requester_kind(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any]) -> str:
     """"facility" (barn management), "trainer" (grounds for the horse, core/trainer_authority), "owner" (the owner
     side, asking about turnout times only), or "" (may not ask)."""
@@ -376,6 +382,7 @@ def _view(row: Dict[str, Any]) -> Dict[str, Any]:
 
 async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     horse = await _horse(db, barn_id, horse_id)
+    _register_care_targets()
     target = body.get("target") or "horse"
     spec = TARGETS.get(target) if isinstance(target, str) else None
     field = body.get("field")
@@ -488,6 +495,7 @@ async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: 
     if not _kind_may_ask(await _requester_kind(db, requester, barn_id, horse), row["target"], row["field"]):
         out = await _close(db, row, LAPSED, None, "The requester no longer has authority for this horse.")
         raise HTTPException(409, {"code": "request_lapsed", "message": out["reason"]})
+    _register_care_targets()
     spec = TARGETS[row["target"]]
     out = await _close(db, row, APPROVED, user, None)  # claim it first: a concurrent decline cannot follow an applied change
     if not await spec["apply"](db, barn_id, horse, row["field"], row["base"], row["value"]):

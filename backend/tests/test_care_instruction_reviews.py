@@ -286,13 +286,13 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
         if "care_instruction_reviews" in text or "instruction-reviews" in text:
             writers.append(path.relative_to(BACKEND).as_posix())
     assert sorted(writers) == ["core/care_capability_matrix.py", "core/care_instruction_reviews.py",
-                               "core/care_notice_configuration.py", "routes/care.py",
+                               "core/care_ledger_turnout.py", "core/care_notice_configuration.py", "routes/care.py",
                                "routes/care_instruction_reviews.py", "routes/care_lifecycle.py",
                                "routes/horse_ledger.py", "task_engine.py"]
     for path in ("routes/care.py", "task_engine.py"):   # completion only asks; it never writes a need
         text = (BACKEND / path).read_text()
         assert "care_instruction_reviews.require_reviewed(" in text and "REVIEWS" not in text
-    for path in ("routes/care_lifecycle.py", "routes/horse_ledger.py"):
+    for path in ("routes/care_lifecycle.py", "routes/horse_ledger.py", "core/care_ledger_turnout.py"):
         assert "cir.after_write(" in (BACKEND / path).read_text() and "REVIEWS" not in (BACKEND / path).read_text()
 
 
