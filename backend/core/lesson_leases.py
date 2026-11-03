@@ -47,35 +47,51 @@ async def start_at(db, start_time: Any, barn_id: Optional[str]) -> Optional[date
     return parsed.replace(tzinfo=await barn_zone(db, barn_id))
 
 
-async def check(db, *, rider: Optional[Dict[str, Any]], horse_id: Optional[str], start_time: Any) -> None:
-    """Refuse (409) a lesson the horse's lease does not allow this rider; nothing to check without a horse.
+async def refusal(db, *, rider: Optional[Dict[str, Any]], horse_id: Optional[str], start_time: Any) -> Optional[Dict[str, str]]:
+    """``{"code", "reason", "message"}`` when the horse's lease does not allow this rider in a lesson at
+    ``start_time``, else None; nothing to check without a horse.
 
     Only a start still to come is asked. A lesson already past is a record of what happened (booked, substituted or
     moved after the fact), as a move to a past time is a correction for the conflict check; and a lease is in effect
     from its signing, so asking at a past start could apply a lease that had not begun (``effective_status`` reads
     only its end)."""
     if not horse_id or not rider:
-        return
+        return None
     from core import lease_terms
     at = await start_at(db, start_time, rider.get("barn_id"))
     if at is not None and at <= datetime.now(timezone.utc):
-        return
+        return None
     answers = [await lease_terms.permits(db, horse_id=horse_id, person_user_id=person, use="lesson", now=at)
                for person in await rider_people(db, rider)]
     deciding = [a for a in answers if a.get("role") == "lessee"] or answers
     if not deciding or any(not a.get("restricted") or a.get("allowed") for a in deciding):
-        return
+        return None
     reason = deciding[0].get("reason") or "rider_not_allowed_by_lease"
     code, message = REFUSALS.get(reason, REFUSALS["rider_not_allowed_by_lease"])
-    raise HTTPException(409, {"code": code, "reason": reason, "message": message})
+    return {"code": code, "reason": reason, "message": message}
 
 
-async def check_lesson(db, lesson: Dict[str, Any], *, start_time: Any) -> None:
-    """``check`` for a lesson as it now stands (a substitute rider or horse in place of the original) at
+async def check(db, *, rider: Optional[Dict[str, Any]], horse_id: Optional[str], start_time: Any) -> None:
+    """Refuse (409) what ``refusal`` refuses."""
+    refused = await refusal(db, rider=rider, horse_id=horse_id, start_time=start_time)
+    if refused:
+        raise HTTPException(409, refused)
+
+
+async def lesson_refusal(db, lesson: Dict[str, Any], *, start_time: Any) -> Optional[Dict[str, str]]:
+    """``refusal`` for a lesson as it now stands (a substitute rider or horse in place of the original) at
     ``start_time``. A rider record that cannot be read is another rider, never unchecked."""
     rider_id = lesson.get("substitute_rider_id") or lesson.get("rider_id")
     if not rider_id:
-        return
+        return None
     barn_id = lesson.get("barn_id")
     rider = await db.riders.find_one({"id": rider_id, "barn_id": barn_id}, {"_id": 0}) or {"id": rider_id, "barn_id": barn_id}
-    await check(db, rider=rider, horse_id=lesson.get("substitute_horse_id") or lesson.get("horse_id"), start_time=start_time)
+    return await refusal(db, rider=rider, horse_id=lesson.get("substitute_horse_id") or lesson.get("horse_id"),
+                         start_time=start_time)
+
+
+async def check_lesson(db, lesson: Dict[str, Any], *, start_time: Any) -> None:
+    """Refuse (409) what ``lesson_refusal`` refuses."""
+    refused = await lesson_refusal(db, lesson, start_time=start_time)
+    if refused:
+        raise HTTPException(409, refused)
