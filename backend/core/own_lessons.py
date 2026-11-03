@@ -75,21 +75,48 @@ def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
+# FF-15-R010 (lead, 3 Nov): the one family projection of a lesson, for GET /my-lessons and a family's GET /lessons,
+# so the two cannot drift. An explicit allowlist: no cancellation or safety-stop reason, trainer or completion notes,
+# guardian tokens or scope references, package ids or credit counts, request stamps or command proofs.
+# actual_horse_id stays (FF-15-R005): a family knows which horse their rider was on.
+FAMILY_LESSON_FIELDS = ('id', 'rider_id', 'start_time', 'duration_min', 'trainer_name', 'horse_name', 'actual_horse_id', 'location_name')
+
+
+def family_status(row) -> str:
+    return 'cancelled' if row.get('cancelled') or row.get('status') == 'cancelled' else 'completed' if row.get('completed') else 'scheduled'
+
+
+async def family_lessons(db, user, rows):
+    rows = [row for row in rows if not row.get('deleted_at')]
+    # An arena move changes the Facilities booking, not the lesson (FF-15-R007).
+    arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), rows)
+    return [{k: row.get(k) for k in FAMILY_LESSON_FIELDS}
+            | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
+            | {'status': family_status(row), 'completed': bool(row.get('completed'))}
+            for row in rows]
+
+
+async def family_lesson_rows(db, user, riders):
+    """A family's lessons, for GET /my-lessons and a family's GET /lessons: only the riders visible_riders allows
+    (the current role, granted consent, a current in-scope guardian link, an available record), the shared
+    projection in start order, and the visibility fence again after the reads."""
+    rider_ids = [r['id'] for r in riders]
+    if not rider_ids:
+        return []
+    lessons = await db.lessons.find(barn_filter(user, {'rider_id': {'$in': rider_ids}}), {'_id': 0}).sort('start_time', 1).to_list(None)
+    rows = await family_lessons(db, user, lessons)
+    allowed = {r['id'] for r in await visible_riders(db, user)}
+    return [row for row in rows if row['rider_id'] in allowed]
+
+
 async def workspace(db, user):
     riders = await visible_riders(db, user)
     rider_ids = [r['id'] for r in riders]
     if not rider_ids:
         return {'riders': [], 'lessons': [], 'allowances': []}
-    lessons = await db.lessons.find(barn_filter(user, {'rider_id': {'$in': rider_ids}}), {'_id': 0}).sort('start_time', 1).to_list(None)
     # Each projection is an explicit allowlist; notes, payment amounts, payer
     # identities, invoice references and provider identifiers never leave here.
-    lessons = [row for row in lessons if not row.get('deleted_at')]
-    # An arena move changes the Facilities booking, not the lesson (FF-15-R007).
-    arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), lessons)
-    lesson_rows = [{k: row.get(k) for k in ('id', 'rider_id', 'start_time', 'duration_min', 'trainer_name', 'horse_name', 'location_name')}
-        | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
-        | {'status': 'cancelled' if row.get('cancelled') or row.get('status') == 'cancelled' else 'completed' if row.get('completed') else 'scheduled'}
-        for row in lessons]
+    lesson_rows = await family_lesson_rows(db, user, riders)
     allowances = []
     purchases = await db.trainer_package_purchases.find(barn_filter(user, {'rider_id': {'$in': rider_ids}, 'status': {'$in': ['active', 'depleted']}}), {'_id': 0}).to_list(None)
     for row in purchases:
