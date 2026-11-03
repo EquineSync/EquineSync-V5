@@ -26,6 +26,7 @@ from core import audit
 from core import minor_block_notice as block_notice
 from core.minor_communication import (
     apply_message_minor_recipient_rules,
+    route_minors_named_as_guardians,
     audit_safe_minor_communication_metadata,
     delivery_policy_record,
     message_guardian_minor_safeguarding_gate,
@@ -142,6 +143,7 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     provider writing about a horse in the horse's barn); the gates then see
     the sender in that barn's context."""
     actor = {**user, "barn_id": barn_id} if barn_id else user
+    doc = await route_minors_named_as_guardians(db, actor_user=actor, message=doc)   # before every gate
     gate = await message_minor_communication_gate(db=db, actor_user=actor, message=doc)
     if gate["decision"] != "allow":
         await audit.record(

@@ -653,6 +653,30 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
     return doc, summary
 
 
+async def route_minors_named_as_guardians(db: Any, *, actor_user: Dict[str, Any],
+                                          message: Dict[str, Any]) -> Dict[str, Any]:
+    """A message's ``guardian_user_ids`` is a list the sender's client sends. Someone
+    the recipient rules treat as a minor (13 to 17, under 13 or unknown age) is never
+    a guardian copy: they are moved to ``participant_user_ids`` before any gate, so
+    the same guardian gates, refusals and recipient rule apply as to a minor named
+    directly (an under-13 is held, a 13 to 17 has their guardians copied, and
+    without them the send is refused). The sender, if listed, is only dropped. Adult
+    guardians are untouched (lead, 3 Nov 2026: it reached a minor on main)."""
+    listed = _clean_ids(message.get("guardian_user_ids"))
+    if not listed:
+        return message
+    resolved = await resolve_minor_recipients(db, barn_id=actor_user.get("barn_id") or "primary", user_ids=listed)
+    minors = {str(item.get("user_id")) for item in resolved}
+    if not minors:
+        return message
+    sender = str(actor_user.get("id") or "")
+    doc = dict(message)
+    doc["guardian_user_ids"] = [g for g in listed if g not in minors]
+    participants = _clean_ids(doc.get("participant_user_ids"))
+    doc["participant_user_ids"] = participants + [g for g in listed if g in minors and g != sender and g not in participants]
+    return doc
+
+
 async def apply_message_minor_recipient_rules(*, db: Any, actor_user: Dict[str, Any],
                                               message: Dict[str, Any], request: Any = None
                                               ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
