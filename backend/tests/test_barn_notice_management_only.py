@@ -15,6 +15,7 @@ PEOPLE = (("bn_admin", "admin"), ("bn_owner_mgmt", "barn_owner"), ("bn_mgr", "ba
           ("bn_rider", "rider"), ("bn_guardian", "parent"))
 REFUSED = ("bn_groom", "bn_student", "bn_trainer", "bn_horse_owner", "bn_rider", "bn_guardian")
 MANAGEMENT = ("bn_admin", "bn_owner_mgmt", "bn_mgr")
+NOT_ELIGIBLE = {"code": "NO_ELIGIBLE_RECIPIENT", "message": "No one you chose can receive this message. Choose another recipient."}
 REFUSAL = {"code": "BARN_NOTICE_MANAGEMENT_ONLY",
            "message": "Only barn management can post a message that is not addressed to a person. Choose a horse and the people you want to reach."}
 
@@ -99,7 +100,7 @@ def test_a_person_who_is_not_an_active_member_here_does_not_address_a_message(cl
     sent = client.post("/api/messages", headers=_headers("bn_groom"), json={
         "subject": "Arena closed", "body": "Footing work all day", "to_user_id": to,
         "participant_user_ids": ["bn_mgr", "bn_horse_owner"], "visibility": "owner_visible"})
-    assert sent.status_code == 403 and sent.json()["detail"] == REFUSAL, sent.text
+    assert sent.status_code == 422 and sent.json()["detail"] == NOT_ELIGIBLE, sent.text
     assert db.messages.count_documents({}) == 0
 
 
@@ -174,11 +175,15 @@ def test_every_person_named_must_be_a_member_and_naming_only_yourself_names_nobo
                                               "horse_id": "h_far", "barn_id": "barn_far", "category": "farrier"})
     sent = client.post("/api/messages", headers=_headers("bn_groom"),
                        json={"subject": "Arena closed", "body": "Footing work all day", "visibility": "staff_only", **named})
-    assert sent.status_code == 403 and sent.json()["detail"] == REFUSAL, sent.text
+    # Naming only yourself is structural (403); a named outsider answers as HLF-115 does (422, lead ruling).
+    if named == {"to_user_id": "bn_groom"}:
+        assert sent.status_code == 403 and sent.json()["detail"] == REFUSAL, sent.text
+    else:
+        assert sent.status_code == 422 and sent.json()["detail"] == NOT_ELIGIBLE, sent.text
     assert db.messages.count_documents({}) == 0
 
 
-@pytest.mark.parametrize("case,expected", [("grant_here", 200), ("grant_elsewhere", 403), ("revoked_here", 403)])
+@pytest.mark.parametrize("case,expected", [("grant_here", 200), ("grant_elsewhere", 422), ("revoked_here", 422)])
 def test_a_provider_is_addressable_only_with_an_active_grant_in_this_barn(client, isolated_app_database, case, expected):
     db = isolated_app_database
     _seed(db)
@@ -213,7 +218,7 @@ def test_membership_is_read_as_the_active_barn_reads_it(client, isolated_app_dat
     db.account_memberships.insert_one(row)
     sent = client.post("/api/messages", headers=_headers("bn_groom"),
                        json={"subject": "Lesson", "body": "Arena 2 at 4", "to_user_id": "bn_moved", "visibility": "staff_only"})
-    assert sent.status_code == 403 and sent.json()["detail"] == REFUSAL, sent.text
+    assert sent.status_code == 422 and sent.json()["detail"] == NOT_ELIGIBLE, sent.text
 
 
 def test_a_message_pinned_to_another_barn_judges_management_there(mongo_url, _require_mongo):
@@ -275,7 +280,7 @@ def test_management_is_not_exempt_from_naming_only_members(client, isolated_app_
     outsider = client.post("/api/messages", headers=_headers("bn_mgr"), json={
         "subject": "Arena closed", "body": "Footing work", "to_user_id": "bn_horse_owner",
         "participant_user_ids": ["made-up-id"], "visibility": "owner_visible"})
-    assert outsider.status_code == 403 and outsider.json()["detail"] == REFUSAL, outsider.text
+    assert outsider.status_code == 422 and outsider.json()["detail"] == NOT_ELIGIBLE, outsider.text
     notice = client.post("/api/messages", headers=_headers("bn_mgr"), json={"subject": "Arena closed", "body": "Footing work", "visibility": "owner_visible"})
     assert notice.status_code == 200, notice.text
 
@@ -290,10 +295,10 @@ def test_a_membership_whose_role_is_pending_review_is_not_membership(client, iso
                                        "role_status": "pending_review", "source": "invite"})
     sent = client.post("/api/messages", headers=_headers("bn_groom"),
                        json={"subject": "Lesson", "body": "Arena 2 at 4", "to_user_id": "bn_pending", "visibility": "staff_only"})
-    assert sent.status_code == 403 and sent.json()["detail"] == REFUSAL, sent.text
+    assert sent.status_code == 422 and sent.json()["detail"] == NOT_ELIGIBLE, sent.text
 
 
-@pytest.mark.parametrize("ends_at,expected", [("2020-01-01T00:00:00+00:00", 403), ("2099-01-01T00:00:00+00:00", 200)],
+@pytest.mark.parametrize("ends_at,expected", [("2020-01-01T00:00:00+00:00", 422), ("2099-01-01T00:00:00+00:00", 200)],
                          ids=["expired", "current"])
 def test_a_providers_ledger_grant_counts_only_until_it_ends(client, isolated_app_database, ends_at, expected):
     db = isolated_app_database

@@ -301,3 +301,28 @@ def test_emergency_vet_authorization_is_the_owners_and_staff_read_it(client, iso
     seen = client.get("/api/horses/h_comet/emergency-authorization", headers=mgr).json()
     assert seen["authorized"] is True and seen["conditions"].startswith("Colic") and seen["can_edit"] is False
     assert db.audit_log.count_documents({"action": "horse.emergency_authorization_set", "resource_id": "h_comet"}) == 1
+
+
+def test_a_made_up_ended_other_barn_or_withheld_name_gets_the_byte_identical_answer(client, isolated_app_database):
+    """Lead ruling (#971): a named person who may not receive a message answers exactly as a guardian a
+    protected report withholds does, so the body never tells a made-up, ended or outside id from a report."""
+    db = isolated_app_database
+    _seed(db); _kid_with_one_guardian(db, client)
+    db.users.insert_one({"id": "e5_far", "email": "e5_far@example.test", "full_name": "Far Away", "role": "parent", "barn_id": "barn_far",
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    admin = _headers("e5_admin", "admin")
+
+    def send(extra_participant=None):
+        participants = ["e5_kid", "e5_parent"] + ([extra_participant] if extra_participant else [])
+        return client.post("/api/messages", headers=admin, json={
+            "subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_kid", "student_profile_id": "stu_kid",
+            "participant_user_ids": participants, "guardian_user_ids": ["e5_parent"], "visibility": "owner_visible"})
+    made_up, other_barn = send("made-up-id"), send("e5_far")
+    _open_report_about_pat(client, "stu_kid")
+    withheld = send()
+    db.users.update_one({"id": "e5_parent"}, {"$set": {"account_status": "deleted"}})
+    ended = send()
+    answers = {r.status_code for r in (made_up, other_barn, withheld, ended)}
+    assert answers == {422}, [r.text for r in (made_up, other_barn, withheld, ended)]
+    assert made_up.content == other_barn.content == withheld.content == ended.content
+    assert db.messages.count_documents({}) == 0
