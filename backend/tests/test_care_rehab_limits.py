@@ -607,7 +607,8 @@ def test_two_records_saved_at_once_open_one_item(db, on, monkeypatch):
         try:
             groom = {"id": "groom_rl", "role": "groom", "barn_id": BARN, "full_name": "Groom_Rl"}
             racing = Db(mongo[db.name])
-            return await asyncio.gather(*(limits.after_completion(racing, task, r, groom) for r in rows))
+            return await asyncio.wait_for(asyncio.gather(  # a regression fails here, never hangs the job
+                *(limits.after_completion(racing, task, r, groom) for r in rows)), 20)
         finally:
             mongo.close()
     checks = asyncio.run(go())
@@ -657,3 +658,28 @@ def test_management_is_told_even_if_the_check_cannot_be_saved(db, on):
     assert asyncio.run(go()) is None   # the check is lost and logged...
     item = db.care_rehab_flags.find_one({"task_id": "rl_lost"})
     assert item and _notices(db) == 2   # ...but the review item stands and management was told
+
+
+def test_limits_tightened_after_a_partial_never_flag_a_later_record_that_added_nothing(client, db, on, monkeypatch):
+    from core import care_task_outcomes
+    monkeypatch.setenv(care_task_outcomes.ENV, "1")
+    start_order(client, minutes=60)
+    rehab_task(db, "rl_tight", own={"minutes": 20})
+    complete(client, "rl_tight", observed={"minutes": 15}, version=1, outcome="partial", notes="Part one")
+    db.tasks.update_one({"id": "rl_tight"}, {"$set": {"payload.limits": {"minutes": 10}}})   # tightened since
+    refused = complete(client, "rl_tight", outcome="refused", key="0002", notes="Would not walk on")
+    assert refused.json()["completion"]["limits_check"]["over"] == ["minutes_over_task_limit"]   # recorded...
+    assert db.care_rehab_flags.count_documents({}) == 0 and _notices(db) == 0   # ...but nobody is blamed
+
+
+def test_a_partial_whose_check_was_lost_is_still_flagged_naming_its_recorder(client, db, on, monkeypatch):
+    from core import care_task_outcomes
+    monkeypatch.setenv(care_task_outcomes.ENV, "1")
+    start_order(client, minutes=60)
+    rehab_task(db, "rl_safety", own={"minutes": 20})
+    complete(client, "rl_safety", observed={"minutes": 45}, version=1, outcome="partial", notes="Pulled up")
+    db.care_rehab_flags.delete_many({})   # as if the partial's own check had failed
+    db.task_completions.update_many({"task_id": "rl_safety"}, {"$unset": {"limits_check": ""}})
+    complete(client, "rl_safety", outcome="refused", key="0002", user="mgr_rl", notes="Would not walk on")
+    item = db.care_rehab_flags.find_one({"task_id": "rl_safety"})
+    assert item and item["recorded_by_user_id"] == "groom_rl"   # the partial's recorder, not the refuser

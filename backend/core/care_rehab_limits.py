@@ -261,7 +261,8 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
         from core.care_task_outcomes import PROGRESS_FIELD
         partials = await db.task_completions.find(
             {"task_id": task.get("id"), "barn_id": task.get("barn_id"), PROGRESS_FIELD: True,
-             "voided": {"$ne": True}, "id": {"$ne": completion["id"]}}, {"_id": 0, "payload_actual": 1}).to_list(50)
+             "voided": {"$ne": True}, "id": {"$ne": completion["id"]}},
+            {"_id": 0, "payload_actual": 1, "limits_check": 1, "completed_by_user_id": 1}).to_list(50)
         parts = [_minutes(observed.get("minutes"))] + [
             _minutes(_observed(p.get("payload_actual") or {}).get("minutes")) for p in partials]
         total = sum(m for m in parts if m is not None) if any(m is not None for m in parts) else None
@@ -282,7 +283,10 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
                  "closing": closing, "over": sorted(set(reasons))}
         if check["over"]:
             # The review item first: a check that says "over" always has its item. One open item per step.
-            await _ensure_flag_index(db)
+            try:
+                await _ensure_flag_index(db)
+            except Exception:  # noqa: BLE001 - without the index a race may open two items; the check still stands
+                _log.exception("Rehab review item index could not be made")
             stamp = _now()
             step = {"task_id": task.get("id"), "barn_id": task.get("barn_id")}
 
@@ -293,14 +297,20 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
                      "$set": {"check": check, "updated_at": stamp}},
                     projection={"_id": 0}, return_document=True)
             flag = await join_open()
-            if flag is None and not adds and await db[FLAGS].find_one(step, {"_id": 1}):
-                pass   # nothing new since the step's item was resolved: no second item, no notice
+            # A record that adds nothing opens an item only for an earlier partial whose own check was lost, and
+            # the item names that partial's recorder: never for limits tightened since, never naming this record's.
+            unchecked = [p for p in partials if not isinstance(p.get("limits_check"), Mapping)]
+            recorder = user
+            if flag is None and not adds:
+                recorder = {"id": unchecked[0].get("completed_by_user_id"), "full_name": None} if unchecked else None
+            if flag is None and recorder is None:
+                pass   # nothing new this record shows: no item, no notice
             elif flag is None:
                 flag = {"id": "crf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"rehab|{completion['id']}").hex,
                         "barn_id": task.get("barn_id"), "horse_ids": horse_ids,
                         "task_id": task.get("id"), "task_title": task.get("title"), "completion_id": completion["id"],
                         "completion_ids": [completion["id"]],
-                        "recorded_by_user_id": user.get("id"), "recorded_by_name": user.get("full_name"),
+                        "recorded_by_user_id": recorder.get("id"), "recorded_by_name": recorder.get("full_name"),
                         "reasons": check["over"], "check": check, "status": "open", "created_at": stamp,
                         "updated_at": stamp, "resolved_at": None, "resolved_by_user_id": None,
                         "resolution_note": None}
