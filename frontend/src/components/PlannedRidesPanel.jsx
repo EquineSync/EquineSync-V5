@@ -2,7 +2,7 @@
 // rides and records whether each one happened; the owner and barn management see every ride. The backend decides
 // everything (the lease's rights, the rolling 7-day limit, short notice flagged to the owner, overlaps, Safety
 // Stops); this panel only asks and shows. It hides itself while the feature is off or the viewer may not see rides.
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
@@ -26,6 +26,13 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
   const { user } = useAuth();
   const [rides, setRides] = useState(null);
   const [canPlan, setCanPlan] = useState(false);
+  const [manages, setManages] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  // One id per booking attempt: a retried submit of the same attempt is safe, and a new attempt is never mistaken
+  // for an earlier ride (a new id after each success or edit).
+  const attempt = useRef(null);
+  const freshAttempt = () => { attempt.current = `pr-${user?.id || "u"}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`; };
+  if (attempt.current === null) freshAttempt();
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const [when, setWhen] = useState("");
@@ -33,16 +40,19 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
   const [note, setNote] = useState("");
 
   const load = useCallback(() => api.get(`/horses/${horseId}/planned-rides`)
-    .then((r) => { setRides(r.data?.items || []); setCanPlan(r.data?.can_plan === true); })
-    .catch((err) => { if ([403, 404].includes(err?.response?.status)) setHidden(true); else setRides([]); }), [horseId]);
+    .then((r) => { setRides(r.data?.items || []); setCanPlan(r.data?.can_plan === true);
+      setManages(r.data?.viewer_manages === true); setLoadError(false); })
+    .catch((err) => { if ([403, 404].includes(err?.response?.status)) setHidden(true); else { setLoadError(true); setRides([]); } }), [horseId]);
   useEffect(() => { load(); }, [load]);
 
   if (hidden || rides === null) return null;
   const now = Date.now();
-  const upcoming = rides.filter((r) => r.status === "planned" && new Date(r.start_time).getTime() > now);
-  const past = rides.filter((r) => !upcoming.includes(r));
+  const startsAt = (r) => new Date(r.start_time).getTime();
+  const upcoming = rides.filter((r) => r.status === "planned" && startsAt(r) > now);
+  // Started rides still waiting for "ridden" or "didn't ride" stay in view.
+  const awaiting = rides.filter((r) => r.status === "planned" && startsAt(r) <= now);
+  const past = rides.filter((r) => r.status !== "planned");
   const mine = (r) => r.rider_user_id === user?.id || r.created_by_user_id === user?.id;
-  const manages = ["admin", "barn_manager"].includes(String(user?.role || "").toLowerCase());
 
   const book = async (e) => {
     e.preventDefault();
@@ -52,8 +62,9 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
     try {
       const { data } = await api.post(`/horses/${horseId}/planned-rides`, {
         start_time: start.toISOString(), duration_min: Number(minutes) || 60, note: note.trim() || null,
-        request_id: `pr-${user?.id || "u"}-${start.getTime()}`,
+        request_id: attempt.current,
       });
+      freshAttempt();
       toast.success(data.ride?.short_notice
         ? "Ride planned. It is less notice than the lease asks for, so the owner is told so."
         : "Ride planned; the owner is told.");
@@ -79,11 +90,12 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
     }
   };
 
-  const Row = ({ ride }) => {
-    const started = new Date(ride.start_time).getTime() <= now;
+  const row = (ride) => {
+    const started = startsAt(ride) <= now;
+    const label = fmtWhen(ride.start_time);
     const canChange = mine(ride) || manages;
     return (
-      <li className="rounded border border-equine-hairline p-2 text-[13px]" data-testid={`planned-ride-${ride.id}`}>
+      <li key={ride.id} className="rounded border border-equine-hairline p-2 text-[13px]" data-testid={`planned-ride-${ride.id}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span>{fmtWhen(ride.start_time)} · {ride.duration_min} min{ride.note ? ` · ${ride.note}` : ""}</span>
           <span className="flex items-center gap-2">
@@ -94,11 +106,16 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
         {canChange && ride.status === "planned" && (
           <div className="mt-1 flex gap-3 text-[12px]">
             {!started && <button type="button" className="underline" disabled={busy} data-testid={`planned-ride-cancel-${ride.id}`}
-              onClick={() => act(ride, "cancel", undefined, "Ride cancelled; the owner is told.")}>Cancel</button>}
+              aria-label={`Cancel the ride on ${label}`}
+              onClick={() => (startsAt(ride) <= Date.now()
+                ? toast.error("This ride has started; record whether it was ridden instead.")
+                : act(ride, "cancel", undefined, "Ride cancelled; the owner is told."))}>Cancel</button>}
             {started && <>
               <button type="button" className="underline" disabled={busy} data-testid={`planned-ride-ridden-${ride.id}`}
+                aria-label={`Record the ride on ${label} as ridden`}
                 onClick={() => act(ride, "outcome", { ridden: true }, "Recorded as ridden.")}>Ridden</button>
               <button type="button" className="underline" disabled={busy} data-testid={`planned-ride-not-ridden-${ride.id}`}
+                aria-label={`Record the ride on ${label} as not ridden`}
                 onClick={() => act(ride, "outcome", { ridden: false }, "Recorded as not ridden.")}>Didn't ride</button>
             </>}
           </div>
@@ -113,12 +130,12 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
       {canPlan && <form onSubmit={book} className="flex flex-wrap items-end gap-2 mb-3 text-[13px]" data-testid="planned-ride-form">
         <label className="flex flex-col">
           <span className="text-[12px]">When</span>
-          <input type="datetime-local" value={when} disabled={busy} onChange={(e) => setWhen(e.target.value)}
+          <input type="datetime-local" value={when} disabled={busy} onChange={(e) => { setWhen(e.target.value); freshAttempt(); }}
             className="border rounded px-2 py-1" data-testid="planned-ride-when" />
         </label>
         <label className="flex flex-col">
           <span className="text-[12px]">Minutes</span>
-          <input type="number" min={15} max={480} value={minutes} disabled={busy} onChange={(e) => setMinutes(e.target.value)}
+          <input type="number" min={15} max={480} value={minutes} disabled={busy} onChange={(e) => { setMinutes(e.target.value); freshAttempt(); }}
             className="border rounded px-2 py-1 w-24" data-testid="planned-ride-minutes" />
         </label>
         <label className="flex flex-col flex-1 min-w-[160px]">
@@ -128,12 +145,19 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
         </label>
         <button type="submit" disabled={busy} className="underline" data-testid="planned-ride-submit">Plan a ride</button>
       </form>}
-      {upcoming.length === 0 && past.length === 0 && <p className="text-[12px]">No rides planned yet.</p>}
-      {upcoming.length > 0 && <ul className="space-y-2" data-testid="planned-rides-upcoming">{upcoming.map((r) => <Row key={r.id} ride={r} />)}</ul>}
+      {loadError && <p role="alert" className="text-[12px]">Planned rides could not be loaded. <button type="button" className="underline" onClick={load}>Try again</button></p>}
+      {!loadError && rides.length === 0 && <p className="text-[12px]">No rides planned yet.</p>}
+      {awaiting.length > 0 && (
+        <div className="mb-2">
+          <div className="text-[12px]">Waiting for whether it was ridden</div>
+          <ul className="space-y-2" data-testid="planned-rides-awaiting">{awaiting.map(row)}</ul>
+        </div>
+      )}
+      {upcoming.length > 0 && <ul className="space-y-2" data-testid="planned-rides-upcoming">{upcoming.map(row)}</ul>}
       {past.length > 0 && (
         <details className="mt-3 text-[12px]">
           <summary>Earlier and cancelled rides ({past.length})</summary>
-          <ul className="space-y-2 mt-2" data-testid="planned-rides-past">{past.map((r) => <Row key={r.id} ride={r} />)}</ul>
+          <ul className="space-y-2 mt-2" data-testid="planned-rides-past">{past.map(row)}</ul>
         </details>
       )}
     </div>

@@ -17,8 +17,8 @@ const upcoming = { id: "pr_1", rider_user_id: "lessee-1", created_by_user_id: "l
                    duration_min: 45, status: "planned", short_notice: true, note: "Flat work" };
 const started = { ...upcoming, id: "pr_2", start_time: inHours(-1), short_notice: false, note: null };
 
-function listing(items, canPlan) {
-  api.get.mockResolvedValue({ data: { items, can_plan: canPlan } });
+function listing(items, canPlan, manages = false) {
+  api.get.mockResolvedValue({ data: { items, can_plan: canPlan, viewer_manages: manages } });
 }
 
 beforeEach(() => { api.get.mockReset(); api.post.mockReset().mockResolvedValue({ data: { ride: {} } }); toast.success.mockReset(); toast.error.mockReset(); });
@@ -45,8 +45,9 @@ test("an upcoming ride is cancelled; a started one records whether it was ridden
   await userEvent.click(await screen.findByTestId("planned-ride-cancel-pr_1"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/planned-rides/pr_1/cancel", undefined));
   expect(screen.queryByTestId("planned-ride-cancel-pr_2")).not.toBeInTheDocument();
-  await userEvent.click(screen.getByText(/Earlier and cancelled rides/));
-  await userEvent.click(screen.getByTestId("planned-ride-not-ridden-pr_2"));
+  // A started ride waiting for its outcome stays in view, not folded away with the earlier rides.
+  expect(screen.getByTestId("planned-rides-awaiting")).toContainElement(screen.getByTestId("planned-ride-pr_2"));
+  await userEvent.click(screen.getByRole("button", { name: /as not ridden/ }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/planned-rides/pr_2/outcome", { ridden: false }));
 });
 
@@ -72,4 +73,35 @@ test("a refusal from the server is shown, and the panel hides while the feature 
   const { container } = render(<PlannedRidesPanel horseId="h1" />);
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(container).toBeEmptyDOMElement();
+});
+
+test("each booking attempt has its own request id, so re-planning a slot is never read as the earlier ride", async () => {
+  mockUser = { id: "lessee-1", role: "horse_owner" };
+  listing([], true);
+  render(<PlannedRidesPanel horseId="h1" />);
+  await userEvent.type(await screen.findByTestId("planned-ride-when"), "2030-05-06T09:30");
+  await userEvent.click(screen.getByTestId("planned-ride-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  await userEvent.type(screen.getByTestId("planned-ride-when"), "2030-05-06T09:30");
+  await userEvent.click(screen.getByTestId("planned-ride-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const [first, second] = api.post.mock.calls.map((c) => c[1]);
+  expect(first.start_time).toBe(second.start_time);
+  expect(first.request_id).not.toBe(second.request_id);
+});
+
+test("management sees every ride and may change it, but gets no booking form", async () => {
+  mockUser = { id: "mgr-1", role: "barn_manager" };
+  listing([upcoming], false, true);
+  render(<PlannedRidesPanel horseId="h1" />);
+  expect(await screen.findByTestId("planned-ride-cancel-pr_1")).toBeInTheDocument();
+  expect(screen.queryByTestId("planned-ride-form")).not.toBeInTheDocument();
+});
+
+test("a failed load says so instead of showing an empty list", async () => {
+  mockUser = { id: "lessee-1", role: "horse_owner" };
+  api.get.mockRejectedValue({ response: { status: 500 } });
+  render(<PlannedRidesPanel horseId="h1" />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
+  expect(screen.queryByText("No rides planned yet.")).not.toBeInTheDocument();
 });

@@ -224,7 +224,11 @@ def test_the_list_says_who_may_plan_a_ride(_require_mongo):
     async def check(db):
         await _seed(db)
         assert (await _call(db, LESSEE, "GET", "/horses/h-bella/planned-rides")).json()["can_plan"] is True
-        assert (await _call(db, MANAGER, "GET", "/horses/h-bella/planned-rides")).json()["can_plan"] is True
+        # The screen books as the viewer, so management (who books for a lessee through the API) gets no form.
+        manager = (await _call(db, MANAGER, "GET", "/horses/h-bella/planned-rides")).json()
+        assert manager["can_plan"] is False and manager["viewer_manages"] is True
         owner = (await _call(db, OWNER, "GET", "/horses/h-bella/planned-rides")).json()
         assert owner["can_plan"] is False and owner["viewer_manages"] is False
+        # Anyone else would read an empty list as "no rides", so they are refused and the panel hides.
+        assert (await _call(db, STRANGER, "GET", "/horses/h-bella/planned-rides")).status_code == 403
     run_db(check)
