@@ -8,9 +8,10 @@ from core.tenancy import resolve_barn_id
 
 # Pure concurrency counters other features bump on the horse row. They say nothing about the horse, so a bump
 # never makes a pending hay assignment look changed: Training's lesson completion and safety-stop raise
-# (lesson_completion_authority_revision; lead, 3 Nov 2026, from #973) and every horse life-fact write (life_rev;
-# life_status itself is kept).
-HORSE_FENCE_COUNTERS = frozenset({'lesson_completion_authority_revision', 'life_rev'})
+# (lesson_completion_authority_revision; lead, 3 Nov 2026, from #973), a horse life-fact write that leaves the life
+# status and its basis fact as they were (life_rev; life_status and life_status_fact_id are kept), and the AI
+# care-handoff confirmation (_care_handoff_revision, core/ai_care_handoffs).
+HORSE_FENCE_COUNTERS = frozenset({'lesson_completion_authority_revision', 'life_rev', '_care_handoff_revision'})
 
 
 def hay_horse_source_version(horse):

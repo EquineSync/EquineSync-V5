@@ -384,11 +384,13 @@ def test_horse_hash_keeps_business_missing_null_but_excludes_exact_technical_gua
 def test_a_lesson_completion_or_life_fact_bump_does_not_change_the_horse_hash_but_a_real_field_does(bundle):
     # Training's completion and safety-stop raise bump lesson_completion_authority_revision on the horse row, and
     # every life-fact write bumps life_rev: neither may hold a pending hay assignment as horse_source_changed.
-    horse={'_id':'physical-a','id':'horse-a','name':'Bella','life_status':'active'}
+    horse={'_id':'physical-a','id':'horse-a','name':'Bella','life_status':'active','life_status_fact_id':'fact-1'}
     before=bundle.editors.hay_horse_source_version(horse)
-    bumped={**horse,'lesson_completion_authority_revision':3,'life_rev':7}
+    bumped={**horse,'lesson_completion_authority_revision':3,'life_rev':7,'_care_handoff_revision':2}
     assert bundle.editors.hay_horse_source_version(bumped)==before
-    assert bundle.editors.hay_horse_source_version({**bumped,'lesson_completion_authority_revision':4,'life_rev':8})==before
+    assert bundle.editors.hay_horse_source_version(
+        {**bumped,'lesson_completion_authority_revision':4,'life_rev':8,'_care_handoff_revision':3})==before
+    assert bundle.editors.hay_horse_source_version({**bumped,'life_status_fact_id':'fact-2'})!=before   # a newer fact
     assert bundle.editors.hay_horse_source_version({**bumped,'name':'Bella II'})!=before   # a real field still counts
     assert bundle.editors.hay_horse_source_version({**bumped,'life_status':'retired'})!=before
 
