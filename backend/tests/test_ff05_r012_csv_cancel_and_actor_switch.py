@@ -118,20 +118,24 @@ def test_no_retry_of_a_cancelled_import_through_any_path_and_no_request_left_hel
             # The invalid row keeps its state and receipt, but no retry may claim it.
             row = await db[receipts.ROWS].find_one({"batch_id": batch, "index": 1})
             assert row["state"] == "error" and row["retry_claim"] == "batch_cancelled"
-            # A retry through the command path is refused before it claims a receipt.
-            retry = {"kind": "horses", "rows": [plan["rows"][1]], "reviewed": True, "selected_indexes": [0],
+            # A retry through the command path is refused before it claims a receipt: the corrected row is ready,
+            # so only the cancel can refuse it.
+            fixed = {**plan["rows"][1], "name": "R012 Fern"}
+            retry = {"kind": "horses", "rows": [fixed], "reviewed": True, "selected_indexes": [0],
                      "retry_batch_id": batch, "retry_indexes": [1]}
             from test_onboarding_recovery_commands import body
             from core import onboarding_commands as commands
             refused = await client.post("/onboarding/commands/csv-horses", json=body(
                 retry, "r012-retry-0001", commands.version({"kind": "horses", "rows": retry["rows"]})))
-            assert refused.status_code == 409, refused.text
+            assert refused.status_code == 409 and "cancelled" in refused.text, refused.text
             assert await db[commands.COLLECTION].count_documents({"request_id": "r012-retry-0001"}) == 0
+            assert await db.horses.count_documents({"name": "R012 Fern"}) == 0
             # And through the direct commit route.
             direct = await client.post("/onboarding/csv-commit", json=retry)
-            assert direct.status_code == 409, direct.text
-            # Committing the identical file and selection again answers with the cancelled batch, and says so.
-            again = await client.post("/onboarding/csv-commit", json={"kind": "horses", "rows": plan["rows"],
-                                                                       "reviewed": True, "selected_indexes": [0]})
-            assert again.status_code == 200 and again.json()["cancelled_at"] and again.json()["cancelled"] == 1
+            assert direct.status_code == 409 and "cancelled" in direct.text, direct.text
+            # Committing the identical file and selection again, as the panel does (the command path), answers with
+            # the cancelled batch and says so.
+            again = await client.post("/onboarding/commands/csv-horses", json=selected_request(plan, [0], "r012-again-0001"))
+            assert again.status_code == 200, again.text
+            assert again.json()["result"]["cancelled_at"] and again.json()["result"]["cancelled"] == 1
     run_db(check)

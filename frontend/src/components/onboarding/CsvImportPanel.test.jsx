@@ -220,3 +220,20 @@ test("FF-05-R012: the rest of an import can be cancelled; saved rows keep their 
   await waitFor(() => expect(screen.queryByTestId("horses-csv-results")).not.toBeInTheDocument());
   expect(screen.getByTestId("horses-csv-text")).toHaveValue("");
 });
+
+test("FF-05-R012: committing a file whose import was cancelled says so instead of reporting an import", async () => {
+  const horseRows = [{ name: "Aster" }, { name: "Birch" }];
+  api.post.mockResolvedValueOnce({ data: {
+    rows: horseRows, count: 2, source_version: "again-version", commit_allowed: true,
+    row_reviews: [{ status: "ready", display: "Aster" }, { status: "ready", display: "Birch" }],
+    review_summary: { ready: 2, warnings: 0, errors: 0, holds: 0 },
+  } }).mockResolvedValueOnce({ data: { state: "completed", result: { kind: "horses", batch_id: "cancel-batch", created: 1, not_started: 0, cancelled: 1, skipped: 0, errors: 0, held: 0, pending: 0, cancelled_at: "2026-11-03T12:00:00+00:00" } } });
+  api.get.mockResolvedValue({ data: { created: 1, cancelled: 1, cancelled_at: "2026-11-03T12:00:00+00:00", rows: [], source_indexes: [0, 1] } });
+  render(<CsvImportPanel kind="horses" defaultOpen />);
+  await userEvent.type(screen.getByTestId("horses-csv-text"), "name\nAster\nBirch\n");
+  await userEvent.click(screen.getByTestId("horses-csv-preview"));
+  await userEvent.click(await screen.findByTestId("horses-csv-select-1"));
+  await userEvent.click(screen.getByTestId("horses-csv-commit"));
+  expect(await screen.findByText(/the rest was cancelled/)).toBeInTheDocument();
+  expect(toast.success).not.toHaveBeenCalled();
+});
