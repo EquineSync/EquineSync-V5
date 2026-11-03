@@ -1198,6 +1198,9 @@ async def _h_invoice_paid(db, event):
             {"$addToSet": {"pending_emails": "payment_succeeded"},
              "$set": {"last_event_at": _now_iso()}},
         )
+    # #960: paying an ended subscription's balance or its reinstatement fee is the way out of its debt.
+    from core.dunning import record_invoice_paid
+    await record_invoice_paid(db, obj, subscription_id=sub_id)
     return barn_id, ("invoice_paid", iid)
 
 

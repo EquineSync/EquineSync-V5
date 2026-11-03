@@ -176,14 +176,99 @@ async def _assess_reinstatement_fee(db, sub: Dict[str, Any], *, now_iso: str) ->
 
 
 async def _still_owed_elsewhere(db, barn_id: Optional[str], subscription_id: str) -> bool:
-    """Another subscription for this barn is still past due or unpaid. Full payment of the balance and the
-    fee restores access (module policy): a new subscription does not buy the barn out of an old debt."""
+    """Another subscription for this barn still owes: past due, unpaid, or ended (cancelled first) with its
+    balance or reinstatement fee not yet paid. Its dunning stage is cleared only when both are paid
+    (``record_invoice_paid``). Full payment of the balance and the fee restores access (module policy; lead
+    ruling 2 Nov): a new subscription never buys the barn out of an old debt."""
     if not barn_id:
         return False
     return await db.subscriptions.find_one(
         {"barn_id": barn_id, "stripe_subscription_id": {"$ne": subscription_id},
-         "status": {"$in": ["past_due", "unpaid"]}, "dunning_stage": {"$in": list(_STAGE_ORDER[1:])}},
+         "status": {"$in": ["past_due", "unpaid", *sorted(_ENDED_STATUSES)]},
+         "dunning_stage": {"$in": list(_STAGE_ORDER[1:])}},
         {"_id": 0, "stripe_subscription_id": 1}) is not None
+
+
+def _invoice_item_ids(invoice: Dict[str, Any]) -> set:
+    """The invoice items billed on an invoice, under either API shape (``line.invoice_item`` before basil,
+    ``line.parent.invoice_item_details.invoice_item`` from basil on)."""
+    ids = set()
+    for line in ((invoice.get("lines") or {}).get("data") or []):
+        if not isinstance(line, dict):
+            continue
+        item = line.get("invoice_item") or (((line.get("parent") or {}).get("invoice_item_details") or {})
+                                            .get("invoice_item"))
+        if isinstance(item, dict):
+            item = item.get("id")
+        if item:
+            ids.add(item)
+    return ids
+
+
+async def record_invoice_paid(db, invoice: Dict[str, Any], *, subscription_id: Optional[str],
+                              now: Optional[datetime] = None) -> None:
+    """The payoff path for a subscription that ended still owing (#960, lead ruling 2 Nov). Stripe keeps a
+    cancelled subscription's open invoices payable (their automatic collection pauses); paying one records
+    the balance as paid. The reinstatement fee is a pending invoice item on the customer, billed on their
+    next invoice (usually a new subscription's first): seeing it on a paid invoice records the fee as paid.
+    When both are paid, that subscription's dunning ends and its barn is lifted if the subscription now
+    holding the barn is active and nothing else is owed."""
+    now_iso = (now or datetime.now(timezone.utc)).isoformat()
+    settle = set()
+    items = _invoice_item_ids(invoice)
+    if items:
+        for row in await db.subscriptions.find({"dunning_fee_invoice_item_id": {"$in": sorted(items)}},
+                                               {"_id": 0, "stripe_subscription_id": 1}).to_list(20):
+            await db.subscriptions.update_one({"stripe_subscription_id": row["stripe_subscription_id"]},
+                                              {"$set": {"dunning_fee_paid_at": now_iso}})
+            settle.add(row["stripe_subscription_id"])
+    if subscription_id:
+        sub = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
+        if (sub and (sub.get("status") or "").lower() in _ENDED_STATUSES
+                and (sub.get("dunning_stage") or STAGE_NONE) != STAGE_NONE):
+            await db.subscriptions.update_one({"stripe_subscription_id": subscription_id},
+                                              {"$set": {"dunning_balance_paid_at": now_iso}})
+            settle.add(subscription_id)
+    for ended in sorted(settle):
+        await _settle_ended(db, ended, now_iso)
+
+
+async def _settle_ended(db, subscription_id: str, now_iso: str) -> None:
+    sub = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0})
+    if (not sub or (sub.get("status") or "").lower() not in _ENDED_STATUSES
+            or (sub.get("dunning_stage") or STAGE_NONE) == STAGE_NONE):
+        return
+    # A fee that was never billed (no invoice item: no Stripe customer then) cannot be paid; it does not hold.
+    fee_due = bool(sub.get("dunning_fee_invoice_item_id")) and not sub.get("dunning_fee_paid_at")
+    if not sub.get("dunning_balance_paid_at") or fee_due:
+        return
+    await db.subscriptions.update_one({"stripe_subscription_id": subscription_id}, {"$set": {
+        "dunning_stage": STAGE_NONE, "dunning_read_only": False, "dunning_restored_at": now_iso}})
+    await _relift_barn(db, sub.get("barn_id"), settled=sub, settled_id=subscription_id)
+
+
+async def _relift_barn(db, barn_id: Optional[str], *, settled: Dict[str, Any], settled_id: str) -> None:
+    """After a debt is settled: lift the barn if nothing else is owed and either the subscription it points
+    at now is active (a re-subscribe; checked here, whatever order the webhooks arrived in) or the settled
+    subscription itself still holds it (paid off, not re-subscribed: the past-due state goes)."""
+    from core.billing_workspace import subscription_holds_barn
+    if not barn_id:
+        return
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1}) or {}
+    pointer = barn.get("subscription_id")
+    holder = pointer and await db.subscriptions.find_one({"stripe_subscription_id": pointer, "barn_id": barn_id},
+                                                         {"_id": 0})
+    if holder and (holder.get("status") or "").lower() in _RECOVERED_STATUSES:
+        owner, owner_id = holder, pointer
+    elif await subscription_holds_barn(db, barn_id, (settled.get("id"), settled_id)):
+        owner, owner_id = settled, settled_id
+    else:
+        return
+    if await _still_owed_elsewhere(db, barn_id, owner_id):
+        return
+    if await _lift_read_only(db, owner, owner_id, barn_id, paid=True):
+        await db.subscriptions.update_one({"stripe_subscription_id": owner_id},
+                                          {"$addToSet": {"pending_emails": "dunning_restored"}})
 
 
 async def _barn_now_paid(db, barn_id: Optional[str], sub: Dict[str, Any], subscription_id: str) -> bool:
@@ -302,11 +387,8 @@ async def sync_dunning_state(
         # Any other status (canceled, unpaid, incomplete_expired, ...) is
         # someone else's transition to own (cancellation flows already
         # handle it) — dunning neither starts nor advances here.
-        if status in _ENDED_STATUSES and (old_stage != STAGE_NONE or sub.get("dunning_read_only")):
-            # An ended subscription no longer holds its barn read-only ("unpaid" is still unpaid: kept).
-            # Only one that was itself past due lifts anything: a subscription that never paid (a
-            # re-subscribe left incomplete_expired) must not clear the barn of another still past due.
-            await _lift_read_only(db, sub, subscription_id, barn_id)
+        # A subscription that ends while past due still owes (lead ruling, 2 Nov: cancelling is no way out
+        # of a debt), so its barn stays as it is until the balance and fee are paid (record_invoice_paid).
         return {"changed": False, "old_stage": old_stage, "new_stage": old_stage}
 
     dunning_started_at = sub.get("dunning_started_at")

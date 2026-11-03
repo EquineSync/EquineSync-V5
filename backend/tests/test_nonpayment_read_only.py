@@ -206,26 +206,24 @@ def test_the_allowed_list_matches_the_apps_gated_routes():
     assert {w for w in gated_writes if "export" in w[1]} <= ALLOWED_WHILE_READ_ONLY
 
 
-def test_an_ended_or_replaced_subscription_leaves_no_read_only_behind(monkeypatch):
+def test_read_only_lifts_when_the_debt_is_paid_never_by_cancelling(monkeypatch):
+    """#940 must-fix 1, as the lead ruled on #960: cancelling while past due keeps the barn read-only (the
+    debt stands); paying it lifts read-only, with or without a new subscription. "unpaid" is still unpaid."""
     monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
     _fake_stripe(monkeypatch)
-    db = _db()
-    _sync(db, 61)  # read-only and restricted
-    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled", now=START + timedelta(days=62)))
-    barn, sub = db.barns.rows[0], db.subscriptions.rows[0]
-    assert (barn["dunning_read_only"], barn["dunning_restricted"], sub["dunning_read_only"]) == (False, False, False)
-    # "unpaid" is still unpaid: nothing lifts.
-    db = _db()
-    _sync(db, 20)
-    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="unpaid", now=START + timedelta(days=21)))
+    db = _held()
+    _at(db, 0)
+    _at(db, 20)
+    _at(db, 21, "canceled")
     assert db.barns.rows[0]["dunning_read_only"] is True
-    # A new subscription for the barn (a re-subscribe) clears what the old one left, once the old one has
-    # ended (a new subscription never buys the barn out of a debt still owed: #960).
-    db.subscriptions.rows[0]["status"] = "canceled"
-    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
-    db.barns.rows[0]["subscription_id"] = "sub_new"
-    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_new", status="active", now=START + timedelta(days=22)))
-    assert db.barns.rows[0]["dunning_read_only"] is False
+    _paid(db, "sub_dunning_1")  # paid off, not re-subscribed
+    assert (db.barns.rows[0]["dunning_read_only"], db.subscriptions.rows[0]["dunning_read_only"]) == (False, False)
+    db = _held()
+    _at(db, 0)
+    _at(db, 20)
+    _at(db, 21, "unpaid")
+    _paid(db, "sub_dunning_1")  # an unpaid subscription recovers through Stripe going active, not here
+    assert db.barns.rows[0]["dunning_read_only"] is True
 
 
 def test_switched_off_an_ended_subscription_keeps_the_day_60_restriction(monkeypatch):
@@ -297,8 +295,8 @@ def _at(db, days, status="past_due", sub="sub_dunning_1"):
     return asyncio.run(dunning.sync_dunning_state(db, subscription_id=sub, status=status, now=START + timedelta(days=days)))
 
 
-def test_an_ended_or_replaced_subscription_leaves_no_past_due_banner(monkeypatch):
-    """Lead follow-up to #940: the barn's stage goes back to none on the same lifts, so the banner goes too."""
+def test_the_past_due_banner_goes_when_the_debt_is_paid(monkeypatch):
+    """#955: the barn's stage goes back to none when it is lifted; that is now when the debt is paid."""
     _fake_stripe(monkeypatch)
     for switch in ("nonpayment_read_only", ""):
         monkeypatch.setenv("FINANCE_FEATURES", switch)
@@ -307,24 +305,20 @@ def test_an_ended_or_replaced_subscription_leaves_no_past_due_banner(monkeypatch
         _at(db, 20)
         assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch  # stamped by the sync itself
         _at(db, 21, "canceled")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch  # still owed
+        _paid(db, "sub_dunning_1")
         assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE, switch
-        # "unpaid" is still unpaid: the stage stays.
+        # Re-subscribed and paid off: the banner goes; a new past-due period stamps it again; a late cancel
+        # of the old subscription changes nothing.
         db = _held()
         _at(db, 0)
-        _at(db, 21, "unpaid")
+        _at(db, 21, "canceled")
+        _resubscribe(db, 22)
         assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
-        # A new subscription replaces it: the banner goes; a new past-due period stamps it again. The old one
-        # has ended (its status written; its dunning event has not arrived yet).
-        db = _held()
-        _at(db, 0)
-        db.subscriptions.rows[0]["status"] = "canceled"
-        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
-        db.barns.rows[0]["subscription_id"] = "sub_new"
-        _at(db, 22, "active", sub="sub_new")
+        _paid(db, "sub_dunning_1")
         assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE, switch
         _at(db, 40, sub="sub_new")
         assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
-        # The old subscription's cancel arriving late, while the new one holds the barn, changes nothing.
         _at(db, 41, "canceled")
         assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
 
@@ -356,47 +350,153 @@ def test_a_barn_pointing_at_another_subscription_is_not_lifted(monkeypatch):
     assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_RESTRICTED, True, True)
 
 
-def test_a_restricted_barn_keeps_its_stage_while_switched_off(monkeypatch):
-    _fake_stripe(monkeypatch)
-    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
-    db = _held()
-    _at(db, 0)
-    _at(db, 61)  # restricted and read-only while switched on
-    monkeypatch.setenv("FINANCE_FEATURES", "")
-    _at(db, 62, "canceled")
-    barn = db.barns.rows[0]
-    # The day-60 restriction stays (switched off), with the stage that explains it; the leftover
-    # read-only flag is cleared.
-    assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_RESTRICTED, True, False)
-    # Switched on, the restricted barn is lifted completely.
-    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
-    db = _held()
-    _at(db, 0)
-    _at(db, 61)
-    _at(db, 62, "canceled")
-    barn = db.barns.rows[0]
-    assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_NONE, False, False)
-
-
-def test_a_restricted_barn_that_re_subscribes_is_lifted_whatever_the_switch(monkeypatch):
-    """Lead (2 Nov, found in #955's review; live in production): a day-60 restricted barn that cancels and
-    re-subscribes is paying again, so the new subscription lifts the block, the banner and read-only."""
+def test_cancelling_a_restricted_barn_lifts_nothing_whatever_the_switch(monkeypatch):
     _fake_stripe(monkeypatch)
     for switch in ("", "nonpayment_read_only"):
         monkeypatch.setenv("FINANCE_FEATURES", switch)
         db = _held()
         _at(db, 0)
         _at(db, 61)
-        assert db.barns.rows[0]["dunning_restricted"] is True, switch
         _at(db, 62, "canceled")
-        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
-        db.barns.rows[0]["subscription_id"] = "sub_new"
-        _at(db, 63, "active", sub="sub_new")
         barn = db.barns.rows[0]
-        assert (barn["dunning_restricted"], barn.get("dunning_read_only", False), barn["dunning_stage"]) == (
-            False, False, dunning.STAGE_NONE), switch
-        blocked = _client(STAFF, {**barn, "id": "barn-1"})
-        assert blocked.get("/api/records").status_code == 200 and blocked.post("/api/records").status_code == 200, switch
+        assert (barn["dunning_stage"], barn["dunning_restricted"]) == (dunning.STAGE_RESTRICTED, True), switch
+        _paid(db, "sub_dunning_1")
+        barn = db.barns.rows[0]
+        assert (barn["dunning_stage"], barn["dunning_restricted"], barn.get("dunning_read_only", False)) == (
+            dunning.STAGE_NONE, False, False), switch
+
+
+def _restricted_with_fee(db):
+    _at(db, 0)
+    _at(db, 46)  # the $50 reinstatement fee is billed as a pending invoice item
+    _at(db, 61)
+    return db.subscriptions.rows[0].get("dunning_fee_invoice_item_id")
+
+
+def _paid(db, subscription_id, *items):
+    """invoice.paid for an invoice of ``subscription_id`` carrying these invoice items (basil line shape)."""
+    lines = [{"parent": {"invoice_item_details": {"invoice_item": item}}} for item in items]
+    asyncio.run(dunning.record_invoice_paid(db, {"lines": {"data": lines}}, subscription_id=subscription_id))
+
+
+def _resubscribe(db, days=63):
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
+    db.barns.rows[0]["subscription_id"] = "sub_new"
+    _at(db, days, "active", sub="sub_new")
+
+
+def test_a_restricted_barn_that_re_subscribes_is_lifted_once_its_old_debt_is_paid(monkeypatch):
+    """Lead (2 Nov, found in #955's review; live in production): a day-60 restricted barn that cancelled
+    and re-subscribed stayed blocked for good. Lead ruling: it is lifted when the old balance and the $50
+    fee are paid (the fee rides on the new subscription's first invoice), in either order, whatever the
+    switch; a new subscription alone never lifts it."""
+    _fake_stripe(monkeypatch)
+    for switch in ("", "nonpayment_read_only"):
+        for order in ("fee first", "balance first"):
+            monkeypatch.setenv("FINANCE_FEATURES", switch)
+            db = _held()
+            fee = _restricted_with_fee(db)
+            assert fee, "the fee's invoice item is recorded"
+            _at(db, 62, "canceled")
+            _resubscribe(db)
+            assert db.barns.rows[0]["dunning_restricted"] is True, (switch, order)  # cancelling first is no way out
+            steps = [lambda: _paid(db, "sub_new", fee), lambda: _paid(db, "sub_dunning_1")]
+            steps[0 if order == "fee first" else 1]()
+            assert db.barns.rows[0]["dunning_restricted"] is True, (switch, order)  # half paid: still blocked
+            steps[1 if order == "fee first" else 0]()
+            barn = db.barns.rows[0]
+            assert (barn["dunning_restricted"], barn.get("dunning_read_only", False), barn["dunning_stage"]) == (
+                False, False, dunning.STAGE_NONE), (switch, order)
+            assert db.subscriptions.rows[0]["dunning_stage"] == dunning.STAGE_NONE
+            client = _client(STAFF, {**barn, "id": "barn-1"})
+            assert client.get("/api/records").status_code == 200 and client.post("/api/records").status_code == 200
+
+
+def test_a_new_subscription_arriving_before_the_old_ones_cancel_lifts_only_at_payoff(monkeypatch):
+    """Webhook order (lead): the new subscription's active event lands before the old one's cancel."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    fee = _restricted_with_fee(db)
+    _resubscribe(db, 62)  # the old one is still past due
+    _at(db, 63, "canceled")  # then it ends, still owing
+    assert db.barns.rows[0]["dunning_restricted"] is True
+    _paid(db, "sub_dunning_1")
+    _paid(db, "sub_new", fee)
+    assert db.barns.rows[0]["dunning_restricted"] is False  # the barn's current holder re-checked at payoff
+
+
+def test_a_fee_never_billed_does_not_hold_the_barn(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    monkeypatch.setattr("core.dunning._assess_reinstatement_fee", lambda *a, **k: _none())
+    db = _held()
+    assert not _restricted_with_fee(db)
+    _at(db, 62, "canceled")
+    _resubscribe(db)
+    _paid(db, "sub_dunning_1")
+    assert db.barns.rows[0]["dunning_restricted"] is False
+
+
+async def _none():
+    return None
+
+
+def test_paying_off_one_old_debt_does_not_lift_a_barn_still_owing_another(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    fee = _restricted_with_fee(db)
+    _at(db, 62, "canceled")
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_older", status="canceled",
+                                          dunning_stage=dunning.STAGE_WARNING))  # an earlier plan, still owing
+    _resubscribe(db)
+    _paid(db, "sub_new", fee)
+    _paid(db, "sub_dunning_1")
+    assert db.subscriptions.rows[0]["dunning_stage"] == dunning.STAGE_NONE  # that debt is settled ...
+    assert db.barns.rows[0]["dunning_restricted"] is True  # ... the other is not
+    _paid(db, "sub_older")
+    assert db.barns.rows[0]["dunning_restricted"] is False
+
+
+def test_an_invoice_paid_before_the_cancel_does_not_count_as_the_balance(monkeypatch):
+    """A past-due subscription with several open invoices pays one, then is cancelled still owing the rest:
+    only a payment after it ended is the payoff, so the fee alone does not lift the barn."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    fee = _restricted_with_fee(db)
+    _paid(db, "sub_dunning_1")  # still past due afterwards
+    _at(db, 62, "canceled")
+    _resubscribe(db)
+    _paid(db, "sub_new", fee)
+    assert "dunning_balance_paid_at" not in db.subscriptions.rows[0]
+    assert db.barns.rows[0]["dunning_restricted"] is True
+
+
+def test_the_invoice_paid_webhook_is_the_payoff_path(monkeypatch):
+    from routes import subscriptions_webhook_handlers as handlers
+
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+
+    async def barn(db, obj):
+        return "barn-dunning-1"
+
+    async def upsert(db, obj, barn_id, extra_set=None):
+        return obj["id"]
+
+    monkeypatch.setattr(handlers, "_resolve_invoice_barn", barn)
+    monkeypatch.setattr(handlers, "_upsert_subscription_invoice", upsert)
+    db = _held()
+    fee = _restricted_with_fee(db)
+    _at(db, 62, "canceled")
+    _resubscribe(db)
+    for iid, sub, lines in (("in_old", "sub_dunning_1", []),
+                            ("in_new", "sub_new", [{"parent": {"invoice_item_details": {"invoice_item": fee}}}])):
+        event = {"data": {"object": {"id": iid, "amount_paid": 0, "lines": {"data": lines},
+                                     "parent": {"subscription_details": {"subscription": sub}}}}}
+        asyncio.run(handlers._h_invoice_paid(db, event))
+    assert db.barns.rows[0]["dunning_restricted"] is False
 
 
 def test_switched_off_a_new_subscription_that_does_not_hold_the_barn_lifts_nothing(monkeypatch):
@@ -435,12 +535,13 @@ def test_a_re_subscribe_that_lifts_the_block_says_so(monkeypatch):
     monkeypatch.setenv("FINANCE_FEATURES", "")
     _fake_stripe(monkeypatch)
     db = _held()
-    _at(db, 0)
-    _at(db, 61)
+    fee = _restricted_with_fee(db)
     _at(db, 62, "canceled")
-    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
-    db.barns.rows[0]["subscription_id"] = "sub_new"
-    _at(db, 63, "active", sub="sub_new")
+    _resubscribe(db)
+    _paid(db, "sub_new", fee)
+    _paid(db, "sub_dunning_1")
     assert "dunning_restored" in db.subscriptions.rows[1]["pending_emails"]
-    _at(db, 64, "active", sub="sub_new")  # nothing more to lift: no second email
-    assert db.subscriptions.rows[1]["pending_emails"].count("dunning_restored") == 1
+    db.subscriptions.rows[1]["pending_emails"] = []  # the email went out
+    _at(db, 64, "active", sub="sub_new")  # nothing left to lift: no second email
+    _paid(db, "sub_dunning_1")
+    assert "dunning_restored" not in db.subscriptions.rows[1]["pending_emails"]
