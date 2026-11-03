@@ -395,6 +395,25 @@ def test_a_lesson_completion_or_life_fact_bump_does_not_change_the_horse_hash_bu
     assert bundle.editors.hay_horse_source_version({**bumped,'life_status':'retired'})!=before
 
 
+def test_a_board_move_claim_and_release_do_not_change_the_horse_hash_but_the_board_it_records_does(bundle):
+    # Finance claims the horse row with board_move_command while it records a board move or a board charge, and
+    # clears it (None) when done: claimed, released or never set, a pending hay assignment is not held by it.
+    horse={'_id':'physical-a','id':'horse-a','name':'Bella','board_item_id':'item-1','board_level':'Full board',
+           'board_since':'2026-10-01'}
+    before=bundle.editors.hay_horse_source_version(horse)
+    claim={'id':'move-1','actor_id':'mgr','state':'pending','intent':{'to_item_id':'item-2','proration_cents':1250,
+           'recurring_charge_id':'rc-1','effective_date':'2026-11-15'}}
+    assert bundle.editors.hay_horse_source_version({**horse,'board_move_command':claim})==before
+    assert bundle.editors.hay_horse_source_version({**horse,'board_move_command':None})==before
+    charge_claim={'id':'c-1','actor_id':'mgr','kind':'create_charge','recurring_charge_id':'rc-2'}
+    assert bundle.editors.hay_horse_source_version({**horse,'board_move_command':charge_claim})==before
+    # The move's lasting result is a real change to the horse.
+    moved={**horse,'board_item_id':'item-2','board_level':'Pasture board','board_since':'2026-11-15'}
+    assert bundle.editors.hay_horse_source_version({**moved,'board_move_command':None})!=before
+    for field, value in (('board_item_id','item-2'),('board_level','Pasture board'),('board_since','2026-11-15')):
+        assert bundle.editors.hay_horse_source_version({**horse,field:value})!=before, field
+
+
 def test_readiness_and_route_remain_unbound_without_any_storage(bundle):
     for f in [lambda:bundle.care.require_w1_readiness(object()),lambda:bundle.route.build_w1_router(db=object(),get_current_user=unavailable)]:
         with pytest.raises(bundle.care.CareAssignmentHeld,match='not_activated'):f()
