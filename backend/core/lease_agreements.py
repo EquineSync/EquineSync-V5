@@ -90,7 +90,7 @@ async def confirm(db, user: Dict[str, Any], horse: Dict[str, Any], grant_row: Di
         raise HTTPException(404, "Signed copy not found")
     agreement = grant_row.get("agreement") or {}
     if row.get("status") == STATUS_UPLOADED and agreement.get("document_id") == copy_id:
-        return {"copy": safe_copy(row), "grant": grants.view(grant_row)}  # already done
+        return {"copy": safe_copy(row), "grant": grants.view(grant_row), "started_now": False}  # already done
     require_awaiting(grant_row)
     if row.get("status") == STATUS_PENDING:
         if byte_size is not None and int(byte_size) != int(row.get("byte_size") or 0):
@@ -113,9 +113,9 @@ async def confirm(db, user: Dict[str, Any], horse: Dict[str, Any], grant_row: Di
         # A confirm alongside this one may have started the lease with this same copy: that is success, not a conflict.
         latest = await db[grants.COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0}) or {}
         if (latest.get("agreement") or {}).get("document_id") == copy_id:
-            return {"copy": safe_copy(row), "grant": grants.view(latest)}
+            return {"copy": safe_copy(row), "grant": grants.view(latest), "started_now": False}
         raise HTTPException(409, str(exc)) from exc
-    return {"copy": safe_copy(row), "grant": grants.view(started)}
+    return {"copy": safe_copy(row), "grant": grants.view(started), "started_now": True}
 
 
 def may_read(user: Dict[str, Any], horse: Dict[str, Any], grant_row: Dict[str, Any], *, owner: bool) -> bool:

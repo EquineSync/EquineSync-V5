@@ -299,8 +299,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         result = await lease_agreements.confirm(db, user, horse, row, copy_id, byte_size=body.byte_size,
                                                 request=request)
         started = result["grant"]
-        if started.get("status") == grants.STATUS_ACTIVE and row.get("status") != grants.STATUS_ACTIVE \
-                and started.get("grantee_user_id"):
+        # Only the confirm that started the lease tells the lessee; one that lost a race to it says nothing.
+        if result.get("started_now") and started.get("status") == grants.STATUS_ACTIVE and started.get("grantee_user_id"):
             await hlc_notices.notify_grant(
                 db, horse=horse, collection=grants.COLLECTION, user_ids=[started["grantee_user_id"]], result=started,
                 event_type="leasee_grant.agreement_in_effect", category="leasee_access",

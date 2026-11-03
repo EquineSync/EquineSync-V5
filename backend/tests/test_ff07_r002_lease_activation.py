@@ -230,3 +230,22 @@ def test_management_who_also_owns_the_horse_may_mark_the_agreement(agreement_on)
     listing = fd08t._client(db, owner_manager).get("/api/horses/h-bella/leasee-grants").json()
     assert listing["viewer_role"] == "owner" and listing["can_mark_agreement"] is True
     assert fd08t._client(db, OWNER).get("/api/horses/h-bella/leasee-grants").json()["can_mark_agreement"] is False
+
+
+def test_a_cancelled_lease_no_longer_reads_as_awaiting_and_a_lost_race_sends_no_second_notice(agreement_on, storage):
+    from core import lease_agreements
+    db = fd08t._db()
+    gone = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    fd08t._client(db, OWNER).post(f"/api/horses/h-bella/leasee-grants/{gone}/revoke", json={"reason": "fell through"})
+    items = {g["id"]: g for g in fd08t._client(db, OWNER).get("/api/horses/h-bella/leasee-grants").json()["items"]}
+    assert items[gone]["status"] == "revoked" and items[gone]["awaiting_agreement"] is False
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    stale = dict(fd08t._grant_row(db, gid))
+    done = _signed_copy(db, MANAGER, gid).json()
+    copy_id = done["grant"]["agreement"]["document_id"]
+    assert done["started_now"] is True
+    late = asyncio.run(lease_agreements.confirm(db, dict(MANAGER), fd08t._horse(db), stale, copy_id))
+    assert late["started_now"] is False
+    started = [n for n in db.notifications.rows if n.get("user_id") == "lessee-1"
+               and "has started" in (n.get("title") or "")]
+    assert len(started) == 1

@@ -404,9 +404,10 @@ def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any
         "granted_by_role", "scope", "starts_at", "ends_at", "note", "created_at", "updated_at", "activated_at",
         "revoked_at", "revoked_by_user_id", "revoke_reason", "history", "lease_terms")}
     out["lease_terms_version"] = grant.get("lease_terms_version") or 0
-    out["awaiting_agreement"] = bool(grant.get("awaiting_agreement"))
     out["agreement"] = agreement_view(grant.get("agreement"))
     out["status"] = effective_status(grant, now)
+    # Only a lease still pending awaits its agreement; a revoked one keeps the flag but no longer waits.
+    out["awaiting_agreement"] = bool(grant.get("awaiting_agreement")) and out["status"] == STATUS_PENDING
     return out
 
 
