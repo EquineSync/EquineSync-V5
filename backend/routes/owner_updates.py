@@ -198,8 +198,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 kept = {id(r) for r in await readers.visible_to_minor(db, own, author_field="author_user_id", kind="care",
                                                                      barn_id=user.get("barn_id"))}
                 rows = [r for r in rows if r.get("horse_id") in guarded or id(r) in kept]
-            return [readers.for_child(r, guarded[r["horse_id"]][1], "body") if r.get("horse_id") in guarded else r
-                    for r in rows]
+            return [readers.for_child(r, guarded[r["horse_id"]], "body") if r.get("horse_id") in guarded
+                    else readers.owner_view(r) for r in rows]
 
         # Staff view: barn-scoped full read (reuses the create capability set in
         # 7A; a dedicated read capability can be split out later if needed).
@@ -249,11 +249,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # Generic 404 — never leak the existence of an internal/draft note.
             raise HTTPException(404, "Owner update not found")
         if hid in guarded:
-            return readers.for_child(doc, guarded[hid][1], "body")
+            return readers.for_child(doc, guarded[hid], "body")
         if readers.in_effect() and await readers.is_minor_reader(db, user) and not await readers.visible_to_minor(
                 db, [doc], author_field="author_user_id", kind="care", barn_id=doc.get("barn_id")):
             raise HTTPException(404, "Owner update not found")
-        return doc
+        return readers.owner_view(doc)
 
     # ---------------- Edit (draft only) ----------------
 

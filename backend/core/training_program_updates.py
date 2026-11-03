@@ -190,17 +190,18 @@ async def owner_updates(db, user, horse_id: str) -> Dict[str, Any]:
     horse = await tp._horse(db, user, horse_id)
     staff = te.is_staff(user)
     owner = tp._is_owner(user, horse)
-    child = None
+    wards = []
     if not staff and not owner:
-        guarded = (await readers.guardian_horses(db, user)).get(horse["id"])   # empty with C47 off
-        if not guarded or guarded[0] not in tp.owner_ids_of(horse):
+        owners = tp.owner_ids_of(horse)
+        wards = [w for w in (await readers.guardian_horses(db, user, care=False)).get(horse["id"], []) if w[0] in owners]
+        if not wards:   # always, with C47 off
             raise HTTPException(404, "Horse not found")
-        child = guarded
     query = {"barn_id": horse["barn_id"], "horse_id": horse["id"]}
-    if not staff:  # current revisions only, and only those published to this owner (or the guardian's child)
-        query.update({"superseded_by": None, "audience_user_ids": child[0] if child else user.get("id")})
+    if not staff:  # current revisions only, and only those published to this owner (or the guardian's children)
+        query.update({"superseded_by": None,
+                      "audience_user_ids": {"$in": [uid for uid, _name in wards]} if wards else user.get("id")})
     rows = await db[UPDATES].find(query, {"_id": 0}).sort([("date", -1), ("revision", -1), ("id", 1)]).to_list(200)
-    if not staff and not child and readers.in_effect() and await readers.is_minor_reader(db, user):
+    if not staff and not wards and readers.in_effect() and await readers.is_minor_reader(db, user):
         rows = await readers.visible_to_minor(db, rows, author_field="published_by_user_id", kind="training",
                                               barn_id=horse["barn_id"])
     sessions = {w["id"]: w for w in await db[_work().WORK].find(
@@ -210,8 +211,8 @@ async def owner_updates(db, user, horse_id: str) -> Dict[str, Any]:
         brief = ((sessions.get(r["work_id"]) or {}).get("completion") or {}).get("brief_update") or {}
         return r.get("superseded_by") is None and (brief.get("stale") is True or brief.get("decided_at") != r.get("brief_decided_at"))
     items = [update_view(r, staff=staff, changed_since=changed(r)) for r in rows]
-    if child:
-        items = [readers.for_child(i, child[1], "text") for i in items]
+    if wards:
+        items = [readers.for_child(i, wards, "text") for i in items]
     return {"horse_id": horse["id"], "items": items}
 
 

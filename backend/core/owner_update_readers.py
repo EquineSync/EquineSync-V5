@@ -5,10 +5,13 @@ rulings 3 Nov 2026). Behind ``COMMS_FEATURES=minor_sender_policy``: with it off,
   scope, reads that horse's published owner-facing care updates and the training updates published to the minor.
   These are the rows messaging uses: core.minor_communication.resolve_minor_recipients, then
   care_item_instructions.guardian_stands_for_minor. Their view names the child, first name only ("For Tia: ...").
+  A guardian never reads more than the child could: care updates only for a minor whose own role is horse_owner
+  (the care owner view's rule), training updates only for a minor who owns the horse.
 - **A minor does not read an ineligible author.** A minor reader (13 to 17, under 13 or unknown age, as the
   recipient rules class them) does not read an update whose author may not message minors
   (core.minor_sender_policy.eligible_to_message_minors).
-  - The answer is stamped on the update at publish (``author_may_reach_minors``).
+  - The answer is stamped on the update at publish (``author_may_reach_minors``: the owner-update publish and
+    approve routes, a care-plan change told to owners, a training update). Owners and guardians never see it.
   - An older update with no stamp is decided at read time from the author's current standing, once per author
     per request. A missing stamp is never taken as eligible.
   - Each read that hides any leaves one ids-free audit row with the count, so the switch-on read can size it.
@@ -112,9 +115,11 @@ async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
     return out
 
 
-async def guardian_horses(db, reader: Dict[str, Any]) -> Dict[str, Tuple[str, str]]:
-    """Horses in the reader's barn owned by (or leased to) a minor they stand for: horse id -> (minor id, first
-    name). Empty with C47 off."""
+async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> Dict[str, List[Tuple[str, str]]]:
+    """Horses in the reader's barn whose owner (or, for care, lessee) is a minor they stand for: horse id ->
+    [(minor id, first name)], every such minor. A guardian never reads more than the child could: for care updates,
+    whose owner view is a horse_owner's, only a minor whose own role is horse_owner counts; training updates go to
+    owners only (core.training_programs.owner_ids_of), so leases do not count there. Empty with C47 off."""
     if not in_effect():
         return {}
     minors = await guardian_minors(db, reader)
@@ -122,26 +127,38 @@ async def guardian_horses(db, reader: Dict[str, Any]) -> Dict[str, Tuple[str, st
         return {}
     from core import leasee_grants as fd08
     from core.tenancy import barn_filter
-    ids = sorted(minors)
+    ids: List[str] = []
     leased: Dict[str, List[str]] = {}
-    for uid in ids:
+    for uid in sorted(minors):
         minor_user = await db.users.find_one({"id": uid}, {"_id": 0})
-        leased[uid] = await fd08.leased_horse_ids(db, minor_user) if minor_user else []
+        if not minor_user or (care and str(minor_user.get("role") or "").strip().lower() != "horse_owner"):
+            continue
+        ids.append(uid)
+        leased[uid] = await fd08.leased_horse_ids(db, minor_user) if care else []
+    if not ids:
+        return {}
     clauses: List[Dict[str, Any]] = [{f: {"$in": ids}} for f in fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS]
     every_leased = sorted({h for hs in leased.values() for h in hs})
     if every_leased:
         clauses.append(fd08.lessee_ids_clause(every_leased))
     horses = await db.horses.find(barn_filter(reader, {"$or": clauses}), {"_id": 0}).to_list(500)
-    out: Dict[str, Tuple[str, str]] = {}
+    out: Dict[str, List[Tuple[str, str]]] = {}
     for horse in horses:
         owners = {horse.get(f) for f in fd08.OWNER_FIELDS} | {v for f in fd08.OWNER_LIST_FIELDS for v in horse.get(f) or []}
-        for uid in ids:
-            if uid in owners or horse["id"] in leased[uid]:
-                out[horse["id"]] = (uid, minors[uid])
-                break
+        wards = [(uid, minors[uid]) for uid in ids if uid in owners or horse["id"] in leased[uid]]
+        if wards:
+            out[horse["id"]] = wards
     return out
 
 
-def for_child(doc: Dict[str, Any], name: str, field: str) -> Dict[str, Any]:
-    """A guardian's view of an update: the child named, first name only."""
-    return {**doc, "for_child": name, field: f"For {name}: {doc.get(field) or ''}"}
+def owner_view(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """An update as an owner or guardian reads it: without the stamp (whether an author may message minors is
+    not theirs to see)."""
+    return {k: v for k, v in doc.items() if k != STAMP}
+
+
+def for_child(doc: Dict[str, Any], wards: List[Tuple[str, str]], field: str) -> Dict[str, Any]:
+    """A guardian's view of an update: the child (or children) named, first name only."""
+    names = [name for _uid, name in wards]
+    label = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return {**owner_view(doc), "for_child": label, field: f"For {label}: {doc.get(field) or ''}"}
