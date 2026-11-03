@@ -1169,9 +1169,37 @@ async def ensure_guardian_minor_safeguarding_indexes(db) -> None:
     await _ensure_lookup_index(db.users, "student_profile_id", "users_student_profile_id")
     for field in ("id", "user_id", "owner_user_id", "linked_user_id", "user_ids"):
         await _ensure_lookup_index(db.owners, field, f"owners_{field}")
+    # A young rider's own rider profile and their guardian's minor-rider intake, read by owner when names are withheld
+    # (core/ai_minor_names). These are core/recovery_profiles SPECS role_profile_rider and role_profile_guardian.
+    await _ensure_recovery_owner_index(db.rider_profiles, "user_id")
+    await _ensure_recovery_owner_index(db.guardian_minor_rider_profiles, "guardian_user_id")
 
 
 _INDEX_EXISTS_CODES = {85, 86}  # IndexOptionsConflict, IndexKeySpecsConflict
+_DUPLICATE_KEY = 11000
+
+
+async def _ensure_recovery_owner_index(collection, owner_key: str) -> None:
+    """The one-profile-per-owner index the profile save path makes on its first save (core/recovery_profiles.py),
+    made here at startup with the same key, options and name, so each call is a no-op for the other. A different
+    index on the owner key would make that save path's unique create_index fail. Nothing here stops startup: an
+    equivalent index, a name taken by another index, or legacy duplicate profiles (which the save path already
+    refuses) is logged, and the lookup is then served by that index or stays unindexed."""
+    import logging
+    from pymongo.errors import OperationFailure
+    try:
+        await collection.create_index([(owner_key, 1)], unique=True, name="recovery_profile_owner")
+    except OperationFailure as exc:
+        log = logging.getLogger(__name__)
+        code = getattr(exc, "code", None)
+        if code in _INDEX_EXISTS_CODES:
+            log.info("recovery_profile_owner on %s.%s: an index on that key or name already exists (code %s)",
+                     collection.name, owner_key, code)
+        elif code == _DUPLICATE_KEY:
+            log.error("recovery_profile_owner on %s.%s not created: duplicate profiles for one owner; the lookup is "
+                      "unindexed until they are merged", collection.name, owner_key)
+        else:
+            raise
 
 
 async def _ensure_lookup_index(collection, field: str, name: str) -> None:
