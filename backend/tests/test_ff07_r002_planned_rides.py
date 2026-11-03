@@ -54,7 +54,11 @@ def _env(monkeypatch):
 async def _seed(db, terms=TERMS):
     await db.users.insert_many([dict(u) for u in (OWNER, LESSEE, MANAGER, STRANGER)])
     await db.horses.insert_one(dict(HORSE))
-    await db.barns.insert_one({"id": BARN, "name": "Barn", "timezone": "UTC"})
+    # These tests book relative to now, and an overlap is only checked inside one barn day: a booking that crosses
+    # barn midnight comes back "unknown", not refused. So the barn's clock is set so that now is around midday there,
+    # at whatever hour this runs (Etc/GMT-N is N hours ahead of UTC), as test_lesson_planned_ride_busy does.
+    ahead = 12 - datetime.now(timezone.utc).hour
+    await db.barns.insert_one({"id": BARN, "name": "Barn", "timezone": f"Etc/GMT{-ahead:+d}"})
     grant = lg.new_grant(horse=HORSE, grantor=OWNER, grantor_kind="owner", grantee_user_id="lessee-1",
                          grantee_email=LESSEE["email"], ends_at=None, note=None, now=lg.now_utc())
     grant["lease_terms_v2"] = terms
