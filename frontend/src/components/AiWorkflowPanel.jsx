@@ -20,6 +20,8 @@ const list = (value) => Array.isArray(value) ? value : [];
 const fieldValue = (value) => value == null ? "" : String(value);
 const mimeFor = (file) => file.type || ({ pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", csv: "text/csv", json: "application/json" }[file.name.toLowerCase().split(".").pop()] || "text/plain");
 const button = "btn-secondary";
+const TEXT_INPUTS = new Set(["text", "search", "email", "number", "tel", "url", "password", "date"]);
+const typingIn = (el) => Boolean(el && (el.isContentEditable || ["TEXTAREA", "SELECT"].includes(el.tagName) || (el.tagName === "INPUT" && TEXT_INPUTS.has(el.type || "text"))));
 const input = "input w-full border rounded p-2";
 
 function Cleanup({ cleanup }) {
@@ -49,7 +51,11 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const [selectedUnitIds, setSelected] = useState([]);
   const [attempts, setAttempts] = useState({});
   const [busy, setBusy] = useState({});
-  const [message, setMessage] = useState("");
+  // Each message carries a sequence number, so the same text set again (a retried receipt check,
+  // a repeated validation) still re-announces and moves focus.
+  const [notice, setNotice] = useState({ text: "", seq: 0 });
+  const message = notice.text;
+  const setMessage = (text) => setNotice((old) => ({ text, seq: old.seq + 1 }));
   const [checked, setChecked] = useState(false);
   const [review, setReview] = useState(null);
   const [locked, setLocked] = useState(false);
@@ -66,7 +72,12 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const messageRef = useRef(null);
   const reviewHeadingRef = useRef(null);
   const reviewButtonRef = useRef(null);
-  useEffect(() => { if (message) messageRef.current?.focus(); }, [message]);
+  const itemsHeadingRef = useRef(null);
+  useEffect(() => {
+    // Never out of a field the person is typing in: a late result must not close a phone's keyboard.
+    if (!message || typingIn(document.activeElement)) return;
+    messageRef.current?.focus();
+  }, [notice]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (review) reviewHeadingRef.current?.focus(); }, [review]);
   const snapshot = useMemo(() => ({ workflowId: workflowId || null, title, sources, edits, selectedUnitIds, attempts }), [workflowId, title, sources, edits, selectedUnitIds, attempts]);
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
@@ -283,7 +294,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   return <div className="mt-4 space-y-4" aria-label="Workflow editor">
     <RecoveryStatus recovery={recovery} />
     <div className="flex gap-2 flex-wrap"><button className={button} onClick={() => recovery.guardLeave(onBack)}>Back to workflows</button>{workflowId && <button className={button} onClick={load}>Refresh workflow</button>}</div>
-    <p ref={messageRef} role="status" tabIndex={-1} className={message ? undefined : "sr-only"}>{message}</p>
+    <p ref={messageRef} role="status" tabIndex={-1} className={message ? undefined : "sr-only"}><span key={notice.seq}>{message}</span></p>
     {Object.entries(attempts).map(([slot, entry]) => <section key={slot} className="border rounded p-3" aria-label={`Pending ${human(entry.action)} request`}>
       <p>{human(entry.action)} request retained. Check its recorded outcome before any replacement.</p>
       <button className={button} disabled={busy[`check:${slot}`]} onClick={() => check(slot, entry)}>Check {human(entry.action)} receipt</button>
@@ -332,7 +343,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         {source.source_type === "barn_walk" && source.job?.id && ["draft_ready", "draft_needs_manual_review"].includes(source.job.status) && <BarnWalkCarePanel jobId={source.job.id} />}
         {source.job && <details><summary>Private source result</summary><pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(source.job.draft_result || {}, null, 2)}</pre></details>}
       </section>; })}
-      <h4 className="font-semibold">Review individual items</h4>
+      <h4 ref={itemsHeadingRef} tabIndex={-1} className="font-semibold">Review individual items</h4>
       {!units.length && <p>No candidate items are available yet. Source failures remain visible above.</p>}
       {units.map((unit) => { const fields = fieldsFor(unit); const permitted = Boolean(LANES[unit.lane]); const editable = unit.capabilities?.can_review && permitted && !unitPending(unit); const receiptId = unit.receipt?.saved_record?.id || unit.receipt?.existing_record_id; return <section key={unit.id} aria-label={`Item ${unit.fields?.name || unit.id}`} className="border rounded p-3 space-y-2">
         <h5 className="font-semibold">{unit.fields?.name || unit.receipt?.saved_record?.name || (unit.source_removed ? "Removed source" : "Unnamed candidate")}</h5><p>{LANES[unit.lane] || "Unsupported destination — manual review required"} · {human(unit.state)}</p>
@@ -377,7 +388,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         <p>Items are applied independently. If one fails, earlier completed records remain; later items are not automatically retried.</p>
         <label><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} /> I reviewed these exact items and their destinations in the current facility.</label>
         <button className="btn-primary" disabled={!checked || pendingConfirmation || !recovery.ready} onClick={() => command("confirm", { items: review.items }, "confirm")}>Confirm selected official saves</button>
-        <button className={button} onClick={() => { clearReview(); reviewButtonRef.current?.focus(); }}>Keep reviewing</button>
+        <button className={button} onClick={() => { clearReview(); (reviewButtonRef.current?.disabled ? itemsHeadingRef : reviewButtonRef).current?.focus(); }}>Keep reviewing</button>
       </section>}
     </>}
   </div>;

@@ -228,7 +228,7 @@ test("a unit whose source was removed shows no values and cannot be reviewed or 
 test("keyboard focus follows the confirmation and outcome lines (FF-38-R014, small screens)", async () => {
   await open();
   const status = screen.getByRole("status");
-  expect(status).toBeEmptyDOMElement(); // always present, so a later message is announced
+  expect(status).toHaveTextContent(/^$/); // always present, so a later message is announced
   select("A"); const review = screen.getByText("Review selected items"); review.focus(); fireEvent.click(review);
   const region = screen.getByRole("region", { name: "Confirm selected items" });
   expect(within(region).getByText("Save only these reviewed items")).toHaveFocus();
@@ -238,4 +238,20 @@ test("keyboard focus follows the confirmation and outcome lines (FF-38-R014, sma
   fireEvent.change(within(screen.getByRole("region", { name: "Item A" })).getByLabelText("Current quantity (blank means unknown)"), { target: { value: "-bad" } });
   fireEvent.click(screen.getByText("Save private review for A"));
   expect(status).toHaveTextContent("valid nonnegative quantity"); expect(status).toHaveFocus();
+});
+test("a late outcome never takes focus out of a field being typed in, and a repeated message is announced again", async () => {
+  current = workflow({ sources: [source(), source({ id: "source2", client_id: "client2", label: "Tack room" })],
+    units: [unit("A", "needs_review"), { ...unit("B", "needs_review"), source_slot_id: "source2" }] });
+  await open();
+  const pending = deferred(); api.post.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByText("Save private review for A")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const typing = within(screen.getByRole("region", { name: "Item B" })).getByLabelText("Name"); typing.focus();
+  await act(async () => { pending.resolve(result(api.post.mock.calls[0][1], current)); });
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("recorded outcome"));
+  expect(typing).toHaveFocus();
+  fireEvent.change(within(screen.getByRole("region", { name: "Item B" })).getByLabelText("Current quantity (blank means unknown)"), { target: { value: "-bad" } });
+  const save = screen.getByText("Save private review for B");
+  save.focus(); fireEvent.click(save); expect(screen.getByRole("status")).toHaveFocus();
+  save.focus(); fireEvent.click(save); expect(screen.getByRole("status")).toHaveFocus();
+  expect(screen.getByRole("status")).toHaveTextContent("valid nonnegative quantity");
 });
