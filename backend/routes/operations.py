@@ -905,6 +905,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             requested_safety_stop=body.safety_stop,
             requested_suitability_status=body.suitability_status,
         )
+        from core import lesson_leases
+        await lesson_leases.check(db, rider=rider, horse_id=body.horse_id, start_time=body.start_time)  # C68
         await _stamp_trainer_identity(db, user, doc)
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         stamp_barn(user, doc)
@@ -1163,6 +1165,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                               or existing.get("horse_id"))
         effective_horse = substitute_horse or await _require_same_barn_horse(user, effective_horse_id)
         await _enforce_safety_stop(user=user, horse=effective_horse, rider=effective_rider)
+        if body.substitute_rider_id or body.substitute_horse_id:  # C68: a new rider or horse is asked of the lease
+            from core import lesson_leases
+            await lesson_leases.check(db, rider=effective_rider, horse_id=(effective_horse or {}).get("id"),
+                                      start_time=existing.get("start_time"))
         students = await _students_for_subjects(
             user=user,
             student_profile_id=(existing.get("student_profile_id")
@@ -1400,6 +1406,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             start, stored = parsed.astimezone(zone), start_time
         if start <= datetime.now(timezone.utc):
             return {"start_time": stored, "warnings": []}
+        from core import lesson_leases
+        await lesson_leases.check_lesson(db, existing, start_time=start)  # C68: the lease in effect at the new time
         minutes = duration_min if isinstance(duration_min, int) and not isinstance(duration_min, bool) and duration_min > 0 else 60
         end = start + timedelta(minutes=minutes)
         if end.date() != start.date():
@@ -1449,6 +1457,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         }
         if duration_min is not None:
             updates["duration_min"] = duration_min
+        # C68: the lease in effect at the new time, for the rider and horse the lesson now has. /reschedule and the
+        # Lessons screen ask first (_reschedule_conflicts, so a refused command is rejected, not left pending); the
+        # applied AI proposal comes here without that check.
+        from core import lesson_leases
+        await lesson_leases.check_lesson(db, existing, start_time=start_time)
         changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
