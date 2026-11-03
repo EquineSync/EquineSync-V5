@@ -107,8 +107,16 @@ async def cancel(db, user, kind, batch_id, collection):
     result = await view(db, user, kind, batch_id, collection)   # every row has its receipt row from here
     # Untouched rows only, and never one a retry already claimed: decided and uncertain rows are left as they are.
     await db[ROWS].update_many({"batch_id": batch_id, "state": "not_started", "retry_claim": {"$exists": False}},
-                               {"$set": {"state": "cancelled"}})
+                               {"$set": {"state": "cancelled", "retry_claim": "batch_cancelled"}})
+    # Invalid rows keep their state and receipt, but no retry may claim them from now on (one already past the
+    # cancelled check cannot reserve them either).
+    await db[ROWS].update_many({"batch_id": batch_id, "state": "error", "retry_claim": {"$exists": False}},
+                               {"$set": {"retry_claim": "batch_cancelled"}})
     return await view(db, user, kind, batch_id, collection) if result["not_started"] else result
+
+async def is_cancelled(db, user, kind, batch_id):
+    batch = await db[BATCHES].find_one({"_id": batch_id, **scope(user, kind)}, {"cancelled_at": 1})
+    return bool(batch and batch.get("cancelled_at"))
 
 async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry_indexes=None, selected_indexes=None):
     rows = [normalize_row(row) for row in rows]

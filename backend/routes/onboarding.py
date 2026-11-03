@@ -868,6 +868,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         return {
             "batch_id": result["batch_id"],
             "pending": result["pending"], "not_started": result["not_started"],
+            "cancelled": result.get("cancelled", 0), **({"cancelled_at": result["cancelled_at"]} if result.get("cancelled_at") else {}),
             "created": created,
             "skipped": skipped,
             "held": held,
@@ -992,6 +993,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             if spec.setup_role_required: require_setup_role(user)
             if body.retry_batch_id and not await csv_receipts.acknowledgement_ready(db, user, expected_kind, body.retry_batch_id):
                 raise HTTPException(409, "The original import is still being recorded. Check its receipt before retrying any rows.")
+            # Refused before the command claims a receipt, so a cancelled import never leaves a request held.
+            if body.retry_batch_id and await csv_receipts.is_cancelled(db, user, expected_kind, body.retry_batch_id):
+                raise HTTPException(409, "That import was cancelled. Start a new import for the rows you still need.")
             indexes = csv_receipts.selected_rows(body.rows, body.selected_indexes)
             if indexes is not None:
                 batch_id = csv_receipts.batch_identity(user, expected_kind, body.rows, body.retry_batch_id, body.retry_indexes, indexes)

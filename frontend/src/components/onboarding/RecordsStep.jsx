@@ -39,6 +39,12 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
     onLock: () => { inputVersion.current += 1; setPreview(null); setSelectedIndexes([]); resultGeneration.current += 1; setRowResults(null); setPreviewing(false); if (fileRef.current) fileRef.current.value = ""; },
     onDiscard: () => { inputVersion.current += 1; setPreview(null); setSelectedIndexes([]); if (fileRef.current) fileRef.current.value = ""; },
     onSuccess: async (result) => {
+      if (result.cancelled_at) {
+        // FF-05-R012: this exact file and selection were imported before and the rest was cancelled.
+        editor.setError(`This file was imported before (${result.created} ${noun} saved) and the rest was cancelled. Saved rows keep their results; edit the file to import the rows you still need.`);
+        setCsvOpen(true); setPreview(null); setSelectedIndexes([]); if (fileRef.current) fileRef.current.value = "";
+        return;
+      }
       const parts = [`Imported ${result.created} ${noun}`];
       if (result.skipped) parts.push(`${result.skipped} skipped (duplicates)`);
       if (result.held) parts.push(`${result.held} held for guardian review`);
@@ -69,7 +75,7 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
     previewGate.current = true; setPreviewing(true); const current = editor.capture(); const version = inputVersion.current;
     setPreview(null); setSelectedIndexes([]);
     try {
-      const r = await api.post("/onboarding/csv-preview", { kind, csv_text: csvText, ...(editor.lastResult?.batch_id ? { retry_batch_id: editor.lastResult.batch_id } : {}) }, editor.requestConfig);
+      const r = await api.post("/onboarding/csv-preview", { kind, csv_text: csvText, ...(editor.lastResult?.batch_id && !rowResults?.cancelled_at ? { retry_batch_id: editor.lastResult.batch_id } : {}) }, editor.requestConfig);
       if (current() && version === inputVersion.current) { setPreview(r.data); onAnyChange(); }
     } catch (e) { if (current()) editor.setError((typeof e?.response?.data?.detail === "string" ? e.response.data.detail : e?.response?.data?.detail?.message) || "CSV preview could not be loaded."); }
     finally { if (current()) { previewGate.current = false; setPreviewing(false); } }
@@ -144,7 +150,7 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
         {(rowResults || editor.lastResult).cancelled_at && <p className="text-sm" data-testid={`${kind}-csv-cancelled`}>The rest of this import was cancelled. Saved rows keep their results; cancelled rows were never started.</p>}
         <button type="button" className="btn-secondary" onClick={loadRowResults} disabled={editor.locked}>Check row results</button>
         {editor.lastResult?.batch_id && !(rowResults || editor.lastResult).cancelled_at && ["errors", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} data-testid={`${kind}-csv-cancel`} onClick={cancelRest}>Cancel the rest of this import</button>}
-        {editor.lastResult && ((rowResults || editor.lastResult).cancelled_at ? !((rowResults || editor.lastResult).pending > 0) : !["held", "errors", "pending", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0)) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} onClick={async () => { if (await editor.startNewImport()) { resultGeneration.current += 1; setRowResults(null); setPreview(null); setCsvOpen(true); } }}>Start another import</button>}
+        {editor.lastResult && ((rowResults || editor.lastResult).cancelled_at ? !((rowResults || editor.lastResult).pending > 0) : !["held", "errors", "pending", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0)) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} data-testid={`${kind}-csv-start-another`} onClick={async () => { if (await editor.startNewImport({ cancelled: Boolean((rowResults || editor.lastResult).cancelled_at) })) { resultGeneration.current += 1; setRowResults(null); setPreview(null); setCsvOpen(true); } }}>Start another import</button>}
         <div className="max-h-40 overflow-auto">{rowResults?.rows?.map(row => <p key={row.index}>Row {(rowResults.source_indexes?.[row.index] ?? row.index) + 1}: {row.state.replace("_", " ")}{row.record_id ? " · record saved" : ""}{row.selected === false ? " · not selected" : ""}</p>)}</div>
         <p className="text-sm">Keep the original row order when correcting invalid rows. A new preview includes only invalid or untouched rows; successful, held and uncertain rows are excluded.</p>
       </div>}

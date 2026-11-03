@@ -215,5 +215,8 @@ test("FF-05-R012: the rest of an import can be cancelled; saved rows keep their 
   expect(await screen.findByTestId("horses-csv-cancelled")).toHaveTextContent("never started");
   expect(screen.getByTestId("horses-csv-results")).toHaveTextContent("1 cancelled");
   expect(screen.queryByTestId("horses-csv-cancel")).not.toBeInTheDocument();
-  expect(screen.getByText("Start another import")).toBeInTheDocument();
+  // Starting another import closes the cancelled one, although its acknowledgement still counted untouched rows.
+  await userEvent.click(screen.getByTestId("horses-csv-start-another"));
+  await waitFor(() => expect(screen.queryByTestId("horses-csv-results")).not.toBeInTheDocument());
+  expect(screen.getByTestId("horses-csv-text")).toHaveValue("");
 });
