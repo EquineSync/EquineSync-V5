@@ -58,6 +58,10 @@ def _today() -> date:
 
 
 async def _roster(db, barn_id: str, trainer_id: str) -> Set[str]:
+    from core import trainer_authority
+    if trainer_authority.enabled():  # C72: the founder's grounds replace the lesson window
+        from core import community_help as ch
+        return set(await ch.trainer_roster_horse_ids(db, barn_id, trainer_id))
     """The horses a trainer currently works with (QR-094): horses assigned to the
     trainer, horses in an accepted training-program enrollment that covers today,
     and horses on a lesson the trainer teaches that is not cancelled and falls

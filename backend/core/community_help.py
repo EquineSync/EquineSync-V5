@@ -264,11 +264,16 @@ async def set_membership(db, *, barn_id: str, user: Dict[str, Any], opted_in: bo
 
 # --- scope resolution ----------------------------------------------------------
 
-async def trainer_roster_horse_ids(db, barn_id: str, trainer_user_id: str) -> Set[str]:
+async def trainer_roster_horse_ids(db, barn_id: str, trainer_user_id: str, purpose: str = "adjust") -> Set[str]:
     """The horses a trainer's roster covers: horses assigned to the trainer
     plus horses on that trainer's lessons and training rows — the same
     resolution routes/trainer_operating_center.py uses for the trainer's
-    own view."""
+    own view. With FACILITY_FEATURES=trainer_authority on, the founder's C72
+    grounds instead (core/trainer_authority.roster); ``purpose`` "recommend"
+    there also counts the owner's recommend opt-in."""
+    from core import trainer_authority
+    if trainer_authority.enabled():
+        return await trainer_authority.roster(db, barn_id, trainer_user_id, purpose)
     horse_ids: Set[str] = set()
     trainer_clause = {"$or": [{"trainer_id": trainer_user_id}, {"trainer_user_id": trainer_user_id}]}
     for coll in ("lessons", "training"):

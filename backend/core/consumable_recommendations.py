@@ -115,7 +115,7 @@ async def _advisor(db, user: Dict[str, Any], horse_id: Any) -> str:
     from core import barn_scope
     if _tr()._role(user) == "trainer":
         from core import community_help as ch
-        if horse_id in await ch.trainer_roster_horse_ids(db, barn_id, user.get("id")):
+        if horse_id in await ch.trainer_roster_horse_ids(db, barn_id, user.get("id"), "recommend"):
             return barn_id
     elif barn_scope.is_barn_management(user):
         return barn_id
