@@ -405,6 +405,11 @@ def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any
         "revoked_at", "revoked_by_user_id", "revoke_reason", "history", "lease_terms")}
     out["lease_terms_version"] = grant.get("lease_terms_version") or 0
     out["agreement"] = agreement_view(grant.get("agreement"))
+    # FF-07-R002 slice B: the lease's own rights, requirements and the owner's show-organizer agreement.
+    out["lease_terms_v2"] = grant.get("lease_terms_v2")
+    out["lease_terms_v2_version"] = grant.get("lease_terms_v2_version") or 0
+    disclosure = grant.get("show_disclosure") or {}
+    out["show_disclosure"] = {k: disclosure.get(k) for k in ("agreed_at", "version")} if disclosure else None
     out["status"] = effective_status(grant, now)
     # Only a lease still pending awaits its agreement; a revoked one keeps the flag but no longer waits.
     out["awaiting_agreement"] = bool(grant.get("awaiting_agreement")) and out["status"] == STATUS_PENDING
@@ -526,6 +531,8 @@ def lessee_view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[s
                       for h in (out.get("history") or [])]
     if out.get("agreement"):
         out["agreement"] = {k: v for k, v in out["agreement"].items() if k != "marked_by_user_id"}
+    if out.get("lease_terms_v2"):
+        out["lease_terms_v2"] = {k: v for k, v in out["lease_terms_v2"].items() if k != "recorded_by_user_id"}
     return out
 
 
@@ -587,6 +594,47 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
+async def record_terms_v2(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], terms: Dict[str, Any],
+                          expected_version: Optional[int], agree_show_disclosure: bool = False,
+                          request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """FF-07-R002 slice B: record the lease's own rights and requirements (already cleaned by core/lease_terms) while
+    it awaits its agreement; the lessee accepts them by signing it. Compare-and-set on the awaiting state and the
+    terms version. ``agree_show_disclosure`` records the owner's agreement that a show organizer receives their name
+    and contact (the caller checks the actor is the owner)."""
+    from core import lease_terms
+    current = now or now_utc()
+    version = grant_row.get("lease_terms_v2_version") or 0
+    if expected_version is not None and expected_version != version:
+        raise TermsConflict("These lease terms changed since you opened them. Reload and try again.")
+    if grant_row.get("status") != STATUS_PENDING or not grant_row.get("awaiting_agreement"):
+        raise TermsConflict("The lease terms are fixed once its agreement is signed; a change needs a new lease.")
+    stamped = {**terms, "recorded_at": iso(current), "recorded_by_user_id": actor.get("id")}
+    update = {"lease_terms_v2": stamped, "lease_terms_v2_version": version + 1, "updated_at": iso(current),
+              "history": list(grant_row.get("history") or []) + [
+                  _history("lease_terms_v2_recorded", actor.get("id"), current, version=version + 1)]}
+    if agree_show_disclosure:
+        update["show_disclosure"] = {"agreed_at": iso(current), "agreed_by_user_id": actor.get("id"),
+                                     "version": lease_terms.DISCLOSURE_VERSION}
+    guard = {"id": grant_row["id"], "status": STATUS_PENDING, "awaiting_agreement": True,
+             "lease_terms_v2_version": grant_row.get("lease_terms_v2_version")}
+    if not await db[COLLECTION].find_one(guard, {"_id": 0, "id": 1}):
+        raise TermsConflict("This lease changed since you opened it. Reload and try again.")
+    result = await access_update(db, COLLECTION, guard, {"$set": update})
+    if result is not None and not getattr(result, "matched_count", 1):
+        raise TermsConflict("This lease changed since you opened it. Reload and try again.")
+    rights, needs = terms.get("rights") or {}, terms.get("requirements") or {}
+    await audit.record(
+        action="leasee_grant.lease_terms_v2_recorded", user=actor, request=request, barn_id=grant_row.get("barn_id"),
+        resource_type="horse_access_grant", resource_id=grant_row["id"],
+        metadata={"horse_id": grant_row.get("horse_id"), "version": version + 1,
+                  "riding": (rights.get("riding") or {}).get("mode"), "lessons": rights.get("lessons"),
+                  "compete_and_haul": rights.get("compete_and_haul"),
+                  "cost_categories": (needs.get("costs") or {}).get("categories"),
+                  "show_disclosure_agreed": bool(agree_show_disclosure)},
+    )
+    return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
+
+
 AGREEMENT_KINDS = ("docusign", "signed_copy")
 
 
@@ -594,7 +642,8 @@ def agreement_view(agreement: Optional[Dict[str, Any]]) -> Optional[Dict[str, An
     """What a reader sees of the agreement that started a lease: its kind and when, never a file location."""
     if not agreement:
         return None
-    return {k: agreement.get(k) for k in ("kind", "in_effect_at", "document_id", "request_id", "marked_by_user_id")
+    return {k: agreement.get(k) for k in ("kind", "in_effect_at", "document_id", "request_id", "marked_by_user_id",
+                                          "lease_terms_v2_version")
             if agreement.get(k) is not None}
 
 
@@ -628,7 +677,11 @@ async def mark_agreement_in_effect(db, *, grant_row: Dict[str, Any], agreement: 
                  status=STATUS_ACTIVE if starts else STATUS_PENDING)]
     # The terms version rides in the guard so a terms write meanwhile is never dropped from the history.
     guard = {"id": grant_row["id"], "status": STATUS_PENDING, "awaiting_agreement": True,
-             "lease_terms_version": grant_row.get("lease_terms_version")}
+             "lease_terms_version": grant_row.get("lease_terms_version"),
+             "lease_terms_v2_version": grant_row.get("lease_terms_v2_version")}
+    if grant_row.get("lease_terms_v2"):
+        # The terms the lessee signed: fixed from now on (a change is a new lease and a new agreement).
+        record["lease_terms_v2_version"] = grant_row.get("lease_terms_v2_version")
     update = {"awaiting_agreement": False, "agreement": record, "history": history, "updated_at": iso(current)}
     if starts:
         update.update(status=STATUS_ACTIVE, activated_at=iso(current))
