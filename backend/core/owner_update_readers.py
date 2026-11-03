@@ -110,7 +110,8 @@ async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
         candidates.add(str(row["id"]))
     riders = getattr(db, "riders", None)
     if riders is not None:   # C47 row 13 follow-up: a minor linked to the profile only through a rider row
-        for row in await riders.find({"student_profile_id": {"$in": sids}}, {"_id": 0}).to_list(len(sids) * 5):
+        for row in await riders.find({"student_profile_id": {"$in": sids}},
+                                     {"_id": 0, **{f: 1 for f in _RIDER_USER_FIELDS}}).to_list(_LINK_CAP):
             candidates.update(str(row[f]) for f in _RIDER_USER_FIELDS if row.get(f))
     candidates.discard(rid)
     if candidates:           # accounts only: a rider row's own id is not one
