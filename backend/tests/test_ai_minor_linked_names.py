@@ -121,7 +121,8 @@ def test_a_typed_name_adds_only_name_shaped_words(typed, kept):
 
 @pytest.mark.parametrize("typed,said", [
     ("Pip!", "Pip rode"), ("Pip/Pippa", "Pippa rode"), ("Emma_R", "Emma rode"), ("Ava13", "Ava rode"),
-    ("Ava2015", "Ava rode"), ("Pip\U0001F434", "Pip rode"), ("Ava&Mia", "Mia rode"), ("Ava\uff0813\uff09", "Ava rode"),
+    ("Ava2015", "Ava rode"), ("Pip\U0001F434", "Pip rode"), ("Pip;Pippa", "Pippa rode"), ("Ava&Mia", "Mia rode"),
+    ("Ava\uff0813\uff09", "Ava rode"),
     ("pip", "Pip rode"),                                  # case is not a test
     ("\u0928\u093f\u0926", "\u0928\u093f\u0926 rode"),                # Devanagari: the vowel sign stays with its letter
     ("\u0e2a\u0e21\u0e0a\u0e32\u0e22", "\u0e2a\u0e21\u0e0a\u0e32\u0e22 rode"),  # Thai
@@ -131,6 +132,8 @@ def test_a_typed_name_adds_only_name_shaped_words(typed, kept):
 ])
 def test_a_name_joined_to_digits_punctuation_or_written_in_any_script_is_withheld(typed, said):
     db = linked_barn()
+    db.rider_profiles.rows[0]["preferred_name"] = ""   # only the guardian's typed value may supply the name
+    db.users.rows[0]["full_name"] = "Kit Moss"
     db.guardian_minor_rider_profiles.rows[0]["minor_display_name"] = typed
     minors = asyncio.run(barn_minor_names(db, READER))
     assert redactor(minors)(said) == f"{THE_RIDER} rode"
