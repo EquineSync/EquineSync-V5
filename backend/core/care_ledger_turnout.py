@@ -1,51 +1,49 @@
-"""The Care Ledger's turnout and living-location fields under C72 (Facilities #992, core/turnout_approvals).
+"""The Care Ledger's turnout and living-location fields under C72 (Facilities #992/#997, core/turnout_approvals).
 
-Dormant: only while turnout_approvals.enabled() (FACILITY_FEATURES=turnout_plans and trainer_authority).
+Everything here runs only while turnout_approvals.enabled() (FACILITY_FEATURES=turnout_plans and trainer_authority).
+Off, the ledger stores, shows and writes its turnout and stall fields exactly as before, and nothing here changes them.
 
-The ledger carries three of a horse's turnout and location facts: turnout.turnout_group,
-turnout.pasture_paddock_assignment and stall_bedding.stall_number. With C72 on they follow the same rule as the
-horse record's turnout fields (founder, Facilities session, 3 Nov 2026, 08:51Z and 08:58Z):
+On (lead rulings, 3 Nov 2026):
 
-* Barn management (admin, barn_manager) changes them directly only for a horse whose owner has given the barn
-  standing care authority, and the owner side is told after the write (turnout_approvals.gate, then
-  send_owner_notices from the writing route). Without that authority the write is refused
-  (403 owner_approval_required) and goes through a turnout request instead.
-* Anyone else asks with a turnout request whose target is "care_ledger" (registered here). An approved request is
-  applied with the value the request saw (no lost update), and the change asks the horse's workers to review the new
-  instructions where reviews are on (FF-08-R005).
-
-Off, nothing here runs and the ledger behaves as before.
-
-The turnout schedule (day or night) has one source of truth: the horse record's turnout_schedule (Facilities #992;
-lead, 3 Nov 2026). The ledger never stores it. Its turnout section shows the horse's value, and a ledger write of
-turnout.turnout_schedule is written to the horse record through turnout_plans.check_horse_record, which is the same
-rule, gate and owner notice as the horse page. The ledger's turnout.schedule entries (times, labels, paddocks)
-stay ledger detail.
+* One source of truth. The horse record holds the turnout group, the stall and the turnout time (day or night):
+  the ledger's turnout.turnout_group, stall_bedding.stall_number and turnout.turnout_schedule show the horse record's
+  values and a ledger save writes them to the horse record; the ledger keeps no copy. Where a ledger made before the
+  switch still holds one, it is shown only when the horse record has none; where both hold different values the horse
+  record wins and the ledger's old value is shown beside it ("Care Ledger had: ...", LEDGER_HAD) until a save of that
+  field, which clears the ledger's copy.
+* The ledger's own location facts stay on the ledger: turnout.pasture_paddock_assignment, and the paddock a
+  turnout.schedule slot names. Slot times, labels and durations are the barn's operational detail and are not gated.
+* Every governed change of a save, horse-record fields and ledger location together, goes through one
+  turnout_approvals.gate call (location: the barn's or a trainer's decision, never the owner's; time: the owner's say,
+  or the barn's under the owner's standing care authority, founder 11:33Z), so the owner side gets one notice per save
+  listing them all (send_owner_notices, from the writing route after the write).
+* A trainer asks for a paddock change with a turnout request on the "care_ledger" target (pasture_paddock_assignment,
+  a location field); the horse-record fields are requested on the horse target, as on the horse page.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from fastapi import HTTPException
 
 TARGET = "care_ledger"
-# Request field name -> ledger path. Bare names keep turnout_approvals' notices readable ("turnout group").
-FIELDS: Mapping[str, str] = {
-    "turnout_group": "turnout.turnout_group",
-    "pasture_paddock_assignment": "turnout.pasture_paddock_assignment",
-    "stall_number": "stall_bedding.stall_number",
-}
-LABELS: Mapping[str, str] = {
-    "turnout.turnout_group": "turnout group",
-    "turnout.pasture_paddock_assignment": "turnout location",
+# Ledger path -> the horse record's field (the one source of truth while C72 is on).
+HORSE_FIELDS: Mapping[str, str] = {
+    "turnout.turnout_group": "turnout_group",
     "stall_bedding.stall_number": "stall",
+    "turnout.turnout_schedule": "turnout_schedule",
 }
-# Each turnout.schedule slot may name a paddock: a location too (lead, 3 Nov 2026), so a write that adds, changes or
-# removes a slot's paddock is gated like the location fields. Slot times, labels and durations are the barn's
-# operational detail and are not.
+TIME_FIELDS = frozenset({"turnout_schedule"})
+SCHEDULES = ("day", "night")
+# The ledger's own location facts.
+PADDOCK = "turnout.pasture_paddock_assignment"
 SLOT_PADDOCKS = "turnout.schedule.paddock"
-SLOT_LABEL = "turnout paddock"
+LABELS: Mapping[str, str] = {
+    "turnout_group": "turnout group", "stall": "stall", "turnout_schedule": "turnout time",
+    PADDOCK: "turnout location", SLOT_PADDOCKS: "turnout paddock",
+}
+LEDGER_HAD = "ledger_had"   # the read-only note on a field whose old ledger copy differs from the horse record
 _registered = False
 
 
@@ -54,42 +52,113 @@ def enabled() -> bool:
     return turnout_approvals.enabled()
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
 def _value_at(profile: Optional[Mapping[str, Any]], path: str) -> Any:
     section, _, key = path.partition(".")
     body = (profile or {}).get(section)
     return body.get(key) if isinstance(body, Mapping) else None
 
 
+def _blank(value: Any) -> bool:
+    return value in (None, "")
+
+
+# --- writes ------------------------------------------------------------------------
+
+def _clean_horse_value(field: str, value: Any) -> Any:
+    if _blank(value):
+        return None
+    if field == "turnout_schedule":
+        if value not in SCHEDULES:
+            raise HTTPException(422, "turnout_schedule is day or night.")
+        return value
+    if not isinstance(value, str) or len(value) > 200:
+        raise HTTPException(422, f"{LABELS[field]} is a short text.")
+    return value.strip() or None
+
+
+def split_horse_fields(updates: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Any]]:
+    """With C72 on, take the horse record's fields out of a ledger write: (the write without them, {horse field:
+    value}). A section that held only those fields is dropped, so a section replace never clears the rest of it. Off,
+    the write is returned whole and nothing is taken out."""
+    if not enabled():
+        if isinstance(updates.get("turnout"), dict) and "turnout_schedule" in updates["turnout"]:
+            raise HTTPException(422, "Field turnout.turnout_schedule not editable.")   # the horse record's, with C72 on
+        return updates, {}
+    taken: Dict[str, Any] = {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for section, body in updates.items():
+        if not isinstance(body, dict):
+            out[section] = body
+            continue
+        rest = {}
+        for key, value in body.items():
+            path = f"{section}.{key}"
+            if path in HORSE_FIELDS:
+                taken[HORSE_FIELDS[path]] = _clean_horse_value(HORSE_FIELDS[path], value)
+            elif key != LEDGER_HAD:   # the read-only note never comes back as data
+                rest[key] = value
+        if rest or len(rest) == len(body):
+            out[section] = rest
+    return out, taken
+
+
+def horse_changes(horse: Mapping[str, Any], taken: Mapping[str, Any], plan_only: bool = False) -> Dict[str, Any]:
+    """The horse-record fields this save really changes. A plan-only writer changes none of them (they are the barn's
+    turnout facts, set as on the horse page)."""
+    changed = {f: v for f, v in taken.items() if v != horse.get(f)}
+    if changed and plan_only:
+        raise HTTPException(403, {"code": "plan_fields_only",
+                                  "message": "Ask a barn manager to change this horse's turnout group, stall or time."})
+    return changed
+
+
 def _slot_paddocks(profile: Optional[Mapping[str, Any]]) -> List[str]:
-    """The paddocks the turnout schedule's slots name, in a stable order (reordering slots is not a location change)."""
     slots = _value_at(profile, "turnout.schedule")
     if not isinstance(slots, list):
         return []
-    return sorted(str(slot.get("paddock")).strip() for slot in slots
-                  if isinstance(slot, Mapping) and slot.get("paddock") not in (None, ""))
+    return sorted(str(s.get("paddock")).strip() for s in slots if isinstance(s, Mapping) and not _blank(s.get("paddock")))
 
 
-def changed_paths(before: Optional[Mapping[str, Any]], after: Optional[Mapping[str, Any]]) -> List[str]:
-    """The governed turnout paths a ledger write changes (a value resent unchanged is not a change), with
-    SLOT_PADDOCKS when the paddocks the schedule's slots name change."""
-    paths = [p for p in LABELS if _value_at(before, p) != _value_at(after, p)]
+def ledger_location_changes(before: Optional[Mapping[str, Any]], after: Optional[Mapping[str, Any]]) -> List[str]:
+    paths = [PADDOCK] if _value_at(before, PADDOCK) != _value_at(after, PADDOCK) else []
     if _slot_paddocks(before) != _slot_paddocks(after):
         paths.append(SLOT_PADDOCKS)
     return paths
 
 
-async def gate_write(db, user: Mapping[str, Any], horse: Mapping[str, Any], before: Optional[Mapping[str, Any]],
-                     after: Optional[Mapping[str, Any]]) -> List[str]:
-    """Refuse a ledger write that changes a governed turnout field its writer may not change directly, or stash the
-    owner notice for one they may (sent by the route after the write). Returns the governed paths changed."""
+async def gate_save(db, user: Mapping[str, Any], horse: Mapping[str, Any], before: Optional[Mapping[str, Any]],
+                    after: Optional[Mapping[str, Any]], changes: Mapping[str, Any]) -> List[str]:
+    """One gate call for every governed change of this save (after the writer's own role check): refused, or allowed
+    with one owner notice stashed for the route to send after the write. Returns the changed keys."""
     if not enabled():
         return []
-    paths = changed_paths(before, after)
-    if paths:
+    keys = sorted(changes) + ledger_location_changes(before, after)
+    if keys:
         from core import turnout_approvals
         await turnout_approvals.gate(db, dict(user), horse["barn_id"], {horse["id"]}, names_given=True,
-                                     what=" and ".join(LABELS.get(p, SLOT_LABEL) for p in paths))
-    return paths
+                                     time_change=any(k in TIME_FIELDS for k in keys),
+                                     what=" and ".join(LABELS[k] for k in keys))
+    return keys
+
+
+def _copy_paths(fields: Iterable[str]) -> List[str]:
+    return [p for p, f in HORSE_FIELDS.items() if f in set(fields) and p != "turnout.turnout_schedule"]
+
+
+async def write_horse_fields(db, horse: Mapping[str, Any], changes: Mapping[str, Any], taken: Mapping[str, Any]) -> None:
+    """After the ledger write: the horse record's fields (as the horse page writes them, its version moving too), and
+    the ledger's old copies of every field the save sent cleared, so the horse record is the only place they live."""
+    if changes:
+        from core import horse_profile_writes
+        await horse_profile_writes.legacy_write(db, {"id": horse["id"], "barn_id": horse["barn_id"]},
+                                                {**changes, "updated_at": _now()})
+    paths = _copy_paths(taken)
+    if paths:
+        await db.horse_care_profiles.update_one({"horse_id": horse["id"]}, {"$unset": {p: "" for p in paths}})
 
 
 async def send_notices(db) -> None:
@@ -98,32 +167,56 @@ async def send_notices(db) -> None:
         await turnout_approvals.send_owner_notices(db)
 
 
-# --- the request target -----------------------------------------------------------
+# --- reads -------------------------------------------------------------------------
+
+def project(section: str, body: Any, horse: Mapping[str, Any]) -> Any:
+    """The ledger section as read with C72 on: the horse record's fields in place of the ledger's, the ledger's own
+    copy only where the horse record has none, and the ledger's differing old value under LEDGER_HAD."""
+    if not enabled():
+        return body
+    mine = {p.partition(".")[2]: f for p, f in HORSE_FIELDS.items() if p.startswith(section + ".")}
+    if not mine:
+        return body
+    out = dict(body) if isinstance(body, Mapping) else {}
+    had = {}
+    for key, field in mine.items():
+        stored, canonical = out.get(key), horse.get(field)
+        if not _blank(canonical):
+            out[key] = canonical
+            if not _blank(stored) and stored != canonical:
+                had[key] = stored
+        elif _blank(stored):
+            out.pop(key, None)
+    out.pop(LEDGER_HAD, None)
+    if had:
+        out[LEDGER_HAD] = had
+    if out:
+        return out
+    return None if isinstance(body, Mapping) or body is None else body
+
+
+# --- the request target (the ledger's own location: the paddock assignment) ----------
 
 def _clean(field: str, value: Any) -> Any:
-    if value in (None, ""):
+    if _blank(value):
         return None
     if not isinstance(value, str) or len(value) > 200:
-        raise HTTPException(422, f"{field.replace('_', ' ')} is a short text.")
+        raise HTTPException(422, "turnout location is a short text.")
     return value.strip() or None
 
 
 async def _read(db, barn_id: str, horse: Mapping[str, Any], field: str) -> Any:
     profile = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0})
-    return _value_at(profile, FIELDS[field])
-
-
-_SENSITIVITY = {"turnout": "operational", "stall_bedding": "staff_only"}
+    return _value_at(profile, PADDOCK)
 
 
 async def _apply(db, barn_id: str, horse: Mapping[str, Any], field: str, base: Any, value: Any) -> bool:
-    """Write the value only if the ledger still holds what the request saw. A horse with no ledger yet gets one; a
-    section stored as something other than an object (no field path can reach into it) is replaced by one."""
+    """Write the paddock only if the ledger still holds what the request saw. A horse with no ledger yet gets one; a
+    turnout section stored as something other than an object is replaced by one."""
     import uuid
     from pymongo.errors import DuplicateKeyError
-    path = FIELDS[field]
-    section, _, key = path.partition(".")
-    now = datetime.now(timezone.utc).isoformat()
+    section, _, key = PADDOCK.partition(".")
+    now = _now()
     profile = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0, section: 1})
     if profile is None:
         if base is not None:
@@ -133,103 +226,41 @@ async def _apply(db, barn_id: str, horse: Mapping[str, Any], field: str, base: A
                                                      "barn_id": barn_id, section: {key: value},
                                                      "created_at": now, "updated_at": now})
         except DuplicateKeyError:
-            return False   # another writer made the ledger first: ask again
+            return False
     elif section in profile and not isinstance(profile[section], Mapping):
         if base is not None:
             return False
-        done = await db.horse_care_profiles.update_one(
-            {"horse_id": horse["id"], section: profile[section]},
-            {"$set": {section: {key: value}, "updated_at": now, "barn_id": barn_id}})
+        done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], section: profile[section]},
+                                                       {"$set": {section: {key: value}, "updated_at": now, "barn_id": barn_id}})
         if not done.matched_count:
             return False
     else:
-        done = await db.horse_care_profiles.update_one(
-            {"horse_id": horse["id"], path: base}, {"$set": {path: value, "updated_at": now, "barn_id": barn_id}})
+        done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], PADDOCK: base},
+                                                       {"$set": {PADDOCK: value, "updated_at": now, "barn_id": barn_id}})
         if not done.matched_count:
             return False
-    # The ledger's own audit row (field path only, as horse_ledger._emit_audit writes): an approved request.
     await db.horse_ledger_audit.insert_one({
         "id": f"hla_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "barn_id": barn_id, "ts": now,
         "actor_user_id": None, "actor_role": "turnout_request", "section": section, "action": "turnout_request_applied",
-        "field_paths": [path], "sensitivity": _SENSITIVITY.get(section, "staff_only"), "owner_visible_eligible": False})
+        "field_paths": [PADDOCK], "sensitivity": "operational", "owner_visible_eligible": False})
     from core import care_instruction_reviews as cir   # FF-08-R005: a changed location is a material change
     await cir.after_write(db, horse=dict(horse), actor={}, source="turnout_request", source_id=None,
-                          paths=[path], reason=f"Approved turnout request: {LABELS[path]}")
+                          paths=[PADDOCK], reason="Approved turnout request: turnout location")
     return True
-
-
-# --- the turnout schedule: the horse record's, never the ledger's ----------------------
-
-SCHEDULE_KEY = "turnout_schedule"
-SCHEDULES = ("day", "night")
-_MISSING = object()
-
-
-def clean_schedule(value: Any) -> Optional[str]:
-    if value in (None, ""):
-        return None
-    if value not in SCHEDULES:
-        raise HTTPException(422, "turnout_schedule is day or night.")
-    return value
-
-
-def split_schedule(updates: Dict[str, Dict[str, Any]]):
-    """Take turnout.turnout_schedule out of a ledger write: (the write without it, the value or _MISSING). A turnout
-    section left empty is dropped, so a section replace never clears the rest of the turnout section."""
-    turnout = updates.get("turnout")
-    if not isinstance(turnout, dict) or SCHEDULE_KEY not in turnout:
-        return updates, _MISSING
-    rest = {k: v for k, v in turnout.items() if k != SCHEDULE_KEY}
-    out = {s: b for s, b in updates.items() if s != "turnout"}
-    if rest:
-        out["turnout"] = rest
-    return out, clean_schedule(turnout[SCHEDULE_KEY])
-
-
-def schedule_given(value: Any) -> bool:
-    return value is not _MISSING
-
-
-async def check_schedule(db, user: Mapping[str, Any], horse: Mapping[str, Any], value: Any,
-                         plan_only: bool = False) -> bool:
-    """Before the write: refuse a schedule change this person may not make (the horse page's rule; a plan-only
-    writer changes turnout group and location, not the schedule). True when the write will change the horse's
-    schedule."""
-    if not schedule_given(value) or value == horse.get(SCHEDULE_KEY):
-        return False
-    if plan_only:
-        raise HTTPException(403, {"code": "plan_fields_only",
-                                  "message": "Ask a barn manager to change this horse's turnout schedule."})
-    from core import turnout_plans
-    await turnout_plans.check_horse_record(db, dict(user), horse["barn_id"], dict(horse), {SCHEDULE_KEY: value})
-    return True
-
-
-async def write_schedule(db, horse: Mapping[str, Any], value: Any) -> None:
-    """After the ledger write: set the horse record's schedule (the one source of truth), as the horse page does
-    (its profile version moves too)."""
-    from core import horse_profile_writes
-    await horse_profile_writes.legacy_write(db, {"id": horse["id"], "barn_id": horse["barn_id"]},
-                                            {SCHEDULE_KEY: value, "updated_at": datetime.now(timezone.utc).isoformat()})
-
-
-def with_schedule(turnout: Optional[Mapping[str, Any]], horse: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """The ledger's turnout section as read: its own fields plus the horse record's schedule."""
-    value = horse.get(SCHEDULE_KEY)
-    if value in (None, ""):
-        return dict(turnout) if isinstance(turnout, Mapping) else turnout
-    return {**(dict(turnout) if isinstance(turnout, Mapping) else {}), SCHEDULE_KEY: value}
 
 
 def register() -> None:
-    """Add the ledger's fields to the turnout request store (idempotent)."""
+    """Add the ledger's own location field to the turnout request store (idempotent)."""
     global _registered
     if _registered:
         return
     from core import turnout_approvals
-    turnout_approvals.register_target(TARGET, fields=tuple(FIELDS), clean=_clean, read=_read, apply=_apply)
+    turnout_approvals.register_target(TARGET, fields=("pasture_paddock_assignment",),
+                                      location_fields=("pasture_paddock_assignment",),
+                                      clean=_clean, read=_read, apply=_apply)
+    turnout_approvals.FIELD_LABELS.setdefault("pasture_paddock_assignment", "Turnout location")
     _registered = True
 
 
-def governed_fields() -> Iterable[str]:
-    return tuple(LABELS)
+def governed_paths() -> Iterable[str]:
+    return tuple(HORSE_FIELDS) + (PADDOCK, SLOT_PADDOCKS)

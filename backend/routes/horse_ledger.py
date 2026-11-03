@@ -348,8 +348,10 @@ def _build_hay_access(profile: Optional[Dict[str, Any]],
 
 
 def _build_stall_bedding(profile: Optional[Dict[str, Any]],
-                         owner_view: bool) -> Optional[Dict[str, Any]]:
-    structured = (profile or {}).get("stall_bedding")
+                         owner_view: bool, horse: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    # With C72 on the stall is the horse record's; the ledger shows it, never stores it.
+    from core.care_ledger_turnout import project
+    structured = project("stall_bedding", (profile or {}).get("stall_bedding"), horse or {})
     if not structured:
         return None
     if owner_view:
@@ -361,9 +363,9 @@ def _build_stall_bedding(profile: Optional[Dict[str, Any]],
 def _build_turnout(horse: Dict[str, Any], profile: Optional[Dict[str, Any]],
                    owner_view: bool,
                    policy_keys: Optional[set] = None) -> Optional[Dict[str, Any]]:
-    # The turnout schedule (day or night) is the horse record's; the ledger shows it, never stores it (C72).
-    from core.care_ledger_turnout import with_schedule
-    structured = with_schedule((profile or {}).get("turnout"), horse)
+    # With C72 on the turnout group and time are the horse record's; the ledger shows them, never stores them.
+    from core.care_ledger_turnout import project
+    structured = project("turnout", (profile or {}).get("turnout"), horse)
     legacy_group = horse.get("turnout_group")
     envelope = _legacy_envelope(structured, legacy_group)
     if envelope is None:
@@ -494,7 +496,7 @@ async def build_owner_full_care_summary(db, horse: Dict[str, Any]) -> Dict[str, 
     return _scrub_strings({
         "feeding": _build_feeding(horse, profile, False),
         "hay_access": _build_hay_access(profile, False),
-        "stall_bedding": _build_stall_bedding(profile, False),
+        "stall_bedding": _build_stall_bedding(profile, False, horse),
         "turnout": _build_turnout(horse, profile, False),
         "handling_behavior": _build_handling_behavior(horse, profile, False),
         "riding_training": _build_riding_training(horse, profile, False),
@@ -680,7 +682,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "identity":         _build_identity(horse, owner_filter),
             "feeding":          _build_feeding(horse, profile, owner_filter, eff("feeding")),
             "hay_access":       _build_hay_access(profile, owner_filter, eff("hay_access")),
-            "stall_bedding":    _build_stall_bedding(profile, owner_filter),
+            "stall_bedding":    _build_stall_bedding(profile, owner_filter, horse),
             "turnout":          _build_turnout(horse, profile, owner_filter, eff("turnout")),
             "handling_behavior": _build_handling_behavior(horse, profile, owner_filter),
             "riding_training":  _build_riding_training(horse, profile, owner_filter, eff("riding_training")),
@@ -717,6 +719,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         # Final defense-in-depth scrub for Stripe-shaped substrings
         # (R1-B parity) on every string in the response.
+        # C72: the "Care Ledger had" note on a turnout or stall field is barn management's to see (lead, 3 Nov).
+        from core.care_ledger_turnout import LEDGER_HAD
+        if not barn_scope.is_barn_management(user):
+            for section in ("turnout", "stall_bedding"):
+                structured = (response.get(section) or {}).get("structured")
+                if isinstance(structured, dict):
+                    structured.pop(LEDGER_HAD, None)
         return _scrub_strings(response)
 
     # =================================================================
@@ -1102,10 +1111,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "A care-plan change needs its reason.")
         updates, changed_paths = _validate_care_profile_body((body or {}).get("sections"))
         from core import care_ledger_turnout  # read when used: harnesses stub core modules
-        # The turnout schedule is the horse record's (C72): checked by the horse page's rule, written there.
-        updates, schedule = care_ledger_turnout.split_schedule(updates)
-        changed_paths = [p for p in changed_paths if p != "turnout.turnout_schedule"]
-        schedule_changes = await care_ledger_turnout.check_schedule(db, user, horse, schedule, plan_only)
+        # C72: turnout group, stall and time are the horse record's; they are taken out and written there.
+        updates, taken = care_ledger_turnout.split_horse_fields(updates)
+        changed_paths = [p for p in changed_paths if p not in care_ledger_turnout.HORSE_FIELDS or not taken]
+        horse_changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
         existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
         if plan_only:
             if (body or {}).get("notify_owner"):  # an owner update is published by barn management
@@ -1116,8 +1125,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     for section, section_body in updates.items()}
         from core import care_instruction_reviews as cir
         # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
-        await care_ledger_turnout.gate_write(db, user, horse, existing,
-                                             cir.profile_after(existing, _field_sets(updates, existing)))
+        await care_ledger_turnout.gate_save(db, user, horse, existing,
+                                            cir.profile_after(existing, _field_sets(updates, existing)), horse_changes)
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
@@ -1136,21 +1145,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "notify_owner": bool((body or {}).get("notify_owner")),
             "created_at": now_iso, "created_by_user_id": user.get("id"), "created_by_name": user.get("full_name"),
         }
-        if schedule_changes:
-            await care_ledger_turnout.write_schedule(db, horse, schedule)
-            await _emit_audit(horse_id, horse["barn_id"], user, section="turnout", action="care_plan_changed",
-                              field_paths=["turnout.turnout_schedule"],
-                              sensitivity=_SECTION_SENSITIVITY.get("turnout", "staff_only"))
-            change["sections"].setdefault("turnout", {})["turnout_schedule"] = schedule
-            change["previous"].setdefault("turnout", {})["turnout_schedule"] = horse.get("turnout_schedule")
-            change["changed_paths"] = sorted(set(change["changed_paths"]) | {"turnout.turnout_schedule"})
+        await care_ledger_turnout.write_horse_fields(db, horse, horse_changes, taken)
+        horse_paths = sorted(p for p, f in care_ledger_turnout.HORSE_FIELDS.items() if f in horse_changes)
+        for path in horse_paths:
+            section, _, key = path.partition(".")
+            await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="care_plan_changed",
+                              field_paths=[path], sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
+            change["sections"].setdefault(section, {})[key] = horse_changes[care_ledger_turnout.HORSE_FIELDS[path]]
+            change["previous"].setdefault(section, {})[key] = horse.get(care_ledger_turnout.HORSE_FIELDS[path])
+        if horse_paths:
+            change["changed_paths"] = sorted(set(change["changed_paths"]) | set(horse_paths))
         await db.care_plan_changes.insert_one(change)
         await care_ledger_turnout.send_notices(db)
         if cir.enabled():  # FF-08-R005: a material change asks the horse's workers to review the new version
             change["instruction_review"] = await cir.after_write(
                 db, horse=horse, actor=user, source="care_plan_change", source_id=change["id"], reason=reason,
                 paths=cir.material_paths(existing, cir.profile_after(existing, _field_sets(updates, existing)), updates)
-                + (["turnout.turnout_schedule"] if schedule_changes else []),
+                + horse_paths,
                 urgent=bool((body or {}).get("urgent")))
         for section in updates:
             await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="care_plan_changed",
@@ -1251,10 +1262,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         from core import care_instruction_reviews as cir  # read when used: harnesses stub core modules
         from core import care_ledger_turnout
-        # The turnout schedule is the horse record's (C72): checked by the horse page's rule, written there.
-        updates, schedule = care_ledger_turnout.split_schedule(updates)
-        changed_paths = [p for p in changed_paths if p != "turnout.turnout_schedule"]
-        schedule_changes = await care_ledger_turnout.check_schedule(db, user, horse, schedule, plan_only)
+        # C72: turnout group, stall and time are the horse record's; they are taken out and written there.
+        updates, taken = care_ledger_turnout.split_horse_fields(updates)
+        changed_paths = [p for p in changed_paths if p not in care_ledger_turnout.HORSE_FIELDS or not taken]
+        horse_changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
         existing = None
         if plan_only or cir.enabled() or care_ledger_turnout.enabled():
             existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
@@ -1264,7 +1275,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # rest of the section (written by barn management) stays as it was.
         written = _field_sets(updates, existing) if plan_only else updates
         # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
-        await care_ledger_turnout.gate_write(db, user, horse, existing, cir.profile_after(existing, written))
+        await care_ledger_turnout.gate_save(db, user, horse, existing, cir.profile_after(existing, written), horse_changes)
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
@@ -1285,19 +1296,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 field_paths=[p for p in changed_paths if p.startswith(section + ".")],
                 sensitivity=sens,
             )
-        if schedule_changes:
-            await care_ledger_turnout.write_schedule(db, horse, schedule)
-            await _emit_audit(horse_id, horse["barn_id"], user, section="turnout", action="updated",
-                              field_paths=["turnout.turnout_schedule"],
-                              sensitivity=_SECTION_SENSITIVITY.get("turnout", "staff_only"))
+        await care_ledger_turnout.write_horse_fields(db, horse, horse_changes, taken)
+        horse_paths = sorted(p for p, f in care_ledger_turnout.HORSE_FIELDS.items() if f in horse_changes)
+        for path in horse_paths:
+            section = path.partition(".")[0]
+            await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="updated",
+                              field_paths=[path], sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
         await care_ledger_turnout.send_notices(db)
         out = {"ok": True, "horse_id": horse_id,
-               "sections_updated": sorted(set(updates) | ({"turnout"} if schedule_changes else set()))}
+               "sections_updated": sorted(set(updates) | {p.partition(".")[0] for p in horse_paths})}
         if cir.enabled():  # FF-08-R005: the same test of what is material as a care-plan change
             review = await cir.after_write(
                 db, horse=horse, actor=user, source="care_profile_edit", source_id=None,
                 paths=cir.material_paths(existing, cir.profile_after(existing, written), updates)
-                + (["turnout.turnout_schedule"] if schedule_changes else []))
+                + horse_paths)
             if review is not None:
                 out["instruction_review"] = review
         return out
@@ -3052,15 +3064,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The same write the handler makes: the schedule split out first (it is the horse record's), the rest checked.
         from core import care_ledger_turnout  # C72: refused before its command is claimed
         plan_change = context["adapter"] == "care_editor_plan_change"
-        draft, schedule = care_ledger_turnout.split_schedule((body.get("sections") if plan_change else body) or {})
+        draft, taken = care_ledger_turnout.split_horse_fields((body.get("sections") if plan_change else body) or {})
         plan_only = bool(horse) and await _plan_editor(user, horse)
-        if horse:
-            await care_ledger_turnout.check_schedule(db, user, horse, schedule, plan_only)
         if horse and care_ledger_turnout.enabled():
             from core import care_instruction_reviews as cir
+            changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
             existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
             sets = _field_sets(draft, existing) if plan_change else draft
-            await care_ledger_turnout.gate_write(db, user, horse, existing, cir.profile_after(existing, sets))
+            await care_ledger_turnout.gate_save(db, user, horse, existing, cir.profile_after(existing, sets), changes)
         if horse and plan_only:
             if plan_change and body.get("notify_owner"):
                 raise HTTPException(403, {"code": "plan_fields_only",
