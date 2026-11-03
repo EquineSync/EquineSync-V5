@@ -345,6 +345,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         write_scope = {**scope, "lifecycle_state": {"$ne": "merged"}}
         if request_id is None:
             await horse_profile_writes.legacy_write(db, write_scope, updates)
+            after = await db.horses.find_one(scope, {"_id": 0, "lifecycle_state": 1})
+            _refuse_merged(after or {})   # a merge that landed first: the edit was not written, and says so
         else:
             # Once per request id, and only over the values the editor read (no last write wins).
             await horse_profile_writes.guarded_write(db, scope=write_scope, horse_id=horse_id, user=user,
@@ -417,7 +419,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         }
         await db.horse_corrections.insert_one(correction)
         if updates:
-            await care_editor_commands.update_one(db, "horses", horse_read_filter(user, {"id": horse_id}), {"$set": {**updates, "updated_at": correction["created_at"]}})
+            # Never onto a profile a merge marked since the check above (FF-06-R005); FF-06-R002 makes the record and
+            # the update one transaction.
+            written = await care_editor_commands.update_one(
+                db, "horses", horse_read_filter(user, {"id": horse_id, "lifecycle_state": {"$ne": "merged"}}),
+                {"$set": {**updates, "updated_at": correction["created_at"]}})
+            if not getattr(written, "matched_count", 1):
+                await db.horse_corrections.update_one({"id": correction["id"]}, {"$set": {"status": "not_applied_merged"}})
+                _refuse_merged({"lifecycle_state": "merged"})
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
             "event_type": "horse.correction_applied" if updates else "horse.correction_recorded",
@@ -474,6 +483,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if not current_target or current_target.get("lifecycle_state") == "merged":
                 raise HTTPException(409, "This profile was itself merged into another horse")
             care_editor_commands.guarded_source("horses", current_target)   # unchanged since the editor read it
+            # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
+            # it: one commits, the other retries, reads the target merged and is refused.
+            held = await db.horses.update_one(
+                horse_read_filter(user, {"id": target["id"], "lifecycle_state": {"$ne": "merged"}}),
+                {"$set": {"updated_at": now}}, session=session)
+            if not held.matched_count:
+                raise HTTPException(409, "This profile was itself merged into another horse")
             marked = await db.horses.update_one(
                 horse_read_filter(user, {"id": source["id"], "lifecycle_state": {"$ne": "merged"}}),
                 {"$set": {"lifecycle_state": "merged", "merged_into_horse_id": target["id"], "updated_at": now}},
@@ -492,7 +508,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
         except DuplicateKeyError:
             raise HTTPException(409, "That horse was already merged") from None
-        except PyMongoError:
+        except PyMongoError as exc:
+            if exc.has_error_label("UnknownTransactionCommitResult"):
+                raise HTTPException(409, {"code": "horse_merge_unknown",
+                                          "message": "The merge may or may not have been saved. Check both horses "
+                                                     "before trying again."}) from None
             raise HTTPException(409, {"code": "horse_merge_retry",
                                       "message": "The merge was not saved. Check the horse, then try again."}) from None
         return clean(merge)

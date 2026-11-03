@@ -72,3 +72,19 @@ def test_a_merge_that_fails_part_way_records_nothing_and_leaves_the_source_live(
     assert db.horse_merges.count_documents({"source_horse_id": "h_dup"}) == 1   # only the leftover
     # A live profile still takes an edit.
     assert client.patch("/api/horses/h_dup", headers=admin, json={"color": "Grey"}).status_code == 200
+
+
+
+def test_crossed_merges_cannot_both_land(client, isolated_app_database):
+    """S into T and T into S: the transaction writes both horses, so the second finds its target merged."""
+    db = isolated_app_database
+    _seed(db)
+    admin = _headers("r005_admin", "admin")
+    first = client.post("/api/horses/h_main/merge", headers=admin, json={"source_horse_id": "h_dup", "reason": "One way"})
+    assert first.status_code == 200, first.text
+    second = client.post("/api/horses/h_dup/merge", headers=admin, json={"source_horse_id": "h_main", "reason": "Other way"})
+    assert second.status_code == 409
+    assert db.horses.find_one({"id": "h_main"}).get("lifecycle_state") != "merged"
+    # A chain onto a merged profile is refused too.
+    chained = client.post("/api/horses/h_dup/merge", headers=admin, json={"source_horse_id": "h_third", "reason": "Chain"})
+    assert chained.status_code == 409 and db.horses.find_one({"id": "h_third"}).get("lifecycle_state") != "merged"
