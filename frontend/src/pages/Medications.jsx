@@ -3,8 +3,9 @@ import { api, fmtTime } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Pill, Check, CheckCircle2, AlertTriangle, Clock } from "lucide-react";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
+import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 
-const DoseRow = ({ task, horses, onComplete, onSkip, syncState }) => {
+const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
   const done = task.status === "completed" || task.status === "skipped";
   const payload = task.payload || {};
   const detail = [payload.med_name, payload.dose && `${payload.dose} ${payload.unit || ""}`, payload.route]
@@ -21,6 +22,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState }) => {
       <div className="flex-1 min-w-0">
         <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)} — {payload.med_name || task.title}</div>
         <div className="text-[12px] text-equine-inkMuted truncate">{detail}</div>
+        {!done && <InstructionReviewNotices task={task} horses={horses} reviews={reviews} />}
         {task.priority === "critical" && (
           <div className="text-[11px] text-equine-clay inline-flex items-center gap-1 mt-0.5">
             <AlertTriangle className="w-3 h-3" /> Critical
@@ -60,7 +62,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState }) => {
 };
 
 export default function Medications() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews } =
     useEngineTasksToday(["medication"]);
   const [activeTemplates, setActiveTemplates] = useState([]);
 
@@ -100,6 +102,7 @@ export default function Medications() {
                 onComplete={complete}
                 onSkip={skip}
                 syncState={syncStateForTask(t.id)}
+                reviews={instructionReviews}
               />
             ))
           )}

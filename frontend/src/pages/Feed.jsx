@@ -5,8 +5,9 @@ import { fmtTime } from "../lib/api";
 import { useEngineTasksToday, horseLabel, bucketByTimeOfDay } from "../lib/engineTasks";
 import FeedTaskInstructions from "../components/FeedTaskInstructions";
 import useFeedInstructionReview from "../hooks/useFeedInstructionReview";
+import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 
-const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
+const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
   const done = task.status === "completed" || task.status === "skipped";
   const feedReview = useFeedInstructionReview(task);
 
@@ -54,13 +55,14 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState }) => {
           </div>
         )}
       </div>
+      {!done && <div className="ml-[94px]"><InstructionReviewNotices task={task} horses={horses} reviews={reviews} /></div>}
       <FeedTaskInstructions task={task} horses={horses} onReviewChange={feedReview.update}/>
     </div>
   );
 };
 
 export default function Feed() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews } =
     useEngineTasksToday(["feed"]);
   const buckets = bucketByTimeOfDay(tasks);
   // Returned status is a record, not proof of the amount fed or a full outcome.
@@ -107,6 +109,7 @@ export default function Feed() {
                     onComplete={complete}
                     onSkip={skip}
                     syncState={syncStateForTask(t.id)}
+                    reviews={instructionReviews}
                   />
                 ))
               )}
