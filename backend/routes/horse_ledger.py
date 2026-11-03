@@ -1126,6 +1126,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "created_at": now_iso, "created_by_user_id": user.get("id"), "created_by_name": user.get("full_name"),
         }
         await db.care_plan_changes.insert_one(change)
+        from core import care_instruction_reviews as cir  # read when used: harnesses stub core modules
+        if cir.enabled():  # FF-08-R005: a material change asks the horse's workers to review the new version
+            change["instruction_review"] = await cir.after_write(
+                db, horse=horse, actor=user, source="care_plan_change", source_id=change["id"], reason=reason,
+                paths=cir.material_paths(existing, cir.profile_after(existing, _field_sets(updates, existing)), updates),
+                urgent=bool((body or {}).get("urgent")))
         for section in updates:
             await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="care_plan_changed",
                               field_paths=[p for p in changed_paths if p.startswith(section + ".")],
@@ -1223,8 +1229,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             for k in section_body:
                 changed_paths.append(f"{section}.{k}")
 
-        if plan_only:
+        from core import care_instruction_reviews as cir  # read when used: harnesses stub core modules
+        existing = None
+        if plan_only or cir.enabled():
             existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
+        if plan_only:
             updates, changed_paths = _plan_fields_of(updates, existing)
         # A section is replaced whole by its editor; a plan-only writer sets just the plan fields it sent, so the
         # rest of the section (written by barn management) stays as it was.
@@ -1249,8 +1258,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 field_paths=[p for p in changed_paths if p.startswith(section + ".")],
                 sensitivity=sens,
             )
-        return {"ok": True, "horse_id": horse_id,
-                "sections_updated": sorted(updates.keys())}
+        out = {"ok": True, "horse_id": horse_id, "sections_updated": sorted(updates.keys())}
+        if cir.enabled():  # FF-08-R005: the same test of what is material as a care-plan change
+            review = await cir.after_write(
+                db, horse=horse, actor=user, source="care_profile_edit", source_id=None,
+                paths=cir.material_paths(existing, cir.profile_after(existing, written), updates))
+            if review is not None:
+                out["instruction_review"] = review
+        return out
 
     # ---------------- PUT owner-visibility-policy ----------------
     # FD-2026-09-09-28 (10 Sep 2026): the owner reads the full ledger, so

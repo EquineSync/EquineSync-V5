@@ -78,6 +78,16 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
         """The loop runs this every fifteen minutes; a manager may run it now."""
         return {"stamped": await cl.sweep_missed_care(db, tenant_id=tenant_id)}
 
+    async def _instruction_review(horse, user, source, result, order_id, reason):
+        """FF-08-R005: starting or ending stall rest changes what the horse's workers do, so it is a material
+        change to review. Off, the result is returned as before."""
+        from core import care_instruction_reviews as cir  # read when used: harnesses stub core modules
+        if not cir.enabled() or not isinstance(result, dict):
+            return result
+        review = await cir.after_write(db, horse=horse, actor=user, source=source, source_id=order_id,
+                                       paths=["stall_rest"], reason=reason)
+        return {**result, "instruction_review": review} if review is not None else result
+
     @router.get("/care/stall-rest")
     async def list_stall_rest(user=Depends(get_current_user)):
         if (user.get("role") or "").strip().lower() not in STAFF:
@@ -112,7 +122,7 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
                                           hand_walk_minutes=body.hand_walk_minutes, restrictions_notes=body.restrictions_notes, started_at=body.started_at)
         await audit.record(action="stall_rest.started", user=user, request=request, resource_type="horse", resource_id=horse_id,
                            outcome="success", status_code=200, metadata={"order_id": order["id"], "turnout": body.turnout, "review_date": body.review_date}, _db=db)
-        return order
+        return await _instruction_review(horse, user, "stall_rest_started", order, order["id"], body.reason.strip())
 
     @router.post(
         "/horses/{horse_id}/stall-rest/end",
@@ -132,7 +142,7 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
         out = await cl.end_stall_rest(db, horse, order, user, reason=body.reason.strip(), outcome=body.outcome)
         await audit.record(action="stall_rest.ended", user=user, request=request, resource_type="horse", resource_id=horse_id,
                            outcome="success", status_code=200, metadata={"order_id": order["id"], "outcome": body.outcome}, _db=db)
-        return out
+        return await _instruction_review(horse, user, "stall_rest_ended", out, order["id"], body.reason.strip())
 
     from core import care_editor_commands as editors
     for name in ("miss", "stall_start", "stall_end", "task_evidence"):

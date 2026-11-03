@@ -27,7 +27,7 @@ from core.provider_access import (
 from core.schedule_conflict import classify_schedule_conflict
 from core.horse_scope import care_read_filter, horse_read_filter
 from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
-from core.tenancy import barn_filter, stamp_barn
+from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, rider_access
 
 
@@ -639,8 +639,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def complete_feed(task_id: str, user=Depends(get_current_user)):
         _reject_provider_care_write(user)
         scope = barn_filter(user, {"id": task_id})
-        if not await db.feed_tasks.find_one(scope, {"_id": 0}):
+        feed_task = await db.feed_tasks.find_one(scope, {"_id": 0})
+        if not feed_task:
             raise HTTPException(404, "Feed task not found")
+        from core import care_instruction_reviews  # FF-08-R005 / C65: an unreviewed urgent change holds "done"
+        if not feed_task.get("completed"):
+            await care_instruction_reviews.require_reviewed(db, user, resolve_barn_id(user), [feed_task.get("horse_id")])
         # Phase 6B: idempotent completion — only set fields when not already
         # completed, so a re-complete preserves the original completer/timestamp.
         # Response shape is unchanged (still the feed-task doc).
