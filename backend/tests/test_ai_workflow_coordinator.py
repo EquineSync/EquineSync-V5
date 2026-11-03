@@ -1397,6 +1397,7 @@ def test_the_workflow_view_previews_exactly_what_confirm_writes(source_type, ext
                 h.extractor.extract = extract
             await h.create(source_type=source_type)
             await h.generate()
+            assert "official_preview" not in h.w["units"][0]  # not reviewed yet, so not confirmable
             await h.review()
             unit = h.w["units"][0]
             preview = unit["official_preview"]
