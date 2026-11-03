@@ -17,16 +17,21 @@ def test_a_lesson_has_rider_horse_and_trainer_fences_and_a_legacy_trainer_counts
 
 
 def test_the_window_is_barn_local_and_a_start_with_no_zone_is_wall_clock_time():
-    assert fences.window("2026-11-02T17:00:00Z", 45, DENVER) == {"date": "2026-11-02", "start_time": "10:00", "end_time": "10:45"}
-    assert fences.window("2026-11-02T10:00:00", 45, DENVER) == {"date": "2026-11-02", "start_time": "10:00", "end_time": "10:45"}
+    expected = {"date": "2026-11-02", "start_time": "10:00", "end_time": "10:45", "start_at": "2026-11-02T17:00:00+00:00",
+                "minutes": 45, "end_date": "2026-11-02"}
+    assert fences.window("2026-11-02T17:00:00Z", 45, DENVER) == expected
+    assert fences.window("2026-11-02T10:00:00", 45, DENVER) == expected
     assert fences.window("2026-11-02T10:00:00", None, DENVER)["end_time"] == "11:00"  # the default length, as LessonIn
     assert fences.window("2026-11-02T10:00:00", True, DENVER)["end_time"] == "11:00"  # a flag is not a length
 
 
-def test_a_booking_crossing_midnight_or_with_no_readable_start_has_no_window():
-    assert fences.window("2026-11-02T23:30:00", 60, DENVER) is None
-    assert fences.window("2026-11-02T23:00:00", 60, DENVER) is None  # ends at midnight: the next day
+def test_a_booking_crossing_midnight_keeps_its_real_span_and_no_readable_start_has_no_window():
+    across = fences.window("2026-11-02T23:30:00", 60, DENVER)
+    assert (across["date"], across["start_time"], across["end_time"], across["end_date"]) == (
+        "2026-11-02", "23:30", "00:30", "2026-11-03")
+    assert fences.window("2026-11-02T23:00:00", 60, DENVER)["end_date"] == "2026-11-02"  # ends at midnight: its own day
     assert fences.window("not a time", 60, DENVER) is None
+    assert fences.window("0001-01-01T00:00:00", 60, ZoneInfo("Pacific/Auckland")) is None   # off the calendar in UTC
     assert fences.window(None, 60, DENVER) is None
 
 
