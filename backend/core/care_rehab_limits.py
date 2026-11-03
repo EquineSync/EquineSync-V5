@@ -25,7 +25,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import HTTPException
 
@@ -299,9 +299,7 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
             # A record that adds nothing never opens an item: whatever it would show, the partials before it showed
             # when they were recorded (a partial whose own check failed is logged there), and the limits may have
             # changed since, so it names nobody.
-            if flag is None and not adds:
-                pass
-            elif flag is None:
+            if flag is None and adds:
                 flag = {"id": "crf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"rehab|{completion['id']}").hex,
                         "barn_id": task.get("barn_id"), "horse_ids": horse_ids,
                         "task_id": task.get("id"), "task_title": task.get("title"), "completion_id": completion["id"],
