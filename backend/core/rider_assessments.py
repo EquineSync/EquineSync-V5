@@ -795,6 +795,36 @@ async def release_held_notices_for_rider(db, user, rider_id: str, request=None) 
     return await release_held_notices(db, user, rider, request=request) if rider else 0
 
 
+async def release_held_notices_for_guardian(db, actor, guardian_user_id: str, request=None) -> int:
+    """The account-reinstatement hook (Reliability's reactivate_user, lead 2 Nov): when a guardian's account is
+    active again, look again at held and parked notices for every student they have an active link to. Checks the
+    account itself rather than trusting the caller; idempotent (a notice is keyed on its version and guardian, so a
+    retried reactivation sends nothing new); never raises; returns how many records were released."""
+    try:
+        account = await db.users.find_one({"id": guardian_user_id}, {"_id": 0, "account_status": 1, "disabled": 1})
+        if (not account or account.get("disabled")
+                or str(account.get("account_status") or "active").lower() != "active"):
+            return 0
+        links = await db.guardian_links.find({"guardian_user_id": guardian_user_id, "status": "active"},
+                                             {"_id": 0, "barn_id": 1, "student_profile_id": 1}).to_list(200)
+        students = set()
+        for link in links:
+            sid, barn = link.get("student_profile_id"), link.get("barn_id")
+            if sid and not barn:
+                # A legacy link with no barn may still stand (minor_safety._legacy_link_barn_proven); the student's
+                # own barn is where its riders and held notices are, and guardian_link_stands decides the rest.
+                barn = ((await db.student_profiles.find_one({"id": sid}, {"_id": 0, "barn_id": 1})) or {}).get("barn_id")
+            if sid and barn:
+                students.add((barn, sid))  # stored values as they are, so the student release matches them
+        total = 0
+        for barn, sid in students:
+            total += await release_held_notices_for_student(db, actor, barn, sid, request=request)
+        return total
+    except Exception:
+        logger.exception("guardian %s: held assessment notices not looked at again", guardian_user_id)
+        return 0
+
+
 async def release_held_notices_for_student(db, user, barn_id: str, student_profile_id: str, request=None) -> int:
     """The guardian-link routes' hook: release for every rider of this student profile. Never raises."""
     try:
