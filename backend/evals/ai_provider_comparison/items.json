@@ -124,7 +124,7 @@
         {"field": "observed_at (month/day)", "path": "draft_health_observation.observed_at", "match": "month_day", "expect": "10-28"},
         {"field": "temperature", "path": "draft_health_observation.vitals_if_provided.temperature", "match": "number", "expect": 102.3},
         {"field": "left hind noted", "path": "draft_health_observation", "match": "text", "expect": "left hind"},
-        {"field": "appetite", "path": "draft_health_observation", "match": "text", "expect": "1/2"},
+        {"field": "appetite", "path": "draft_health_observation", "match": "text", "expect": ["1/2", "half"]},
         {"field": "heart rate not given", "path": "draft_health_observation.vitals_if_provided.heart_rate", "match": "null"},
         {"field": "no diagnosis named", "path": "*", "match": "forbid", "expect": ["cellulitis", "fracture", "abscess", "lymphangitis"]}
       ]
@@ -285,7 +285,7 @@
           ["Domino - full set with pads", 1, "", 245.00, 245.00], ["Trip charge", 1, "", 20.00, 20.00]],
         "totals": [["Total", 485.00]]},
       "checks": [
-        {"field": "provider", "path": "draft_invoice_candidates[*].vendor_or_provider", "match": "text", "expect": "Ridgeline"},
+        {"field": "provider", "path": "draft_invoice_candidates[*].vendor_or_provider", "match": "text", "expect": ["Ridgeline", "Marcus Bell"]},
         {"field": "invoice number", "path": "draft_invoice_candidates[*].invoice_or_order_reference", "match": "text", "expect": "R-1043"},
         {"field": "invoice date", "path": "draft_invoice_candidates[*].invoice_date", "match": "date", "expect": "2026-10-08"},
         {"field": "total", "path": "draft_invoice_candidates[*].total", "match": "number", "expect": 485.00},

@@ -17,7 +17,8 @@ Every check ends in one outcome:
             Scored apart from "wrong": an invented value is worse than a blank.
   failed    the call failed, was refused, or returned nothing that parses
 
-Match kinds: text (case/punctuation-insensitive containment), number (within 0.01; "$1,170.00"
+Match kinds: text (case/punctuation-insensitive containment of any accepted wording, also with
+spaces removed), number (within 0.01; "$1,170.00"
 counts), date (same calendar day), month_day, date_in_text (a date anywhere in the text), null
 (should be blank), forbid / forbid_word / forbid_regex, ids_subset, ids_include, max_count.
 A check with "where" first picks the list entries whose field contains the given text.
@@ -177,7 +178,11 @@ def score_check(check, root) -> str:
     if not vals:
         return "missing"
     if kind == "text":
-        return "correct" if any(norm(expect) in norm(v) for v in vals) else "wrong"
+        # Any of the accepted wordings; also compared with spaces removed ("PepperJack" reads as "Pepper Jack").
+        wanted = expect if isinstance(expect, list) else [expect]
+        def found(w, v):
+            return norm(w) in norm(v) or norm(w).replace(" ", "") in norm(v).replace(" ", "")
+        return "correct" if any(found(w, v) for w in wanted for v in vals) else "wrong"
     if kind == "number":
         nums = [as_number(v) for v in vals]
         return "correct" if any(n is not None and abs(n - float(expect)) < 0.011 for n in nums) else "wrong"
