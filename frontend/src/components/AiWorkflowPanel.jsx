@@ -61,6 +61,13 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const busyRef = useRef(new Set());
   const serial = useRef(Promise.resolve());
   const files = useRef({});
+  // FF-38-R014: on a phone the outcome line sits far above the control that caused it, and an
+  // opened or closed confirmation would otherwise leave keyboard focus on the page body.
+  const messageRef = useRef(null);
+  const reviewHeadingRef = useRef(null);
+  const reviewButtonRef = useRef(null);
+  useEffect(() => { if (message) messageRef.current?.focus(); }, [message]);
+  useEffect(() => { if (review) reviewHeadingRef.current?.focus(); }, [review]);
   const snapshot = useMemo(() => ({ workflowId: workflowId || null, title, sources, edits, selectedUnitIds, attempts }), [workflowId, title, sources, edits, selectedUnitIds, attempts]);
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
   const clearReview = () => { setReview(null); setChecked(false); };
@@ -276,7 +283,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   return <div className="mt-4 space-y-4" aria-label="Workflow editor">
     <RecoveryStatus recovery={recovery} />
     <div className="flex gap-2 flex-wrap"><button className={button} onClick={() => recovery.guardLeave(onBack)}>Back to workflows</button>{workflowId && <button className={button} onClick={load}>Refresh workflow</button>}</div>
-    {message && <p role="status">{message}</p>}
+    <p ref={messageRef} role="status" tabIndex={-1} className={message ? undefined : "sr-only"}>{message}</p>
     {Object.entries(attempts).map(([slot, entry]) => <section key={slot} className="border rounded p-3" aria-label={`Pending ${human(entry.action)} request`}>
       <p>{human(entry.action)} request retained. Check its recorded outcome before any replacement.</p>
       <button className={button} disabled={busy[`check:${slot}`]} onClick={() => check(slot, entry)}>Check {human(entry.action)} receipt</button>
@@ -364,13 +371,13 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         {unit.receipt && <div><p>{unit.state === "duplicate_skipped" ? "Existing record retained; no new record created." : "Saved outcome recorded."}</p>{receiptId && <a href={`#ai-official-record-${encodeURIComponent(receiptId)}`}>View recorded {unit.fields?.name || "item"}</a>}</div>}
         {unit.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || Boolean(attempts[`cancel_unit:${unit.id}`])} onClick={() => command("cancel", { sources: [], units: [{ unit_id: unit.id, expected_unit_version: unit.version }] }, `cancel_unit:${unit.id}`)}>Cancel remaining {unit.fields?.name || "item"}</button>}
       </section>; })}
-      <button className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review selected items</button>
+      <button ref={reviewButtonRef} className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review selected items</button>
       {review && <section role="region" aria-label="Confirm selected items" className="border rounded p-4">
-        <h4>Save only these reviewed items</h4><ul>{review.names.map((name, index) => <li key={review.items[index].unit_id}>{name}</li>)}</ul>
+        <h4 ref={reviewHeadingRef} tabIndex={-1}>Save only these reviewed items</h4><ul>{review.names.map((name, index) => <li key={review.items[index].unit_id}>{name}</li>)}</ul>
         <p>Items are applied independently. If one fails, earlier completed records remain; later items are not automatically retried.</p>
         <label><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} /> I reviewed these exact items and their destinations in the current facility.</label>
         <button className="btn-primary" disabled={!checked || pendingConfirmation || !recovery.ready} onClick={() => command("confirm", { items: review.items }, "confirm")}>Confirm selected official saves</button>
-        <button className={button} onClick={clearReview}>Keep reviewing</button>
+        <button className={button} onClick={() => { clearReview(); reviewButtonRef.current?.focus(); }}>Keep reviewing</button>
       </section>}
     </>}
   </div>;

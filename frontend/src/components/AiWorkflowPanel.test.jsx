@@ -225,3 +225,17 @@ test("a unit whose source was removed shows no values and cannot be reviewed or 
   expect(screen.queryByText("Save private review for A")).not.toBeInTheDocument();
   expect(screen.getByLabelText("Select B for official save")).not.toBeDisabled();
 });
+test("keyboard focus follows the confirmation and outcome lines (FF-38-R014, small screens)", async () => {
+  await open();
+  const status = screen.getByRole("status");
+  expect(status).toBeEmptyDOMElement(); // always present, so a later message is announced
+  select("A"); const review = screen.getByText("Review selected items"); review.focus(); fireEvent.click(review);
+  const region = screen.getByRole("region", { name: "Confirm selected items" });
+  expect(within(region).getByText("Save only these reviewed items")).toHaveFocus();
+  fireEvent.click(within(region).getByText("Keep reviewing"));
+  expect(screen.queryByRole("region", { name: "Confirm selected items" })).not.toBeInTheDocument();
+  expect(review).toHaveFocus();
+  fireEvent.change(within(screen.getByRole("region", { name: "Item A" })).getByLabelText("Current quantity (blank means unknown)"), { target: { value: "-bad" } });
+  fireEvent.click(screen.getByText("Save private review for A"));
+  expect(status).toHaveTextContent("valid nonnegative quantity"); expect(status).toHaveFocus();
+});
