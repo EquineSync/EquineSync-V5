@@ -1194,6 +1194,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "source": {"kind": "care_plan_change", "id": change["id"]},
                 "created_at": now_iso, "updated_at": now_iso,
             }
+            from core import owner_update_readers  # C47 row 13: may the author reach a minor reader
+            update_doc.update(await owner_update_readers.stamp(db, horse["barn_id"], user.get("id")))
             await db.owner_updates.insert_one(update_doc)
             change["owner_update_id"] = update_doc["id"]
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
