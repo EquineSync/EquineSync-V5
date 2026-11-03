@@ -110,8 +110,21 @@ export default function Today() {
     return subscribeSyncState((q) => {
       const map = {};
       let synced = 0;
-      const failed = new Set(q.filter((item) => item.state === "failed").map((item) => item.id));
-      if (lastFailed && [...failed].some((id) => !lastFailed.has(id))) reloadReviews();
+      const failedItems = q.filter((item) => item.state === "failed");
+      const failed = new Set(failedItems.map((item) => item.id));
+      const fresh = lastFailed ? failedItems.filter((item) => !lastFailed.has(item.id)) : [];
+      if (fresh.length) {
+        reloadReviews();
+        // A record the server just refused is no longer shown as done: the task returns to its own group with its
+        // failed state (and any instruction-review flag). Only at the refusal, so a later attempt shows as before.
+        const refused = new Set(fresh.flatMap((item) => (item.kind === "bulk" ? item.task_ids || [] : [item.task_id])));
+        setOptimistic((prev) => {
+          if (![...refused].some((tid) => tid in prev)) return prev;
+          const next = { ...prev };
+          refused.forEach((tid) => { delete next[tid]; });
+          return next;
+        });
+      }
       lastFailed = failed;
       for (const item of q) {
         if (item.state === "synced") { synced += 1; continue; }
@@ -225,9 +238,7 @@ export default function Today() {
       for (const t of data.groups[key] || []) {
         if (seenIds.has(t.id)) continue;
         seenIds.add(t.id);
-        // A record the server refused (the queue says failed) is not shown as done: the task stays in its own
-        // group with its failed sync state, and any instruction-review flag the refusal may be about (FF-08-R005).
-        const override = queueState[t.id] === "failed" ? undefined : optimistic[t.id];
+        const override = optimistic[t.id];
         const mergedStatus = override || t.status;
         const merged = { ...t, status: mergedStatus };
         if (filter && merged.category !== filter) continue;
@@ -239,7 +250,7 @@ export default function Today() {
       }
     }
     return out;
-  }, [data, optimistic, filter, queueState]);
+  }, [data, optimistic, filter]);
 
   const totalActionable = grouped
     ? (grouped.overdue_critical.length + grouped.due_now.length

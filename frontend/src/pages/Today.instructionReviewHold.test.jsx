@@ -86,4 +86,13 @@ test('a completion the server refuses reloads the reviews and keeps the flag on 
  expect(await screen.findByTestId('task-instruction-review-comet')).toHaveTextContent('Urgent');
  await act(async()=>{mockSyncListener([{id:'q1',state:'failed',task_id:'muck',kind:'single',errorStatus:409}]);});
  expect(reads()).toBe(before+1);   // the same failure seen again reloads nothing
+ // Reviewed and done again while the refusal is still listed: the new attempt shows as recorded, not open again.
+ mine=()=>Promise.resolve({data:{items:[]}});
+ await act(async()=>{window.dispatchEvent(new Event('focus'));});
+ await waitFor(()=>expect(screen.queryByTestId('task-instruction-review-comet')).not.toBeInTheDocument());
+ fireEvent.click(screen.getByTestId('complete-btn-muck'));
+ await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledTimes(2));
+ await act(async()=>{mockSyncListener([{id:'q1',state:'failed',task_id:'muck',kind:'single',errorStatus:409},
+                                       {id:'q2',state:'queued',task_id:'muck',kind:'single'}]);});
+ await waitFor(()=>expect(screen.queryByTestId('complete-btn-muck')).not.toBeInTheDocument());
 });
