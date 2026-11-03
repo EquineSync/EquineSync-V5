@@ -63,8 +63,9 @@ async def _row(db, barn_id: str, trainer_user_id: str, rider_id: str) -> Optiona
 
 
 def _trainer_view(rider_id: str, row: Optional[Dict[str, Any]], horses: List[Dict[str, Any]]) -> Dict[str, Any]:
+    # The current horses only: one archived, or whose owner removed this trainer, is not named (core/horse_scope).
     return {"rider_id": rider_id, "label": LABEL, "enabled": bool((row or {}).get("enabled")),
-            "horse_ids": list((row or {}).get("horse_ids") or []), "horses": horses, "version": (row or {}).get("version", 0)}
+            "horse_ids": [horse["id"] for horse in horses], "horses": horses, "version": (row or {}).get("version", 0)}
 
 
 async def trainer_read(db, user, rider_id: str) -> Dict[str, Any]:

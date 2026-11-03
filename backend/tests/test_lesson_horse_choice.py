@@ -141,8 +141,11 @@ def test_a_horse_whose_owner_removed_the_trainer_is_never_shown_or_accepted(clie
     assert _set(client).status_code == 422                               # the trainer cannot name it
     ok(_set(client, horse_ids=["h1"]))
     db.lesson_horse_choices.update_one({}, {"$set": {"horse_ids": ["h1", "h2"]}})   # a list saved before the removal
-    assert [x["id"] for x in ok(client.get("/api/lesson-horse-choices/r_a", headers=h("trainer_br")))["horses"]] == ["h1"]
+    mine = ok(client.get("/api/lesson-horse-choices/r_a", headers=h("trainer_br")))
+    assert [x["id"] for x in mine["horses"]] == ["h1"] and mine["horse_ids"] == ["h1"]   # nothing names it
+    assert "h2" not in str(mine)
     assert [x["id"] for x in ok(_family(client))["horses"]] == ["h1"]
+    ok(_set(client, horse_ids=mine["horse_ids"], version=mine["version"]))   # what was read can be saved back
 
 
 def test_the_approver_may_assign_another_horse(client, db, opening):
