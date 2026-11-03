@@ -148,12 +148,14 @@ def profile_after(existing: Optional[Mapping[str, Any]], sets: Mapping[str, Any]
 # ---------------- who must review ----------------
 
 def _worked(now: datetime) -> Dict[str, Any]:
-    """Tasks that make someone the horse's worker: open and due within the window, or recorded in the last day."""
+    """Tasks that make someone the horse's worker: open and due within the window, or recorded in the last day
+    (scheduled then, or recorded then, so an overdue task done late still counts)."""
     horizon = (now + timedelta(days=WINDOW_DAYS)).isoformat()
     return {"scheduled_at": {"$lte": horizon},
             "$or": [{"status": {"$in": list(OPEN_TASK_STATUSES)}},
                     {"status": {"$in": list(RECORDED_TASK_STATUSES)},
-                     "scheduled_at": {"$gte": (now - RECORDED_GRACE).isoformat(), "$lte": horizon}}]}
+                     "$or": [{"scheduled_at": {"$gte": (now - RECORDED_GRACE).isoformat()}},
+                             {"updated_at": {"$gte": (now - RECORDED_GRACE).isoformat()}}]}]}
 
 
 def _removed(horse: Mapping[str, Any]) -> set:
@@ -267,6 +269,26 @@ async def _current_change(db, horse: Mapping[str, Any]) -> Optional[Dict[str, An
     return rows[0] if rows else None
 
 
+async def _close_earlier_stay(db, horse: Mapping[str, Any], at: str) -> None:
+    """A need opened before the horse's current stay began (it left and came back) is closed as ``unassigned``:
+    that stay's changes are no longer current, so it can neither be reviewed nor hold anyone."""
+    arrived = horse.get("moved_at")
+    if isinstance(arrived, str) and arrived:
+        await db[REVIEWS].update_many({**_scope(horse), "status": OPEN, "opened_at": {"$lt": arrived}},
+                                      {"$set": {"status": UNASSIGNED, "closed_at": at}})
+
+
+async def settle(db, horse: Mapping[str, Any], now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+    """Every read and the hold start here: close an earlier stay's needs, then bring the current change's needs up
+    to date. Returns the current change, or None."""
+    now = now or _now()
+    await _close_earlier_stay(db, horse, now.isoformat())
+    change = await _current_change(db, horse)
+    if change:
+        await reconcile(db, horse, now=now, change=change)
+    return change
+
+
 async def _supersede_stale(db, horse: Mapping[str, Any], version: int, at: str) -> int:
     """Close every open need for an earlier version than ``version`` as superseded by it."""
     done = await db[REVIEWS].update_many(
@@ -291,9 +313,12 @@ async def _apply_carry(db, horse: Mapping[str, Any], version: int) -> None:
     version. Applied to the open need wherever it came from (this pass, another reader's, or one opened before the
     supersede landed), so neither ordering of a reader and a writer loses the hold."""
     for uid, since in (await _carriers(db, horse, version)).items():
-        await db[REVIEWS].update_one(
-            {**_scope(horse), "worker_id": uid, "version": version, "status": OPEN, "urgent": {"$ne": True}},
-            {"$set": {"urgent": True, "urgent_carried": True, "urgent_since": since}})
+        need = {**_scope(horse), "worker_id": uid, "version": version, "status": OPEN}
+        await db[REVIEWS].update_one({**need, "urgent": {"$ne": True}},
+                                     {"$set": {"urgent": True, "urgent_carried": True, "urgent_since": since}})
+        if since:   # already urgent in its own right: the hold began with the earlier unread change
+            await db[REVIEWS].update_one({**need, "urgent": True, "urgent_since": {"$gt": since}},
+                                         {"$set": {"urgent_since": since}})
 
 
 async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = None,
@@ -377,6 +402,7 @@ async def record_change(db, *, horse: Mapping[str, Any], actor: Mapping[str, Any
         "created_at": now.isoformat(),
     }
     await db[CHANGES].insert_one(dict(change))
+    await _close_earlier_stay(db, horse, now.isoformat())   # never carried into this stay's first change
     superseded = await _supersede_stale(db, horse, version, now.isoformat())
     counts = await reconcile(db, horse, now=now, change=change)
     escalated = 0
@@ -476,9 +502,7 @@ async def mine(db, user: Mapping[str, Any], barn_id: str, now: Optional[datetime
         await db[REVIEWS].update_many({"worker_id": uid, "barn_id": barn_id, "horse_id": {"$in": gone}, "status": OPEN},
                                       {"$set": {"status": UNASSIGNED, "closed_at": now.isoformat()}})
     for horse in horses.values():
-        change = await _current_change(db, horse)
-        if change:
-            await reconcile(db, horse, now=now, change=change)
+        await settle(db, horse, now)
     rows = await db[REVIEWS].find({"worker_id": uid, "barn_id": barn_id, "status": OPEN,
                                    "horse_id": {"$in": sorted(horses)}}, {"_id": 0}).sort("opened_at", 1).to_list(200)
     items = []
@@ -509,10 +533,9 @@ async def review(db, user: Mapping[str, Any], barn_id: str, horse_id: str, versi
     horse = await _horse(db, user, barn_id, horse_id)
     await _ensure_indexes(db)
     now = now or _now()
-    current = await _current_change(db, horse)
+    current = await settle(db, horse, now)
     if not current or version != current["version"]:
         raise _superseded(current)
-    await reconcile(db, horse, now=now, change=current)
     need = {**_scope(horse), "worker_id": user.get("id"), "version": version}
     row = await db[REVIEWS].find_one(need, {"_id": 0})
     if row is None or row["status"] == UNASSIGNED:
@@ -549,8 +572,12 @@ def _instant(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+COMPLETED_AT_GRACE = timedelta(hours=1)
+
+
 async def require_reviewed(db, user: Mapping[str, Any], barn_id: str, horse_ids: Iterable[Any],
-                           outcome: str = "done", completed_at: Optional[str] = None) -> None:
+                           outcome: str = "done", completed_at: Optional[str] = None,
+                           task: Optional[Mapping[str, Any]] = None) -> None:
     """Refuse (409 ``instruction_review_required``) to record a task on these horses as done or partly done while
     this worker has an open need for an urgent version of one of them. Each horse's needs are brought up to date
     first, so a worker assigned since the change is held too, and one moved off the horse is released. Off, or for
@@ -562,16 +589,19 @@ async def require_reviewed(db, user: Mapping[str, Any], barn_id: str, horse_ids:
         return
     await _ensure_indexes(db)
     horses = await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id}, _HORSE_FIELDS).to_list(None)
+    now = _now()
     for horse in horses:
-        change = await _current_change(db, horse)
-        if change:
-            await reconcile(db, horse, change=change)
+        await settle(db, horse, now)
     held = await db[REVIEWS].find({"worker_id": user["id"], "barn_id": barn_id, "horse_id": {"$in": ids},
                                    "status": OPEN, "urgent": True},
                                   {"_id": 0, "horse_id": 1, "version": 1, "urgent_since": 1}).to_list(None)
     # Work recorded on a device before the urgent change existed (a queued completion syncing late) is the truth
-    # about what was done then; it is not held. A missing or unreadable time is held.
+    # about what was done then; it is not held. The device's time counts only when it is plausible for the task:
+    # not in the future, and no earlier than an hour before the task's window opened. Otherwise it is held.
     done_at = _instant(completed_at)
+    opens = [t for t in (_instant((task or {}).get("window_start")), _instant((task or {}).get("scheduled_at"))) if t]
+    if done_at and (not opens or done_at < min(opens) - COMPLETED_AT_GRACE or done_at > now + timedelta(minutes=5)):
+        done_at = None
     held = [r for r in held if not (done_at and _instant(r.get("urgent_since")) and done_at < _instant(r["urgent_since"]))]
     if held:
         raise _refuse(409, "instruction_review_required",
@@ -591,9 +621,7 @@ async def horse_status(db, user: Mapping[str, Any], barn_id: str, horse_id: str,
     barn_scope.require_barn_lead(dict(user))
     horse = await _horse(db, user, barn_id, horse_id)
     await _ensure_indexes(db)
-    change = await _current_change(db, horse)
-    if change:
-        await reconcile(db, horse, now=now, change=change)
+    change = await settle(db, horse, now)
     needs = await db[REVIEWS].find({**_scope(horse), "version": (change or {}).get("version", 0)},
                                    {"_id": 0}).to_list(None)
     names = await barn_principals(db, barn_id, [n["worker_id"] for n in needs])

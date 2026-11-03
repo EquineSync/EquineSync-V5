@@ -129,7 +129,8 @@ def test_a_profile_edit_asks_each_worker_on_the_horse_to_review_except_the_autho
     task(db, "t_a", user="groom_a")
     task(db, "t_role", role="groom")                     # every current groom holds this one
     task(db, "t_far", user="groom_far", due=at(days=10))  # beyond the 7 days
-    task(db, "t_done", user="trainer_cir", status="completed", due=at(days=-3))   # recorded days ago
+    task(db, "t_done", user="trainer_cir", status="completed", due=at(days=-3))
+    db.tasks.update_one({"id": "t_done"}, {"$set": {"updated_at": at(days=-3)}})   # recorded days ago
     task(db, "t_cancel", user="owner_cir", status="cancelled")                    # cancelled, and not staff
     task(db, "t_author", user="mgr_cir")
     r = client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"grain_feed_type": "Senior", "amount": "3 qt"}})
@@ -415,8 +416,9 @@ def test_recording_an_outcome_does_not_close_an_urgent_need(client, on, db):
 
 
 def test_a_queued_completion_recorded_before_the_urgent_change_is_not_held(client, on, db):
-    task(db, "t_a", user="groom_a")
-    task(db, "t_a2", user="groom_a")
+    task(db, "t_a", user="groom_a", due=at(minutes=30))
+    task(db, "t_a2", user="groom_a", due=at(minutes=30))
+    task(db, "t_a3", user="groom_a", due=at(minutes=30))
     before = at()
     urgent(client)
     early = client.post("/api/tasks/t_a/complete", headers=h("groom_a"),
@@ -425,6 +427,26 @@ def test_a_queued_completion_recorded_before_the_urgent_change_is_not_held(clien
     late = client.post("/api/tasks/t_a2/complete", headers=h("groom_a"),
                        json={"client_completion_id": "cir-c65-0252", "outcome": "done", "completed_at": at()})
     assert late.status_code == 409
+    # A time that cannot be true for the task (long before its window, or in the future) is held.
+    for n, when in enumerate(("2000-01-01T00:00:00Z", at(days=1))):
+        r = client.post("/api/tasks/t_a3/complete", headers=h("groom_a"),
+                        json={"client_completion_id": f"cir-c65-025{n + 3}", "outcome": "done", "completed_at": when})
+        assert r.status_code == 409, when
+
+
+def test_a_second_urgent_change_keeps_the_hold_from_the_first_unread_one(client, on, db):
+    task(db, "t_a", user="groom_a")
+    urgent(client)
+    first = db.care_instruction_changes.find_one({"version": 1})["created_at"]
+    urgent(client, sections={"feeding": {"grain_feed_type": "Soaked beet"}})
+    assert db.care_instruction_reviews.find_one({"worker_id": "groom_a", "version": 2})["urgent_since"] == first
+
+
+def test_an_overdue_task_done_late_keeps_its_worker_on_the_horse(client, on, db):
+    task(db, "t_old", user="groom_a", due=at(days=-3), status="completed")
+    db.tasks.update_one({"id": "t_old"}, {"$set": {"updated_at": at()}})   # recorded just now
+    urgent(client)
+    assert needs(db) == {("groom_a", 1): "open"}
 
 
 def test_a_horse_that_comes_back_is_not_held_by_a_change_from_its_earlier_stay(client, on, db):
@@ -435,9 +457,18 @@ def test_a_horse_that_comes_back_is_not_held_by_a_change_from_its_earlier_stay(c
                                                       "moved_at": at()}})
     db.horses.update_one({"id": "h_comet"}, {"$set": {"barn_id": BARN, "moved_from_barn_id": "barn_cir2",
                                                       "moved_at": at()}})
-    db.care_instruction_reviews.update_many({}, {"$set": {"status": "unassigned"}})   # closed while it was away
+    # groom_a never opened their reviews while Comet was away, so the old need is still open.
+    assert needs(db) == {("groom_a", 1): "open"}
     assert complete(client, "groom_a", "t_a", "cir-c65-0261").status_code == 200
     assert needs(db) == {("groom_a", 1): "unassigned"}
+
+    async def steps(as_, mdb):
+        assert (await as_("groom_a", "get", "/api/care/instruction-reviews/mine")).json()["items"] == []
+    run(db, steps)
+    # This stay's first change starts clean: routine, and not carried from the earlier stay's urgent one.
+    client.patch(PROFILE, headers=h("mgr_cir"), json={"turnout": {"buddies": "Juno"}})
+    row = db.care_instruction_reviews.find_one({"worker_id": "groom_a", "version": 2})
+    assert row["status"] == "open" and row["urgent"] is False
 
 
 def test_off_nothing_holds_done(client, monkeypatch, db):
