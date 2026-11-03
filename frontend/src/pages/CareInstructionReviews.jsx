@@ -144,13 +144,14 @@ export function InstructionReviewsPage() {
   const { user } = useAuth();
   const lead = INSTRUCTION_REVIEW_LEAD_ROLES.includes(user?.role);
   const [state, reload] = useLoad(MINE, true);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState({ text: "", n: 0 });
   const status = useRef(null);
+  // Focus moves to the status line once its new text has rendered, since the card just reviewed (and its button)
+  // leaves the list.
+  useEffect(() => { if (message.n) status.current?.focus(); }, [message.n]);
   if (state.off) return <Unavailable />;
   const items = state.data?.items || [];
-  // The status line stays mounted so its new text is announced; focus moves to it, since the card just reviewed
-  // (and its button) leaves the list.
-  const done = (text) => { setMessage(text); reload(); status.current?.focus(); };
+  const done = (text) => { setMessage((m) => ({ text, n: m.n + 1 })); reload(); };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="instruction-reviews-page">
       <Header eyebrow="Care" title="Changed care instructions" />
@@ -159,7 +160,8 @@ export function InstructionReviewsPage() {
         A shift handoff does not count as this review. An urgent change must be reviewed before you mark that
         horse's tasks done; you can still record that a task was not done.
       </p>
-      <p role="status" ref={status} tabIndex={-1} className="text-equine-ink empty:hidden focus:outline-none" data-testid="instruction-reviews-message">{message}</p>
+      {/* Always rendered and visible to assistive technology, so a new message is announced. */}
+      <p role="status" ref={status} tabIndex={-1} className="text-equine-ink min-h-0 focus:outline-none" data-testid="instruction-reviews-message">{message.text}</p>
       {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
       {state.error && !state.loading ? <p role="alert" className="text-equine-ink">{state.error}</p> : null}
       {!state.loading && !state.error && !items.length ? (

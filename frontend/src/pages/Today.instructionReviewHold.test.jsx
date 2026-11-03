@@ -3,7 +3,8 @@ import {act,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:{id:'worker',role:'groom',barn_id:'barn'}})}));
 jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn()},activeBarn:{get:()=> 'barn'}}));
-jest.mock('../lib/taskSync',()=>({enqueueComplete:jest.fn(async()=> 'queued'),enqueueSkip:jest.fn(),enqueueBulkComplete:jest.fn(async()=> 'queued'),getPendingForTask:()=>[],subscribeSyncState:()=>()=>{}}));
+let mockSyncListener=null;
+jest.mock('../lib/taskSync',()=>({enqueueComplete:jest.fn(async()=> 'queued'),enqueueSkip:jest.fn(),enqueueBulkComplete:jest.fn(async()=> 'queued'),getPendingForTask:()=>[],subscribeSyncState:(fn)=>{mockSyncListener=fn;fn([]);return()=>{};}}));
 jest.mock('../hooks/useCareEditor',()=>()=>({locked:false,busy:false,pending:false,capture:()=>()=>true,recovery:{flush:jest.fn(),complete:jest.fn()}}));
 jest.mock('../hooks/usePrivateAttachments',()=>()=>({ready:true,busy:false,files:[],reference:jest.fn()}));
 jest.mock('../components/CareEditorStatus',()=>()=>null);
@@ -71,4 +72,18 @@ test('a change recorded or reviewed elsewhere shows when the page regains focus'
  await waitFor(()=>expect(screen.queryByTestId('task-instruction-review-comet')).not.toBeInTheDocument());
  fireEvent.click(screen.getByTestId('complete-btn-muck'));
  await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledTimes(1));
+});
+test('a completion the server refuses reloads the reviews and keeps the flag on that task',async()=>{
+ mine=()=>Promise.resolve({data:{items:[]}});
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
+ fireEvent.click(await screen.findByTestId('complete-btn-muck'));   // nothing known yet: sent
+ await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledTimes(1));
+ const reads=()=>api.get.mock.calls.filter(([p])=>p==='/care/instruction-reviews/mine').length;
+ const before=reads();
+ mine=()=>Promise.resolve({data:{items:[{horse_id:'comet',horse_name:'Comet',version:2,urgent:true,changes:[]}]}});
+ await act(async()=>{mockSyncListener([{id:'q1',state:'failed',task_id:'muck',kind:'single',errorStatus:409}]);});
+ await waitFor(()=>expect(reads()).toBe(before+1));
+ expect(await screen.findByTestId('task-instruction-review-comet')).toHaveTextContent('Urgent');
+ await act(async()=>{mockSyncListener([{id:'q1',state:'failed',task_id:'muck',kind:'single',errorStatus:409}]);});
+ expect(reads()).toBe(before+1);   // the same failure seen again reloads nothing
 });

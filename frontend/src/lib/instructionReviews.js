@@ -75,7 +75,11 @@ const NONE = { available: false, items: [], byHorse: {} };
 export function useMyInstructionReviews(enabled = true) {
   const [state, setState] = useState(NONE);
   const seq = useRef(0);
-  const load = useCallback(() => {
+  const inFlight = useRef(false);
+  const load = useCallback(({ force = false } = {}) => {
+    // Coming back to the tab fires focus and visibilitychange together: a read already on its way serves both.
+    if (!force && inFlight.current) return;
+    inFlight.current = true;
     const mine = ++seq.current;
     api.get(MINE)
       .then((r) => {
@@ -83,21 +87,23 @@ export function useMyInstructionReviews(enabled = true) {
         const items = Array.isArray(r?.data?.items) ? r.data.items : null;
         setState(items ? { available: true, items, byHorse: reviewsByHorse(items) } : NONE);
       })
-      .catch((e) => { if (mine === seq.current && e?.response?.status === 404) setState(NONE); });
+      .catch((e) => { if (mine === seq.current && e?.response?.status === 404) setState(NONE); })
+      .finally(() => { if (mine === seq.current) inFlight.current = false; });
   }, []);
   useEffect(() => {
     if (!enabled) return undefined;
-    load();
+    load({ force: true });
+    const onFocus = () => load();
     const onVisible = () => { if (document.visibilityState !== "hidden") load(); };
-    window.addEventListener("focus", load);
+    window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       seq.current += 1;   // a read still on its way is never applied after the page leaves
-      window.removeEventListener("focus", load);
+      window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [enabled, load]);
-  return { ...state, reload: load };
+  return { ...state, reload: useCallback(() => load({ force: true }), [load]) };
 }
 
 export const reviewVersion = (horseId, version) =>

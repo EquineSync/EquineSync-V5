@@ -106,13 +106,13 @@ export default function Today() {
   // shows what the server said.
   useEffect(() => {
     let lastSyncedCount = 0;
-    let lastFailedCount = 0;
+    let lastFailed = null;   // the first snapshot sets the baseline, so failures already queued at mount reload nothing
     return subscribeSyncState((q) => {
       const map = {};
       let synced = 0;
-      const failed = q.filter((item) => item.state === "failed").length;
-      if (failed > lastFailedCount) reloadReviews();
-      lastFailedCount = failed;
+      const failed = new Set(q.filter((item) => item.state === "failed").map((item) => item.id));
+      if (lastFailed && [...failed].some((id) => !lastFailed.has(id))) reloadReviews();
+      lastFailed = failed;
       for (const item of q) {
         if (item.state === "synced") { synced += 1; continue; }
         const ids = item.kind === "bulk" ? (item.task_ids || []) : [item.task_id];
@@ -225,7 +225,9 @@ export default function Today() {
       for (const t of data.groups[key] || []) {
         if (seenIds.has(t.id)) continue;
         seenIds.add(t.id);
-        const override = optimistic[t.id];
+        // A record the server refused (the queue says failed) is not shown as done: the task stays in its own
+        // group with its failed sync state, and any instruction-review flag the refusal may be about (FF-08-R005).
+        const override = queueState[t.id] === "failed" ? undefined : optimistic[t.id];
         const mergedStatus = override || t.status;
         const merged = { ...t, status: mergedStatus };
         if (filter && merged.category !== filter) continue;
@@ -237,7 +239,7 @@ export default function Today() {
       }
     }
     return out;
-  }, [data, optimistic, filter]);
+  }, [data, optimistic, filter, queueState]);
 
   const totalActionable = grouped
     ? (grouped.overdue_critical.length + grouped.due_now.length
