@@ -172,3 +172,23 @@ test("late results from an older import cannot replace current counts or origina
   expect(screen.getByTestId('riders-csv-results')).not.toHaveTextContent('99 created');
   expect(screen.getByTestId('riders-csv-text')).toHaveValue('current');
 });
+
+test("FF-05-R003: the preview states where the rows go, the column mapping, who may import and that there is no bulk undo", async () => {
+  api.post.mockResolvedValueOnce({ data: previewResponse({ dry_run: {
+    destination: { barn_id: "barn", barn_name: "Willow Barn", kind: "riders", record_type: "Riders" },
+    mapping: [{ column: "full_name", field: "full_name" }, { column: "dob", field: "birthdate" }, { column: "shoe_size", field: null }],
+    ignored_columns: ["shoe_size"], absent_fields: ["skill_level"],
+    permission: { who_may_commit: "Staff who manage rider records.", actor_may_commit: true },
+    side_effects: ["A rider whose birthdate or age is missing or under 18 is held for guardian review, not created."],
+    constraints: { undo: false, reconciliation: "receipt", statement: "There is no bulk undo: created records stay." },
+  } }) });
+  render(<CsvImportPanel kind="riders" label="riders" />);
+  await pasteAndPreview();
+  expect(await screen.findByTestId("riders-csv-destination")).toHaveTextContent("Riders in Willow Barn");
+  expect(screen.getByTestId("riders-csv-mapping")).toHaveTextContent("full_name, dob → birthdate");
+  expect(screen.getByTestId("riders-csv-mapping")).toHaveTextContent("ignored: shoe_size");
+  expect(screen.getByTestId("riders-csv-mapping")).toHaveTextContent("not in file: skill_level");
+  expect(screen.getByTestId("riders-csv-permission")).toHaveTextContent("Staff who manage rider records.");
+  expect(screen.getByTestId("riders-csv-effects")).toHaveTextContent(/held for guardian review/);
+  expect(screen.getByTestId("riders-csv-constraints")).toHaveTextContent("no bulk undo");
+});

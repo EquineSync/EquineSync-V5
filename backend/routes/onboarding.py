@@ -26,6 +26,7 @@ from core.onboarding_import_kinds import (
     normalize_import_kind,
     normalize_row,
     review_rows,
+    dry_run_statement,
 )
 from core.tenancy import barn_filter, resolve_barn_id
 from core.tenancy import BARN_PROFILE_FIELDS, find_barn_doc, write_barn_profile
@@ -771,6 +772,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         spec = _import_spec(kind)
         if spec.setup_role_required:
             require_setup_role(user)
+        # FF-05-R003: the preview reads this barn's records for the review, so it asks the same authority as the commit.
+        await commands.require_action(db, user, "csv-" + kind)
         try:
             rows = _parse_csv(body.csv_text)
         except Exception as e:
@@ -787,10 +790,10 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 "review_summary": {"ready": 0, "warnings": 0, "holds": 0, "errors": 0},
                 "row_reviews": [],
             }
+        columns = list(rows[0].keys())  # the file's header, before a retry keeps only some rows
         retry_indexes = None
         source_indexes = list(range(len(rows)))
         if body.retry_batch_id:
-            await commands.require_action(db, user, "csv-" + kind)
             previous = await csv_receipts.completed_view(db, user, kind, body.retry_batch_id, spec.collection)
             if len(rows) != previous["source_count"]:
                 raise HTTPException(409, "Keep the original row order and count when correcting an import; only failed or untouched rows will be retried.")
@@ -800,6 +803,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         # Read-only: the context is lookups and duplicate keys; nothing is written here.
         ctx = await load_import_context(db, user, spec, rows, _import_settings())
         review = review_rows(spec, rows, ctx)
+        barn_id = resolve_barn_id(user)
+        barn = await find_barn_doc(db, barn_id, {"_id": 0, "id": 1, "name": 1}) or {}
         return {
             "rows": rows,
             "count": len(rows),
@@ -812,6 +817,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "source_version": commands.version({"kind": kind, "rows": rows}),
             "retry_batch_id": body.retry_batch_id, "retry_indexes": retry_indexes,
             "source_indexes": source_indexes,
+            "dry_run": dry_run_statement(spec, columns, {"id": barn_id, "name": barn.get("name")}),
             **review,
         }
 
