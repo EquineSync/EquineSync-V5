@@ -252,22 +252,26 @@ async def test_training_plan_create_rejects_missing_stable_ids():
         raise AssertionError("Expected missing stable training plan ids to fail")
 
 
-def test_training_create_requires_same_barn_horse_and_stamps_trainer_id():
-    client, db = _client({"id": "trainer-1", "barn_id": "barn-1", "role": "trainer", "full_name": "Avery Trainer"})
+def test_training_create_requires_same_barn_horse_and_stamps_trainer_id(client, isolated_app_database):
+    # Real app and MongoDB: a training session is written in a fenced transaction (core/schedule_fences), which the
+    # in-memory fixture does not model.
+    db = isolated_app_database
+    headers = _real_trainer(db)
 
-    created = client.post("/api/training", json={
+    created = client.post("/api/training", headers=headers, json={
         "horse_id": "horse-1",
         "date": "2026-07-07",
         "discipline": "flatwork",
     })
-    assert created.status_code == 200
-    assert db.training.rows[-1]["trainer_id"] == "trainer-1"
+    assert created.status_code == 200, created.text
+    assert db.training.find_one({"id": created.json()["id"]})["trainer_id"] == "trainer-1"
 
-    missing = client.post("/api/training", json={
+    missing = client.post("/api/training", headers=headers, json={
         "horse_id": "missing-horse",
         "date": "2026-07-07",
     })
     assert missing.status_code == 404
+    assert db.training.count_documents({}) == 1
 
 
 def test_trainer_operating_center_projects_only_trainer_owned_context():
