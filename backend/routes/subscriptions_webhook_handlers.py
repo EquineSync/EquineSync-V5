@@ -27,7 +27,7 @@ from fastapi import HTTPException
 
 from core import billing_workspace
 from core import subscription_payment_ledger as ledger
-from core.dunning import sync_dunning_state
+from core.dunning import record_billing_barn, sync_dunning_state
 from core.entitlements import normalize_plan_code, plan_by_code
 from core.stripe_client import stripe_client
 from core.subscription_records import sync_account_subscription_by_id, sync_account_subscription_records
@@ -741,6 +741,7 @@ async def _h_checkout_session_completed(db, event):
         # non-manager attached to a facility before the fix.
         barn_id = await billing_workspace.billing_barn_for(
             db, existing.get("barn_id") or barn_id, existing.get("owner_user_id") or metadata.get("owner_user_id"))
+        await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
         if barn_id != existing.get("barn_id"):
             return barn_id, ("checkout_replay_not_repointed", stripe_subscription_id)
         await db.barns.update_one(
@@ -792,6 +793,7 @@ async def _h_checkout_session_completed(db, event):
         **_recurring_money_fields(stripe_sub),
     }
     await db.subscriptions.insert_one(sub_doc)
+    await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
     await db.barns.update_one(
         {"id": barn_id},
         {
@@ -869,6 +871,7 @@ async def _h_subscription_created(db, event):
         },
         upsert=True,
     )
+    await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
     # Codex round-3 #4: also stamp barn pointer + entitlements snapshot so an
     # out-of-order `customer.subscription.created` (arrived before our
     # checkout.session.completed) still produces a consistent barn record.
@@ -974,6 +977,7 @@ async def _h_subscription_updated(db, event):
             },
             upsert=True,
         )
+        await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
         await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
         await sync_dunning_state(db, subscription_id=stripe_subscription_id, status=obj.get("status"))
         return barn_id, ("subscription_updated_bootstrapped", stripe_subscription_id, plan_tier_code)

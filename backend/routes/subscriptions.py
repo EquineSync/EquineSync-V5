@@ -774,7 +774,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             checkout_params["billing_address_collection"] = "required"
         # #960 (founder decision, 3 Nov): a barn re-subscribing while an old debt is ended owing pays the $50
         # reinstatement fee on this Checkout, as a one-time line (core.dunning.claim_checkout_fee).
-        from core.dunning import CheckoutFeeUnavailable, attach_checkout_fee, claim_checkout_fee, release_checkout_fee
+        from core.dunning import (FEE_CHECKOUT_EXPIRES_AFTER, CheckoutFeeUnavailable, attach_checkout_fee,
+                                  claim_checkout_fee, release_checkout_fee)
         try:
             fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
         except CheckoutFeeUnavailable:
@@ -791,8 +792,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if tax_behavior in ("exclusive", "inclusive"):
                 line["price_data"]["tax_behavior"] = tax_behavior
             checkout_params["line_items"].append(line)
-            checkout_params["metadata"] = {**session_metadata, **fee_claim["metadata"]}
+            # The claim's token lets a recovery find this session if it is never attached.
+            checkout_params["metadata"] = {**session_metadata, **fee_claim["metadata"],
+                                           "dunning_fee_claim": fee_claim["token"]}
             sub_data["metadata"].update(fee_claim["metadata"])
+            checkout_params["expires_at"] = int((datetime.now(timezone.utc) + FEE_CHECKOUT_EXPIRES_AFTER).timestamp())
             # A promotion code could discount the fee; any discount on it is support's call (#960 review).
             checkout_params["allow_promotion_codes"] = False
         try:
@@ -804,8 +808,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if isinstance(ex, stripe.error.StripeError):
                 raise HTTPException(502, f"Could not start checkout: {ex}")
             raise HTTPException(502, "Could not start checkout.")
-        if fee_claim:
-            await attach_checkout_fee(db, fee_claim, session["id"])
+        if fee_claim and not await attach_checkout_fee(db, fee_claim, session["id"]):
+            # Another request recovered the claim meanwhile: this session must not be paid.
+            try:
+                client.v1.checkout.sessions.expire(session["id"])
+            except Exception:
+                logger.exception("subscriptions.checkout could not expire a session whose fee claim was lost")
+            raise HTTPException(503, "We couldn't prepare your checkout. Nothing was charged; please try again in a moment.")
         return {
             "url": session["url"],
             "session_id": session["id"],
