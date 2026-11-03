@@ -1616,13 +1616,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # A message with no person addressed, or addressed to a role, reaches
             # every member who may read it, so only barn management posts one
             # (lead, 2 Nov 2026). compose_message checks again after the rules.
-            # The person named must be an active member of this barn, or a made-up
-            # addressee would carry a participants-only notice past this check.
+            # Everyone named must be a current member of this barn (or a provider
+            # with a grant here), or made-up or outside ids would carry a notice past
+            # this check; naming only yourself names nobody.
             payload["to_user_id"] = str(payload.get("to_user_id") or "").strip() or None
-            if not barn_scope.is_barn_management(user) and (
-                    not payload["to_user_id"] or payload.get("to_role")
-                    or not await pm.member_of_barn(db, payload["to_user_id"], resolve_barn_id(user))):
-                raise HTTPException(403, dict(pm.BARN_NOTICE_MANAGEMENT_ONLY))
+            if not barn_scope.is_barn_management(user):
+                me = str(user.get("id") or "")
+                others = {str(v).strip() for key in ("participant_user_ids", "guardian_user_ids")
+                          for v in (payload.get(key) or []) if str(v or "").strip()} - {me}
+                named = ({payload["to_user_id"]} | others) - {me, None}
+                barn = resolve_barn_id(user)
+                if (not payload["to_user_id"] or payload.get("to_role") or not named
+                        or not all([await pm.member_of_barn(db, uid, barn) for uid in sorted(named)])):
+                    raise HTTPException(403, dict(pm.BARN_NOTICE_MANAGEMENT_ONLY))
             # Preserve existing receipt fingerprints for legacy/general sends.
             for key in ("horse_id", "selected_recipient_ids", "recipient_context_version"):
                 payload.pop(key, None)

@@ -134,6 +134,88 @@ def test_management_of_another_barn_does_not_count_in_the_barn_you_are_working_i
     assert db.messages.find_one({"id": home.json()["id"]})["barn_id"] == "barn_home"
 
 
+def test_the_post_rules_check_judges_management_in_the_active_barn(client, isolated_app_database, monkeypatch):
+    """Lead review: reach compose_message's manages_barn through the route. A
+    home-barn manager who is a groom in the active barn, whose message the
+    rules leave unaddressed, is refused there."""
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "bn_dual", "email": "bn_dual@example.test", "full_name": "Dana Dual", "role": "barn_manager",
+                         "barn_id": "barn_home", "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": "m-dual", "user_id": "bn_dual", "account_type": "facility", "barn_id": BARN,
+                                       "account_id": BARN, "role": "groom", "membership_status": "active", "role_status": "active"})
+    from core import provider_messaging
+
+    async def blank(*, db, actor_user, message, request=None):
+        return {**message, "to_user_id": None}, {}
+    monkeypatch.setattr(provider_messaging, "apply_message_minor_recipient_rules", blank)
+    headers = {"Authorization": f"Bearer {create_token('bn_dual', 'barn_manager', 'barn_home')}", "X-Active-Barn": BARN}
+    sent = client.post("/api/messages", headers=headers, json={"subject": "Shoe loose", "body": "Front left", "to_user_id": "bn_mgr", "visibility": "owner_visible"})
+    assert sent.status_code == 403 and sent.json()["detail"] == REFUSAL, sent.text
+    assert db.messages.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("named", [
+    {"to_user_id": "bn_groom", "participant_user_ids": ["bn_far_farrier", "made-up-id"]},
+    {"to_user_id": "bn_groom"},
+    {"to_user_id": "bn_mgr", "participant_user_ids": ["made-up-id"]},
+    {"to_user_id": "bn_mgr", "guardian_user_ids": ["made-up-id"]},
+], ids=["self_plus_outsiders", "only_self", "outside_participant", "outside_guardian"])
+def test_every_person_named_must_be_a_member_and_naming_only_yourself_names_nobody(client, isolated_app_database, named):
+    """Lead review: participants and guardians were stored unchecked, and a
+    sender could name themselves, so outside Premium providers could read and
+    be told of a barn member's message."""
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "bn_far_farrier", "email": "f@example.test", "full_name": "Far Farrier", "role": "farrier",
+                         "barn_id": None, "account_status": "active", "role_status": "active"})
+    db.horses.insert_one({"id": "h_far", "barn_id": "barn_far", "name": "Far Horse", "status": "active"})
+    db.horse_provider_assignments.insert_one({"id": "hpa-far", "status": "active", "provider_user_id": "bn_far_farrier",
+                                              "horse_id": "h_far", "barn_id": "barn_far", "category": "farrier"})
+    sent = client.post("/api/messages", headers=_headers("bn_groom"),
+                       json={"subject": "Arena closed", "body": "Footing work all day", "visibility": "staff_only", **named})
+    assert sent.status_code == 403 and sent.json()["detail"] == REFUSAL, sent.text
+    assert db.messages.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("case,expected", [("grant_here", 200), ("grant_elsewhere", 403), ("revoked_here", 403)])
+def test_a_provider_is_addressable_only_with_an_active_grant_in_this_barn(client, isolated_app_database, case, expected):
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "bn_vet", "email": "v@example.test", "full_name": "Val Vet", "role": "farrier",
+                         "barn_id": None, "account_status": "active", "role_status": "active"})
+    barn = "barn_far" if case == "grant_elsewhere" else BARN
+    db.horses.insert_one({"id": "h_g", "barn_id": barn, "name": "Granted", "status": "active"})
+    db.horse_provider_assignments.insert_one({"id": "hpa-1", "status": "revoked" if case == "revoked_here" else "active",
+                                              "provider_user_id": "bn_vet", "horse_id": "h_g", "barn_id": barn, "category": "farrier"})
+    sent = client.post("/api/messages", headers=_headers("bn_horse_owner"),
+                       json={"subject": "Re: Trim", "body": "Thank you", "to_user_id": "bn_vet", "visibility": "owner_visible"})
+    assert sent.status_code == expected, sent.text
+
+
+@pytest.mark.parametrize("case", ["stale_account_id", "mirror_row_only", "role_rejected"])
+def test_membership_is_read_as_the_active_barn_reads_it(client, isolated_app_database, case):
+    """Lead review (F-30-10): a row with a corrected barn_id but a stale
+    account_id, a users-mirror row, or a rejected role is not membership here."""
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "bn_moved", "email": "m@example.test", "full_name": "Mo Moved", "role": "horse_owner",
+                         "barn_id": "barn_new", "account_status": "active",
+                         "role_status": "rejected" if case == "role_rejected" else "active"})
+    row = {"id": "m-moved", "user_id": "bn_moved", "account_type": "facility", "role": "horse_owner",
+           "membership_status": "active", "role_status": "active"}
+    if case == "stale_account_id":
+        row.update({"barn_id": "barn_new", "account_id": BARN, "source": "invite"})
+    elif case == "mirror_row_only":
+        row.update({"barn_id": BARN, "account_id": BARN, "source": "users_mirror"})
+    else:
+        row.update({"barn_id": BARN, "account_id": BARN, "source": "invite"})
+    db.account_memberships.insert_one(row)
+    sent = client.post("/api/messages", headers=_headers("bn_groom"),
+                       json={"subject": "Lesson", "body": "Arena 2 at 4", "to_user_id": "bn_moved", "visibility": "staff_only"})
+    assert sent.status_code == 403 and sent.json()["detail"] == REFUSAL, sent.text
+
+
 def test_a_message_pinned_to_another_barn_judges_management_there(mongo_url, _require_mongo):
     """compose_message's barn_id (a message written into another barn): the
     sender's role in that barn decides, not their role in their own."""
@@ -160,6 +242,13 @@ def test_a_message_pinned_to_another_barn_judges_management_there(mongo_url, _re
             await db.account_memberships.update_one({"id": "m-dual"}, {"$set": {"role": "barn_manager"}})
             stored = await compose_message(db, user, dict(notice), None, new_id=lambda: "m-2", barn_id="barn_b")
             assert stored["id"] == "m-2"
+            # Pinned to their home barn while working in another: their home role decides.
+            away = {"id": "bn_dual", "role": "groom", "barn_id": "barn_b", "home_barn_id": "barn_a", "home_role": "barn_manager",
+                    "full_name": "Dana Dual", "account_status": "active"}
+            assert (await compose_message(db, away, dict(notice), None, new_id=lambda: "m-3", barn_id="barn_a"))["id"] == "m-3"
+            with pytest.raises(HTTPException) as refused_home:
+                await compose_message(db, {**away, "home_role": "groom"}, dict(notice), None, new_id=lambda: "m-4", barn_id="barn_a")
+            assert refused_home.value.status_code == 403
         finally:
             await client.drop_database(db.name)
             client.close()

@@ -50,31 +50,28 @@ NO_ELIGIBLE_RECIPIENT = {"code": "NO_ELIGIBLE_RECIPIENT",
 RECIPIENT_ROLES = {"admin", "barn_manager"}
 # A message with no person addressed reaches every member who may read it;
 # only barn management posts one (lead, 2 Nov 2026).
-_MEMBERSHIPS = "account_memberships"
-
-
-async def _barn_memberships(db, user_id: Optional[str], barn_id: Optional[str]) -> List[Dict[str, Any]]:
-    """This person's active facility memberships in this barn."""
-    if not user_id or not barn_id:
+async def _memberships_elsewhere(db, user_id: Optional[str], home_barn_id: Optional[str]) -> List[Dict[str, Any]]:
+    """This person's active facility memberships outside their home barn, one
+    per barn, chosen as core.active_barn chooses them (never the users-mirror
+    row; a row's barn_id before its account_id), with a current role."""
+    from core.active_barn import _other_memberships
+    if not user_id:
         return []
-    rows = await db[_MEMBERSHIPS].find({"user_id": user_id, "account_type": "facility", "membership_status": "active",
-                                        "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0}).to_list(20)
-    return [r for r in rows if str(r.get("role_status") or "active").lower() == "active"]
+    rows = await _other_memberships(db, {"id": user_id, "barn_id": home_barn_id})
+    return [r for r in rows if str(r.get("role_status") or "active").strip().lower() == "active"]
 
 
 async def member_of_barn(db, user_id: Optional[str], barn_id: Optional[str]) -> bool:
-    """An active account whose home barn, or an active membership, is this
+    """A current account whose home barn, or an active membership, is this
     barn, or a service provider with an active grant on a horse here (an
     owner replies to their farrier or vet by id)."""
-    from core.communication_commands import require_active
+    from core.account_memberships import principal_is_current
+    from core.tenancy import resolve_barn_id
     row = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0}) if user_id and barn_id else None
-    if not row:
+    if not row or row.get("disabled") or not principal_is_current(row):
         return False
-    try:
-        require_active(row)
-    except HTTPException:
-        return False
-    if row.get("barn_id") == barn_id or await _barn_memberships(db, user_id, barn_id):
+    home = resolve_barn_id(row)
+    if home == barn_id or any(m.get("barn_id") == barn_id for m in await _memberships_elsewhere(db, user_id, home)):
         return True
     from core.provider_access import is_provider_user, provider_grants
     return is_provider_user(row) and any(g.get("barn_id") == barn_id for g in await provider_grants(db, row))
@@ -82,15 +79,17 @@ async def member_of_barn(db, user_id: Optional[str], barn_id: Optional[str]) -> 
 
 async def manages_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:
     """Barn management in the barn a message is sent in: the active barn's
-    role, or for a message pinned to another barn, the sender's role there."""
+    role, or for a message pinned to another barn, the sender's role there
+    (their home role there, or an active membership's)."""
     from core.barn_scope import BARN_MANAGEMENT_ROLES, is_barn_management
     from core.tenancy import resolve_barn_id
     if not barn_id or barn_id == resolve_barn_id(user):
         return is_barn_management(user)
     home = user.get("home_barn_id") or user.get("barn_id")
-    if home == barn_id and str(user.get("home_role") or user.get("role") or "").strip().lower() in BARN_MANAGEMENT_ROLES:
-        return True
-    return any(str(r.get("role") or "").lower() in BARN_MANAGEMENT_ROLES for r in await _barn_memberships(db, user.get("id"), barn_id))
+    if home == barn_id:
+        return str(user.get("home_role") or "").strip().lower() in BARN_MANAGEMENT_ROLES
+    return any(m.get("barn_id") == barn_id and str(m.get("role") or "").strip().lower() in BARN_MANAGEMENT_ROLES
+               for m in await _memberships_elsewhere(db, user.get("id"), home))
 
 
 BARN_NOTICE_MANAGEMENT_ONLY = {"code": "BARN_NOTICE_MANAGEMENT_ONLY",
