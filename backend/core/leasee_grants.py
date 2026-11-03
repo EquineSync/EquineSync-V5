@@ -613,13 +613,15 @@ async def approve_terms_v2(db, *, grant_row: Dict[str, Any], actor: Dict[str, An
     if grant_row.get("status") != STATUS_PENDING or not grant_row.get("awaiting_agreement"):
         raise TermsConflict("The lease terms are fixed once its agreement is signed; a change needs a new lease.")
     guard = {"id": grant_row["id"], "status": STATUS_PENDING, "awaiting_agreement": True,
-             "lease_terms_v2_version": version}
+             "lease_terms_v2_version": version, "lease_terms_version": grant_row.get("lease_terms_version")}
     if not await db[COLLECTION].find_one(guard, {"_id": 0, "id": 1}):
         raise TermsConflict("This lease changed since you opened it. Reload and try again.")
     history = list(grant_row.get("history") or []) + [
         _history("lease_terms_v2_approved", actor.get("id"), current, version=version)]
-    await access_update(db, COLLECTION, guard, {"$set": {
+    result = await access_update(db, COLLECTION, guard, {"$set": {
         "lease_terms_v2_owner_approved_version": version, "history": history, "updated_at": iso(current)}})
+    if result is not None and not getattr(result, "matched_count", 1):   # changed between the read and the write
+        raise TermsConflict("This lease changed since you opened it. Reload and try again.")
     await audit.record(action="leasee_grant.lease_terms_v2_approved", user=actor, request=request,
                        barn_id=grant_row.get("barn_id"), resource_type="horse_access_grant", resource_id=grant_row["id"],
                        metadata={"horse_id": grant_row.get("horse_id"), "version": version})

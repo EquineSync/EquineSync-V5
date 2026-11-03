@@ -253,7 +253,9 @@ async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None)
         best = next((a for a in answers if a["allowed"]), answers[0])
         return {"restricted": True, "role": "lessee", **best}
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}
-    person = await db.users.find_one({"id": person_user_id}, {"_id": 0}) or {"id": person_user_id}
+    from core.helpers import USER_SECRET_FIELDS
+    person = await db.users.find_one({"id": person_user_id}, {"_id": 0, **{f: 0 for f in USER_SECRET_FIELDS}}) \
+        or {"id": person_user_id}
     is_owner = await grants.acts_as_owner(db, person, horse)   # the same owner test the lease routes use
     if use in ("compete", "visit"):
         if is_owner:   # a lease never limits the owner seeing or showing their own horse
