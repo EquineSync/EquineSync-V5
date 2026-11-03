@@ -13,6 +13,9 @@ import { CorrectionLineage, MessageCorrectionEditor } from "../components/Messag
 import MessageOutcomes from "../components/MessageOutcomes";
 // FF-28-R009: the barn's management read every message's recipient outcomes (they read the barn's whole inbox).
 const OUTCOME_READERS = ["admin", "barn_owner", "barn_manager"];
+// Only barn management posts a message with no person addressed (it reaches every member).
+const BARN_NOTICE_POSTERS = ["admin", "barn_owner", "barn_manager"];
+const BARN_NOTICE_REFUSED = "Only barn management can post a message that is not addressed to a person. Choose a horse and the people you want to reach.";
 const EMPTY_FORM = { subject: "", body: "", visibility: "staff_only" };
 
 export default function Messaging() {
@@ -73,7 +76,7 @@ function MessagingWorkspace({ user }) {
   const generation = useRef(0);
   useEffect(() => () => { generation.current += 1; }, []);
   const draft = useCommunicationDraft({ adapter: "message_composer", form, setForm, emptyForm: EMPTY_FORM, label: "Message",
-    validate: () => !form.subject.trim() || !form.body.trim() ? "Add a subject and message before sending." : (form.horse_id || form.selected_recipient_ids?.length) && !recipientsReady ? "Review current care recipients before sending. Your draft remains held." : null,
+    validate: () => !form.subject.trim() || !form.body.trim() ? "Add a subject and message before sending." : !form.horse_id && !BARN_NOTICE_POSTERS.includes(user?.role) ? BARN_NOTICE_REFUSED : (form.horse_id || form.selected_recipient_ids?.length) && !recipientsReady ? "Review current care recipients before sending. Your draft remains held." : null,
     onLeaveSubmit: () => send(),
     command: (request_id, requestContext) => api.post("/messages", { ...form, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext),
     receiptPath: id => `/messages/send-receipts/${id}`,
