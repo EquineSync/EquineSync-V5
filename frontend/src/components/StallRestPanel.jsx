@@ -62,6 +62,8 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
           <div className="text-equine-ivory">{current.reason}</div>
           <div className="text-equine-platinum/70 mt-1">{restrictionText(current.restrictions)}</div>
           <div className="text-[12.5px] text-equine-platinum/55 mt-1">{current.review_date ? `Review ${fmtDate(current.review_date)} · ` : ""}ordered by {current.started_by_name || "staff"}</div>
+          {/* FF-10-R007: a logged step never lifts the order; ending it is its own act. */}
+          <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="stall-rest-not-cleared">Logging rehab or hand-walking does not end stall rest or certify fitness. Ending it is a separate decision.</p>
           {manage && !ending && <button type="button" onClick={() => setEnding(true)} data-testid="stall-rest-end" className="btn-secondary text-[12px] !py-2 !px-3 mt-3">End stall rest</button>}
           {manage && ending && (
             <div className="mt-3 space-y-2">
