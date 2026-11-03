@@ -136,3 +136,80 @@ def test_a_lessee_books_only_for_a_minor_their_lease_covers(_require_mongo, monk
         assert refused.status_code == 403
         assert (await _call(db, OTHER_KID, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(48)})).status_code == 403
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_guardians_lease_only_adds_to_what_the_minor_may_already_do(_require_mongo, monkeypatch):
+    async def check(db):
+        await _seed(db, terms=lease_terms.clean({"rights": {"riding": {"mode": "none"},
+                                                            "other_riders": {"named_user_ids": ["kid-1"]}}}))
+        await _minor(db, monkeypatch)
+        # Named on the lease as another rider: still allowed though the guardian's own lease has no riding.
+        assert (await _permits(db, "kid-1", "ride"))["allowed"] is True
+        # A co-owner minor keeps the owner's standing for shows.
+        await db.horses.update_one({"id": "h-bella"}, {"$set": {"secondary_owner_ids": ["kid-1"]}})
+        assert await _permits(db, "kid-1", "compete") == {"restricted": False, "allowed": True, "role": "owner"}
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_guardian_whose_link_stops_standing_loses_the_minors_rides(_require_mongo, monkeypatch):
+    async def check(db):
+        await _seed(db)
+        await _minor(db, monkeypatch)
+        ride = (await _call(db, KID, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(48)})).json()["ride"]
+        assert (await _call(db, LESSEE, "GET", "/horses/h-bella/planned-rides")).json()["count"] == 1
+        await db.guardian_links.update_one({"id": "gl-kid-1"}, {"$set": {"status": "suspended"}})
+        assert (await _call(db, LESSEE, "GET", "/horses/h-bella/planned-rides")).json()["count"] == 0
+        assert (await _call(db, LESSEE, "POST", f"/horses/h-bella/planned-rides/{ride['id']}/cancel")).status_code == 403
+        # The minor still sees their own ride.
+        assert (await _call(db, KID, "GET", "/horses/h-bella/planned-rides")).json()["count"] == 1
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_guardian_books_for_their_minor_on_their_own_lease(_require_mongo, monkeypatch):
+    async def check(db):
+        from core import leasee_grants as lg
+        await _seed(db)
+        second_guardian = {"id": "dad-1", "role": "horse_owner", "barn_id": BARN, "email": "dad@example.com",
+                           "account_status": "active"}
+        await db.users.insert_one(dict(second_guardian))
+        await db.horses.update_one({"id": "h-bella"}, {"$push": {"lessee_user_ids": "dad-1"}})
+        dads = lg.new_grant(horse=rides_t.HORSE, grantor=OWNER, grantor_kind="owner", grantee_user_id="dad-1",
+                            grantee_email="dad@example.com", ends_at=None, note=None, now=lg.now_utc())
+        dads["lease_terms_v2"] = lease_terms.clean({"rights": {"riding": {"mode": "unlimited"}}})
+        await db[lg.COLLECTION].insert_one(dads)
+        await _minor(db, monkeypatch)
+        await db.guardian_links.insert_one({"id": "gl-kid-1-dad", "student_profile_id": "sp-kid-1",
+                                            "guardian_user_id": "dad-1", "barn_id": BARN, "status": "active",
+                                            "authority_scopes": ["COMMUNICATION"]})
+        _minor.table["kid-1"]["guardian_user_ids"] = ["lessee-1", "dad-1"]
+        made = await _call(db, second_guardian, "POST", "/horses/h-bella/planned-rides",
+                           {"start_time": _at(48), "rider_user_id": "kid-1"})
+        assert made.status_code == 200, made.text
+        stored = await db[planned_rides.COLLECTION].find_one({"id": made.json()["ride"]["id"]})
+        assert (stored["lease_id"], stored["lessee_user_id"]) == (dads["id"], "dad-1")
+        # Removed from the horse's lessees, the guardian's lease row no longer lets them book for the minor.
+        await db.horses.update_one({"id": "h-bella"}, {"$pull": {"lessee_user_ids": "dad-1"}})
+        again = await _call(db, second_guardian, "POST", "/horses/h-bella/planned-rides",
+                            {"start_time": _at(80), "rider_user_id": "kid-1"})
+        assert again.status_code == 403
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_ride_recorded_not_ridden_frees_the_rest_of_its_window(_require_mongo):
+    async def check(db):
+        await _seed(db, terms=lease_terms.clean({"rights": {"riding": {"mode": "unlimited"}}}))
+        first = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides",
+                              {"start_time": _at(30), "duration_min": 120})).json()["ride"]
+        # The ride has started (moved into the past) and is still running.
+        await db[planned_rides.COLLECTION].update_one({"id": first["id"]}, {"$set": {"start_time": _at(-0.5)}})
+        busy = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(0.5)})
+        assert busy.status_code == 409 and busy.json()["detail"]["code"] == "horse_busy"
+        assert (await _call(db, LESSEE, "POST", f"/horses/h-bella/planned-rides/{first['id']}/outcome",
+                            {"ridden": False})).status_code == 200
+        free = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(0.5)})
+        assert free.status_code == 200, free.text
+    run_db(check)

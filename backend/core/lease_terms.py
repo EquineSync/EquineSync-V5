@@ -273,16 +273,27 @@ async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None)
         best = next((a for a in answers if a["allowed"]), answers[0])
         return {"restricted": True, "role": "lessee", **best}
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}
+    other = await _other_answer(db, horse=horse, leases=leases, person_user_id=person_user_id, use=use)
     guardians = await covering_guardian_leases(db, barn_id=horse.get("barn_id"), person_user_id=person_user_id,
                                                leases=in_effect)
+    if not guardians:
+        return other
     if any(not r.get("lease_terms_v2") for r in guardians):
         # As for its lessee: a guardian's lease without its own terms limits nothing the minors it covers do.
         return {"restricted": False, "allowed": True, "role": "lessee_minor"}
-    if guardians:
-        answers = [{**_lessee_allowed(r["lease_terms_v2"], r, use), "lease_id": r["id"],
-                    "lessee_user_id": r.get("grantee_user_id")} for r in guardians]
-        best = next((a for a in answers if a["allowed"]), answers[0])
-        return {"restricted": True, "role": "lessee_minor", **best}
+    answers = [{**_lessee_allowed(r["lease_terms_v2"], r, use), "lease_id": r["id"],
+                "lessee_user_id": r.get("grantee_user_id")} for r in guardians]
+    best = next((a for a in answers if a["allowed"]), answers[0])
+    if not best["allowed"] and (other.get("allowed") or not other.get("restricted")):
+        # The guardian's lease only adds: what the minor may do as an owner or a named rider stands (C71, C80).
+        return other
+    return {"restricted": True, "role": "lessee_minor", **best}
+
+
+async def _other_answer(db, *, horse: Dict[str, Any], leases: List[Dict[str, Any]], person_user_id: str,
+                        use: str) -> Dict[str, Any]:
+    """The answer for someone who holds no lease in effect on the horse: the owner, or another rider."""
+    from core import leasee_grants as grants
     from core.helpers import USER_SECRET_FIELDS
     person = await db.users.find_one({"id": person_user_id}, {"_id": 0, **{f: 0 for f in USER_SECRET_FIELDS}}) \
         or {"id": person_user_id}
