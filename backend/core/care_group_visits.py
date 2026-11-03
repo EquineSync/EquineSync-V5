@@ -442,24 +442,81 @@ def _planned_meanwhile() -> HTTPException:
 
 
 async def _keep_planned(db, user: Dict[str, Any], fresh: Dict[str, Any], request_id: str, n: int,
-                        entry: Dict[str, Any], state: Dict[str, Any]) -> None:
+                        entry: Dict[str, Any], state: Dict[str, Any], *, withdrawn: Optional[str] = None) -> bool:
     """The provider planned a request before Care could withdraw it: the visit is real, so the group records the
-    request and the visit (and says so in its history) rather than claiming a withdrawal."""
-    requests = [dict(r) for r in fresh.get("requests") or []]
+    request and the visit (and says so in its history) rather than claiming a withdrawal. Written only while the
+    group still holds the request and status it was read with and links no visit: only recording a send (or a
+    cancel) changes those, so a roster edit or a sign-up never blocks it, and another send's request is never
+    dropped (False: read it again).
+    ``withdrawn``, the request this keeps over, is marked right after."""
+    requests = list(fresh.get("requests") or [])
+    after = {**fresh, "status": SENT, "requests": requests + [entry]}
+    push: Dict[str, Any] = {"history": _change(user, "planned_before_withdraw", {"status": fresh.get("status")},
+                                               {"request_id": request_id, "visit_id": state["visit_id"],
+                                                "withdrew": withdrawn})}
     if not any(r.get("request_id") == request_id for r in requests):
-        requests.append(entry)
-    after = {**fresh, "status": SENT, "requests": requests}
-    await db[COLLECTION].update_one({"id": fresh["id"]}, {
-        "$set": {"status": SENT, "send_version": n, "request_id": request_id, "requests": requests,
-                 "visit_id": state["visit_id"], "pending_send": None, "resend_needed": False,
-                 "held_changes_not_sent": _resend_needed(after)},
-        "$inc": {"version": 1},
-        "$push": {"history": _change(user, "planned_before_withdraw", {"status": fresh.get("status")},
-                                     {"request_id": request_id, "visit_id": state["visit_id"]})}})
+        push["requests"] = entry
+    result = await db[COLLECTION].update_one(   # the status too, so the history names the status it overwrote
+        {"id": fresh["id"], "request_id": fresh.get("request_id"), "visit_id": None, "status": fresh.get("status")},
+        {"$set": {"status": SENT, "send_version": n, "request_id": request_id, "visit_id": state["visit_id"],
+                  "resend_needed": False, "held_changes_not_sent": _resend_needed(after)},
+         "$inc": {"version": 1}, "$push": push})
+    if result.matched_count != 1:
+        return False
+    # Held changes are judged against the row as stored now (an edit may have landed after it was read); once the
+    # visit is kept the roster and fields are frozen, so one read settles it.
+    kept = await db[COLLECTION].find_one({"id": fresh["id"]}, {"_id": 0})
+    held = {"checked": entry.get("checked"), "fields": entry.get("fields")} != _snapshot(kept)
+    await db[COLLECTION].update_one({"id": fresh["id"], "request_id": request_id, "visit_id": state["visit_id"]},
+                                    {"$set": {"held_changes_not_sent": held}})
+    await _mark_withdrawn(db, fresh["id"], withdrawn, _now().isoformat())
+    # Only this send's own reservation is cleared: another send's stays, so it finds this visit and backs off.
+    await _clear_pending(db, fresh["id"], n)
+    return True
 
 
-async def _withdraw_earlier(db, user: Dict[str, Any], gid: str, earlier: Optional[str], made_id: str,
-                            n: int) -> Optional[str]:
+async def _take_back_own(db, user: Dict[str, Any], barn_id: str, gid: str, request_id: str, n: int,
+                         entry: Dict[str, Any], *, other_planned: Optional[Dict[str, Any]] = None) -> None:
+    """Take back the request this send made, then refuse the send. When the provider planned it in the moment before
+    the withdraw, its visit stands: it is kept on the group (``_keep_planned``, written while the group still holds
+    the request it was read with, read again until it holds) unless another request of this group is planned too
+    (``other_planned``, or the group's own request found planned); one group cannot hold both, so the second visit
+    is written to the history for management to take up with the provider. A request another send recorded
+    meanwhile that is still open is withdrawn first and marked right after the keep."""
+    planned = await _take_back(db, user, request_id)
+    if planned and not other_planned:
+        for _ in range(5):
+            fresh = await _load(db, barn_id, gid)
+            if fresh.get("request_id") == request_id and fresh.get("visit_id"):   # kept already (by whoever finished)
+                await _clear_pending(db, gid, n)
+                raise _planned_meanwhile()
+            current = fresh.get("request_id")
+            withdrawn = None
+            if current and current != request_id:   # another send recorded its request meanwhile
+                theirs = await _take_back(db, user, current)
+                if theirs is not None:   # planned too: the group keeps the first, this one is named in its history
+                    other_planned = theirs
+                    break
+                withdrawn = current
+            if await _keep_planned(db, user, fresh, request_id, n, {**entry, "request_id": request_id}, planned,
+                                   withdrawn=withdrawn):
+                raise _planned_meanwhile()
+        else:   # other sends kept recording: the visit is named in the history rather than written over theirs
+            await _clear_pending(db, gid, n)
+            await _note(db, user, gid, "planned_not_recorded", {"request_id": request_id,
+                                                                 "visit_id": planned.get("visit_id")})
+            raise _planned_meanwhile()
+    await _clear_pending(db, gid, n)
+    if planned:
+        await _note(db, user, gid, "also_planned", {"request_id": request_id, "visit_id": planned.get("visit_id"),
+                                                     "kept_request_id": other_planned.get("id"),
+                                                     "kept_visit_id": other_planned.get("visit_id")})
+        raise _planned_meanwhile()
+    await _note(db, user, gid, "send_taken_back", {"request_id": request_id, "version": n})
+
+
+async def _withdraw_earlier(db, user: Dict[str, Any], barn_id: str, gid: str, earlier: Optional[str], made_id: str,
+                            n: int, entry: Dict[str, Any]) -> Optional[str]:
     """After the next version is made, withdraw the earlier open request. If the provider planned the earlier one
     meanwhile, the new one is taken back and the send is refused as planned."""
     from core import provider_visit_requests as pvr
@@ -471,9 +528,7 @@ async def _withdraw_earlier(db, user: Dict[str, Any], gid: str, earlier: Optiona
     except HTTPException:
         state = await _request_state(db, user, {"request_id": earlier})
         if state and state.get("visit_id"):
-            await _take_back(db, user, made_id)
-            await _clear_pending(db, gid, n)
-            await _note(db, user, gid, "send_taken_back", {"request_id": made_id, "version": n})
+            await _take_back_own(db, user, barn_id, gid, made_id, n, entry, other_planned=state)
             raise _planned_meanwhile()
         # withdrawn by another sender of this same send, or closed on its own (declined, past its reply date)
         return earlier if state and state.get("status") == "withdrawn" else None
@@ -511,7 +566,8 @@ async def _settle_pending(db, user: Dict[str, Any], barn_id: str, row: Dict[str,
         await _clear_pending(db, row["id"], n)
         return await _load(db, barn_id, row["id"])
     try:
-        withdrew = await _withdraw_earlier(db, user, row["id"], pending.get("earlier"), made["id"], n)
+        withdrew = await _withdraw_earlier(db, user, barn_id, row["id"], pending.get("earlier"), made["id"], n,
+                                           {**pending["entry"], "request_id": made["id"]})
         await _record_send(db, user, barn_id, row["id"], row, made["id"], n,
                            {**pending["entry"], "request_id": made["id"]}, withdrew)
     except HTTPException as exc:
@@ -618,15 +674,16 @@ async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str,
         settled = await _load(db, barn_id, gid)
         if settled.get("request_id") == made["id"] and settled.get("status") == SENT:   # someone recorded it for us
             return {"group_visit": settled, "request": made, "not_sent": not_sent}
-        # The reservation was cleared and replaced while this create was in flight: this request is not the group's.
-        await _take_back(db, user, made["id"])
-        await _note(db, user, gid, "send_taken_back", {"request_id": made["id"], "version": n})
+        # The reservation was cleared and replaced while this create was in flight: this request is not the group's,
+        # unless the provider planned it in the moment before the withdraw (then it stands and is kept).
+        await _take_back_own(db, user, barn_id, gid, made["id"], n, entry)
         raise _bad("The group visit changed meanwhile; this request was withdrawn. Reload it.", 409,
                    "group_visit_changed")
     if _used_up(made):   # finished and taken back meanwhile by someone settling this same send
         await _clear_pending(db, row["id"], n)
         raise _bad("The group visit changed meanwhile; reload it.", 409, "group_visit_changed")
-    withdrew = await _withdraw_earlier(db, user, row["id"], earlier, made["id"], n)
+    withdrew = await _withdraw_earlier(db, user, barn_id, row["id"], earlier, made["id"], n,
+                                       {**entry, "request_id": made["id"]})
     saved = await _record_send(db, user, barn_id, gid, row, made["id"], n, {**entry, "request_id": made["id"]},
                                withdrew)
     return {"group_visit": saved, "request": made, "not_sent": not_sent}
@@ -651,15 +708,20 @@ async def _record_send(db, user: Dict[str, Any], barn_id: str, gid: str, row: Di
             await _mark_withdrawn(db, gid, withdrew, entry["sent_at"])
             await _clear_pending(db, gid, n)
             return await _load(db, barn_id, gid)
+        if fresh.get("visit_id") and fresh.get("request_id") not in (None, request_id):
+            # a planned visit of another request is the group's: this request is taken back, never recorded over it
+            other = await _request_state(db, user, {"request_id": fresh["request_id"]}) \
+                or {"id": fresh["request_id"], "visit_id": fresh["visit_id"]}
+            await _take_back_own(db, user, barn_id, gid, request_id, n, entry, other_planned=other)
+            raise _planned_meanwhile()
         if fresh.get("status") == CANCELLED or fresh.get("send_version", 0) > n:
             break
         superseded = fresh.get("request_id") if fresh.get("request_id") not in (None, request_id, withdrew) \
             and fresh.get("send_version", 0) < n else None
         if superseded:   # an older version recorded meanwhile: never left open behind this one
-            if await _take_back(db, user, superseded) is not None:   # the provider planned that one: it stands
-                await _take_back(db, user, request_id)
-                await _clear_pending(db, gid, n)
-                await _note(db, user, gid, "send_taken_back", {"request_id": request_id, "version": n})
+            older = await _take_back(db, user, superseded)
+            if older is not None:   # the provider planned that one: it stands, and this one is taken back
+                await _take_back_own(db, user, barn_id, gid, request_id, n, entry, other_planned=older)
                 raise _planned_meanwhile()
             withdrew = withdrew or superseded
         requests = [dict(r) for r in fresh.get("requests") or []]
@@ -679,13 +741,7 @@ async def _record_send(db, user: Dict[str, Any], barn_id: str, gid: str, row: Di
         except HTTPException as exc:
             if _code(exc) != "group_visit_changed":
                 raise
-    fresh = await _load(db, barn_id, gid)
-    planned = await _take_back(db, user, request_id)
-    if planned:
-        await _keep_planned(db, user, fresh, request_id, n, entry, planned)
-        raise _planned_meanwhile()
-    await _clear_pending(db, gid, n)
-    await _note(db, user, gid, "send_taken_back", {"request_id": request_id, "version": n})
+    await _take_back_own(db, user, barn_id, gid, request_id, n, entry)
     raise _bad("The group visit was cancelled, sent again or kept changing meanwhile; this request was withdrawn.",
                409, "group_visit_changed")
 
@@ -729,12 +785,17 @@ async def cancel(db, user: Dict[str, Any], barn_id: str, gid: str, reason: Any) 
     raise _bad("The group visit kept changing; reload it.", 409, "group_visit_changed")
 
 
-async def _visit_timing(db, horse: Dict[str, Any], visit_id: str, *, owner: bool) -> Optional[Dict[str, Any]]:
+async def _visit_timing(db, horse: Dict[str, Any], visit_id: Optional[str], *, owner: bool,
+                        request_ids: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+    """The visit's timing and state, from Providers' view of the horse: the visit with this id, or the one planned
+    by one of this group's requests (``request_id`` on the row, set by Providers only for the horse the request
+    named). The request id is matched here and never passed on."""
     from core import provider_visits as pv
-    for visit in await pv.for_horse(db, horse, owner=owner, provider_words=False):
-        if visit.get("id") == visit_id:
-            return {k: visit.get(k) for k in ("id", "timing", "state", "missed", "timing_history") if k in visit}
-    return None
+    visits = await pv.for_horse(db, horse, owner=owner, provider_words=False)
+    found = next((v for v in visits if visit_id and v.get("id") == visit_id), None) \
+        or next((v for v in visits if request_ids and v.get("request_id") in request_ids), None)   # the linked one first
+    return {k: found.get(k) for k in ("id", "timing", "state", "missed", "timing_history") if k in found} \
+        if found else None
 
 
 async def _link_visit(db, row: Dict[str, Any], visit_id: str) -> bool:
@@ -839,12 +900,16 @@ async def _own_on_roster(db, user: Dict[str, Any], barn_id: str, row: Dict[str, 
 
 async def _visit_for_owner(db, row: Dict[str, Any], mine: List[str]) -> Optional[Dict[str, Any]]:
     """For the owner side, the planned visit's timing for one of their horses on it (Providers' owner view of the
-    horse), through the visit link Care keeps (it reads no Providers collection itself)."""
-    if not row.get("visit_id"):
+    horse): the visit planned by this group's request, which Providers names on the horse's visit, so the owner
+    sees it as soon as the provider plans it (no management read is needed); the link Care keeps is used too."""
+    if row.get("status") != SENT:
         return None
+    request_ids = [r["request_id"] for r in row.get("requests") or [] if r.get("request_id")]
     on_it = [h for h in _sent_ids(row) if h in mine]
     horse = await db.horses.find_one({"id": on_it[0], "barn_id": row["barn_id"]}, {"_id": 0}) if on_it else None
-    return await _visit_timing(db, horse, row["visit_id"], owner=True) if horse else None
+    if not horse or not (request_ids or row.get("visit_id")):
+        return None
+    return await _visit_timing(db, horse, row.get("visit_id"), owner=True, request_ids=request_ids)
 
 
 async def get(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict[str, Any]:
