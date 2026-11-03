@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, fmtDateTime } from "../lib/api";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
@@ -9,7 +9,7 @@ import { INSTRUCTION_REVIEW_LEAD_ROLES, MINE, REVIEWS_HOME, reviewVersion } from
 // Barn leads read who has reviewed the current version of a horse's instructions. The server decides who must
 // review, which version is current, what was changed and whether "done" is held (C65); this page shows what it says.
 
-const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-platinum/70 hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
+const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-ink hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
 const card = "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
 const SOURCES = { care_plan_change: "Care plan change", care_profile_edit: "Care profile edit",
   stall_rest_started: "Stall rest started", stall_rest_ended: "Stall rest ended" };
@@ -43,22 +43,26 @@ function Header({ eyebrow, title }) {
 function Unavailable() {
   return (
     <div className="max-w-2xl mx-auto px-4 py-10" data-testid="instruction-reviews-unavailable">
-      <p className="text-equine-platinum/75">Instruction reviews are not available here.</p>
+      <p className="text-equine-ink">Instruction reviews are not available here.</p>
     </div>
   );
 }
 
+// Only the newest read is applied, so a slower earlier reload never shows an older list over a newer one.
 function useLoad(url, offWhen404) {
   const [state, setState] = useState({ loading: true, data: null, error: null, off: false, missing: false });
+  const seq = useRef(0);
   const load = useCallback(() => {
-    let live = true;
+    const mine = ++seq.current;
     api.get(url)
-      .then((r) => live && setState({ loading: false, data: r.data, error: null, off: false, missing: false }))
-      .catch((e) => live && setState({ loading: false, data: null, off: offWhen404 && e?.response?.status === 404,
+      .then((r) => mine === seq.current && setState({ loading: false, data: r.data, error: null, off: false, missing: false }))
+      .catch((e) => mine === seq.current && setState({ loading: false, data: null, off: offWhen404 && e?.response?.status === 404,
         missing: e?.response?.status === 404, error: errorText(e, "Could not load the instruction reviews.") }));
-    return () => { live = false; };
   }, [url, offWhen404]);
-  useEffect(() => load(), [load]);
+  useEffect(() => {
+    load();
+    return () => { seq.current += 1; };
+  }, [load]);
   return [state, load];
 }
 
@@ -67,13 +71,13 @@ function ChangeList({ changes }) {
     <ol className="space-y-3 mt-3">
       {(changes || []).map((c) => (
         <li key={c.id} className="border-l-2 border-equine-silver/20 pl-3" data-testid={`instruction-change-${c.version}`}>
-          <div className="text-[12px] text-equine-platinum/60">
+          <div className="text-[12px] text-equine-inkMuted">
             Version {c.version} · {SOURCES[c.source] || c.source}
             {c.urgent ? <span className="ml-2 uppercase tracking-[0.16em] text-equine-clay">Urgent</span> : null}
             {c.created_by_name ? ` · ${c.created_by_name}` : ""}{c.created_at ? ` · ${fmtDateTime(c.created_at)}` : ""}
           </div>
-          <div className="text-[13px] text-equine-platinum/85 mt-1">{(c.paths || []).map(pathLabel).join(", ")}</div>
-          {c.reason ? <p className="text-[13px] text-equine-platinum/75 mt-1">{c.reason}</p> : null}
+          <div className="text-[13px] text-equine-ink mt-1">{(c.paths || []).map(pathLabel).join(", ")}</div>
+          {c.reason ? <p className="text-[13px] text-equine-ink mt-1">{c.reason}</p> : null}
         </li>
       ))}
     </ol>
@@ -98,8 +102,9 @@ function ReviewCard({ item, lead, onDone }) {
           : `There is no review waiting for you on ${item.horse_name || "this horse"} now.`);
       } else {
         setNote(errorText(e, "Your review could not be saved. Try again."));
-        setBusy(false);
       }
+    } finally {
+      setBusy(false);
     }
   };
   const horseLink = `/horses/${encodeURIComponent(item.horse_id)}?tab=care#care-plan`;
@@ -113,7 +118,7 @@ function ReviewCard({ item, lead, onDone }) {
           </span>
         ) : null}
       </div>
-      <p className="text-[12px] text-equine-platinum/60 mt-1">
+      <p className="text-[12px] text-equine-inkMuted mt-1">
         {(item.changes || []).length > 1
           ? `${item.changes.length} changes since you last reviewed this horse. Version ${item.version} is current.`
           : `Version ${item.version} is current.`}
@@ -130,7 +135,7 @@ function ReviewCard({ item, lead, onDone }) {
           I have read version {item.version}
         </button>
       </div>
-      {note ? <p role="alert" className="text-equine-platinum/75 mt-2">{note}</p> : null}
+      {note ? <p role="alert" className="text-equine-ink mt-2">{note}</p> : null}
     </li>
   );
 }
@@ -139,23 +144,26 @@ export function InstructionReviewsPage() {
   const { user } = useAuth();
   const lead = INSTRUCTION_REVIEW_LEAD_ROLES.includes(user?.role);
   const [state, reload] = useLoad(MINE, true);
-  const [message, setMessage] = useState(null);
+  const [message, setMessage] = useState("");
+  const status = useRef(null);
   if (state.off) return <Unavailable />;
   const items = state.data?.items || [];
-  const done = (text) => { setMessage(text); reload(); };
+  // The status line stays mounted so its new text is announced; focus moves to it, since the card just reviewed
+  // (and its button) leaves the list.
+  const done = (text) => { setMessage(text); reload(); status.current?.focus(); };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="instruction-reviews-page">
       <Header eyebrow="Care" title="Changed care instructions" />
-      <p className="text-equine-platinum/65 text-[13px]">
+      <p className="text-equine-inkMuted text-[13px]">
         When a horse you care for has its instructions changed, read what changed and record that you have read it.
         A shift handoff does not count as this review. An urgent change must be reviewed before you mark that
         horse's tasks done; you can still record that a task was not done.
       </p>
-      {message ? <p role="status" className="text-equine-platinum/80" data-testid="instruction-reviews-message">{message}</p> : null}
-      {state.loading ? <p className="text-equine-platinum/55">Loading…</p> : null}
-      {state.error && !state.loading ? <p role="alert" className="text-equine-platinum/75">{state.error}</p> : null}
+      <p role="status" ref={status} tabIndex={-1} className="text-equine-ink empty:hidden focus:outline-none" data-testid="instruction-reviews-message">{message}</p>
+      {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
+      {state.error && !state.loading ? <p role="alert" className="text-equine-ink">{state.error}</p> : null}
       {!state.loading && !state.error && !items.length ? (
-        <p className="text-equine-platinum/65" data-testid="instruction-reviews-empty">No changed instructions are waiting for you.</p>
+        <p className="text-equine-inkMuted" data-testid="instruction-reviews-empty">No changed instructions are waiting for you.</p>
       ) : null}
       <ul className="grid gap-3">
         {items.map((item) => <ReviewCard key={`${item.horse_id}-${item.version}`} item={item} lead={lead} onDone={done} />)}
@@ -170,7 +178,7 @@ export function InstructionReviewStatus() {
   if (state.missing && !state.data) {
     return (
       <div className="max-w-2xl mx-auto px-4 py-10" data-testid="instruction-review-status-missing">
-        <p className="text-equine-platinum/75">This horse's review status is not available.</p>
+        <p className="text-equine-ink">This horse's review status is not available.</p>
       </div>
     );
   }
@@ -179,21 +187,21 @@ export function InstructionReviewStatus() {
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="instruction-review-status">
       <Header eyebrow="Care" title={data?.horse_name ? `${data.horse_name}: instruction reviews` : "Instruction reviews"} />
       <Link to={REVIEWS_HOME} className="min-h-11 inline-flex items-center text-[12.5px] underline">Back to changed instructions</Link>
-      {state.loading ? <p className="text-equine-platinum/55">Loading…</p> : null}
-      {state.error && !state.loading ? <p role="alert" className="text-equine-platinum/75">{state.error}</p> : null}
-      {data && !data.current ? <p className="text-equine-platinum/65" data-testid="instruction-review-status-none">No instruction changes have been recorded for this horse here.</p> : null}
+      {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
+      {state.error && !state.loading ? <p role="alert" className="text-equine-ink">{state.error}</p> : null}
+      {data && !data.current ? <p className="text-equine-inkMuted" data-testid="instruction-review-status-none">No instruction changes have been recorded for this horse here.</p> : null}
       {data?.current ? (
         <section className={card}>
-          <div className="text-[12px] text-equine-platinum/60">Current version {data.current.version}</div>
+          <div className="text-[12px] text-equine-inkMuted">Current version {data.current.version}</div>
           <ul className="mt-3 space-y-2">
             {(data.needs || []).map((n) => (
-              <li key={n.worker_id} className="text-[13px] text-equine-platinum/85" data-testid={`instruction-review-need-${n.worker_id}`}>
+              <li key={n.worker_id} className="text-[13px] text-equine-ink" data-testid={`instruction-review-need-${n.worker_id}`}>
                 {n.worker_name || "Staff member"}: {STATUS[n.status] || n.status}
                 {n.urgent && n.status === "open" ? " (urgent)" : ""}
                 {n.reviewed_at ? ` · ${fmtDateTime(n.reviewed_at)}` : ""}
               </li>
             ))}
-            {!(data.needs || []).length ? <li className="text-[13px] text-equine-platinum/65">Nobody is on this horse's tasks for the next 7 days.</li> : null}
+            {!(data.needs || []).length ? <li className="text-[13px] text-equine-inkMuted">Nobody is waiting to review this version. The person who made a change is not asked to review it.</li> : null}
           </ul>
         </section>
       ) : null}

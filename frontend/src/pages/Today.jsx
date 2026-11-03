@@ -60,6 +60,9 @@ export default function Today() {
   const instructionReviews = useMyInstructionReviews();
   const heldByReview = (task, outcome = "done") =>
     ["done", "partial"].includes(outcome) && urgentHeldHorses(task, instructionReviews.byHorse).length > 0;
+  const heldNames = (tasks) => [...new Set(tasks.flatMap((task) => urgentHeldHorses(task, instructionReviews.byHorse))
+    .map((id) => horses[id]?.name || instructionReviews.byHorse[id]?.horseName || "a horse"))].join(", ");
+  const reloadReviews = instructionReviews.reload;
   const reportFeedReview = useCallback((id,state)=>{
     const previous=feedReviews.current.get(id);
     if(previous?.binding===state.binding&&previous?.ready===state.ready)return;
@@ -99,11 +102,17 @@ export default function Today() {
   }, [reload]);
 
   // Subscribe to queue state for sync dots & detect when items synced (then reload).
+  // A newly failed completion may be the server's instruction-review hold (C65): read the reviews again so the flag
+  // shows what the server said.
   useEffect(() => {
     let lastSyncedCount = 0;
+    let lastFailedCount = 0;
     return subscribeSyncState((q) => {
       const map = {};
       let synced = 0;
+      const failed = q.filter((item) => item.state === "failed").length;
+      if (failed > lastFailedCount) reloadReviews();
+      lastFailedCount = failed;
       for (const item of q) {
         if (item.state === "synced") { synced += 1; continue; }
         const ids = item.kind === "bulk" ? (item.task_ids || []) : [item.task_id];
@@ -120,7 +129,7 @@ export default function Today() {
         reload();
       }
     });
-  }, [reload]);
+  }, [reload, reloadReviews]);
 
   const syncStateForTask = useCallback((id) => queueState[id], [queueState]);
 
@@ -152,7 +161,7 @@ export default function Today() {
   const onComplete = async (task, options = {}) => {
     if (scope.locked || submissions.current.has(task.id)) return false;
     if(!feedReady(task)){toast.error("Review the current feed instructions before recording completion.");return false;}
-    if(heldByReview(task, options.outcome || "done")){toast.error("This horse's care instructions changed urgently. Review the change before marking this task done.");return false;}
+    if(heldByReview(task, options.outcome || "done")){toast.error(`Care instructions for ${heldNames([task])} changed urgently. Review the change before marking this task done.`);return false;}
     submissions.current.add(task.id); const current = scope.capture();
     try {
       if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
@@ -192,7 +201,7 @@ export default function Today() {
     const ids = Array.from(selected); if (ids.some(id => submissions.current.has(id))) return;
     const chosen=GROUP_ORDER.flatMap(key=>data.groups[key]||[]).filter(task=>ids.includes(task.id));
     if(chosen.some(task=>!feedReady(task))){toast.error("Review the current feed instructions for each selected feeding task first.");return;}
-    if(chosen.some(task=>heldByReview(task))){toast.error("A selected horse's care instructions changed urgently. Review the change before marking its tasks done.");return;}
+    if(chosen.some(task=>heldByReview(task))){toast.error(`Care instructions for ${heldNames(chosen)} changed urgently. Review the change before marking those tasks done.`);return;}
     ids.forEach(id => submissions.current.add(id)); const current = scope.capture();
     try {
       const turnoutRows = GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category));

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 
 // FF-08-R005: review of a changed care instruction (core/care_instruction_reviews.py). Its routes are mounted only
@@ -32,6 +32,8 @@ export function resetInstructionReviewsAvailable() {
   probe = null;
 }
 
+// Asked again when the window regains focus, so a failed first probe (not a "not here") does not hide the menu item
+// for the rest of the session.
 export function useInstructionReviewsAvailable(enabled = true) {
   const [available, setAvailable] = useState(false);
   useEffect(() => {
@@ -40,8 +42,10 @@ export function useInstructionReviewsAvailable(enabled = true) {
       return undefined;
     }
     let live = true;
-    instructionReviewsAvailable().then((value) => { if (live) setAvailable(value); });
-    return () => { live = false; };
+    const ask = () => instructionReviewsAvailable().then((value) => { if (live) setAvailable(value); });
+    ask();
+    window.addEventListener("focus", ask);
+    return () => { live = false; window.removeEventListener("focus", ask); };
   }, [enabled]);
   return available;
 }
@@ -63,20 +67,36 @@ export function urgentHeldHorses(task, byHorse) {
   return (task?.linked_horse_ids || []).filter((id) => byHorse?.[id]?.urgent);
 }
 
-// A fresh read of the worker's open reviews, for pages that act on them (Today). Off here: an empty map.
+const NONE = { available: false, items: [], byHorse: {} };
+
+// A fresh read of the worker's open reviews, for pages that act on them (Today). Read again when the window regains
+// focus or the page asks (after a sync failure), so a change recorded or reviewed elsewhere shows here. Only the
+// newest read is applied; a "not here" (404) clears it, any other failure keeps what was last read.
 export function useMyInstructionReviews(enabled = true) {
-  const [state, setState] = useState({ available: false, items: [], byHorse: {} });
+  const [state, setState] = useState(NONE);
+  const seq = useRef(0);
   const load = useCallback(() => {
-    let live = true;
+    const mine = ++seq.current;
     api.get(MINE)
       .then((r) => {
+        if (mine !== seq.current) return;
         const items = Array.isArray(r?.data?.items) ? r.data.items : null;
-        if (live) setState(items ? { available: true, items, byHorse: reviewsByHorse(items) } : { available: false, items: [], byHorse: {} });
+        setState(items ? { available: true, items, byHorse: reviewsByHorse(items) } : NONE);
       })
-      .catch(() => live && setState((s) => (s.available ? s : { available: false, items: [], byHorse: {} })));
-    return () => { live = false; };
+      .catch((e) => { if (mine === seq.current && e?.response?.status === 404) setState(NONE); });
   }, []);
-  useEffect(() => (enabled ? load() : undefined), [enabled, load]);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    load();
+    const onVisible = () => { if (document.visibilityState !== "hidden") load(); };
+    window.addEventListener("focus", load);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      seq.current += 1;   // a read still on its way is never applied after the page leaves
+      window.removeEventListener("focus", load);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [enabled, load]);
   return { ...state, reload: load };
 }
 

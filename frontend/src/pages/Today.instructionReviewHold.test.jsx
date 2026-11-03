@@ -29,7 +29,7 @@ test('an urgent unreviewed change holds done on that horse only; skipping still 
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
  expect(await screen.findByTestId('task-instruction-review-comet')).toHaveTextContent('Urgent');
  fireEvent.click(screen.getByTestId('complete-btn-muck'));
- await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('changed urgently')));
+ await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Care instructions for Comet changed urgently')));
  expect(enqueueComplete).not.toHaveBeenCalled();
  fireEvent.click(screen.getByTestId('complete-btn-gate'));
  await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledWith('gate',{outcome:'done',evidence_attachments:[]}));
@@ -41,7 +41,7 @@ test('a bulk completion that includes a held horse is not sent',async()=>{
  await screen.findByTestId('task-instruction-review-comet');
  fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
  fireEvent.click(screen.getByTestId('bulk-complete-confirm'));
- await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('changed urgently')));
+ await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Care instructions for Comet changed urgently')));
  expect(enqueueBulkComplete).not.toHaveBeenCalled();
 });
 test('a routine change only flags the task, and where reviews are off nothing changes',async()=>{
@@ -55,6 +55,20 @@ test('a routine change only flags the task, and where reviews are off nothing ch
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
  await screen.findByTestId('complete-btn-muck');
  expect(screen.queryByTestId('task-instruction-review-comet')).not.toBeInTheDocument();
+ fireEvent.click(screen.getByTestId('complete-btn-muck'));
+ await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledTimes(1));
+});
+test('a change recorded or reviewed elsewhere shows when the page regains focus',async()=>{
+ mine=()=>Promise.resolve({data:{items:[]}});
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
+ await screen.findByTestId('complete-btn-muck');
+ expect(screen.queryByTestId('task-instruction-review-comet')).not.toBeInTheDocument();
+ mine=()=>Promise.resolve({data:{items:[{horse_id:'comet',horse_name:'Comet',version:3,urgent:true,changes:[]}]}});
+ await act(async()=>{window.dispatchEvent(new Event('focus'));});
+ expect(await screen.findByTestId('task-instruction-review-comet')).toHaveTextContent('Urgent');
+ mine=()=>Promise.resolve({data:{items:[]}});   // reviewed on another device
+ await act(async()=>{window.dispatchEvent(new Event('focus'));});
+ await waitFor(()=>expect(screen.queryByTestId('task-instruction-review-comet')).not.toBeInTheDocument());
  fireEvent.click(screen.getByTestId('complete-btn-muck'));
  await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledTimes(1));
 });

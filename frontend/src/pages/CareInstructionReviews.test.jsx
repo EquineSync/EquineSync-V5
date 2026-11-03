@@ -58,7 +58,7 @@ test("a worker sees every change since they last reviewed and records the curren
   expect(screen.queryByText("Who has reviewed")).not.toBeInTheDocument();   // a groom is not a barn lead
   fireEvent.click(screen.getByTestId("instruction-review-confirm-h_comet"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/care/instruction-reviews/horses/h_comet/review", { version: 2 }));
-  expect(await screen.findByTestId("instruction-reviews-message")).toHaveTextContent("version 2");
+  await waitFor(() => expect(screen.getByTestId("instruction-reviews-message")).toHaveTextContent("version 2"));
   expect(await screen.findByTestId("instruction-reviews-empty")).toBeInTheDocument();
 });
 
@@ -75,7 +75,7 @@ test("a version that changed again is reloaded, never recorded as read", async (
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "instruction_version_superseded", current_version: 3 } } } });
   renderAt("/care/instruction-reviews");
   fireEvent.click(await screen.findByTestId("instruction-review-confirm-h_comet"));
-  expect(await screen.findByTestId("instruction-reviews-message")).toHaveTextContent("changed again");
+  await waitFor(() => expect(screen.getByTestId("instruction-reviews-message")).toHaveTextContent("changed again"));
   expect(await screen.findByText("I have read version 3")).toBeInTheDocument();
 });
 
@@ -86,6 +86,23 @@ test("any other failure keeps the review on screen with the server's words", asy
   fireEvent.click(await screen.findByTestId("instruction-review-confirm-h_comet"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Server busy");
   expect(screen.getByTestId("instruction-review-confirm-h_comet")).not.toBeDisabled();
+});
+
+test("a slower earlier reload never shows an older list over a newer one", async () => {
+  let resolveFirst;
+  api.get.mockResolvedValueOnce({ data: { items: [item(), item({ horse_id: "h_duke", horse_name: "Duke" })] } })
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))   // reload after Comet
+    .mockResolvedValueOnce({ data: { items: [] } });                                       // reload after Duke
+  api.post.mockResolvedValue({ data: { replayed: false, review: { status: "reviewed" } } });
+  renderAt("/care/instruction-reviews");
+  fireEvent.click(await screen.findByTestId("instruction-review-confirm-h_comet"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByTestId("instruction-review-confirm-h_duke"));
+  expect(await screen.findByTestId("instruction-reviews-empty")).toBeInTheDocument();
+  resolveFirst({ data: { items: [item({ horse_id: "h_duke", horse_name: "Duke" })] } });   // the stale answer arrives last
+  await new Promise((r) => setTimeout(r, 0));
+  expect(screen.getByTestId("instruction-reviews-empty")).toBeInTheDocument();
+  expect(screen.queryByTestId("instruction-review-h_duke")).not.toBeInTheDocument();
 });
 
 test("a barn lead reads who has reviewed a horse's current version", async () => {
