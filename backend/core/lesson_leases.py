@@ -3,7 +3,7 @@
 What the lease allows comes from ``core.lease_terms.permits(use="lesson")``: the lessee is answered from their own
 lease's ``lessons`` right, and any other rider must be allowed by every lease in effect (founder, 3 Nov: the lease
 decides who else may ride). The lease asked is the one in effect at the lesson's start, so a lesson after a lease
-ends is not limited by it. A lease without its own terms limits nothing.
+ends is not limited by it; a lesson already past is not asked. A lease without its own terms limits nothing.
 
 A lesson names a rider record, not a login. The rider is every login the record names (their student profile's login
 and the record's own user fields), and the record's id, which older records share with the rider's login. Where any of
@@ -45,15 +45,18 @@ async def _at(db, start_time: Any, barn_id: Optional[str]) -> Optional[datetime]
     return parsed.replace(tzinfo=await barn_zone(db, barn_id))
 
 
-async def check(db, *, rider: Optional[Dict[str, Any]], horse_id: Optional[str], start_time: Any,
-                ahead_only: bool = False) -> None:
+async def check(db, *, rider: Optional[Dict[str, Any]], horse_id: Optional[str], start_time: Any) -> None:
     """Refuse (409) a lesson the horse's lease does not allow this rider; nothing to check without a horse.
-    ``ahead_only`` (a move) checks only a start still to come."""
+
+    Only a start still to come is asked. A lesson already past is a record of what happened (booked, substituted or
+    moved after the fact), as a move to a past time is a correction for the conflict check; and a lease is in effect
+    from its signing, so asking at a past start could apply a lease that had not begun (``effective_status`` reads
+    only its end)."""
     if not horse_id or not rider:
         return
     from core import lease_terms
     at = await _at(db, start_time, rider.get("barn_id"))
-    if ahead_only and (at is None or at <= datetime.now(timezone.utc)):
+    if at is not None and at <= datetime.now(timezone.utc):
         return
     answers = [await lease_terms.permits(db, horse_id=horse_id, person_user_id=person, use="lesson", now=at)
                for person in await rider_people(db, rider)]
@@ -63,3 +66,14 @@ async def check(db, *, rider: Optional[Dict[str, Any]], horse_id: Optional[str],
     reason = deciding[0].get("reason") or "rider_not_allowed_by_lease"
     code, message = REFUSALS.get(reason, REFUSALS["rider_not_allowed_by_lease"])
     raise HTTPException(409, {"code": code, "reason": reason, "message": message})
+
+
+async def check_lesson(db, lesson: Dict[str, Any], *, start_time: Any) -> None:
+    """``check`` for a lesson as it now stands (a substitute rider or horse in place of the original) at
+    ``start_time``. A rider record that cannot be read is another rider, never unchecked."""
+    rider_id = lesson.get("substitute_rider_id") or lesson.get("rider_id")
+    if not rider_id:
+        return
+    barn_id = lesson.get("barn_id")
+    rider = await db.riders.find_one({"id": rider_id, "barn_id": barn_id}, {"_id": 0}) or {"id": rider_id, "barn_id": barn_id}
+    await check(db, rider=rider, horse_id=lesson.get("substitute_horse_id") or lesson.get("horse_id"), start_time=start_time)

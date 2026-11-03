@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core import leasee_grants as grants
-from test_lesson_booking_requests import BARN, db, h, ok  # noqa: F401 (db is the shared fixture)
+from test_lesson_booking_requests import BARN, ask, db, decide, h, ok, opening  # noqa: F401 (shared fixtures)
 
 
 def _day(days):
@@ -23,9 +23,11 @@ START = _day(5).isoformat()
 
 
 @pytest.fixture(autouse=True)
-def _horses(db):
-    db.horses.insert_many([{"id": "h_lease", "barn_id": BARN, "name": "Leased"},
-                           {"id": "h_free", "barn_id": BARN, "name": "Free"}])
+def _horses(request):
+    if "db" not in request.fixturenames:   # the AI-apply test runs on its own synthetic database
+        return
+    request.getfixturevalue("db").horses.insert_many([{"id": "h_lease", "barn_id": BARN, "name": "Leased"},
+                                                      {"id": "h_free", "barn_id": BARN, "name": "Free"}])
 
 
 def _lease(db, *, lessons=False, others=None, terms=True, status=grants.STATUS_ACTIVE, ends_at=None, lessee="rider_br"):
@@ -59,6 +61,22 @@ def test_a_lessee_without_the_lessons_right_is_refused_and_nothing_is_written(cl
 def test_a_lessee_with_the_lessons_right_books(client, db):
     _lease(db, lessons=True)
     assert ok(_book(client))["horse_id"] == "h_lease"
+
+
+def test_an_approved_request_naming_the_horse_is_asked_too(client, db, opening):
+    _lease(db, lessons=False)
+    req = ok(ask(client, opening))                                     # r_a, the lessee, asks for an opening date
+    _refused(decide(client, req, decision="approve", lesson={"horse_id": "h_lease"}), "lease_lessons_not_granted")
+    assert db.lessons.count_documents({}) == 0
+    assert ok(decide(client, req, rid="br-dec-2", decision="approve", lesson={"horse_id": "h_free"}))
+
+
+def test_a_lesson_already_past_is_a_record_and_is_not_asked(client, db):
+    """A lease is in effect from its signing; a lesson recorded or substituted after the fact is not asked of it."""
+    _lease(db)
+    past = ok(_book(client, rider="r_b", start=_day(-2).isoformat()))
+    ok(_substitute(client, past["id"], substitute_rider_id="r_a"))
+    _refused(_book(client, rider="r_b"), "rider_not_allowed_by_lease")   # the same rider and horse, still to come
 
 
 @pytest.mark.parametrize("others, allowed", [({}, False), ({"lesson_students": True}, True),
@@ -125,7 +143,16 @@ def test_a_substitution_is_asked_of_the_rider_and_horse_who_ride(client, db):
     on_lease = ok(_book(client))
     _refused(_substitute(client, on_lease["id"], substitute_rider_id="r_b"), "rider_not_allowed_by_lease")
     assert db.lessons.find_one({"id": on_lease["id"]}).get("substitute_rider_id") is None
-    ok(_substitute(client, on_free["id"], substitute_horse_id="h_free", substitute_rider_id="r_a"))
+    ok(_substitute(client, on_free["id"], substitute_horse_id="h_lease", substitute_rider_id="r_a"))   # the lessee may
+
+
+def test_a_cover_trainer_alone_is_not_asked_of_the_lease(client, db):
+    """A lesson booked before the lease keeps its rider; changing only the trainer does not reopen the lease."""
+    _lease(db)
+    db.lessons.insert_one({"id": "l_before", "barn_id": BARN, "rider_id": "r_b", "horse_id": "h_lease",
+                           "trainer_id": "trainer_br", "start_time": START, "duration_min": 45, "status": "scheduled"})
+    ok(_substitute(client, "l_before", substitute_trainer_id="trainer_2"))
+    _refused(_substitute(client, "l_before", substitute_horse_id="h_lease"), "rider_not_allowed_by_lease")
 
 
 def _move(client, lesson_id, start):
@@ -135,10 +162,38 @@ def _move(client, lesson_id, start):
 
 def test_a_move_into_the_lease_is_refused_and_a_move_after_it_is_not(client, db):
     _lease(db, ends_at=_day(10).isoformat())
-    later = ok(_book(client, rider="r_b", start=_day(12).isoformat()))   # after the lease: not limited
+    day12 = _day(12).isoformat()
+    later = ok(_book(client, rider="r_b", start=day12))                 # after the lease: not limited
     _refused(_move(client, later["id"], _day(6).isoformat()), "rider_not_allowed_by_lease")
-    assert db.lessons.find_one({"id": later["id"]})["start_time"] == _day(12).isoformat()
+    assert db.lessons.find_one({"id": later["id"]})["start_time"] == day12
     ok(_move(client, later["id"], _day(14).isoformat()))
+
+
+def test_a_move_whose_rider_record_cannot_be_read_is_asked_as_another_rider(client, db):
+    _lease(db, ends_at=_day(10).isoformat(), lessons=True)
+    db.lessons.insert_one({"id": "l_gone", "barn_id": BARN, "rider_id": "r_gone", "horse_id": "h_lease",
+                           "trainer_id": "trainer_br", "start_time": _day(12).isoformat(), "duration_min": 45,
+                           "status": "scheduled"})
+    _refused(_move(client, "l_gone", _day(6).isoformat()), "rider_not_allowed_by_lease")
+
+
+def _command(client, lesson_id, request_id, start):
+    params = {"subject_id": lesson_id + ":reschedule", "record_id": lesson_id}
+    source = ok(client.get("/api/editor-sources/lesson_action", headers=h("trainer_br"), params=params))
+    return client.post("/api/editor-commands/lesson_action/reschedule", headers=h("trainer_br"), json={
+        "request_id": request_id, "base_version": source["source_version"],
+        "context": {**params, "source_version": "everyday-editor:v1"},
+        "data": {"target_id": lesson_id, "payload": {"start_time": start, "duration_min": 45, "reason": None}}})
+
+
+def test_the_lessons_screen_move_is_rejected_not_left_pending(client, db):
+    from core.editor_commands import COLLECTION
+    _lease(db, ends_at=_day(10).isoformat())
+    later = ok(_book(client, rider="r_b", start=_day(12).isoformat()))
+    refused = _command(client, later["id"], "lc-cmd-0001", _day(6).isoformat())
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected", refused.text
+    assert (db[COLLECTION].find_one({"request_id": "lc-cmd-0001"}) or {}).get("state") != "pending"
+    assert ok(_command(client, later["id"], "lc-cmd-0002", _day(14).isoformat()))
 
 
 def test_a_move_follows_the_substituted_rider(client, db):
