@@ -64,6 +64,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                _db=db)
         return result
 
+    @router.post("/horses/{horse_id}/care-requests/{rid}/end-review")
+    async def end_review(horse_id: str, rid: str, request: Request, body: dict = Body(...),
+                         user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        result = await requests_.record_end_review(db, user=user, barn_id=barn_id, horse_id=horse_id, rid=rid,
+                                                   body=body)
+        if not result["replayed"]:
+            await audit.record(action="care.owner_request.end_reviewed", user=user, barn_id=barn_id, request=request,
+                               resource_type="care_owner_request", resource_id=rid,
+                               metadata={"horse_id": horse_id, "outcome": body.get("outcome")}, _db=db)
+        return result
+
+    @router.get("/care-requests/review-required")
+    async def review_required(user=Depends(get_current_user)):
+        return {"items": await requests_.review_required_for(db, user=user, barn_id=resolve_barn_id(user))}
+
     @router.get("/horses/{horse_id}/care-requests/{rid}/messages")
     async def messages(horse_id: str, rid: str, user=Depends(get_current_user)):
         return {"items": await requests_.messages_for(db, user=user, barn_id=resolve_barn_id(user),

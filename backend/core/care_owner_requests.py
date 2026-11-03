@@ -53,6 +53,14 @@ about a request. Either closes it for good and keeps every earlier state in
 ``status_history``. A request leads to no downstream work yet; when decisions
 create some, closing a request must list what needs reconciling.
 
+Temporary changes at their end (FF-11-R004): a temporary care change shows its phase by the dates it was
+asked for, in the time zone it names (upcoming, in effect, ended), worked out when it is read. Reaching the
+end date changes nothing: no instruction goes back and nothing is marked done (QR-077, as Providers'
+temporary requests). An ended request the barn has not closed shows "review required" to the barn and to the
+requester, whichever ``afterward`` they asked for; barn management or the horse's trainer records the review
+(the care plan was updated through its own workflow, or no change is needed, with a note), which changes no
+care plan itself. Applying an approved successor waits on the barn's decisions (FF-11-R003).
+
 Off unless ``CARE_OWNER_REQUESTS_ENABLED`` is true for the environment.
 """
 from __future__ import annotations
@@ -64,6 +72,7 @@ import os
 import re
 import uuid
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import HTTPException
@@ -75,6 +84,9 @@ AFTERWARD = ("return_to_current", "review")
 MAX_ATTACHMENTS = 5
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{6,128}$")
 LABELS = {"care_change": "care change", "service": "service", "visibility": "visibility change"}
+END_REVIEW_OUTCOMES = {"care_plan_updated": "the care plan was updated", "no_change": "no change is needed"}
+ENDED_NOTE = ("The requested dates have passed. Nothing went back to the earlier care and nothing was marked done "
+              "on its own; the barn reviews what happens next.")
 NOTICE_CATEGORY = "care_owner_request"
 log = logging.getLogger(__name__)
 
@@ -108,11 +120,33 @@ def _date(value: Any, field: str) -> str:
         raise _bad(f"{field} must be a date (YYYY-MM-DD).")
 
 
-def view(row: Dict[str, Any]) -> Dict[str, Any]:
+def temporary_state(row: Dict[str, Any], now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+    """Where a temporary care change stands today, by the dates asked for in the time zone it names: upcoming,
+    in effect, or ended. An ended request still open (submitted) and not yet reviewed is "review required".
+    Worked out when read; nothing is written or restored at the end date."""
+    t = row.get("temporary") if row.get("duration") == "temporary" else None
+    if not isinstance(t, dict) or not t.get("start_date") or not t.get("end_date"):
+        return None
+    try:
+        today = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(t.get("timezone") or "UTC")).date().isoformat()
+    except Exception:  # noqa: BLE001 - an unreadable zone reads in UTC, never as ended early
+        today = (now or datetime.now(timezone.utc)).date().isoformat()
+    phase = "upcoming" if today < t["start_date"] else "in_effect" if today <= t["end_date"] else "ended"
+    review = row.get("end_review")
+    out = {"phase": phase, "today": today, "afterward": t.get("afterward"),
+           "review_required": phase == "ended" and row.get("status") == "submitted" and not review,
+           "end_review": review}
+    if phase == "ended":
+        out["note"] = ENDED_NOTE
+    return out
+
+
+def view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     keep = ("id", "horse_id", "category", "details", "duration", "temporary", "service", "visibility",
             "price", "attachments", "status", "requested_by", "created_at", "closed")
     out = {k: row.get(k) for k in keep}
     out["status_history"] = _history(row)
+    out["temporary_state"] = temporary_state(row, now)
     return out
 
 
@@ -343,14 +377,16 @@ async def _close(db, *, user, barn_id, horse_id, rid, status, reason=None, now=N
     entry = {"status": status, "at": stamp, "by": user["id"], **({"reason": reason} if reason else {})}
     # The status is the lock: one change from submitted wins, so the history written with it is whole.
     # (A later writer that adds history while the status stays submitted must $push instead.)
-    won = await db[COLLECTION].update_one(
-        {"_id": row["_id"], "status": "submitted"},
+    won = await db[COLLECTION].update_one(   # nor an end review written since this row was read
+        {"_id": row["_id"], "status": "submitted", "end_review": row.get("end_review")},
         {"$set": {"status": status, "closed": closed, "status_history": [*_history(row), entry], "updated_at": stamp}})
     if won.matched_count != 1:
         current = await db[COLLECTION].find_one({"_id": row["_id"]})
         done = (current or {}).get("closed") or {}
         if current and current.get("status") == status and (done.get("by") or {}).get("user_id") == user["id"]:
             return {"request": view(current), "replayed": True}
+        if current and current.get("status") == "submitted":   # still open: a review landed since it was read
+            raise HTTPException(409, {"code": "care_request_changed", "message": "This request changed meanwhile; reload it."})
         raise HTTPException(409, {"code": "care_request_closed",
                                   "message": f"This request is already {(current or {}).get('status')}; nothing changed."})
     current = {**row, "status": status, "closed": closed, "status_history": [*_history(row), entry]}
@@ -372,6 +408,76 @@ async def cancel(db, *, user, barn_id: str, horse_id: str, rid: str, body: Any, 
                         reason=reason, now=now)
 
 
+async def record_end_review(db, *, user, barn_id: str, horse_id: str, rid: str, body: Any,
+                            now=None) -> Dict[str, Any]:
+    """Barn management or the horse's trainer records what follows a temporary change that has ended: the care plan
+    was updated through its own workflow, or no change is needed, with a note the requester sees. Only while review
+    is required (ended, still open, not reviewed); it changes no care plan, and the request stays as it is."""
+    row, horse, lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
+    if not lead:
+        raise HTTPException(403, "Only barn management or the horse's trainer can review a temporary change")
+    if not isinstance(body, dict) or set(body) - {"outcome", "note"}:
+        raise _bad("A review takes an outcome and a note and nothing else.")
+    if body.get("outcome") not in END_REVIEW_OUTCOMES:
+        raise _bad(f"outcome must be one of: {', '.join(END_REVIEW_OUTCOMES)}.")
+    note = _text(body.get("note"), "note", 500)
+    stamp_dt = now or datetime.now(timezone.utc)
+    state = temporary_state(row, stamp_dt)
+    if not state or not state["review_required"]:
+        done = (row.get("end_review") or {})
+        if done and done.get("outcome") == body["outcome"] and (done.get("by") or {}).get("user_id") == user["id"]:
+            return {"request": view(row, stamp_dt), "replayed": True}
+        raise HTTPException(409, {"code": "care_request_no_review",
+                                  "message": "This request has no end to review now (not ended, closed or already "
+                                             "reviewed); nothing changed."})
+    stamp = stamp_dt.isoformat()
+    review = {"outcome": body["outcome"], "note": note, "at": stamp,
+              "by": {"user_id": user["id"], "name": user.get("full_name") or user.get("email")}}
+    entry = {"status": "end_reviewed", "at": stamp, "by": user["id"], "outcome": body["outcome"]}
+    # The status stays submitted, so the history is appended ($push), and only an unreviewed open request takes it.
+    # A request from before the history was kept gets its whole history once, its submission included.
+    if row.get("status_history"):
+        won = await db[COLLECTION].update_one(
+            {"_id": row["_id"], "status": "submitted", "end_review": None},
+            {"$set": {"end_review": review, "updated_at": stamp}, "$push": {"status_history": entry}})
+    else:
+        won = await db[COLLECTION].update_one(
+            {"_id": row["_id"], "status": "submitted", "end_review": None, "status_history": {"$in": [None, []]}},
+            {"$set": {"end_review": review, "updated_at": stamp, "status_history": [*_history(row), entry]}})
+    if won.matched_count != 1:
+        current = await db[COLLECTION].find_one({"_id": row["_id"]}) or row
+        done = current.get("end_review") or {}
+        if done.get("outcome") == body["outcome"] and (done.get("by") or {}).get("user_id") == user["id"]:
+            return {"request": view(current, stamp_dt), "replayed": True}
+        raise HTTPException(409, {"code": "care_request_no_review",
+                                  "message": "This request changed meanwhile; reload it."})
+    current = await db[COLLECTION].find_one({"_id": row["_id"]}) or {**row, "end_review": review}
+    await notify(db, current, horse, "end_reviewed", user)
+    return {"request": view(current, stamp_dt), "replayed": False}
+
+
+async def review_required_for(db, *, user, barn_id: str, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """Barn management: every temporary change in the barn that has ended and waits for review; the horse's
+    trainer: those on horses assigned to them. Each horse as the reader may see it (horse_for's fence: this barn,
+    not archived, never to a custodian the owner removed), so nobody reads here what a horse's own page refuses."""
+    from datetime import timedelta
+    from core.horse_scope import horse_read_filter
+    if user.get("barn_id") != barn_id:
+        return []
+    # Only requests whose end could have passed anywhere (UTC today plus a day); the exact end is by each one's zone.
+    now = now or datetime.now(timezone.utc)
+    latest = (now + timedelta(days=1)).date().isoformat()
+    rows = await db[COLLECTION].find({"barn_id": barn_id, "status": "submitted", "duration": "temporary",
+                                      "end_review": None, "temporary.end_date": {"$lt": latest}},
+                                     {"_id": 0}).sort("created_at", 1).to_list(1000)
+    rows = [r for r in rows if (temporary_state(r, now) or {}).get("review_required")]
+    hids = sorted({r.get("horse_id") for r in rows if r.get("horse_id")})
+    horses = {h["id"]: h for h in await db.horses.find(
+        horse_read_filter({**user, "barn_id": barn_id}, {"id": {"$in": hids}, "archived_at": {"$exists": False}}),
+        {"_id": 0}).to_list(1000)} if hids else {}
+    return [view(r, now) for r in rows if r.get("horse_id") in horses and reads_all(user, horses[r["horse_id"]], barn_id)]
+
+
 # ---------------- in-app notices (FF-11-R007) ----------------
 
 _EVENTS = {
@@ -383,6 +489,10 @@ _EVENTS = {
                   ("Care request withdrawn for {horse}", "{who} withdrew their {label} request.")),
     "cancelled": (("The barn cancelled your care request", "Your {label} request for {horse} was cancelled. Reason: {reason}"),
                   ("Care request cancelled for {horse}", "{actor} cancelled {who}'s {label} request.")),
+    "end_reviewed": (("The barn reviewed your temporary change", "Your temporary {label} for {horse} has ended: "
+                                                                 "{outcome}."),
+                     ("Temporary change reviewed for {horse}", "{actor} reviewed the end of {who}'s temporary change: "
+                                                               "{outcome}.")),
 }
 
 
@@ -400,7 +510,8 @@ async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, act
         words = {"label": LABELS.get(row.get("category"), "care"), "horse": horse.get("name") or "the horse",
                  "who": (row.get("requested_by") or {}).get("name") or "The owner",
                  "actor": actor.get("full_name") or actor.get("email") or "The barn",
-                 "reason": (row.get("closed") or {}).get("reason") or ""}
+                 "reason": (row.get("closed") or {}).get("reason") or "",
+                 "outcome": END_REVIEW_OUTCOMES.get((row.get("end_review") or {}).get("outcome"), "")}
         (r_title, r_summary), (b_title, b_summary) = _EVENTS[event]
         sends = []
         if requester in people and await speaks_for_horse(db, people[requester], horse, row["barn_id"]):

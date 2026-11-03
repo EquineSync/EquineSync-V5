@@ -163,6 +163,13 @@ class _Coll:
             row.pop(k, None)
         for k, v in (update.get("$inc") or {}).items():
             row[k] = (row.get(k) or 0) + v
+        for k, v in (update.get("$push") or {}).items():
+            if isinstance(v, dict) and "$each" in v:   # $each, with an optional $slice, as Mongo applies them
+                pushed = [*(row.get(k) or []), *copy.deepcopy(v["$each"])]
+                cut = v.get("$slice")
+                row[k] = pushed if cut is None else (pushed[cut:] if cut < 0 else pushed[:cut])
+            else:
+                row[k] = [*(row.get(k) or []), copy.deepcopy(v)]
 
     async def update_one(self, query, update, upsert=False):
         self.db.written.add(self.name)
