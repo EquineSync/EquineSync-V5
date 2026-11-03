@@ -82,10 +82,21 @@ async def _owned(db, barn_id: str, trainer_id: str) -> Set[str]:
 
 
 async def _granted(db, barn_id: str, trainer_id: str, kinds: tuple) -> Set[str]:
-    """G1 (and the recommend opt-in): live grants from the horse's owner side to this trainer."""
+    """G1 (and the recommend opt-in): live grants from the horse's owner side to this trainer. A grant counts only
+    while the horse is here and its granter still speaks for it: a sale, or a guardian link that lapsed, ends it."""
+    from core import care_item_instructions as ci
     rows = await db[GRANTS].find({"barn_id": barn_id, "trainer_user_id": trainer_id, "kind": {"$in": list(kinds)},
-                                  "active": True}, {"_id": 0, "horse_id": 1}).to_list(None)
-    return {r["horse_id"] for r in rows if r.get("horse_id")}
+                                  "active": True}, {"_id": 0, "horse_id": 1, "granted_by_user_id": 1}).to_list(None)
+    horses = {h["id"]: h for h in await db.horses.find(
+        {"barn_id": barn_id, "archived_at": {"$exists": False}, "id": {"$in": sorted({r["horse_id"] for r in rows})}},
+        {"_id": 0}).to_list(None)}
+    out: Set[str] = set()
+    for row in rows:
+        horse = horses.get(row.get("horse_id"))
+        if horse and row["horse_id"] not in out and await ci.speaks_for_horse(
+                db, {"id": row.get("granted_by_user_id")}, horse, barn_id):
+            out.add(row["horse_id"])
+    return out
 
 
 async def roster(db, barn_id: str, trainer_id: Any, purpose: str = ADJUST) -> Set[str]:
@@ -111,6 +122,12 @@ async def _horse(db, barn_id: str, horse_id: Any) -> Dict[str, Any]:
 async def _owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
     from core import care_item_instructions as ci
     return await ci.speaks_for_horse(db, user, horse, barn_id)
+
+
+async def _acting_owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> None:
+    """Care's rule for acting for the horse: the owner side, never a minor's own account (their guardian acts)."""
+    from core import care_item_instructions as ci
+    await ci._require_owner_side(db, user, horse, barn_id)
 
 
 async def _current_trainer(db, barn_id: str, trainer_id: Any) -> Dict[str, Any]:
@@ -148,8 +165,7 @@ async def list_grants(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> 
 
 async def grant(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     horse = await _horse(db, barn_id, horse_id)
-    if not await _owner_side(db, user, horse, barn_id):
-        raise HTTPException(403, "Only the horse's owner (or a minor owner's guardian) grants this.")
+    await _acting_owner_side(db, user, horse, barn_id)
     kind = body.get("kind")
     if kind not in KINDS:
         raise HTTPException(422, "kind is care_changes or recommend.")
@@ -170,20 +186,25 @@ async def grant(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dic
     except DuplicateKeyError:  # a concurrent grant of the same thing landed first
         live = await db[GRANTS].find_one({"barn_id": barn_id, "horse_id": horse["id"], "trainer_user_id": trainer["id"],
                                           "kind": kind, "active": True}, {"_id": 0})
+        if not live:  # and was revoked again before this read
+            raise HTTPException(409, "This grant changed at the same time. Try again.")
         return {**_view(live), "replayed": True}
     return {**_view(row), "replayed": False}
 
 
 async def revoke(db, barn_id: str, user: Dict[str, Any], grant_id: str) -> Dict[str, Any]:
-    row = await db[GRANTS].find_one({"barn_id": barn_id, "id": grant_id}, {"_id": 0})
+    """The granter, or whoever speaks for the horse now, wherever the horse is (moved or archived included)."""
+    row = await db[GRANTS].find_one({"id": grant_id}, {"_id": 0})
     if not row:
         raise HTTPException(404, "Grant not found")
-    horse = await _horse(db, barn_id, row["horse_id"])
-    if not await _owner_side(db, user, horse, barn_id):
-        raise HTTPException(403, "Only the horse's owner (or a minor owner's guardian) revokes this.")
+    if row.get("granted_by_user_id") != user.get("id"):
+        horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Grant not found")
+        await _acting_owner_side(db, user, horse, horse.get("barn_id") or barn_id)
     if not row.get("active"):
         return {**_view(row), "replayed": True}
-    done = await db[GRANTS].update_one({"barn_id": barn_id, "id": grant_id, "active": True},
+    done = await db[GRANTS].update_one({"id": grant_id, "active": True},
                                        {"$set": {"active": False, "revoked_at": _now(), "revoked_by_user_id": user.get("id")}})
-    row = await db[GRANTS].find_one({"barn_id": barn_id, "id": grant_id}, {"_id": 0})
+    row = await db[GRANTS].find_one({"id": grant_id}, {"_id": 0})
     return {**_view(row), "replayed": not done.modified_count}

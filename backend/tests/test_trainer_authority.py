@@ -17,7 +17,7 @@ from core.auth import create_token
 BARN = "barn_ta"
 ROOT = "/api/trainer-authority"
 USERS = {"owner_o": "horse_owner", "trainer_t": "trainer", "trainer_u": "trainer", "mgr_m": "barn_manager",
-         "groom_g": "groom"}
+         "groom_g": "groom", "parent_p": "parent", "buyer_b": "horse_owner"}
 TRAINER = {"id": "trainer_t", "role": "trainer", "barn_id": BARN}
 
 
@@ -78,7 +78,19 @@ async def _tack_recommendations(mdb):
         raise
 
 
+async def _consumable_recommendations(mdb):
+    from core import consumable_recommendations
+    try:
+        await consumable_recommendations._advisor(mdb, TRAINER, "h_ace")
+        return True
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            return False
+        raise
+
+
 ADJUST = {"tack_setups": _tack_setups, "turnout_plans": _turnout}
+RECOMMEND = {"tack_recommendations": _tack_recommendations, "consumable_recommendations": _consumable_recommendations}
 
 
 def grant(client, kind="care_changes", user="owner_o", trainer="trainer_t"):
@@ -143,6 +155,50 @@ def test_an_active_enrollment_gives_authority_and_an_ended_one_does_not(client, 
     assert _run(db, ADJUST[caller]) is True
 
 
+def test_an_enrollment_ended_early_counts_until_its_end_date(client, db, on):
+    today = datetime.now(timezone.utc).date()
+    db.training_enrollments.insert_one({"id": "e_ending", "create_request_id": "req_e_ending", "barn_id": BARN,
+                                        "horse_id": "h_ace", "trainer_user_id": "trainer_t", "state": "ended",
+                                        "ended_from_state": "accepted", "effective_from": (today - timedelta(days=30)).isoformat(),
+                                        "effective_to": (today + timedelta(days=3)).isoformat()})
+    assert _run(db, _turnout) is True
+
+
+def test_a_minors_own_account_cannot_grant_and_their_guardian_can(client, db, on, monkeypatch):
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": "owner_o", "guardian_user_ids": ["parent_p"]}] if "owner_o" in list(user_ids) else []
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+    assert grant(client).status_code == 403                                           # the minor owner
+    from core import care_item_instructions as ci
+    real = ci.speaks_for_horse
+
+    async def guardian(db_, user, horse, barn_id):                                   # parent_p: a verified guardian
+        return user.get("id") == "parent_p" or await real(db_, user, horse, barn_id)
+    monkeypatch.setattr(ci, "speaks_for_horse", guardian)
+    made = grant(client, user="parent_p")
+    assert made.status_code == 200 and _run(db, _turnout) is True
+    assert client.post(f"{ROOT}/grants/{made.json()['id']}/revoke", headers=h("owner_o")).status_code == 403
+
+
+def test_a_grant_lapses_when_its_granter_no_longer_owns_the_horse(client, db, on):
+    grant(client)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "buyer_b"}})          # sold
+    assert _run(db, _turnout) is False
+
+
+def test_a_grant_is_revocable_after_the_horse_is_archived_or_moved_and_revoking_twice_is_a_replay(client, db, on):
+    first = grant(client).json()
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"archived_at": "2026-11-03T00:00:00+00:00"}})
+    out = client.post(f"{ROOT}/grants/{first['id']}/revoke", headers=h("owner_o"))
+    assert out.status_code == 200 and out.json()["active"] is False
+    again = client.post(f"{ROOT}/grants/{first['id']}/revoke", headers=h("owner_o")).json()
+    assert again["replayed"] is True
+    db.horses.update_one({"id": "h_ace"}, {"$unset": {"archived_at": ""}})
+    second = grant(client).json()
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"barn_id": "barn_elsewhere"}})  # moved away
+    assert client.post(f"{ROOT}/grants/{second['id']}/revoke", headers=h("owner_o")).status_code == 200
+
+
 @pytest.mark.parametrize("caller", sorted(ADJUST))
 def test_a_trainer_who_owns_the_horse_needs_no_grant(client, db, on, caller):
     db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "trainer_t"}})
@@ -150,7 +206,9 @@ def test_a_trainer_who_owns_the_horse_needs_no_grant(client, db, on, caller):
     assert grant(client, user="trainer_t").json()["detail"] == "A trainer who owns the horse needs no grant."
 
 
-def test_the_recommend_opt_in_counts_for_recommendations_only(client, db, on):
+@pytest.mark.parametrize("caller", sorted(RECOMMEND))
+def test_the_recommend_opt_in_counts_for_recommendations_only(client, db, on, caller):
+    assert _run(db, RECOMMEND[caller]) is False                              # no ground yet
     assert grant(client, kind="recommend").status_code == 200
-    assert _run(db, _tack_recommendations) is True
+    assert _run(db, RECOMMEND[caller]) is True
     assert _run(db, _tack_setups) is False and _run(db, _turnout) is False
