@@ -444,26 +444,25 @@ def _planned_meanwhile() -> HTTPException:
 async def _keep_planned(db, user: Dict[str, Any], fresh: Dict[str, Any], request_id: str, n: int,
                         entry: Dict[str, Any], state: Dict[str, Any], *, withdrawn: Optional[str] = None) -> bool:
     """The provider planned a request before Care could withdraw it: the visit is real, so the group records the
-    request and the visit (and says so in its history) rather than claiming a withdrawal. A compare-and-set on the
-    row as read: False when it changed meanwhile, so the caller reads it again and never drops another send's
-    request. ``withdrawn``, another request this keeps over, is marked in the same write."""
-    at = _now().isoformat()
-    requests = [dict(r) for r in fresh.get("requests") or []]
-    for r in requests:
-        if withdrawn and r.get("request_id") == withdrawn:
-            r.setdefault("withdrawn_at", at)
+    request and the visit (and says so in its history) rather than claiming a withdrawal. Written only while the
+    group still holds the request it was read with and links no visit: only recording a send changes those, so a
+    roster edit or a sign-up never blocks it, and another send's request is never dropped (False: read it again).
+    ``withdrawn``, the request this keeps over, is marked right after."""
+    requests = list(fresh.get("requests") or [])
+    after = {**fresh, "status": SENT, "requests": requests + [entry]}
+    push: Dict[str, Any] = {"history": _change(user, "planned_before_withdraw", {"status": fresh.get("status")},
+                                               {"request_id": request_id, "visit_id": state["visit_id"],
+                                                "withdrew": withdrawn})}
     if not any(r.get("request_id") == request_id for r in requests):
-        requests.append(entry)
-    after = {**fresh, "status": SENT, "requests": requests}
-    result = await db[COLLECTION].update_one({"id": fresh["id"], "version": fresh["version"]}, {
-        "$set": {"status": SENT, "send_version": n, "request_id": request_id, "requests": requests,
-                 "visit_id": state["visit_id"], "resend_needed": False, "held_changes_not_sent": _resend_needed(after)},
-        "$inc": {"version": 1},
-        "$push": {"history": _change(user, "planned_before_withdraw", {"status": fresh.get("status")},
-                                     {"request_id": request_id, "visit_id": state["visit_id"],
-                                      "withdrew": withdrawn})}})
+        push["requests"] = entry
+    result = await db[COLLECTION].update_one(
+        {"id": fresh["id"], "request_id": fresh.get("request_id"), "visit_id": None},
+        {"$set": {"status": SENT, "send_version": n, "request_id": request_id, "visit_id": state["visit_id"],
+                  "resend_needed": False, "held_changes_not_sent": _resend_needed(after)},
+         "$inc": {"version": 1}, "$push": push})
     if result.matched_count != 1:
         return False
+    await _mark_withdrawn(db, fresh["id"], withdrawn, _now().isoformat())
     # Only this send's own reservation is cleared: another send's stays, so it finds this visit and backs off.
     await _clear_pending(db, fresh["id"], n)
     return True
@@ -492,7 +491,7 @@ async def _take_back_own(db, user: Dict[str, Any], barn_id: str, gid: str, reque
             if await _keep_planned(db, user, fresh, request_id, n, {**entry, "request_id": request_id}, planned,
                                    withdrawn=withdrawn):
                 raise _planned_meanwhile()
-        else:   # the row kept changing: the visit is named in the history rather than written over another send
+        else:   # other sends kept recording: the visit is named in the history rather than written over theirs
             await _clear_pending(db, gid, n)
             await _note(db, user, gid, "planned_not_recorded", {"request_id": request_id,
                                                                  "visit_id": planned.get("visit_id")})

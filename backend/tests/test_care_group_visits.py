@@ -767,16 +767,25 @@ def test_a_send_never_records_over_a_planned_visit_of_another_request(on, db):
     run(db, steps)
 
 
-def test_keeping_a_planned_request_never_writes_over_a_row_that_changed(on, db):
+def test_keeping_a_planned_request_never_writes_over_another_sends_request(on, db):
     async def steps(as_, mdb):
         gid = await _group(as_, "gv-h1", key="staleplan")
         stale = await mdb.care_group_visits.find_one({"id": gid}, {"_id": 0})
-        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h2", json={})   # the row moves on
+        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h2", json={})   # an edit: no matter
+        sent = await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})   # another send records
         kept = await gv._keep_planned(mdb, MGR, stale, "pvr_x", 1, {"version": 1, "request_id": "pvr_x"},
                                       {"visit_id": "pvisit_x"})
         assert kept is False
         row = await mdb.care_group_visits.find_one({"id": gid})
-        assert row.get("request_id") is None and row.get("visit_id") is None   # nothing written over it
+        assert row["request_id"] == sent["request"]["id"] and row.get("visit_id") is None   # nothing written over
+        edited = await mdb.care_group_visits.find_one({"id": gid}, {"_id": 0})
+        other = await gv._keep_planned(mdb, MGR, {**edited, "version": 0}, "pvr_y", 2,
+                                       {"version": 2, "request_id": "pvr_y"}, {"visit_id": "pvisit_y"},
+                                       withdrawn=sent["request"]["id"])
+        assert other is True   # an out-of-date version alone does not block it: only another request does
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row["request_id"] == "pvr_y" and row["visit_id"] == "pvisit_y"
+        assert next(r for r in row["requests"] if r["request_id"] == sent["request"]["id"])["withdrawn_at"]
     run(db, steps)
 
 
