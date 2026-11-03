@@ -44,7 +44,7 @@ export default function CareWatch({ recoveryMissId }) {
       {misses.length > 0 && (
         <Card hover={false} data-testid="care-missed-card">
           <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertOctagon className="w-3.5 h-3.5 text-equine-clay" /> Missed care</div>
-          <div className="text-[12.5px] text-equine-platinum/60 mb-2">Tasks whose window closed without being done. A manager or trainer records why and what was done about it.</div>
+          <div className="text-[12.5px] text-equine-platinum/60 mb-2">Tasks whose window closed without being done. Barn management or a trainer records why and what was done about it.</div>
           {misses.map((m) => (
             <div key={m.id} className="py-2 hairline" data-testid={`care-miss-${m.id}`}>
               <div className="flex items-start justify-between gap-3">

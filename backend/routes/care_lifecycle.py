@@ -77,8 +77,8 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
 
     @router.post("/care/missed/sweep", dependencies=[Depends(require_capability("care:acknowledge_miss", get_current_user))])
     async def run_sweep_now(user=Depends(get_current_user)):
-        """The loop runs this every fifteen minutes; a manager may run it now."""
-        return {"stamped": await cl.sweep_missed_care(db, tenant_id=tenant_id)}
+        """The loop runs this every fifteen minutes for every barn; barn management may run it now for its own."""
+        return {"stamped": await cl.sweep_missed_care(db, tenant_id=tenant_id, barn_id=resolve_barn_id(user))}
 
     async def _instruction_review(horse, user, source, result, order_id, reason):
         """FF-08-R005: starting or ending stall rest changes what the horse's workers do, so it is a material
