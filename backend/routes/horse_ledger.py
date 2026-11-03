@@ -2513,6 +2513,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             .sort("last_seen_at", -1).to_list(cap)
         # 3. recent audit (field_paths only — already that shape)
         audit_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": barn_id}
+        if not barn_scope.is_barn_management(user):   # C72: the "Care Ledger had" note, and its dismissal, are management's
+            audit_q["action"] = {"$ne": "ledger_had_dismissed"}
         if ts_q:
             audit_q["ts"] = ts_q
         audits = await db.horse_ledger_audit.find(audit_q, {"_id": 0}) \

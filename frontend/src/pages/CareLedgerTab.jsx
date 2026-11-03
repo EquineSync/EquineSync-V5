@@ -479,7 +479,9 @@ export default function CareLedgerTab({ horseId }) {
   // C72: the server sends a "Care Ledger had" note only to barn management, who may dismiss it.
   const dismissLedgerNote = async (section, field) => {
     await api.post(`/horse-ledger/${horseId}/ledger-had/dismiss`, { section, field });
-    await refetch();
+    // A quiet reload: the page keeps its place instead of showing the loading state.
+    const r = await read(`/horse-ledger/${horseId}`);
+    setData(r.data);
   };
   const renderTurnoutWithDismiss = (s) => renderTurnoutStructured(s, dismissLedgerNote);
 

@@ -60,9 +60,9 @@ def horse(db):
 
 
 def note(db, section):
-    """The stored "Care Ledger had" note without its barn stamp."""
+    """The stored "Care Ledger had" note without its stamps (barn, the horse value it was made against)."""
     stored = (ledger(db).get(section) or {}).get("ledger_had") or {}
-    return {k: v for k, v in stored.items() if k != clt.NOTE_BARN}
+    return {k: v for k, v in stored.items() if not k.startswith("_")}
 
 
 def view(client, user="mgr_m"):
@@ -723,7 +723,7 @@ def test_with_c72_off_a_section_save_keeps_the_note_for_when_c72_is_on(client, d
 
 def test_a_note_equal_to_the_horse_record_or_made_at_another_barn_is_not_shown(monkeypatch):
     monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans,trainer_authority")
-    note = {"turnout_group": "geldings", clt.NOTE_BARN: "barn_a"}
+    note = {"turnout_group": "geldings", clt.NOTE_BARN: "barn_a", clt.NOTE_HORSE: {"turnout_group": "mares"}}
     here = {"id": "h", "barn_id": "barn_a", "turnout_group": "mares"}
     shown = clt.project("turnout", {"ledger_had": note}, here, show_had=True, ledger_barn_id="barn_a")
     assert shown["ledger_had"] == {"turnout_group": "geldings"}   # the barn stamp is never shown
@@ -737,3 +737,42 @@ def test_a_note_equal_to_the_horse_record_or_made_at_another_barn_is_not_shown(m
     unstamped = clt.project("turnout", {"ledger_had": {"turnout_group": "geldings"}}, here, show_had=True,
                             ledger_barn_id="barn_a")
     assert "ledger_had" not in unstamped
+    # Changed since the note was made, by any writer: the note has nothing left to say.
+    changed = clt.project("turnout", {"ledger_had": note}, {**here, "turnout_group": "pairs"}, show_had=True,
+                          ledger_barn_id="barn_a")
+    assert "ledger_had" not in changed
+    blank_then = {**note, clt.NOTE_HORSE: {"turnout_group": None}}
+    assert clt.project("turnout", {"ledger_had": blank_then}, {**here, "turnout_group": ""}, show_had=True,
+                       ledger_barn_id="barn_a")["ledger_had"] == {"turnout_group": "geldings"}   # blank is blank
+    # Never an instruction change (FF-08-R005), however the note changes.
+    from core import care_instruction_reviews as cir
+    assert cir.material_paths({"turnout": {"buddies": "Juno", "ledger_had": note}}, {"turnout": {"buddies": "Juno"}},
+                              ["turnout"]) == []
+
+
+def test_a_change_on_the_horse_page_hides_the_note(client, db, on):
+    migrate(client)   # horse "mares", note "geldings"
+    r = client.patch("/api/horses/h_ace", headers=h("mgr_m"), json={"turnout_group": "pairs"})
+    assert r.status_code == 200, r.text
+    assert "ledger_had" not in view(client)["turnout"]["structured"]   # the field changed: nothing left to say
+    assert client.post(DISMISS, headers=h("mgr_m"), json={"section": "turnout", "field": "turnout_group"}).json()["dismissed"] is False
+
+
+def test_the_dismissal_is_in_management_history_only(client, db, on):
+    migrate(client)
+    assert client.post(DISMISS, headers=h("mgr_m"), json={"section": "turnout", "field": "turnout_group"}).json()["dismissed"]
+    def actions(user):
+        r = client.get("/api/horse-ledger/h_ace/history", headers=h(user))
+        assert r.status_code == 200, r.text
+        return str(r.json())
+    assert "ledger_had_dismissed" in actions("mgr_m")
+    assert "ledger_had_dismissed" not in actions("owner_o")
+
+
+def test_a_note_on_a_ledger_written_at_another_barn_is_not_dismissed(client, db, on):
+    migrate(client)
+    db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$set": {"barn_id": "barn_before"}})
+    r = client.post(DISMISS, headers=h("mgr_m"), json={"section": "turnout", "field": "turnout_group"})
+    assert r.status_code == 200 and r.json()["dismissed"] is False
+    assert note(db, "turnout") == {"turnout_group": "geldings"}
+    assert ledger(db)["turnout"]["ledger_had"][clt.NOTE_HORSE] == {"turnout_group": "mares"}
