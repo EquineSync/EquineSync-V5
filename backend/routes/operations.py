@@ -896,7 +896,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             async def apply(session):
                 # A subject not in this barn (a horse moved away, FD-48/50, or a removed rider record) has no row to
                 # fence on; completion refuses such a lesson too, so there is no race to close, and the stop is still
-                # raised and the lesson still ends.
+                # raised and the lesson still ends. (Narrow: a horse moved back into this barn during this transaction
+                # could let another of its lessons complete alongside the stop; the same lesson is still safe.)
                 await db[collection].update_one(barn_filter(user, {"id": subject_id}),
                                                 {"$inc": {"lesson_completion_authority_revision": 1}}, session=session)
                 already = await db.safety_stops.find_one(
