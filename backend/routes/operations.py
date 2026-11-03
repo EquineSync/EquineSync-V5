@@ -1670,20 +1670,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             named = ({payload["to_user_id"]} | others) - {me, None}
             if not barn_scope.is_barn_management(user) and (not payload["to_user_id"] or payload.get("to_role") or not named):
                 raise HTTPException(403, dict(pm.BARN_NOTICE_MANAGEMENT_ONLY))
-            if named and await pm.members_of_barn(db, named, resolve_barn_id(user)) != named:
-                # Lead ruling, 3 Nov: a named person who may not receive it (made up, ended, another barn's, a
-                # provider with no grant here) answers exactly as a guardian withheld by a protected report does
-                # (HLF-115), so no answer tells them apart; leads see the refused attempt (ids only).
-                profiles = sorted({str(x) for x in [payload.get("student_profile_id"), *(payload.get("student_profile_ids") or [])] if x})
-                await audit.record(action="minor_communication.no_eligible_recipient", user=user, request=request,
-                                   resource_type="student_profile", resource_id=(payload.get("student_profile_id") or None),
-                                   outcome="denied", status_code=422,
-                                   metadata={"submitted_to_user_id": payload["to_user_id"], "student_profile_ids": profiles})
-                raise HTTPException(422, dict(pm.NO_ELIGIBLE_RECIPIENT))
             # Preserve existing receipt fingerprints for legacy/general sends.
             for key in ("horse_id", "selected_recipient_ids", "recipient_context_version"):
                 payload.pop(key, None)
-            compose = compose_message
+
+            async def compose(db, user, doc, request, *, new_id):
+                # Lead ruling, 3 Nov: a named person who may not receive it (made up, ended, another barn's, a
+                # provider with no grant here) answers exactly as a guardian withheld by a protected report does
+                # (HLF-115): checked here, under the send command like the withheld case, with the same refusal.
+                if named and await pm.members_of_barn(db, named, resolve_barn_id(user)) != named:
+                    await pm.refuse_no_eligible(db, user, request, doc, doc.get("to_user_id"))
+                return await compose_message(db, user, doc, request, new_id=new_id)
         else:
             async def compose(db, user, doc, request, *, new_id):
                 from core.message_recipients import prepare_addressed_message

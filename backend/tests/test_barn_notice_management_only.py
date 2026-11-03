@@ -331,7 +331,7 @@ def test_a_pending_manager_membership_does_not_open_the_barn(client, isolated_ap
 @pytest.mark.parametrize("field", ["participant_user_ids", "guardian_user_ids", "student_profile_ids", "selected_recipient_ids"])
 def test_every_capped_list_refuses_fifty_one_and_takes_fifty(client, isolated_app_database, field):
     """Review: every capped list is held to 50; at 50 the request is not refused by the cap (the named-person
-    check then refuses made-up people with its own 403, and a horse-care field without a horse its own 422)."""
+    check then refuses made-up people with the HLF-115 422, and a horse-care field without a horse its own 422)."""
     db = isolated_app_database
     _seed(db)
     body = {"subject": "Arena closed", "body": "Footing work", "to_user_id": "bn_horse_owner", "visibility": "staff_only"}

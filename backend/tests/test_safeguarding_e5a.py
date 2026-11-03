@@ -326,3 +326,29 @@ def test_a_made_up_ended_other_barn_or_withheld_name_gets_the_byte_identical_ans
     assert answers == {422}, [r.text for r in (made_up, other_barn, withheld, ended)]
     assert made_up.content == other_barn.content == withheld.content == ended.content
     assert db.messages.count_documents({}) == 0
+
+
+def test_a_made_up_name_and_a_withheld_guardian_leave_the_same_claim_receipt_retry_and_audit_row(client, isolated_app_database):
+    """Lead review (#971): both causes are refused inside the send command, so a request_id leaves the same
+    rejected claim, the same receipt, the same retry answer and one identical audit row."""
+    db = isolated_app_database
+    _seed(db); _kid_with_one_guardian(db, client)
+    admin = _headers("e5_admin", "admin")
+
+    def attempt(request_id, extra=None):
+        body = {"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_kid", "student_profile_id": "stu_kid",
+                "participant_user_ids": ["e5_kid", "e5_parent"] + ([extra] if extra else []), "guardian_user_ids": ["e5_parent"],
+                "visibility": "owner_visible", "request_id": request_id}
+        before = db.audit_log.count_documents({"action": "minor_communication.no_eligible_recipient"})
+        first = client.post("/api/messages", headers=admin, json=body)
+        retry = client.post("/api/messages", headers=admin, json=body)
+        receipt = client.get(f"/api/messages/send-receipts/{request_id}", headers=admin)
+        rows = list(db.audit_log.find({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0, "metadata": 1}))[before:]
+        return (first.status_code, first.content, retry.status_code, retry.content, receipt.status_code, receipt.content,
+                [r["metadata"] for r in rows])
+    made_up = attempt("send-made-up-0001", "made-up-id")
+    _open_report_about_pat(client, "stu_kid")
+    withheld = attempt("send-withheld-0001")
+    assert made_up[0] == 422
+    assert made_up == withheld, (made_up, withheld)
+    assert made_up[-1] == [{"submitted_to_user_id": "e5_kid", "student_profile_ids": ["stu_kid"]}]   # one row, same metadata

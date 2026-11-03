@@ -120,6 +120,20 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+async def refuse_no_eligible(db, user: Dict[str, Any], request: Optional[Request], doc: Dict[str, Any],
+                             submitted_to: Optional[str]) -> None:
+    """The one HLF-115 refusal, for every cause nobody named may receive a message (a withheld guardian, an ended,
+    made-up or outside id): the same 422 body and the same lead-visible audit row, whose metadata is only what the
+    sender submitted (the addressee and the payload's student profiles), never what the rules resolved, so the row
+    itself never tells the causes apart (lead review)."""
+    profiles = sorted({str(x) for x in [doc.get("student_profile_id"), *(doc.get("student_profile_ids") or [])] if x})
+    await audit.record(action="minor_communication.no_eligible_recipient", user=user, request=request,
+                       resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
+                       outcome="denied", status_code=422,
+                       metadata={"submitted_to_user_id": submitted_to, "student_profile_ids": profiles})
+    raise HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
+
+
 async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request: Optional[Request], *,
                           new_id, barn_id: Optional[str] = None) -> Dict[str, Any]:
     """The one send path: gates, recipient rules, delivery record, insert.
@@ -161,17 +175,7 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         # is protected, and never stored unaddressed, which would reach the
         # barn (a withheld guardian included). Safeguarding leads see the
         # refused attempt (ids only).
-        policy = doc.get("minor_recipient_policy") or {}
-        await audit.record(
-            action="minor_communication.no_eligible_recipient", user=user, request=request,
-            resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
-            outcome="denied", status_code=422,
-            metadata={"submitted_to_user_id": policy.get("submitted_to_user_id") or message_submitted_to,
-                      "student_profile_ids": sorted({str(a.get("student_profile_id")) for a in policy.get("applied") or []
-                                                     if a.get("student_profile_id")}
-                                                    | {str(x) for x in [doc.get("student_profile_id"), *(doc.get("student_profile_ids") or [])] if x})},
-        )
-        raise HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
+        await refuse_no_eligible(db, user, request, doc, message_submitted_to)
     if recipient_policy:
         await audit.record(
             action="minor_communication.recipients_adjusted", user=user, request=request,
