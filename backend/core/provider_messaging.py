@@ -123,9 +123,10 @@ def _now_iso() -> str:
 async def refuse_no_eligible(db, user: Dict[str, Any], request: Optional[Request], doc: Dict[str, Any],
                              submitted_to: Optional[str]) -> None:
     """The one HLF-115 refusal, for every cause nobody named may receive a message (a withheld guardian, an ended,
-    made-up or outside id): the same 422 body and the same lead-visible audit row, whose metadata is only what the
-    sender submitted (the addressee and the payload's student profiles), never what the rules resolved, so the row
-    itself never tells the causes apart (lead review)."""
+    made-up or outside id): the same 422 body and the same lead-visible audit row, whose metadata is only the
+    message's own addressee and student profiles (as the sender gave them, or on the horse-care path as
+    prepare_addressed_message set them), never the minors the recipient rules resolved, so the row itself never tells
+    the causes apart (lead review)."""
     profiles = sorted({str(x) for x in [doc.get("student_profile_id"), *(doc.get("student_profile_ids") or [])] if x})
     await audit.record(action="minor_communication.no_eligible_recipient", user=user, request=request,
                        resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
