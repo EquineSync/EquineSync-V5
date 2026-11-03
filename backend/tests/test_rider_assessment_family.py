@@ -366,6 +366,49 @@ def test_only_a_clearing_report_close_sends_the_parked_notice(client, family, ou
     assert told is sends and (_held(family)[0]["released_at"] is not None) is sends
 
 
+def _close_report(family, outcome, **extra):
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"status": "closed", "outcome": outcome, **extra}})
+
+
+@pytest.mark.parametrize("outcome", ["substantiated", "referred_externally"])
+def test_a_guardian_a_substantiated_or_referred_report_names_stays_withheld(client, family, outcome):
+    """Founder C48, interim in Training until Comms' change: closed but not cleared keeps the guardian out."""
+    _protected_report(family)
+    _close_report(family, outcome)
+    row = ok(record(client, "fam-c48-1", rider="r_minor", user="manager_ra"))  # a new notice
+    assert row["id"] not in {n["event_id"] for n in _notices(family)}
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-c48-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active", "restricted_scopes": ["EVENT_SIGNUP"]}})
+    lifted = client.post("/api/student-profiles/s_minor/guardian-links/gl/restrict/lift", headers=fh("manager_ra"),
+                         json={"reason": "Reviewed"})  # a link trigger, after the report closed
+    assert lifted.status_code == 200, lifted.text
+    assert fixed["id"] not in {n["event_id"] for n in _notices(family)} and _held(family)[0]["released_at"] is None
+
+
+@pytest.mark.parametrize("cleared", ["withdrawn", "unsubstantiated", "restored"])
+def test_a_cleared_or_restored_guardian_is_told_again(client, family, cleared):
+    _protected_report(family)
+    if cleared == "restored":
+        _close_report(family, "substantiated", guardian_restored_at="2026-11-02T12:00:00+00:00")  # a lead restored them
+    else:
+        _close_report(family, cleared)
+    row = ok(record(client, "fam-clr-1", rider="r_minor", user="manager_ra"))
+    assert row["id"] in {n["event_id"] for n in _notices(family)}
+
+
+def test_when_the_closed_report_read_fails_no_one_is_told(client, family, monkeypatch):
+    from core import rider_assessments
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("reports unreadable")
+    monkeypatch.setattr(rider_assessments, "_closed_report_withholds", down)
+    row = ok(record(client, "fam-c48d-1", rider="r_minor", user="manager_ra"))
+    assert row["id"] not in {n["event_id"] for n in _notices(family)}
+    failed = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_failed", "resource_id": row["id"]})
+    assert failed and failed["metadata"]["stage"] == "guardian_notice_exceptions"
+
+
 def test_a_guardian_an_open_protected_report_names_is_never_told(client, family):
     """HLF-115 (lead review of #935): neither an ordinary notice nor a released one reaches that guardian."""
     _protected_report(family)
