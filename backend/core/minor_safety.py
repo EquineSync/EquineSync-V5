@@ -1169,9 +1169,43 @@ async def ensure_guardian_minor_safeguarding_indexes(db) -> None:
     await _ensure_lookup_index(db.users, "student_profile_id", "users_student_profile_id")
     for field in ("id", "user_id", "owner_user_id", "linked_user_id", "user_ids"):
         await _ensure_lookup_index(db.owners, field, f"owners_{field}")
+    # A young rider's own rider profile and their guardian's minor-rider intake, read by owner when names are withheld
+    # (core/ai_minor_names). These are core/recovery_profiles SPECS role_profile_rider and role_profile_guardian.
+    await _ensure_recovery_owner_index(db.rider_profiles, "user_id")
+    await _ensure_recovery_owner_index(db.guardian_minor_rider_profiles, "guardian_user_id")
 
 
 _INDEX_EXISTS_CODES = {85, 86}  # IndexOptionsConflict, IndexKeySpecsConflict
+_DUPLICATE_KEY = 11000
+
+
+async def _ensure_recovery_owner_index(collection, owner_key: str) -> None:
+    """The one-profile-per-owner index the profile save path makes on its first save (core/recovery_profiles.py),
+    made here at startup with the same key, options and name, so each call is a no-op for the other. (An identical
+    unique index under another name, or this name on another key or options, would make the save path's call fail;
+    a plain or sparse index on the key would not.) Nothing here stops startup: an equivalent index, a name taken by
+    another index, or legacy duplicate or missing owner keys (which the save path already refuses) is logged, and the
+    lookup is then served by that index or stays unindexed."""
+    import logging
+    from pymongo.errors import OperationFailure
+    try:
+        await collection.create_index([(owner_key, 1)], unique=True, name="recovery_profile_owner")
+    except OperationFailure as exc:
+        log = logging.getLogger(__name__)
+        code = getattr(exc, "code", None)
+        existing = (await collection.index_information()).get("recovery_profile_owner") if code == 86 else None
+        if code == 86 and existing is not None and list(existing.get("key") or []) != [(owner_key, 1)]:
+            # Our name holds an index on another key: the lookup is not indexed, and every first save will fail.
+            log.error("recovery_profile_owner on %s is on %s, not %s: this lookup is not indexed; drop or rename it",
+                      collection.name, existing.get("key"), owner_key)
+        elif code in _INDEX_EXISTS_CODES:
+            log.info("recovery_profile_owner on %s.%s: an equivalent index on that key or name already exists (code %s)",
+                     collection.name, owner_key, code)
+        elif code == _DUPLICATE_KEY:
+            log.error("recovery_profile_owner on %s.%s not created: duplicate or missing owner keys; the lookup is "
+                      "unindexed until those profiles are merged or fixed", collection.name, owner_key)
+        else:
+            raise
 
 
 async def _ensure_lookup_index(collection, field: str, name: str) -> None:
