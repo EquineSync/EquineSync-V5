@@ -525,7 +525,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "guardian_guard_scope_reference": guard_scope,
             "guardian_guard_policy_version": guard_policy,
             "guardian_guard_state_token": gate.get("state_token") if gate else None,
-            **({"leasee_grant_id": lease["id"], "horse_id": lease.get("horse_id")} if lease else {}),
+            **({"leasee_grant_id": lease["id"], "horse_id": lease.get("horse_id"),
+                # the lease terms this agreement carries (the lessee accepts exactly these by signing)
+                "lease_terms_v2_version": lease.get("lease_terms_v2_version") or 0} if lease else {}),
         }
         await database[DOCUMENT_REQUESTS_COLLECTION].insert_one(doc)
         await audit.record(
