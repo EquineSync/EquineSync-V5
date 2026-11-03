@@ -774,10 +774,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             checkout_params["billing_address_collection"] = "required"
         # #960 (founder decision, 3 Nov): a barn re-subscribing while an old debt is ended owing pays the $50
         # reinstatement fee on this Checkout, as a one-time line (core.dunning.claim_checkout_fee).
-        from core.dunning import (FEE_CHECKOUT_EXPIRES_AFTER, CheckoutFeeUnavailable, attach_checkout_fee,
-                                  claim_checkout_fee, release_checkout_fee)
+        from core.dunning import (FEE_CHECKOUT_EXPIRES_AFTER, CheckoutFeeOnNextInvoice, CheckoutFeeUnavailable,
+                                  attach_checkout_fee, claim_checkout_fee, release_checkout_fee)
         try:
             fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
+        except CheckoutFeeOnNextInvoice:
+            raise HTTPException(409, "Your barn already has a subscription. The rest of your reinstatement fee will "
+                                     "be added to its next invoice, so there is nothing to buy here.")
         except CheckoutFeeUnavailable:
             raise HTTPException(503, "We couldn't prepare your checkout. Nothing was charged; please try again in a moment.")
         if fee_claim:

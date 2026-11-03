@@ -33,6 +33,7 @@ class _Stripe:
         self.calls, self.invoice_facts, self.item_facts, self.unreadable = calls, {}, {}, False
         self.session_facts, self.fail_delete, self.items_made, self.fail_create_item = {}, False, 0, False
         self.lose_delete_response, self.keys = False, {}
+        self.lose_create_response, self.unreadable_after_delete = False, False
         self.v1 = self
         stripe = self
 
@@ -55,6 +56,8 @@ class _Stripe:
                 made = self._make(params)
                 if key:
                     stripe.keys[key] = made
+                if stripe.lose_create_response:
+                    raise ConnectionError("the item was created; its response was lost")
                 return made
 
             def _make(self, params):
@@ -66,8 +69,10 @@ class _Stripe:
             def delete(self, item_id):
                 stripe.calls.append({"kind": "delete_item", "item": item_id})
                 if stripe.fail_delete:
+                    stripe.unreadable = stripe.unreadable_after_delete
                     raise ConnectionError("Stripe unreachable")
                 del stripe.item_facts[item_id]
+                stripe.unreadable = stripe.unreadable_after_delete
                 if stripe.lose_delete_response:
                     raise ConnectionError("the delete happened; its response was lost")
                 return {"id": item_id, "deleted": True}
@@ -1280,11 +1285,11 @@ def _claim(db):
 
 
 def _session(session_id, status="open", payment_status="unpaid", fee_charged=dunning.REINSTATEMENT_FEE_CENTS, tax=0,
-             fee_metadata=None, claim=None):
+             fee_metadata=None, claim=None, fee_subtotal=dunning.REINSTATEMENT_FEE_CENTS):
     """A Checkout session as Stripe returns it, its fee line's product carrying the fee metadata."""
     product = {"id": "prod_fee", "metadata": dict(dunning.FEE_PRODUCT_METADATA if fee_metadata is None else fee_metadata)}
-    fee = {"description": dunning.FEE_DESCRIPTION, "amount_subtotal": dunning.REINSTATEMENT_FEE_CENTS,
-           "amount_discount": dunning.REINSTATEMENT_FEE_CENTS - fee_charged, "amount_tax": tax,
+    fee = {"description": dunning.FEE_DESCRIPTION, "amount_subtotal": fee_subtotal,
+           "amount_discount": fee_subtotal - fee_charged, "amount_tax": tax,
            "amount_total": fee_charged + tax, "price": {"id": "price_fee", "product": product}}
     _stripe().session_facts[session_id] = {
         "id": session_id, "status": status, "payment_status": payment_status, "customer": "cus_dunning_1",
@@ -1584,6 +1589,157 @@ def test_recovery_finds_the_session_the_abandoned_claim_created(monkeypatch):
             assert again is None and _marker(db) == "cs_orphan" and _stripe().items_made == made, outcome
 
 
+def _abandon(db):
+    db.subscriptions.rows[0]["dunning_fee_claimed_at"] = (datetime.now(timezone.utc) - timedelta(minutes=16)).isoformat()
+
+
+def test_a_fee_that_cannot_be_read_at_checkout_opens_no_session(monkeypatch):
+    """Stripe cannot say whether the fee is still pending: refused, never a session without it."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _stripe().unreadable = True
+    with pytest.raises(dunning.CheckoutFeeUnavailable):
+        _claim(db)
+    assert _marker(db) is None and fee in _stripe().item_facts
+
+
+def test_a_recovery_after_a_lost_release_response_creates_one_item(monkeypatch):
+    """#960 round 8: the release created the item but its response was lost. Recovery, the real retry of a
+    failed release, uses the same key, so Stripe returns that item instead of billing a second fee."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    made = _stripe().items_made
+    _stripe().lose_create_response = True
+    asyncio.run(dunning.release_checkout_fee(db, claim, client=_stripe()))
+    _stripe().lose_create_response = False
+    assert _marker(db) == claim["token"] and _stripe().items_made == made + 1
+    _abandon(db)
+    _claim(db)  # recovers, then claims afresh
+    assert _stripe().items_made == made + 1
+
+
+def test_a_lost_delete_that_cannot_be_read_back_leaves_the_claim(monkeypatch):
+    """#960 round 8: the delete may or may not have happened and Stripe cannot say. Releasing could leave a
+    row naming a deleted item, which reads as forgiven; the claim stays, and recovery handles both outcomes."""
+    for happened in (True, False):
+        db, fee = _owing_with_pending_fee(monkeypatch)
+        _stripe().unreadable_after_delete = True
+        if happened:
+            _stripe().lose_delete_response = True
+        else:
+            _stripe().fail_delete = True
+        with pytest.raises(dunning.CheckoutFeeUnavailable):
+            _claim(db)
+        assert _marker(db).startswith("claiming:"), happened  # not released
+        _stripe().unreadable = _stripe().unreadable_after_delete = False
+        _stripe().lose_delete_response = _stripe().fail_delete = False
+        _abandon(db)
+        again = _claim(db)
+        assert again and again["deleted_item"], happened  # the fee still moves onto a session
+
+
+def test_recovery_never_restores_the_item_while_the_session_is_payable(monkeypatch):
+    """#960 round 8: the claim's own session could not be expired and still reads open: the item stays away."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    _session("cs_orphan", claim=claim["token"])
+    _abandon(db)
+
+    def expire(session_id):
+        raise ConnectionError("Stripe unreachable")
+
+    monkeypatch.setattr(_stripe().checkout.sessions, "expire", expire)
+    made = _stripe().items_made
+    with pytest.raises(dunning.CheckoutFeeUnavailable):
+        _claim(db)
+    assert _stripe().items_made == made and _marker(db) == claim["token"]
+
+
+def _undercharged_with_a_live_plan(monkeypatch, charged=2500, payment_status="paid"):
+    """The old balance paid; the re-subscribe Checkout completed but charged only part of the fee (a customer
+    coupon), leaving the barn with a live subscription and a fee still owed."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    asyncio.run(dunning.attach_checkout_fee(db, _claim(db), "cs_1"))
+    _resubscribe(db)
+    _paid(db, "sub_dunning_1")
+    _session("cs_1", "complete", payment_status, fee_charged=charged)
+    return db
+
+
+def test_a_leftover_fee_goes_back_on_the_customer_and_settles_on_the_next_invoice(monkeypatch):
+    """#960 round 8: the tick returns what is left as a pending item, once, and that invoice being paid
+    settles the debt. A $0 session leaves the whole fee."""
+    for charged, status, left in ((2500, "paid", 2500), (0, "no_payment_required", dunning.REINSTATEMENT_FEE_CENTS)):
+        db = _undercharged_with_a_live_plan(monkeypatch, charged, status)
+        asyncio.run(dunning.run_dunning_tick(db))
+        asyncio.run(dunning.run_dunning_tick(db))  # once only
+        row = db.subscriptions.rows[0]
+        made = [c for c in _stripe().calls if c["kind"] == "invoice_item" and c["params"]["amount"] == left
+                and c["params"].get("customer") == "cus_dunning_1"]
+        assert _marker(db) is None and row["dunning_fee_owed_cents"] == left, left
+        assert _stripe().item_facts[row["dunning_fee_invoice_item_id"]]["invoice"] is None, left
+        assert len(made) == (2 if left == dunning.REINSTATEMENT_FEE_CENTS else 1), left  # (the fee itself, at day 46)
+        assert db.barns.rows[0]["dunning_restricted"] is True, left
+        _paid(db, "sub_new", row["dunning_fee_invoice_item_id"])  # that plan's next invoice
+        assert db.subscriptions.rows[0]["dunning_fee_paid_at"], left
+        assert db.barns.rows[0]["dunning_restricted"] is False, left
+
+
+def test_a_checkout_is_refused_while_a_leftover_fee_bills_on_the_live_plan(monkeypatch):
+    """#960 round 8: a second renewing plan is no way to pay it. Refused whether the checkout is the first to
+    notice the shortfall or the tick already returned it, and the fee goes back once."""
+    db = _undercharged_with_a_live_plan(monkeypatch)
+    made = _stripe().items_made
+    with pytest.raises(dunning.CheckoutFeeOnNextInvoice):
+        _claim(db)
+    with pytest.raises(dunning.CheckoutFeeOnNextInvoice):
+        _claim(db)
+    assert _stripe().items_made == made + 1 and _marker(db) is None
+
+
+def test_two_paths_returning_a_leftover_fee_create_one_item(monkeypatch):
+    db = _undercharged_with_a_live_plan(monkeypatch)
+    row = dict(db.subscriptions.rows[0])
+    made = _stripe().items_made
+    for _ in range(2):  # the tick and a checkout, both having read the row before either wrote
+        asyncio.run(dunning._return_leftover_fee(db, row, _stripe(), "cs_1", 2500))
+    assert _stripe().items_made == made + 1
+
+
+def test_a_live_personal_plan_is_not_the_barns_live_plan(monkeypatch):
+    """Only the barn's own plan can bill the leftover fee: with just a personal plan live, the next checkout
+    carries it."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    asyncio.run(dunning.attach_checkout_fee(db, _claim(db), "cs_1"))
+    _personal_plan(db, status="active")
+    _session("cs_1", "complete", "paid", fee_charged=2500)
+    assert _claim(db)["line_item"]["price_data"]["unit_amount"] == 2500
+
+
+def test_a_recovered_session_is_judged_on_what_it_was_to_charge(monkeypatch):
+    """A claim for what was left created a session, then the process died; it completed paid in full for that
+    amount. Recovery attaches it with that amount, so it reads as paid, not as undercharged."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    asyncio.run(dunning.attach_checkout_fee(db, _claim(db), "cs_1"))
+    _session("cs_1", "complete", "paid", fee_charged=2000)
+    claim = _claim(db)
+    _session("cs_orphan", "complete", "paid", fee_subtotal=3000, fee_charged=3000, claim=claim["token"])
+    _abandon(db)
+    assert _claim(db) is None and _marker(db) == "cs_orphan"
+
+
+def test_with_no_live_plan_the_next_checkout_carries_only_what_is_left(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    asyncio.run(dunning.attach_checkout_fee(db, _claim(db), "cs_1"))
+    _paid(db, "sub_dunning_1")
+    _session("cs_1", "complete", "paid", fee_charged=2000)
+    again = _claim(db)
+    assert again["line_item"]["price_data"]["unit_amount"] == 3000
+    asyncio.run(dunning.attach_checkout_fee(db, again, "cs_2"))
+    _session("cs_2", "complete", "paid", fee_subtotal=3000, fee_charged=3000)
+    asyncio.run(dunning.run_dunning_tick(db))
+    assert db.barns.rows[0]["dunning_restricted"] is False
+
+
 def test_a_renewal_carrying_the_metadata_does_not_pay_the_fee(monkeypatch):
     """Only the first invoice pays the fee: a paid renewal with a full fee line and the metadata does not."""
     db, fee = _owing_with_pending_fee(monkeypatch)
@@ -1728,6 +1884,18 @@ def test_a_lost_attach_expires_the_session_and_hands_out_nothing(monkeypatch):
     response = _route_checkout(monkeypatch, calls, db)
     assert response.status_code == 503, response.text
     assert [c for c in calls if c["kind"] == "expire_session"]
+
+
+def test_the_checkout_route_refuses_a_second_plan_while_a_leftover_fee_stands(monkeypatch):
+    calls = []
+    db = _route_db()
+    db.subscriptions.rows[0].update(dunning_fee_leftover_at="2026-11-03T00:00:00+00:00", dunning_fee_owed_cents=2500)
+    db.subscriptions.rows.append(_sub_row(id="sub_live", stripe_subscription_id="sub_live", barn_id="barn-stripe-proof",
+                                          owner_user_id="manager-1", status="active"))
+    response = _route_checkout(monkeypatch, calls, db)
+    assert response.status_code == 409, response.text
+    assert "next invoice" in response.json()["detail"]
+    assert not [c for c in calls if c["kind"] == "checkout_session"]
 
 
 def test_the_checkout_route_puts_the_fee_back_on_any_failure(monkeypatch):
