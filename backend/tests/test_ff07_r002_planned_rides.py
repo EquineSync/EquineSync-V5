@@ -202,7 +202,7 @@ def test_a_retried_booking_answers_with_its_ride_and_management_books_for_the_le
         assert again["replayed"] is True and again["ride"]["id"] == first["ride"]["id"]
         assert await db[planned_rides.COLLECTION].count_documents({}) == 1
         owner = await db.notifications.find_one({"user_id": "owner-1"})
-        assert owner["summary"].startswith("Barn management planned for the lessee")
+        assert owner["summary"].startswith("Barn management planned a ride for the lessee on ")
         assert await db.notifications.find_one({"user_id": "lessee-1", "event_type": "planned_ride.booked_for_you"})
     run_db(check)
 

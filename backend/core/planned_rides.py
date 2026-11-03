@@ -191,10 +191,10 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
         raise HTTPException(503, "The ride was not confirmed. Refresh the planned rides before booking it again.") from None
     when = await _barn_time(db, horse, start)
     flag = (f" This is less than the {notice_hours} hours' notice the lease asks for." if short_notice else "")
-    by = "The lessee plans" if rider_id == actor.get("id") else "Barn management planned for the lessee"
+    by = "The lessee plans a ride" if rider_id == actor.get("id") else "Barn management planned a ride for the lessee"
     await _owner_notice(db, horse, event="booked", ride_id=doc["id"],
                         title=f"A ride is planned on {horse.get('name') or 'your horse'}",
-                        summary=f"{by} a ride on {when} for {minutes} minutes.{flag}")
+                        summary=f"{by} on {when} for {minutes} minutes.{flag}")
     if rider_id != actor.get("id"):
         await _notice_to(db, horse, [rider_id], event="booked_for_you", ride_id=doc["id"],
                          title=f"A ride on {horse.get('name') or 'the horse'} was planned for you",
@@ -239,7 +239,8 @@ async def cancel(db, *, actor: Dict[str, Any], horse: Dict[str, Any], ride: Dict
         raise HTTPException(409, "Only a planned ride can be cancelled.")
     await _owner_notice(db, horse, event="cancelled", ride_id=ride["id"],
                         title=f"A planned ride on {horse.get('name') or 'your horse'} was cancelled",
-                        summary="The lessee's planned ride was cancelled.")
+                        summary=("The lessee cancelled their planned ride." if actor.get("id") == ride.get("rider_user_id")
+                                 else "Barn management cancelled the lessee's planned ride."))
     if actor.get("id") != ride.get("rider_user_id"):
         await _notice_to(db, horse, [ride.get("rider_user_id")], event="cancelled_for_you", ride_id=ride["id"],
                          title=f"Your planned ride on {horse.get('name') or 'the horse'} was cancelled",
