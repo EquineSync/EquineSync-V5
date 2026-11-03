@@ -133,7 +133,7 @@ def _names(value: Any) -> List[str]:
 async def _known_horse_ids(db, barn_id: str, names: List[str]) -> Set[str]:
     """The horses among these names that are on record; names matching none (free text, a renamed horse) drop out."""
     found: Set[str] = set()
-    for name in names:
+    for name in sorted(set(names)):
         found |= (await _horse_ids_for(db, barn_id, [name])) or set()
     return found
 

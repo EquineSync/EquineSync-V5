@@ -84,12 +84,16 @@ async def owner_side_recipients(db, barn_id: str, horse: Dict[str, Any]) -> List
         own.discard(None)
         people.update(own)
         if rec.get("account_user_id"):
-            account_links[rec["account_user_id"]] = own
+            account_links.setdefault(rec["account_user_id"], []).append(own)
     from core.minor_communication import resolve_minor_recipients
-    minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(p for p in people if isinstance(p, str)))
+    asked = sorted(p for p in people | set(account_links) if isinstance(p, str))
+    minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=asked)
     minor_ids = {m.get("user_id") for m in minors}
-    # An account link on a minor's owner record (a payer) is not the owner side (founder B7-5); on an adult's it is.
-    people.update(a for a, own in account_links.items() if not own & minor_ids)
+    # An account link on a minor's owner record (a payer) is not the owner side (founder B7-5); on an adult's it is,
+    # and one on any adult's record counts. A minor account link is told through their guardians, like any minor.
+    linked = {a for a, owns in account_links.items() if any(not own & minor_ids for own in owns)}
+    people.update(linked)
+    minors = [m for m in minors if m.get("user_id") in people]
     users = {u["id"] for u in await db.users.find({"id": {"$in": sorted(p for p in people if isinstance(p, str))}},
                                                   {"_id": 0, "id": 1}).to_list(None)}
     out = users - minor_ids

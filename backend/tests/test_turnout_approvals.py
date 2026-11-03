@@ -236,7 +236,7 @@ def test_with_approvals_on_the_care_ledger_is_no_way_around_the_owner(client, db
     grant_trainer(client)
     r = client.patch("/api/horse-ledger/h_ace/care-profile", headers=h("trainer_t"),
                      json={"turnout": {"turnout_group": "Mares"}})
-    assert r.status_code == 403
+    assert r.status_code == 403 and r.json()["detail"] == "Insufficient role for Care Ledger edit."
 
 
 def test_a_guardian_acts_for_a_minor_owner_and_the_minor_does_not(client, db, on, monkeypatch):
@@ -287,3 +287,18 @@ def test_requests_stay_in_their_barn_and_bad_bodies_are_refused(client, db, on):
     assert decide(client, req).json()["state"] == "approved"
     again = ask(client, request_id="req-00000009").json()                                 # a retry after approval
     assert again["replayed"] is True and again["state"] == "approved"
+
+
+def test_one_name_on_record_is_gated_even_beside_free_text(client, db, on):
+    client.put(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o"), json={"granted": False, "version": 0})
+    mixed = {"data": {"pasture": "North", "horse_names": "Ace, Visiting mare", "status": "planned"}}
+    refused = client.post(f"{PASTURE}/records", headers=h("mgr_m"), json=mixed)
+    assert refused.status_code == 403 and refused.json()["detail"]["horse_ids"] == ["h_ace"]
+
+
+def test_an_account_link_on_an_adults_owner_record_is_told(client, db, on):
+    db.owners.insert_one({"id": "own_adult", "barn_id": BARN, "user_id": "owner_o", "account_user_id": "parent_p"})
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "own_adult"}})
+    edit(client, "mgr_m", turnout_group="mares")
+    assert notices(db, "parent_p", "turnout.changed_by_facility") == 1
+    assert notices(db, "owner_o", "turnout.changed_by_facility") == 1
