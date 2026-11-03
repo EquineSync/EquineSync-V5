@@ -19,6 +19,8 @@ const detailText = (err, fallback) => {
   return detail?.message || fallback;
 };
 
+const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
 const fmtWhen = (iso) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -30,6 +32,9 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
   const [canPlan, setCanPlan] = useState(false);
   const [manages, setManages] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  // The lease's exercise minimum against every session the horse was ridden or worked, by kind (founder: the owner
+  // can see it; counts only, never who rode or taught).
+  const [exercise, setExercise] = useState([]);
   // One id per booking attempt: a retried submit of the same attempt is safe, and a new attempt is never mistaken
   // for an earlier ride (a new id after each success or edit).
   const attempt = useRef(null);
@@ -46,6 +51,10 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
       setManages(r.data?.viewer_manages === true); setLoadError(false); })
     .catch((err) => { if ([403, 404].includes(err?.response?.status)) setHidden(true); else { setLoadError(true); setRides([]); } }), [horseId]);
   useEffect(() => { load(); }, [load]);
+  const loadExercise = useCallback(() => api.get(`/horses/${horseId}/planned-rides/exercise`)
+    .then((r) => setExercise((r.data?.items || []).filter((ex) => typeof ex?.minimum_per_week === "number")))
+    .catch(() => setExercise([])), [horseId]);
+  useEffect(() => { loadExercise(); }, [loadExercise, rides]);
 
   if (hidden || rides === null) return null;
   const now = Date.now();
@@ -131,6 +140,20 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
   return (
     <div className={className} data-testid="planned-rides-panel">
       <div className="label-eyebrow mb-2">Planned rides</div>
+      {exercise.map((ex, i) => {
+        const done = ex.worked_last_7_days || {};
+        const next = ex.upcoming_next_7_days || {};
+        const ahead = (next.planned_rides || 0) + (next.lessons || 0);
+        return (
+          <p key={ex.lease_id || i} className="text-[12px] mb-2" data-testid="planned-rides-exercise">
+            {exercise.length > 1 ? `Lease ${i + 1}: ` : ""}Exercise minimum: worked {done.total || 0} of {ex.minimum_per_week} times
+            in the last 7 days ({count(done.planned_rides || 0, "ride", "rides")}, {count(done.lessons || 0, "lesson", "lessons")},
+            {" "}{count(done.training || 0, "training session", "training sessions")})
+            {ahead ? `; ${ahead} booked in the next 7` : ""}.{" "}
+            <StatusPill tone={ex.met ? "success" : "warning"}>{ex.met ? "met" : "below the minimum"}</StatusPill>
+          </p>
+        );
+      })}
       {canPlan && <form onSubmit={book} className="flex flex-wrap items-end gap-2 mb-3 text-[13px]" data-testid="planned-ride-form">
         <label className="flex flex-col">
           <span className="text-[12px]">When</span>
