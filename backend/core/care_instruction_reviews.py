@@ -218,7 +218,8 @@ async def _notify(db, *, key: str, event: str, horse: Mapping[str, Any], recipie
         for uid in recipients:
             nid = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{key}|{event}|{uid}").hex
             try:
-                await db.notifications.insert_one({
+                from core import in_app_notices  # C47: the one in-app notice writer (call time)
+                await in_app_notices.insert_one(db, {
                     "_id": nid, "id": nid, "user_id": uid, "event_id": key,
                     "event_type": f"{NOTICE_CATEGORY}.{event}", "category": NOTICE_CATEGORY,
                     "title": title[:200], "summary": summary[:200], "link": "/care/instruction-reviews",

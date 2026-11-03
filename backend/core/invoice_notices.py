@@ -94,7 +94,8 @@ async def inbox(db, attempt, notification=None):
         raise HTTPException(409, 'This notice has no safely repeatable inbox identity')
     expected = {k: document[k] for k in ('_id', 'id', 'barn_id', 'user_id', 'event_id', 'invoice_notice_attempt')}
     try:
-        await db.notifications.insert_one(copy.deepcopy(document))
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, copy.deepcopy(document))
     except Exception:
         # A duplicate or lost write acknowledgement is not evidence of failure.
         try:
@@ -142,7 +143,8 @@ async def repair(db, attempt, actor):
             raise HTTPException(409, 'Invoice or recipient changed; inbox repair is held')
         stored = await db.notifications.find_one({'_id': document['_id']}, session=session)
         if stored is None:
-            await db.notifications.insert_one(copy.deepcopy(document), session=session)
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, copy.deepcopy(document), session=session)
         elif any(stored.get(k) != document[k] for k in ('id', 'barn_id', 'user_id', 'event_id', 'invoice_notice_attempt')):
             raise HTTPException(409, 'Inbox identity needs review')
         await db.invoice_notice_attempts.update_one({'_id': attempt['_id']}, {'$set': {

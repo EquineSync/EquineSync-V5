@@ -96,7 +96,8 @@ async def _notice_to(db, horse: Dict[str, Any], user_ids: List[str], *, event: s
                 "occurred_at": stamp, "created_at": stamp, "read_at": None} for uid in user_ids if uid]
     routed = await hlc_notices.route_notice_batch(db, horse=horse, notices=notices)
     if routed:
-        await db.notifications.insert_many([{**n, "id": uuid.uuid4().hex} for n in routed])
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_many(db, [{**n, "id": uuid.uuid4().hex} for n in routed])
 
 
 async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_id: Optional[str], start_time: Any,

@@ -239,7 +239,8 @@ deciders = _deciders
 async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: str, *, event: str, link: str,
                   horse_ids: List[str]) -> None:
     now = _now().isoformat()
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": event,
         "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Review",
         "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now})

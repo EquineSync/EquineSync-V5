@@ -446,7 +446,8 @@ async def notify_users(db, user_ids: Iterable[str], *, event_type: str, title: s
     ts = iso(now or now_utc())
     count = 0
     for uid in dict.fromkeys(u for u in user_ids if u):
-        await db.notifications.insert_one({
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, {
             "id": new_id(),
             "user_id": uid,
             "event_id": resource_id,

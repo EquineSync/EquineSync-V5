@@ -46,7 +46,8 @@ async def notify_decision(db, row: Dict[str, Any], decision: str) -> str:
         declined = decision == "declined"
         reason = (row.get("decline_reason") or "").strip()
         ts = datetime.now(timezone.utc).isoformat()
-        await db.notifications.insert_one({
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, {
             "_id": nid, "id": nid, "user_id": requester["id"], "event_id": row["id"],
             "event_type": f"service_request.arena_{decision}", "category": "arena",
             "title": "Your arena request was declined" if declined else "Your arena request was approved",

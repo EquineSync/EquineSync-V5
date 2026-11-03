@@ -71,7 +71,8 @@ async def deliver(db,plan):
         key='access-notice:'+version([plan['_id'],index])
         row={'_id':key,'id':key,**notice}
         if index==len(plan['notices'])-1:row[PROOF_FIELD]={plan['_id']:{'result':plan['result']}}
-        await db.notifications.update_one({'_id':key},{'$setOnInsert':row},upsert=True)
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {'_id':key},{'$setOnInsert':row},upsert=True)
 
 
 def register(router,db,get_current_user,name,action):

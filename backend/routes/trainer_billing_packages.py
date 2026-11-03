@@ -758,7 +758,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await effects.complete(db.trainer_package_purchases, purchase, effect, updates, provider_id=refund_obj["id"])
 
         if purchase.get("purchased_by_user_id"):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["purchased_by_user_id"],
                 "event_id": entry["id"],
@@ -1101,7 +1102,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if purchase.get("trainer_user_id"):
             rider = await db.riders.find_one({"id": purchase.get("rider_id")}, {"_id": 0, "full_name": 1}) or {}
             rider_name = rider.get("full_name") or "a rider"
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["trainer_user_id"],
                 "event_id": purchase_id,
@@ -1145,7 +1147,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }},
         )
         if purchase.get("purchased_by_user_id"):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["purchased_by_user_id"],
                 "event_id": purchase_id,

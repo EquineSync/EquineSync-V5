@@ -120,7 +120,8 @@ async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, ti
     for uid in user_ids:
         nid = f"{event_type}:{event_id}:{uid}"
         try:
-            await db.notifications.update_one({"_id": nid}, {"$setOnInsert": {
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
                 "id": nid, "user_id": uid, "event_id": event_id, "event_type": event_type, "category": "turnout",
                 "title": title, "summary": summary[:200], "link": link, "occurred_at": ts, "read_at": None,
                 "created_at": ts}}, upsert=True)

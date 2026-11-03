@@ -481,9 +481,11 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
         # both insert; readers project _id away and use the same value as id.
         key = _delivery_key(event["id"], recipient_user_id, "inbox")
         doc["id"] = key
-        result = await db.notifications.update_one({"_id": key}, {"$setOnInsert": doc}, upsert=True)
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        result = await in_app_notices.update_one(db, {"_id": key}, {"$setOnInsert": doc}, upsert=True)
         return getattr(result, "upserted_id", None) is not None
-    await db.notifications.insert_one(doc)
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, doc)
     return True
 
 

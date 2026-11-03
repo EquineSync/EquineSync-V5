@@ -496,7 +496,8 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
         in_app = await invoice_notices.inbox(db, notice_attempt, notification)
     else:
         try:
-            await db.notifications.insert_one(notification)
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, notification)
         except Exception:
             in_app = {"status": "unknown"}
             logger.exception("barn billing in-app notice outcome unknown kind=%s id=%s", source_kind, event_id)

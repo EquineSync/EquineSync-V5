@@ -68,7 +68,8 @@ async def _notify(db, user_id: str, *, event_type: str, title: str, summary: str
     stamp = now.isoformat()
     for uid, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=[user_id],
                                                       exclude=[actor_id] if actor_id else []):
-        await db.notifications.insert_one({
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, {
             "id": uuid.uuid4().hex, "user_id": uid, "event_type": event_type, "category": "ledger_access",
             "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title,
             "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary,

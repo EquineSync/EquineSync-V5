@@ -555,7 +555,8 @@ async def _notify_left_barn(db, user_id: str, row: Dict[str, Any], source: str, 
         title = f"You are no longer a member of {name}"
         summary = (f"Your last horse at {name} has moved, so your membership there has ended. "
                    f"{name} can invite you again if you need to rejoin.")
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": "barn_membership_ended",
         "category": "horse_move", "title": title, "summary": summary,
         "task_id": None, "subject_horse_ids": [row.get("horse_id")] if row.get("horse_id") else [],
