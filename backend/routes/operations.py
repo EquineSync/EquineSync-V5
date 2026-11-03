@@ -781,8 +781,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return _lesson_actuals_view(await db.lessons.find_one({"id": lesson["id"], "barn_id": lesson["barn_id"]}, {"_id": 0}))
 
     def _lesson_subjects(doc):
-        subjects = [("riders", doc.get("rider_id")), ("horses", doc.get("horse_id"))]
+        # The trainer's fence serialises two bookings for one trainer, so an approval's overlap check cannot be raced.
+        subjects = [("riders", doc.get("rider_id")), ("horses", doc.get("horse_id")),
+                    ("trainers", doc.get("trainer_id") or doc.get("trainer_user_id"))]
         return [(collection, subject_id) for collection, subject_id in subjects if subject_id]
+
+    async def _lesson_overlaps(user, doc, session):
+        """The lesson's recorded trainer, rider and horse overlaps, read by the participant check reschedule uses
+        (core/schedule_participant_availability.assess) inside the caller's transaction: [{"subject", "state"}] for
+        each subject that is not clear. "unknown" (a time or a day that cannot be read) is never clear."""
+        from core import schedule_participant_availability as participant_availability
+        from core.barn_clock import barn_zone
+        present = [subject for subject, value in participant_availability.effective_participants(doc).items() if value]
+        try:
+            start = datetime.fromisoformat(str(doc.get("start_time")).replace("Z", "+00:00"))
+            zone = await barn_zone(db, resolve_barn_id(user))
+        except (TypeError, ValueError):
+            start = None
+        if start is None:
+            return [{"subject": subject, "state": participant_availability.UNKNOWN} for subject in present]
+        start = start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
+        minutes = doc.get("duration_min") if type(doc.get("duration_min")) is int and doc["duration_min"] > 0 else 60
+        end = start + timedelta(minutes=minutes)
+        if end.date() != start.date():  # the check reads one barn-local day
+            return [{"subject": subject, "state": participant_availability.UNKNOWN} for subject in present]
+        window = {"date": start.date().isoformat(), "start_time": start.strftime("%H:%M"), "end_time": end.strftime("%H:%M")}
+        result = await participant_availability.assess(db, user, doc, window, session=session)
+        return [{"subject": subject, "state": entry["state"]} for subject, entry in result["view"]["subjects"].items()
+                if subject in present  # a lesson with no horse (or no trainer) has none to warn about
+                and entry["state"] in (participant_availability.CONFLICT, participant_availability.UNKNOWN)]
 
     async def _prepare_subject_fences(user, subjects):
         """FF-15-R010 slice 3a: one small fence document per lesson subject (lesson_subject_fences), seeded outside a
@@ -805,9 +832,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 logger.warning("lesson subject fence %s:%s missing in its transaction", collection, subject_id)
                 raise HTTPException(503, "Not confirmed. Refresh and try again.")
 
-    async def _insert_lesson_in_session(user, doc, session):
+    async def _insert_lesson_in_session(user, doc, session, *, refuse_overlaps=False):
         """FF-15-R010 slice 3a: the lesson insert, inside the caller's snapshot transaction, fenced against a safety
-        stop raised on its rider or horse.
+        stop raised on its rider or horse. Returns the lesson's overlaps (_lesson_overlaps); with
+        ``refuse_overlaps`` (an approved lesson request, lead ruling 3 Nov) a recorded trainer, rider or horse
+        overlap refuses the lesson (409 trainer_busy / rider_busy / horse_busy), and "unknown" is returned as a
+        warning, as a reschedule treats it (founder 2026-10-31T13:33Z).
 
         The stop check before it reads committed stops; a stop raised after that read would not otherwise stop the
         insert. Both bump the subject's fence (_prepare_subject_fences, which the caller runs before the
@@ -817,17 +847,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         subjects = _lesson_subjects(doc)
         await _bump_subject_fences(user, subjects, session)
         stopped = await db.safety_stops.find_one(
-            barn_filter(user, {"subject_id": {"$in": [subject_id for _, subject_id in subjects]},
+            barn_filter(user, {"subject_id": {"$in": [subject_id for collection, subject_id in subjects
+                                                      if collection in ("riders", "horses")]},
                                "status": {"$in": SAFETY_STOP_ACTIVE}}),
             {"_id": 0, "id": 1}, session=session)
         if stopped:
             raise HTTPException(409, "Safety Stop blocks lesson/training participation")
+        overlaps = await _lesson_overlaps(user, doc, session)
+        busy = [entry["subject"] for entry in overlaps if entry["state"] == "recorded_conflict"]
+        if refuse_overlaps and busy:
+            raise HTTPException(409, {"code": f"{busy[0]}_busy", "overlaps": overlaps,
+                                      "message": f"The {busy[0]} already has a lesson at this time. Choose another time or decline."})
         await insert_quick_record(db,"lessons",doc,session=session)
+        return overlaps
 
-    async def _insert_lesson_fenced(user, doc, also=None):
+    async def _insert_lesson_fenced(user, doc, also=None, refuse_overlaps=False):
         """A lesson insert in its own snapshot transaction (_insert_lesson_in_session). ``also(session, doc)``, when
         given, is the caller's own write in that same transaction (an approved lesson request settling, slice 3b): a
-        refusal there leaves no lesson. Returns what ``also`` returns."""
+        refusal there leaves no lesson. Returns (the lesson's overlaps, what ``also`` returns)."""
         from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
@@ -843,8 +880,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await _prepare_subject_fences(user, _lesson_subjects(doc))
 
             async def apply(session):
-                await _insert_lesson_in_session(user, doc, session)
-                return await also(session, doc) if also else None
+                overlaps = await _insert_lesson_in_session(user, doc, session, refuse_overlaps=refuse_overlaps)
+                return overlaps, (await also(session, doc) if also else None)
 
             async with await db.client.start_session() as session:
                 return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
@@ -862,7 +899,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except ValidationError as error:
             raise HTTPException(422, error.errors(include_url=False, include_context=False)) from None
         doc = await _prepare_lesson(body, request, user)
-        return clean(doc), await _insert_lesson_fenced(user, doc, also=also)
+        overlaps, result = await _insert_lesson_fenced(user, doc, also=also, refuse_overlaps=True)
+        return {**clean(doc), "overlaps": overlaps}, result
 
     from core import lesson_booking_writer
     lesson_booking_writer.attach(router, _book_lesson)
@@ -870,8 +908,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.post("/lessons", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_lesson(body: LessonIn, request: Request, user=Depends(get_current_user)):
         doc = await _prepare_lesson(body, request, user)
-        await _insert_lesson_fenced(user, doc)
-        return clean(doc)
+        overlaps, _ = await _insert_lesson_fenced(user, doc)
+        # A trainer's own booking is deliberate (lead ruling 3 Nov): overlaps are reported for a warning, not refused.
+        return {**clean(doc), "overlaps": overlaps}
 
     async def _prepare_lesson(body: LessonIn, request: Request, user) -> Dict[str, Any]:
         """create_lesson's checks: the rider and horse records, safety stops, the trainer, and the guardian gate.

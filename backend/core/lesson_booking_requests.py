@@ -285,5 +285,5 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, req
         return await _settle(db, user, row, body, request_id, body_hash, {"status": APPROVED, "lesson_id": booked["id"]},
                              staff=True, session=session)
 
-    _, view = await lesson_booking_writer.book(operations_router, fields, request, user, settle)
-    return view
+    lesson, view = await lesson_booking_writer.book(operations_router, fields, request, user, settle)
+    return {**view, "overlaps": lesson["overlaps"]} if lesson["overlaps"] else view  # "unknown" only: a warning

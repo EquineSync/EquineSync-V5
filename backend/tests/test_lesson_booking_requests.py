@@ -279,6 +279,115 @@ def test_an_approval_without_the_lesson_booking_is_refused():
         raise AssertionError("an approval must never book without the lesson checks")
 
 
+# Lead ruling 3 Nov: an approval refuses a recorded trainer, rider or horse overlap, read inside its transaction by
+# the participant check reschedule uses; "unknown" is a warning; POST /lessons only reports overlaps.
+
+def _slot():
+    return f"{DAY3.isoformat()}T10:00:00+00:00"
+
+
+def test_a_second_approval_into_the_same_slot_is_refused_trainer_busy(client, db, opening):
+    a = ok(ask(client, opening))
+    b = ok(extra(client, _slot(), rider="r_b", user="rider_b", rid="br-extra-b", minutes=45))
+    ok(decide(client, a, decision="approve"))
+    refused = decide(client, b, rid="br-dec-b", decision="approve")
+    assert code(refused) == "trainer_busy", refused.text
+    assert db.lessons.count_documents({}) == 1
+    assert db.lesson_booking_requests.find_one({"id": b["id"]})["status"] == "pending"
+
+
+def test_a_rider_already_in_a_lesson_at_that_time_is_refused_rider_busy(client, db, opening):
+    req = ok(ask(client, opening))
+    db.lessons.insert_one({"id": "l_other_trainer", "barn_id": BARN, "rider_id": "r_a", "trainer_id": "trainer_2",
+                           "start_time": _slot(), "duration_min": 30})
+    assert code(decide(client, req, decision="approve")) == "rider_busy"
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_a_horse_already_in_a_lesson_at_that_time_is_refused_horse_busy(client, db, opening):
+    req = ok(ask(client, opening))
+    db.horses.insert_one({"id": "h_br", "barn_id": BARN, "name": "Comet", "status": "active"})
+    db.lessons.insert_one({"id": "l_horse", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_2", "horse_id": "h_br",
+                           "start_time": f"{DAY3.isoformat()}T10:30:00+00:00", "duration_min": 60})
+    assert code(decide(client, req, decision="approve", lesson={"horse_id": "h_br"})) == "horse_busy"
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_a_cancelled_lesson_at_that_time_does_not_block(client, db, opening):
+    req = ok(ask(client, opening))
+    db.lessons.insert_one({"id": "l_cancelled", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_br",
+                           "start_time": _slot(), "duration_min": 45, "cancelled": True, "status": "cancelled"})
+    assert ok(decide(client, req, decision="approve"))["status"] == "approved"
+
+
+def test_two_approvals_for_one_slot_at_once_book_one_lesson(client, db, opening):
+    """Different requests, different riders: only the trainer's fence makes the two transactions conflict, so
+    the second sees the first lesson and is refused."""
+    from concurrent.futures import ThreadPoolExecutor
+    a = ok(ask(client, opening))
+    b = ok(extra(client, _slot(), rider="r_b", user="rider_b", rid="br-extra-b", minutes=45))
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(lambda pair: decide(client, pair[0], user=pair[1], rid=pair[2], decision="approve"),
+                                [(a, "trainer_br", "br-dec-a"), (b, "manager_br", "br-dec-b")]))
+    assert sorted(r.status_code for r in answers) == [200, 409], [r.text for r in answers]
+    assert [code(r) for r in answers if r.status_code == 409] == ["trainer_busy"]
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_an_approval_waits_on_the_trainers_fence_and_sees_the_lesson_booked_meanwhile(client, db, opening):
+    """Deterministic: another booking for the trainer holds the trainer's fence uncommitted; the approval's insert
+    conflicts on it, retries after that booking commits, sees its lesson and is refused. Only the trainer's fence
+    is shared: the other lesson has another rider and no horse."""
+    import threading
+    import time
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    req = ok(ask(client, opening))
+    fence = f"{BARN}:trainers:trainer_br"
+    for name in ("lessons", "safety_stops", "lesson_subject_fences"):
+        if name not in db.list_collection_names():
+            db.create_collection(name)
+    db.lesson_subject_fences.update_one({"_id": fence}, {"$setOnInsert": {"revision": 0}}, upsert=True)
+    result = {}
+    with db.client.start_session() as session:
+        session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))
+        db.lesson_subject_fences.update_one({"_id": fence}, {"$inc": {"revision": 1}}, session=session)
+        db.lessons.insert_one({"id": "l_meanwhile", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_br",
+                               "start_time": _slot(), "duration_min": 45}, session=session)
+        worker = threading.Thread(target=lambda: result.update(answer=decide(client, req, decision="approve")))
+        worker.start()
+        time.sleep(1.5)
+        assert worker.is_alive()  # waiting on the trainer's fence, not booking past the uncommitted lesson
+        session.commit_transaction()
+    worker.join(30)
+    assert code(result["answer"]) == "trainer_busy", result["answer"].text
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_an_unreadable_trainer_day_warns_and_still_books(client, db, opening):
+    """A training session has a day but no time: the trainer's availability is unknown, which never refuses."""
+    req = ok(ask(client, opening))
+    db.training.insert_one({"id": "t_day", "barn_id": BARN, "trainer_id": "trainer_br", "horse_id": "h_none",
+                            "date": DAY3.isoformat()})
+    done = ok(decide(client, req, decision="approve"))
+    assert done["status"] == "approved" and done["overlaps"] == [{"subject": "trainer", "state": "unknown"}]
+
+
+def test_a_trainers_own_booking_reports_its_overlap_and_books(client, db, opening):
+    db.lessons.insert_one({"id": "l_first", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_br",
+                           "start_time": _slot(), "duration_min": 45})
+    made = ok(client.post("/api/lessons", headers=h("trainer_br"),
+                          json={"rider_id": "r_a", "start_time": _slot(), "duration_min": 45}))
+    assert made["overlaps"] == [{"subject": "trainer", "state": "recorded_conflict"}]
+    assert db.lessons.count_documents({}) == 2
+
+
+def test_a_lesson_with_no_trainer_reports_no_trainer_warning(client, db, opening):
+    made = ok(client.post("/api/lessons", headers=h("manager_br"),
+                          json={"rider_id": "r_a", "start_time": _slot(), "duration_min": 45}))
+    assert not made.get("trainer_id") and made["overlaps"] == []
+
+
 def test_declining_needs_a_reason_and_only_the_trainer_or_management_answer(client, db, opening):
     req = ok(ask(client, opening))
     assert decide(client, req, decision="decline").status_code == 422
