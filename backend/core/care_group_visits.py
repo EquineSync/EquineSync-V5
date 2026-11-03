@@ -205,7 +205,8 @@ async def provider_options(db, user: Dict[str, Any], barn_id: str) -> List[Dict[
     for account in accounts:
         if not account.get("id") or not is_provider_user(account) or not principal_is_current(account):
             continue
-        linked = [entries[i] for i in await provider_service_provider_ids(db, account) if i in entries]
+        linked = sorted((entries[i] for i in await provider_service_provider_ids(db, account) if i in entries),
+                        key=lambda e: (str(e.get("name") or "").lower(), e.get("id")))   # the same name every time
         if linked:
             out.append({"provider_user_id": account["id"], "name": linked[0].get("name") or account.get("full_name"),
                         "category": linked[0].get("category")})

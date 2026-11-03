@@ -67,7 +67,8 @@ export function withGroupVisits(sections, available, role) {
   if (!available || !sections.length) return sections;
   const management = GROUP_VISIT_MANAGEMENT_ROLES.includes(role);
   if (!management && !GROUP_VISIT_OWNER_SIDE_ROLES.includes(role)) return sections;
-  const labels = management ? ["Operations"] : ["My Horse", "Guardian"];
+  // The owner side's own section where the role has one; otherwise the role's first work section.
+  const labels = management ? ["Operations"] : ["My Horse", "Guardian", "Rider", "Trainer", "Daily Work"];
   const found = labels.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
   const at = found === undefined ? 0 : found;
   const item = management ? GROUP_VISITS_ITEM : OWNER_GROUP_VISITS_ITEM;
