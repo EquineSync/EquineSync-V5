@@ -311,3 +311,30 @@ test("keep working sends nothing and returns focus; an intake with nothing left 
   fireEvent.click(await screen.findByRole("button", { name: /Open Barn transition/ })); await screen.findByText("Review individual items");
   expect(screen.queryByRole("region", { name: "Cancel this intake" })).not.toBeInTheDocument();
 });
+test("the intake cancel re-reads the workflow and names the current version and attempt; a refusal takes focus", async () => {
+  await open();
+  const box = screen.getByRole("region", { name: "Cancel this intake" });
+  fireEvent.click(within(box).getByText("Cancel this intake"));
+  current = workflow({ revision: 2, sources: [source({ version: "source-v2", state: "running", generation_request_id: "gen-9" })] }); // an extraction started meanwhile
+  api.post.mockImplementation(async (_path, body) => result(body, current, "rejected"));
+  fireEvent.click(within(box).getByText("Yes, cancel this intake"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1].payload.sources).toEqual([{ source_slot_id: "source1", expected_source_version: "source-v2", generation_request_id: "gen-9" }]);
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("rejected"));
+  expect(screen.getByRole("status")).toHaveFocus();
+});
+test("another action closes the open question quietly, and a pending intake cancel locks only what it named", async () => {
+  const other = source({ id: "source2", client_id: "client2", label: "Old list", state: "cancelled", capabilities: { can_generate: true, can_cancel: false } });
+  current = workflow({ sources: [source(), other], units: [unit("A")] }); await open();
+  const box = screen.getByRole("region", { name: "Cancel this intake" });
+  fireEvent.click(within(box).getByText("Cancel this intake"));
+  fireEvent.click(screen.getByText("Refresh workflow"));
+  await waitFor(() => expect(within(box).getByText("Cancel this intake")).toBeInTheDocument());
+  expect(within(box).queryByText("Yes, cancel this intake")).not.toBeInTheDocument();
+  const pending = deferred(); api.post.mockReturnValue(pending.promise);
+  fireEvent.click(within(box).getByText("Cancel this intake")); fireEvent.click(within(box).getByText("Yes, cancel this intake"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(within(screen.getByRole("region", { name: "Source Feed room" })).getByText(/Request (another )?extraction/).closest("fieldset")).toBeDisabled();
+  expect(within(screen.getByRole("region", { name: "Source Old list" })).getByText(/Request (another )?extraction/).closest("fieldset")).not.toBeDisabled();
+  expect(within(screen.getByRole("region", { name: "Item A" })).getByText("Cancel remaining A")).toBeDisabled();
+});

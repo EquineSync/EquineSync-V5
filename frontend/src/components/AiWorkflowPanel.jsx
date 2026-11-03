@@ -112,7 +112,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   useEffect(() => { if (review) reviewHeadingRef.current?.focus(); }, [review]);
   const snapshot = useMemo(() => ({ workflowId: workflowId || null, title, sources, edits, selectedUnitIds, attempts }), [workflowId, title, sources, edits, selectedUnitIds, attempts]);
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
-  const clearReview = () => { setReview(null); setChecked(false); };
+  const clearReview = () => { setReview(null); setChecked(false); asked.current = false; setCancelAsk(false); };
   useEffect(() => () => { generation.current += 1; files.current = {}; }, []);
   const recovery = useProtectedDraft({
     adapter: "ai_workflow", recordId: workflowId || "new", sourceVersion: "ai-workflow-v1", value: snapshot,
@@ -270,14 +270,29 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   // FF-05-R012: one command cancels the whole intake. Cancelling a source also cancels its unsaved items
   // and queues provider cleanup (core/ai_workflows.py cancel); items whose source can no longer be
   // cancelled are listed on their own. Saved records stay.
-  const intakeSources = list(workflow?.sources).filter((source) => source.capabilities?.can_cancel);
-  const intakeUnits = units.filter((unit) => unit.capabilities?.can_cancel && !intakeSources.some((source) => source.id === unit.source_slot_id));
+  const intakeTargets = (w) => {
+    const targetSources = list(w?.sources).filter((source) => source.capabilities?.can_cancel);
+    return { targetSources, targetUnits: list(w?.units).filter((unit) => unit.capabilities?.can_cancel && !targetSources.some((source) => source.id === unit.source_slot_id)) };
+  };
+  const { targetSources: intakeSources, targetUnits: intakeUnits } = intakeTargets(workflow);
   const intakeTooLarge = intakeSources.length > 16 || intakeUnits.length > 25;
-  const cancelIntake = () => {
-    setCancelAsk(false);
+  // A pending intake cancel locks only what it named, so a lost response doesn't freeze other sources.
+  const intakePayload = attempts.cancel_intake?.body?.payload;
+  const inIntake = (sourceId) => list(intakePayload?.sources).some((item) => item.source_slot_id === sourceId);
+  const unitInIntake = (unit) => inIntake(unit.source_slot_id) || list(intakePayload?.units).some((item) => item.unit_id === unit.id);
+  const cancelIntake = async () => {
+    // Re-read first: an extraction started from this page has moved its source's version and attempt on the
+    // server, and the cancel must name the current ones or it is refused.
+    const epoch = generation.current; clearReview();
+    let current;
+    try { const { data } = await api.get(`/ai/workflows/${encodeURIComponent(workflowId)}`); if (epoch !== generation.current) return; current = apply(data?.workflow); }
+    catch (_) { if (epoch === generation.current) setMessage("The intake could not be refreshed, so nothing was cancelled. Try again."); return; }
+    const { targetSources, targetUnits } = intakeTargets(current);
+    if (!targetSources.length && !targetUnits.length) { setMessage("Nothing in this intake is left to cancel."); return; }
+    if (targetSources.length > 16 || targetUnits.length > 25) { setMessage("This intake has more open items than one cancellation can cover. Nothing was cancelled."); return; }
     command("cancel", {
-      sources: intakeSources.map((source) => ({ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) })),
-      units: intakeUnits.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version })),
+      sources: targetSources.map((source) => ({ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) })),
+      units: targetUnits.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version })),
     }, "cancel_intake");
   };
   const changed = (unit) => Boolean(edits[unit.id]);
@@ -360,13 +375,13 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       {(intakeSources.length > 0 || intakeUnits.length > 0) && <section aria-label="Cancel this intake" className="border rounded p-3 space-y-2">
         {!cancelAsk ? <>
           <button ref={cancelIntakeRef} className={button} disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeTooLarge} onClick={() => setCancelAsk(true)}>Cancel this intake</button>
-          {intakeTooLarge && <p className="text-sm">This intake has more open items than one cancellation can cover. Cancel its sources one at a time below.</p>}
+          {intakeTooLarge && <p className="text-sm">This intake has more open items than one cancellation can cover. Cancel its sources or items one at a time below.</p>}
         </> : <>
           <p ref={cancelAskRef} tabIndex={-1}>Cancel the remaining work for {intakeSources.length === 1 ? "1 source" : `${intakeSources.length} sources`}{intakeUnits.length ? ` and ${intakeUnits.length === 1 ? "1 item" : `${intakeUnits.length} items`}` : ""} in this intake? Extraction stops, unsaved items are cancelled and provider file cleanup is queued. Records already saved stay. This can't be undone.</p>
           <div className="flex gap-2 flex-wrap"><button className="btn-primary" disabled={!recovery.ready || Boolean(attempts.cancel_intake)} onClick={cancelIntake}>Yes, cancel this intake</button><button className={button} onClick={() => setCancelAsk(false)}>Keep working</button></div>
         </>}
       </section>}
-      {list(workflow.sources).map((source) => { const local = sourceInput(source); const uploading = busy[`upload:${source.id}`]; const generating = attempts.cancel_intake || attempts[`generate:${source.id}`] || attempts[`cancel_source:${source.id}`] || attempts[`source_failed:${source.id}`]; return <section key={source.id} aria-label={`Source ${source.label}`} className="border rounded p-3 space-y-2">
+      {list(workflow.sources).map((source) => { const local = sourceInput(source); const uploading = busy[`upload:${source.id}`]; const generating = inIntake(source.id) || attempts[`generate:${source.id}`] || attempts[`cancel_source:${source.id}`] || attempts[`source_failed:${source.id}`]; return <section key={source.id} aria-label={`Source ${source.label}`} className="border rounded p-3 space-y-2">
         <h4 className="font-semibold">{source.label}</h4><p>{human(source.source_type)} · {human(source.state)} · {source.attempt_count || 0} extraction attempts</p>
         <Cleanup cleanup={source.cleanup} />
         <AiExtractionFailure job={source.job} />
@@ -380,7 +395,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           <p>Each explicit extraction may use AI allowance. No automatic retry occurs.</p>
           {local.attachment?.status === "upload_failed" && <button className={button} onClick={() => command("source_failed", { source_slot_id: source.id, expected_source_version: source.version, reason: "upload_failed" }, `source_failed:${source.id}`)}>Record failed upload</button>}
         </fieldset>}
-        {source.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || Boolean(attempts.cancel_intake || attempts[`cancel_source:${source.id}`])} onClick={() => command("cancel", { sources: [{ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) }], units: [] }, `cancel_source:${source.id}`)}>Cancel remaining work for {source.label}</button>}
+        {source.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || inIntake(source.id) || Boolean(attempts[`cancel_source:${source.id}`])} onClick={() => command("cancel", { sources: [{ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) }], units: [] }, `cancel_source:${source.id}`)}>Cancel remaining work for {source.label}</button>}
         {source.source_type === "care_evidence" && <>
           <p>Only this supplied source is available to the assistant. Inbox searches require a separately authorized connection and are unavailable here.</p>
           {(source.conversation || []).map((turn, index) => <details key={turn.job_id || index}><summary>Earlier response and clarification {index + 1}</summary>
@@ -434,7 +449,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           <button className={button} disabled={!assignmentReady(unit) || Boolean(edits[unit.id] && edits[unit.id].version !== unit.version)} onClick={() => reviewUnit(unit)}>Save private review for {unit.fields?.name || unit.id}</button>
         </fieldset>}
         {unit.receipt && <div><p>{unit.state === "duplicate_skipped" ? "Existing record retained; no new record created." : "Saved outcome recorded."}</p>{receiptId && <a href={`#ai-official-record-${encodeURIComponent(receiptId)}`}>View recorded {unit.fields?.name || "item"}</a>}</div>}
-        {unit.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || Boolean(attempts.cancel_intake || attempts[`cancel_unit:${unit.id}`])} onClick={() => command("cancel", { sources: [], units: [{ unit_id: unit.id, expected_unit_version: unit.version }] }, `cancel_unit:${unit.id}`)}>Cancel remaining {unit.fields?.name || "item"}</button>}
+        {unit.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || unitInIntake(unit) || Boolean(attempts[`cancel_unit:${unit.id}`])} onClick={() => command("cancel", { sources: [], units: [{ unit_id: unit.id, expected_unit_version: unit.version }] }, `cancel_unit:${unit.id}`)}>Cancel remaining {unit.fields?.name || "item"}</button>}
       </section>; })}
       <button ref={reviewButtonRef} className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review selected items</button>
       {review && <section role="region" aria-label="Confirm selected items" className="border rounded p-4">
