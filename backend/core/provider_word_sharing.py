@@ -315,7 +315,8 @@ async def _tell_provider(db, row: Dict[str, Any], horse: Dict[str, Any], *, shar
                if shared else f"{who.capitalize()} withdrew the sharing of what you wrote on this visit.")
     now = _now()
     try:
-        await db.notifications.insert_one({
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, {
             "id": str(uuid.uuid4()), "user_id": provider_id, "event_id": row["id"],
             "event_type": "provider_visit.words_shared" if shared else "provider_visit.words_withdrawn",
             "category": "providers", "title": title, "summary": summary, "link": "/service-provider/visits",

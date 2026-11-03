@@ -488,7 +488,8 @@ async def _notify(db, row: Dict[str, Any]) -> str:
     nid = f"staff_review_visible:{row['id']}:{row['version']}"
     ts = _now()
     try:
-        await db.notifications.update_one({"_id": nid}, {"$setOnInsert": {
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
             "id": nid, "user_id": row["subject_user_id"], "barn_id": row["barn_id"], "event_id": row["id"], "event_type": NOTICE,
             "category": "staff_reviews", "title": "A job-performance review was shared with you",
             "summary": f"Covering {row['period_start']} to {row['period_end']}.",

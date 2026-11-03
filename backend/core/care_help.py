@@ -354,7 +354,8 @@ async def _notify(db, doc: Dict[str, Any], now: datetime) -> None:
     for recipient in doc["recipients"]:
         nid = notification_id(doc["id"], recipient["user_id"])
         try:
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "_id": nid, "id": nid, "user_id": recipient["user_id"], "event_id": doc["id"],
                 "event_type": "care.help_requested", "category": "care_help",
                 "title": ("Urgent: " if urgent else "") + f"{who} asked for help",

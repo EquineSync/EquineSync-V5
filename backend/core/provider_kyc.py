@@ -344,7 +344,8 @@ async def notify_inbox(db, user_id: str, *, event_type: str, title: str, summary
             "category": category, "title": title, "summary": summary,
             "task_id": None, "subject_horse_ids": [], "occurred_at": ts, "created_at": ts,
         })
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()),
         "user_id": user_id,
         "event_id": resource_id,

@@ -348,7 +348,8 @@ async def sign(db, user: Dict[str, Any], consent_id: str, *, terms: Any, typed_n
 
 async def _tell(db, user_id: str, row: Dict[str, Any], summary: str) -> None:
     now = _now()
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"],
         "event_type": "testimonial_consent.guardian_authorized", "category": "account",
         "title": "A testimonial was authorized", "summary": summary, "link": "/me/testimonial-consents",

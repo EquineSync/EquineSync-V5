@@ -688,7 +688,8 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
         }
         try:
             # Keyed on _id, so two racing replays insert one notice; readers drop _id and use `id`.
-            await db.notifications.update_one({"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
             out["notified"].append(guardian)
         except Exception:
             logger.exception("rider assessment %s: guardian notice not written; a retried request writes it", signed["id"])

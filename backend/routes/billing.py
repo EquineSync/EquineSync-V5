@@ -495,8 +495,12 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
     if notice_attempt:
         in_app = await invoice_notices.inbox(db, notice_attempt, notification)
     else:
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
         try:
-            await db.notifications.insert_one(notification)
+            written = await in_app_notices.insert_one(db, notification)
+            routed = in_app_notices.outcome(written)
+            if routed:   # founder C47 PR 2: held, or only the guardians got it; never recorded as created
+                in_app = {"status": "held" if routed == in_app_notices.HELD else "guardian_copies"}
         except Exception:
             in_app = {"status": "unknown"}
             logger.exception("barn billing in-app notice outcome unknown kind=%s id=%s", source_kind, event_id)

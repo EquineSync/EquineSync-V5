@@ -298,7 +298,8 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
 
 async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str, summary: str, link: str) -> None:
     now = _now().isoformat()
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": event,
         "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
         "task_id": None, "subject_horse_ids": list(row.get("horse_ids") or []), "occurred_at": now,
@@ -357,7 +358,8 @@ async def tell_owner_side(db, request: Dict[str, Any], event: str, *, revision: 
                 event_id = f"{request['id']}:{event}:{revision}"
                 key = hashlib.sha256(f"{uid}|{hid}|{event_id}".encode()).hexdigest()[:32]
                 try:
-                    await db.notifications.insert_one({
+                    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+                    await in_app_notices.insert_one(db, {
                         "_id": f"pvr_group_{key}", "id": f"pvr_group_{key}", "user_id": uid, "event_id": event_id,
                         "event_type": f"provider_visit.group_{event}", "category": "providers",
                         "title": title_t.format(**words), "summary": summary_t.format(**words),

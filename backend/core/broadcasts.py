@@ -75,10 +75,11 @@ async def _notify(db, user_id: str, *, key: str, event_type: str, title: str, su
                   barn_id: str) -> None:
     """An inbox notice in the shape the bell reads, once per key."""
     now = _now()
-    await db.notifications.update_one({"_id": key}, {"$setOnInsert": {
+    from core import in_app_notices  # C47: the one in-app notice writer (call time); already routed: the audience already applied the minor rules
+    await in_app_notices.update_one(db, {"_id": key}, {"$setOnInsert": {
         "id": key, "user_id": user_id, "barn_id": barn_id, "event_type": event_type, "category": "communication",
         "title": title, "summary": summary, "link": link, "link_label": "Open", "subject_horse_ids": [],
-        "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
+        "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True, already_routed=True)
 
 
 def _sender_view(row: Dict[str, Any]) -> Dict[str, Any]:
