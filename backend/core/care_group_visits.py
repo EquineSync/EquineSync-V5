@@ -445,8 +445,9 @@ async def _keep_planned(db, user: Dict[str, Any], fresh: Dict[str, Any], request
                         entry: Dict[str, Any], state: Dict[str, Any], *, withdrawn: Optional[str] = None) -> bool:
     """The provider planned a request before Care could withdraw it: the visit is real, so the group records the
     request and the visit (and says so in its history) rather than claiming a withdrawal. Written only while the
-    group still holds the request it was read with and links no visit: only recording a send changes those, so a
-    roster edit or a sign-up never blocks it, and another send's request is never dropped (False: read it again).
+    group still holds the request and status it was read with and links no visit: only recording a send (or a
+    cancel) changes those, so a roster edit or a sign-up never blocks it, and another send's request is never
+    dropped (False: read it again).
     ``withdrawn``, the request this keeps over, is marked right after."""
     requests = list(fresh.get("requests") or [])
     after = {**fresh, "status": SENT, "requests": requests + [entry]}
@@ -486,6 +487,9 @@ async def _take_back_own(db, user: Dict[str, Any], barn_id: str, gid: str, reque
     if planned and not other_planned:
         for _ in range(5):
             fresh = await _load(db, barn_id, gid)
+            if fresh.get("request_id") == request_id and fresh.get("visit_id"):   # kept already (by whoever finished)
+                await _clear_pending(db, gid, n)
+                raise _planned_meanwhile()
             current = fresh.get("request_id")
             withdrawn = None
             if current and current != request_id:   # another send recorded its request meanwhile
