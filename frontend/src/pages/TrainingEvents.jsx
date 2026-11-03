@@ -362,13 +362,20 @@ export function TrainingEventDetail() {
   const available = useTrainingEventsAvailable(true);
   const [event, setEvent] = useState(null);
   const [error, setError] = useState("");
+  // FF-01-R010: the event read's own outcome, apart from action errors: loading, ready, missing (404) or failed.
+  const [loadState, setLoadState] = useState("loading");
   const [templateName, setTemplateName] = useState("");
   const [note, setNote] = useState("");
 
   const load = useCallback(() => {
     let live = true;
-    api.get(`${HOME}/${eventId}`).then((r) => { if (live) setEvent(r.data); })
-      .catch((e) => { if (live) { setEvent(null); setError(errorText(e, "This event is unavailable.")); } });
+    api.get(`${HOME}/${eventId}`).then((r) => { if (live) { setEvent(r.data); setLoadState("ready"); } })
+      .catch((e) => {
+        if (!live) return;
+        setEvent(null);
+        if (e?.response?.status === 404) setLoadState("missing");
+        else { setLoadState("failed"); setError(errorText(e, "This event could not be loaded.")); }
+      });
     return () => { live = false; };
   }, [eventId]);
   useEffect(() => (available ? load() : undefined), [available, load]);
@@ -391,7 +398,12 @@ export function TrainingEventDetail() {
   return (
     <div className="space-y-4">
       <Link to={HOME}><ArrowLeft size={16} /> Training events</Link>
+      {!event && loadState === "loading" && <p role="status" data-testid="event-loading">Loading…</p>}
+      {!event && loadState === "missing" && <p role="alert" data-testid="event-unavailable">This event is not available. It may have been removed, or you may not have access to it.</p>}
       {error && <p role="alert">{error}</p>}
+      {!event && loadState === "failed" && (
+        <button type="button" onClick={() => { setError(""); setLoadState("loading"); load(); }} data-testid="event-retry">Try again</button>
+      )}
       {note && <p role="status">{note}</p>}
       {event && (
         <>

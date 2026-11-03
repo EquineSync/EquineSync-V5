@@ -83,7 +83,7 @@ function HorseProfileBody({id,user}) {
   }, [id,capture,requestConfig,attempt]);
 
   if (scope.locked) return <div role="status">Sign in again to view this horse.</div>;
-  if (unavailable) return <div data-testid="horse-profile-page"><BackLink /><UnavailableState title="This horse isn't available to you" /></div>;
+  if (unavailable) return <div data-testid="horse-profile-page"><BackLink /><UnavailableState title="This horse isn't available to you" featureHome={{ to: "/horses", label: "Go to Horses" }} /></div>;
   if (!horse && loadFailed) return <div data-testid="horse-profile-page"><BackLink /><div role="status" className="mb-3">This horse could not be loaded.</div>
     <button type="button" className="btn-secondary min-h-[44px]" onClick={retry} data-testid="horse-retry">Try again</button></div>;
   if (!horse) return <div role="status" className="text-equine-platinum/60" data-testid="horse-loading">Loading…</div>;
