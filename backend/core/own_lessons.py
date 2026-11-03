@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 
-from core import billing_responsibility as br, lesson_arena, package_terms, rider_access
+from core import billing_responsibility as br, lesson_arena, lesson_outcome, package_terms, rider_access
 from core.billing_projection import project_package_purchase
 from core.minor_safety import (
     AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY,
@@ -92,7 +92,9 @@ async def family_lessons(db, user, rows):
     arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), rows)
     return [{k: row.get(k) for k in FAMILY_LESSON_FIELDS}
             | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
-            | {'status': family_status(row), 'completed': bool(row.get('completed'))}
+            | {'status': family_status(row), 'completed': bool(row.get('completed')),
+               # FF-15-R010 slice 4 (lead, 3 Nov): the booking state (a stop shows "stopped", never why) and attendance.
+               'outcome': lesson_outcome.family_outcome(row)}
             for row in rows]
 
 
