@@ -195,7 +195,7 @@ async def care_update_audience(db, doc: Dict[str, Any]) -> List[str]:
     readers = [u for u in users if principal_is_current(u) and (
         u["id"] in members or (u.get("role") == "horse_owner" and (u.get("barn_id") or "primary") == barn))]
     from core import owner_update_readers  # C47 row 13: a hidden update reaches the minor's guardians instead
-    return await owner_update_readers.email_audience(db, doc, sorted(u["id"] for u in readers), author_field="author_user_id")
+    return await owner_update_readers.email_audience(db, doc, sorted(u["id"] for u in readers), author_field="author_user_id", care=True)
 
 
 async def training_update_audience(db, doc: Dict[str, Any]) -> List[str]:
@@ -227,7 +227,7 @@ async def training_update_audience(db, doc: Dict[str, Any]) -> List[str]:
     from core import owner_update_readers  # C47 row 13: a hidden update reaches the minor's guardians instead
     return await owner_update_readers.email_audience(db, doc, sorted(
         u["id"] for u in users if principal_is_current(u) and (u["id"] in members or (u.get("barn_id") or "primary") == barn)),
-        author_field="published_by_user_id")
+        author_field="published_by_user_id", care=False)
 
 
 async def current_audience(db, event: Dict[str, Any]) -> List[str]:

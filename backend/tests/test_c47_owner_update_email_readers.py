@@ -138,3 +138,72 @@ def test_the_daily_pass_considers_guardians_only_with_c47_on(monkeypatch, c47):
         await owner_digest.run_daily_digest_pass(db, mailer=None)
         assert (("mom", True) in asked) is c47
     _run(check, c47=c47)
+
+
+# ---------------------------------------------------------------- review (3 Nov): exactly where the app shows it
+
+def test_a_guardian_in_another_barn_is_not_told_as_the_app_does_not_show_them_it():
+    async def check(db):
+        await db.users.update_one({"id": "mom"}, {"$set": {"barn_id": "other-barn"}})
+        assert await oue.care_update_audience(db, _care("u-mgr", "mgr", author_may_reach_minors=False)) == ["adult"]
+    _run(check)
+
+
+def test_a_rider_role_wards_care_update_is_not_told_to_the_guardian():
+    async def check(db):
+        await db.users.update_one({"id": "kid"}, {"$set": {"role": "rider"}})
+        await db.account_memberships.insert_one({"id": "am-kid", "user_id": "kid", "barn_id": BARN, "role": "horse_owner",
+                                                 "membership_status": "active", "account_type": "facility", "source": "invite"})
+        assert await oue.care_update_audience(db, _care("u-mgr", "mgr", author_may_reach_minors=False)) == ["adult"]
+    _run(check)
+
+
+def test_the_guardians_training_digest_carries_the_hidden_update(monkeypatch):
+    monkeypatch.setattr(oue, "TRAINING_UPDATES_AVAILABLE", True)
+    from core import training_features
+    monkeypatch.setattr(training_features, "enabled", lambda *_a, **_k: True)
+
+    async def check(db):
+        await db[oue.TRAINING_UPDATES].insert_many([_training("t-mgr", "mgr", author_may_reach_minors=False),
+                                                    _training("t-tr", "tr", author_may_reach_minors=True)])
+        mom = await oue.digest_updates(db, "mom", {}, _iso(NOW - timedelta(days=1)), _iso(NOW))
+        assert [(i["owner_update_id"], i["source"]) for i in mom] == [("t-mgr", "training")]
+    _run(check)
+
+
+def test_a_failed_author_check_hides_the_update_from_the_minor(monkeypatch):
+    from core import owner_update_readers as readers
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("read failed")
+    monkeypatch.setattr(readers, "_eligible", broken)
+
+    async def check(db):
+        assert await oue.care_update_audience(db, _care("u-old", "tr")) == ["adult", "mom"]      # unstamped
+    _run(check)
+
+
+def test_an_under_13_ward_is_handled_the_same_way():
+    async def check(db):
+        await db.users.update_one({"id": "kid"}, {"$set": {"birthdate": "2018-05-01", "minor_status": "under_13"}})
+        await db.student_profiles.update_one({"id": "sp-kid"}, {"$set": {"birthdate": "2018-05-01", "minor_status": "under_13"}})
+        assert await oue.care_update_audience(db, _care("u-mgr", "mgr", author_may_reach_minors=False)) == ["adult", "mom"]
+        assert await oue.care_update_audience(db, _care("u-tr", "tr", author_may_reach_minors=True)) == ["adult", "kid"]
+    _run(check)
+
+
+def test_the_daily_pass_does_not_depend_on_how_a_link_spells_its_scope(monkeypatch):
+    import owner_digest
+    asked = []
+
+    async def fake_send(_db, _mailer, owner_user_id, **kwargs):
+        asked.append(owner_user_id)
+        return {"sent": False, "reason": "no_updates"}
+    monkeypatch.setattr(owner_digest, "send_digest_to_owner", fake_send)
+    monkeypatch.setattr(oue, "enabled", lambda: True)
+
+    async def check(db):
+        await db.guardian_links.update_one({"id": "gl-mom"}, {"$set": {"authority_scopes": "communication"}})
+        await owner_digest.run_daily_digest_pass(db, mailer=None)
+        assert "mom" in asked
+    _run(check)
