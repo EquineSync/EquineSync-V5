@@ -905,6 +905,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             requested_safety_stop=body.safety_stop,
             requested_suitability_status=body.suitability_status,
         )
+        from core import lesson_leases
+        await lesson_leases.check(db, rider=rider, horse_id=body.horse_id, start_time=body.start_time)  # C68
         await _stamp_trainer_identity(db, user, doc)
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         stamp_barn(user, doc)
@@ -1163,6 +1165,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                               or existing.get("horse_id"))
         effective_horse = substitute_horse or await _require_same_barn_horse(user, effective_horse_id)
         await _enforce_safety_stop(user=user, horse=effective_horse, rider=effective_rider)
+        from core import lesson_leases
+        await lesson_leases.check(db, rider=effective_rider, horse_id=(effective_horse or {}).get("id"),
+                                  start_time=existing.get("start_time"))  # C68: the lease asks of the rider who rides
         students = await _students_for_subjects(
             user=user,
             student_profile_id=(existing.get("student_profile_id")
@@ -1449,6 +1454,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         }
         if duration_min is not None:
             updates["duration_min"] = duration_min
+        # C68: a move ahead is asked of the lease in effect at the new time, for the rider and horse the lesson now
+        # has (both move paths come here); a move to a time already past is a correction, as for the conflict check.
+        from core import lesson_leases
+        rider_id = existing.get("substitute_rider_id") or existing.get("rider_id")
+        rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0}) if rider_id else None
+        await lesson_leases.check(db, rider=rider, horse_id=existing.get("substitute_horse_id") or existing.get("horse_id"),
+                                  start_time=start_time, ahead_only=True)
         changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
