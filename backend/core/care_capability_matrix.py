@@ -367,6 +367,21 @@ ACTIONS: Tuple[Action, ...] = (
                    "limits, or against an older version, is recorded and flagged for barn management, never "
                    "refused; nothing clears a restriction or certifies fitness. While an order is open the horse "
                    "edit does not change the horse's status."),
+    Action("document_review", "FF-10", ("FF-10-R007",), "Review an uploaded horse document", HELD,
+           reason="Off here. A horse document is listed as soon as it is uploaded; its dates are optional and no one "
+                  "is asked to review it.",
+           prerequisites=("environment_switch",), switch="core.care_document_review",
+           switched_routes=_r("GET /api/documents/review-queue",
+                              "POST /api/editor-commands/document_editor_review/accept",
+                              "GET /api/editor-commands/document_editor_review/accept/{request_id}"),
+           switched_authority="barn staff holding health:write, horse in the barn (horse_documents.resolve_horse_for_reader "
+                              "as facility; never a provider), never a horse whose owner removed the reader",
+           switched_writers=("horse_documents", "audit_log"),
+           on_note="An upload gives the date the document was issued, and its expiry date or that the expiry is unknown. "
+                   "A new upload waits for review in the barn's queue. Accepting records who reviewed it, when, and the "
+                   "version accepted; it never changes the document's status, and decline and revoke work as before. "
+                   "Accepting means the document was received and its dates are recorded, not a clinical conclusion. "
+                   "Documents uploaded before the switch read \"not reviewed\" and are not queued."),
     Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's emergency vet authorization",
            CURRENT,
            _r("POST /api/editor-commands/care_editor_emergency/save"),

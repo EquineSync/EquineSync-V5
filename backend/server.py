@@ -1013,6 +1013,16 @@ if _care_instruction_reviews.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-10-R007 slice 3: the barn's horse-document review queue and accepting a document (routes/care_document_review.py):
+# mounts only when CARE_DOCUMENT_REVIEW_ENABLED is true for this environment.
+from core import care_document_review as _care_document_review  # noqa: E402
+if _care_document_review.enabled():
+    from routes.care_document_review import build_router as build_care_document_review_router  # noqa: E402
+    api_router.include_router(build_care_document_review_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-10-R007 slice 2: stall-rest restrictions as versions and rehab review items (routes/care_rehab_limits.py):
 # mounts only when CARE_REHAB_LIMITS_ENABLED is true for this environment.
 from core import care_rehab_limits as _care_rehab_limits  # noqa: E402

@@ -128,6 +128,9 @@ def safe_document(row: Dict[str, Any]) -> Dict[str, Any]:
     """Every response uses this projection: never the storage key or URLs."""
     out = {field: row.get(field) for field in SAFE_FIELDS}
     out["kind_label"] = KIND_LABELS.get(row.get("kind"), row.get("kind"))
+    from core import care_document_review  # FF-10-R007 slice 3: the review and a stated unknown expiry, when on
+    if care_document_review.enabled():
+        out.update(care_document_review.projected(row))
     return out
 
 
@@ -172,6 +175,7 @@ async def create_upload_intent(
     db, user: Dict[str, Any], horse: Dict[str, Any], viewer: str, *, kind: str, filename: str, mime_type: str,
     byte_size: int, title: Optional[str] = None, issued_at: Optional[str] = None, expires_at: Optional[str] = None,
     issuer: Optional[str] = None, supersedes_document_id: Optional[str] = None, correction_reason: Optional[str] = None,
+    review_fields: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     require_uploader(viewer)
     supersedes = None
@@ -223,6 +227,7 @@ async def create_upload_intent(
         "uploaded_at": None,
         "supersedes_document_id": supersedes["id"] if supersedes else None,
         "correction_reason": (correction_reason or "").strip()[:1000] or None,
+        **(review_fields or {}),   # FF-10-R007 slice 3, when on: awaiting review, and a stated unknown expiry
     }
     await _coll(db).insert_one(dict(row))
     return {
