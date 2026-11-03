@@ -533,7 +533,7 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
             change: Dict[str, Any] = {"$unset": {path: ""}}
             # Finishing a stopped take over a copy saved since: the horse keeps what was taken, the newer copy is noted.
             if kind in ("noted", "moved_noted", "dealt_with_before") or (finishing and value != row.get("value")):
-                change["$set"] = {f"{section}.{LEDGER_HAD}.{key}": stored,
+                change["$set"] = {f"{section}.{LEDGER_HAD}.{key}": value,   # as the horse page would store it
                                   f"{section}.{LEDGER_HAD}.{NOTE_BARN}": horse["barn_id"],
                                   f"{section}.{LEDGER_HAD}.{NOTE_HORSE}.{key}": _norm(canonical)}
             done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], path: stored}, change)

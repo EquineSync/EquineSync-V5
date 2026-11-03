@@ -58,6 +58,20 @@ test("Dismiss posts the note's section and field, then reloads the ledger", asyn
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/horse-ledger/h1").length).toBe(2));
 });
 
+test("a dismiss that succeeds is not reported as failed when the quiet reload fails", async () => {
+  show(MOVED);
+  api.post.mockResolvedValue({ data: { ok: true, dismissed: true } });
+  let calls = 0;
+  api.get.mockImplementation((url) => {
+    if (url !== "/horse-ledger/h1") return Promise.resolve({ data: { items: [] } });
+    calls += 1;   // only the reloads: show() made the first load
+    return calls === 1 ? Promise.reject(new Error("blip")) : Promise.resolve({ data: MOVED });
+  });
+  fireEvent.click(await screen.findByTestId("ledger-had-dismiss-turnout_group"));
+  await waitFor(() => expect(calls).toBe(2));   // the failed quiet reload falls back to the full one
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("a dismiss that fails says so and keeps the note", async () => {
   show(MOVED);
   api.post.mockRejectedValue(new Error("network"));
