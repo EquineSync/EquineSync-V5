@@ -31,6 +31,7 @@ from core.minor_communication import (
     message_guardian_minor_safeguarding_gate,
     message_minor_communication_gate,
     message_response_projection,
+    sender_echo,
 )
 from core.minor_safety import (
     audit_safe_guardian_minor_metadata,
@@ -250,7 +251,9 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         await message_notices.emit(db, doc, user, audience=audience)
     except Exception:
         logger.exception("message notice not queued for %s", doc["id"])
-    return message_response_projection(doc, viewer_id=user.get('id'))
+    # HLF-115: the sender's own response shows the addressee they chose; the stored row keeps the real one.
+    doc = sender_echo(dict(doc), doc, user.get("id"))
+    return message_response_projection(doc)
 
 
 async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict[str, Any]:

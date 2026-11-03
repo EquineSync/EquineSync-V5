@@ -37,7 +37,7 @@ def _u(uid: str, role: str, **extra) -> Dict[str, Any]:
 OLIVE = _u("olive", "horse_owner")
 OTTO = _u("otto", "horse_owner")
 PARENT = _u("pat", "parent")
-RIDER = _u("rider-acct", "rider")
+RIDER = _u("rider-acct", "rider", minor_status="adult", birthdate="1990-01-01")   # an adult (C47: no age reads as a minor)
 GROOM = _u("groom-1", "groom")
 TRAINER = _u("tr-1", "trainer")
 MANAGER = _u("mgr-1", "barn_manager")

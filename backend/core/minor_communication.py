@@ -74,6 +74,16 @@ _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
 }
 
 
+def sender_echo(out: Dict[str, Any], doc: Dict[str, Any], viewer_id: Optional[str]) -> Dict[str, Any]:
+    """HLF-115, scoped (C47 PR 1): only the sender sees the addressee they chose when delivery went to someone else
+    (a withheld guardian); management and the recipients see the real addressee."""
+    policy = (doc or {}).get("minor_recipient_policy")
+    if (isinstance(policy, dict) and policy.get("addressee_withheld") and policy.get("submitted_to_user_id")
+            and viewer_id and viewer_id == (doc or {}).get("from_user_id")):
+        out["to_user_id"] = policy["submitted_to_user_id"]
+    return out
+
+
 def message_response_projection(doc: Dict[str, Any], *, viewer_id: Optional[str] = None) -> Dict[str, Any]:
     """Project message rows to the legacy public shape.
 
@@ -82,13 +92,7 @@ def message_response_projection(doc: Dict[str, Any], *, viewer_id: Optional[str]
     """
     out = dict(doc or {})
     out.pop("_id", None)
-    policy = out.get("minor_recipient_policy")
-    if (isinstance(policy, dict) and policy.get("addressee_withheld") and policy.get("submitted_to_user_id")
-            and viewer_id and viewer_id == out.get("from_user_id")):
-        # HLF-115: the sender sees the addressee they chose; that it was
-        # delivered to someone else instead (a withheld guardian) stays internal.
-        # Everyone else (management, the recipients) sees the real addressee.
-        out["to_user_id"] = policy["submitted_to_user_id"]
+    sender_echo(out, doc, viewer_id)
     for key in _MESSAGE_RESPONSE_PRIVATE_FIELDS:
         out.pop(key, None)
     return out

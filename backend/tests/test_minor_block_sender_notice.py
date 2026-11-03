@@ -96,13 +96,12 @@ def test_staff_sender_is_told_which_student_has_no_birthdate_and_how_to_fix_it(m
 
 
 def test_a_non_staff_sender_gets_the_direction_but_no_student_names():
+    """Founder C47: a non-staff sender may not message a minor at all; the refusal names no student."""
     db = _aunt_also_guards_an_unknown_age_student(_db())
     r = _messages_client(db, AUNT).post("/api/messages", json=TEEN_MESSAGE)
     assert r.status_code == 403, r.text
-    notice = r.json()["detail"]["notice"]
-    assert notice["reason"] == "unknown_age" and "Barn Admin" in notice["how_to_resolve"]
-    assert "students" not in notice and "Pilot Minor" not in r.text
-    assert [n["user_id"] for n in db.notifications.rows] == ["aunt-1"]
+    assert r.json()["detail"]["code"] == "MINOR_MESSAGING_NOT_PERMITTED" and "hint" not in r.json()["detail"]
+    assert "students" not in r.json()["detail"] and "Pilot Minor" not in r.text
 
 
 def test_the_guardian_not_included_refusal_tells_the_sender_to_add_them():

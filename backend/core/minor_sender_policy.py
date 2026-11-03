@@ -62,7 +62,7 @@ async def role_here(db, barn_id: Optional[str], user: Dict[str, Any]) -> Optiona
 
 
 async def runs_training_program(db, barn_id: str, user_id: str) -> bool:
-    if await db[COLLECTION].find_one({"_id": _key(barn_id, user_id), "on": True}, {"_id": 1}):
+    if await getattr(db, COLLECTION).find_one({"_id": _key(barn_id, user_id), "on": True}, {"_id": 1}):
         return True
     return bool(await db.training_programs.find_one(
         {"barn_id": barn_id, "trainer_user_id": user_id, "status": "active"}, {"_id": 0, "id": 1}))

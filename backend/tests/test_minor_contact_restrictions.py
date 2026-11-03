@@ -166,7 +166,9 @@ def test_restricted_adults_message_is_refused_with_the_reason_code_and_audited(m
     assert blocked and blocked[-1]["metadata"]["reason"] == "guardian_contact_restriction"
     assert blocked[-1]["metadata"]["student_profile_id"] == "sp-teen" and blocked[-1]["metadata"]["scope"] == "adult"
     assert "body" not in blocked[-1]["metadata"] and "reason_text" not in blocked[-1]["metadata"]
-    # an unrestricted adult in the same barn still reaches the teen with the guardian copied
+    # an unrestricted adult in the same barn (C47: a barn admin who runs a training program) still reaches the
+    # teen with the guardian copied
+    db.training_program_runners.rows.append({"_id": "tpr:barn-1:admin-1", "barn_id": "barn-1", "user_id": "admin-1", "on": True})
     ok = _messages_client(db, ADMIN).post("/api/messages", json=TEEN_MESSAGE)
     assert ok.status_code == 200, ok.text
     assert db.messages.rows[0]["recipient_rule"] == "guardian_copy"
@@ -176,9 +178,14 @@ def test_organization_scope_covers_every_adult_in_the_barn_and_no_one_outside_it
     _capture(monkeypatch)
     db = _seed(_db())
     _restrict(db, scope="organization")
-    for adult in (TRAINER, ADMIN, {"id": "groom-9", "role": "groom", "barn_id": "barn-1", "full_name": "G"}):
+    # Founder C47: the barn admin runs a training program here; the groom may not message a minor at all, which
+    # is refused first (the sender, then the guardian rules), so it never reaches the stop-contact request.
+    db.training_program_runners.rows.append({"_id": "tpr:barn-1:admin-1", "barn_id": "barn-1", "user_id": "admin-1", "on": True})
+    for adult in (TRAINER, ADMIN):
         r = _messages_client(db, adult).post("/api/messages", json=TEEN_MESSAGE)
         assert r.status_code == 403 and r.json()["detail"]["scope"] == "organization", (adult["id"], r.text)
+    groom = _messages_client(db, {"id": "groom-9", "role": "groom", "barn_id": "barn-1", "full_name": "G"}).post("/api/messages", json=TEEN_MESSAGE)
+    assert groom.status_code == 403 and groom.json()["detail"]["code"] == "MINOR_MESSAGING_NOT_PERMITTED", groom.text
     assert db.messages.rows == []
     # an adult in another barn is outside the organization scope: the enforcement
     # function lets the resolved pair through (the BN5-C guardian gate, which is
@@ -198,8 +205,10 @@ def test_the_guardians_own_messages_and_a_group_audience_are_handled(monkeypatch
     _capture(monkeypatch)
     db = _seed(_db())
     _restrict(db, scope="organization")
+    # Founder C47: only a trainer, or management who runs a training program, messages a minor; their guardian
+    # does not do so through barn messaging (C49 Q3 strict).
     mine = _messages_client(db, AUNT).post("/api/messages", json={**TEEN_MESSAGE, "participant_user_ids": ["teen-1"]})
-    assert mine.status_code == 200, mine.text
+    assert mine.status_code == 403 and mine.json()["detail"]["code"] == "MINOR_MESSAGING_NOT_PERMITTED", mine.text
     # Group Messaging custom audience: the same refusal before the audience rule
     r = _backlog_client(db, TRAINER).post("/api/feature-modules/group-messaging/records", json={
         "data": {"title": "Barn news", "recipient_user_ids": ["teen-1"], "status": "draft"}})

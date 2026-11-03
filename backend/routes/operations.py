@@ -32,6 +32,7 @@ from core.minor_communication import (
     message_guardian_minor_safeguarding_gate,
     message_minor_communication_gate,
     message_response_projection,
+    sender_echo,
 )
 from core.minor_safety import (
     DECISION_ALLOW,
@@ -1741,7 +1742,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.minor_communication import with_minor_reader
         user = await with_minor_reader(db, user)   # founder C47: a minor reads only what names them
         rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
-        return message_corrections.annotate(user, rows, [message_response_projection(row, viewer_id=user.get('id')) for row in rows])
+        return message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
 
     @router.get("/messages/recipient-contexts")
     async def message_recipient_contexts(q: Optional[str] = None, user=Depends(get_current_user)):

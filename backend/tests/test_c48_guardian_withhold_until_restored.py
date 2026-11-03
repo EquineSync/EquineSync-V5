@@ -29,6 +29,8 @@ def _seed(db, client):
                             ("c48_teen", "rider", "Tina Teen")):
         db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": name, "role": role, "barn_id": BARN,
                              "email_verified": True, "account_status": "active", "role_status": "active"})
+    # Founder C47: the barn admin who messages the student runs a training program here.
+    db.training_program_runners.insert_one({"_id": f"tpr:{BARN}:c48_admin", "barn_id": BARN, "user_id": "c48_admin", "on": True, "version": 1})
     db.student_profiles.insert_one({"id": "stu_c48", "barn_id": BARN, "full_name": "Tina Teen", "birthdate": "2011-05-01",
                                     "minor_status": "minor_13_17", "user_id": "c48_teen", "linked_user_id": "c48_teen"})
     for gid in ("c48_pat", "c48_perry"):
@@ -259,4 +261,9 @@ def test_many_withholding_reports_never_drop_a_guardian_from_the_withheld_set(cl
                                          for i in range(60)])
     db.safeguarding_reports.insert_one({"id": "late", "barn_id": BARN, "student_profile_id": "stu_c48", "status": "closed",
                                         "outcome": "referred_externally", "guardian_notice_exception": True, "about_user_id": "c48_perry"})
-    assert _guardians_copied(client, db, 7) == set()        # both Pat (open report) and Perry (the 62nd row) withheld
+    # Both Pat (open report) and Perry (the 62nd row) are withheld, so the teen has no guardian left and (founder
+    # C47) is not reached alone: refused. Were Perry dropped by a cap, the message would send with Perry copied.
+    sent = client.post("/api/messages", headers=ADMIN, json={
+        "subject": "Lesson 7", "body": "Moved to 4pm", "to_user_id": "c48_teen", "student_profile_id": "stu_c48",
+        "guardian_user_ids": ["c48_pat", "c48_perry"], "visibility": "staff_only"})
+    assert sent.status_code == 422 and sent.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT", sent.text

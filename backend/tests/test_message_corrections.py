@@ -423,6 +423,12 @@ def test_an_acknowledgment_racing_a_correction_is_refused(on_mongo):
         class RacingDB:
             messages = Racing(db.messages)
 
+            def __getitem__(self, name):      # every other collection reads through (C47: minor readers)
+                return self.messages if name == "messages" else db[name]
+
+            def __getattr__(self, name):
+                return db[name]
+
         owner = next(u for u in seed["users"] if u["id"] == "owner-1")
         with pytest.raises(HTTPException) as refused:
             await provider_messaging.acknowledge_message(RacingDB(), owner, mid)

@@ -17,6 +17,8 @@ def no_audit_transport(monkeypatch):
 
 def world(actor=None):
     db = _DB(); actor = dict(actor or MANAGER)
+    # Founder C47: the manager who messages a minor's people here runs a training program in barn-1.
+    db.training_program_runners.rows = [{"_id": "tpr:barn-1:manager", "barn_id": "barn-1", "user_id": "manager", "on": True}]
     db.users.rows = [dict(MANAGER),
         {"id": "owner", "full_name": "Alex Owner", "role": "horse_owner", "barn_id": "barn-1", "email": "private@example.invalid"},
         {"id": "trainer", "full_name": "Tess Trainer", "role": "trainer", "barn_id": "barn-1"},

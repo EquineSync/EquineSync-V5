@@ -37,6 +37,9 @@ def world():
                                              user("far-owner", "horse_owner", barn="barn-b")]
     users = list({u["id"]: u for u in users}.values())
     return {
+        # Founder C47: the manager runs a training program here, so the minor rules apply as before; a manager
+        # without one reaches a minor's guardians instead (test_c47_minor_sender_policy).
+        "training_program_runners": [{"_id": f"tpr:{BARN}:mgr", "barn_id": BARN, "user_id": "mgr", "on": True, "version": 1}],
         "users": users,
         "account_memberships": [membership(uid) for uid in PEOPLE] + [membership("far-owner", "horse_owner", "barn-b")],
         "horses": [{"id": "h-1", "barn_id": BARN, "name": "Halo", "owner_id": "owner-1", "trainer_id": "trainer-1"},
@@ -108,7 +111,7 @@ def test_a_manager_reviews_every_current_client_with_the_minor_rules_applied_and
         # the suspended owner, the other barn's owner, the vet and staff are not clients.
         assert ids(body) == ["aunt-1", "mom-1", "owner-1", "owner-2", "teen-1"]
         # Both guardians are clients already, so no copy had to be added.
-        assert body["count"] == 5 and body["minor_rule"] == {"held": 1, "guardian_copies": 0}
+        assert body["count"] == 5 and body["minor_rule"] == {"held": 1, "guardian_copies": 0, "through_guardians": 0}
         assert body["channels"] == ["in_app"] and body["held_channels"] == ["email", "sms"]
         assert body["delivery"] == "not_sent" and body["recipients_visible_to_each_other"] is False
         assert len(body["review_token"]) == 64
@@ -123,7 +126,7 @@ def test_a_trainer_reaches_only_their_own_program_clients(on_mongo):
         # owner-1's horse is trained by trainer-1; teen-1 rides with them (aunt-1 copied);
         # owner-2 is not theirs, and the cancelled lesson does not make kid-1 a client.
         assert ids(body) == ["aunt-1", "owner-1", "teen-1"]
-        assert body["minor_rule"] == {"held": 0, "guardian_copies": 1}  # aunt-1 added as teen-1's guardian
+        assert body["minor_rule"] == {"held": 0, "guardian_copies": 1, "through_guardians": 0}  # aunt-1 added as teen-1's guardian
         r = await review(as_("trainer-1"), {"kind": "facility_clients"})
         assert r.status_code == 403
     on_mongo(scenario)
