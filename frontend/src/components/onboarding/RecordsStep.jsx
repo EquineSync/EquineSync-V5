@@ -108,6 +108,15 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
     // References are content-free; current scope is rechecked by the loader.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor.lastResult?.batch_id, editor.pendingAttempt?.request_id]);
+  // FF-05-R012: stop what this import has not started; rows already saved keep their results.
+  const cancelRest = async () => {
+    const active = resultsRef.current; const current = active.capture(); const generation = ++resultGeneration.current;
+    if (!active.lastResult?.batch_id || active.locked) return;
+    try {
+      const response = await api.post(`/onboarding/csv-results/${kind}/${active.lastResult.batch_id}/cancel`, {}, active.requestConfig);
+      if (current() && generation === resultGeneration.current) setRowResults(response.data);
+    } catch { if (current() && generation === resultGeneration.current) active.setError("The import could not be cancelled just now. Check its row results and try again."); }
+  };
   const restoreFile = async id => {
     const current = editor.capture(); const version = ++inputVersion.current;
     try { const file = await attachments.restore(id); const text = await file.text(); if (current() && version === inputVersion.current) changeText(text); }
@@ -131,9 +140,11 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
       </div>
 
       {(editor.lastResult || rowResults) && <div className="mb-3 rounded-lg border p-3" data-testid={`${kind}-csv-results`}>
-        <p>Import results: {(rowResults || editor.lastResult).created || 0} created · {(rowResults || editor.lastResult).skipped || 0} skipped · {(rowResults || editor.lastResult).held || 0} held · {(rowResults || editor.lastResult).errors || 0} invalid · {(rowResults || editor.lastResult).pending || 0} uncertain · {(rowResults || editor.lastResult).not_started || 0} not started</p>
+        <p>Import results: {(rowResults || editor.lastResult).created || 0} created · {(rowResults || editor.lastResult).skipped || 0} skipped · {(rowResults || editor.lastResult).held || 0} held · {(rowResults || editor.lastResult).errors || 0} invalid · {(rowResults || editor.lastResult).pending || 0} uncertain · {(rowResults || editor.lastResult).not_started || 0} not started{(rowResults || editor.lastResult).cancelled ? ` · ${(rowResults || editor.lastResult).cancelled} cancelled` : ""}</p>
+        {(rowResults || editor.lastResult).cancelled_at && <p className="text-sm" data-testid={`${kind}-csv-cancelled`}>The rest of this import was cancelled. Saved rows keep their results; cancelled rows were never started.</p>}
         <button type="button" className="btn-secondary" onClick={loadRowResults} disabled={editor.locked}>Check row results</button>
-        {editor.lastResult && !["held", "errors", "pending", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} onClick={async () => { if (await editor.startNewImport()) { resultGeneration.current += 1; setRowResults(null); setPreview(null); setCsvOpen(true); } }}>Start another import</button>}
+        {editor.lastResult?.batch_id && !(rowResults || editor.lastResult).cancelled_at && ["errors", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} data-testid={`${kind}-csv-cancel`} onClick={cancelRest}>Cancel the rest of this import</button>}
+        {editor.lastResult && ((rowResults || editor.lastResult).cancelled_at ? !((rowResults || editor.lastResult).pending > 0) : !["held", "errors", "pending", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0)) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} onClick={async () => { if (await editor.startNewImport()) { resultGeneration.current += 1; setRowResults(null); setPreview(null); setCsvOpen(true); } }}>Start another import</button>}
         <div className="max-h-40 overflow-auto">{rowResults?.rows?.map(row => <p key={row.index}>Row {(rowResults.source_indexes?.[row.index] ?? row.index) + 1}: {row.state.replace("_", " ")}{row.record_id ? " · record saved" : ""}{row.selected === false ? " · not selected" : ""}</p>)}</div>
         <p className="text-sm">Keep the original row order when correcting invalid rows. A new preview includes only invalid or untouched rows; successful, held and uncertain rows are excluded.</p>
       </div>}

@@ -192,3 +192,28 @@ test("FF-05-R003: the preview states where the rows go, the column mapping, who 
   expect(screen.getByTestId("riders-csv-effects")).toHaveTextContent(/held for guardian review/);
   expect(screen.getByTestId("riders-csv-constraints")).toHaveTextContent("no bulk undo");
 });
+
+test("FF-05-R012: the rest of an import can be cancelled; saved rows keep their results", async () => {
+  const horseRows = [{ name: "Aster" }, { name: "Birch" }];
+  api.post.mockResolvedValueOnce({ data: {
+    rows: horseRows, count: 2, source_version: "cancel-version", commit_allowed: true,
+    row_reviews: [{ status: "ready", display: "Aster" }, { status: "ready", display: "Birch" }],
+    review_summary: { ready: 2, warnings: 0, errors: 0, holds: 0 },
+  } }).mockResolvedValueOnce({ data: { state: "completed", result: { kind: "horses", batch_id: "cancel-batch", created: 1, not_started: 1, skipped: 0, errors: 0, held: 0 } } })
+    .mockResolvedValueOnce({ data: { kind: "horses", batch_id: "cancel-batch", created: 1, not_started: 0, cancelled: 1, skipped: 0, errors: 0, held: 0, pending: 0,
+                                     cancelled_at: "2026-11-03T12:00:00+00:00", rows: [{ index: 0, state: "created", record_id: "saved" }, { index: 1, state: "cancelled" }], source_indexes: [0, 1] } });
+  api.get.mockResolvedValue({ data: { created: 1, not_started: 1, skipped: 0, errors: 0, held: 0, pending: 0, rows: [
+    { index: 0, state: "created", selected: true, record_id: "saved" }, { index: 1, state: "not_started", selected: false },
+  ], source_indexes: [0, 1] } });
+  render(<CsvImportPanel kind="horses" defaultOpen />);
+  await userEvent.type(screen.getByTestId("horses-csv-text"), "name\nAster\nBirch\n");
+  await userEvent.click(screen.getByTestId("horses-csv-preview"));
+  await userEvent.click(await screen.findByTestId("horses-csv-select-1"));
+  await userEvent.click(screen.getByTestId("horses-csv-commit"));
+  await userEvent.click(await screen.findByTestId("horses-csv-cancel"));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/onboarding/csv-results/horses/cancel-batch/cancel", {}, expect.any(Object)));
+  expect(await screen.findByTestId("horses-csv-cancelled")).toHaveTextContent("never started");
+  expect(screen.getByTestId("horses-csv-results")).toHaveTextContent("1 cancelled");
+  expect(screen.queryByTestId("horses-csv-cancel")).not.toBeInTheDocument();
+  expect(screen.getByText("Start another import")).toBeInTheDocument();
+});
