@@ -141,3 +141,38 @@ def test_with_the_switches_off_the_answer_is_ignored(client, db):
     horse = add(client, "owner_o", facility_care_authority=True)
     assert horse.status_code == 200 and "facility_care_authority" not in horse.json()
     assert db.horse_facility_care_authority.count_documents({}) == 0
+
+
+def test_quick_add_carries_the_answer_and_a_bad_answer_is_rejected_before_the_receipt(client, db, on):
+    quick = lambda rid, body: client.post("/api/horses", headers={**h("owner_o"), "X-Editor-Request-ID": rid}, json=body)
+    bad = quick("req-bad00001", {"name": "Pip", "facility_care_authority": "maybe"})
+    assert bad.status_code == 422 and bad.json()["code"] == "quick_add_rejected"
+    made = quick("req-good0001", {"name": "Pip", "facility_care_authority": "false"})
+    assert made.status_code == 200
+    assert db.horse_facility_care_authority.find_one({})["granted"] is False
+
+
+def test_a_retry_of_a_quick_add_that_already_succeeded_replays_even_if_the_rule_changed(client, db, monkeypatch):
+    body = {"name": "Pip", "stall": "B4"}
+    first = client.post("/api/horses", headers={**h("owner_o"), "X-Editor-Request-ID": "req-retry001"}, json=body)
+    assert first.status_code == 200                                                     # switches off: allowed
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans,trainer_authority")
+    again = client.post("/api/horses", headers={**h("owner_o"), "X-Editor-Request-ID": "req-retry001"}, json=body)
+    assert again.status_code == 200 and again.json()["id"] == first.json()["id"]        # the original, not a refusal
+
+
+def test_the_onboarding_command_records_the_owners_answer(client, db, on):
+    body = {"request_id": "request-0009", "base_version": "new", "data": {"name": "Pip", "facility_care_authority": "true"}}
+    assert client.post("/api/onboarding/commands/horses", headers=h("owner_o"), json=body).json()["state"] == "completed"
+    assert db.horse_facility_care_authority.find_one({})["granted"] is True
+
+
+def test_the_answer_is_written_before_the_horse(client, db, on, monkeypatch):
+    from core import turnout_approvals
+
+    async def broken(*a, **k):
+        raise RuntimeError("authority store down")
+    monkeypatch.setattr(turnout_approvals, "record_new_horse_authority", broken)
+    with pytest.raises(RuntimeError):
+        add(client, "owner_o", facility_care_authority=False)
+    assert db.horses.count_documents({}) == 0                                           # no horse without its answer

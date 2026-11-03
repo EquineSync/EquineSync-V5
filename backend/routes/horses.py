@@ -13,7 +13,7 @@ from __future__ import annotations
 from core import care_editor_commands
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
@@ -63,7 +63,7 @@ class HorseIn(BaseModel):
     behavior_flags: Optional[List[str]] = []
     # C73 (founder 3 Nov, lead): an owner adding their horse answers whether the barn holds standing care authority
     # over its turnout time. No answer: the barn holds it by default and the owner is told once.
-    facility_care_authority: Optional[Any] = None
+    facility_care_authority: Optional[Union[bool, str]] = None
 
     @field_validator("turnout_schedule")
     @classmethod
@@ -221,10 +221,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         return await _for_reader(user, rows)
 
     async def _new_horse_turnout(request: Request, user=Depends(get_current_user)):
-        """C72/C73: refused before a Quick Add receipt is claimed, so a refusal releases the held input."""
+        """C72/C73: refused before a Quick Add receipt is claimed, so a refusal releases the held input. A retry of a
+        request that already has a receipt is left to the receipt guard (it replays or reports the original)."""
         from core import turnout_approvals
         if not turnout_approvals.enabled():
             return
+        request_id = request.headers.get("X-Editor-Request-ID")
+        if request_id and isinstance(user, dict) and user.get("id"):
+            from core.editor_commands import identity
+            from core.quick_add_commands import COLLECTION as QUICK_ADD_RECEIPTS
+            try:
+                seen = await db[QUICK_ADD_RECEIPTS].find_one(identity(user, "quick_add_horse", "create", request_id), {"_id": 1})
+            except Exception:
+                seen = None
+            if seen:
+                return
         try:
             raw = await request.json()
         except Exception:
@@ -267,11 +278,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         # Phase 4B-1: stamp the caller's barn at write time.
         stamp_barn(user, doc)
-        from core.quick_add_commands import insert_record as insert_quick_record
-        await insert_quick_record(db,"horses",doc)
+        # C73: the owner's answer is written before the horse, keyed by its new id, so a horse is never saved
+        # without the answer given with it (a Quick Add receipt reconciled from the horse never re-runs this).
         answer = turnout_approvals.authority_choice(choice) if turnout_approvals.enabled() else None
         if answer is not None:
             await turnout_approvals.record_new_horse_authority(db, doc["barn_id"], doc["id"], user, answer)
+        from core.quick_add_commands import insert_record as insert_quick_record
+        await insert_quick_record(db,"horses",doc)
         return clean(doc)
 
     @router.get("/horses/{horse_id}")
