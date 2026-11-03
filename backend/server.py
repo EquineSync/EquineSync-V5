@@ -80,6 +80,7 @@ from routes.care import build_router as build_care_router
 from routes.horses import build_router as build_horses_router
 from routes.leasee_grants import build_router as build_leasee_grants_router
 from routes.planned_rides import build_router as build_planned_rides_router
+from routes.show_approvals import build_router as build_show_approvals_router
 from routes.horse_ledger_grants import build_router as build_horse_ledger_grants_router
 from routes.operations import build_router as build_operations_router
 from routes.sync_conflicts import build_router as build_sync_conflicts_router
@@ -779,6 +780,11 @@ api_router.include_router(build_leasee_grants_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # FF-07-R002 slice R: a lessee's planned rides (dormant: HLC_FEATURES=planned_rides).
 api_router.include_router(build_planned_rides_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-07-R002 slice S: the owner's approval to take a leased horse to a show (dormant: HLC_FEATURES=show_approvals).
+api_router.include_router(build_show_approvals_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
