@@ -308,8 +308,9 @@ def compare(agreement: Dict[str, Any], number: int, *, today: Optional[str] = No
     with the agreed version, and one after an agreed renewal compares with that renewal. When nothing governs
     that day (a change taking effect on or before the agreed version's own start, which it would replace), it
     compares with the latest agreed version before it, so the other side sees what moves (lead, 2 Nov 2026).
-    Only versions numbered before it count, so a version already decided still compares with what it followed,
-    never with a later one agreed since."""
+    Only versions numbered before it count, so a version already decided is never compared with a later one
+    agreed since. (A decided version that superseded an earlier one can still read differently once that one's
+    start date has passed: the comparison date is today, not the day it was decided.)"""
     target = _find(agreement.get("versions"), "number", number, "Version")
     before = (date.fromisoformat(target["effective_from"]) - timedelta(days=1)).isoformat()
     others = {**agreement, "versions": [v for v in agreement.get("versions") or [] if v["number"] < number]}
