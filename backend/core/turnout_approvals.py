@@ -586,7 +586,7 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
     archived or merged horse. A horse with no one to tell is simply passed over until someone is linked. The marker
     records who was told; the notice's id is per person, so a retry or a second worker never repeats it. One bad
     horse record is counted as failed and the sweep goes on. No-op unless the switches are on and the default is
-    granted. At most `limit` horses' owners are told per sweep; the rest on the next. Returns counts."""
+    granted. At most `limit` horses are looked at per sweep; the rest on the next. Returns counts."""
     counts = {"told": 0, "no_owner": 0, "failed": 0}
     if not enabled() or not EXISTING_HORSES_START_GRANTED:
         return counts
@@ -597,7 +597,10 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
     recheck_after = (datetime.now(timezone.utc) - timedelta(hours=C73_RECHECK_HOURS)).isoformat()
     cursor = db.horses.find({"archived_at": {"$exists": False}, "lifecycle_state": {"$ne": "merged"}}, fields).sort("_id", 1)
 
+    looked = 0
+
     async def run(horses: List[Dict[str, Any]]) -> bool:
+        nonlocal looked
         keys = [{"barn_id": h.get("barn_id"), "horse_id": h.get("id")} for h in horses]
         chosen = {(r["barn_id"], r["horse_id"]) async for r in db[AUTHORITY].find({"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1})}
         told = {(r["barn_id"], r["horse_id"]): r async for r in db[C73_NOTICES].find(
@@ -607,8 +610,11 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
             if not all(key) or key in chosen:
                 continue
             marker = told.get(key) or {}
-            if (marker.get("checked_at") or "") > recheck_after:
+            if str(marker.get("checked_at") or "") > recheck_after:
                 continue  # looked at recently
+            looked += 1  # every horse looked at counts toward the limit, so a day's rechecks spread over sweeps
+            if looked > limit:
+                return False
             try:
                 people = await owner_side_recipients(db, key[0], horse)
                 new = [p for p in people if p not in set(marker.get("told_user_ids") or [])]
@@ -637,8 +643,6 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
                 counts["failed"] += 1
                 continue
             counts["told"] += 1
-            if counts["told"] >= limit:
-                return False
         return True
 
     batch: List[Dict[str, Any]] = []

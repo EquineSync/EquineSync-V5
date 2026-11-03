@@ -654,3 +654,25 @@ def test_c73_one_bad_horse_does_not_stop_the_sweep(client, db, on):
 def test_c73_horses_past_the_first_batch_are_told(client, db, on):
     db.horses.insert_many([{"id": f"h_b{i:03d}", "barn_id": BARN, "name": f"B{i}", "owner_id": "owner_o"} for i in range(205)])
     assert _sweep(db)["told"] == 206
+
+
+def test_c73_a_miss_on_a_horse_looked_at_before_is_retried_next_sweep(client, db, on, monkeypatch):
+    from core import turnout_approvals
+    db.horses.update_one({"id": "h_ace"}, {"$unset": {"owner_id": ""}})
+    _sweep(db)                                                                          # looked at: no one to tell
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "owner_o"}})
+    _age_markers(db)
+    real = turnout_approvals._notify
+
+    async def lost(db_, user_ids, **k):
+        return []
+    monkeypatch.setattr(turnout_approvals, "_notify", lost)
+    assert _sweep(db)["failed"] == 1
+    monkeypatch.setattr(turnout_approvals, "_notify", real)
+    assert _sweep(db)["told"] == 1                                                      # not held back for a day
+
+
+def test_c73_the_limit_bounds_horses_looked_at(client, db, on):
+    db.horses.insert_many([{"id": f"h_n{i}", "barn_id": BARN, "name": f"N{i}"} for i in range(3)])  # no one to tell
+    out = _sweep(db, limit=2)
+    assert out["told"] + out["no_owner"] == 2
