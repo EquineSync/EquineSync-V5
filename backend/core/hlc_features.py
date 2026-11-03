@@ -23,6 +23,8 @@ PASSPORT_PROJECTION = "passport_projection"
 LEASE_AGREEMENT_ACTIVATION = "lease_agreement_activation"
 # FF-07-R002 slice R: a lessee's planned rides on a leased horse (core/planned_rides.py).
 PLANNED_RIDES = "planned_rides"
+# FF-07-R002 slice S: the owner's approval to take a leased horse to a show (core/show_approvals.py).
+SHOW_APPROVALS = "show_approvals"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
