@@ -345,12 +345,12 @@ async def _tell_owners(db) -> Tuple[int, int]:
     return told, failed
 
 
-async def _finish_stopped_takes(db, *, apply: bool, seen: set) -> Tuple[int, int]:
+async def _finish_stopped_takes(db, *, apply: bool, seen: set) -> Tuple[int, set]:
     """A take whose horse write landed before its run stopped, finished even where the ledger copy has gone since (so
     the main pass did not meet it): the horse holds the journalled value and has been written since the take began.
     One whose horse has been written since with another value is settled ("left"), so a later write of the same value
     by the barn is never claimed as the migration's. Paths the main pass dealt with (seen) are skipped. Returns
-    (takes finished, horses)."""
+    (takes finished, their horses' ids)."""
     from core import horse_profile_writes
     finished, horses = 0, set()
     async for row in db[JOURNAL].find({"state": "taking"}, {"_id": 0}):
@@ -369,7 +369,7 @@ async def _finish_stopped_takes(db, *, apply: bool, seen: set) -> Tuple[int, int
         elif apply:
             await db[JOURNAL].update_one({"horse_id": row["horse_id"], "path": row["path"], "state": "taking"},
                                          {"$set": {"state": "left"}})
-    return finished, len(horses)
+    return finished, horses
 
 
 async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
@@ -391,6 +391,7 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
     from core import horse_profile_writes
     counts = {k: 0 for k in MIGRATION_COUNTS}
     seen: set = set()   # (horse, path) the main pass dealt with
+    taking_horses: set = set()
     paths = _copy_paths(HORSE_FIELDS.values())
     query = {"$or": [{p: {"$nin": [None, ""]}} for p in paths]}
     async for profile in db.horse_care_profiles.find(query, {"_id": 0, "horse_id": 1, "barn_id": 1,
@@ -409,13 +410,13 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
             stored = _value_at(profile, path)
             if _blank(stored):
                 continue
-            seen.add((horse["id"], path))
             field = HORSE_FIELDS[path]
             section, _, key = path.partition(".")
             value = _clean_copy(field, stored)
             if value is None:
                 counts["odd_value"] += 1
                 continue
+            seen.add((horse["id"], path))
             canonical = horse.get(field)
             here = _same_barn(horse, profile.get("barn_id"))
             moved = bool(horse.get("moved_at"))
@@ -464,10 +465,11 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
                    "copy_changed_after_take" if kind == "taken" else "changed_since_read"] += 1
             if kind == "taken" and not done.matched_count:
                 counts["taken"] += 1   # the horse took it; the newer copy is left for a re-run, which notes or drops it
-        counts["horses_with_a_take"] += 1 if took else 0
+        if took:
+            taking_horses.add(horse["id"])
     finished, horses = await _finish_stopped_takes(db, apply=apply, seen=seen)
     counts["taken"] += finished
-    counts["horses_with_a_take"] += horses
+    counts["horses_with_a_take"] = len(taking_horses | horses)
     if apply:
         counts["horses_told"], counts["notices_failed"] = await _tell_owners(db)
     return counts
