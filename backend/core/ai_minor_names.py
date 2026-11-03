@@ -142,7 +142,7 @@ def redactor(riders):
     before it is shortened, so a cut name cannot leave a fragment behind."""
     bounded, single, free, titled = set(), set(), set(), set()
     for rider in riders:
-        for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name")):
+        for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name"), *rider.get("other_names", ())):
             if isinstance(name, str) and name.strip():
                 pieces, parts = _name_pieces(name.strip())
                 titled.update(f for f in map(plain, parts) if f)
@@ -217,7 +217,56 @@ async def barn_minor_names(db, reader, max_riders=None):
                                              "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
                                              "age": 1, "birthdate": 1}).to_list((max_riders or MAX_RIDERS))
     adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
-    return [r for r in riders if r.get("id") not in adults]
+    minors = [r for r in riders if r.get("id") not in adults]
+    known = await _other_names(db, reader, minors)
+    for rider in minors:
+        rider["other_names"] = sorted(known.get(rider.get("student_profile_id"), ()))
+    return minors
+
+
+# Every other record that names a rider (lead, 3 Nov 2026): the student profile, the rider's own account and its
+# rider profile, and the name a guardian typed on their minor-rider intake. A guardian's typed name is withheld for
+# each of that guardian's riders here, since the intake does not say which one it means.
+_NAME_FIELDS = ("display_name", "full_name", "preferred_name", "name", "first_name", "nickname")
+
+
+def _names_in(row, fields=_NAME_FIELDS):
+    return {row[f].strip() for f in fields if isinstance(row.get(f), str) and row[f].strip()}
+
+
+async def _other_names(db, reader, minors):
+    """{student profile id: names} for the young riders' linked records. Nothing is read when no rider links one."""
+    from core.tenancy import barn_filter
+    sids = sorted({r["student_profile_id"] for r in minors if r.get("student_profile_id")})
+    if not sids:
+        return {}
+    names = {sid: set() for sid in sids}
+    fields = {"_id": 0, "id": 1, "linked_user_id": 1, **{f: 1 for f in _NAME_FIELDS}}
+    accounts = {}
+    for student in await db.student_profiles.find(barn_filter(reader, {"id": {"$in": sids}}), fields).to_list(None):
+        names[student["id"]] |= _names_in(student)
+        if student.get("linked_user_id"):
+            accounts.setdefault(student["linked_user_id"], set()).add(student["id"])
+    if accounts:
+        for user in await db.users.find({"id": {"$in": sorted(accounts)}}, fields).to_list(None):
+            for sid in accounts[user["id"]]:
+                names[sid] |= _names_in(user)
+        for profile in await db.rider_profiles.find({"user_id": {"$in": sorted(accounts)}},
+                                                    {"_id": 0, "user_id": 1, "preferred_name": 1}).to_list(None):
+            for sid in accounts[profile["user_id"]]:
+                names[sid] |= _names_in(profile, ("preferred_name",))
+    guardians = {}
+    for link in await db.guardian_links.find({"student_profile_id": {"$in": sids}},
+                                             {"_id": 0, "guardian_user_id": 1, "student_profile_id": 1}).to_list(None):
+        if link.get("guardian_user_id"):
+            guardians.setdefault(link["guardian_user_id"], set()).add(link["student_profile_id"])
+    if guardians:
+        for intake in await db.guardian_minor_rider_profiles.find({"guardian_user_id": {"$in": sorted(guardians)}},
+                                                                  {"_id": 0, "guardian_user_id": 1,
+                                                                   "minor_display_name": 1}).to_list(None):
+            for sid in guardians[intake["guardian_user_id"]]:
+                names[sid] |= _names_in(intake, ("minor_display_name",))
+    return names
 
 
 async def redact_intake(db, reader, value, limit=INTAKE_MAX):
