@@ -310,7 +310,7 @@ async def _record_take(db, horse: Mapping[str, Any], path: str) -> None:
                                  {"$set": {"state": "taken", "taken_at": _now()}})
 
 
-async def _tell_owners(db) -> int:
+async def _tell_owners(db) -> Tuple[int, int]:
     """One notice per horse for every take not yet told, from the journal, so a run that stopped part-way still tells
     the owner side on the next one; the notice id is per horse, so nobody is told twice."""
     from core import turnout_approvals
@@ -391,11 +391,14 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
             moved = bool(horse.get("moved_at"))
             row = journal.get(path) or {}
             state = row.get("state")
-            # A run stopped after its horse write: the horse holds the value that run took.
+            # A run stopped after its horse write: the horse holds the value that run took. One stopped before it may
+            # take again only while nothing has written the horse since (a clear made meanwhile stands).
             finishing = state == "taking" and not _blank(canonical) and canonical == row.get("value")
+            untouched = state == "taking" and (horse.get(horse_profile_writes.VERSION_FIELD) or 0) <= \
+                (row.get("version_before") or 0)
             kind = ("other_barn" if not here else
-                    "taken" if finishing or (_blank(canonical) and state in (None, "taking") and not moved) else
-                    "dealt_with_before" if _blank(canonical) and state not in (None, "taking") else
+                    "taken" if finishing or (_blank(canonical) and not moved and (state is None or untouched)) else
+                    "dealt_with_before" if _blank(canonical) and state is not None else
                     "moved_noted" if moved and (_blank(canonical) or canonical != value) else
                     "same" if canonical == value else "noted")
             if not apply:
@@ -404,9 +407,10 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
                 continue
             entry = {"horse_id": horse["id"], "path": path}
             if kind == "taken" and not finishing:
-                await db[JOURNAL].update_one(entry, {"$setOnInsert": {**entry, "barn_id": horse["barn_id"],
-                                                                      "state": "taking", "created_at": _now()},
-                                                     "$set": {"value": value}}, upsert=True)
+                await db[JOURNAL].update_one(entry, {"$setOnInsert": {
+                    **entry, "barn_id": horse["barn_id"], "state": "taking", "created_at": _now(),
+                    "version_before": horse.get(horse_profile_writes.VERSION_FIELD) or 0}, "$set": {"value": value}},
+                    upsert=True)
                 done = await db.horses.update_one(
                     {"id": horse["id"], "barn_id": horse["barn_id"], "$or": [{field: None}, {field: ""}]},
                     {"$set": {field: value, "updated_at": _now()}, "$inc": {horse_profile_writes.VERSION_FIELD: 1}})
@@ -422,7 +426,8 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
                                                                       "created_at": _now()},
                                                      "$set": {"state": kind}}, upsert=True)
             change: Dict[str, Any] = {"$unset": {path: ""}}
-            if kind in ("noted", "moved_noted", "dealt_with_before"):
+            # Finishing a stopped take over a copy saved since: the horse keeps what was taken, the newer copy is noted.
+            if kind in ("noted", "moved_noted", "dealt_with_before") or (finishing and value != row.get("value")):
                 change["$set"] = {f"{section}.{LEDGER_HAD}.{key}": stored}
             done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], path: stored}, change)
             counts[kind if done.matched_count else

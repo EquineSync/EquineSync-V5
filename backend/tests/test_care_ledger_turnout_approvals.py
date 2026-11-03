@@ -404,6 +404,40 @@ def test_a_take_whose_horse_field_changed_after_a_stop_is_settled_and_never_take
     assert migrate(client)["taken"] == 0 and horse(db)["stall"] is None
 
 
+def test_finishing_a_stopped_take_keeps_a_copy_saved_since_as_the_note(client, db, on, monkeypatch):
+    real = clt._record_take
+
+    async def stop(*a, **kw):
+        raise RuntimeError("connection lost")
+    monkeypatch.setattr(clt, "_record_take", stop)
+    with pytest.raises(RuntimeError):
+        migrate(client)
+    monkeypatch.setattr(clt, "_record_take", real)
+    db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$set": {"stall_bedding.stall_number": "B7"}})   # saved since
+    counts = migrate(client)
+    assert counts["taken"] == 1 and horse(db)["stall"] == "A1" and len(take_audits(db)) == 1
+    assert ledger(db)["stall_bedding"]["ledger_had"] == {"stall_number": "B7"}
+
+
+def test_a_clear_made_after_a_stopped_take_stands(client, db, on):
+    # What a stopped run leaves: the take journalled at horse version 0 (the horse write may or may not have landed),
+    # then the stall cleared on the horse page (version 1). The next run must not fill the field the barn cleared.
+    db[clt.JOURNAL].insert_one({"horse_id": "h_ace", "path": "stall_bedding.stall_number", "barn_id": BARN,
+                                "state": "taking", "value": "A1", "version_before": 0})
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": None, "profile_version": 1}})
+    counts = migrate(client)
+    assert counts["taken"] == 0 and counts["dealt_with_before"] == 1 and horse(db)["stall"] is None
+    assert ledger(db)["stall_bedding"]["ledger_had"] == {"stall_number": "A1"} and owner_notices(db) == []
+    assert db[clt.JOURNAL].find_one({"path": "stall_bedding.stall_number"})["state"] == "dealt_with_before"
+
+
+def test_a_take_stopped_before_its_horse_write_is_taken_by_the_next_run(client, db, on):
+    db[clt.JOURNAL].insert_one({"horse_id": "h_ace", "path": "stall_bedding.stall_number", "barn_id": BARN,
+                                "state": "taking", "value": "A1", "version_before": 0})
+    counts = migrate(client)
+    assert counts["taken"] == 1 and horse(db)["stall"] == "A1" and len(owner_notices(db)) == 1
+
+
 def test_a_copy_changed_between_the_take_and_its_drop_is_counted_and_left(client, db, on, monkeypatch):
     real = clt._record_take
 
