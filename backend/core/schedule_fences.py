@@ -30,10 +30,12 @@ Subjects = List[Tuple[str, str]]
 
 
 def lesson_subjects(doc: Dict[str, Any]) -> Subjects:
-    """(fence collection, id) for a lesson's rider, horse and trainer. The trainer's fence serialises two bookings
-    for one trainer, so an approval's overlap check cannot be raced."""
-    subjects = [("riders", doc.get("rider_id")), ("horses", doc.get("horse_id")),
-                ("trainers", doc.get("trainer_id") or doc.get("trainer_user_id"))]
+    """(fence collection, id) for the rider, horse and trainer a lesson uses (a substitute in place of the original,
+    as the overlap read takes them). The trainer's fence serialises two bookings for one trainer, so an approval's
+    overlap check cannot be raced."""
+    subjects = [("riders", doc.get("substitute_rider_id") or doc.get("rider_id")),
+                ("horses", doc.get("substitute_horse_id") or doc.get("horse_id")),
+                ("trainers", doc.get("substitute_trainer_id") or doc.get("trainer_id") or doc.get("trainer_user_id"))]
     return [(collection, subject_id) for collection, subject_id in subjects if subject_id]
 
 

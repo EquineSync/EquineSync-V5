@@ -140,7 +140,7 @@ def test_a_substitution_is_asked_of_the_rider_and_horse_who_ride(client, db):
     on_free = ok(_book(client, rider="r_b", horse="h_free"))
     _refused(_substitute(client, on_free["id"], substitute_horse_id="h_lease"), "rider_not_allowed_by_lease")
     assert db.lessons.find_one({"id": on_free["id"]}).get("substitute_horse_id") is None
-    on_lease = ok(_book(client))
+    on_lease = ok(_book(client, start=_day(6).isoformat()))   # another day: the horse is not busy at on_free's time
     _refused(_substitute(client, on_lease["id"], substitute_rider_id="r_b"), "rider_not_allowed_by_lease")
     assert db.lessons.find_one({"id": on_lease["id"]}).get("substitute_rider_id") is None
     ok(_substitute(client, on_free["id"], substitute_horse_id="h_lease", substitute_rider_id="r_a"))   # the lessee may

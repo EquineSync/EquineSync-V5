@@ -788,6 +788,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                            metadata={"attendance": attendance, "actual_horse_id": actual_horse_id, "correction": is_correction})
         return _lesson_actuals_view(await db.lessons.find_one({"id": lesson["id"], "barn_id": lesson["barn_id"]}, {"_id": 0}))
 
+    async def _lesson_over(doc) -> bool:
+        """The lesson has ended (its start plus its length is past): a record of what happened, which an overlap only
+        warns of. A start that cannot be read is never over."""
+        from core import lesson_leases
+        at = await lesson_leases.start_at(db, doc.get("start_time"), doc.get("barn_id"))
+        return at is not None and at + timedelta(minutes=doc.get("duration_min") or 60) <= datetime.now(timezone.utc)
+
     def _busy_wording(entry):
         """What the subject is already booked for, by kind (schedule_participant_availability.KIND), naming no one."""
         kinds = {"lesson": "a lesson", "training_session": "a training session", "planned_ride": "a planned ride"}
@@ -826,10 +833,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # warns of its other overlaps. The ride's rider, time and note are never given. A lesson already over is a
         # record of what happened, so it only warns; one still running could overlap a ride still to come.
         ridden = [entry for entry in busy if entry["subject"] == "horse" and "planned_ride" in entry.get("with", [])]
-        from core import lesson_leases
-        at = await lesson_leases.start_at(db, doc.get("start_time"), doc.get("barn_id")) if ridden else None
-        over = at is not None and at + timedelta(minutes=doc.get("duration_min") or 60) <= datetime.now(timezone.utc)
-        if ridden and not over:
+        if ridden and not await _lesson_over(doc):
             raise HTTPException(409, {"code": "horse_busy", "with": ["planned_ride"],
                                       "message": "The horse has a planned ride at this time. Choose another time or horse."})
         await insert_quick_record(db,"lessons",doc,session=session)
@@ -839,6 +843,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """A lesson insert in its own snapshot transaction (_insert_lesson_in_session). ``also(session, doc)``, when
         given, is the caller's own write in that same transaction (an approved lesson request settling, slice 3b): a
         refusal there leaves no lesson. Returns (the lesson's overlaps, what ``also`` returns)."""
+        from core import schedule_fences
+
+        async def apply(session):
+            overlaps = await _insert_lesson_in_session(user, doc, session, refuse_overlaps=refuse_overlaps)
+            return overlaps, (await also(session, doc) if also else None)
+
+        return await _lesson_transaction(user, schedule_fences.lesson_subjects(doc), apply,
+                                         unconfirmed="Lesson not confirmed. Refresh the lessons list before booking it again.")
+
+    async def _lesson_transaction(user, subjects, apply, *, unconfirmed):
+        """``apply(session)`` in one snapshot transaction on these subjects' fences (core/schedule_fences), seeded here
+        and bumped by ``apply``. A transaction that cannot be confirmed is 503 ``unconfirmed``."""
         from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
@@ -852,17 +868,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     if error.code != 48:
                         raise
             from core import schedule_fences
-            await schedule_fences.prepare_subject_fences(db, user, schedule_fences.lesson_subjects(doc))
-
-            async def apply(session):
-                overlaps = await _insert_lesson_in_session(user, doc, session, refuse_overlaps=refuse_overlaps)
-                return overlaps, (await also(session, doc) if also else None)
-
+            await schedule_fences.prepare_subject_fences(db, user, subjects)
             async with await db.client.start_session() as session:
                 return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
                                                       write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
         except PyMongoError:
-            raise HTTPException(503, "Lesson not confirmed. Refresh the lessons list before booking it again.") from None
+            raise HTTPException(503, unconfirmed) from None
 
     async def _book_lesson(fields: Dict[str, Any], request: Request, user, also):
         """FF-15-R010 slice 3b: book a lesson from ``fields`` (a POST /lessons body) on create_lesson's own checks and
@@ -1163,30 +1174,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Lesson not found")
         from core.finance_editor_commands import assert_source_record
         assert_source_record("lessons", existing)
-        if existing.get("cancelled") or existing.get("status") == "cancelled":
-            raise HTTPException(409, "Cancelled lessons cannot be substituted")
-        substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
-        substitute_rider = await _require_same_barn_rider(user, body.substitute_rider_id)
-        substitute_trainer = (
-            await _require_same_barn_trainer(db, user, body.substitute_trainer_id)
-            if body.substitute_trainer_id else None
-        )
-        # A substitution is a new participation decision. The original
-        # rider's guardian evidence cannot authorize a replacement minor;
-        # later horse/trainer changes must also recheck a retained substitute.
-        effective_rider_id = (body.substitute_rider_id or existing.get("substitute_rider_id")
-                              or existing.get("rider_id"))
-        effective_rider = substitute_rider or await _require_same_barn_rider(user, effective_rider_id)
-        if not effective_rider:
-            raise HTTPException(409, "The current lesson participant needs review before substitution.")
-        effective_horse_id = (body.substitute_horse_id or existing.get("substitute_horse_id")
-                              or existing.get("horse_id"))
-        effective_horse = substitute_horse or await _require_same_barn_horse(user, effective_horse_id)
-        await _enforce_safety_stop(user=user, horse=effective_horse, rider=effective_rider)
-        if body.substitute_rider_id or body.substitute_horse_id:  # C68: a new rider or horse is asked of the lease
-            from core import lesson_leases
-            await lesson_leases.check(db, rider=effective_rider, horse_id=(effective_horse or {}).get("id"),
-                                      start_time=existing.get("start_time"))
+        plan = await _substitution_plan(user, existing, body)
+        effective_rider, effective_rider_id = plan["rider"], plan["rider"]["id"]
         students = await _students_for_subjects(
             user=user,
             student_profile_id=(existing.get("student_profile_id")
@@ -1217,28 +1206,36 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "substitution_guardian_guard_scope_reference": guard_scope,
             "substitution_guardian_guard_policy_version": "lesson-ready-v1",
             "substitution_guardian_guard_state_token": gate.get("state_token"),
+            **plan["fields"],
         }
-        if substitute_trainer:
-            updates["substitute_trainer_id"] = substitute_trainer["id"]
-            updates["substitute_trainer_name"] = substitute_trainer.get("full_name") or substitute_trainer.get("email")
-        if substitute_horse:
-            updates["substitute_horse_id"] = substitute_horse["id"]
-            updates["substitute_horse_name"] = substitute_horse.get("name")
-        if substitute_rider:
-            updates["substitute_rider_id"] = substitute_rider["id"]
-            updates["substitute_rider_name"] = substitute_rider.get("full_name")
         # Bind the actual replacement snapshot as well as its timestamp;
         # clock precision alone cannot distinguish concurrent substitutions.
         source_fields = ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min",
                          "rider_id", "horse_id", "trainer_id", "substitution_state", "substitute_rider_id",
                          "substitute_horse_id", "substitute_trainer_id", "substitution_reason", "substituted_at",
                          "substituted_by_user_id", "substitution_guardian_guard_state_token")
-        changed = await db.lessons.update_one(
-            {**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in source_fields}},
-            proven_update({"$set": updates}),
-        )
-        if changed.matched_count != 1:
-            raise HTTPException(409, "This session changed. Review the current record before another action.")
+        from core import schedule_fences
+
+        async def apply(session):
+            # As a booking: the subjects' fences, then the stop and overlap checks and the write in one snapshot
+            # transaction, so a stop or a booking made meanwhile on the new horse or rider is seen, never raced.
+            await schedule_fences.bump_subject_fences(db, user, plan["subjects"], session)
+            stopped = await db.safety_stops.find_one(
+                barn_filter(user, {"subject_id": {"$in": [plan["rider"]["id"], *([plan["horse"]["id"]] if plan["horse"] else [])]},
+                                   "status": {"$in": SAFETY_STOP_ACTIVE}}), {"_id": 0, "id": 1}, session=session)
+            if stopped:
+                raise HTTPException(409, "Safety Stop blocks lesson/training participation")
+            overlaps = await _refuse_substitution_overlaps(user, existing, plan, session)
+            changed = await db.lessons.update_one(
+                {**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in source_fields}},
+                proven_update({"$set": updates}), session=session,
+            )
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            return overlaps
+
+        overlaps = await _lesson_transaction(user, plan["subjects"], apply,
+                                             unconfirmed="Substitution not confirmed. Refresh the lesson before trying again.")
         await _record_lesson_training_event(
             "lessons",
             lesson_id,
@@ -1251,9 +1248,70 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "substitute_rider_id": body.substitute_rider_id,
             },
         )
-        return clean(await db.lessons.find_one(scope, {"_id": 0}))
+        lesson = clean(await db.lessons.find_one(scope, {"_id": 0}))
+        return {**lesson, "overlaps": overlaps} if overlaps else lesson
 
-    @router.post("/lessons/{lesson_id}/complete", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def _substitution_plan(user, existing, body) -> Dict[str, Any]:
+        """A substitution's own checks, which write nothing: the replacement records, a safety stop, the lease (C68)
+        and, on a new horse or rider, its overlaps. The Lessons screen's command runs them before it is accepted
+        (core/lesson_substitution_guard.py), so a refused substitution is a rejected command, never one left pending;
+        the route runs them again, and the overlaps once more inside its transaction. The guardian gate, which
+        records its decision, runs only in the route."""
+        if existing.get("cancelled") or existing.get("status") == "cancelled":
+            raise HTTPException(409, "Cancelled lessons cannot be substituted")
+        substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
+        substitute_rider = await _require_same_barn_rider(user, body.substitute_rider_id)
+        substitute_trainer = (
+            await _require_same_barn_trainer(db, user, body.substitute_trainer_id)
+            if body.substitute_trainer_id else None
+        )
+        # A substitution is a new participation decision. The original
+        # rider's guardian evidence cannot authorize a replacement minor;
+        # later horse/trainer changes must also recheck a retained substitute.
+        effective_rider_id = (body.substitute_rider_id or existing.get("substitute_rider_id")
+                              or existing.get("rider_id"))
+        effective_rider = substitute_rider or await _require_same_barn_rider(user, effective_rider_id)
+        if not effective_rider:
+            raise HTTPException(409, "The current lesson participant needs review before substitution.")
+        effective_horse_id = (body.substitute_horse_id or existing.get("substitute_horse_id")
+                              or existing.get("horse_id"))
+        effective_horse = substitute_horse or await _require_same_barn_horse(user, effective_horse_id)
+        await _enforce_safety_stop(user=user, horse=effective_horse, rider=effective_rider)
+        if body.substitute_rider_id or body.substitute_horse_id:  # C68: a new rider or horse is asked of the lease
+            from core import lesson_leases
+            await lesson_leases.check(db, rider=effective_rider, horse_id=(effective_horse or {}).get("id"),
+                                      start_time=existing.get("start_time"))
+        fields: Dict[str, Any] = {}
+        if substitute_trainer:
+            fields["substitute_trainer_id"] = substitute_trainer["id"]
+            fields["substitute_trainer_name"] = substitute_trainer.get("full_name") or substitute_trainer.get("email")
+        if substitute_horse:
+            fields["substitute_horse_id"] = substitute_horse["id"]
+            fields["substitute_horse_name"] = substitute_horse.get("name")
+        if substitute_rider:
+            fields["substitute_rider_id"] = substitute_rider["id"]
+            fields["substitute_rider_name"] = substitute_rider.get("full_name")
+        from core import schedule_fences
+        plan = {"rider": effective_rider, "horse": effective_horse, "fields": fields,
+                "changed": [s for s, given in (("horse", body.substitute_horse_id), ("rider", body.substitute_rider_id)) if given],
+                "subjects": schedule_fences.lesson_subjects({**existing, **fields})}
+        await _refuse_substitution_overlaps(user, existing, plan, None)
+        return plan
+
+    async def _refuse_substitution_overlaps(user, existing, plan, session):
+        """Lead ruling 3 Nov: a new horse or rider already booked then (a lesson, a training session or a lessee's
+        planned ride) refuses the substitution, as a move to that time would be (409 horse_busy / rider_busy, the
+        kinds only). Other overlaps, and a lesson already over, only warn. Returns the overlaps."""
+        from core import schedule_fences
+        doc = {**existing, **plan["fields"]}
+        overlaps = await schedule_fences.lesson_overlaps(db, user, doc, session)
+        busy = [entry for entry in overlaps if entry["state"] == "recorded_conflict" and entry["subject"] in plan["changed"]]
+        if busy and not await _lesson_over(doc):
+            raise HTTPException(409, {"code": f"{busy[0]['subject']}_busy", "with": busy[0].get("with", []),
+                                      "message": f"{_busy_wording(busy[0])} Choose another {busy[0]['subject']}."})
+        return overlaps
+
+    @router.post("/lessons/{lesson_id}/complete",dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def complete_lesson(lesson_id: str, body: LessonCompleteIn, request: Request, user=Depends(get_current_user)):
         """Mark a lesson delivered and, if the rider has an active trainer
         package purchase with this same trainer, decrement one lesson credit
@@ -1455,6 +1513,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     from core import lesson_reschedule_guard
     lesson_reschedule_guard.attach(router, _reschedule_conflicts, _reschedule_in_scope)
+    from core import lesson_substitution_guard
+    lesson_substitution_guard.attach(router, _substitution_plan, _reschedule_in_scope)
 
     async def _move_lesson(scope, existing, *, start_time, duration_min, reason, user, request, provenance=None):
         """The one lesson move: compare-and-set on the lesson as read, the time kept in
