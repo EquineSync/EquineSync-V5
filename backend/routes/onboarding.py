@@ -36,16 +36,6 @@ from core import csv_import_receipts as csv_receipts
 from core.inventory_stock import confirmed_quantity, inventory_read_projection
 
 
-# Founder C66 (b): a horse that has left the barn's care is not an owner to-do. The same tests the turnout plans use
-# (archived, merged into another profile) plus a recorded death and an archived or inactive status.
-OWNER_STILL_HERE_FIELDS = ("archived_at", "lifecycle_state", "life_status", "status")
-
-
-def horse_still_here(horse: Dict[str, Any]) -> bool:
-    return not horse.get("archived_at") and horse.get("lifecycle_state") != "merged" \
-        and horse.get("life_status") != "deceased" and (horse.get("status") or "active") not in ("archived", "inactive")
-
-
 ONBOARDING_STEPS: List[Dict[str, Any]] = [
     {"id": "barn", "label": "Barn Profile", "required": True},
     {"id": "locations", "label": "Locations", "required": True},
@@ -350,16 +340,6 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             out["reason"] = reason
         return out
 
-    async def _owner_needed(barn_id: str) -> List[Dict[str, Any]]:
-        from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
-        projection = {"_id": 0, "id": 1, "name": 1, **{f: 1 for f in OWNER_STILL_HERE_FIELDS},
-                      **{f: 1 for f in OWNER_FIELDS + OWNER_LIST_FIELDS}}
-        rows = await db.horses.find({"barn_id": barn_id}, projection).to_list(2000)
-        found = [{"horse_id": h.get("id"), "name": h.get("name"), "reason": "No owner is set for this horse."}
-                 for h in rows if h.get("id") and horse_still_here(h)
-                 and not any(h.get(f) for f in OWNER_FIELDS) and not any(h.get(f) for f in OWNER_LIST_FIELDS)]
-        return sorted(found, key=lambda h: str(h.get("name") or "").lower())
-
     async def _build_readiness(user) -> Dict[str, Any]:
         progress = await _ensure_progress(user)
         barn_id = resolve_barn_id(user)
@@ -390,7 +370,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         pending_approvals = [{"kind": "staff_invite", "step_id": "staff", "id": i.get("id"), "email": i.get("email"),
                               "role": i.get("role"), "since": i.get("created_at"),
                               "reason": "Invited; counts once they accept."} for i in pending_invites]
-        owner_needed = await _owner_needed(barn_id)
+        from core.horse_owner_needed import owner_needed as _owner_needed   # founder C66 (b), fenced read
+        owner_needed = await _owner_needed(db, user)
 
         required_statuses = {
             "barn": "complete" if (barn and (barn.get("name") or "").strip()) else "blocked",
@@ -482,7 +463,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         doc["percent"] = round(100 * completed / len(ONBOARDING_STEPS))
         if _actor_role(user) in BN16B_SETUP_ACCESS_ROLES:
             # Founder C66 (b): the dashboard's setup card shows management the horses still without an owner.
-            doc["owner_needed"] = await _owner_needed(resolve_barn_id(user))
+            from core.horse_owner_needed import owner_needed as _owner_needed
+            doc["owner_needed"] = await _owner_needed(db, user)
         return doc
 
     async def _derived_complete(user, step_id: str) -> bool:
