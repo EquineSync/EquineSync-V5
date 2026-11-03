@@ -76,9 +76,9 @@ def window(start_time: Any, duration_min: Any, zone) -> Optional[Dict[str, str]]
         start = datetime.fromisoformat(str(start_time).replace("Z", "+00:00"))
     except (TypeError, ValueError):
         return None
-    start = start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
     minutes = duration_min if type(duration_min) is int and duration_min > 0 else 60
     try:
+        start = start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
         start_at = start.astimezone(timezone.utc)
         end_at = start_at + timedelta(minutes=minutes)
         last_moment = (end_at - timedelta(microseconds=1)).astimezone(zone)
