@@ -126,8 +126,23 @@ async def _owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: 
 
 async def _acting_owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> None:
     """Care's rule for acting for the horse: the owner side, never a minor's own account (their guardian acts)."""
-    from core import care_item_instructions as ci
-    await ci._require_owner_side(db, user, horse, barn_id)
+    if not await _owner_side(db, user, horse, barn_id):
+        raise HTTPException(403, "Only the horse's owner or guardian can do this.")
+    from core.minor_communication import resolve_minor_recipients
+    if await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]]):
+        raise HTTPException(403, "A minor owner's guardian gives or withdraws a trainer's permission.")
+
+
+async def _live_grant(db, barn_id: str, horse: Dict[str, Any], trainer_id: str, kind: str) -> Dict[str, Any] | None:
+    """The live grant for this horse, trainer and kind, if its granter still speaks for the horse. A row whose granter
+    no longer does (a sale, a lapsed guardian link) is retired here, so the new owner side can grant afresh."""
+    live = await db[GRANTS].find_one({"barn_id": barn_id, "horse_id": horse["id"], "trainer_user_id": trainer_id,
+                                      "kind": kind, "active": True}, {"_id": 0})
+    if live and not await _owner_side(db, {"id": live.get("granted_by_user_id")}, horse, barn_id):
+        await db[GRANTS].update_one({"id": live["id"], "active": True}, {"$set": {
+            "active": False, "revoked_at": _now(), "revoked_by_user_id": None, "lapsed": "granter_no_longer_owner_side"}})
+        return None
+    return live
 
 
 async def _current_trainer(db, barn_id: str, trainer_id: Any) -> Dict[str, Any]:
@@ -173,8 +188,7 @@ async def grant(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dic
     if trainer["id"] == user.get("id"):
         raise HTTPException(422, "A trainer who owns the horse needs no grant.")
     await ensure_indexes(db)
-    live = await db[GRANTS].find_one({"barn_id": barn_id, "horse_id": horse["id"], "trainer_user_id": trainer["id"],
-                                      "kind": kind, "active": True}, {"_id": 0})
+    live = await _live_grant(db, barn_id, horse, trainer["id"], kind)
     if live:
         return {**_view(live), "replayed": True}
     row = {"id": f"tag_{uuid.uuid4().hex}", "barn_id": barn_id, "horse_id": horse["id"], "trainer_user_id": trainer["id"],
@@ -184,9 +198,8 @@ async def grant(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dic
     try:
         await db[GRANTS].insert_one(dict(row))
     except DuplicateKeyError:  # a concurrent grant of the same thing landed first
-        live = await db[GRANTS].find_one({"barn_id": barn_id, "horse_id": horse["id"], "trainer_user_id": trainer["id"],
-                                          "kind": kind, "active": True}, {"_id": 0})
-        if not live:  # and was revoked again before this read
+        live = await _live_grant(db, barn_id, horse, trainer["id"], kind)
+        if not live:  # and was revoked again before this read, or its granter no longer speaks for the horse
             raise HTTPException(409, "This grant changed at the same time. Try again.")
         return {**_view(live), "replayed": True}
     return {**_view(row), "replayed": False}

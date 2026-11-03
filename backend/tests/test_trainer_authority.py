@@ -184,6 +184,17 @@ def test_a_grant_lapses_when_its_granter_no_longer_owns_the_horse(client, db, on
     grant(client)
     db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "buyer_b"}})          # sold
     assert _run(db, _turnout) is False
+    made = grant(client, user="buyer_b")                                               # the new owner grants afresh
+    assert made.status_code == 200 and made.json()["replayed"] is False and _run(db, _turnout) is True
+    assert db.trainer_horse_grants.count_documents({"horse_id": "h_ace", "active": True}) == 1
+
+
+def test_the_new_owner_revokes_a_former_owners_grant(client, db, on):
+    old = grant(client).json()
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "buyer_b"}})
+    out = client.post(f"{ROOT}/grants/{old['id']}/revoke", headers=h("buyer_b"))
+    assert out.status_code == 200 and out.json()["active"] is False
+    assert client.post(f"{ROOT}/grants/{old['id']}/revoke", headers=h("buyer_b")).json()["replayed"] is True
 
 
 def test_a_grant_is_revocable_after_the_horse_is_archived_or_moved_and_revoking_twice_is_a_replay(client, db, on):
