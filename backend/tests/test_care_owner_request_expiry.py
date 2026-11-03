@@ -141,7 +141,7 @@ def test_a_close_racing_a_review_never_overwrites_it(on, monkeypatch):
         return stale, horse, lead, mine
     monkeypatch.setattr(cor, "_visible", read_before_the_review)
     r = _client(db, OWNER).post(f"{URL}/{req['id']}/withdraw")
-    assert r.status_code == 409   # refused: the review is never written over
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "care_request_changed"   # never written over
     row = next(r for r in db[cor.COLLECTION].rows if r["id"] == req["id"])
     assert row["status"] == "submitted" and row["status_history"][-1]["status"] == "end_reviewed"
 
@@ -154,3 +154,14 @@ def test_an_older_request_without_a_history_keeps_its_submission(on):
     r = _client(db, MANAGER).post(f"{URL}/{req['id']}/end-review", json={"outcome": "no_change", "note": "Fine"})
     assert r.status_code == 200, r.text
     assert [e["status"] for e in r.json()["request"]["status_history"]] == ["submitted", "end_reviewed"]
+
+
+def test_the_queue_finds_an_end_in_the_furthest_ahead_zone_by_its_own_day(on):
+    import asyncio
+    db = _db()
+    # Kiritimati is UTC+14: at 11:00 UTC on 20 Nov it is already 21 Nov there, so a change ending 20 Nov has ended.
+    _temporary(db, "2026-11-10", "2026-11-20", rid="req-kiri-01", tz="Pacific/Kiritimati")
+    _temporary(db, "2026-11-10", "2026-11-20", rid="req-lax-001", tz="America/Los_Angeles")   # still 20 Nov there
+    at = datetime(2026, 11, 20, 11, 0, tzinfo=timezone.utc)
+    rows = asyncio.run(cor.review_required_for(db, user=MANAGER, barn_id="barn-1", now=at))
+    assert [r["temporary"]["timezone"] for r in rows] == ["Pacific/Kiritimati"]
