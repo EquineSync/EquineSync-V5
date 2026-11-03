@@ -20,6 +20,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
 import PlannedRidesPanel from "../components/PlannedRidesPanel";
+import ShowApprovalsPanel from "../components/ShowApprovalsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import { ArrivalEntryLink } from "./HorseStays";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
@@ -316,6 +317,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <LeaseeGrantsPanel horseId={horseId} />
         {/* FF-07-R002 slice R: the lessee's planned rides (hidden while the feature is off) */}
         <PlannedRidesPanel horseId={horseId} className="mt-4" />
+        {/* FF-07-R002 slice S: asking for and approving a show (hidden while the feature is off) */}
+        <ShowApprovalsPanel horseId={horseId} className="mt-4" />
       </section>
 
       {/* FD-2026-09-09-27 / -28: who else may read this horse's ledger; the owner decides and may end any access */}
