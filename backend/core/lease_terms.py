@@ -216,6 +216,14 @@ def _lessee_allowed(terms: Dict[str, Any], grant: Dict[str, Any], use: str) -> D
     return {"allowed": False, "reason": "not_a_lessee_use"}
 
 
+def lease_answer(lease: Dict[str, Any], use: str) -> Dict[str, Any]:
+    """What one lease allows its lessee (and the minors it covers): the answer from that lease alone."""
+    terms = lease.get("lease_terms_v2")
+    if not terms:
+        return {"restricted": False, "allowed": True, "lease_id": lease.get("id")}
+    return {"restricted": True, **_lessee_allowed(terms, lease, use), "lease_id": lease.get("id")}
+
+
 def _other_allowed(terms: Dict[str, Any], *, use: str, person_user_id: str, is_owner: bool, is_trainer: bool) -> bool:
     others = (terms.get("rights") or {}).get("other_riders") or {}
     if person_user_id in (others.get("named_user_ids") or []):

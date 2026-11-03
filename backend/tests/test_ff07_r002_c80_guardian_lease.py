@@ -190,6 +190,12 @@ def test_a_guardian_books_for_their_minor_on_their_own_lease(_require_mongo, mon
         assert made.status_code == 200, made.text
         stored = await db[planned_rides.COLLECTION].find_one({"id": made.json()["ride"]["id"]})
         assert (stored["lease_id"], stored["lessee_user_id"]) == (dads["id"], "dad-1")
+        # The first guardian's lease grants no riding: booking on it is refused, though the other lease allows it.
+        await db[lg.COLLECTION].update_one({"grantee_user_id": "lessee-1"}, {"$set": {
+            "lease_terms_v2": lease_terms.clean({"rights": {"riding": {"mode": "none"}}})}})
+        refused = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides",
+                              {"start_time": _at(60), "rider_user_id": "kid-1"})
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "riding_not_granted"
         # Removed from the horse's lessees, the guardian's lease row no longer lets them book for the minor.
         await db.horses.update_one({"id": "h-bella"}, {"$pull": {"lessee_user_ids": "dad-1"}})
         again = await _call(db, second_guardian, "POST", "/horses/h-bella/planned-rides",

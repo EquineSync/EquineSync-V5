@@ -186,6 +186,12 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
         other = await db[grants.COLLECTION].find_one({"id": allowed["lease_id"]}, {"_id": 0})
         if other and other.get("grantee_user_id") == lease.get("grantee_user_id"):
             lease = other
+        else:
+            # Another holder's lease allowed it; the ride is on this lease, so this lease's own answer decides.
+            allowed = lease_terms.lease_answer(lease, "ride")
+            if allowed.get("restricted") and not allowed.get("allowed"):
+                raise HTTPException(409, {"code": allowed.get("reason") or "riding_not_granted",
+                                          "message": "This lease does not include riding the horse."})
     start = _parse_start(start_time)
     current = now_utc()
     if start <= current:
