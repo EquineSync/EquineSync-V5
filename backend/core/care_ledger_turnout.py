@@ -183,8 +183,12 @@ def project(section: str, body: Any, horse: Mapping[str, Any], show_had: bool = 
     """The ledger section as read with C72 on: the horse record's fields in place of the ledger's (a ledger copy is
     never shown, the horse record having none or not), and (show_had: barn management's reads only) the migration's
     "Care Ledger had" note under LEDGER_HAD. Every other reader, and a ledger written at another barn
-    (ledger_barn_id), gets the section without the note."""
+    (ledger_barn_id), gets the section without the note. Off, the section is as stored, the note never shown (the
+    migration runs just before C72 is switched on, and C72 can be switched off again)."""
     if not enabled():
+        if isinstance(body, Mapping) and LEDGER_HAD in body:
+            rest = {k: v for k, v in body.items() if k != LEDGER_HAD}
+            return rest or None
         return body
     mine = {p.partition(".")[2]: f for p, f in HORSE_FIELDS.items() if p.startswith(section + ".")}
     if not mine:
@@ -278,20 +282,84 @@ def governed_paths() -> Iterable[str]:
 
 # --- the one-off switch-on migration (lead, 3 Nov; run by scripts/migrate_c72_ledger_turnout.py) ----------------
 
-MIGRATION_COUNTS = ("rows", "taken", "same", "noted", "other_barn", "no_horse", "changed_since_read",
-                    "horses_with_a_take", "horses_told")
+JOURNAL = "care_ledger_c72_migration"   # one row per horse and ledger path the migration has dealt with
+MIGRATION_COUNTS = ("rows", "taken", "same", "noted", "other_barn", "dealt_with_before", "odd_value", "no_horse",
+                    "no_barn", "changed_since_read", "copy_changed_after_take", "horses_with_a_take", "horses_told")
+
+
+def _clean_copy(field: str, stored: Any) -> Any:
+    """The copy as the horse page would store it, or None for one it would not (not a short text): left alone."""
+    try:
+        value = _clean_horse_value(field, stored)
+    except HTTPException:
+        return None
+    return value
+
+
+async def _written_here_since_move(db, horse: Mapping[str, Any], path: str) -> bool:
+    """A horse never moved: yes. A moved one: only if the ledger wrote this field at the horse's barn after the move
+    (a save at the new barn stamps the row with the new barn_id but leaves the old barn's copy in place)."""
+    moved_at = horse.get("moved_at")
+    if not moved_at:
+        return True
+    return bool(await db.horse_ledger_audit.find_one(
+        {"horse_id": horse["id"], "barn_id": horse["barn_id"], "field_paths": path, "ts": {"$gt": str(moved_at)},
+         "actor_role": {"$ne": "c72_migration"}}, {"_id": 1}))
+
+
+async def _record_take(db, horse: Mapping[str, Any], path: str) -> None:
+    """The take's audit row (one per horse and field, so a re-run finishing a take never writes a second) and its
+    journal row, marked taken for the owner notice sweep."""
+    section = path.partition(".")[0]
+    await db.horse_ledger_audit.update_one({"id": f"hla_c72_{horse['id']}_{HORSE_FIELDS[path]}"}, {"$setOnInsert": {
+        "id": f"hla_c72_{horse['id']}_{HORSE_FIELDS[path]}", "horse_id": horse["id"], "barn_id": horse["barn_id"],
+        "ts": _now(), "actor_user_id": None, "actor_role": "c72_migration", "section": section,
+        "action": "c72_ledger_copy_taken", "field_paths": [path], "sensitivity": "operational",
+        "owner_visible_eligible": False}}, upsert=True)
+    await db[JOURNAL].update_one({"horse_id": horse["id"], "path": path},
+                                 {"$set": {"state": "taken", "taken_at": _now()}})
+
+
+async def _tell_owners(db) -> int:
+    """One notice per horse for every take not yet told, from the journal, so a run that stopped part-way still tells
+    the owner side on the next one; the notice id is per horse, so nobody is told twice."""
+    from core import turnout_approvals
+    by_horse: Dict[str, List[str]] = {}
+    async for row in db[JOURNAL].find({"state": "taken", "told": {"$ne": True}}, {"_id": 0, "horse_id": 1, "path": 1}):
+        by_horse.setdefault(row["horse_id"], []).append(row["path"])
+    told = 0
+    for horse_id, paths in sorted(by_horse.items()):
+        horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+        if horse and horse.get("barn_id"):
+            fields = sorted({HORSE_FIELDS[p] for p in paths})
+            what = " and ".join(LABELS[f] for f in fields)
+            people = await turnout_approvals.owner_side_recipients(db, horse["barn_id"], horse)
+            reached = await turnout_approvals._notify(
+                db, people, event_id=f"c72-ledger-migration:{horse_id}", event_type="turnout.changed_by_facility",
+                link=f"/horses/{horse_id}",
+                title=f"{horse.get('name') or 'Your horse'}'s turnout details are now on its horse record",
+                summary=f"The {what} shown in its Care Ledger {'are' if len(fields) > 1 else 'is'} now kept on its "
+                        f"horse record. Nothing about its care changed.")
+            if len(reached) < len(people):
+                continue   # someone's notice not written: tried again next run
+            told += 1 if reached else 0
+        await db[JOURNAL].update_many({"horse_id": horse_id, "path": {"$in": paths}}, {"$set": {"told": True}})
+    return told
 
 
 async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
-    """Move every pre-switch ledger copy of a horse-record field to where C72 keeps it. For a ledger at the horse's own
-    barn: a blank horse field takes the copy (its version moving, one audit row per field, one owner notice per horse);
-    an equal one only drops it; a differing one drops it and keeps the old value as the "Care Ledger had" note. A
-    ledger written at another barn (a moved horse) has its copy dropped, neither taken nor noted, as a move clears
-    those details on arrival. Every write is guarded on the value read, so a change made meanwhile is left alone and
-    counted. Running it again finds nothing to do and tells nobody twice. A dry run (apply False) only counts.
-    Returns counts only: no ids, names or values."""
-    import uuid
-    from core import horse_profile_writes, turnout_approvals
+    """Move every pre-switch ledger copy of a horse-record field to where C72 keeps it. For a ledger copy at the horse's
+    own barn (a moved horse: only one written at its new barn since the move): a blank horse field takes the copy
+    (guarded, its version moving, one audit row per field, one owner notice per horse); an equal one is dropped; a
+    differing one is dropped and kept as the "Care Ledger had" note. Any other copy is dropped, neither taken nor
+    noted. A copy the horse page would not store (not a short text) is left and counted. Every write is guarded on the
+    value read; a change made meanwhile is left and counted.
+
+    Each horse and path dealt with is journalled (JOURNAL), so a run that stopped part-way is finished by the next (the
+    audit row and the owner notice included), and a path dealt with once is never taken again: a copy that turns up
+    later never fills a horse field cleared since. Running it again finds nothing to do and tells nobody twice. A dry
+    run (apply False) only counts. Returns counts only: no ids, names or values."""
+    from core import horse_profile_writes
     counts = {k: 0 for k in MIGRATION_COUNTS}
     paths = _copy_paths(HORSE_FIELDS.values())
     query = {"$or": [{p: {"$nin": [None, ""]}} for p in paths]}
@@ -302,49 +370,61 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
         if not horse:
             counts["no_horse"] += 1
             continue
-        here = _same_barn(horse, profile.get("barn_id"))
-        taken: List[str] = []
+        if _blank(horse.get("barn_id")):
+            counts["no_barn"] += 1
+            continue
+        journal = {r["path"]: r async for r in db[JOURNAL].find({"horse_id": horse["id"]}, {"_id": 0})}
+        took = False
         for path in paths:
             stored = _value_at(profile, path)
             if _blank(stored):
                 continue
             field = HORSE_FIELDS[path]
             section, _, key = path.partition(".")
-            value = stored.strip() if isinstance(stored, str) else stored
+            value = _clean_copy(field, stored)
+            if value is None:
+                counts["odd_value"] += 1
+                continue
             canonical = horse.get(field)
-            kind = "other_barn" if not here else ("taken" if _blank(canonical) else
-                                                  "same" if canonical == value else "noted")
+            here = _same_barn(horse, profile.get("barn_id")) and await _written_here_since_move(db, horse, path)
+            state = (journal.get(path) or {}).get("state")
+            finishing = state == "taking" and canonical == value   # a run stopped after its horse write
+            kind = ("other_barn" if not here else
+                    "taken" if finishing or (_blank(canonical) and state in (None, "taking")) else
+                    "dealt_with_before" if _blank(canonical) else
+                    "same" if canonical == value else "noted")
             if not apply:
                 counts[kind] += 1
-                taken += [field] if kind == "taken" else []
+                took = took or kind == "taken"
                 continue
-            if kind == "taken":
+            entry = {"horse_id": horse["id"], "path": path}
+            if kind == "taken" and not finishing:
+                await db[JOURNAL].update_one(entry, {"$setOnInsert": {**entry, "barn_id": horse["barn_id"],
+                                                                      "state": "taking", "created_at": _now()}},
+                                             upsert=True)
                 done = await db.horses.update_one(
                     {"id": horse["id"], "barn_id": horse["barn_id"], "$or": [{field: None}, {field: ""}]},
                     {"$set": {field: value, "updated_at": _now()}, "$inc": {horse_profile_writes.VERSION_FIELD: 1}})
                 if not done.matched_count:
+                    await db[JOURNAL].update_one(entry, {"$set": {"state": "left"}})
                     counts["changed_since_read"] += 1
                     continue
-                await db.horse_ledger_audit.insert_one({
-                    "id": f"hla_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "barn_id": horse["barn_id"],
-                    "ts": _now(), "actor_user_id": None, "actor_role": "c72_migration", "section": section,
-                    "action": "c72_ledger_copy_taken", "field_paths": [path], "sensitivity": "operational",
-                    "owner_visible_eligible": False})
-                taken.append(field)
-            change = {"$unset": {path: ""}}
+            if kind == "taken":
+                await _record_take(db, horse, path)
+                took = True
+            elif state is None:
+                await db[JOURNAL].update_one(entry, {"$setOnInsert": {**entry, "barn_id": horse["barn_id"],
+                                                                      "state": kind, "created_at": _now()}},
+                                             upsert=True)
+            change: Dict[str, Any] = {"$unset": {path: ""}}
             if kind == "noted":
                 change["$set"] = {f"{section}.{LEDGER_HAD}.{key}": stored}
             done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], path: stored}, change)
-            counts[kind if done.matched_count or kind == "taken" else "changed_since_read"] += 1
-        counts["horses_with_a_take"] += 1 if taken else 0
-        if taken and apply:
-            name = horse.get("name") or "Your horse"
-            what = " and ".join(LABELS[f] for f in sorted(taken))
-            told = await turnout_approvals._notify(
-                db, await turnout_approvals.owner_side_recipients(db, horse["barn_id"], horse),
-                event_id=f"c72-ledger-migration:{horse['id']}", event_type="turnout.changed_by_facility",
-                link=f"/horses/{horse['id']}", title=f"{name}'s turnout details are now on its horse record",
-                summary=f"The {what} shown in its Care Ledger {'are' if len(taken) > 1 else 'is'} now kept on its "
-                        f"horse record. Nothing about its care changed.")
-            counts["horses_told"] += 1 if told else 0
+            counts[kind if done.matched_count else
+                   "copy_changed_after_take" if kind == "taken" else "changed_since_read"] += 1
+            if kind == "taken" and not done.matched_count:
+                counts["taken"] += 1   # the horse took it; the newer copy is left for a re-run, which notes or drops it
+        counts["horses_with_a_take"] += 1 if took else 0
+    if apply:
+        counts["horses_told"] = await _tell_owners(db)
     return counts
