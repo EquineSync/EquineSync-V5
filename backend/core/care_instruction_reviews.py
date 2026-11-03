@@ -534,7 +534,9 @@ async def review(db, user: Mapping[str, Any], barn_id: str, horse_id: str, versi
     await _ensure_indexes(db)
     now = now or _now()
     current = await settle(db, horse, now)
-    if not current or version != current["version"]:
+    if not current:   # nothing changed in this stay (an earlier stay's need was just closed)
+        raise _refuse(404, "instruction_review_not_needed", "There is no review waiting for you on this horse.")
+    if version != current["version"]:
         raise _superseded(current)
     need = {**_scope(horse), "worker_id": user.get("id"), "version": version}
     row = await db[REVIEWS].find_one(need, {"_id": 0})

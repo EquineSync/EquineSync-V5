@@ -464,6 +464,8 @@ def test_a_horse_that_comes_back_is_not_held_by_a_change_from_its_earlier_stay(c
 
     async def steps(as_, mdb):
         assert (await as_("groom_a", "get", "/api/care/instruction-reviews/mine")).json()["items"] == []
+        r = await as_("groom_a", "post", "/api/care/instruction-reviews/horses/h_comet/review", json={"version": 1})
+        assert r.status_code == 404 and r.json()["detail"]["code"] == "instruction_review_not_needed"
     run(db, steps)
     # This stay's first change starts clean: routine, and not carried from the earlier stay's urgent one.
     client.patch(PROFILE, headers=h("mgr_cir"), json={"turnout": {"buddies": "Juno"}})
