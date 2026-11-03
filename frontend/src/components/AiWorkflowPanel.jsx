@@ -23,7 +23,7 @@ const confirmRows = (lane, f, staff) => lane === "inventory_supply" ? [
   ["Horse or barn assignment", blankAs(f.horse_or_barn_assignment, "None")], ["Notes", notesText(f.notes)],
 ] : [
   ["Name", f.name], ["Title", blankAs(f.title, f.name)], ["Type", blankAs(f.category, "repair")], ["Details", blankAs(f.details, f.name)],
-  ["Priority", blankAs(f.priority, "standard")], ["Due date", blankAs(f.due_date, "None")],
+  ["Priority", blankAs(f.priority, "standard")], ["Due date", blankAs(f.due_date, "None")], ["Status", "open"],
   ["Assigned to", f.assigned_user_id ? `${staffNameById(staff, f.assigned_user_id) || "Selected staff member"}${f.assigned_role ? ` (${String(f.assigned_role).replace(/_/g, " ")})` : ""}` : f.assigned_role ? `Role: ${String(f.assigned_role).replace(/_/g, " ")}` : "Unassigned"],
   ["Notes", notesText(f.notes)],
 ];
@@ -311,7 +311,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
     const selected = units.filter((unit) => selectedUnitIds.includes(unit.id));
     if (!selected.length || selected.length > 25 || selected.some((unit) => !unit.capabilities?.can_confirm || changed(unit) || !LANES[unit.lane] || !assignmentReady(unit)) || pendingConfirmation || selected.some(unitPending)) return;
     setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id),
-      rows: selected.map((unit) => ({ lane: unit.lane, values: confirmRows(unit.lane, unit.fields || {}, staff) })) }));
+      facility, rows: selected.map((unit) => ({ lane: unit.lane, values: confirmRows(unit.lane, unit.fields || {}, staff) })) }));
   };
   if (locked) return <p role="status">This private workflow is locked. Sign in and reopen it in the authorized facility.</p>;
   return <div className="mt-4 space-y-4" aria-label="Workflow editor" onClickCapture={(event) => { lastPressed.current = event.target.closest?.("button") || null; }}>
@@ -409,9 +409,10 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       {review && <section role="region" aria-label="Confirm selected items" className="border rounded p-4">
         <h4 ref={reviewHeadingRef} tabIndex={-1}>Save only these reviewed items</h4><ul className="space-y-3">{review.names.map((name, index) => <li key={review.items[index].unit_id} className="border-t pt-2">
           <p className="font-semibold">{name}</p>
-          <p>Saves as: {review.rows[index].lane === "inventory_supply" ? "an inventory record" : "a work ticket"} in {facility}</p>
-          <dl className="grid grid-cols-[auto,1fr] gap-x-3 text-sm">{review.rows[index].values.map(([label, value]) => <React.Fragment key={label}><dt className="font-medium">{label}</dt><dd className="break-words">{value}</dd></React.Fragment>)}</dl>
+          <p>Saves as: {review.rows[index].lane === "inventory_supply" ? "an inventory record" : "a work ticket"} in {review.facility}</p>
+          <dl className="grid grid-cols-1 sm:grid-cols-[auto,minmax(0,1fr)] gap-x-3 text-sm">{review.rows[index].values.map(([label, value]) => <React.Fragment key={label}><dt className="font-medium">{label}</dt><dd className="mb-1 sm:mb-0 [overflow-wrap:anywhere]">{value}</dd></React.Fragment>)}</dl>
         </li>)}</ul>
+        <p>If a matching record already exists, nothing new is saved for that item and its outcome names the existing record.</p>
         <p>Items are applied independently. If one fails, earlier completed records remain; later items are not automatically retried.</p>
         <label><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} /> I reviewed these exact items and their destinations in the current facility.</label>
         <button className="btn-primary" disabled={!checked || pendingConfirmation || !recovery.ready} onClick={() => command("confirm", { items: review.items }, "confirm")}>Confirm selected official saves</button>
