@@ -81,17 +81,29 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
         by_barn.setdefault(task.get("barn_id") or "primary", []).append(miss)
     for barn_id, misses in by_barn.items():
         managers = await db.users.find({"barn_id": barn_id, "role": {"$in": ["admin", "barn_manager"]}}, {"_id": 0, "id": 1}).to_list(200)
-        titles = ", ".join(m["task_title"] or m["category"] or "care task" for m in misses[:4])
-        more = f" and {len(misses) - 4} more" if len(misses) > 4 else ""
-        await notify_users(
-            db, [m["id"] for m in managers],
-            event_type="care.missed",
-            title=f"{len(misses)} care task{'s' if len(misses) != 1 else ''} missed",
-            summary=f"{titles}{more}. Open Today to acknowledge each one.",
-            resource_id=misses[0]["id"],
-            horse_ids=sorted({h for m in misses for h in m["horse_ids"]}),
-            now=now,
-        )
+        # FD-27: a manager the horse's owner removed is told nothing about that horse's misses.
+        horse_ids = sorted({h for m in misses for h in m["horse_ids"]})
+        removed = {h["id"]: set(h.get("removed_custodian_user_ids") or []) for h in await db.horses.find(
+            {"id": {"$in": horse_ids}, "removed_custodian_user_ids.0": {"$exists": True}},
+            {"_id": 0, "id": 1, "removed_custodian_user_ids": 1}).to_list(len(horse_ids) or 1)} if horse_ids else {}
+        audiences: Dict[tuple, List[str]] = {}
+        for manager in managers:
+            own = tuple(m["id"] for m in misses if not any(manager["id"] in removed.get(h, ()) for h in m["horse_ids"]))
+            if own:
+                audiences.setdefault(own, []).append(manager["id"])
+        for own_ids, people in audiences.items():
+            own = [m for m in misses if m["id"] in own_ids]
+            titles = ", ".join(m["task_title"] or m["category"] or "care task" for m in own[:4])
+            more = f" and {len(own) - 4} more" if len(own) > 4 else ""
+            await notify_users(
+                db, people,
+                event_type="care.missed",
+                title=f"{len(own)} care task{'s' if len(own) != 1 else ''} missed",
+                summary=f"{titles}{more}. Open Today to acknowledge each one.",
+                resource_id=own[0]["id"],
+                horse_ids=sorted({h for m in own for h in m["horse_ids"]}),
+                now=now,
+            )
     return len(rows)
 
 

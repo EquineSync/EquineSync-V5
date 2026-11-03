@@ -34,7 +34,10 @@ def db(isolated_app_database):
         db.stall_rest_orders.insert_one({"id": f"sro_{hid}", "barn_id": BARN, "horse_id": hid, "horse_name": hid,
                                          "reason": "Rest", "started_at": "2026-11-01T00:00:00+00:00", "ended_at": None,
                                          "restrictions": {"turnout": "none"}})
-    # A miss naming both horses names the fenced one: it is left out too.
+    # A miss naming no horse names no fenced horse: everyone sees it.
+    db.care_misses.insert_one({"id": "miss_none", "barn_id": BARN, "task_id": "t_none", "horse_ids": [],
+                               "category": "yard", "missed_at": "2026-11-03T04:00:00+00:00", "acknowledged_at": None})
+    # A miss naming both horses names the fenced one: it is left out too (only others can acknowledge it).
     db.care_misses.insert_one({"id": "miss_both", "barn_id": BARN, "task_id": "t_both", "horse_ids": ["h_open", "h_fenced"],
                                "category": "feed", "missed_at": "2026-11-03T05:00:00+00:00", "acknowledged_at": None})
     return db
@@ -44,7 +47,10 @@ def db(isolated_app_database):
 def test_a_removed_custodian_sees_nothing_for_that_horse_on_the_care_lists(client, db, user):
     misses = client.get("/api/care/missed", headers=h(user))
     assert misses.status_code == 200, misses.text
-    assert [m["id"] for m in misses.json()["misses"]] == ["miss_h_open"]
+    assert [m["id"] for m in misses.json()["misses"]] == ["miss_h_open", "miss_none"]
+    db.care_misses.update_one({"id": "miss_h_fenced"}, {"$set": {"acknowledged_at": "2026-11-03T07:00:00+00:00"}})
+    with_done = client.get("/api/care/missed", headers=h(user), params={"include_acknowledged": "true"})
+    assert sorted(m["id"] for m in with_done.json()["misses"]) == ["miss_h_open", "miss_none"]
     orders = client.get("/api/care/stall-rest", headers=h(user))
     assert orders.status_code == 200, orders.text
     assert [o["id"] for o in orders.json()["orders"]] == ["sro_h_open"]
@@ -60,9 +66,24 @@ def test_a_removed_custodian_acknowledges_nothing_for_that_horse(client, db):
 
 def test_everyone_else_in_the_barn_sees_and_acknowledges_as_before(client, db):
     ids = [m["id"] for m in client.get("/api/care/missed", headers=h("mgr_other")).json()["misses"]]
-    assert sorted(ids) == ["miss_both", "miss_h_fenced", "miss_h_open"]
+    assert sorted(ids) == ["miss_both", "miss_h_fenced", "miss_h_open", "miss_none"]
     orders = client.get("/api/care/stall-rest", headers=h("mgr_other")).json()["orders"]
     assert sorted(o["id"] for o in orders) == ["sro_h_fenced", "sro_h_open"]
     done = client.post("/api/care/missed/miss_h_fenced/acknowledge", headers=h("mgr_other"),
                        json={"reason": "Short-staffed", "action_taken": "Fed late"})
     assert done.status_code == 200, done.text
+
+
+def test_the_missed_care_notice_never_tells_a_removed_custodian_about_that_horse(client, db):
+    old = "2026-01-01T06:00:00+00:00"
+    for tid, horse, title in (("t_n_fenced", "h_fenced", "Fenced hay"), ("t_n_open", "h_open", "Open hay")):
+        db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "title": title, "category": "feed",
+                             "status": "scheduled", "scheduled_at": old, "window_start": old, "window_end": old,
+                             "missed_at": None, "linked_horse_ids": [horse]})
+    assert client.post("/api/care/missed/sweep", headers=h("mgr_other")).json()["stamped"] == 2
+    def told(uid):
+        return [n for n in db.notifications.find({"user_id": uid, "event_type": "care.missed"}, {"_id": 0})]
+    removed, other = told("mgr_removed"), told("mgr_other")
+    assert len(removed) == 1 and "Open hay" in removed[0]["summary"] and "Fenced" not in str(removed[0])
+    assert "h_fenced" not in str(removed[0])
+    assert len(other) == 1 and "Fenced hay" in other[0]["summary"] and "Open hay" in other[0]["summary"]

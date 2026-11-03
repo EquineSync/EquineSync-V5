@@ -274,4 +274,13 @@ def test_a_removed_custodian_cannot_open_or_acknowledge_a_miss_on_that_horse_thr
             response = await client.post('/editor-commands/care_editor_miss/acknowledge', json=body)
             assert response.status_code == 404, response.text
         assert (await db.care_misses.find_one({'id': 'miss'})).get('acknowledged_at') is None
+        # Fenced from another horse only: this horse's miss is theirs to acknowledge.
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'removed_custodian_user_ids': []}})
+        await db.horses.insert_one({'id': 'other', 'barn_id': 'barn', 'name': 'Other', 'removed_custodian_user_ids': ['manager']})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(db, user)), base_url='http://test') as client:
+            source = await client.get('/editor-sources/care_editor_miss', params={'subject_id': 'miss'})
+            assert source.status_code == 200, source.text
+            body = {**body, 'request_id': 'fd27-miss-2', 'base_version': source.json()['source_version']}
+            response = await client.post('/editor-commands/care_editor_miss/acknowledge', json=body)
+            assert response.status_code == 200 and response.json()['state'] == 'completed', response.text
     run_db(check)

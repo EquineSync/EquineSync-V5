@@ -267,9 +267,17 @@ def test_a_removed_custodian_gets_nothing_about_that_horse(on):
     # here names h1, so only the handoff is left, and a task naming no horse still shows.
     db, _, client = setup()
     db.horses.rows[0]["removed_custodian_user_ids"] = ["reader"]
-    db.tasks.rows.append(task("t-yard", TODAY, "10", title="Sweep the yard", linked_horse_ids=[]))
-    ids = [s["id"] for s in client.get(ROOT + "/context").json()["sources"]]
-    assert ids == ["task:t-yard", "handoff:hand1"]
+    db.horses.rows.append({"id": "h2", "barn_id": "barn", "name": "Pip"})   # not fenced: everything about Pip stays
+    db.tasks.rows += [task("t-yard", TODAY, "10", title="Sweep the yard", linked_horse_ids=[]),
+                      task("t-pip", TODAY, "11", title="Pip's hay", linked_horse_ids=["h2"])]
+    db.care_misses.rows.append({"id": "m-pip", "barn_id": "barn", "task_title": "Pip's water", "horse_ids": ["h2"],
+                                "missed_at": f"{YESTERDAY}T20:00:00+00:00", "acknowledged_at": None})
+    db.stall_rest_orders.rows.append({"id": "s-pip", "barn_id": "barn", "horse_id": "h2", "horse_name": "Pip",
+                                      "reason": "Bruise", "restrictions": {"turnout": "none"}, "started_at": YESTERDAY,
+                                      "ended_at": None})
+    ctx = client.get(ROOT + "/context").json()
+    assert [s["id"] for s in ctx["sources"]] == ["task:t-yard", "task:t-pip", "miss:m-pip", "stall_rest:s-pip", "handoff:hand1"]
+    assert ctx["omitted"] == 0   # a fenced row is not even counted as left out
 
 
 def test_a_groom_sees_only_tasks_assigned_to_them(on):
