@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from core.ai_original_sources import _open
+from _name_withholding_helpers import assert_name_withheld
 from routes.horse_ledger import build_router as ledger_router
 from services.ai_draft_extractor import normalize_draft_payload
 from test_ai_care_checklists import environment  # noqa: F401  (autouse key setup)
@@ -67,7 +68,7 @@ def test_a_named_young_rider_never_reaches_the_provider_or_anything_kept():
     sent = extractor.calls[0]
     assert sent["text"] == REDACTED and sent["prompt"] == "the rider asked me to log these"
     for collection in ("ai_draft_jobs", "ai_draft_sources"):
-        assert "Mia" not in str(db[collection].rows), collection
+        assert_name_withheld("Mia", db[collection].rows, collection)
     source = db.ai_draft_sources.rows[0]
     assert _open(source, job["id"]) == REDACTED  # the kept original is the redacted text
     ticket = job["draft_result"]["draft_work_ticket_candidates"][0]
@@ -152,7 +153,7 @@ def test_a_workflow_transcript_saves_a_ticket_with_no_young_riders_name():
             assert tickets and tickets[0]["title"] == "the rider left the arena gate open"
             for collection in ("ai_work_repair_tickets", "ai_workflow_commands", "ai_workflows", "ai_draft_jobs", "ai_draft_sources"):
                 rows = await h.db[collection].find({}).to_list(None)
-                assert "Mia" not in str(rows), collection
+                assert_name_withheld("Mia", rows, collection)
             command = await h.db.ai_workflow_commands.find_one({"action": "generate"})
             assert command["draft_body"]["source_text"] == REDACTED
             assert command["draft_body"]["prompt"] == "the rider asked me to log these"
