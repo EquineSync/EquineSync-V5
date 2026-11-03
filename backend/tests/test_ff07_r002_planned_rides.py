@@ -129,6 +129,7 @@ def test_a_safety_stop_refuses_booking_and_recording_a_ride(_require_mongo):
     async def check(db):
         await _seed(db)
         ride = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(48)})).json()["ride"]
+        await db[planned_rides.COLLECTION].update_one({"id": ride["id"]}, {"$set": {"start_time": _at(-2)}})  # now past
         await db.safety_stops.insert_one({"id": "stop-1", "barn_id": BARN, "subject_id": "h-bella", "status": "active"})
         blocked = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(90)})
         assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "safety_stop"
@@ -157,3 +158,62 @@ def test_the_rolling_window_counts_any_seven_days():
     assert planned_rides.over_rolling_limit(rides, base + timedelta(days=7, hours=1), 2) is False
     assert planned_rides.over_rolling_limit(rides, base + timedelta(days=9, hours=23), 2) is False
     assert planned_rides.over_rolling_limit([base + timedelta(days=6)], base, 1) is True
+
+
+@pytest.mark.requires_mongo
+def test_times_are_stored_in_utc_and_the_owner_reads_them_in_the_barns_zone(_require_mongo):
+    async def check(db):
+        await _seed(db)
+        await db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/New_York"}})
+        start = (datetime.now(timezone.utc) + timedelta(days=3)).replace(hour=18, minute=0, second=0, microsecond=0)
+        sent = start.astimezone(timezone(timedelta(hours=5, minutes=30))).isoformat()        # the booker's own offset
+        ride = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": sent})).json()["ride"]
+        assert ride["start_time"] == start.isoformat()                                         # stored as UTC
+        from zoneinfo import ZoneInfo
+        barn_time = start.astimezone(ZoneInfo("America/New_York")).strftime("%H:%M")
+        notice = await db.notifications.find_one({"user_id": "owner-1"})
+        assert barn_time in notice["summary"]
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_outcome_waits_for_the_ride_and_strangers_change_nothing(_require_mongo):
+    async def check(db):
+        await _seed(db)
+        ride = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(48)})).json()["ride"]
+        early = await _call(db, LESSEE, "POST", f"/horses/h-bella/planned-rides/{ride['id']}/outcome", {"ridden": False})
+        assert early.status_code == 409 and early.json()["detail"]["code"] == "not_yet"
+        assert (await _call(db, STRANGER, "POST", f"/horses/h-bella/planned-rides/{ride['id']}/cancel")).status_code == 403
+        await db[planned_rides.COLLECTION].update_one({"id": ride["id"]}, {"$set": {"start_time": _at(-1)}})
+        assert (await _call(db, STRANGER, "POST", f"/horses/h-bella/planned-rides/{ride['id']}/outcome",
+                            {"ridden": True})).status_code == 403
+        assert (await _call(db, LESSEE, "POST", f"/horses/h-bella/planned-rides/{ride['id']}/outcome",
+                            {"ridden": True})).json()["ride"]["status"] == "ridden"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_retried_booking_answers_with_its_ride_and_management_books_for_the_lessee(_require_mongo):
+    async def check(db):
+        await _seed(db)
+        body = {"start_time": _at(48), "rider_user_id": "lessee-1", "request_id": "pr-req-0001"}
+        first = (await _call(db, MANAGER, "POST", "/horses/h-bella/planned-rides", body)).json()
+        again = (await _call(db, MANAGER, "POST", "/horses/h-bella/planned-rides", body)).json()
+        assert again["replayed"] is True and again["ride"]["id"] == first["ride"]["id"]
+        assert await db[planned_rides.COLLECTION].count_documents({}) == 1
+        owner = await db.notifications.find_one({"user_id": "owner-1"})
+        assert owner["summary"].startswith("Barn management planned for the lessee")
+        assert await db.notifications.find_one({"user_id": "lessee-1", "event_type": "planned_ride.booked_for_you"})
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_ride_overlapping_the_riders_own_lesson_is_refused(_require_mongo):
+    async def check(db):
+        await _seed(db, lease_terms.clean({"rights": {"riding": {"mode": "unlimited"}}}))
+        await db.riders.insert_one({"id": "rider-row-1", "barn_id": BARN, "user_id": "lessee-1"})
+        await db.lessons.insert_one({"id": "les-2", "barn_id": BARN, "rider_id": "rider-row-1", "horse_id": "h-other",
+                                     "start_time": _at(60), "duration_min": 60, "status": "scheduled"})
+        busy = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(60)})
+        assert busy.status_code == 409 and busy.json()["detail"]["code"] == "rider_busy"
+    run_db(check)

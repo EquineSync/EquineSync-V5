@@ -82,12 +82,18 @@ async def _lessee_lease(db, horse: Dict[str, Any], rider: Dict[str, Any]) -> Dic
 
 
 async def _owner_notice(db, horse: Dict[str, Any], *, event: str, title: str, summary: str, ride_id: str) -> None:
-    from core import hlc_notices
     from core.horse_documents import owner_user_ids
+    await _notice_to(db, horse, owner_user_ids(horse), event=event, title=title, summary=summary, ride_id=ride_id)
+
+
+async def _notice_to(db, horse: Dict[str, Any], user_ids: List[str], *, event: str, title: str, summary: str,
+                     ride_id: str) -> None:
+    """Notices through the minor rules (a minor's go with their guardians)."""
+    from core import hlc_notices
     stamp = now_utc().isoformat()
     notices = [{"user_id": uid, "event_type": f"planned_ride.{event}", "category": "leasee_access", "title": title,
                 "summary": summary, "event_id": ride_id, "task_id": None, "subject_horse_ids": [horse["id"]],
-                "occurred_at": stamp, "created_at": stamp, "read_at": None} for uid in owner_user_ids(horse)]
+                "occurred_at": stamp, "created_at": stamp, "read_at": None} for uid in user_ids if uid]
     routed = await hlc_notices.route_notice_batch(db, horse=horse, notices=notices)
     if routed:
         await db.notifications.insert_many([{**n, "id": uuid.uuid4().hex} for n in routed])
@@ -103,8 +109,9 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
     if rider_id != actor.get("id") and not (grants.has_oversight(actor) and resolve_barn_id(actor) == horse.get("barn_id")):
         raise HTTPException(403, "Only the lessee, or barn management on their behalf, plans a ride.")
     if request_id:
-        earlier = await db[COLLECTION].find_one({"barn_id": horse.get("barn_id"), "request_id": request_id,
-                                                 "created_by_user_id": actor.get("id")}, {"_id": 0})
+        earlier = await db[COLLECTION].find_one({"barn_id": horse.get("barn_id"), "horse_id": horse["id"],
+                                                 "request_id": request_id, "created_by_user_id": actor.get("id")},
+                                                {"_id": 0})
         if earlier:   # a retried booking answers with the ride it already made
             return {"ride": view(earlier), "overlaps": [], "replayed": True}
     rider = await db.users.find_one({"id": rider_id}, {"_id": 0}) or {"id": rider_id}
@@ -113,6 +120,9 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
     if allowed.get("restricted") and not allowed.get("allowed"):
         raise HTTPException(409, {"code": allowed.get("reason") or "riding_not_granted",
                                   "message": "This lease does not include riding the horse."})
+    if allowed.get("lease_id") and allowed["lease_id"] != lease["id"]:
+        # The lease that allowed the ride is the one whose limit and notice apply, and the one the ride belongs to.
+        lease = await db[grants.COLLECTION].find_one({"id": allowed["lease_id"]}, {"_id": 0}) or lease
     start = _parse_start(start_time)
     current = now_utc()
     if start <= current:
@@ -123,21 +133,13 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
     note = (note or "").strip()[:500] or None
     terms = lease.get("lease_terms_v2") or {}
     limit = allowed.get("rides_per_week")
-    if limit:
-        nearby = await db[COLLECTION].find(
-            {"horse_id": horse["id"], "rider_user_id": rider_id, "status": {"$in": list(COUNTED)}},
-            {"_id": 0, "start_time": 1}).to_list(500)
-        starts = [s for s in (_safe_start(r.get("start_time")) for r in nearby) if s and abs(s - start) < WEEK]
-        if over_rolling_limit(starts, start, limit):
-            raise HTTPException(409, {"code": "ride_limit_reached",
-                                      "message": f"This lease allows {limit} rides in any 7 days."})
     notice_hours = (terms.get("requirements") or {}).get("ride_notice_hours")
     short_notice = bool(notice_hours) and start - current < timedelta(hours=notice_hours)
     rider_row = await db.riders.find_one({"barn_id": horse.get("barn_id"), "user_id": rider_id}, {"_id": 0, "id": 1})
     stamp = current.isoformat()
     doc = {"id": f"pr_{uuid.uuid4().hex[:24]}", "barn_id": horse.get("barn_id"), "horse_id": horse["id"],
            "lease_id": lease["id"], "rider_user_id": rider_id, "rider_id": (rider_row or {}).get("id"),
-           "start_time": start.isoformat(), "duration_min": minutes, "note": note, "status": STATUS_PLANNED,
+           "start_time": start.astimezone(timezone.utc).isoformat(), "duration_min": minutes, "note": note, "status": STATUS_PLANNED,
            "short_notice": short_notice, "notice_hours_required": notice_hours, "request_id": request_id,
            "created_by_user_id": actor.get("id"), "created_at": stamp, "updated_at": stamp}
     subjects = [("horses", horse["id"])] + ([("riders", doc["rider_id"])] if doc["rider_id"] else [])
@@ -160,9 +162,20 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
                  "status": {"$in": list(SAFETY_STOP_ACTIVE)}}, {"_id": 0, "id": 1}, session=session)
             fresh = await db.horses.find_one({"id": horse["id"]}, {"_id": 0, "safety_stop_active": 1,
                                                                   "suitability_status": 1}, session=session) or {}
-            from core.onboarding_import_kinds import _horse_safety_blocked
-            if stopped or _horse_safety_blocked(fresh):
+            from core.onboarding_import_kinds import horse_safety_blocked
+            if stopped or horse_safety_blocked(fresh):
                 raise HTTPException(409, {"code": "safety_stop", "message": "A Safety Stop blocks riding this horse."})
+            if limit:
+                # Read inside the transaction, after the horse fence is bumped: two bookings at once serialise on the
+                # fence, and the retried one counts the other (a rolling 7-day limit, founder 3 Nov).
+                nearby = await db[COLLECTION].find(
+                    {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "lease_id": lease["id"],
+                     "rider_user_id": rider_id, "status": {"$in": list(COUNTED)}},
+                    {"_id": 0, "start_time": 1}, session=session).to_list(500)
+                starts = [s for s in (_safe_start(r.get("start_time")) for r in nearby) if s and abs(s - start) < WEEK]
+                if over_rolling_limit(starts, start, limit):
+                    raise HTTPException(409, {"code": "ride_limit_reached",
+                                              "message": f"This lease allows {limit} rides in any 7 days."})
             overlaps = await schedule_fences.lesson_overlaps(db, fence_actor, doc, session)
             busy = [entry["subject"] for entry in overlaps if entry["state"] == "recorded_conflict"]
             if busy:
@@ -176,12 +189,27 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
                                                       write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
     except PyMongoError:
         raise HTTPException(503, "The ride was not confirmed. Refresh the planned rides before booking it again.") from None
-    when = start.strftime("%a %d %b, %H:%M %Z").strip()
+    when = await _barn_time(db, horse, start)
     flag = (f" This is less than the {notice_hours} hours' notice the lease asks for." if short_notice else "")
+    by = "The lessee plans" if rider_id == actor.get("id") else "Barn management planned for the lessee"
     await _owner_notice(db, horse, event="booked", ride_id=doc["id"],
                         title=f"A ride is planned on {horse.get('name') or 'your horse'}",
-                        summary=f"The lessee plans to ride on {when} for {minutes} minutes.{flag}")
+                        summary=f"{by} a ride on {when} for {minutes} minutes.{flag}")
+    if rider_id != actor.get("id"):
+        await _notice_to(db, horse, [rider_id], event="booked_for_you", ride_id=doc["id"],
+                         title=f"A ride on {horse.get('name') or 'the horse'} was planned for you",
+                         summary=f"Barn management planned your ride on {when} for {minutes} minutes.")
     return {"ride": view(doc), "overlaps": overlaps, "replayed": False}
+
+
+async def _barn_time(db, horse: Dict[str, Any], start: datetime) -> str:
+    """The ride's time as the barn reads its clock (never the booker's own offset)."""
+    from core.barn_clock import barn_zone
+    try:
+        zone = await barn_zone(db, horse.get("barn_id"))
+    except (TypeError, ValueError):
+        zone = timezone.utc
+    return start.astimezone(zone).strftime("%a %d %b, %H:%M")
 
 
 def _safe_start(value: Any) -> Optional[datetime]:
@@ -212,6 +240,10 @@ async def cancel(db, *, actor: Dict[str, Any], horse: Dict[str, Any], ride: Dict
     await _owner_notice(db, horse, event="cancelled", ride_id=ride["id"],
                         title=f"A planned ride on {horse.get('name') or 'your horse'} was cancelled",
                         summary="The lessee's planned ride was cancelled.")
+    if actor.get("id") != ride.get("rider_user_id"):
+        await _notice_to(db, horse, [ride.get("rider_user_id")], event="cancelled_for_you", ride_id=ride["id"],
+                         title=f"Your planned ride on {horse.get('name') or 'the horse'} was cancelled",
+                         summary="Barn management cancelled your planned ride.")
     return view(await db[COLLECTION].find_one({"id": ride["id"]}, {"_id": 0}))
 
 
@@ -223,12 +255,17 @@ async def record_outcome(db, *, actor: Dict[str, Any], horse: Dict[str, Any], ri
         raise HTTPException(403, "Only the lessee, or barn management, records this ride.")
     if ride.get("status") not in (STATUS_PLANNED, STATUS_RIDDEN, STATUS_NOT_RIDDEN):
         raise HTTPException(409, "A cancelled ride has no outcome.")
+    start = _safe_start(ride.get("start_time"))
+    if start is None or start > now_utc():
+        # A future ride is cancelled, not marked: so the owner is told and the time is freed.
+        raise HTTPException(409, {"code": "not_yet", "message": "A ride's outcome is recorded once it has started; "
+                                                               "cancel a ride that will not happen."})
     if ridden:
         subject_ids = [i for i in (ride.get("horse_id"), ride.get("rider_id")) if i]
         stopped = await db.safety_stops.find_one({"barn_id": horse.get("barn_id"), "subject_id": {"$in": subject_ids},
                                                   "status": {"$in": list(SAFETY_STOP_ACTIVE)}}, {"_id": 0, "id": 1})
-        from core.onboarding_import_kinds import _horse_safety_blocked
-        if stopped or _horse_safety_blocked(horse):
+        from core.onboarding_import_kinds import horse_safety_blocked
+        if stopped or horse_safety_blocked(horse):
             raise HTTPException(409, {"code": "safety_stop", "message": "A Safety Stop blocks recording this ride."})
     stamp = now_utc().isoformat()
     status = STATUS_RIDDEN if ridden else STATUS_NOT_RIDDEN
