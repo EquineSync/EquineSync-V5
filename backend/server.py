@@ -975,6 +975,16 @@ if _care_group_visits.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-08-R005 review of a changed care instruction (routes/care_instruction_reviews.py):
+# mounts only when CARE_INSTRUCTION_REVIEWS_ENABLED is true for this environment.
+from core import care_instruction_reviews as _care_instruction_reviews  # noqa: E402
+if _care_instruction_reviews.enabled():
+    from routes.care_instruction_reviews import build_router as build_care_instruction_reviews_router  # noqa: E402
+    api_router.include_router(build_care_instruction_reviews_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Phase 15.A — facility-level Stripe Subscriptions (routes/subscriptions.py)
 # Mixed-auth router (anonymous `/webhook/stripe-subscriptions` + public
 # `/billing/plans-public` + authenticated tenant routes). Optional-auth

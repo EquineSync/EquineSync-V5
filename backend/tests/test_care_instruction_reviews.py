@@ -1,0 +1,285 @@
+"""Version-specific review of material care-instruction changes (FF-08-R005), behind
+CARE_INSTRUCTION_REVIEWS_ENABLED. The writers run in the real app; the review routes run through their router over
+the same real MongoDB."""
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import care_instruction_reviews as cir
+from core.auth import create_token
+from routes.care_instruction_reviews import build_router
+
+BARN = "barn_cir"
+USERS = {"mgr_cir": "barn_manager", "admin_cir": "admin", "trainer_cir": "trainer", "groom_a": "groom",
+         "groom_b": "groom", "groom_far": "groom", "groom_gone": "groom", "owner_cir": "horse_owner"}
+PROFILE = "/api/horse-ledger/h_comet/care-profile"
+CHANGES = "/api/horse-ledger/h_comet/care-plan-changes"
+BACKEND = Path(__file__).resolve().parents[1]
+
+
+def h(user):
+    return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}", "Content-Type": "application/json"}
+
+
+def at(**kw):
+    return (datetime.now(timezone.utc) + timedelta(**kw)).isoformat()
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv(cir.ENV, "1")
+    monkeypatch.setattr(cir, "_indexed", set())
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Review Barn", "status": "active"})
+    for uid, role in USERS.items():
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": role,
+                             "barn_id": BARN, "email_verified": True, "account_status": "active",
+                             "role_status": "active"})
+    db.users.update_one({"id": "groom_gone"}, {"$set": {"account_status": "suspended"}})
+    db.horses.insert_one({"id": "h_comet", "barn_id": BARN, "name": "Comet", "owner_id": "owner_cir",
+                          "status": "active"})
+    db.horse_care_profiles.insert_one({"id": "hcp_comet", "horse_id": "h_comet", "barn_id": BARN,
+                                       "feeding": {"grain_feed_type": "Senior", "amount": "2 qt"},
+                                       "riding_training": {"goals_short_term": "Hack out"}})
+    return db
+
+
+def task(db, tid, *, user=None, role=None, due=None, status="scheduled", horse="h_comet"):
+    due = due or at(days=1)
+    db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "category": "custom",
+                         "title": f"Task {tid}", "linked_horse_ids": [horse], "assignee_user_id": user,
+                         "assignee_role": role, "scheduled_at": due, "window_start": due, "window_end": due,
+                         "status": status, "priority": "standard", "created_at": at(), "updated_at": at()})
+
+
+def needs(db, version=None):
+    q = {"horse_id": "h_comet", **({"version": version} if version else {})}
+    return {(r["worker_id"], r["version"]): r["status"] for r in db.care_instruction_reviews.find(q)}
+
+
+def run(db, steps):
+    """Drive the review router as several people over the same real database."""
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        actor = {}
+        app = FastAPI()
+        app.include_router(build_router(db=mongo[db.name], get_current_user=lambda: dict(actor)), prefix="/api")
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                async def as_(uid, method, path, **kw):
+                    actor.clear()
+                    actor.update({"id": uid, "role": USERS[uid], "barn_id": BARN, "full_name": uid.title()})
+                    return await getattr(client, method)(path, **kw)
+                return await steps(as_, mongo[db.name])
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+# ---------------- what is material ----------------
+
+def test_only_a_changed_staff_executed_field_is_material():
+    before = {"feeding": {"amount": "2 qt", "soaking": True}, "riding_training": {"goals_short_term": "Hack"}}
+    assert cir.material_paths(before, before, ["feeding", "riding_training"]) == []   # resent unchanged
+    after = {**before, "riding_training": {"goals_short_term": "Jump"}}
+    assert cir.material_paths(before, after, ["riding_training"]) == []                # descriptive only
+    after = {**before, "feeding": {"amount": "3 qt"}}                                  # a section replaced whole
+    assert cir.material_paths(before, after, ["feeding"]) == ["feeding.amount", "feeding.soaking"]
+    assert cir.material_paths({}, {"turnout": {"buddies": "Juno"}}, ["turnout"]) == ["turnout.buddies"]
+
+
+def test_the_profile_after_a_write_is_computed_from_its_sets():
+    existing = {"feeding": {"amount": "2 qt", "soaking": True}, "turnout": None}
+    assert cir.profile_after(existing, {"feeding.amount": "3 qt"})["feeding"] == {"amount": "3 qt", "soaking": True}
+    assert cir.profile_after(existing, {"feeding": {"amount": "1 qt"}})["feeding"] == {"amount": "1 qt"}
+    assert cir.profile_after(existing, {"turnout.buddies": "Juno"})["turnout"] == {"buddies": "Juno"}
+    assert existing["feeding"] == {"amount": "2 qt", "soaking": True}   # never changed in place
+
+
+def test_every_descriptive_field_is_a_real_care_profile_field():
+    source = (BACKEND / "routes" / "horse_ledger.py").read_text()
+    for section, fields in cir.NOT_MATERIAL.items():
+        assert f'"{section}": {{' in source
+        for field in fields:
+            assert f'"{field}"' in source, field
+
+
+# ---------------- the writers ----------------
+
+def test_a_profile_edit_asks_each_worker_on_the_horse_to_review_except_the_author(client, on, db):
+    task(db, "t_a", user="groom_a")
+    task(db, "t_role", role="groom")                     # every current groom holds this one
+    task(db, "t_far", user="groom_far", due=at(days=10))  # beyond the 7 days
+    task(db, "t_done", user="trainer_cir", status="completed")
+    task(db, "t_author", user="mgr_cir")
+    r = client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"grain_feed_type": "Senior", "amount": "3 qt"}})
+    assert r.status_code == 200, r.text
+    review = r.json()["instruction_review"]
+    assert review["recorded"] is True and review["version"] == 1 and review["opened"] == 3
+    # groom_far through the groom role; groom_gone is suspended; the author and closed tasks are out.
+    assert needs(db) == {("groom_a", 1): "open", ("groom_b", 1): "open", ("groom_far", 1): "open"}
+    change = db.care_instruction_changes.find_one({"horse_id": "h_comet"})
+    assert change["source"] == "care_profile_edit" and change["paths"] == ["feeding.amount"]
+    told = sorted(n["user_id"] for n in db.notifications.find({"category": cir.NOTICE_CATEGORY}))
+    assert told == ["groom_a", "groom_b", "groom_far"]
+
+
+def test_a_descriptive_or_unchanged_edit_asks_nobody(client, on, db):
+    task(db, "t_a", user="groom_a")
+    r = client.patch(PROFILE, headers=h("mgr_cir"), json={"riding_training": {"goals_short_term": "Jump a course"}})
+    assert r.status_code == 200 and "instruction_review" not in r.json()
+    r = client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"grain_feed_type": "Senior", "amount": "2 qt"}})
+    assert r.status_code == 200 and "instruction_review" not in r.json()
+    assert db.care_instruction_heads.count_documents({}) == 0 and db.care_instruction_reviews.count_documents({}) == 0
+
+
+def test_a_care_plan_change_supersedes_the_open_needs_and_an_urgent_one_tells_management(client, on, db):
+    task(db, "t_a", user="groom_a")
+    assert client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"amount": "3 qt"}}).status_code == 200
+    r = client.post(CHANGES, headers=h("mgr_cir"), json={"reason": "Colic watch: soak all feed",
+                                                         "sections": {"feeding": {"soaking": True}}, "urgent": True})
+    assert r.status_code == 200, r.text
+    review = r.json()["instruction_review"]
+    assert review["version"] == 2 and review["superseded"] == 1 and review["escalated"] == 1
+    assert needs(db) == {("groom_a", 1): "superseded", ("groom_a", 2): "open"}
+    change = db.care_instruction_changes.find_one({"version": 2})
+    assert change["source"] == "care_plan_change" and change["source_id"] == r.json()["id"]
+    assert change["urgent"] is True and change["reason"] == "Colic watch: soak all feed"
+    urgent = [n["user_id"] for n in db.notifications.find({"event_type": f"{cir.NOTICE_CATEGORY}.urgent_change"})]
+    assert urgent == ["admin_cir"]   # the barn admin and managers, never the author
+    assert db.care_instruction_reviews.find_one({"version": 2})["urgent"] is True
+
+
+def test_starting_and_ending_stall_rest_is_a_change_to_review(client, on, db):
+    task(db, "t_a", user="groom_a")
+    started = client.post("/api/horses/h_comet/stall-rest", headers=h("admin_cir"),
+                          json={"reason": "Suspensory strain", "turnout": "none"})
+    assert started.status_code == 200, started.text
+    assert started.json()["instruction_review"]["version"] == 1
+    ended = client.post("/api/horses/h_comet/stall-rest/end", headers=h("admin_cir"),
+                        json={"reason": "Vet cleared", "outcome": "returned_to_work"})
+    assert ended.status_code == 200 and ended.json()["instruction_review"]["version"] == 2
+    assert [c["source"] for c in db.care_instruction_changes.find().sort("version", 1)] == [
+        "stall_rest_started", "stall_rest_ended"]
+    assert needs(db) == {("groom_a", 1): "superseded", ("groom_a", 2): "open"}
+
+
+def test_off_nothing_is_written_and_nothing_changes_in_the_response(client, monkeypatch, db):
+    monkeypatch.delenv(cir.ENV, raising=False)
+    task(db, "t_a", user="groom_a")
+    r = client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"amount": "3 qt"}})
+    assert r.status_code == 200 and "instruction_review" not in r.json()
+    r = client.post(CHANGES, headers=h("mgr_cir"), json={"reason": "x", "sections": {"feeding": {"amount": "4"}}})
+    assert r.status_code == 200 and "instruction_review" not in r.json()
+    assert all(db[name].count_documents({}) == 0 for name in (cir.HEADS, cir.CHANGES, cir.REVIEWS))
+    assert db.notifications.count_documents({"category": cir.NOTICE_CATEGORY}) == 0
+
+
+def test_a_failure_to_record_is_reported_and_the_change_stands(client, on, db, monkeypatch):
+    async def broken(*a, **k):
+        raise RuntimeError("down")
+    monkeypatch.setattr(cir, "record_change", broken)
+    r = client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"amount": "3 qt"}})
+    assert r.status_code == 200 and r.json()["instruction_review"] == {"recorded": False}
+    assert db.horse_care_profiles.find_one({"horse_id": "h_comet"})["feeding"] == {"amount": "3 qt"}
+
+
+# ---------------- reviewing ----------------
+
+def test_a_worker_reviews_only_the_current_version_and_a_replay_changes_nothing(client, on, db):
+    task(db, "t_a", user="groom_a")
+    client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"amount": "3 qt"}})
+    client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"amount": "4 qt"}})
+
+    async def steps(as_, mdb):
+        mine = (await as_("groom_a", "get", "/api/care/instruction-reviews/mine")).json()["items"]
+        assert [(m["horse_name"], m["version"]) for m in mine] == [("Comet", 2)]
+        assert mine[0]["change"]["paths"] == ["feeding.amount"]
+        old = await as_("groom_a", "post", "/api/care/instruction-reviews/horses/h_comet/review", json={"version": 1})
+        assert old.status_code == 409 and old.json()["detail"]["code"] == "instruction_version_superseded"
+        assert old.json()["detail"]["current_version"] == 2
+        bad = await as_("groom_a", "post", "/api/care/instruction-reviews/horses/h_comet/review", json={"version": "2"})
+        assert bad.status_code == 422
+        ok = await as_("groom_a", "post", "/api/care/instruction-reviews/horses/h_comet/review", json={"version": 2})
+        assert ok.status_code == 200 and ok.json()["replayed"] is False
+        assert ok.json()["review"]["status"] == "reviewed" and len(ok.json()["review"]["review_digest"]) == 64
+        again = await as_("groom_a", "post", "/api/care/instruction-reviews/horses/h_comet/review", json={"version": 2})
+        assert again.json()["replayed"] is True
+        assert (await as_("groom_a", "get", "/api/care/instruction-reviews/mine")).json()["items"] == []
+        nobody = await as_("groom_b", "post", "/api/care/instruction-reviews/horses/h_comet/review", json={"version": 2})
+        assert nobody.status_code == 404
+        owner = await as_("owner_cir", "get", "/api/care/instruction-reviews/mine")
+        assert owner.status_code == 403
+    run(db, steps)
+    assert db.audit_log.count_documents({"action": "care.instruction_review.reviewed"}) == 1
+
+
+def test_a_worker_assigned_later_picks_up_the_need_and_one_removed_is_closed_as_unassigned(client, on, db):
+    task(db, "t_a", user="groom_a")
+    client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"amount": "3 qt"}})
+    assert needs(db) == {("groom_a", 1): "open"}
+    db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_b"}})   # moved before groom_a reviewed
+
+    async def steps(as_, mdb):
+        mine = (await as_("groom_b", "get", "/api/care/instruction-reviews/mine")).json()["items"]
+        assert [m["version"] for m in mine] == [1]
+        status = await as_("mgr_cir", "get", "/api/care/instruction-reviews/horses/h_comet")
+        assert status.status_code == 200
+        got = {n["worker_id"]: n["status"] for n in status.json()["needs"]}
+        assert got == {"groom_a": "unassigned", "groom_b": "open"}   # never "reviewed"
+        assert status.json()["current"]["version"] == 1 and len(status.json()["history"]) == 1
+        gone = await as_("groom_a", "post", "/api/care/instruction-reviews/horses/h_comet/review", json={"version": 1})
+        assert gone.status_code == 404
+        assert (await as_("groom_a", "get", "/api/care/instruction-reviews/horses/h_comet")).status_code == 403
+    run(db, steps)
+    db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_a"}})   # and back again
+
+    async def back(as_, mdb):
+        mine = (await as_("groom_a", "get", "/api/care/instruction-reviews/mine")).json()["items"]
+        assert [m["version"] for m in mine] == [1]
+    run(db, back)
+    assert needs(db)[("groom_a", 1)] == "open"
+
+
+def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, on, db):
+    task(db, "t_a", user="groom_a", due=at(minutes=5))
+    client.patch(PROFILE, headers=h("mgr_cir"), json={"feeding": {"amount": "3 qt"}})
+    done = client.post("/api/tasks/t_a/complete", headers=h("groom_a"),
+                       json={"client_completion_id": "cir-complete-0001", "outcome": "done"})
+    assert done.status_code == 200, done.text
+    assert db.care_instruction_reviews.find_one({"worker_id": "groom_a"})["status"] == "open"
+    # Only this module and its route write the reviews; no handoff, task or acknowledgement path names them.
+    writers = []
+    for path in list((BACKEND / "core").glob("*.py")) + list((BACKEND / "routes").glob("*.py")) + [BACKEND / "task_engine.py"]:
+        text = path.read_text()
+        if "care_instruction_reviews" in text or "instruction-reviews" in text:
+            writers.append(path.relative_to(BACKEND).as_posix())
+    assert sorted(writers) == ["core/care_capability_matrix.py", "core/care_instruction_reviews.py",
+                               "core/care_notice_configuration.py",
+                               "routes/care_instruction_reviews.py", "routes/care_lifecycle.py",
+                               "routes/horse_ledger.py"]
+    for path in ("routes/care_lifecycle.py", "routes/horse_ledger.py"):
+        assert "cir.after_write(" in (BACKEND / path).read_text() and "REVIEWS" not in (BACKEND / path).read_text()
+
+
+def test_the_router_mounts_only_behind_its_switch_and_the_matrix_lists_it():
+    server = (BACKEND / "server.py").read_text()
+    assert "if _care_instruction_reviews.enabled():" in server
+    from core import care_capability_matrix as matrix
+    row = next(a for a in matrix.ACTIONS if a.id == "instruction_review")
+    assert row.requirements == ("FF-08-R005",) and row.switch == "core.care_instruction_reviews"
+    routes = {f"{m} /api{r.path}" for r in build_router(db=None, get_current_user=lambda: None).routes
+              for m in r.methods}
+    assert routes == {f"{m} {p}" for m, p in row.switched_routes}

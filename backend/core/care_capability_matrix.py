@@ -162,6 +162,23 @@ ACTIONS: Tuple[Action, ...] = (
            reason="Not built yet. A new assignment is the only versioned change planned; revision and "
                   "retirement need their own participating writer.",
            prerequisites=("instruction_revision_writer", "identity_care_authority")),
+    Action("instruction_review", "FF-08", ("FF-08-R005",), "Review a changed care instruction", HELD,
+           reason="Off here. A care-plan change is recorded and audited; workers are not asked to review it.",
+           prerequisites=("environment_switch",), switch="core.care_instruction_reviews",
+           switched_routes=_r("GET /api/care/instruction-reviews/mine",
+                              "GET /api/care/instruction-reviews/horses/{horse_id}",
+                              "POST /api/care/instruction-reviews/horses/{horse_id}/review"),
+           switched_authority="mine and review: barn staff (barn_scope.require_barn_staff), only their own need; "
+                              "a horse's status: barn management or a trainer (barn_scope.require_barn_lead)",
+           switched_writers=("care_instruction_heads", "care_instruction_changes", "care_instruction_reviews",
+                             "notifications", "audit_log"),
+           on_note="A material change (a staff-executed care-profile field changed through a care-plan change or "
+                   "the care-profile edit, or stall rest started or ended) takes the horse's next version and asks "
+                   "each current worker on its open tasks due in the next 7 days, never the author, to review that "
+                   "version. A newer change supersedes open needs; reviewing an older version is refused. A shift "
+                   "handoff, task completion or other acknowledgement never closes a need, and a need never blocks "
+                   "a task. In-app only: an urgent change also tells the barn admin and managers; no SMS (FD-53) "
+                   "and no response time."),
     Action("ai_checklist_apply", "FF-08", ("FF-08-R007",), "Apply an AI checklist to the care plan", HELD,
            reason="Held. AI checklist drafts stay private for human review; applying one to a care plan "
                   "is not available.",
