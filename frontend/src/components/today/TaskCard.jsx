@@ -10,6 +10,8 @@ import { CATEGORY_META } from "../../lib/todayMeta";
 import { SyncDot } from "./SyncBadges";
 import FeedTaskInstructions from "../FeedTaskInstructions";
 import useFeedInstructionReview from "../../hooks/useFeedInstructionReview";
+import { limitLines, observationPayload } from "../../lib/rehabLimits";
+import RehabObservationForm, { emptyObservation } from "../RehabObservationForm";
 
 /**
  * TaskCard — swipe right/left on touch, button on desktop. Bulk-select
@@ -38,6 +40,12 @@ const TaskCard = ({
 
   const [dx, setDx] = useState(0);
   const [evidence, setEvidence] = useState([]);
+  // FF-10-R007 slice 2 (CARE_REHAB_LIMITS_ENABLED): the limits in force, read with the task, as on the Rehab page.
+  // A rehab session with limits asks what was actually done before it is recorded; with none (or the lane off) a
+  // tap or a swipe records it as before.
+  const limits = limitLines(task.current_limits, horses);
+  const observes = task.category === "rehab" && Boolean(task.current_limits);
+  const [observing, setObserving] = useState(null);
   const startRef = useRef({ x: 0, t: 0, active: false });
   const completed = task.status === "completed" || task.status === "skipped";
   const feedReview = useFeedInstructionReview(task);
@@ -62,7 +70,7 @@ const TaskCard = ({
     } catch (error) { if (current()) setAttachmentError(error.message); }
     finally { selectionGate.current = false; }
   };
-  const completeWithEvidence = async () => {
+  const completeWithEvidence = async (extra = {}) => {
     if (selectionGate.current || files.busy || editor.locked) return;
     const instructionsCurrent = feedReview.capture();
     if (!instructionsCurrent()) return;
@@ -73,10 +81,15 @@ const TaskCard = ({
       if (!current() || !instructionsCurrent()) return;
       if (evidence.length) await editor.recovery.flush();
       if (!current() || !instructionsCurrent()) return;
-      const queued = await onComplete(task, { evidence_attachments: references });
+      const queued = await onComplete(task, { evidence_attachments: references, ...extra });
+      if (queued && current()) setObserving(null);
       if (queued && current() && evidence.length) { await editor.recovery.complete(); setEvidence([]); }
     } catch (error) { if (current()) setAttachmentError(error.message || "Evidence could not be preserved. The task was not submitted."); }
   };
+
+  // While the form is open another tap or swipe never clears what was typed.
+  const startComplete = () => (observes ? (observing || setObserving(emptyObservation())) : completeWithEvidence());
+  const recordObserved = () => completeWithEvidence({ payload_actual: observationPayload(task.current_limits, observing) });
 
   const onTouchStart = (e) => {
     if (completed || bulkMode) return;
@@ -95,7 +108,7 @@ const TaskCard = ({
     if (dx > 90) {
       if (!feedReview.capture()()) { setDx(0); return; }
       setDx(180);
-      setTimeout(() => { setDx(0); completeWithEvidence(); }, 180);
+      setTimeout(() => { setDx(0); startComplete(); }, 180);
     } else if (dx < -70) {
       setDx(-120);
       setTimeout(() => { setDx(0); onSkip(task); }, 180);
@@ -206,7 +219,7 @@ const TaskCard = ({
                   <X className="w-4 h-4" strokeWidth={2} />
                 </button>
                 <button
-                  onClick={completeWithEvidence}
+                  onClick={startComplete}
                   disabled={files.busy || editor.locked || !feedReview.ready}
                   data-testid={`complete-btn-${task.id}`}
                   className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-equine-navy text-white shadow-sm hover:bg-equine-navyLift active:scale-95 transition-all"
@@ -219,6 +232,15 @@ const TaskCard = ({
           </div>
         </div>
         <FeedTaskInstructions task={task} horses={horses} onReviewChange={reportFeedReview}/>
+        {limits.length > 0 && (
+          <div className="mt-2 ml-[54px] space-y-0.5" data-testid={`task-limits-${task.id}`}>
+            {limits.map((l) => <div key={l.key} className="text-[12px] text-equine-inkMuted">{l.text}{l.notes ? ` · ${l.notes}` : ""}</div>)}
+          </div>
+        )}
+        {!completed && !bulkMode && observing && (
+          <RehabObservationForm value={observing} onChange={setObserving} onRecord={recordObserved} onCancel={() => setObserving(null)}
+            disabled={files.busy || editor.locked || !feedReview.ready} testPrefix="task-observe" taskId={task.id} className="mt-2 ml-[54px]" />
+        )}
         {!completed && <InstructionReviewNotices task={task} horses={horses} reviews={instructionReviews} />}
         {/* FF-08-R009: the horse's current care plan, one tap from the task. */}
         {(task.linked_horse_ids || []).filter((id) => horses[id]).slice(0, 3).map((id) => (

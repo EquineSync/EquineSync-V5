@@ -194,7 +194,8 @@ async def care_update_audience(db, doc: Dict[str, Any]) -> List[str]:
                                 {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "barn_id": 1}).to_list(len(named))
     readers = [u for u in users if principal_is_current(u) and (
         u["id"] in members or (u.get("role") == "horse_owner" and (u.get("barn_id") or "primary") == barn))]
-    return sorted(u["id"] for u in readers)
+    from core import owner_update_readers  # C47 row 13: a hidden update reaches the minor's guardians instead
+    return await owner_update_readers.email_audience(db, doc, sorted(u["id"] for u in readers), author_field="author_user_id", care=True)
 
 
 async def training_update_audience(db, doc: Dict[str, Any]) -> List[str]:
@@ -223,8 +224,10 @@ async def training_update_audience(db, doc: Dict[str, Any]) -> List[str]:
         {"user_id": {"$in": named}, "membership_status": "active", "account_type": "facility"},
         {"_id": 0, "user_id": 1, "barn_id": 1, "account_id": 1, "source": 1}).to_list(len(named) * 10)
     members = {m["user_id"] for m in rows if (m.get("barn_id") or m.get("account_id")) == barn and m.get("source") != "users_mirror"}
-    return sorted(u["id"] for u in users if principal_is_current(u)
-                  and (u["id"] in members or (u.get("barn_id") or "primary") == barn))
+    from core import owner_update_readers  # C47 row 13: a hidden update reaches the minor's guardians instead
+    return await owner_update_readers.email_audience(db, doc, sorted(
+        u["id"] for u in users if principal_is_current(u) and (u["id"] in members or (u.get("barn_id") or "primary") == barn)),
+        author_field="published_by_user_id", care=False)
 
 
 async def current_audience(db, event: Dict[str, Any]) -> List[str]:
@@ -275,6 +278,15 @@ async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], sinc
     leased = await db.horse_access_grants.find(
         {"grantee_user_id": user_id, "grant_type": "lessee", "status": "active"}, {"_id": 0, "horse_id": 1}).to_list(200)
     horse_ids = sorted({h["id"] for h in horses} | {g["horse_id"] for g in leased if g.get("horse_id")})
+    # C47 row 13: a guardian is told of a ward's update hidden from the ward (the audiences decide which).
+    from core import owner_update_readers
+    training_ids = [user_id]
+    if owner_update_readers.in_effect():
+        me = await db.users.find_one({"id": user_id}, {"_id": 0})
+        if me:
+            horse_ids = sorted(set(horse_ids) | set(await owner_update_readers.guardian_horses(db, me)))
+            training_ids += sorted({uid for wards in (await owner_update_readers.guardian_horses(db, me, care=False)).values()
+                                    for uid, _name in wards})
     candidates = []
     if horse_ids:
         for doc in await db.owner_updates.find(
@@ -284,7 +296,8 @@ async def digest_updates(db, user_id: str, prefs: Optional[Dict[str, Any]], sinc
     if TRAINING_UPDATES_AVAILABLE:
         # Published to this reader, current revision, and emailed by its record.
         for doc in await db[TRAINING_UPDATES].find(
-                {"audience_user_ids": user_id, "superseded_by": None, "delivery.notice": TRAINING_NOTICE, "published_at": window},
+                {"audience_user_ids": {"$in": training_ids}, "superseded_by": None, "delivery.notice": TRAINING_NOTICE,
+                 "published_at": window},
                 {"_id": 0}).sort("published_at", 1).to_list(200):
             candidates.append(("training", doc))
     candidates.sort(key=lambda kd: str(kd[1].get("published_at") or ""))
