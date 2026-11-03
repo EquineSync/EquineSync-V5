@@ -118,7 +118,7 @@ async def sources(db, reader):
     from core.ai_minor_names import barn_minor_names, redactor, scrub
     from core.barn_clock import barn_zone, local_day_bounds
     from core.helpers import iso
-    from core.turnout_plans import is_plan_change
+    from core.turnout_plans import _names as plan_names, is_plan_change
 
     barn_id = resolve_barn_id(reader)
     zone = await barn_zone(db, barn_id)
@@ -215,7 +215,8 @@ async def sources(db, reader):
         for side in ("before", "after"):
             data = (event.get(side) or {}).get("data") or {}
             named = data.get("horse_names") or []
-            named = [named] if isinstance(named, str) else list(named)
+            # Free text on the pasture schedule ("June, Pip", or one per line), split as every other reader does.
+            named = plan_names(named) if isinstance(named, str) else list(named)
             named.append(data.get("horse_name"))
             if any(n and " ".join(str(n).split()).lower() in fenced_names for n in named):
                 return True

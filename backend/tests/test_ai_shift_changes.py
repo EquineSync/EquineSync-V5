@@ -222,3 +222,19 @@ def test_a_removed_custodian_gets_no_change_to_that_horse(on):
     assert {s["id"] for s in ctx["sources"]} == {"care_plan_change:c-pip", "profile_edit:a-pip", "meal:l-pip"}
     text = json.dumps(ctx)
     assert "Juniper" not in text and "June" not in text and ctx["omitted"] == 0
+
+
+
+@pytest.mark.parametrize("typed", ["June, Pip", "Pip\nJune", " june ,pip"])
+def test_a_plan_naming_a_fenced_horse_in_typed_text_is_left_out(on, typed):
+    # The pasture schedule's horse names are free text: split as every other reader splits them.
+    db, _, client = setup()
+    db.horses.rows[0]["removed_custodian_user_ids"] = ["mgr"]
+    db.horses.rows.append({"id": "h2", "barn_id": "barn", "name": "Pip"})
+    for event in db.backlog_audit_events.rows:
+        for side in ("before", "after"):
+            if "horse_names" in ((event.get(side) or {}).get("data") or {}):
+                event[side]["data"]["horse_names"] = typed
+    ctx = client.get(ROOT + "/context").json()
+    assert "turnout_plan:e1" not in {s["id"] for s in ctx["sources"]}   # Pip's plan too: it names June
+    assert "June" not in json.dumps(ctx) and "june" not in json.dumps(ctx)
