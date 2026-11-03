@@ -241,6 +241,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             doc["owner_id"] = owner_id
         else:
             raise HTTPException(403, "Only barn management, a trainer or an owner adds a horse")
+        # C72 (lead, 3 Nov; founder 11:33Z): a new horse's stall and turnout group are the barn's or a trainer's.
+        from core import turnout_approvals
+        if turnout_approvals.enabled():
+            from core.tenancy import resolve_barn_id
+            await turnout_approvals.check_new_horse(db, user, resolve_barn_id(user), doc)
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         # Phase 4B-1: stamp the caller's barn at write time.
         stamp_barn(user, doc)

@@ -9,6 +9,7 @@ import useOperationalRecovery, { useOperationalContext } from "../../hooks/useOp
 import usePrivateAttachments from "../../hooks/usePrivateAttachments";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
 import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
+import { useSetsTurnoutLocation, withoutLocation } from "../../lib/turnoutLocation";
 
 /**
  * CsvImportPanel — paste-or-upload, preview, then commit. Shared by every
@@ -381,6 +382,7 @@ export const HorsesStep = ({ onAnyChange }) => {
     } catch { if (current()) { setOwnerOptions([]); setOwnerState("error"); } }
   }, [capture, requestConfig]);
   useEffect(() => { loadOwners(); }, [loadOwners]);
+  const setsLocation = useSetsTurnoutLocation();  // C72: the barn (or a trainer off a shared facility) sets location
   if (locked) return <p>Sign in again and reopen this form to continue.</p>;
   return (<>
   {user?.role !== "horse_owner" && ownerState !== "loaded" && <div role="status" className="mb-4 space-y-2 text-sm">
@@ -391,7 +393,7 @@ export const HorsesStep = ({ onAnyChange }) => {
   <RecordsWithCsvStep
     kind="horses" endpoint="/horses" displayKey="name" onAnyChange={onAnyChange}
     intro="Each horse needs a profile and an owner. Add manually for elite-care detail, or upload a CSV for fast bulk import."
-    fields={[
+    fields={withoutLocation([
       { key: "name", label: "Show name", required: true, placeholder: "Horse name" },
       ...(user?.role !== "horse_owner" || ownerOptions.length ? [{ key: "owner_id", label: "Owner", kind: "select", required: true, opts: ownerOptions.map((o) => ({ v: o.id, l: o.label })) }] : []),
       { key: "barn_name", label: "Barn name", placeholder: "Barn name" },
@@ -403,7 +405,7 @@ export const HorsesStep = ({ onAnyChange }) => {
       { key: "stall", label: "Stall / Location", placeholder: "Stall ID" },
       { key: "turnout_group", label: "Turnout group" },
       { key: "feed_plan", label: "Feed notes" },
-    ]}
+    ], setsLocation)}
   />
   </>);
 };

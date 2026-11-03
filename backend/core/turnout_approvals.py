@@ -213,6 +213,24 @@ async def _trainer_grounds(db, user: Dict[str, Any], barn_id: str, horse_ids: Se
 
 # --- direct changes (turnout_plans.check / check_horse_record) ---------------------------------
 
+async def sets_location_directly(db, user: Dict[str, Any], barn_id: str) -> bool:
+    """Whether this person sets turnout location without a request: barn management, or a trainer where no one else
+    manages the barn (founder 11:33Z). Used for a new horse, which has no owner grant or enrollment yet."""
+    role = _role(user)
+    if role in OPERATORS:
+        return True
+    return role == "trainer" and not await shared_facility(db, barn_id, user.get("id"))
+
+
+async def check_new_horse(db, user: Dict[str, Any], barn_id: str, doc: Dict[str, Any]) -> None:
+    """A new horse's stall and turnout group are turnout location: the barn's (or a trainer's off a shared facility),
+    never the owner side's (lead, 3 Nov). Turnout time may be set by whoever adds the horse."""
+    given = [f for f in LOCATION_FIELDS if doc.get(f) not in (None, "")]
+    if given and not await sets_location_directly(db, user, barn_id):
+        raise HTTPException(403, {"code": "turnout_location_is_the_barns", "fields": given,
+                                  "message": "The barn sets a new horse's stall and turnout group. Leave them blank."})
+
+
 def _stash_notice(barn_id: str, horse_ids: Set[str], user: Dict[str, Any], what: str, under_authority: bool) -> None:
     pending = list(_NOTICES.get() or [])
     item = {"barn_id": barn_id, "horse_ids": sorted(horse_ids), "by": user.get("full_name") or "Barn management", "what": what,
