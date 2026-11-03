@@ -37,6 +37,8 @@ ROW_LIMIT = 500
 _ISO_DAY = r"^\d{4}-\d{2}-\d{2}"
 # Collection -> the field holding its recorded time.
 TIME_FIELD = {"lessons": "start_time", "training": "date"}
+# Collection -> the kind of booking it is, named in an explained conflict ("with"; core/schedule_fences.py).
+KIND = {"lessons": "lesson", "training": "training_session"}
 _ROW_FIELDS = ("id", "start_time", "date", "duration_min", "status", "cancelled", "completed", "updated_at",
                "trainer_id", "trainer_user_id", "horse_id", "rider_id",
                "substitute_trainer_id", "substitute_horse_id", "substitute_rider_id")
@@ -149,8 +151,9 @@ def malformed_participants(record: Dict[str, Any]) -> set:
 
 def classify(proposed: Window, day: date, participants: Dict[str, Optional[str]],
              rows: List[Tuple[str, Dict[str, Any]]], zone: ZoneInfo, *, truncated: bool = False,
-             malformed: frozenset = frozenset()) -> Tuple[Dict[str, Any], list]:
-    """Pure classification of (collection, row) pairs; returns (view, deciding rows)."""
+             malformed: frozenset = frozenset(), explain: bool = False) -> Tuple[Dict[str, Any], list]:
+    """Pure classification of (collection, row) pairs; returns (view, deciding rows). ``explain`` adds ``"with"``
+    to a conflicting subject: the kinds of booking it overlaps (KIND), never which one or whose."""
     def initial(subject):
         if subject in malformed:
             return UNKNOWN
@@ -168,6 +171,8 @@ def classify(proposed: Window, day: date, participants: Dict[str, Optional[str]]
             entry = result[subject]
             if verdict == CONFLICT:
                 entry["state"], entry["conflict_count"] = CONFLICT, entry["conflict_count"] + 1
+                if explain:
+                    entry["with"] = sorted({*entry.get("with", []), KIND.get(collection, collection)})
             elif entry["state"] == CLEAR:
                 entry["state"] = UNKNOWN
     if truncated:
@@ -199,12 +204,13 @@ def _sort_key(pair) -> Tuple[str, str, str]:
 
 
 async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: Dict[str, Any], *,
-                 session=None) -> Dict[str, Any]:
+                 session=None, explain: bool = False) -> Dict[str, Any]:
     """Read recorded lessons and sessions for the lesson's participants.
 
     Returns ``{"view": ..., "version_material": ...}``. Any failure makes
     every subject unknown; it never reports a clear schedule. ``session``: read
-    inside the caller's transaction (a lesson booking, FF-15-R010).
+    inside the caller's transaction (a lesson booking, FF-15-R010). ``explain``:
+    a conflicting subject also names the kinds of booking it overlaps (classify).
     """
     participants = effective_participants(lesson)
     try:
@@ -231,7 +237,7 @@ async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: 
                 truncated = truncated or len(found) > ROW_LIMIT
                 rows.extend((collection, row) for row in found[:ROW_LIMIT])
         view, deciding = classify(proposed, day, participants, rows, zone, truncated=truncated,
-                                  malformed=frozenset(malformed_participants(lesson)))
+                                  malformed=frozenset(malformed_participants(lesson)), explain=explain)
     except Exception as error:  # noqa: BLE001 - any failure (PyMongoError, BSON decode, bad zone) is "unknown", never clear
         from pymongo.errors import PyMongoError
         if session is not None and isinstance(error, PyMongoError):

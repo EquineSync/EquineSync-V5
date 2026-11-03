@@ -783,72 +783,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                            metadata={"attendance": attendance, "actual_horse_id": actual_horse_id, "correction": is_correction})
         return _lesson_actuals_view(await db.lessons.find_one({"id": lesson["id"], "barn_id": lesson["barn_id"]}, {"_id": 0}))
 
-    def _lesson_subjects(doc):
-        # The trainer's fence serialises two bookings for one trainer, so an approval's overlap check cannot be raced.
-        subjects = [("riders", doc.get("rider_id")), ("horses", doc.get("horse_id")),
-                    ("trainers", doc.get("trainer_id") or doc.get("trainer_user_id"))]
-        return [(collection, subject_id) for collection, subject_id in subjects if subject_id]
-
-    async def _lesson_overlaps(user, doc, session):
-        """The lesson's recorded trainer, rider and horse overlaps, read by the participant check reschedule uses
-        (core/schedule_participant_availability.assess) inside the caller's transaction: [{"subject", "state"}] for
-        each subject that is not clear. "unknown" (a time or a day that cannot be read) is never clear."""
-        from core import schedule_participant_availability as participant_availability
-        from core.barn_clock import barn_zone
-        present = [subject for subject, value in participant_availability.effective_participants(doc).items() if value]
-        try:
-            start = datetime.fromisoformat(str(doc.get("start_time")).replace("Z", "+00:00"))
-            zone = await barn_zone(db, resolve_barn_id(user))
-        except (TypeError, ValueError):
-            start = None
-        if start is None:
-            return [{"subject": subject, "state": participant_availability.UNKNOWN} for subject in present]
-        start = start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
-        minutes = doc.get("duration_min") if type(doc.get("duration_min")) is int and doc["duration_min"] > 0 else 60
-        end = start + timedelta(minutes=minutes)
-        if end.date() != start.date():  # the check reads one barn-local day
-            return [{"subject": subject, "state": participant_availability.UNKNOWN} for subject in present]
-        window = {"date": start.date().isoformat(), "start_time": start.strftime("%H:%M"), "end_time": end.strftime("%H:%M")}
-        result = await participant_availability.assess(db, user, doc, window, session=session)
-        return [{"subject": subject, "state": entry["state"]} for subject, entry in result["view"]["subjects"].items()
-                if subject in present  # a lesson with no horse (or no trainer) has none to warn about
-                and entry["state"] in (participant_availability.CONFLICT, participant_availability.UNKNOWN)]
-
-    async def _prepare_subject_fences(user, subjects):
-        """FF-15-R010 slice 3a: one small fence document per lesson subject (lesson_subject_fences), seeded outside a
-        transaction. A lesson insert and a safety stop on the subject both bump it inside their transactions, so they
-        conflict and one retries and sees the other. It is not the rider or horse row, so a booking never changes
-        the source version an editor or a hay assignment reads from that row."""
-        from pymongo.errors import DuplicateKeyError
-        for collection, subject_id in subjects:
-            try:
-                await db.lesson_subject_fences.update_one({"_id": f"{resolve_barn_id(user)}:{collection}:{subject_id}"},
-                                                          {"$setOnInsert": {"revision": 0}}, upsert=True)
-            except DuplicateKeyError:
-                pass
-
-    async def _bump_subject_fences(user, subjects, session):
-        for collection, subject_id in subjects:
-            bumped = await db.lesson_subject_fences.update_one(
-                {"_id": f"{resolve_barn_id(user)}:{collection}:{subject_id}"}, {"$inc": {"revision": 1}}, session=session)
-            if bumped.matched_count != 1:  # never unfenced: the caller seeds it before the transaction
-                logger.warning("lesson subject fence %s:%s missing in its transaction", collection, subject_id)
-                raise HTTPException(503, "Not confirmed. Refresh and try again.")
-
     async def _insert_lesson_in_session(user, doc, session, *, refuse_overlaps=False):
         """FF-15-R010 slice 3a: the lesson insert, inside the caller's snapshot transaction, fenced against a safety
-        stop raised on its rider or horse. Returns the lesson's overlaps (_lesson_overlaps); with
+        stop raised on its rider or horse. Returns the lesson's overlaps (schedule_fences.lesson_overlaps); with
         ``refuse_overlaps`` (an approved lesson request, lead ruling 3 Nov) a recorded trainer, rider or horse
         overlap refuses the lesson (409 trainer_busy / rider_busy / horse_busy), and "unknown" is returned as a
         warning, as a reschedule treats it (founder 2026-10-31T13:33Z).
 
         The stop check before it reads committed stops; a stop raised after that read would not otherwise stop the
-        insert. Both bump the subject's fence (_prepare_subject_fences, which the caller runs before the
+        insert. Both bump the subject's fence (schedule_fences.prepare_subject_fences, which the caller runs before the
         transaction), so the active-stop check here, inside the transaction, cannot be raced. The lessons and
         safety_stops collections must exist before the transaction starts."""
         from core.quick_add_commands import insert_record as insert_quick_record
-        subjects = _lesson_subjects(doc)
-        await _bump_subject_fences(user, subjects, session)
+        from core import schedule_fences
+        subjects = schedule_fences.lesson_subjects(doc)
+        await schedule_fences.bump_subject_fences(db, user, subjects, session)
         stopped = await db.safety_stops.find_one(
             barn_filter(user, {"subject_id": {"$in": [subject_id for collection, subject_id in subjects
                                                       if collection in ("riders", "horses")]},
@@ -856,7 +805,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"_id": 0, "id": 1}, session=session)
         if stopped:
             raise HTTPException(409, "Safety Stop blocks lesson/training participation")
-        overlaps = await _lesson_overlaps(user, doc, session)
+        overlaps = await schedule_fences.lesson_overlaps(db, user, doc, session)
         busy = [entry["subject"] for entry in overlaps if entry["state"] == "recorded_conflict"]
         if refuse_overlaps and busy:
             raise HTTPException(409, {"code": f"{busy[0]}_busy", "overlaps": overlaps,
@@ -880,7 +829,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 except OperationFailure as error:
                     if error.code != 48:
                         raise
-            await _prepare_subject_fences(user, _lesson_subjects(doc))
+            from core import schedule_fences
+            await schedule_fences.prepare_subject_fences(db, user, schedule_fences.lesson_subjects(doc))
 
             async def apply(session):
                 overlaps = await _insert_lesson_in_session(user, doc, session, refuse_overlaps=refuse_overlaps)
@@ -1035,10 +985,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 except OperationFailure as error:
                     if error.code != 48:
                         raise
-            await _prepare_subject_fences(user, [(collection, subject_id)])
+            from core import schedule_fences
+            await schedule_fences.prepare_subject_fences(db, user, [(collection, subject_id)])
 
             async def apply(session):
-                await _bump_subject_fences(user, [(collection, subject_id)], session)  # a lesson booked meanwhile (3a)
+                await schedule_fences.bump_subject_fences(db, user, [(collection, subject_id)], session)  # a lesson booked meanwhile (3a)
                 # A subject not in this barn (a horse moved away, FD-48/50, or a removed rider record) has no row to
                 # fence on; completion refuses such a lesson too, so there is no race to close, and the stop is still
                 # raised and the lesson still ends. (Narrow: a horse moved back into this barn during this transaction

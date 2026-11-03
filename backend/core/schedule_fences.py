@@ -1,0 +1,107 @@
+"""Fences and overlap reads shared by every booking on a horse, rider or trainer (FF-15-R010).
+
+A booking (a lesson today; a lessee's planned ride later, FF-07-R002 slice R) runs in one snapshot transaction:
+bump the subjects' fences, re-check active safety stops, read overlaps, refuse what the caller refuses, insert.
+
+* **Fences.** One small document per subject in ``lesson_subject_fences``, ``_id`` ``"<barn>:<collection>:<id>"``
+  with collection ``riders``, ``horses`` or ``trainers``. A booking and a safety stop on a subject both bump it
+  inside their transactions, so two of them conflict and the later one retries and sees the other: snapshot reads
+  alone never conflict, and two bookings insert different documents. Seed with :func:`prepare_subject_fences`
+  outside the transaction (nothing can be created inside one), bump with :func:`bump_subject_fences` inside it.
+  The fence is not the rider or horse row, so a booking leaves the source version editors and hay assignments read
+  from that row as it was.
+* **Overlaps.** :func:`lesson_overlaps` reads the participant check reschedule uses
+  (core/schedule_participant_availability.assess) inside the caller's transaction, for one barn-local window.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+
+from core.tenancy import resolve_barn_id
+
+COLLECTION = "lesson_subject_fences"
+logger = logging.getLogger("equinesync.schedule_fences")
+
+Subjects = List[Tuple[str, str]]
+
+
+def lesson_subjects(doc: Dict[str, Any]) -> Subjects:
+    """(fence collection, id) for a lesson's rider, horse and trainer. The trainer's fence serialises two bookings
+    for one trainer, so an approval's overlap check cannot be raced."""
+    subjects = [("riders", doc.get("rider_id")), ("horses", doc.get("horse_id")),
+                ("trainers", doc.get("trainer_id") or doc.get("trainer_user_id"))]
+    return [(collection, subject_id) for collection, subject_id in subjects if subject_id]
+
+
+def _key(user: Dict[str, Any], collection: str, subject_id: str) -> str:
+    return f"{resolve_barn_id(user)}:{collection}:{subject_id}"
+
+
+async def prepare_subject_fences(db, user: Dict[str, Any], subjects: Subjects) -> None:
+    """Seed each subject's fence, outside a transaction."""
+    from pymongo.errors import DuplicateKeyError
+    for collection, subject_id in subjects:
+        try:
+            await db[COLLECTION].update_one({"_id": _key(user, collection, subject_id)}, {"$setOnInsert": {"revision": 0}},
+                                            upsert=True)
+        except DuplicateKeyError:
+            pass
+
+
+async def bump_subject_fences(db, user: Dict[str, Any], subjects: Subjects, session) -> None:
+    """Bump each subject's fence inside the caller's transaction. A fence that was not seeded refuses (503): a
+    booking is never left unfenced."""
+    for collection, subject_id in subjects:
+        bumped = await db[COLLECTION].update_one({"_id": _key(user, collection, subject_id)}, {"$inc": {"revision": 1}},
+                                                 session=session)
+        if bumped.matched_count != 1:
+            logger.warning("lesson subject fence %s:%s missing in its transaction", collection, subject_id)
+            raise HTTPException(503, "Not confirmed. Refresh and try again.")
+
+
+def window(start_time: Any, duration_min: Any, zone) -> Optional[Dict[str, str]]:
+    """The barn-local window the participant check reads: {"date", "start_time", "end_time"} (HH:MM), or None when
+    the start cannot be read or the booking crosses barn-local midnight (the check reads one day). A start with no
+    time zone is wall-clock time at the barn; a length that is not a positive whole number is 60 minutes."""
+    try:
+        start = datetime.fromisoformat(str(start_time).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    start = start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
+    minutes = duration_min if type(duration_min) is int and duration_min > 0 else 60
+    end = start + timedelta(minutes=minutes)
+    if end.date() != start.date():
+        return None
+    return {"date": start.date().isoformat(), "start_time": start.strftime("%H:%M"), "end_time": end.strftime("%H:%M")}
+
+
+async def lesson_overlaps(db, user: Dict[str, Any], doc: Dict[str, Any], session) -> List[Dict[str, Any]]:
+    """The booking's recorded trainer, rider and horse overlaps, read inside the caller's transaction:
+    ``[{"subject", "state"}]`` for each of the booking's own subjects that is not clear, with ``"with"`` (the kinds
+    of booking it overlaps: "lesson", "training_session") on a recorded conflict. "unknown" (a time or a day that
+    cannot be read) is never clear. Names no other rider, trainer or note."""
+    from core import schedule_participant_availability as participant_availability
+    from core.barn_clock import barn_zone
+    present = [subject for subject, value in participant_availability.effective_participants(doc).items() if value]
+    unknown = [{"subject": subject, "state": participant_availability.UNKNOWN} for subject in present]
+    try:
+        zone = await barn_zone(db, resolve_barn_id(user))
+    except (TypeError, ValueError):
+        return unknown
+    span = window(doc.get("start_time"), doc.get("duration_min"), zone)
+    if span is None:
+        return unknown
+    result = await participant_availability.assess(db, user, doc, span, session=session, explain=True)
+    out = []
+    for subject, entry in result["view"]["subjects"].items():
+        if subject not in present:  # a booking with no horse (or no trainer) has none to warn about
+            continue
+        if entry["state"] == participant_availability.CONFLICT:
+            out.append({"subject": subject, "state": entry["state"], "with": entry.get("with", [])})
+        elif entry["state"] == participant_availability.UNKNOWN:
+            out.append({"subject": subject, "state": entry["state"]})
+    return out
