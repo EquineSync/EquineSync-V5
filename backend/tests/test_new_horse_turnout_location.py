@@ -176,3 +176,22 @@ def test_the_answer_is_written_before_the_horse(client, db, on, monkeypatch):
     with pytest.raises(RuntimeError):
         add(client, "owner_o", facility_care_authority=False)
     assert db.horses.count_documents({}) == 0                                           # no horse without its answer
+
+
+def test_an_owner_who_answered_at_onboarding_is_not_sent_the_c73_notice(client, db, on):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import turnout_approvals
+    answered = add(client, "owner_o", facility_care_authority=True).json()
+    silent = add(client, "owner_q").json()
+
+    async def sweep():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await turnout_approvals.c73_notice_sweep(motor[db.name])
+        finally:
+            motor.close()
+    asyncio.run(sweep())
+    told = {n["link"] for n in db.notifications.find({"event_type": "turnout.facility_authority_default"})}
+    assert told == {f"/horses/{silent['id']}"} and f"/horses/{answered['id']}" not in told
