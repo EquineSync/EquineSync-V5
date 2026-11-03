@@ -81,7 +81,7 @@ function MessagingWorkspace({ user }) {
     command: (request_id, requestContext) => api.post("/messages", { ...form, request_id, ...(uploaded.current.length ? { attachment_ids: uploaded.current } : {}) }, requestContext),
     receiptPath: id => `/messages/send-receipts/${id}`,
     onLock: () => { generation.current += 1; attachments.clearDisplay(); uploaded.current = []; setUploading(false); setBlocked(null); setMessages([]); setSealed(n => n + 1); },
-    onError: err => { if (form.horse_id && [403, 404, 409].includes(err?.response?.status)) setRecipientRefresh(value => value + 1); const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : detail?.message || "The message could not be sent."); },
+    onError: err => { if (form.horse_id && [403, 404, 409].includes(err?.response?.status)) setRecipientRefresh(value => value + 1); const detail = err?.response?.data?.detail; if (detail?.notice) setBlocked(detail.notice); else toast.error(typeof detail === "string" ? detail : [detail?.message || "The message could not be sent.", detail?.hint].filter(Boolean).join(" ")); },
     onSuccess: () => { attachments.clearDisplay(); uploaded.current = []; load(); },
   });
   const sending = uploading || draft.busy;

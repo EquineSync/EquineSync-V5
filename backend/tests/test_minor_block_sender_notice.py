@@ -105,6 +105,16 @@ def test_a_non_staff_sender_gets_the_direction_but_no_student_names():
     assert [n["user_id"] for n in db.notifications.rows] == ["aunt-1"]
 
 
+def test_with_c47_in_effect_a_non_staff_sender_may_not_message_a_minor_and_no_student_is_named(monkeypatch):
+    """Founder C47 (COMMS_FEATURES=minor_sender_policy): refused before the guardian gates."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    db = _aunt_also_guards_an_unknown_age_student(_db())
+    r = _messages_client(db, AUNT).post("/api/messages", json=TEEN_MESSAGE)
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["code"] == "MINOR_MESSAGING_NOT_PERMITTED" and "hint" not in r.json()["detail"]
+    assert "students" not in r.json()["detail"] and "Pilot Minor" not in r.text
+
+
 def test_the_guardian_not_included_refusal_tells_the_sender_to_add_them():
     db = _db()
     r = _messages_client(db, TRAINER).post("/api/messages", json={**TEEN_MESSAGE, "participant_user_ids": ["teen-1"], "guardian_user_ids": []})

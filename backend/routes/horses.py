@@ -13,9 +13,9 @@ from __future__ import annotations
 from core import care_editor_commands
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 from core.account_route_context import account_barn_filter
@@ -61,6 +61,9 @@ class HorseIn(BaseModel):
     # evening feed, in at morning feed). Unset for horses whose schedule is not recorded.
     turnout_schedule: Optional[str] = None
     behavior_flags: Optional[List[str]] = []
+    # C73 (founder 3 Nov, lead): an owner adding their horse answers whether the barn holds standing care authority
+    # over its turnout time. No answer: the barn holds it by default and the owner is told once.
+    facility_care_authority: Optional[Union[bool, str]] = None
 
     @field_validator("turnout_schedule")
     @classmethod
@@ -217,12 +220,38 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id))
         return await _for_reader(user, rows)
 
+    async def _new_horse_turnout(request: Request, user=Depends(get_current_user)):
+        """C72/C73: refused before a Quick Add receipt is claimed, so a refusal releases the held input. A retry of a
+        request that already has a receipt is left to the receipt guard (it replays or reports the original)."""
+        from core import turnout_approvals
+        if not turnout_approvals.enabled():
+            return
+        request_id = request.headers.get("X-Editor-Request-ID")
+        if request_id and isinstance(user, dict) and user.get("id"):
+            from core.editor_commands import identity
+            from core.quick_add_commands import COLLECTION as QUICK_ADD_RECEIPTS
+            try:
+                seen = await db[QUICK_ADD_RECEIPTS].find_one(identity(user, "quick_add_horse", "create", request_id), {"_id": 1})
+            except Exception:
+                seen = None
+            if seen:
+                return
+        try:
+            raw = await request.json()
+        except Exception:
+            return
+        if isinstance(raw, dict):
+            from core.tenancy import resolve_barn_id
+            await turnout_approvals.check_new_horse(db, user, resolve_barn_id(user), raw)
+
     @router.post("/horses")
-    async def create_horse(body: HorseIn, user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
+    async def create_horse(body: HorseIn, user=Depends(get_current_user), _active=Depends(enforce_active_facility),
+                           _turnout=Depends(_new_horse_turnout)):
         # FD-02 limited-trial enforcement: one horse while the window is open,
         # no owner writes after it closes until a plan is active.
         await limited_trial.require_horse_capacity(db, user)
         doc = body.model_dump()
+        choice = doc.pop("facility_care_authority", None)  # recorded below, never on the horse
         # FD-2026-10-02-43 item 1: barn management, a trainer or an owner adds
         # a horse. An owner's horse is their own. Management and trainers name
         # the owner as they add it: any member of the barn (themselves
@@ -241,9 +270,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             doc["owner_id"] = owner_id
         else:
             raise HTTPException(403, "Only barn management, a trainer or an owner adds a horse")
+        # C72 (lead, 3 Nov; founder 11:33Z): a new horse's stall and turnout group are the barn's or a trainer's.
+        from core import turnout_approvals
+        if turnout_approvals.enabled():
+            from core.tenancy import resolve_barn_id
+            await turnout_approvals.check_new_horse(db, user, resolve_barn_id(user), {**doc, "facility_care_authority": choice})
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         # Phase 4B-1: stamp the caller's barn at write time.
         stamp_barn(user, doc)
+        # C73: the owner's answer is written before the horse, keyed by its new id, so a horse is never saved
+        # without the answer given with it (a Quick Add receipt reconciled from the horse never re-runs this).
+        answer = turnout_approvals.authority_choice(choice) if turnout_approvals.enabled() else None
+        if answer is not None:
+            await turnout_approvals.record_new_horse_authority(db, doc["barn_id"], doc["id"], user, answer)
         from core.quick_add_commands import insert_record as insert_quick_record
         await insert_quick_record(db,"horses",doc)
         return clean(doc)
@@ -565,10 +604,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             owner_id = (body.owner_id or "").strip()
             known = await db.users.find_one(barn_filter(user, {"id": owner_id}), {"id": 1}) or await db.owners.find_one(barn_filter(user, {"id": owner_id}), {"id": 1})
             if not owner_id or not known: raise HTTPException(422, "Choose an owner in this facility.")
+        from core import turnout_approvals  # C72/C73: refused before the onboarding receipt is claimed
+        if turnout_approvals.enabled():
+            from core.tenancy import resolve_barn_id
+            await turnout_approvals.check_new_horse(db, user, resolve_barn_id(user), body.model_dump())
 
     commands.register_command(router, db=db, get_current_user=get_current_user, action="horses", model=HorseIn,
                               execute=commands.legacy_execute(create_horse), preflight=horse_setup_preflight,
-                              data_fields={"name", "owner_id", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "feed_plan"},
+                              data_fields={"name", "owner_id", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "feed_plan", "facility_care_authority"},
                               dependencies=[Depends(enforce_active_facility)])
     from core import care_editor_commands as editors
     for name in ("passport", "correction", "reconcile"):

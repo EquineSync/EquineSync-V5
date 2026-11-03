@@ -59,7 +59,9 @@ export default function MessageCareRecipients({ form, onChange, requestContext, 
       {scope && <div className="space-y-1" aria-label="Eligible care contacts">
         {filtered.map(contact => <label key={contact.user_id} className="flex items-center gap-2 min-h-[44px] text-[12px]">
           <input type="checkbox" checked={selected.includes(contact.user_id)} disabled={disabled} onChange={() => toggle(contact.user_id)} /> {contact.name} · {label(contact.role)} · {scope.horse.name}
-          {contact.routing_rule === "guardian_only" && <span> · parent/guardian receives this message</span>}
+          {contact.through_guardian
+            ? <span data-testid={`care-contact-through-guardian-${contact.user_id}`}> · you message their guardian: {(contact.required_guardians || []).map(person => person.name).join(", ")}</span>
+            : contact.routing_rule === "guardian_only" && <span> · parent/guardian receives this message</span>}
         </label>)}
         {!filtered.length && <p>No matching eligible care contacts. Try another search or horse context.</p>}
       </div>}

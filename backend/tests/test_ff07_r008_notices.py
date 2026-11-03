@@ -248,8 +248,9 @@ def test_a_guardian_whose_link_does_not_stand_is_told_nothing(monkeypatch, state
     for uid in ("kid-1", "teen-1"):
         assert fd08t._grant(db, fd08t.OWNER, user_id=uid).status_code == 200
     told = sorted(n["user_id"] for n in db.notifications.rows if n["event_type"] == "leasee_grant.granted")
-    # Not in the kid's place, not copied on the teen's; the teen is still told, and nothing reaches the kid alone.
-    assert told == ["teen-1"]
+    # Not in the kid's place, not copied on the teen's, and (founder C47: every communication with a minor has a
+    # guardian attached) nothing reaches the teen or the kid alone.
+    assert told == []
     assert all(g["status"] == "active" for g in db.horse_access_grants.rows
                if g["grantee_user_id"] in ("kid-1", "teen-1"))
 
@@ -273,3 +274,30 @@ def test_a_legacy_link_counts_only_once_its_barn_is_proven(monkeypatch):
                barn_id=None, barn_scope_verified=True if proven else None)
         assert fd08t._grant(db, fd08t.OWNER, user_id="kid-1").status_code == 200
         assert [n["user_id"] for n in db.notifications.rows if n["event_type"] == "leasee_grant.granted"] == told
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+
+# ---- The same tests as on main, with C47 off (COMMS_FEATURES unset, the production default).
+
+@pytest.mark.parametrize("state", sorted(LINKS_THAT_DO_NOT_STAND))
+def test_a_guardian_whose_link_does_not_stand_is_told_nothing_with_c47_off(monkeypatch, state):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)   # main's expectation: C47 off
+    db = fd08t._db()
+    db.users.rows += [{"id": "kid-1", "role": "rider", "barn_id": "barn-1", "email": "kid@x.test"},
+                      {"id": "teen-1", "role": "rider", "barn_id": "barn-1", "email": "teen@x.test"}]
+    _rules(monkeypatch, db, {"kid-1": {"rule": mc.RULE_GUARDIAN_ONLY, "guardian_user_ids": ["dad-1"]},
+                             "teen-1": {"rule": mc.RULE_GUARDIAN_COPY, "guardian_user_ids": ["mom-1"]}},
+           **LINKS_THAT_DO_NOT_STAND[state])
+    for uid in ("kid-1", "teen-1"):
+        assert fd08t._grant(db, fd08t.OWNER, user_id=uid).status_code == 200
+    told = sorted(n["user_id"] for n in db.notifications.rows if n["event_type"] == "leasee_grant.granted")
+    # Not in the kid's place, not copied on the teen's; the teen is still told, and nothing reaches the kid alone.
+    assert told == ["teen-1"]
+    assert all(g["status"] == "active" for g in db.horse_access_grants.rows
+               if g["grantee_user_id"] in ("kid-1", "teen-1"))

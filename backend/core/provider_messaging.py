@@ -32,6 +32,7 @@ from core.minor_communication import (
     message_guardian_minor_safeguarding_gate,
     message_minor_communication_gate,
     message_response_projection,
+    sender_echo,
 )
 from core.minor_safety import (
     audit_safe_guardian_minor_metadata,
@@ -136,6 +137,29 @@ async def refuse_no_eligible(db, user: Dict[str, Any], request: Optional[Request
     raise HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
 
 
+async def require_sender_for_minors(db, actor: Dict[str, Any], doc: Dict[str, Any], request: Optional[Request]) -> None:
+    """Founder C47: a message naming a minor as a recipient comes only from a
+    trainer, or barn management who runs a training program, in the barn it is
+    sent in (core/minor_sender_policy.py). Checked before the guardian gates."""
+    from core.minor_communication import _clean_ids, resolve_minor_recipients
+    from core import minor_sender_policy
+    from core.tenancy import resolve_barn_id
+    if not minor_sender_policy.in_effect():
+        return                                   # C47 off: no resolver round trips for nothing
+    # guardian_user_ids too: the client sends that list, and a minor listed there would otherwise be
+    # delivered to without the sender being checked (C47 review, 3 Nov).
+    named = set(_clean_ids(doc.get("participant_user_ids"))) | set(_clean_ids(doc.get("guardian_user_ids")))
+    if str(doc.get("to_user_id") or "").strip():
+        named.add(str(doc["to_user_id"]).strip())
+    named.discard(str(actor.get("id") or ""))
+    if not named:
+        return
+    barn = resolve_barn_id(actor)
+    resolved = await resolve_minor_recipients(db, barn_id=barn, user_ids=sorted(named))
+    await minor_sender_policy.require_may_message(db, barn_id=barn, user=actor,
+                                                  minors=minor_sender_policy.minors_among(resolved, actor.get("id")), request=request)
+
+
 async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request: Optional[Request], *,
                           new_id, barn_id: Optional[str] = None) -> Dict[str, Any]:
     """The one send path: gates, recipient rules, delivery record, insert.
@@ -143,6 +167,7 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     provider writing about a horse in the horse's barn); the gates then see
     the sender in that barn's context."""
     actor = {**user, "barn_id": barn_id} if barn_id else user
+    await require_sender_for_minors(db, actor, doc, request)
     doc = await route_minors_named_as_guardians(db, actor_user=actor, message=doc)   # before every gate
     gate = await message_minor_communication_gate(db=db, actor_user=actor, message=doc)
     if gate["decision"] != "allow":
@@ -233,6 +258,8 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         await message_notices.emit(db, doc, user, audience=audience)
     except Exception:
         logger.exception("message notice not queued for %s", doc["id"])
+    # HLF-115: the sender's own response shows the addressee they chose; the stored row keeps the real one.
+    doc = sender_echo(dict(doc), doc, user.get("id"))
     return message_response_projection(doc)
 
 
@@ -242,7 +269,8 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict
     acknowledged by the sender."""
     row = await db.messages.find_one({"id": message_id, "barn_id": user.get("barn_id")}, {"_id": 0})
     from core.barn_scope import message_visible_to
-    if not row or not message_visible_to(user, row):  # audit finding 2
+    from core.minor_communication import with_minor_reader
+    if not row or not message_visible_to(await with_minor_reader(db, user), row):  # audit finding 2; C47
         raise HTTPException(404, "Message not found")
     if row.get("from_user_id") == user.get("id"):
         raise HTTPException(409, "You sent this message")
@@ -251,7 +279,7 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict
     # current one. Rows never corrected behave as before (version 1).
     version = row.get("correction_version") if isinstance(row.get("correction_version"), int) else 1
     if any(r.get("user_id") == user.get("id") and (r.get("version") or 1) >= version for r in (row.get("read_by") or [])):
-        return message_response_projection(row)
+        return message_response_projection(row, viewer_id=user.get('id'))
     entry = {"user_id": user.get("id"), "name": user.get("full_name") or user.get("email"), "role": user.get("role"), "at": _now_iso()}
     if version > 1:
         entry["version"] = version
@@ -262,7 +290,7 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict
         {"id": message_id, "correction_version": row.get("correction_version") if version > 1 else {"$in": [None, 1]}}, update)
     if result.matched_count != 1:
         raise HTTPException(409, "This message was just corrected. Read the current wording and acknowledge again.")
-    return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}))
+    return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}), viewer_id=user.get('id'))
 
 
 async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
@@ -287,6 +315,18 @@ async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[
                           {"_id": 0, "id": 1}).sort("full_name", 1)
     async for row in staff:
         await add(row.get("id"), "barn_staff")
+    from core import minor_sender_policy
+    if ids and not await minor_sender_policy.may_message_minors(db, horse.get("barn_id"), user):
+        # Founder C47: a provider never messages a rider under 18 (they hold no role in the barn); a minor
+        # contact is offered through their guardians instead, and the minor is not listed.
+        from core.minor_communication import resolve_minor_recipients
+        for item in await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=list(ids)):
+            minor_id = str(item.get("user_id") or "")
+            relation = next((p["relation"] for p in people if p["user_id"] == minor_id), "contact")
+            ids[:] = [uid for uid in ids if uid != minor_id]
+            people[:] = [p for p in people if p["user_id"] != minor_id]
+            for gid in item.get("guardian_user_ids") or []:
+                await add(gid, f"guardian_of_{relation}")
     return {"horse": {"id": horse.get("id"), "name": horse.get("name"), "barn_id": horse.get("barn_id")},
             "recipients": people, "recipient_ids": ids}
 
@@ -316,4 +356,4 @@ async def list_provider_messages(db, user: Dict[str, Any], *, horse_id: Optional
     if horse_id:
         query["horse_id"] = horse_id
     rows = await db.messages.find(query, {"_id": 0}).sort("created_at", -1).to_list(max(1, min(int(limit or 200), 500)))
-    return [message_response_projection(r) for r in rows]
+    return [message_response_projection(r, viewer_id=user.get('id')) for r in rows]
