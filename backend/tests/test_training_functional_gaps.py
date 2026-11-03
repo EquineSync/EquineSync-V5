@@ -8,7 +8,7 @@ from copy import deepcopy
 import pytest
 
 from routes.backlog import _classify_arena_conflicts
-from test_rf9_trainer_operating_center import _client
+from test_rf9_trainer_operating_center import _client, _real_trainer
 from test_training_share_with_owner import _FakeDB, _Collection, _app, TRAINER, OWNER
 
 
@@ -131,12 +131,13 @@ def test_create_lesson_rejects_invalid_interval_before_inserting(changes):
 
 @pytest.mark.parametrize('start', ['2026-11-02T10:00:00Z', '2026-11-02T10:00:00-06:00', '2026-11-02T10:00:00'])
 @pytest.mark.parametrize('duration', [1, 480])
-def test_create_lesson_preserves_valid_existing_timestamp_forms_and_duration_bounds(start, duration):
-    client, db = _client(TRAINER_ACTOR)
-    result = client.post('/api/lessons', json={'rider_id': 'rider-1', 'start_time': start, 'duration_min': duration})
+def test_create_lesson_preserves_valid_existing_timestamp_forms_and_duration_bounds(start, duration, client, isolated_app_database):
+    db = isolated_app_database
+    result = client.post('/api/lessons', headers=_real_trainer(db), json={'rider_id': 'rider-1', 'start_time': start, 'duration_min': duration})
     assert result.status_code == 200, result.text
-    assert db.lessons.rows[-1]['start_time'] == start
-    assert db.lessons.rows[-1]['duration_min'] == duration
+    row = db.lessons.find_one({'id': result.json()['id']})
+    assert row['start_time'] == start
+    assert row['duration_min'] == duration
 
 
 @pytest.mark.parametrize('changes', [{'start_time': 'not-a-date'}, {'start_time': '2026-11-02'},

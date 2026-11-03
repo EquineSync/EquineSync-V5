@@ -178,26 +178,42 @@ def test_trainer_lesson_list_is_stable_id_scoped():
     assert "lesson-legacy" not in ids
 
 
-def test_trainer_create_lesson_stamps_current_trainer_id_and_rejects_other_trainer():
-    client, db = _client({"id": "trainer-1", "barn_id": "barn-1", "role": "trainer", "full_name": "Avery Trainer"})
+def _real_trainer(db):
+    """A lesson insert runs in a Mongo transaction (FF-15-R010 slice 3a), which the in-memory fixture does not
+    model; lesson creates run on the in-process app against the test replica set instead."""
+    from core.auth import create_token
+    db.barns.insert_one({"id": "barn-1", "name": "RF9 Barn", "status": "active"})
+    for uid, name in (("trainer-1", "Avery Trainer"), ("trainer-2", "Blake Trainer")):
+        db.users.insert_one({"id": uid, "barn_id": "barn-1", "role": "trainer", "full_name": name, "email": f"{uid}@example.test",
+                             "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.riders.insert_one({"id": "rider-1", "barn_id": "barn-1", "full_name": "Riley Rider", "status": "active", "minor_status": "adult"})
+    db.horses.insert_one({"id": "horse-1", "barn_id": "barn-1", "name": "Juniper", "trainer_id": "trainer-1", "status": "active"})
+    return {"Authorization": f"Bearer {create_token('trainer-1', 'trainer', 'barn-1')}"}
 
-    created = client.post("/api/lessons", json={
+
+def test_trainer_create_lesson_stamps_current_trainer_id_and_rejects_other_trainer(client, isolated_app_database):
+    db = isolated_app_database
+    headers = _real_trainer(db)
+
+    created = client.post("/api/lessons", headers=headers, json={
         "rider_id": "rider-1",
         "horse_id": "horse-1",
         "start_time": "2026-07-07T10:00:00",
         "focus": "Canter transitions",
     })
-    assert created.status_code == 200
-    assert db.lessons.rows[-1]["trainer_id"] == "trainer-1"
-    assert db.lessons.rows[-1]["trainer_name"] == "Avery Trainer"
+    assert created.status_code == 200, created.text
+    row = db.lessons.find_one({"id": created.json()["id"]})
+    assert row["trainer_id"] == "trainer-1"
+    assert row["trainer_name"] == "Avery Trainer"
 
-    denied = client.post("/api/lessons", json={
+    denied = client.post("/api/lessons", headers=headers, json={
         "rider_id": "rider-1",
         "horse_id": "horse-1",
         "trainer_id": "trainer-2",
         "start_time": "2026-07-07T11:00:00",
     })
     assert denied.status_code == 403
+    assert db.lessons.count_documents({}) == 1
 
 
 @pytest.mark.anyio

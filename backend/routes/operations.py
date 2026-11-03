@@ -780,6 +780,75 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                            metadata={"attendance": attendance, "actual_horse_id": actual_horse_id, "correction": is_correction})
         return _lesson_actuals_view(await db.lessons.find_one({"id": lesson["id"], "barn_id": lesson["barn_id"]}, {"_id": 0}))
 
+    def _lesson_subjects(doc):
+        subjects = [("riders", doc.get("rider_id")), ("horses", doc.get("horse_id"))]
+        return [(collection, subject_id) for collection, subject_id in subjects if subject_id]
+
+    async def _prepare_subject_fences(user, subjects):
+        """FF-15-R010 slice 3a: one small fence document per lesson subject (lesson_subject_fences), seeded outside a
+        transaction. A lesson insert and a safety stop on the subject both bump it inside their transactions, so they
+        conflict and one retries and sees the other. It is not the rider or horse row, so a booking never changes
+        the source version an editor or a hay assignment reads from that row."""
+        from pymongo.errors import DuplicateKeyError
+        for collection, subject_id in subjects:
+            try:
+                await db.lesson_subject_fences.update_one({"_id": f"{resolve_barn_id(user)}:{collection}:{subject_id}"},
+                                                          {"$setOnInsert": {"revision": 0}}, upsert=True)
+            except DuplicateKeyError:
+                pass
+
+    async def _bump_subject_fences(user, subjects, session):
+        for collection, subject_id in subjects:
+            bumped = await db.lesson_subject_fences.update_one(
+                {"_id": f"{resolve_barn_id(user)}:{collection}:{subject_id}"}, {"$inc": {"revision": 1}}, session=session)
+            if bumped.matched_count != 1:  # never unfenced: the caller seeds it before the transaction
+                logger.warning("lesson subject fence %s:%s missing in its transaction", collection, subject_id)
+                raise HTTPException(503, "Not confirmed. Refresh and try again.")
+
+    async def _insert_lesson_in_session(user, doc, session):
+        """FF-15-R010 slice 3a: the lesson insert, inside the caller's snapshot transaction, fenced against a safety
+        stop raised on its rider or horse.
+
+        The stop check before it reads committed stops; a stop raised after that read would not otherwise stop the
+        insert. Both bump the subject's fence (_prepare_subject_fences, which the caller runs before the
+        transaction), so the active-stop check here, inside the transaction, cannot be raced. The lessons and
+        safety_stops collections must exist before the transaction starts."""
+        from core.quick_add_commands import insert_record as insert_quick_record
+        subjects = _lesson_subjects(doc)
+        await _bump_subject_fences(user, subjects, session)
+        stopped = await db.safety_stops.find_one(
+            barn_filter(user, {"subject_id": {"$in": [subject_id for _, subject_id in subjects]},
+                               "status": {"$in": SAFETY_STOP_ACTIVE}}),
+            {"_id": 0, "id": 1}, session=session)
+        if stopped:
+            raise HTTPException(409, "Safety Stop blocks lesson/training participation")
+        await insert_quick_record(db,"lessons",doc,session=session)
+
+    async def _insert_lesson_fenced(user, doc):
+        """A lesson insert in its own snapshot transaction (_insert_lesson_in_session)."""
+        from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+        try:
+            for name in ("lessons", "safety_stops"):  # none can be created in the txn
+                try:
+                    await db.create_collection(name, check_exists=False)
+                except CollectionInvalid:
+                    pass
+                except OperationFailure as error:
+                    if error.code != 48:
+                        raise
+            await _prepare_subject_fences(user, _lesson_subjects(doc))
+
+            async def apply(session):
+                await _insert_lesson_in_session(user, doc, session)
+
+            async with await db.client.start_session() as session:
+                await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except PyMongoError:
+            raise HTTPException(503, "Lesson not confirmed. Refresh the lessons list before booking it again.") from None
+
     @router.post("/lessons", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_lesson(body: LessonIn, request: Request, user=Depends(get_current_user)):
         doc = body.model_dump()
@@ -837,8 +906,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["guardian_guard_scope_reference"] = guard_scope
         doc["guardian_guard_policy_version"] = "lesson-ready-v1"
         doc["guardian_guard_state_token"] = gate.get("state_token")
-        from core.quick_add_commands import insert_record as insert_quick_record
-        await insert_quick_record(db,"lessons",doc)
+        await _insert_lesson_fenced(user, doc)
         return clean(doc)
 
     @router.post("/lessons/{lesson_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
@@ -901,8 +969,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 except OperationFailure as error:
                     if error.code != 48:
                         raise
+            await _prepare_subject_fences(user, [(collection, subject_id)])
 
             async def apply(session):
+                await _bump_subject_fences(user, [(collection, subject_id)], session)  # a lesson booked meanwhile (3a)
                 # A subject not in this barn (a horse moved away, FD-48/50, or a removed rider record) has no row to
                 # fence on; completion refuses such a lesson too, so there is no race to close, and the stop is still
                 # raised and the lesson still ends. (Narrow: a horse moved back into this barn during this transaction
