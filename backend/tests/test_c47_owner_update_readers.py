@@ -356,3 +356,41 @@ def test_a_ward_linked_only_through_a_rider_row_is_found():
         assert got["for_child"] == "Ria" and got["body"].startswith("For Ria: ")
         assert set(await readers.guardian_minors(db, {"id": "mom", "barn_id": BARN})) == {"kid", "rr"}
     _scenario(check, seed=seed)
+
+
+@pytest.mark.parametrize("who", ["adult_by_status", "adult_by_birthdate", "own_profile", "own_linked_profile"])
+def test_a_rider_row_alone_never_makes_a_ward_of_someone_with_their_own_profile_or_an_adult(who):
+    """Lead on #1053 (3 Nov): a mis-keyed imported or legacy rider row carrying a ward's profile id fails toward
+    privacy. The account it names is not taken as the guardian's ward if it has a student profile of its own or is
+    recorded as an adult."""
+    async def seed(db):
+        account = {"id": "other", "barn_id": BARN, "email": "other@example.test", "account_status": "active",
+                   "role_status": "active", "role": "horse_owner", "full_name": "Oli Other"}
+        if who == "adult_by_status":
+            account["minor_status"] = "adult"
+        elif who == "adult_by_birthdate":
+            account["birthdate"] = "1990-01-01"
+        else:
+            account.update({"birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
+        if who == "own_linked_profile":
+            account["student_profile_id"] = "sp-other"
+        await db.users.insert_one(account)
+        if who == "own_profile":
+            await db.student_profiles.insert_one({"id": "sp-other", "barn_id": BARN, "user_id": "other",
+                                                  "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
+        elif who == "own_linked_profile":
+            await db.student_profiles.insert_one({"id": "sp-other", "barn_id": BARN, "birthdate": "2012-05-01",
+                                                  "minor_status": "minor_13_to_17"})
+            # The ward's profile is stricter (under 13), so the recipient rules alone would take it over the
+            # account's own and name mom: only the rule tested here keeps her out.
+            await db.student_profiles.update_one({"id": "sp-kid"}, {"$set": {"birthdate": "2018-05-01",
+                                                                            "minor_status": "under_13"}})
+        await db.horses.insert_one({"id": "h7", "barn_id": BARN, "name": "Gale", "owner_id": "other"})
+        await db.riders.insert_one({"id": "r-mis", "barn_id": BARN, "user_id": "other", "student_profile_id": "sp-kid"})
+
+    async def check(db, as_):
+        from core import owner_update_readers as readers
+        assert set(await readers.guardian_minors(db, {"id": "mom", "barn_id": BARN})) == {"kid"}
+        update = await _publish(as_, "tr", horse="h7")
+        assert (await as_("mom").get(f"/api/owner-updates/{update['id']}")).status_code == 403
+    _scenario(check, seed=seed)
