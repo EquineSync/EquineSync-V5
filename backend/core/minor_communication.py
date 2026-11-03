@@ -522,9 +522,9 @@ def _holds_age(row: Optional[Dict[str, Any]]) -> bool:
 async def no_age_on_file(db: Any, *, user_id: str) -> bool:
     """Founder C77: whether no record anywhere holds an age for this account, so it is unknown only because
     nothing was ever recorded. The account, the profile it links, every student profile and rider row naming it,
-    and the profile each such rider row links: none may hold a birthdate, an age or a status other than unknown. The resolver folds a recorded 13-17 profile
-    and an unknown account into unknown (the protective direction); this tells the two apart. Any read failure
-    answers False: an age may be on file."""
+    and the profile each such rider row links: none may hold a birthdate, an age or a status other than unknown.
+    The resolver folds a recorded 13-17 profile and an unknown account into unknown (the protective direction);
+    this tells the two apart. Any read failure answers False: an age may be on file."""
     try:
         users = getattr(db, "users", None)
         user_row = await _find_one(users, {"id": user_id}, {"_id": 0}) if users is not None else None
