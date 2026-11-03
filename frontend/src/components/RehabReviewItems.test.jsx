@@ -21,15 +21,25 @@ test("the lane off (the read refused) shows nothing and says so to its parent", 
   expect(container).toBeEmptyDOMElement();
 });
 
+test("a reader who may not review sees nothing, though the lane is on", async () => {
+  api.get.mockRejectedValue({ response: { status: 403 } });
+  const onAvailable = jest.fn();
+  const { container } = render(<RehabReviewItems onAvailable={onAvailable} />);
+  await waitFor(() => expect(onAvailable).toHaveBeenCalledWith(true));
+  expect(container).toBeEmptyDOMElement();
+});
+
 test("open items read in plain words and resolve with a note", async () => {
   api.get.mockResolvedValueOnce({ data: { items: [item] } }).mockResolvedValue({ data: { items: [] } });
   api.post.mockResolvedValue({ data: { ...item, status: "resolved" } });
   render(<RehabReviewItems horseId="h1" />);
   const row = await screen.findByTestId("rehab-review-item-crf_1");
   expect(api.get).toHaveBeenCalledWith("/care/rehab-flags", { params: { horse_id: "h1" } });
-  expect(row).toHaveTextContent("More minutes than the step allows · A different surface from the one set");
+  expect(row).toHaveTextContent("More minutes than the session allows · A different surface from the one set");
   expect(row).toHaveTextContent("25 min recorded · Gus");
+  expect(screen.getByRole("button", { name: "Review Walk Comet" })).toBeInTheDocument();
   await userEvent.click(screen.getByTestId("rehab-review-open-crf_1"));
+  expect(screen.getByRole("textbox", { name: "What was done about it" })).toHaveFocus();
   expect(screen.getByTestId("rehab-review-resolve-crf_1")).toBeDisabled();   // a note first
   await userEvent.type(screen.getByTestId("rehab-review-note-crf_1"), "Spoke to Gus");
   await userEvent.click(screen.getByTestId("rehab-review-resolve-crf_1"));

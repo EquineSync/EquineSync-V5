@@ -19,7 +19,7 @@ const field = "bg-equine-soft border border-equine-hairline rounded-lg px-2.5 py
 const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
   const done = task.status === "completed" || task.status === "skipped";
   // FF-10-R007 slice 2: the limits in force, read with the task. Where they are shown, logging asks what was
-  // actually done; recording more than they allow is recorded and flagged for management, never refused.
+  // actually done; a session over them is still recorded, and barn management is asked to review it.
   const limits = limitLines(task.current_limits, horses);
   const [observing, setObserving] = useState(null);
   const log = () => (task.current_limits ? setObserving({ minutes: "", surface: "", notes: "" }) : onComplete(task));
@@ -83,7 +83,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
       )}
       {!done && observing && (
         <div className="ml-[94px] mt-2 flex flex-wrap items-center gap-2" data-testid={`rehab-observe-${task.id}`}>
-          <input aria-label="Minutes done" inputMode="numeric" value={observing.minutes} placeholder="Minutes done"
+          <input autoFocus aria-label="Minutes done" inputMode="numeric" value={observing.minutes} placeholder="Minutes done"
             onChange={(e) => setObserving({ ...observing, minutes: e.target.value })} data-testid={`rehab-observe-minutes-${task.id}`} className={`${field} w-28`} />
           <input aria-label="Surface" value={observing.surface} placeholder="Surface"
             onChange={(e) => setObserving({ ...observing, surface: e.target.value })} data-testid={`rehab-observe-surface-${task.id}`} className={`${field} w-28`} />

@@ -9,23 +9,23 @@ const current = {
   stall_rest: [{ horse_id: "h1", order_id: "sro1", version: 2, restrictions: { turnout: "hand_walk", hand_walk_minutes: 15 } }],
 };
 
-test("a step shows its own limits and each order's restrictions with their version", () => {
+test("a session shows its own limits and each order's restrictions", () => {
   expect(limitLines(current, { h1: { name: "Comet" } })).toEqual([
-    { key: "task", text: "Step limits: up to 10 min · on arena", notes: "Walk only" },
-    { key: "sro1", text: "Stall rest (Comet): hand walk 15 min/day · version 2", notes: "" },
+    { key: "task", text: "Session limits: up to 10 min · on arena", notes: "Walk only" },
+    { key: "sro1", text: "Stall rest (Comet): hand walk 15 min/day", notes: "" },
   ]);
   expect(limitLines(undefined)).toEqual([]);   // the lane off: nothing
 });
 
-test("the version shown is one number for one order and a map for several", () => {
-  expect(shownVersion(current)).toBe(2);
+test("the version shown is always per order, never one number", () => {
+  expect(shownVersion(current)).toEqual({ sro1: 2 });
   expect(shownVersion({ task: { minutes: 5 }, stall_rest: [] })).toBeNull();
   expect(shownVersion({ stall_rest: [{ order_id: "a", version: 1 }, { order_id: "b", version: 3 }] })).toEqual({ a: 1, b: 3 });
 });
 
 test("a completion carries what was observed, leaving out empty fields", () => {
   expect(observationPayload(current, { minutes: " 25 ", surface: " Field ", notes: "" }))
-    .toEqual({ observed: { minutes: 25, surface: "Field" }, limits_version: 2 });
+    .toEqual({ observed: { minutes: 25, surface: "Field" }, limits_version: { sro1: 2 } });
   expect(observationPayload({ task: { minutes: 5 } }, { minutes: "abc", surface: "", notes: "Lame" }))
     .toEqual({ observed: { notes: "Lame" } });
 });

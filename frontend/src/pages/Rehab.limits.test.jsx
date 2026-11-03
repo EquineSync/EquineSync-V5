@@ -37,14 +37,28 @@ test("with limits in force logging records what was done against the version sho
   mockTasks = [task];
   view();
   const limits = screen.getByTestId("rehab-limits-t1");
-  expect(limits).toHaveTextContent("Step limits: up to 10 min");
-  expect(limits).toHaveTextContent("Stall rest (Comet): hand walk 15 min/day · version 2");
+  expect(limits).toHaveTextContent("Session limits: up to 10 min");
+  expect(limits).toHaveTextContent("Stall rest (Comet): hand walk 15 min/day");
   await userEvent.click(screen.getByTestId("rehab-complete-t1"));
   expect(mockComplete).not.toHaveBeenCalled();   // asks first
+  expect(screen.getByTestId("rehab-observe-minutes-t1")).toHaveFocus();
   await userEvent.type(screen.getByTestId("rehab-observe-minutes-t1"), "25");
   await userEvent.type(screen.getByTestId("rehab-observe-surface-t1"), "Field");
   await userEvent.click(screen.getByTestId("rehab-observe-save-t1"));
   await waitFor(() => expect(mockComplete).toHaveBeenCalledWith(task, {
-    payload_actual: { observed: { minutes: 25, surface: "Field" }, limits_version: 2 } }));
+    payload_actual: { observed: { minutes: 25, surface: "Field" }, limits_version: { sro1: 2 } } }));
   await waitFor(() => expect(screen.queryByTestId("rehab-observe-t1")).not.toBeInTheDocument());
+});
+
+test("a session on two horses sends the version of each order it showed", async () => {
+  const task = { ...base, linked_horse_ids: ["h1", "h2"], current_limits: { task: null, stall_rest: [
+    { horse_id: "h1", order_id: "sro1", version: 2, restrictions: { turnout: "hand_walk", hand_walk_minutes: 15 } },
+    { horse_id: "h2", order_id: "sro2", version: 1, restrictions: { turnout: "hand_walk", hand_walk_minutes: 10 } }] } };
+  mockTasks = [task];
+  view();
+  await userEvent.click(screen.getByTestId("rehab-complete-t1"));
+  await userEvent.type(screen.getByTestId("rehab-observe-minutes-t1"), "12");
+  await userEvent.click(screen.getByTestId("rehab-observe-save-t1"));
+  await waitFor(() => expect(mockComplete).toHaveBeenCalledWith(task, {
+    payload_actual: { observed: { minutes: 12 }, limits_version: { sro1: 2, sro2: 1 } } }));
 });

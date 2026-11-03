@@ -33,6 +33,8 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
   const read = startEditor.read;
   const load = useCallback(() => read(`/horses/${horseId}/stall-rest`).then((r) => setData(r.data)).catch(() => setData(null)), [horseId, read]);
   useEffect(() => { load(); }, [load]);
+  const orderId = data?.current?.id;
+  useEffect(() => { setRevising(null); }, [orderId]);   // a form for an order that ended never comes back
   if (!data) return null;
   const current = data.current;
   const manage = canManage && !readOnly;
@@ -61,7 +63,7 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
     } catch (err) {
       const detail = err?.response?.data?.detail;
       toast.error(detail?.message || (typeof detail === "string" ? detail : "Could not change the restrictions"));
-      if (detail?.code === "restrictions_changed") { setRevising(null); load(); }
+      if (detail?.code === "restrictions_changed" || detail?.code === "stall_rest_not_active") { setRevising(null); load(); }
     } finally { setBusy(false); }
   };
   const end = async () => {
@@ -82,7 +84,7 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
       {current ? (
         <div className="mt-3 text-[13.5px]" data-testid="stall-rest-current">
           <div className="text-equine-ivory">{current.reason}</div>
-          <div className="text-equine-platinum/70 mt-1" data-testid="stall-rest-restrictions">{restrictionText(current.restrictions)}{current.restrictions_version ? ` · version ${current.restrictions_version}` : ""}</div>
+          <div className="text-equine-platinum/70 mt-1" data-testid="stall-rest-restrictions">{restrictionText(current.restrictions)}{current.restrictions_updated_at ? ` · changed ${fmtDate(current.restrictions_updated_at)}` : ""}</div>
           <div className="text-[12.5px] text-equine-platinum/55 mt-1">{current.review_date ? `Review ${fmtDate(current.review_date)} · ` : ""}ordered by {current.started_by_name || "staff"}</div>
           {/* FF-10-R007: a logged step never lifts the order; ending it is its own act. */}
           <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="stall-rest-not-cleared">Logging rehab or hand-walking does not end stall rest or certify fitness. Ending it is a separate decision.</p>
@@ -92,10 +94,10 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
           </div>}
           {manage && revising && (
             <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2" data-testid="stall-rest-revise-form">
-              <select disabled={busy} value={revising.turnout} onChange={(e) => setRevising({ ...revising, turnout: e.target.value })} data-testid="stall-rest-revise-turnout" className={input}><option value="none">None</option><option value="hand_walk">Hand walk only</option><option value="small_paddock">Small paddock only</option></select>
-              {revising.turnout === "hand_walk" && <input disabled={busy} type="text" inputMode="numeric" value={revising.hand_walk_minutes} onChange={(e) => setRevising({ ...revising, hand_walk_minutes: e.target.value })} placeholder="Minutes per day" data-testid="stall-rest-revise-minutes" className={input} />}
-              <input disabled={busy} value={revising.notes} onChange={(e) => setRevising({ ...revising, notes: e.target.value })} placeholder="Other restrictions" data-testid="stall-rest-revise-notes" className={`${input} md:col-span-2`} />
-              <input disabled={busy} value={revising.reason} onChange={(e) => setRevising({ ...revising, reason: e.target.value })} placeholder="Why they change (vet recheck…)" data-testid="stall-rest-revise-reason" className={`${input} md:col-span-2`} />
+              <label className="block"><div className="label-eyebrow mb-1.5">Turnout</div><select autoFocus disabled={busy} value={revising.turnout} onChange={(e) => setRevising({ ...revising, turnout: e.target.value })} data-testid="stall-rest-revise-turnout" className={input}><option value="none">None</option><option value="hand_walk">Hand walk only</option><option value="small_paddock">Small paddock only</option></select></label>
+              {revising.turnout === "hand_walk" && <label className="block"><div className="label-eyebrow mb-1.5">Minutes per day</div><input disabled={busy} type="text" inputMode="numeric" value={revising.hand_walk_minutes} onChange={(e) => setRevising({ ...revising, hand_walk_minutes: e.target.value })} data-testid="stall-rest-revise-minutes" className={input} /></label>}
+              <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Other restrictions</div><input disabled={busy} value={revising.notes} onChange={(e) => setRevising({ ...revising, notes: e.target.value })} data-testid="stall-rest-revise-notes" className={input} /></label>
+              <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Why they change (required)</div><input disabled={busy} value={revising.reason} onChange={(e) => setRevising({ ...revising, reason: e.target.value })} placeholder="Vet recheck, review passed…" data-testid="stall-rest-revise-reason" className={input} /></label>
               <div className="md:col-span-2"><OwnerReadsHint horseId={horseId} /></div>
               <div className="md:col-span-2 flex gap-2"><button type="button" disabled={!revising.reason.trim() || busy} onClick={revise} data-testid="stall-rest-revise-save" className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40">Save new restrictions</button><button type="button" onClick={() => setRevising(null)} className="btn-secondary text-[12px] !py-2 !px-3">Keep them</button></div>
             </div>
