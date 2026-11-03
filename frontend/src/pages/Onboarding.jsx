@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api, track, activeBarn, fmtDateTime } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
@@ -286,7 +286,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
               <ul className="mt-1 space-y-0.5 text-[12px] text-equine-platinum/60">
                 {ownerNeeded.slice(0, 6).map((item) => (
                   <li key={item.horse_id} data-testid={`setup-owner-needed-${item.horse_id}`}>
-                    <a className="underline" href={`/horses/${item.horse_id}`}>{item.name || "A horse"}</a>
+                    <Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link>
                   </li>
                 ))}
               </ul>

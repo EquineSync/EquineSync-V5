@@ -469,6 +469,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         doc = await _ensure_progress(user)
         completed = sum(1 for v in doc.get("steps", {}).values() if v == "complete")
         doc["percent"] = round(100 * completed / len(ONBOARDING_STEPS))
+        if _actor_role(user) in BN16B_SETUP_ACCESS_ROLES:
+            # Founder C66 (b): the dashboard's setup card shows management the horses still without an owner.
+            doc["owner_needed"] = await _owner_needed(resolve_barn_id(user))
         return doc
 
     async def _derived_complete(user, step_id: str) -> bool:

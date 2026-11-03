@@ -106,6 +106,11 @@ function HorseProfileBody({id,user}) {
             <div className="mt-4 flex gap-2 flex-wrap">
               <StatusPill tone={horse.status === "active" ? "success" : horse.status === "stall_rest" ? "critical" : "warning"}>{horse.status.replace('_', ' ')}</StatusPill>
               {horse.lifecycle_state === "merged" && <StatusPill tone="neutral" data-testid="horse-merged-pill">merged into another profile</StatusPill>}
+              {/* Founder C66 (b): management sees that this horse still needs an owner. */}
+              {["admin", "barn_owner", "barn_manager"].includes(String(user?.role || "").toLowerCase())
+                && !horse.owner_id && !horse.primary_owner_id && !horse.owner_user_id
+                && !(horse.secondary_owner_ids || []).length && !(horse.owner_user_ids || []).length
+                && <span data-testid="horse-owner-needed-pill"><StatusPill tone="warning">owner needed</StatusPill></span>}
               {/* FF-18-R009: where the horse is lives on the facility board. */}
               {ROLE_GROUPS.locationBoard.includes(user?.role)
                 ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the facility board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>

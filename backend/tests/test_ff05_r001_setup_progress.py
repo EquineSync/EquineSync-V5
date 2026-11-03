@@ -201,3 +201,19 @@ def test_c66_a_horse_with_no_owner_is_a_to_do_until_an_owner_is_set():
     assert [h["horse_id"] for h in ready["owner_needed"]] == ["h-none"]
     db.horses.rows[0]["primary_owner_id"] = "own-2"          # an owner set by any path clears it
     assert _client(db, OWNER_A).get("/api/onboarding/readiness").json()["owner_needed"] == []
+
+
+def test_c66_owner_needed_clears_by_any_owner_field_and_reaches_only_setup_roles():
+    db = _db()
+    db.horses.rows += [{"id": f"h-{f}", "barn_id": "barn-a", "name": f} for f in
+                       ("owner_id", "primary_owner_id", "owner_user_id", "secondary_owner_ids", "owner_user_ids")]
+    ready = _client(db, OWNER_A).get("/api/onboarding/readiness").json()
+    assert len(ready["owner_needed"]) == 5
+    for row in db.horses.rows:
+        field = row["name"]
+        row[field] = ["someone"] if field.endswith("_ids") else "someone"   # each path a horse can get an owner
+    assert _client(db, OWNER_A).get("/api/onboarding/readiness").json()["owner_needed"] == []
+    db.horses.rows.append({"id": "h-new", "barn_id": "barn-a", "name": "New"})
+    assert [h["horse_id"] for h in _client(db, OWNER_A).get("/api/onboarding/progress").json()["owner_needed"]] == ["h-new"]
+    assert "owner_needed" not in _client(db, GROOM).get("/api/onboarding/progress").json()   # not a setup role
+    assert _client(db, GROOM).get("/api/onboarding/readiness").status_code == 403
