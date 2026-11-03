@@ -302,3 +302,32 @@ def test_an_account_link_on_an_adults_owner_record_is_told(client, db, on):
     edit(client, "mgr_m", turnout_group="mares")
     assert notices(db, "parent_p", "turnout.changed_by_facility") == 1
     assert notices(db, "owner_o", "turnout.changed_by_facility") == 1
+
+
+def _two_owner_records(db, monkeypatch, *, payer_on_minor, payer_on_adult, minor_accounts):
+    """h_ace co-owned through a minor's record (owner_o) and an adult's (trainer_u stands in as the adult)."""
+    db.owners.insert_many([
+        {"id": "rec_minor", "barn_id": BARN, "user_id": "owner_o", **({"account_user_id": payer_on_minor} if payer_on_minor else {})},
+        {"id": "rec_adult", "barn_id": BARN, "user_id": "trainer_u", **({"account_user_id": payer_on_adult} if payer_on_adult else {})}])
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "rec_minor", "secondary_owner_ids": ["rec_adult"]}})
+    db.users.insert_one({"id": "guard_q", "email": "guard_q@example.test", "full_name": "Guard Q", "role": "parent",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": m, "guardian_user_ids": [g]} for m, g in minor_accounts.items() if m in list(user_ids)]
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+
+
+def test_a_payer_on_both_a_minors_and_an_adults_record_is_told(client, db, on, monkeypatch):
+    _two_owner_records(db, monkeypatch, payer_on_minor="parent_p", payer_on_adult="parent_p",
+                       minor_accounts={"owner_o": "guard_q"})
+    edit(client, "mgr_m", turnout_group="mares")
+    assert [notices(db, u, "turnout.changed_by_facility") for u in ("parent_p", "guard_q", "trainer_u", "owner_o")] == [1, 1, 1, 0]
+
+
+def test_a_minor_account_link_is_told_through_their_guardian_only_where_it_counts(client, db, on, monkeypatch):
+    _two_owner_records(db, monkeypatch, payer_on_minor="groom_g", payer_on_adult="parent_p",
+                       minor_accounts={"owner_o": "guard_q", "parent_p": "mgr_m", "groom_g": "trainer_t"})
+    edit(client, "mgr_m", turnout_group="mares")
+    told = {u: notices(db, u, "turnout.changed_by_facility") for u in ("parent_p", "mgr_m", "groom_g", "trainer_t")}
+    assert told == {"parent_p": 0, "mgr_m": 1, "groom_g": 0, "trainer_t": 0}   # minor link on an adult record: guardian
