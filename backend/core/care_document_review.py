@@ -5,10 +5,11 @@ With ``CARE_DOCUMENT_REVIEW_ENABLED`` on (lead rulings of 3 Nov 2026), on ``hors
 * An upload, the REST upload intent or the editor attach, gives the source date ``issued_at`` and either an
   ``expires_at`` or ``expiry: "unknown"``. Nothing is defaulted. A new upload awaits review: ``review.state`` is
   ``awaiting``.
-* ``GET /documents/review-queue`` lists the barn's uploaded documents awaiting review, oldest first, for barn staff
-  holding health:write (and their delegates). A horse whose owner removed the reader is left out (FD-27). Documents
-  uploaded before the switch went on carry no review and are not queued. They read "not reviewed", and staff may
-  accept one from its row.
+* ``GET /documents/review-queue`` lists the uploaded documents awaiting review on the barn's current horses, oldest
+  first, for whoever may both read and write the barn's health records (a delegate who cannot open a document cannot
+  review it). A horse whose owner removed the reader, or that the reader owns (an owner never reviews their own
+  horse's document), is left out. Documents uploaded before the switch went on carry no review and are not queued.
+  They read "not reviewed", and staff may accept one from its row.
 * Accepting (the ``document_editor_review`` editor command, with a receipt) records who reviewed it, when, and the
   version accepted (its upload time and content hash), over the version read. It never changes ``status``, so every
   reader, download, share, export and retention rule is unchanged. Acceptance is not a lock: the existing decline
@@ -39,13 +40,13 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 # ---------------- the upload rule ----------------
 
-def upload_fields(issued_at: Optional[str], expires_at: Optional[str], expiry: Optional[str]) -> Dict[str, Any]:
+def upload_fields(issued_at: Optional[str], expires_at: Optional[str], expiry: Any) -> Dict[str, Any]:
     """The fields an upload adds, after its dates are checked. Off: nothing is checked and nothing is added."""
     if not enabled():
         return {}
     if not (issued_at or "").strip():
         raise HTTPException(422, {"code": "document_issued_at", "message": "Give the date the document was issued."})
-    stated = (expiry or "").strip().lower()
+    stated = expiry.strip().lower() if isinstance(expiry, str) else ("?" if expiry else "")
     if stated and stated != UNKNOWN:
         raise HTTPException(422, {"code": "document_expiry", "message": 'Expiry is a date, or "unknown".'})
     if bool((expires_at or "").strip()) == (stated == UNKNOWN):
@@ -75,27 +76,42 @@ def projected(row: Mapping[str, Any]) -> Dict[str, Any]:
 
 # ---------------- the queue ----------------
 
+QUEUE_LIMIT = 200
+
+
 def _require_reviewer(user: Mapping[str, Any]) -> None:
     from core import horse_documents as docs
     from core.provider_access import PROVIDER_ROLES
-    if (user.get("role") or "") in PROVIDER_ROLES or not docs.has_capability(dict(user), "health:write"):
+    who = dict(user)
+    if (user.get("role") or "") in PROVIDER_ROLES or not (docs.has_capability(who, "health:read")
+                                                         and docs.has_capability(who, "health:write")):
         raise HTTPException(403, "Barn health staff only.")
 
 
 async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
     from core import horse_documents as docs
     from core.horse_scope import fenced_horse_ids
+    from core.leasee_grants import is_owner_of
     _require_reviewer(user)
-    q: Dict[str, Any] = {"barn_id": barn_id, "status": docs.STATUS_UPLOADED, f"{FIELD}.state": AWAITING,
+    # By the barn's current horses: a document keeps the barn it was uploaded in when its horse moves.
+    fenced = set(await fenced_horse_ids(db, dict(user), barn_id))
+    horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0}).to_list(5000)
+    ids = [h["id"] for h in horses if h.get("id") and h["id"] not in fenced and not is_owner_of(dict(user), h)]
+    q: Dict[str, Any] = {"horse_id": {"$in": ids}, "status": docs.STATUS_UPLOADED, f"{FIELD}.state": AWAITING,
                          "archived_at": {"$exists": False}}
-    fenced = await fenced_horse_ids(db, dict(user), barn_id)
-    if fenced:
-        q["horse_id"] = {"$nin": fenced}
-    rows = await db[docs.COLLECTION].find(q, {"_id": 0}).sort("uploaded_at", 1).to_list(200)
-    return {"items": [docs.safe_document(r) for r in rows], "count": len(rows)}
+    rows = await db[docs.COLLECTION].find(q, {"_id": 0}).sort("uploaded_at", 1).to_list(QUEUE_LIMIT)
+    count = await db[docs.COLLECTION].count_documents(q)
+    return {"items": [docs.safe_document(r) for r in rows], "count": count, "truncated": count > len(rows)}
 
 
 # ---------------- accepting a document ----------------
+
+async def refuse_fenced(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> None:
+    """FD-27: as if the horse were not there, for someone its owner removed."""
+    from core.horse_scope import fenced_horse_ids
+    if horse["id"] in await fenced_horse_ids(db, dict(user), horse.get("barn_id")):
+        raise HTTPException(404, "Horse not found")
+
 
 async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
     """The document to accept, as read: uploaded, on this horse, no action pending on it or on a correction of it,
@@ -105,6 +121,7 @@ async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
     if viewer != docs.VIEWER_FACILITY:
         raise HTTPException(403, "Barn health staff only.")
     _require_reviewer(user)
+    await refuse_fenced(db, user, horse)
     row = await db[docs.COLLECTION].find_one({"id": body.document_id, "horse_id": horse["id"],
                                               "archived_at": {"$exists": False}})
     if not row:
@@ -116,8 +133,11 @@ async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
         raise HTTPException(409, {"code": "document_reviewed", "message": "This document was already accepted."})
     if row.get("uploaded_at") != body.uploaded_at or row.get("sha256") != body.sha256:
         raise HTTPException(409, {"code": "document_changed", "message": "This document changed since you read it. Review it again."})
-    # A correction of this document still finishing would compare this row whole: never write under it.
-    if await db[docs.COLLECTION].find_one({"supersedes_document_id": row["id"], "status": docs.STATUS_PENDING}, {"_id": 1}):
+    # An editor correction of this document still finishing compares this row whole: never write under it. (A REST
+    # correction never does, and its intent may sit unfinished for good, so it holds nothing.)
+    if await db[docs.COLLECTION].find_one({"supersedes_document_id": row["id"], "status": docs.STATUS_PENDING,
+                                           "storage_provider": "protected_recovery",
+                                           "archived_at": {"$exists": False}}, {"_id": 1}):
         raise HTTPException(409, {"code": "document_correction_pending",
                                   "message": "A correction of this document is still being saved. Try again shortly."})
     return row

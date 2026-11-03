@@ -10,7 +10,7 @@ No Premium check anywhere: these are the owner's documents (FD-2026-09-20-12).
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
@@ -32,7 +32,7 @@ class UploadIntentIn(BaseModel):
     supersedes_document_id: Optional[str] = Field(None, max_length=64)
     correction_reason: Optional[str] = Field(None, max_length=1000)
     # FF-10-R007 slice 3 (CARE_DOCUMENT_REVIEW_ENABLED): "unknown" in place of an expiry date. Off, ignored as before.
-    expiry: Optional[str] = Field(None, max_length=16)
+    expiry: Any = None
 
 
 class ReasonIn(BaseModel):

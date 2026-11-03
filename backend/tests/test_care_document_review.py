@@ -137,7 +137,7 @@ def test_the_queue_lists_new_uploads_awaiting_review_for_barn_health_staff(clien
         return out
     out = run(db, steps)
     assert [d["id"] for d in out["mgr"]["items"]] == ["hdoc_fenced", first["id"], second["id"]]   # oldest first
-    assert out["mgr"]["count"] == 3 and legacy["id"] not in str(out["mgr"])
+    assert out["mgr"]["count"] == 3 and out["mgr"]["truncated"] is False and legacy["id"] not in str(out["mgr"])
     assert out["owner"] == 403 and out["prov"] == 403
     assert [d["id"] for d in out["fenced"]["items"]] == [first["id"], second["id"]]
     listing = client.get(f"/api/horses/{hid}/documents", headers=owner).json()["items"]
@@ -198,20 +198,218 @@ def test_acceptance_is_not_a_lock_a_later_decline_keeps_it_as_history(client, wo
     assert db.horse_documents.find_one({"id": legacy_like["id"]})["review"]["state"] == "accepted"
 
 
-def test_accept_waits_while_a_correction_of_the_document_is_still_saving(client, world, on):
+def test_only_an_editor_correction_still_saving_holds_an_accept(client, world, on):
     db, hid, owner = world["db"], world["hid"], world["owner"]
     doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
-    db.horse_documents.insert_one({"id": "hdoc_correcting", "barn_id": world["bid"], "horse_id": hid,
-                                   "status": "upload_pending", "supersedes_document_id": doc["id"], "kind": "coggins_eia"})
+    db.horse_documents.insert_one({"id": "hdoc_saving", "barn_id": world["bid"], "horse_id": hid, "kind": "coggins_eia",
+                                   "status": "upload_pending", "supersedes_document_id": doc["id"],
+                                   "storage_provider": "protected_recovery"})
+    mgr = actor_of(db, world, "mgr")
+
+    def post(key):
+        async def steps(as_, _db):
+            return (await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc, key))).status_code
+        return run(db, steps)
+    assert post("saving-01") == 409
+    assert db.horse_documents.find_one({"id": doc["id"]})["review"] == {"state": "awaiting"}   # nothing written under it
+    db.horse_documents.update_one({"id": "hdoc_saving"}, {"$set": {"archived_at": "2026-11-03T00:00:00+00:00"}})
+    # An abandoned REST intent compares nothing and may never finish: it holds nothing.
+    db.horse_documents.insert_one({"id": "hdoc_abandoned", "barn_id": world["bid"], "horse_id": hid, "kind": "coggins_eia",
+                                   "status": "upload_pending", "supersedes_document_id": doc["id"], "storage_provider": "local"})
+    assert post("saving-02") == 200
+
+
+def test_a_removed_custodian_can_neither_accept_nor_open_the_accept(client, world, on):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    mgr = actor_of(db, world, "mgr")
+    db.horses.update_one({"id": hid}, {"$set": {"removed_custodian_user_ids": [mgr["id"]]}})
+
+    async def steps(as_, _db):
+        posted = (await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc))).status_code
+        with pytest.raises(HTTPException) as refused:
+            await recovery_documents.authorize(_db, mgr, {"adapter": "document_editor_review", "subject_id": hid,
+                                                          "source_version": "everyday-editor:v1"})
+        queued = (await as_(mgr, "get", "/api/documents/review-queue")).json()["count"]
+        return posted, refused.value.status_code, queued
+    assert run(db, steps) == (404, 404, 0)
+    assert db.horse_documents.find_one({"id": doc["id"]})["review"] == {"state": "awaiting"}
+
+
+def test_the_accept_draft_is_refused_while_the_lane_is_off(client, world):
+    db, hid = world["db"], world["hid"]
     mgr = actor_of(db, world, "mgr")
 
     async def steps(as_, _db):
-        r = await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc))
-        return r.status_code
-    assert run(db, steps) == 409
-    assert db.horse_documents.find_one({"id": doc["id"]})["review"] == {"state": "awaiting"}   # nothing written under it
-    db.horse_documents.delete_one({"id": "hdoc_correcting"})
+        with pytest.raises(HTTPException) as refused:
+            await recovery_documents.authorize(_db, mgr, {"adapter": "document_editor_review", "subject_id": hid,
+                                                          "source_version": "everyday-editor:v1"})
+        return refused.value.status_code
+    assert run(db, steps) == 404
 
-    async def later(as_, _db):
-        return (await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc, "accept-0002"))).status_code
-    assert run(db, later) == 200   # once the correction is no longer saving
+
+def test_who_reviews_vets_farriers_write_only_delegates_and_a_horses_own_staff_do_not(client, world, on):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    bid = world["bid"]
+    vet = {"id": "v1", "role": "veterinarian", "barn_id": bid, "full_name": "Vet"}
+    farrier = {"id": "f1", "role": "farrier", "barn_id": bid, "full_name": "Farrier"}
+    delegate = {"id": "d1", "role": "barn_owner", "barn_id": bid, "full_name": "Delegate",
+                "delegated_capabilities": ["health:write"]}
+    groom = {"id": "g1", "role": "groom", "barn_id": bid, "full_name": "Groom"}
+    staff_owner = actor_of(db, world, "mgr")
+    db.horses.insert_one({"id": "h_mine", "barn_id": bid, "name": "Mine", "status": "active", "owner_id": staff_owner["id"]})
+    db.horse_documents.insert_one({"id": "hdoc_mine", "barn_id": bid, "horse_id": "h_mine", "status": "uploaded", "kind": "cvi",
+                                   "uploaded_at": "2026-11-01T00:00:00+00:00", "sha256": None, "review": {"state": "awaiting"}})
+
+    async def steps(as_, _db):
+        out = {}
+        for name, who in (("vet", vet), ("farrier", farrier), ("delegate", delegate)):
+            out[name] = (await as_(who, "get", "/api/documents/review-queue")).status_code
+            out[name + "_accept"] = (await as_(who, "post", ACCEPT, json=accept_body(hid, doc, f"who-{name}"))).status_code
+        groom_read = (await as_(groom, "get", "/api/documents/review-queue")).json()
+        out["groom"] = sorted(d["id"] for d in groom_read["items"])
+        out["staff_owner"] = [d["id"] for d in (await as_(staff_owner, "get", "/api/documents/review-queue")).json()["items"]]
+        return out
+    out = run(db, steps)
+    assert out["vet"] == 403 and out["farrier"] == 403 and out["delegate"] == 403
+    assert out["vet_accept"] in (403, 404) and out["farrier_accept"] in (403, 404) and out["delegate_accept"] in (403, 404)
+    assert out["groom"] == sorted(["hdoc_mine", doc["id"]])   # any barn staff with the health capabilities
+    assert out["staff_owner"] == [doc["id"]]                  # never the reader's own horse
+    assert db.horse_documents.find_one({"id": doc["id"]})["review"] == {"state": "awaiting"}
+
+
+def test_the_queue_follows_the_horse_when_it_moves(client, world, on):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    db.horses.update_one({"id": hid}, {"$set": {"barn_id": "barn_new"}})   # a document keeps the barn it was uploaded in
+    old = actor_of(db, world, "mgr")
+    new = {"id": "new_mgr", "role": "barn_manager", "barn_id": "barn_new", "full_name": "New"}
+
+    async def steps(as_, _db):
+        return ((await as_(old, "get", "/api/documents/review-queue")).json(),
+                (await as_(new, "get", "/api/documents/review-queue")).json())
+    was, now = run(db, steps)
+    assert was["count"] == 0 and doc["id"] not in str(was)
+    assert [d["id"] for d in now["items"]] == [doc["id"]]
+
+
+def test_the_queue_leaves_out_archived_documents_and_counts_past_its_page(client, world, on, monkeypatch):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    _upload(client, owner, hid, kind="cvi", issued_at=ISSUED, expires_at=EXPIRES)
+    gone = _upload(client, owner, hid, kind="vaccination_certificate", issued_at=ISSUED, expires_at=EXPIRES)
+    assert client.delete(f"/api/horses/{hid}/documents/{gone['id']}", headers=owner).status_code == 200
+    monkeypatch.setattr(review, "QUEUE_LIMIT", 1)
+    mgr = actor_of(db, world, "mgr")
+
+    async def steps(as_, _db):
+        return (await as_(mgr, "get", "/api/documents/review-queue")).json()
+    out = run(db, steps)
+    assert out["count"] == 2 and out["truncated"] is True and len(out["items"]) == 1
+
+
+def test_accept_refuses_a_changed_or_unavailable_document_and_writes_nothing(client, world, on, monkeypatch):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    mgr = actor_of(db, world, "mgr")
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"sha256": "a" * 64}})
+    read = {**doc, "sha256": "a" * 64}
+
+    def post(key, **override):
+        async def steps(as_, _db):
+            return (await as_(mgr, "post", ACCEPT, json=accept_body(hid, read, key, **override))).status_code
+        return run(db, steps)
+    assert post("changed-1", sha256="b" * 64) == 409                                   # another version's content
+    db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"document_editor_effects": {"k": {"state": "pending"}}}})
+    assert post("changed-2") == 409                                                    # an action still finishing
+    db.horse_documents.update_one({"id": doc["id"]}, {"$unset": {"document_editor_effects": ""}})
+    db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"status": "declined"}})
+    assert post("changed-3") == 409                                                    # no longer uploaded
+    db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"status": "uploaded"}})
+    assert post("missing-1", document_id="hdoc_none") == 404
+    # The write itself is over the row read: a row that moved after the checks is refused, not overwritten.
+    source = review.accept_source
+
+    async def stale(*args):
+        row = await source(*args)
+        return {**row, "title": "As it was read"}
+    monkeypatch.setattr(review, "accept_source", stale)
+
+    async def racing(as_, _db):
+        horse = await _db.horses.find_one({"id": hid}, {"_id": 0})
+        from routes.care_document_review import Accept
+        body = Accept(document_id=read["id"], uploaded_at=read["uploaded_at"], sha256=read["sha256"])
+        with pytest.raises(HTTPException) as refused:
+            await review.accept(_db, mgr, horse, "facility", body, "race-0001")
+        return refused.value.status_code
+    assert run(db, racing) == 409
+    assert db.horse_documents.find_one({"id": doc["id"]})["review"] == {"state": "awaiting"}
+
+
+def test_a_lost_receipt_finishes_from_the_row_and_a_replay_repeats_nothing(client, world, on):
+    from core.editor_commands import identity
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    mgr = actor_of(db, world, "mgr")
+
+    async def steps(as_, _db):
+        assert (await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc))).status_code == 200
+        first = await _db.horse_documents.find_one({"id": doc["id"]})
+        replay = await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc))
+        await _db.registered_editor_command_receipts.update_one(
+            identity(mgr, "document_editor_review", "accept", "accept-0001"), {"$set": {"state": "pending"}, "$unset": {"result": ""}})
+        receipt = (await as_(mgr, "get", ACCEPT + "/accept-0001")).json()
+        after = await _db.horse_documents.find_one({"id": doc["id"]})
+        return replay.status_code, receipt["state"], first["review"] == after["review"]
+    assert run(db, steps) == (200, "completed", True)
+    assert db.audit_log.count_documents({"action": "horse.document.reviewed", "resource_id": doc["id"]}) == 1
+
+
+# ---------------- the editor attach ----------------
+
+ATTACH = "/api/editor-commands/document_editor_upload/attach"
+
+
+def attach_scenario(monkeypatch, fn):
+    from unittest.mock import AsyncMock
+    from routes import horse_documents as routes
+    from test_private_attachments_custody import scenario, setup_file
+
+    async def go(c, db, actor):
+        actor["role"] = "horse_owner"
+        await db.horses.insert_one({"id": "horse", "barn_id": "barn", "owner_id": "author", "name": "Valencia"})
+        await db.users.insert_one(dict(actor))
+        c._transport.app.include_router(routes.build_router(db=db, get_current_user=lambda: actor), prefix="/api")
+        monkeypatch.setattr(routes.audit, "record", AsyncMock())
+
+        async def attach(key, **data):
+            opened, attachment, *_ = await setup_file(c, "document_editor_upload", "horse", source="everyday-editor:v1")
+            return await c.post(ATTACH, json={"request_id": key, "base_version": "new", "data": {
+                "kind": "coggins_eia", "private_draft_id": opened["draft_id"], "private_attachment_id": attachment, **data},
+                "context": {"subject_id": "horse", "source_version": "everyday-editor:v1"}})
+        await fn(attach, db)
+    scenario(go)
+
+
+def test_off_the_editor_attach_takes_what_it_takes_today_and_refuses_expiry(monkeypatch):
+    async def run_(attach, db):
+        assert (await attach("attach-off-1", expiry="unknown")).status_code == 422
+        plain = await attach("attach-off-2")
+        assert plain.status_code == 200, plain.text
+        row = await db.horse_documents.find_one({"id": plain.json()["result"]["id"]})
+        assert "review" not in row and "expiry" not in row and row["status"] == "uploaded"
+    attach_scenario(monkeypatch, run_)
+
+
+def test_on_the_editor_attach_gives_its_dates_and_awaits_review(monkeypatch):
+    monkeypatch.setenv(review.ENV, "1")
+
+    async def run_(attach, db):
+        assert (await attach("attach-on-1")).status_code == 422                                   # no dates
+        assert (await attach("attach-on-2", issued_at=ISSUED)).status_code == 422                 # no expiry either way
+        done = await attach("attach-on-3", issued_at=ISSUED, expiry="unknown")
+        assert done.status_code == 200, done.text
+        row = await db.horse_documents.find_one({"id": done.json()["result"]["id"]})
+        assert row["review"] == {"state": "awaiting"} and row["expiry"] == "unknown" and row["status"] == "uploaded"
+    attach_scenario(monkeypatch, run_)

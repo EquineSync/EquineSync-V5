@@ -374,8 +374,9 @@ ACTIONS: Tuple[Action, ...] = (
            switched_routes=_r("GET /api/documents/review-queue",
                               "POST /api/editor-commands/document_editor_review/accept",
                               "GET /api/editor-commands/document_editor_review/accept/{request_id}"),
-           switched_authority="barn staff holding health:write, horse in the barn (horse_documents.resolve_horse_for_reader "
-                              "as facility; never a provider), never a horse whose owner removed the reader",
+           switched_authority="health:read and health:write, horse in the barn now (horse_documents.resolve_horse_for_reader "
+                              "as facility; never a provider, never the horse's owner), never a horse whose owner "
+                              "removed the reader",
            switched_writers=("horse_documents", "audit_log"),
            on_note="An upload gives the date the document was issued, and its expiry date or that the expiry is unknown. "
                    "A new upload waits for review in the barn's queue. Accepting records who reviewed it, when, and the "

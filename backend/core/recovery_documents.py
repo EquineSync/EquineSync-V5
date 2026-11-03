@@ -29,6 +29,7 @@ async def authorize(db,user,context):
         from core import care_document_review
         if not care_document_review.enabled():raise HTTPException(404,'Document recovery unavailable')
         if viewer!=hdocs.VIEWER_FACILITY or not hdocs.has_capability(user,'health:write'):raise HTTPException(403,'Barn health staff only')
+        await care_document_review.refuse_fenced(db,user,horse)
     elif context['adapter']=='document_editor_reason':
         if viewer not in {hdocs.VIEWER_OWNER,hdocs.VIEWER_FACILITY} or (viewer==hdocs.VIEWER_FACILITY and not hdocs.has_capability(user,'health:write')):raise HTTPException(403,'Document action unavailable')
 
