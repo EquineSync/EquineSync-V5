@@ -19,6 +19,8 @@ const detailText = (err, fallback) => {
   return detail?.message || fallback;
 };
 
+const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
 const fmtWhen = (iso) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -145,7 +147,8 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
         return (
           <p key={ex.lease_id || i} className="text-[12px] mb-2" data-testid="planned-rides-exercise">
             {exercise.length > 1 ? `Lease ${i + 1}: ` : ""}Exercise minimum: worked {done.total || 0} of {ex.minimum_per_week} times
-            in the last 7 days ({done.planned_rides || 0} rides, {done.lessons || 0} lessons, {done.training || 0} training)
+            in the last 7 days ({count(done.planned_rides || 0, "ride", "rides")}, {count(done.lessons || 0, "lesson", "lessons")},
+            {" "}{count(done.training || 0, "training session", "training sessions")})
             {ahead ? `; ${ahead} booked in the next 7` : ""}.{" "}
             <StatusPill tone={ex.met ? "success" : "warning"}>{ex.met ? "met" : "below the minimum"}</StatusPill>
           </p>

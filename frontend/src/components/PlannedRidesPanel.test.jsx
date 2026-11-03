@@ -127,6 +127,6 @@ test("the owner sees the lease's exercise minimum against every session, by kind
     : { data: { items: [upcoming], can_plan: false, viewer_manages: false } }));
   render(<PlannedRidesPanel horseId="h1" />);
   const line = await screen.findByTestId("planned-rides-exercise");
-  expect(line).toHaveTextContent("Exercise minimum: worked 2 of 3 times in the last 7 days (1 rides, 1 lessons, 0 training); 2 booked in the next 7.");
+  expect(line).toHaveTextContent("Exercise minimum: worked 2 of 3 times in the last 7 days (1 ride, 1 lesson, 0 training sessions); 2 booked in the next 7.");
   expect(line).toHaveTextContent("below the minimum");
 });

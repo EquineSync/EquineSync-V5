@@ -113,3 +113,44 @@ def test_a_lease_left_in_another_barn_is_not_shown(_require_mongo):
         await db[lg.COLLECTION].update_one({"id": lease}, {"$set": {"barn_id": "barn-old"}})
         assert (await _call(db, OWNER, "GET", PATH)).json()["items"] == []
     run_db(check)
+
+
+
+@pytest.mark.requires_mongo
+def test_the_recorded_start_day_and_a_pending_invite_set_the_window_right(_require_mongo):
+    async def check(db):
+        lease = await _seed(db, terms=TERMS)
+        # Recorded today, but the lease's terms say it started three days ago: those days count.
+        await db[lg.COLLECTION].update_one({"id": lease}, {"$set": {"lease_terms": {"starts_on": _day(-3)}}})
+        await _ride(db, lease, -24 * 2, "ridden")
+        await _ride(db, lease, -24 * 5, "ridden")   # before the recorded start: not counted
+        # An invitation that never took effect does not move the start earlier.
+        stale = lg.new_grant(horse=rides_t.HORSE, grantor=OWNER, grantor_kind="owner", grantee_user_id="lessee-1",
+                             grantee_email=LESSEE["email"], ends_at=None, note=None, now=lg.now_utc() - timedelta(days=30))
+        stale.update({"status": lg.STATUS_PENDING, "created_at": (lg.now_utc() - timedelta(days=30)).isoformat()})
+        stale.pop("activated_at", None)
+        await db[lg.COLLECTION].insert_one(stale)
+        # A lesson stored with a space before its time is read at that time, not as a bare day.
+        when = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
+        await db.lessons.insert_one({"id": "l-space", "barn_id": BARN, "horse_id": "h-bella", "rider_id": "rec-x",
+                                     "start_time": when, "status": "scheduled"})
+        row = (await _call(db, OWNER, "GET", PATH)).json()["items"][0]
+        assert row["worked_last_7_days"] == {"planned_rides": 1, "lessons": 1, "training": 0, "total": 2}
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_busy_horses_old_history_never_crowds_out_this_week(_require_mongo):
+    async def check(db):
+        from core import lease_exercise
+        lease = await _seed(db, terms=TERMS)
+        await _backdate(db, lease, days=400)
+        old = [{"id": f"l-old-{i}", "barn_id": BARN, "horse_id": "h-bella", "rider_id": "rec-x",
+                "start_time": (datetime.now(timezone.utc) - timedelta(days=30 + i % 300)).isoformat(), "status": "completed"}
+               for i in range(lease_exercise.ROW_LIMIT + 50)]
+        await db.lessons.insert_many(old)
+        await db.lessons.insert_one({"id": "l-now", "barn_id": BARN, "horse_id": "h-bella", "rider_id": "rec-x",
+                                     "start_time": _at(-4), "status": "completed"})
+        row = (await _call(db, OWNER, "GET", PATH)).json()["items"][0]
+        assert row["worked_last_7_days"]["lessons"] == 1
+    run_db(check)

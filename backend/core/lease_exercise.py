@@ -39,9 +39,9 @@ def _when(value: Any, zone) -> Optional[datetime]:
     if not isinstance(value, str) or not value:
         return None
     try:
-        if "T" not in value and len(value) >= 10:
-            return datetime.combine(date.fromisoformat(value[:10]), time(12), tzinfo=zone)
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if len(value) <= 10:   # a bare day ("2026-11-03"); a time may follow a "T" or a space
+            return datetime.combine(date.fromisoformat(value), time(12), tzinfo=zone)
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00").replace(" ", "T", 1))
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)
@@ -61,12 +61,20 @@ def _took_place(row: Dict[str, Any], at: Optional[datetime], current: datetime) 
     return _completed(row) or (at is not None and at <= current)
 
 
-def _lease_began(lease: Dict[str, Any]) -> Optional[datetime]:
-    for key in ("starts_on", "activated_at", "created_at"):
-        parsed = grants.parse_iso(lease.get(key))
-        if parsed:
-            return parsed
-    return None
+def _lease_began(lease: Dict[str, Any], zone) -> Optional[datetime]:
+    """When a lease that took effect began: its recorded start day (``lease_terms.starts_on``, the start of that day
+    on the barn's clock), else when it was activated. A lease that never took effect (still pending, or revoked or
+    expired without being activated) began nothing."""
+    starts_on = (lease.get("lease_terms") or {}).get("starts_on")
+    if isinstance(starts_on, str) and len(starts_on) >= 10:
+        try:
+            return datetime.combine(date.fromisoformat(starts_on[:10]), time(0), tzinfo=zone)
+        except ValueError:
+            pass
+    if lease.get("status") == grants.STATUS_PENDING:
+        return None
+    return grants.parse_iso(lease.get("activated_at")) or (
+        grants.parse_iso(lease.get("created_at")) if lease.get("status") == grants.STATUS_ACTIVE else None)
 
 
 async def _zone(db, barn_id: Optional[str]):
@@ -77,11 +85,23 @@ async def _zone(db, barn_id: Optional[str]):
         return timezone.utc
 
 
-async def _sessions(db, horse: Dict[str, Any], collection: str, field: str, zone) -> List[Dict[str, Any]]:
+def _near(field: str, current: datetime) -> Dict[str, Any]:
+    """Rows whose time could fall within a week either side of now: an ISO string by its day (one day of margin for
+    any offset), or a stored date. Keeps a busy horse's older history out of the read, so the limit never cuts the
+    rows counted."""
+    low = (current - WEEK - timedelta(days=1)).date().isoformat()
+    high = (current + WEEK + timedelta(days=2)).date().isoformat()
+    return {"$or": [{field: {"$gte": low, "$lt": high}},
+                    {field: {"$gte": current - WEEK - timedelta(days=1), "$lt": current + WEEK + timedelta(days=2)}}]}
+
+
+async def _sessions(db, horse: Dict[str, Any], collection: str, field: str, zone,
+                    current: datetime) -> List[Dict[str, Any]]:
     """Lessons or training sessions using this horse (a substitute horse counts as the horse used), with their time."""
     from core.schedule_participant_availability import PROJECTION, effective_participants
     rows = await db[collection].find(
-        {"barn_id": horse.get("barn_id"), "$or": [{"horse_id": horse["id"]}, {"substitute_horse_id": horse["id"]}]},
+        {"barn_id": horse.get("barn_id"),
+         "$and": [{"$or": [{"horse_id": horse["id"]}, {"substitute_horse_id": horse["id"]}]}, _near(field, current)]},
         PROJECTION).to_list(ROW_LIMIT)
     return [{**r, "_at": _when(r.get(field), zone)} for r in rows if effective_participants(r).get("horse") == horse["id"]]
 
@@ -122,15 +142,16 @@ async def summary(db, *, horse: Dict[str, Any], viewer_id: Optional[str] = None,
     zone = await _zone(db, horse.get("barn_id"))
     rides = await db[planned_rides.COLLECTION].find(
         {"horse_id": horse["id"], "barn_id": horse.get("barn_id"),
-         "status": {"$in": [planned_rides.STATUS_RIDDEN, planned_rides.STATUS_PLANNED]}},
+         "status": {"$in": [planned_rides.STATUS_RIDDEN, planned_rides.STATUS_PLANNED]},
+         **_near("start_time", current)},
         {"_id": 0, "status": 1, "start_time": 1}).to_list(ROW_LIMIT)
     rides = [{**r, "_at": _when(r.get("start_time"), zone)} for r in rides]
-    lessons = await _sessions(db, horse, "lessons", "start_time", zone)
-    training = await _sessions(db, horse, "training", "date", zone)
+    lessons = await _sessions(db, horse, "lessons", "start_time", zone, current)
+    training = await _sessions(db, horse, "training", "date", zone, current)
     out: List[Dict[str, Any]] = []
     for lessee, deciding, minimum in wanted:
         # The lessee's arrangement on the horse began with their first lease on it (a renewal continues it).
-        began = [b for b in (_lease_began(r) for r in grant_rows if r.get("grantee_user_id") == lessee) if b]
+        began = [b for b in (_lease_began(r, zone) for r in grant_rows if r.get("grantee_user_id") == lessee) if b]
         since = max([current - WEEK, *([min(began)] if began else [])])
 
         def inside(at: Optional[datetime]) -> bool:
