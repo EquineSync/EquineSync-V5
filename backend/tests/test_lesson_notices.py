@@ -283,6 +283,131 @@ def test_an_approved_request_books_and_tells_like_any_booking(client, db):
     assert _told(db, done["lesson_id"], "booked") == ["rider_br", "trainer_br"]
 
 
+def _sweep(db, **kwargs):
+    """Run the background retry (slice 5b) against this test's database."""
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import lesson_notices
+
+    async def run():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await lesson_notices.sweep(mongo[db.name], **kwargs)
+        finally:
+            mongo.close()
+    return asyncio.run(run())
+
+
+def _fail_writes(monkeypatch):
+    """Every notice write fails until the returned restore() puts the real one back (by hand: monkeypatch.undo()
+    would also drop the fixtures' environment)."""
+    from core import lesson_notices
+    real = lesson_notices._write
+
+    async def refused(db_, notice):
+        raise RuntimeError("write refused")
+    monkeypatch.setattr(lesson_notices, "_write", refused)
+    return lambda: monkeypatch.setattr(lesson_notices, "_write", real)
+
+
+def test_the_background_retry_sends_what_is_still_owed_once(client, db, monkeypatch):
+    lesson = _book(client, user="manager_br")
+    restore = _fail_writes(monkeypatch)
+    ok(client.post(f"/api/lessons/{lesson['id']}/cancel", headers=h("manager_br"), json={"reason": "Weather"}))
+    assert _told(db, lesson["id"], "cancelled") == [] and _staff(client, lesson["id"])["outcome"]["notice"] == "owed"
+    restore()
+    counts = _sweep(db)
+    assert (counts["lessons"], counts["sent"], counts["failed"]) == (1, 2, 0)
+    assert _told(db, lesson["id"], "cancelled") == ["rider_br", "trainer_br"]
+    assert _sweep(db)["lessons"] == 0  # nothing left owed: no second write
+    assert db.notifications.count_documents({"event_id": lesson["id"], "event_type": "lesson.cancelled"}) == 2
+
+
+def test_the_background_retry_tells_management_of_a_stop_once(client, db, monkeypatch):
+    db.horses.insert_one({"id": "h_rt", "barn_id": BARN, "name": "Comet", "status": "active"})
+    lesson = _book(client, user="manager_br", horse_id="h_rt")
+    restore = _fail_writes(monkeypatch)
+    stop = ok(client.post(f"/api/lessons/{lesson['id']}/safety-stop", headers=h("trainer_br"),
+                          json={"subject": "horse", "reason": "Lame"}))
+    assert db.safety_stops.find_one({"id": stop["id"]})["management_notice_owed"] is True
+    restore()
+    counts = _sweep(db)
+    assert counts["stops"] == 1 and "management_notice_owed" not in db.safety_stops.find_one({"id": stop["id"]})
+    assert db.notifications.count_documents({"event_id": stop["id"], "event_type": "lesson.safety_stop"}) == 1
+    assert _sweep(db)["stops"] == 0
+
+
+def test_the_background_retry_does_nothing_while_notices_are_off(client, db, monkeypatch):
+    lesson = _book(client, user="manager_br")
+    db.lessons.update_one({"id": lesson["id"]}, {"$set": {"notice_outbox": [
+        {"op": "cancelled", "ref": lesson["id"], "by": "manager_br", "at": START}]}})
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons")
+    assert _sweep(db) == {"lessons": 0, "stops": 0, "sent": 0, "failed": 0, "owed": 0, "stuck": 0}
+    assert [o["op"] for o in db.lessons.find_one({"id": lesson["id"]})["notice_outbox"]] == ["cancelled"]
+    assert _told(db, lesson["id"], "cancelled") == []
+
+
+def test_the_background_retry_takes_the_oldest_owed_first_in_a_bounded_batch(client, db):
+    ids = []
+    for n, at in enumerate(("2026-11-01T09:00:00+00:00", "2026-11-01T08:00:00+00:00", "2026-11-01T10:00:00+00:00")):
+        lesson = _book(client, user="manager_br")
+        db.lessons.update_one({"id": lesson["id"]}, {"$set": {"notice_outbox": [
+            {"op": "cancelled", "ref": f"r{n}", "by": "manager_br", "at": at}]}})
+        ids.append(lesson["id"])
+    assert _sweep(db, limit=2)["lessons"] == 2
+    owed = {row["id"] for row in db.lessons.find({"notice_outbox.0": {"$exists": True}})}
+    assert owed == {ids[2]}  # 08:00 and 09:00 first; 10:00 waits for the next tick
+
+
+def test_rows_that_stay_owed_rotate_behind_newer_ones_and_show_as_stuck(client, db, monkeypatch):
+    """Two old lessons whose notices cannot be written for now fill a batch of two once; then the newer lesson goes
+    out first, and the stuck rows are counted for the job to report."""
+    from core import lesson_notices
+    real = lesson_notices._write
+    stuck_ids, ats = [], ("2026-11-01T08:00:00+00:00", "2026-11-01T09:00:00+00:00", "2026-11-01T10:00:00+00:00")
+    for n, at in enumerate(ats):
+        lesson = _book(client, user="manager_br")
+        db.lessons.update_one({"id": lesson["id"]}, {"$set": {"notice_outbox": [
+            {"op": "cancelled", "ref": f"s{n}", "by": "manager_br", "at": at}]}})
+        stuck_ids.append(lesson["id"])
+    newer = stuck_ids.pop()
+
+    async def blocked(db_, notice):
+        if notice["event_id"] in stuck_ids:
+            raise RuntimeError("store refuses these")
+        await real(db_, notice)
+    monkeypatch.setattr(lesson_notices, "_write", blocked)
+    first = _sweep(db, limit=2)
+    assert (first["lessons"], first["stuck"]) == (2, 0) and _told(db, newer, "cancelled") == []
+    second = _sweep(db, limit=2)
+    assert _told(db, newer, "cancelled") == ["rider_br", "trainer_br"]  # not starved by the two stuck rows
+    assert second["stuck"] == 1  # the stuck row tried again this tick is reported
+
+
+def test_a_lesson_once_stuck_then_delivered_starts_untried_for_its_next_notice(client, db, monkeypatch):
+    from core import lesson_notices
+    lesson = _book(client, user="manager_br")
+    restore = _fail_writes(monkeypatch)
+    ok(client.post(f"/api/lessons/{lesson['id']}/cancel", headers=h("manager_br"), json={"reason": "Weather"}))
+    _sweep(db)  # tried and still owed: stamped
+    assert db.lessons.find_one({"id": lesson["id"]}).get(lesson_notices.TRIED)
+    restore()
+    _sweep(db)  # delivered: the stamp is cleared
+    assert lesson_notices.TRIED not in db.lessons.find_one({"id": lesson["id"]})
+    db.lessons.update_one({"id": lesson["id"]}, {"$set": {"notice_outbox": [
+        {"op": "cancelled", "ref": "later", "by": "manager_br", "at": START}]}})  # a later notice
+    _fail_writes(monkeypatch)
+    assert _sweep(db)["stuck"] == 0  # its first failure is not reported as stuck
+
+
+def test_an_unreadable_outbox_entry_is_dropped_not_kept_owed(client, db):
+    lesson = _book(client, user="manager_br")
+    db.lessons.update_one({"id": lesson["id"]}, {"$set": {"notice_outbox": [{"op": "mystery", "ref": "x", "at": START}]}})
+    _sweep(db)
+    assert db.lessons.find_one({"id": lesson["id"]})["notice_outbox"] == []
+
+
 def test_a_family_never_reads_the_notice_bookkeeping(client, db):
     lesson = _book(client)
     family = next(row for row in ok(client.get("/api/lessons", headers=h("rider_br"))) if row["id"] == lesson["id"])

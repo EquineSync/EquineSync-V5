@@ -634,6 +634,26 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_package_credit_expiry_loop())
 
+        # FF-15-R010 slice 5b (lead D6): lesson notices still owed are retried, oldest first in a bounded batch,
+        # with their fixed ids; a no-op unless TRAINING_FEATURES names lesson_notices.
+        async def _lesson_notice_retry_loop():
+            await asyncio.sleep(7 * 60)
+            while True:
+                try:
+                    from core.lesson_notices import sweep as lesson_notice_sweep
+                    notice_counts = await lesson_notice_sweep(db)
+                    if notice_counts.get("sent"):
+                        logger.info("Lesson notice retry sweep: %s", notice_counts)
+                    if notice_counts.get("failed") or notice_counts.get("stuck"):  # a write failed, or a notice still owed after an earlier try
+                        runtime_state.mark_job_failure("lesson_notice_retry")
+                except Exception:
+                    logger.exception("Lesson notice retry sweep failed")
+                    runtime_state.mark_job_failure("lesson_notice_retry")
+                await asyncio.sleep(15 * 60)
+
+        if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_lesson_notice_retry_loop())
+
         # C73 (founder 3 Nov): each owner is told once that the barn holds standing care authority over the
         # horse's turnout time until they choose; a no-op unless the C72 turnout switches are on.
         async def _c73_owner_notice_loop():

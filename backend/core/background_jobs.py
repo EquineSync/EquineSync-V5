@@ -103,6 +103,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Hands lesson package purchases whose credits have expired to Finance's apply_expiry (forfeit, or "
             "held as refund due for the trainer to confirm); no-op unless TRAINING_FEATURES names packages.",
             "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 10 min warm-up"),
+    JobSpec("lesson_notice_retry", "_lesson_notice_retry_loop", "DISABLE_LESSON_NOTICE_RETRY", True,
+            "Delivers in-app lesson notices still owed (a write that failed, or a safeguarding read that could not be "
+            "made), oldest first in a bounded batch, with their fixed ids; no-op unless TRAINING_FEATURES names "
+            "lesson_notices.", "Training owner", (DATA_WRITE,), "every 15 minutes after a 7 min warm-up"),
     JobSpec("facility_authority_notice", "_c73_owner_notice_loop", "DISABLE_C73_OWNER_NOTICE", True,
             "Tells each horse's owner side once that the barn holds standing care authority over turnout time "
             "until they choose (C73); no-op unless FACILITY_FEATURES names turnout_plans and trainer_authority.",
