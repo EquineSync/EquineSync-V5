@@ -16,6 +16,7 @@ the report tables.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import subprocess
@@ -29,14 +30,16 @@ from pathlib import Path
 from PIL import Image
 
 from common import HERE, load_items, load_source
+from services.ai_usage_estimator import IMAGE_DETAIL  # the app's own image detail (path set by common)
 
 RUNS = HERE / "runs"
-LEDGER = RUNS / "spend_ledger.json"
+# Outside any checkout, so a fresh worktree cannot reset the whole-task total. LEDGER_PATH overrides.
+LEDGER = Path(os.environ.get("LEDGER_PATH", Path.home() / ".equinesync-evals" / "ai_provider_comparison_spend.json"))
 PRICES = json.loads((HERE / "prices.json").read_text())
 
 # The model under test in each arm. "today" is the app as configured; the rest change one thing each.
 ARMS = {
-    "gpt41mini_today": {"provider": "openai", "model": "gpt-4.1-mini", "structured": False, "image_detail": "low",
+    "gpt41mini_today": {"provider": "openai", "model": "gpt-4.1-mini", "structured": False, "image_detail": IMAGE_DETAIL,
                         "max_output_tokens": 1800,
                         "about": "gpt-4.1-mini exactly as the app calls it: JSON by instruction, temperature 0.1, images at low detail"},
     "gpt41mini_schema": {"provider": "openai", "model": "gpt-4.1-mini", "structured": True, "image_detail": "low",
@@ -117,15 +120,26 @@ def ledger() -> dict:
     return {"spent_usd": 0.0, "runs": []}
 
 
-def add_spend(run_id: str, amount: float) -> float:
-    with LOCK:
+def update_ledger(change) -> dict:
+    """Read, change and atomically replace the ledger under a lock shared by every process."""
+    LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    with LOCK, open(LEDGER.with_suffix(".lock"), "w") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
         data = ledger()
+        change(data)
+        tmp = LEDGER.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2))
+        os.replace(tmp, LEDGER)
+        return data
+
+
+def add_spend(run_id: str, amount: float) -> float:
+    def change(data):
         data["spent_usd"] = round(data["spent_usd"] + amount, 6)
         for run in data["runs"]:
             if run["run_id"] == run_id:
                 run["spent_usd"] = round(run["spent_usd"] + amount, 6)
-        LEDGER.write_text(json.dumps(data, indent=2))
-        return data["spent_usd"]
+    return update_ledger(change)["spent_usd"]
 
 
 def read_key(provider: str) -> str:
@@ -199,19 +213,22 @@ def main() -> None:
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_dir = RUNS / run_id
     run_dir.mkdir(parents=True)
-    data = ledger()
-    data["runs"].append({"run_id": run_id, "arms": list(arms), "items": len(sources), "estimate_usd": round(sum(est.values()), 4),
-                         "spent_usd": 0.0})
-    RUNS.mkdir(exist_ok=True)
-    LEDGER.write_text(json.dumps(data, indent=2))
+    update_ledger(lambda data: data["runs"].append({"run_id": run_id, "arms": list(arms), "items": len(sources),
+                                                    "estimate_usd": round(sum(est.values()), 4), "spent_usd": 0.0}))
     (run_dir / "arms.json").write_text(json.dumps(arms, indent=2))
     stop_flag = threading.Event()
     started = time.time()
     with open(run_dir / "results.jsonl", "w") as out, ThreadPoolExecutor(max_workers=len(arms)) as pool:
         futures = [pool.submit(run_arm, name, arm, sources, keys[arm["provider"]], run_id, out, args.cap, stop_flag)
                    for name, arm in arms.items()]
-        for f in futures:
-            f.result()
+        try:
+            for f in futures:
+                f.result()
+        except KeyboardInterrupt:
+            stop_flag.set()  # no new calls; each arm finishes the one in flight, which is still recorded
+            print("Stopping: waiting for the calls already in flight.", flush=True)
+            for f in futures:
+                f.result()
     keys.clear()
     print(f"Done in {time.time() - started:.0f}s. Results: {run_dir / 'results.jsonl'}; ledger ${ledger()['spent_usd']:.2f}")
 

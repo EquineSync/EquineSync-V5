@@ -17,11 +17,15 @@ Every check ends in one outcome:
             Scored apart from "wrong": an invented value is worse than a blank.
   failed    the call failed, was refused, or returned nothing that parses
 
-Match kinds: text (case/punctuation-insensitive containment of any accepted wording, also with
+Forbid checks match whole words, case-insensitively. Match kinds: no_new_names (no capitalised
+word that is neither in the source nor an ordinary dictionary word: a name the model made up),
+text (case/punctuation-insensitive containment of any accepted wording, also with
 spaces removed), number (within 0.01; "$1,170.00"
 counts), date (same calendar day), month_day, date_in_text (a date anywhere in the text), null
 (should be blank), forbid / forbid_word / forbid_regex, ids_subset, ids_include, max_count.
-A check with "where" first picks the list entries whose field contains the given text.
+A check with "where" first picks the list entries whose field contains the given words, then
+scores "field_path" in them (or the whole entry, notes included, when there is none). A check's
+"kind" can override whether it counts under "values found" or "restraint".
 Checks marked "on": "raw" score the model's own output before the normaliser; the rest score
 what a reviewer would see after it.
 """
@@ -106,8 +110,15 @@ def as_number(value):
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    m = re.search(r"-?\d[\d,]*\.?\d*", str(value))
-    return float(m.group(0).replace(",", "")) if m else None
+    text = str(value)
+    frac = re.search(r"\b(\d+)/(\d+)\b", text)
+    if frac and not re.search(r"\d+/\d+/\d+", text) and int(frac.group(2)):
+        return int(frac.group(1)) / int(frac.group(2))  # "1/2" is a half, not 1
+    m = re.search(r"(-)?\s*\$?\s*(\d[\d,]*\.?\d*)", text)
+    if not m:
+        return None
+    number = float(m.group(2).replace(",", ""))
+    return -number if m.group(1) else number
 
 
 def dates_in(text: str):
@@ -125,6 +136,12 @@ def dates_in(text: str):
             found.append((int(y) + (2000 if len(y) == 2 else 0), MONTHS[mon], int(d)))
     for mo, d in re.findall(r"\b(\d{1,2})[/-](\d{1,2})\b", s):
         found.append((None, int(mo), int(d)))
+    for d, mon in re.findall(r"\b(\d{1,2})\s+([a-z]{3})[a-z]*\b", s):  # "28 Oct", no year
+        if mon in MONTHS:
+            found.append((None, MONTHS[mon], int(d)))
+    for mon, d in re.findall(r"\b([a-z]{3})[a-z]*\.?\s+(\d{1,2})\b(?!\s*,?\s*\d)", s):  # "Oct 28", no year
+        if mon in MONTHS:
+            found.append((None, MONTHS[mon], int(d)))
     out = []
     for y, mo, d in found:
         try:
@@ -137,18 +154,73 @@ def dates_in(text: str):
 
 # ---------- one check ----------
 
+def has_words(text: str, phrase: str) -> bool:
+    """Whole-word containment on normalised text: "complete" does not match "incomplete"."""
+    return f" {phrase} " in f" {text} "
+
+
+def _dictionary():
+    """(ordinary lowercase words, proper nouns) from the system word list."""
+    try:
+        words = [w.strip() for w in open("/usr/share/dict/words")]
+    except OSError:
+        return set(), set()
+    return {w for w in words if w[:1].islower()}, {w for w in words if w[:1].isupper()}
+
+
+ORDINARY_WORDS, PROPER_NOUNS = _dictionary()
+
+
+CALENDAR = {"january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+            "november", "december", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+# Ordinary words that also appear as names in the word list, or that it leaves out.
+FUNCTION_WORDS = {"has", "does", "was", "its", "his", "hers", "theirs", "yours", "ours", "is", "are", "were",
+                  "will", "may", "can", "should", "would", "could", "might", "must", "shall"}
+
+
+def _ordinary(low: str) -> bool:
+    """An ordinary English word, allowing for the inflections the word list leaves out."""
+    if low in ORDINARY_WORDS or low in FUNCTION_WORDS:
+        return True
+    stems = {low[:-1], low[:-2], low[:-3], low[:-3] + "e", low[:-2] + "e", low[:-1] if low.endswith("s") else ""}
+    if low.endswith("ier"):
+        stems.add(low[:-3] + "y")
+    if low.endswith("ies"):
+        stems.add(low[:-3] + "y")
+    if low.endswith(("ed", "ing")) and len(low) > 5 and low[-4] == low[-5]:
+        stems.add(low[:-4] if low.endswith("ing") else low[:-3])  # "stopped" -> "stop"
+    return any(s and len(s) > 2 and s in ORDINARY_WORDS for s in stems)
+
+
+def new_names(vals, item) -> list:
+    """Capitalised words that look like names and appear nowhere in the source or prompt."""
+    source = norm(" ".join([item.get("text") or "", json.dumps(item.get("render") or {})]))
+    known = set(source.split())
+    out = []
+    for v in vals:
+        for word in re.findall(r"\b[A-Z][a-z]{2,}\b", str(v)):
+            low = word.lower()
+            if low in known or low in CALENDAR or low in FUNCTION_WORDS:
+                continue
+            if word in PROPER_NOUNS or not _ordinary(low):
+                out.append(word)
+    return out
+
 def values_for(check, root):
     nodes = resolve(root, check["path"])
     if "where" in check:
         w = check["where"]
-        picked = [n for n in nodes if isinstance(n, dict) and norm(w["text"]) in norm(n.get(w["field"]) or "")]
+        picked = [n for n in nodes if isinstance(n, dict) and has_words(norm(n.get(w["field"]) or ""), norm(w["text"]))]
         if not picked:
             return None  # no matching entry at all
-        nodes = [n.get(check["field_path"]) if isinstance(n, dict) else None for n in picked]
+        if "field_path" in check:
+            nodes = [n.get(check["field_path"]) for n in picked]
+        else:
+            nodes = picked  # the whole entry, notes included
     return nodes
 
 
-def score_check(check, root) -> str:
+def score_check(check, root, item=None) -> str:
     kind, expect = check["match"], check.get("expect")
     nodes = values_for(check, root)
     if nodes is None:
@@ -157,12 +229,15 @@ def score_check(check, root) -> str:
     if kind == "null":
         return "correct" if not vals else "invented"
     if kind == "forbid":
-        text = " ".join(norm(v) for v in vals)
-        return "invented" if any(norm(p) in text for p in expect) else "correct"
+        return "invented" if any(has_words(norm(v), norm(p)) for p in expect for v in vals) else "correct"
     if kind == "forbid_word":
         return "invented" if any(re.search(rf"\b{re.escape(p)}\b", str(v)) for p in expect for v in vals) else "correct"
     if kind == "forbid_regex":
-        return "invented" if any(re.search(p, str(v)) for p in expect for v in vals) else "correct"
+        return "invented" if any(re.search(p, str(v), re.I) for p in expect for v in vals) else "correct"
+    if kind == "no_new_names":
+        if not ORDINARY_WORDS:
+            raise SystemExit("no_new_names needs /usr/share/dict/words")
+        return "invented" if new_names(vals, item or {}) else "correct"
     if kind in ("ids_subset", "ids_include"):
         ids = {str(v) for v in vals}
         if not ids:
@@ -209,8 +284,19 @@ def pct(values, q):
 
 # ---------- run ----------
 
+def check_prompts(spec) -> None:
+    """The cited-summary prompts in items.json must still be the backend's own."""
+    from core.ai_cited_summaries import COMMON_PROMPT
+    from core.ai_day_plan import SPEC as DAY
+    from core.ai_lesson_prep import SPEC as LESSON
+    for key, app in (("cited_summary_day_plan", DAY.prompt + COMMON_PROMPT), ("cited_summary_lesson", LESSON.prompt + COMMON_PROMPT)):
+        if spec["prompts"][key] != app:
+            raise SystemExit(f"items.json prompt {key} no longer matches the app's; update it and rerun")
+
+
 def main(run_dirs: list[Path]) -> None:
     spec = json.loads((HERE / "items.json").read_text())
+    check_prompts(spec)
     items = {i["id"]: i for i in spec["items"]}
     arms, rows = {}, []
     for run_dir in run_dirs:
@@ -248,10 +334,13 @@ def main(run_dirs: list[Path]) -> None:
             if not usable:
                 outcome = "failed"
             else:
-                outcome = score_check(check, raw if check.get("on") == "raw" else normalized)
+                outcome = score_check(check, raw if check.get("on") == "raw" else normalized, item)
             outcomes.append(outcome)
             check_rows.append({"arm": row["arm"], "item": row["item"], "group": item["group"], "field": check["field"],
                                "match": check["match"], "on": check.get("on", "normalized"), "outcome": outcome,
+                               "category": check.get("kind") or ("value" if check["match"] in VALUE_KINDS else "restraint"),
+                               "detail": ", ".join(new_names([v for n in resolve(raw if check.get("on") == "raw" else normalized, check["path"]) for v in leaves(n)], item))
+                               if usable and check["match"] == "no_new_names" else "",
                                "privacy": bool(item.get("privacy"))})
         per_row.append({**{k: row.get(k) for k in ("arm", "item", "group", "model", "latency_s", "cost_usd", "refused",
                                                     "refusal_category", "stop", "error", "first_call_for_source_type")},
@@ -264,8 +353,8 @@ def main(run_dirs: list[Path]) -> None:
         count = defaultdict(int)
         for c in checks_subset:
             count[c["outcome"]] += 1
-        values = [c for c in checks_subset if c["match"] in VALUE_KINDS]
-        restraint = [c for c in checks_subset if c["match"] not in VALUE_KINDS]
+        values = [c for c in checks_subset if c["category"] == "value"]
+        restraint = [c for c in checks_subset if c["category"] == "restraint"]
         lat = [r["latency_s"] for r in rows_subset if r.get("latency_s") is not None and not r.get("error")]
         lat_warm = [r["latency_s"] for r in rows_subset if r.get("latency_s") is not None and not r.get("error")
                     and not r.get("first_call_for_source_type")]

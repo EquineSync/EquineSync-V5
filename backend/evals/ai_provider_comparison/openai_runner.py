@@ -8,6 +8,7 @@ Raw HTTP with httpx, as the app does. Two differences from the app, both noted i
 """
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Dict
 
@@ -58,16 +59,14 @@ def output_text(body: Dict[str, Any]) -> tuple[str, bool]:
 def call(arm: Dict[str, Any], src: Source, api_key: str) -> Dict[str, Any]:
     payload = build_payload(arm, src)
     retries = 0
-    with httpx.Client(timeout=180) as client:
+    # The app's 90 s timeout. A timed-out or dropped request is not retried: the provider may already
+    # have billed it, and the app treats that outcome as unknown rather than retrying.
+    with httpx.Client(timeout=90) as client:
         while True:
             started = time.perf_counter()
             try:
                 resp = client.post(RESPONSES_URL, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
             except httpx.TransportError as exc:
-                if retries < 2:
-                    retries += 1
-                    time.sleep(2 * retries)
-                    continue
                 return {"ok": False, "error": f"transport: {type(exc).__name__}", "retries": retries}
             latency = time.perf_counter() - started
             if resp.status_code in RETRYABLE and retries < 2:
@@ -82,9 +81,13 @@ def call(arm: Dict[str, Any], src: Source, api_key: str) -> Dict[str, Any]:
             message = (resp.json().get("error") or {}).get("message", "")[:300]
         except ValueError:
             pass
+        message = re.sub(r"sk-[A-Za-z0-9_*\-]+", "sk-…", message)  # a 401 echoes the key's masked tail
         return {"ok": False, "error": f"http {resp.status_code}: {message}", "retries": retries, "request_id": request_id,
                 "latency_s": latency}
-    body = resp.json()
+    try:
+        body = resp.json()
+    except ValueError:
+        return {"ok": False, "error": "unreadable 200 body", "retries": retries, "request_id": request_id, "latency_s": latency}
     text, refused = output_text(body)
     usage = body.get("usage") or {}
     status = body.get("status")

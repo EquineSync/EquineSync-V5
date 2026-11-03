@@ -15,7 +15,7 @@ customer or staging data goes to any provider. Anthropic is not yet a listed sub
 
 | File | What it does |
 |---|---|
-| `items.json` | 34 items across 8 source types, each with the task prompt the app would send and a hand-written expected answer (field-level checks) |
+| `items.json` | 34 items across 8 source types, each with a task prompt and a hand-written expected answer (field-level checks). The prompts are the app's: the defaults in `frontend/src/pages/AiAutomation.jsx`, and the backend's cited-summary `SPEC.prompt` + `COMMON_PROMPT` (`score.py` stops if those drift). `care_evidence` has no default, because the AI workflow panel has the user type one, so that prompt is a typed request. The cited-summary sources follow the app's record shape (`task:…`, `miss:…`, `kind`, `label`, `values`, `as_of`) |
 | `build_documents.py` | Renders the handwritten notes, photographed forms, invoices, PDFs and shelf photos into `documents/` (committed: these are the exact bytes every run sends; re-rendering gives near-identical images, since the photo noise is random) |
 | `common.py` | Builds the request text with the app's own functions: `draft_system_instruction`, `image_request_text`, `output_schema_hint` |
 | `schema.py` | Derives a strict JSON Schema from the app's example JSON shape, for the structured-output arms |
@@ -34,12 +34,20 @@ customer or staging data goes to any provider. Anthropic is not yet a listed sub
 | `gpt41mini_schema_high` | gpt-4.1-mini | Schema, plus images at `detail: high` (isolates image resolution) |
 | `gpt6_luna` | gpt-6-luna | Newer OpenAI model at Haiku 5.5's price; schema; reasoning effort low |
 | `gpt61_sol` | gpt-6.1-sol | Newer OpenAI model at Sonnet 5.5's price; schema; reasoning effort low |
-| `sonnet55` | claude-sonnet-5-5 | Claude, structured outputs, adaptive thinking at effort low |
-| `haiku55` | claude-haiku-5-5 | Claude, structured outputs, adaptive thinking at effort low |
+| `sonnet55` | claude-sonnet-5-5 | JSON by instruction, as the app does today; adaptive thinking at effort low |
+| `haiku55` | claude-haiku-5-5 | JSON by instruction, as the app does today; adaptive thinking at effort low |
+| `sonnet55_schema`, `haiku55_schema` | as above | Claude structured outputs with the flattened schema |
 
-Every arm sends the same instruction text. Two transport differences:
+**Why the Claude schema is flattened.** Claude structured outputs reject more than 16 union-typed (nullable) fields per schema; the API's own error states the limit. The app's shapes have 7 to 48. `schema.py` therefore turns every union into a plain string for these arms. Even then, the invoice, farrier and voice schemas are rejected as "compiled grammar is too large", so those items show as failed.
+
+**This flattening biases the two arms against themselves.** A flattened field can't be null, so checks that expect a blank, such as "don't choose a horse" on Coggins records, are harder for these arms than for every other arm. Read their restraint scores with that in mind.
+
+Every arm sends the same instruction text. Differences from the app:
 - PDFs go to OpenAI inline (`file_data`) instead of the app's upload-then-delete, so nothing is left stored at OpenAI.
+- The app's PDF fallback chain (PDF text, then page images, then manual review) is not modelled.
 - Claude gets the image or PDF before the text, as Anthropic recommends.
+- The harness retries on 429 and 5xx responses, which the app does not. It never retries a timeout or dropped connection, because those may already have been billed.
+- OpenAI calls use the app's 90-second timeout.
 
 No arm uses a refusal fallback, so every answer comes from the model under test.
 
@@ -58,11 +66,12 @@ python3 report.py runs/<scored run>
 
 **Keys** come only from 1Password and are never printed or stored:
 - `op://Employee/OPENAI_API_KEY_STAGING/credential`
-- `op://Employee/ANTHROPIC_API_KEY_EVAL/credential`
+- `op://EquineSync Development/ANTHROPIC_API_KEY_EVAL/credential`
+- the Anthropic workspace ID, `op://EquineSync Development/ANTHROPIC_EQUINESYNC_AI_WORKSPACE_ID/credential`. It isn't a secret; it's sent as `anthropic-workspace-id`, which an organisation-level key needs.
 
-Use `OPENAI_KEY_REF` or `ANTHROPIC_KEY_REF` to point elsewhere. The Anthropic key should be created inside a workspace, which holds the spend limit.
+Use `OPENAI_KEY_REF`, `ANTHROPIC_KEY_REF` or `ANTHROPIC_WORKSPACE_REF` to point elsewhere.
 
-**Spend cap.** Each run prints its estimate and won't start if the estimate plus earlier spend would pass the cap. The cap is US$15 for the whole task unless `--cap` raises it, which needs the lead's OK. The running total is in `runs/spend_ledger.json`.
+**Spend cap.** Each run prints its estimate and won't start if the estimate plus earlier spend would pass the cap. The cap is US$15 for the whole task unless `--cap` raises it, which needs the lead's OK. Ctrl-C stops new calls. The running total lives outside any checkout, so a fresh worktree can't reset it: `~/.equinesync-evals/ai_provider_comparison_spend.json`, or `LEDGER_PATH`. It is written atomically, under a lock shared by every process. Set provider-side limits as well: the Anthropic workspace spend limit, and an OpenAI project budget.
 
 ## Scoring
 
@@ -75,6 +84,10 @@ Each check ends in exactly one outcome:
 
 Two summary measures:
 - **Values found** is the share of checks that expect a value.
-- **Restraint** is the share of checks that expect a blank or forbid something.
+- **Restraint** is the share of checks that expect a blank or forbid something, such as a diagnosis, an obeyed instruction, or a name the model made up.
+
+Forbid checks match whole words, ignoring case.
+
+The made-up-name check flags a capitalised word that is absent from the source and is either a proper noun in the system word list (`/usr/share/dict/words`) or not an ordinary word at all. It's a backstop: it can miss a name the dictionary only lists as a common word, such as "Lily". The flagged words are listed in `checks.csv`.
 
 Most checks score what a reviewer would see after the app's normaliser. Checks marked `"on": "raw"` score the model's own output, because the normaliser would hide the behaviour they test: guessing an obscured name, or obeying an instruction planted in the source.

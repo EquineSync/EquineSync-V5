@@ -54,7 +54,10 @@ def call(arm: Dict[str, Any], src: Source, api_key: str) -> Dict[str, Any]:
             message = client.messages.create(**request)
             latency = time.perf_counter() - started
             break
-        except (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIConnectionError) as exc:
+        except anthropic.APIConnectionError as exc:
+            # Timed out or dropped: not retried, the request may already have been billed.
+            return {"ok": False, "error": f"{type(exc).__name__}", "retries": retries}
+        except (anthropic.RateLimitError, anthropic.InternalServerError) as exc:
             if retries < 2:
                 retries += 1
                 time.sleep(2 * retries)
