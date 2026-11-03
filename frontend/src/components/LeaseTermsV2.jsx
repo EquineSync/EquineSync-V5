@@ -44,6 +44,8 @@ export function LeaseTermsV2Summary({ terms, className = "" }) {
   const q = terms.requirements || {};
   const riding = r.riding || {};
   const others = Object.entries(r.other_riders || {}).filter(([k, v]) => v === true && OTHER_RIDER_LABELS[k]).map(([k]) => OTHER_RIDER_LABELS[k]);
+  const named = (r.other_riders?.named_user_ids || []).length;
+  if (named) others.push(`${named} named ${named === 1 ? "person" : "people"}`);
   const rights = [
     riding.mode === "per_week" ? `${riding.rides_per_week} rides in any 7 days${riding.independent === false ? "" : ", independently"}` : RIDING_LABELS[riding.mode],
     r.lessons && "use in lessons", r.compete_and_haul && "compete and haul", r.visit_at_will && "visit at will",
@@ -99,7 +101,8 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
     const fee = cents(feeText);
     body.requirements.lease_fee = fee ? { amount_cents: fee, interval: "month" } : null;
     if (body.rights.riding.mode !== "per_week") body.rights.riding.rides_per_week = null;
-    onSave({ terms: body, ...(isOwner ? { agree_show_disclosure: agree } : {}) });
+    // The owner's show-organizer agreement is sent only when competing is granted (the box is shown).
+    onSave({ terms: body, ...(isOwner && body.rights.compete_and_haul ? { agree_show_disclosure: agree } : {}) });
   };
 
   const check = (label, checked, onChange, testid) => (
@@ -123,12 +126,15 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
         <label className="block">
           <span className="text-[12px]">Riding</span>
           <select value={r.riding.mode} disabled={busy} className={inputClass} data-testid="terms-riding-mode"
-            onChange={(e) => setRights({ riding: { ...r.riding, mode: e.target.value } })}>
+            onChange={(e) => setRights({ riding: { ...r.riding, mode: e.target.value,
+              rides_per_week: e.target.value === "per_week" ? (r.riding.rides_per_week || 1) : null } })}>
             {Object.entries(RIDING_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </label>
         {r.riding.mode === "per_week" && num("Rides in any 7 days", r.riding.rides_per_week,
           (n) => setRights({ riding: { ...r.riding, rides_per_week: n } }), "terms-rides-per-week", { max: 14 })}
+        {r.riding.mode !== "none" && check("Rides independently (without an instructor)", r.riding.independent,
+          (v) => setRights({ riding: { ...r.riding, independent: v } }), "terms-independent")}
         <div>
           {check("Use in lessons", r.lessons, (v) => setRights({ lessons: v }), "terms-lessons")}
           {check("Compete and haul", r.compete_and_haul, (v) => setRights({ compete_and_haul: v }), "terms-compete")}
@@ -190,11 +196,13 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
           <span className="text-[12px] block">Other requirements</span>
           {(q.custom || []).map((item, i) => (
             <div key={i} className="flex gap-2 mb-1">
-              <input value={item.label} placeholder="Requirement" disabled={busy} className={inputClass} data-testid={`terms-custom-label-${i}`}
+              <input value={item.label} placeholder="Requirement" aria-label={`Requirement ${i + 1}`} maxLength={80} disabled={busy}
+                className={inputClass} data-testid={`terms-custom-label-${i}`}
                 onChange={(e) => setNeeds({ custom: q.custom.map((c, j) => (j === i ? { ...c, label: e.target.value } : c)) })} />
-              <input value={item.text || ""} placeholder="Details" disabled={busy} className={inputClass}
+              <input value={item.text || ""} placeholder="Details" aria-label={`Requirement ${i + 1} details`} maxLength={500}
+                disabled={busy} className={inputClass}
                 onChange={(e) => setNeeds({ custom: q.custom.map((c, j) => (j === i ? { ...c, text: e.target.value } : c)) })} />
-              <button type="button" className="underline text-[11px]" disabled={busy}
+              <button type="button" className="underline text-[11px]" disabled={busy} aria-label={`Remove requirement ${i + 1}`}
                 onClick={() => setNeeds({ custom: q.custom.filter((_, j) => j !== i) })}>remove</button>
             </div>
           ))}

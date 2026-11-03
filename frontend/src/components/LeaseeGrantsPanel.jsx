@@ -107,7 +107,10 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const [openHistory, setOpenHistory] = useState(null);
   const [termsFor, setTermsFor] = useState(null);
   const [termsDraft, setTermsDraft] = useState(EMPTY_TERMS);
-  const [termsV2For, setTermsV2For] = useState(null);   // FF-07-R002 slice B: the lease whose own terms are open
+  // FF-07-R002 slice B: the lease whose own terms are open, with the version the editor opened at (never the latest
+  // read), so a draft saved meanwhile by someone else is refused, not silently replaced.
+  const [termsV2For, setTermsV2For] = useState(null);
+  const [approveAgree, setApproveAgree] = useState({});
 
   const editor = useCareEditor({ name: "access_lease", subjectId: horseId,
     form: { grant: form, revokeFor, revokeReason, termsFor, termsDraft },
@@ -139,6 +142,8 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
+  // FF-07-R002: approving a lease's terms and the show disclosure follow the backend's acts-as-owner test.
+  const actsAsOwner = data.viewer_acts_as_owner === true;
   // FF-07-R001 (C27): a reader who does not act sees each lease's state, not who holds it, and acts on nothing.
   const peopleShown = data.people_shown !== false;
   const canRevoke = (grant) => peopleShown && (OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id);
@@ -231,8 +236,8 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     setSaving(true);
     try {
       await api.put(`/horses/${horseId}/leasee-grants/${grant.id}/lease-terms`,
-        { ...payload, expected_version: grant.lease_terms_v2_version || 0 });
-      toast.success(viewerRole === "owner" ? "Lease terms saved and approved." : "Lease terms saved; the owner approves them next.");
+        { ...payload, expected_version: termsV2For?.version ?? (grant.lease_terms_v2_version || 0) });
+      toast.success(actsAsOwner ? "Lease terms saved and approved." : "Lease terms saved; the owner approves them next.");
       setTermsV2For(null);
       await load();
     } catch (err) {
@@ -246,8 +251,10 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const approveTermsV2 = async (grant) => {
     setSaving(true);
     try {
+      const compete = grant.lease_terms_v2?.rights?.compete_and_haul;
       await api.post(`/horses/${horseId}/leasee-grants/${grant.id}/lease-terms/approve`,
-        { expected_version: grant.lease_terms_v2_version });
+        { expected_version: grant.lease_terms_v2_version,
+          ...(compete ? { agree_show_disclosure: Boolean(approveAgree[grant.id]) } : {}) });
       toast.success("Lease terms approved; the agreement can go out for signature.");
       await load();
     } catch (err) {
@@ -302,23 +309,33 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
               {grant.awaiting_agreement && (
                 <div data-testid={`leasee-grant-terms-v2-approval-${grant.id}`}>
                   {grant.lease_terms_v2_owner_approved ? "Approved by the owner." : "Waiting for the owner's approval."}
-                  {!grant.lease_terms_v2_owner_approved && viewerRole === "owner" && showActions && (
-                    <> <button type="button" className="underline" disabled={saving} onClick={() => approveTermsV2(grant)}
-                      data-testid={`leasee-grant-terms-v2-approve-${grant.id}`}>Approve these terms</button></>
+                  {!grant.lease_terms_v2_owner_approved && actsAsOwner && showActions && (
+                    <>
+                      {grant.lease_terms_v2?.rights?.compete_and_haul && (
+                        <label className="flex items-start gap-2 mt-1" data-testid={`leasee-grant-terms-v2-approve-disclosure-${grant.id}`}>
+                          <input type="checkbox" checked={Boolean(approveAgree[grant.id])} disabled={saving}
+                            onChange={(e) => setApproveAgree((cur) => ({ ...cur, [grant.id]: e.target.checked }))} />
+                          <span>I agree: {data.disclosure_wording} (Without this, each show needs my approval.)</span>
+                        </label>
+                      )}
+                      <button type="button" className="underline" disabled={saving} onClick={() => approveTermsV2(grant)}
+                        data-testid={`leasee-grant-terms-v2-approve-${grant.id}`}>Approve these terms</button>
+                    </>
                   )}
                 </div>
               )}
             </div>
           )}
-          {grant.awaiting_agreement && showActions && canRevoke(grant) && termsV2For !== grant.id && (
-            <button type="button" className={`text-[11px] ${muted} underline mt-1`} onClick={() => setTermsV2For(grant.id)}
+          {grant.awaiting_agreement && showActions && canRevoke(grant) && termsV2For?.id !== grant.id && (
+            <button type="button" className={`text-[11px] ${muted} underline mt-1`}
+              onClick={() => setTermsV2For({ id: grant.id, version: grant.lease_terms_v2_version || 0 })}
               data-testid={`leasee-grant-terms-v2-open-${grant.id}`}>
               {grant.lease_terms_v2 ? "edit the lease's rights and requirements" : "set the lease's rights and requirements"}
             </button>
           )}
-          {termsV2For === grant.id && (
+          {termsV2For?.id === grant.id && (
             <div className="mt-3">
-              <LeaseTermsV2Editor initial={grant.lease_terms_v2} isOwner={viewerRole === "owner"}
+              <LeaseTermsV2Editor initial={grant.lease_terms_v2} isOwner={actsAsOwner}
                 disclosureAgreed={Boolean(grant.show_disclosure?.agreed_at)} disclosureWording={data.disclosure_wording}
                 standingNotices={data.standing_notices || []} busy={saving} inputClass={input} buttonClass={`${button} ${text}`}
                 onSave={(payload) => saveTermsV2(grant, payload)} onCancel={() => setTermsV2For(null)} />
@@ -464,8 +481,13 @@ export function MyLeaseeAccessCard({ className = "" }) {
                 Starts when the lease agreement is signed.
               </div>
             )}
-            {/* The lease's own rights and requirements: what the lessee accepts by signing. */}
+            {/* The lease's own rights and requirements: what the lessee accepts by signing (a draft says so). */}
             <LeaseTermsV2Summary terms={g.lease_terms_v2} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
+            {g.lease_terms_v2 && g.awaiting_agreement && !g.lease_terms_v2_owner_approved && (
+              <div className="text-[12px] text-equine-inkMuted" data-testid={`my-leasee-terms-draft-${g.id}`}>
+                A draft: waiting for the owner's approval before the agreement goes out.
+              </div>
+            )}
             <LeaseTermsSummary terms={g.lease_terms} options={context.permitted_use_options} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
           </li>
         ))}

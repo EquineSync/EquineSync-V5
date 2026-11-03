@@ -179,3 +179,17 @@ def test_the_panel_is_given_the_editor_options_the_owner_notices_and_the_disclos
     assert options["cost_categories"] == ["board", "care", "training"]
     assert listing["disclosure_wording"] == lease_terms.DISCLOSURE_WORDING
     assert listing["standing_notices"] == list(lease_terms.STANDING_NOTICES)
+
+
+def test_the_owner_may_agree_to_the_disclosure_while_approving_and_the_listing_says_who_acts_as_owner(storage):
+    db = fd08t._db()
+    assert fd08t._client(db, OWNER).get("/api/horses/h-bella/leasee-grants").json()["viewer_acts_as_owner"] is True
+    assert fd08t._client(db, MANAGER).get("/api/horses/h-bella/leasee-grants").json()["viewer_acts_as_owner"] is False
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    _put(db, MANAGER, gid, {"rights": {"compete_and_haul": True, "riding": {"mode": "unlimited"}}})
+    approved = fd08t._client(db, OWNER).post(f"/api/horses/h-bella/leasee-grants/{gid}/lease-terms/approve",
+                                            json={"expected_version": 1, "agree_show_disclosure": True})
+    assert approved.status_code == 200
+    assert approved.json()["grant"]["show_disclosure"]["version"] == lease_terms.DISCLOSURE_VERSION
+    _signed_copy(db, MANAGER, gid)
+    assert _permits(db, "lessee-1", "compete")["allowed"] is True

@@ -39,7 +39,7 @@ const context = { disclosure_wording: "When the lessee enters this horse in a sh
 function listing(items, viewerRole) {
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/me/leasee-grants"
     ? { items }
-    : { items, viewer_role: viewerRole, ...context } }));
+    : { items, viewer_role: viewerRole, viewer_acts_as_owner: viewerRole === "owner", ...context } }));
 }
 
 beforeEach(() => { api.get.mockReset(); api.put.mockReset().mockResolvedValue({ data: {} }); api.post.mockReset().mockResolvedValue({ data: {} }); toast.success.mockReset(); });
@@ -51,6 +51,7 @@ test("the owner sets rights and requirements, agrees to the show disclosure, and
   await userEvent.click(await screen.findByTestId("leasee-grant-terms-v2-open-hag_1"));
   expect(screen.getByTestId("terms-standing-notices")).toHaveTextContent("always relayed to the owner");
   await userEvent.selectOptions(screen.getByTestId("terms-riding-mode"), "per_week");
+  await userEvent.clear(screen.getByTestId("terms-rides-per-week"));
   await userEvent.type(screen.getByTestId("terms-rides-per-week"), "2");
   await userEvent.click(screen.getByTestId("terms-lessons"));
   await userEvent.click(screen.getByTestId("terms-compete"));
@@ -104,4 +105,37 @@ test("the lessee's card shows the terms they accept by signing", async () => {
   render(<MyLeaseeAccessCard />);
   expect(await screen.findByTestId("lease-terms-v2-summary")).toHaveTextContent("24 hours' notice before riding");
   expect(screen.getByTestId("my-leasee-awaiting-hag_1")).toHaveTextContent("Starts when the lease agreement is signed.");
+});
+
+
+test("a stale editor sends the version it opened at, and the owner can agree to the disclosure while approving", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner" };
+  const draft = { ...awaiting, lease_terms_v2: { ...TERMS, rights: { ...TERMS.rights, compete_and_haul: true } },
+                  lease_terms_v2_version: 2, lease_terms_v2_owner_approved: false };
+  listing([draft], "owner");
+  render(<LeaseeGrantsPanel horseId="h1" />);
+  await userEvent.click((await screen.findByTestId("leasee-grant-terms-v2-approve-disclosure-hag_1")).querySelector("input"));
+  await userEvent.click(screen.getByTestId("leasee-grant-terms-v2-approve-hag_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/leasee-grants/hag_1/lease-terms/approve",
+    { expected_version: 2, agree_show_disclosure: true }));
+  await userEvent.click(screen.getByTestId("leasee-grant-terms-v2-open-hag_1"));
+  listing([{ ...draft, lease_terms_v2_version: 5 }], "owner");          // someone else saves meanwhile
+  await userEvent.click(screen.getByTestId("terms-v2-save"));
+  await waitFor(() => expect(api.put).toHaveBeenCalled());
+  expect(api.put.mock.calls[0][1].expected_version).toBe(2);
+});
+
+test("a reader who only reads as owner is not offered approval", async () => {
+  mockUser = { id: "mgr-1", role: "barn_manager" };
+  api.get.mockImplementation(() => Promise.resolve({ data: { items: [{ ...awaiting, lease_terms_v2: TERMS, lease_terms_v2_version: 1,
+    lease_terms_v2_owner_approved: false }], viewer_role: "owner", viewer_acts_as_owner: false, ...context } }));
+  render(<LeaseeGrantsPanel horseId="h1" />);
+  await screen.findByTestId("leasee-grant-terms-v2-approval-hag_1");
+  expect(screen.queryByTestId("leasee-grant-terms-v2-approve-hag_1")).not.toBeInTheDocument();
+});
+
+test("the lessee's card marks an unapproved draft", async () => {
+  listing([{ ...awaiting, lease_terms_v2: TERMS, lease_terms_v2_owner_approved: false, horse: { name: "Bella" } }]);
+  render(<MyLeaseeAccessCard />);
+  expect(await screen.findByTestId("my-leasee-terms-draft-hag_1")).toHaveTextContent("waiting for the owner's approval");
 });

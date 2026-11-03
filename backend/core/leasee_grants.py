@@ -603,7 +603,8 @@ def terms_v2_owner_approved(grant: Dict[str, Any]) -> bool:
 
 
 async def approve_terms_v2(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], expected_version: Optional[int],
-                           request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
+                           agree_show_disclosure: Optional[bool] = None, request=None,
+                           now: Optional[datetime] = None) -> Dict[str, Any]:
     """The owner approves the terms as they stand (the caller checks the actor is the owner); the agreement can then
     go out. Compare-and-set on the awaiting state and the version the owner read."""
     current = now or now_utc()
@@ -618,8 +619,14 @@ async def approve_terms_v2(db, *, grant_row: Dict[str, Any], actor: Dict[str, An
         raise TermsConflict("This lease changed since you opened it. Reload and try again.")
     history = list(grant_row.get("history") or []) + [
         _history("lease_terms_v2_approved", actor.get("id"), current, version=version)]
-    result = await access_update(db, COLLECTION, guard, {"$set": {
-        "lease_terms_v2_owner_approved_version": version, "history": history, "updated_at": iso(current)}})
+    update = {"lease_terms_v2_owner_approved_version": version, "history": history, "updated_at": iso(current)}
+    if agree_show_disclosure is True:
+        from core import lease_terms
+        update["show_disclosure"] = {"agreed_at": iso(current), "agreed_by_user_id": actor.get("id"),
+                                     "version": lease_terms.DISCLOSURE_VERSION}
+    elif agree_show_disclosure is False:
+        update["show_disclosure"] = None
+    result = await access_update(db, COLLECTION, guard, {"$set": update})
     if result is not None and not getattr(result, "matched_count", 1):   # changed between the read and the write
         raise TermsConflict("This lease changed since you opened it. Reload and try again.")
     await audit.record(action="leasee_grant.lease_terms_v2_approved", user=actor, request=request,

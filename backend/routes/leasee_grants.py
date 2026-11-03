@@ -111,6 +111,8 @@ class LeaseTermsV2In(BaseModel):
 
 class ApproveTermsIn(BaseModel):
     expected_version: int
+    # The owner may agree to the show-organizer disclosure as they approve a draft that grants competing.
+    agree_show_disclosure: Optional[bool] = None
 
 
 class SignedCopyIn(BaseModel):
@@ -222,7 +224,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         now = _now()
         # FF-07-R001 (C27): who holds a lease is for whoever acts as the owner and the grantor roles here; another
         # owner-side reader (a paying-account link, a guardian, a minor owner) sees each lease's state and dates.
-        full = bool(grants.grantor_role(user, horse, owner=await grants.acts_as_owner(db, user, horse)))
+        acts_owner = await grants.acts_as_owner(db, user, horse)
+        full = bool(grants.grantor_role(user, horse, owner=acts_owner))
         items = []
         for row in rows:
             item = grants.view(row, now)
@@ -238,6 +241,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "active_lessee_user_ids": await grants.active_lessee_ids(db, horse, now) if full else [],
                 "people_shown": full,
                 "viewer_role": grants.grantor_role(user, horse, owner=reads),
+                # FF-07-R002 slice B: who may approve a lease's terms and agree to the show disclosure (the same test
+                # the terms and approve routes use; a reader who only reads as owner cannot).
+                "viewer_acts_as_owner": acts_owner,
                 # FF-07-R002: barn management marks a signed paper lease in effect, whatever else they are.
                 "can_mark_agreement": lease_agreements.may_mark(user, horse),
                 **_terms_context()}
@@ -342,7 +348,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Only the horse's owner approves the lease terms.")
         try:
             updated = await grants.approve_terms_v2(db, grant_row=row, actor=user,
-                                                    expected_version=body.expected_version, request=request)
+                                                    expected_version=body.expected_version,
+                                                    agree_show_disclosure=body.agree_show_disclosure, request=request)
         except grants.TermsConflict as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"ok": True, "grant": grants.view(updated)}
