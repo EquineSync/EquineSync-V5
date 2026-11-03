@@ -12,7 +12,8 @@ from core import audit, training_features
 from core import lesson_openings as lo
 
 
-def build_router(*, db, get_current_user) -> APIRouter:
+def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
+    """``operations_router``: the operations router, whose lesson booking an approval uses (core/lesson_booking_writer.py)."""
     router = APIRouter(tags=["lesson openings"])
 
     def _on() -> None:
@@ -57,7 +58,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("lesson_opening.standing_ended", user, request, view["id"], {"commitment_id": commitment_id})
         return view
 
-    # FF-15-R002: requests in approval mode and extra-lesson requests. Nothing here books a lesson.
+    # FF-15-R002: requests in approval mode and extra-lesson requests. Only an approval books a lesson (FF-15-R010 3b).
     @router.post("/my-lessons/booking-requests")
     async def ask(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         from core import lesson_booking_requests as lbr
@@ -90,7 +91,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def decide(booking_request_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         from core import lesson_booking_requests as lbr
         _on()
-        view = await lbr.decide(db, user, booking_request_id, body)
+        view = await lbr.decide(db, user, booking_request_id, body, request=request, operations_router=operations_router)
         await _audit("lesson_request.decided", user, request, booking_request_id, {"status": view["status"], "lesson_id": view.get("lesson_id")})
         return view
 

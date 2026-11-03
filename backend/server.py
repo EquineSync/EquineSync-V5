@@ -371,9 +371,19 @@ api_router.include_router(build_practice_router(
 
 # FF-15-R001: trainer-published lesson openings and standing commitments, behind TRAINING_FEATURES=lessons.
 from routes.lesson_openings import build_router as build_lesson_openings_router  # noqa: E402
+# FF-15-R010: an approved lesson request books through the operations router's own lesson checks and insert;
+# that router is built here and included below at "Operations".
+operations_router = build_operations_router(
+    db=db,
+    get_current_user=get_current_user,
+    list_collection=list_collection,
+    clean=clean,
+    new_id=new_id,
+)
 api_router.include_router(build_lesson_openings_router(
     db=db,
     get_current_user=get_current_user,
+    operations_router=operations_router,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-16-R008: the rider assessment rubric and barn rubric settings, behind TRAINING_FEATURES=assessments.
@@ -764,14 +774,8 @@ api_router.include_router(build_horse_ledger_grants_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
-# Operations (routes/operations.py)
-api_router.include_router(build_operations_router(
-    db=db,
-    get_current_user=get_current_user,
-    list_collection=list_collection,
-    clean=clean,
-    new_id=new_id,
-), dependencies=PRODUCT_FACILITY_DEPS)
+# Operations (routes/operations.py; built above, beside the lesson openings that book through it)
+api_router.include_router(operations_router, dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-41-R005 specialist incident reports (routes/specialist_incidents.py):
 # biosecurity, fire, weather and evacuation facts on an ordinary incident.
