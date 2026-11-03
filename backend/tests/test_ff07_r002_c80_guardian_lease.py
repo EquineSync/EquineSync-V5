@@ -207,7 +207,12 @@ def test_a_guardian_books_for_their_minor_on_their_own_lease(_require_mongo, mon
 @pytest.mark.requires_mongo
 def test_a_ride_recorded_not_ridden_frees_the_rest_of_its_window(_require_mongo):
     async def check(db):
+        from datetime import datetime, timezone
         await _seed(db, terms=lease_terms.clean({"rights": {"riding": {"mode": "unlimited"}}}))
+        # The two rides must fall inside one barn day for their overlap to be read, at whatever hour this runs: the
+        # barn's clock is set so that now is around midday there (Etc/GMT-N is N hours ahead of UTC), as in #1041.
+        ahead = 12 - datetime.now(timezone.utc).hour
+        await db.barns.update_one({"id": BARN}, {"$set": {"timezone": f"Etc/GMT{-ahead:+d}"}})
         first = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides",
                               {"start_time": _at(30), "duration_min": 120})).json()["ride"]
         # The ride has started (moved into the past) and is still running.
