@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 
 from test_ai_workflow_coordinator import Harness
+from _name_withholding_helpers import assert_name_withheld
 
 NOTE = "  Checked against the feed room shelf with Mia Lowe.  "
 
@@ -23,13 +24,14 @@ def test_a_workflow_reviewer_note_is_stored_only_as_its_hash():
             assert replayed["command"]["request_sha256"] == confirmed["command"]["request_sha256"]
             assert replayed["command"]["state"] == "completed"
             commands = await h.db.ai_workflow_commands.find({}).to_list(None)
-            assert commands and "Mia" not in str(commands) and all("reviewer_note" not in c for c in commands)
+            assert commands and all("reviewer_note" not in c for c in commands)
+            assert_name_withheld("Mia", commands, "ai_workflow_commands")
             confirm = next(c for c in commands if c["action"] == "confirm")
             assert confirm["reviewer_note_metadata"] == {"reviewer_note_present": True,
                                                          "reviewer_note_sha256": hashlib.sha256(NOTE.strip().encode()).hexdigest(),
                                                          "reviewer_note_length": len(NOTE.strip())}
             saved = await h.db.inventory.find({}).to_list(None)
-            assert saved and "Mia" not in str(saved)
+            assert saved; assert_name_withheld("Mia", saved, "inventory")
             for row in saved:
                 assert row["reviewer_note_present"] is True and row["reviewer_note_length"] == len(NOTE.strip())
                 assert row["reviewer_note_sha256"] == hashlib.sha256(NOTE.strip().encode()).hexdigest()

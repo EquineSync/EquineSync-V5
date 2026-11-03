@@ -17,6 +17,7 @@ from services.ai_draft_extractor import normalize_draft_payload
 from test_ai_care_checklists import environment  # noqa: F401  (autouse key setup)
 from test_ai_day_plan import DB
 from test_ai_draft_pipeline import app_for
+from _name_withholding_helpers import assert_name_withheld
 
 NOTES = ("Fence board loose by paddock 3 gate. Fly spray nearly out in the feed room. "
          "June has a small cut on her left fore. Mia left the arena gate open again.")
@@ -131,7 +132,7 @@ def test_young_riders_names_are_withheld_before_anything_is_sent_or_kept(on):
     job = walk_job(client)
     sent = extractor.calls[0]["text"]
     assert "Mia" not in sent and "the rider left the arena gate open" in sent and "June has a small cut" in sent
-    assert "Mia" not in str(db.ai_draft_jobs.rows) and "Mia" not in str(db.ai_draft_sources.rows)
+    assert_name_withheld("Mia", db.ai_draft_jobs.rows, "ai_draft_jobs"); assert_name_withheld("Mia", db.ai_draft_sources.rows, "ai_draft_sources")
     assert job["source_type"] == "barn_walk"
 
 
@@ -382,7 +383,7 @@ def test_a_workflow_walk_keeps_only_the_redacted_notes_in_its_command(on):
             assert extractor.calls and "Mia" not in extractor.calls[0]["text"]
             for collection in ("ai_workflow_commands", "ai_workflows", "ai_draft_jobs", "ai_draft_sources"):
                 rows = await db[collection].find({}).to_list(None)
-                assert rows and "Mia" not in str(rows), collection
+                assert rows, collection; assert_name_withheld("Mia", rows, collection)
             command = await db.ai_workflow_commands.find_one({"action": "generate"})
             assert "the rider left the arena gate open" in command["draft_body"]["source_text"]
             assert command["draft_body"]["prompt"] == "the rider asked me to log the gate"
@@ -408,7 +409,7 @@ def test_the_persons_instructions_are_redacted_too(on):
     made = client.post("/api/ai/draft-jobs", json={"source_type": "barn_walk", "source_text": NOTES, "idempotency_key": "walk-prompt-1",
                                                    "prompt": "Mia Lowe asked me to log the gate"})
     assert made.status_code == 201, made.text
-    assert "Mia" not in str(extractor.calls) and "Mia" not in str(db.ai_draft_jobs.rows)
+    assert "Mia" not in str(extractor.calls); assert_name_withheld("Mia", db.ai_draft_jobs.rows, "ai_draft_jobs")
     assert "the rider asked me to log the gate" in str(extractor.calls[0])
 
 
