@@ -58,7 +58,7 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
       await api.patch(`/horses/${horseId}/stall-rest/restrictions`, {
         turnout: revising.turnout, notes: revising.notes, reason: revising.reason.trim(),
         hand_walk_minutes: revising.turnout === "hand_walk" && revising.hand_walk_minutes ? Number(revising.hand_walk_minutes) : null,
-        expected_version: current.restrictions_version || 1 });
+        expected_version: current.restrictions_version || 1, order_id: current.id });
       toast.success("Restrictions changed"); setRevising(null); load();
     } catch (err) {
       const detail = err?.response?.data?.detail;

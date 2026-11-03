@@ -56,7 +56,7 @@ test("a change is a new version written over the version read, with its reason",
   await userEvent.type(screen.getByTestId("stall-rest-revise-reason"), "Vet recheck");
   await userEvent.click(screen.getByTestId("stall-rest-revise-save"));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/horses/h1/stall-rest/restrictions", {
-    turnout: "hand_walk", hand_walk_minutes: 15, notes: "", reason: "Vet recheck", expected_version: 2 }));
+    turnout: "hand_walk", hand_walk_minutes: 15, notes: "", reason: "Vet recheck", expected_version: 2, order_id: "sro1" }));
 });
 
 test.each([["restrictions_changed", "These restrictions changed since you read them. Reload them."],

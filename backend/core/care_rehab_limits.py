@@ -75,6 +75,10 @@ async def revise_restrictions(db, horse: Mapping[str, Any], user: Mapping[str, A
     notes = body.get("notes") if isinstance(body.get("notes"), str) else ""
     expected = body.get("expected_version")
     current = version_of(order)
+    # The order read: an order that ended, with a new one started at the same version, is not the one read.
+    if "order_id" in body and body.get("order_id") != order["id"]:
+        raise HTTPException(409, {"code": "restrictions_changed", "current_version": current,
+                                  "message": "This horse's stall-rest order changed since you read it. Reload it."})
     if expected != current:
         raise HTTPException(409, {"code": "restrictions_changed", "current_version": current,
                                   "message": "These restrictions changed since you read them. Reload them."})
