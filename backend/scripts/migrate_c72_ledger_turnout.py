@@ -43,9 +43,8 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(ROOT / ".env")
 
 STAGING_DB = "equinesync_gate_d_app_development"   # the staging API's database (scripts/apg_staging_operator_verify)
-# The production API's database. Not pinned yet: production is refused until it is, from the production service's
-# DB_NAME, in the PR that schedules the production run (the founder approves that run).
-PRODUCTION_DB: Optional[str] = None
+# The production API's database (lead, 3 Nov 2026). The production run itself waits for the founder's approval.
+PRODUCTION_DB: Optional[str] = "equinesync_production"
 
 
 def _loopback(host: str) -> bool:

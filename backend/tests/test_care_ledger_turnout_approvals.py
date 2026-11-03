@@ -583,7 +583,7 @@ def test_the_script_refuses_anything_but_the_environment_named_twice(monkeypatch
     assert "not the staging" in cli.refusal("staging", "prod_db", {**staging, "DB_NAME": "prod_db"})
     for host in ("127.0.0.1:27017", "127.0.0.2", "0.0.0.0", "[::1]", "db.localhost"):
         assert "loopback" in cli.refusal("staging", cli.STAGING_DB, {**staging, "MONGO_URL": f"mongodb://{host}/"}), host
-    assert "not pinned" in cli.refusal("production", "prod_db", {**staging, "DB_NAME": "prod_db"})
+    assert "not the production" in cli.refusal("production", "prod_db", {**staging, "DB_NAME": "prod_db"})
     monkeypatch.setattr(cli, "PRODUCTION_DB", "prod_db")
     assert cli.refusal("production", "prod_db", {**staging, "DB_NAME": "prod_db"}) is None
     assert "not the production" in cli.refusal("production", "rehearsal", {**staging, "DB_NAME": "rehearsal"})
@@ -893,3 +893,18 @@ def test_with_c72_off_a_horse_page_change_still_clears_the_note(client, db, on, 
     monkeypatch.delenv("FACILITY_FEATURES", raising=False)
     assert client.patch("/api/horses/h_ace", headers=h("mgr_m"), json={"turnout_group": "pairs"}).status_code == 200
     assert not note(db, "turnout")
+
+
+def test_production_is_its_one_pinned_database_on_a_non_loopback_host():
+    # Not monkeypatched: the value the script ships with.
+    assert cli.PRODUCTION_DB == "equinesync_production"
+    remote = "mongodb+srv://cluster.example.test/"
+    ok = {"MONGO_URL": remote, "DB_NAME": "equinesync_production"}
+    assert cli.refusal("production", "equinesync_production", ok) is None
+    for other in ("equinesync_prod", "equinesync_production_copy", cli.STAGING_DB, "rehearsal", ""):
+        refused = cli.refusal("production", other or "x", {**ok, "DB_NAME": other})
+        assert refused, other
+    for host in ("localhost", "127.0.0.1", "[::1]", "0.0.0.0"):
+        assert "loopback" in cli.refusal("production", "equinesync_production",
+                                         {"MONGO_URL": f"mongodb://{host}:27017/", "DB_NAME": "equinesync_production"}), host
+    assert "does not match" in cli.refusal("production", "equinesync_staging", ok)
