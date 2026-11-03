@@ -187,3 +187,46 @@ def test_me_reads_a_completed_record_from_before_with_no_barn():
     db.users.rows.append({"id": "u-old", "full_name": "Olga", "role": "admin", "barn_id": "barn-a", "email_verified": True})
     db.onboarding_progress.rows.append({"user_id": "u-old", "completed": True, "steps": {}})
     assert _me(db, "u-old", "admin", "barn-a")["facility_setup_complete"] is True
+
+
+def test_c66_a_horse_with_no_owner_is_a_to_do_until_an_owner_is_set():
+    """Founder C66 (b): an imported horse may have no owner; management sees it until an owner is set."""
+    db = _db()
+    db.horses.rows += [{"id": "h-none", "barn_id": "barn-a", "name": "Nobody's"},
+                       {"id": "h-owned", "barn_id": "barn-a", "name": "Owned", "owner_id": "own-1"},
+                       {"id": "h-listed", "barn_id": "barn-a", "name": "Listed", "owner_user_ids": ["u-1"]},
+                       {"id": "h-gone", "barn_id": "barn-a", "name": "Gone", "status": "archived"},
+                       {"id": "h-other", "barn_id": "barn-b", "name": "Elsewhere"}]
+    ready = _client(db, OWNER_A).get("/api/onboarding/readiness").json()
+    assert [h["horse_id"] for h in ready["owner_needed"]] == ["h-none"]
+    db.horses.rows[0]["primary_owner_id"] = "own-2"          # an owner set by any path clears it
+    assert _client(db, OWNER_A).get("/api/onboarding/readiness").json()["owner_needed"] == []
+
+
+def test_c66_owner_needed_clears_by_any_owner_field_and_reaches_only_setup_roles():
+    db = _db()
+    db.horses.rows += [{"id": f"h-{f}", "barn_id": "barn-a", "name": f} for f in
+                       ("owner_id", "primary_owner_id", "owner_user_id", "secondary_owner_ids", "owner_user_ids")]
+    ready = _client(db, OWNER_A).get("/api/onboarding/readiness").json()
+    assert len(ready["owner_needed"]) == 5
+    for row in db.horses.rows:
+        field = row["name"]
+        row[field] = ["someone"] if field.endswith("_ids") else "someone"   # each path a horse can get an owner
+    assert _client(db, OWNER_A).get("/api/onboarding/readiness").json()["owner_needed"] == []
+    db.horses.rows.append({"id": "h-new", "barn_id": "barn-a", "name": "New"})
+    assert [h["horse_id"] for h in _client(db, OWNER_A).get("/api/onboarding/progress").json()["owner_needed"]] == ["h-new"]
+    assert "owner_needed" not in _client(db, GROOM).get("/api/onboarding/progress").json()   # not a setup role
+    assert _client(db, GROOM).get("/api/onboarding/readiness").status_code == 403
+
+
+def test_c66_horses_no_longer_in_the_barns_care_are_not_owner_to_dos_and_empty_values_are_no_owner():
+    db = _db()
+    db.horses.rows += [
+        {"id": "h-empty", "barn_id": "barn-a", "name": "Empty", "owner_id": "", "owner_user_ids": []},
+        {"id": "h-archived", "barn_id": "barn-a", "name": "Archived", "archived_at": "2026-10-01T00:00:00+00:00"},
+        {"id": "h-merged", "barn_id": "barn-a", "name": "Merged", "lifecycle_state": "merged"},
+        {"id": "h-deceased", "barn_id": "barn-a", "name": "Deceased", "life_status": "deceased"},
+        {"id": "h-inactive", "barn_id": "barn-a", "name": "Inactive", "status": "inactive"},
+        {"id": "h-retired", "barn_id": "barn-a", "name": "Retired", "status": "retired"}]   # retired still needs one
+    ready = _client(db, OWNER_A).get("/api/onboarding/readiness").json()
+    assert [h["horse_id"] for h in ready["owner_needed"]] == ["h-empty", "h-retired"]

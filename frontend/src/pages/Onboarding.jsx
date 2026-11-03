@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api, track, activeBarn, fmtDateTime } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
@@ -149,6 +149,8 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
   const readinessWarnings = readiness?.warnings || [];
   // FF-05-R001: waiting on someone else (an invitation not yet accepted); shown apart, never counted as done.
   const pendingApprovals = readiness?.pending_approvals || [];
+  // Founder C66 (b): horses with no owner (as a CSV import may leave them) stay a to-do until an owner is set.
+  const ownerNeeded = readiness?.owner_needed || [];
   const canFinalizeSetup = readiness?.can_finalize === true;
 
   const next = () => leave(async () => {
@@ -271,6 +273,20 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                 {pendingApprovals.slice(0, 6).map((item) => (
                   <li key={item.id || item.email} data-testid={`setup-pending-${item.id || item.email}`}>
                     {item.email || "An invitation"}{item.role ? ` (${item.role.replace(/_/g, " ")})` : ""}: {item.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {ownerNeeded.length > 0 && (
+            <div className="mt-3" data-testid="setup-readiness-owner-needed">
+              <p className="text-[12px] text-equine-platinum/70">
+                Owner needed for {ownerNeeded.length} {ownerNeeded.length === 1 ? "horse" : "horses"}. Choose each owner on the horse's page.
+              </p>
+              <ul className="mt-1 space-y-0.5 text-[12px] text-equine-platinum/60">
+                {ownerNeeded.slice(0, 6).map((item) => (
+                  <li key={item.horse_id} data-testid={`setup-owner-needed-${item.horse_id}`}>
+                    <Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link>
                   </li>
                 ))}
               </ul>

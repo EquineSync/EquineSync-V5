@@ -274,7 +274,8 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
                                             "owner's email, or add this horse from the horse page."])
         owner_id = next(iter(matches))
     else:
-        messages.append("No owner named; the horse is saved without one. Choose its owner on the horse's page.")
+        messages.append("No owner named; the horse is saved marked \"Owner needed\" and stays on management's to-do "
+                        "until its owner is chosen on the horse's page.")
     doc = {
         "id": ctx.settings["new_id"](),
         "barn_id": ctx.barn_id,

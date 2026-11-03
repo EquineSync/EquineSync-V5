@@ -8,6 +8,7 @@ import { useAuth } from "../context/AuthContext";
 import QuickAddSheet from "../components/QuickAddSheet";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
+import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
 
 const ADD_FIELDS = [
   { key: "name", label: "Show name", required: true, placeholder: "Horse name" },
@@ -27,6 +28,7 @@ const ADD_FIELDS = [
 
 export default function Horses() {
   const { user } = useAuth();
+
   const [params,setParams] = useSearchParams();
   const canEditTemplates = ["admin","barn_owner","barn_manager"].includes(user?.role);
   const [horses, setHorses] = useState([]);
@@ -122,10 +124,14 @@ export default function Horses() {
                   </div>
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-equine-black via-equine-black/30 to-transparent" />
-                <div className="absolute top-3 right-3">
+                <div className="absolute top-3 right-3 flex flex-col items-end gap-1">
                   <StatusPill tone={h.status === "active" ? "success" : h.status === "stall_rest" ? "critical" : "warning"}>
                     {(h.status || "active").replace('_', ' ')}
                   </StatusPill>
+                  {/* Founder C66 (b): management only (other readers may not see owner fields). */}
+                  {seesOwnerNeeded(user) && ownerNeeded(h) && (
+                    <span data-testid={`horse-owner-needed-${h.id}`}><StatusPill tone="warning">owner needed</StatusPill></span>
+                  )}
                 </div>
                 <div className="absolute bottom-3 left-4 right-4">
                   <div className="font-display text-2xl text-equine-ivory leading-none">{h.name}</div>
