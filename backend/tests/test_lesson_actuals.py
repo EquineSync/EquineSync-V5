@@ -112,6 +112,45 @@ def test_families_see_the_actuals_but_not_who_recorded_them(client, db):
     assert mine["actual_horse_id"] == "h2" and "actuals_history" not in mine
 
 
+FAMILY_KEYS = {"id", "rider_id", "start_time", "duration_min", "trainer_name", "horse_name", "actual_horse_id",
+               "location_name", "location_source", "status", "completed"}
+
+
+def test_a_family_reads_only_the_shared_projection_even_for_a_stopped_lesson(client, db):
+    """FF-15-R010 (lead, 3 Nov): a family's GET /lessons is the /my-lessons projection, never the stored row."""
+    private = {"cancel_reason": "Safety stop: PRIVATE-STOP-REASON", "notes": "PRIVATE-TRAINER-NOTE",
+               "completion_notes": "PRIVATE-COMPLETION-NOTE", "guardian_state_token": "PRIVATE-TOKEN",
+               "guardian_guard_scope_reference": "PRIVATE-SCOPE", "package_credit_purchase_id": "PRIVATE-PURCHASE",
+               "package_credit_event_id": "PRIVATE-EVENT", "lesson_credits_remaining": 7, "substitution_reason": "PRIVATE-SUB",
+               "cancel_request": {"id": "PRIVATE-RID", "hash": "x", "by": "trainer_la"}, "editor_proofs": [{"request_id": "PRIVATE-PROOF"}],
+               "actuals_history": [{"by": "PRIVATE-HISTORY"}]}
+    db.lessons.update_one({"id": "l_past"}, {"$set": {**private, "completed": True, "attendance": "no_show"}})
+    db.lessons.update_one({"id": "l_cancelled"}, {"$set": {**private, "safety_stop": True, "safety_stop_id": "PRIVATE-STOP-ID"}})
+    db.lessons.insert_one({"id": "l_deleted", "barn_id": BARN, "rider_id": "r1", "trainer_id": "trainer_la", "start_time": PAST,
+                           "duration_min": 45, "deleted_at": "2026-10-02T00:00:00+00:00"})
+    response = client.get("/api/lessons", headers=h("owner_la"))
+    rows = ok(response)
+    assert rows and all(set(row) == FAMILY_KEYS for row in rows), rows
+    assert "PRIVATE" not in response.text and '"lesson_credits_remaining"' not in response.text
+    by_id = {row["id"]: row for row in rows}
+    assert "l_deleted" not in by_id  # a deleted lesson is not the family's to read
+    assert (by_id["l_cancelled"]["status"], by_id["l_past"]["status"], by_id["l_past"]["completed"]) == ("cancelled", "completed", True)
+    # one projection for both: the family's lessons read the same on /my-lessons
+    mine = ok(client.get("/api/my-lessons", headers=h("owner_la")))["lessons"]
+    assert mine == rows  # the same rows in the same (start) order
+    assert response.headers["cache-control"] == "no-store"
+    staff = {row["id"]: row for row in ok(client.get("/api/lessons", headers=h("manager_la")))}
+    assert staff["l_cancelled"]["cancel_reason"] == private["cancel_reason"]  # staff still read the stored row
+
+
+def test_an_account_with_no_lesson_workspace_reads_an_empty_list(client, db):
+    """A non-staff role outside the family roles (a vet) has no riders of its own: an empty list, as before."""
+    db.users.insert_one({"id": "vet_la", "email": "vet_la@example.test", "full_name": "vet", "role": "vet", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    response = client.get("/api/lessons", headers={"Authorization": f"Bearer {create_token('vet_la', 'vet', BARN)}"})
+    assert response.status_code == 200 and response.json() == [], response.text
+
+
 def test_recording_is_audited_and_the_switch_hides_it(client, db, monkeypatch):
     ok(record(client, actual_horse_id="h2"))
     assert db.audit_log.find_one({"action": "lesson.actuals_recorded", "resource_id": "l_past"})

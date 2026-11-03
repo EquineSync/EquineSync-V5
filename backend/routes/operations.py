@@ -20,7 +20,7 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core.finance_editor_commands import proven_update
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from core import field_reliability as _fr
 from pydantic import BaseModel, Field, field_validator
 from core.training_projection import owner_training_summary
@@ -592,29 +592,32 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # ---------------- Lessons ----------------
 
     @router.get("/lessons")
-    async def list_lessons(user=Depends(get_current_user)):
+    async def list_lessons(response: Response, user=Depends(get_current_user)):
+        if not barn_scope.is_barn_staff(user):
+            # Audit finding 3 (2 Oct 2026): a family sees the lessons of the riders it may act for, never the barn's
+            # whole schedule. FF-15-R010 (lead, 3 Nov): the same riders, allowlisted projection and order as
+            # /my-lessons, never the stored row (reasons, notes, guardian tokens, package fields, request stamps).
+            from core.own_lessons import family_lesson_rows, visible_riders
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Vary"] = "Authorization, X-Active-Barn"
+            try:
+                riders = await visible_riders(db, user)
+            except HTTPException as error:
+                if error.status_code != 403:
+                    raise
+                return []  # no lesson workspace in this context, as for any account with no riders of its own
+            return await family_lesson_rows(db, user, riders)
         q = _trainer_owned_filter(user) if _is_trainer(user) else barn_filter(user)
         if _is_trainer(user):
             ids = await _trainer_ids_for(user)  # own, plus the trainers they cover
             q = barn_filter(user, {"$or": [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]})
-        if not barn_scope.is_barn_staff(user):
-            # Audit finding 3 (2 Oct 2026): a family sees the lessons of the
-            # riders it may act for, never the barn's whole schedule.
-            q = barn_filter(user, {"rider_id": {"$in": await barn_scope.own_rider_ids(db, user)}})
         rows = await list_collection("lessons", q, sort_field="start_time")
-        if barn_scope.is_barn_staff(user):
-            from core import lesson_coverage_safety as coverage
-            for row in rows:
-                row["completion_state"] = await coverage.completion_state(db,user,row)
-                condition = await coverage.status(db, user, row)
-                if condition:
-                    row["completion_review"] = condition
-        else:
-            # Registered command provenance is internal custody evidence, not
-            # part of the participant's existing lesson/status projection.
-            for row in rows:
-                row.pop("editor_proofs", None)
-                row.pop("actuals_history", None)  # FF-15-R005: who recorded and corrected the actuals is staff detail
+        from core import lesson_coverage_safety as coverage
+        for row in rows:
+            row["completion_state"] = await coverage.completion_state(db,user,row)
+            condition = await coverage.status(db, user, row)
+            if condition:
+                row["completion_review"] = condition
         return rows
 
     @router.get("/horses/{horse_id}/lesson-impact", dependencies=[Depends(require_capability("training:write", get_current_user))])

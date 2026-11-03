@@ -388,6 +388,19 @@ def test_a_lesson_with_no_trainer_reports_no_trainer_warning(client, db, opening
     assert not made.get("trainer_id") and made["overlaps"] == []
 
 
+def test_a_guardian_without_granted_consent_reads_no_lessons_on_either_endpoint(client, db):
+    """FF-15-R010: a family's GET /lessons uses /my-lessons' riders, so a guardian link that still reads "active" but
+    whose consent was withdrawn shows the minor's lessons on neither."""
+    db.lessons.insert_one({"id": "l_minor", "barn_id": BARN, "rider_id": "r_m", "trainer_id": "trainer_br",
+                           "start_time": _slot(), "duration_min": 45, "notes": "PRIVATE-NOTE"})
+    before = ok(client.get("/api/lessons", headers=h("guardian_br")))
+    assert [row["id"] for row in before] == ["l_minor"] and "notes" not in before[0]
+    assert ok(client.get("/api/my-lessons", headers=h("guardian_br")))["lessons"] == before
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"consent_status": "revoked"}})  # status stays "active"
+    assert ok(client.get("/api/lessons", headers=h("guardian_br"))) == []
+    assert ok(client.get("/api/my-lessons", headers=h("guardian_br")))["lessons"] == []
+
+
 def test_declining_needs_a_reason_and_only_the_trainer_or_management_answer(client, db, opening):
     req = ok(ask(client, opening))
     assert decide(client, req, decision="decline").status_code == 422
