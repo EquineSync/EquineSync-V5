@@ -77,3 +77,14 @@ test("C48: no withheld section when nothing is withheld", async () => {
   await screen.findByTestId("protected-report-leads");
   expect(screen.queryByTestId("protected-report-withholding")).not.toBeInTheDocument();
 });
+
+test("C48: when another report still withholds the guardian, the restore says so", async () => {
+  const { toast } = require("sonner");
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [], withholding: [{ id: "r3", status: "closed", outcome: "substantiated", closed_at: "2026-11-01", guardian_name: "Pat Parent", student_name: "Tina Teen", guardian_withheld: true }] });
+  mockAccessExecute.mockResolvedValue({ data: { ok: true, guardian_withheld: true } });
+  render(<ProtectedReportCard />);
+  fireEvent.click(await screen.findByTestId("protected-report-restore-r3"));
+  fireEvent.click(screen.getByTestId("protected-report-restore-confirm-r3"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Another report still keeps this guardian off")));
+});

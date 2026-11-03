@@ -133,7 +133,8 @@ async def list_reports(db, user: Dict[str, Any], *, include_closed: bool = False
     lead_rows, withholding = [], []
     if is_lead(user):
         # a lead never reads a report about themselves
-        lead_rows = [safe_report(r) for r in rows if r.get("about_user_id") != uid]
+        # A lead's own report reads as its reporter's view, here as everywhere (lead review).
+        lead_rows = [safe_report(r, for_reporter=r.get("reported_by_user_id") == uid) for r in rows if r.get("about_user_id") != uid]
         # C48: closed reports that still keep a guardian off the student's notices, for a lead to restore.
         held = await db[REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "status": REPORT_CLOSED, "outcome": {"$in": list(WITHHOLDING_CLOSE_OUTCOMES)},
@@ -192,7 +193,10 @@ async def restore_guardian_notices(db, user: Dict[str, Any], report_id: str) -> 
     if getattr(result, "matched_count", 1) != 1:
         # Another lead restored the guardian first: no second audit row, no second release.
         raise HTTPException(409, "This report does not keep a guardian off the student's notices")
-    return safe_report(await db[REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0}))
+    out = safe_report(await db[REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0}))
+    # Whether the guardian is now back depends on every report about them, not this one alone.
+    out["guardian_withheld"] = row.get("about_user_id") in await guardian_notice_exceptions(db, row.get("student_profile_id"))
+    return out
 
 
 async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> Set[str]:
@@ -207,7 +211,7 @@ async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> S
          "$or": [{"status": REPORT_OPEN},
                  {"status": REPORT_CLOSED, "outcome": {"$in": list(WITHHOLDING_CLOSE_OUTCOMES)}, "guardian_restored_at": None}]},
         {"_id": 0, "about_user_id": 1},
-    ).to_list(50)
+    ).to_list(None)   # no cap: closed withholding reports stay until restored (C48), and a cap would fail open
     return {r["about_user_id"] for r in rows if r.get("about_user_id")}
 
 

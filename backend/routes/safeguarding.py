@@ -77,10 +77,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def restore_protected_report_guardian(report_id: str, request: Request, user=Depends(get_current_user)):
         # C48: after a substantiated or referred close the guardian stays withheld until a lead restores them here.
         row = await sg.restore_guardian_notices(db, user, report_id)
-        # ids only: which report, which student, which guardian; never the report's text
+        # The report id only (lead review): no guardian or student id, which a subject or reporter with
+        # audit:read could join to the close; leads read the rest from the report itself.
         await audit.record(action="safeguarding.guardian_restored", user=user, request=request, resource_type="safeguarding_report",
-                           resource_id=report_id, outcome="success", status_code=200,
-                           metadata={"student_profile_id": row.get("student_profile_id"), "guardian_user_id": row.get("about_user_id")}, _db=db)
+                           resource_id=report_id, outcome="success", status_code=200, metadata={}, _db=db)
         await _release_held_assessment_notices(db, user, report_id, request)
         return row
 

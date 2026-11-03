@@ -132,7 +132,14 @@ function ProtectedReportCloseForm({ report, onSaved, onClose }) {
 function ProtectedReportRestore({ report, onSaved }) {
   const [confirming, setConfirming] = useState(false);
   const editor = useCareEditor({ name: "access_report_close", subjectId: report.id, form: {}, setForm: () => {}, label: "Let the guardian back in", onSuccess: onSaved });
-  const restore = async () => { if (editor.disabled) return; if (await editor.execute("restore", {})) toast.success("The guardian is back on the student's messages and notices"); };
+  const restore = async () => {
+    if (editor.disabled) return;
+    const done = await editor.execute("restore", {});
+    if (!done) return;
+    const still = done.data?.guardian_withheld ?? done.data?.result?.guardian_withheld;
+    toast.success(still ? "Restored on this report. Another report still keeps this guardian off the student's messages and notices."
+      : "The guardian is back on the student's messages and notices");
+  };
   return <div className="mt-2 flex flex-wrap gap-2 items-center"><CareEditorStatus editor={editor} />
     {!confirming
       ? <button type="button" onClick={() => setConfirming(true)} data-testid={`protected-report-restore-${report.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Let the guardian back in</button>

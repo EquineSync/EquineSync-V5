@@ -83,6 +83,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if ts:
             q["ts"] = ts
 
+        # A safeguarding report's audit rows are not for its subject or its reporter (C48 lead review):
+        # they could read when a lead restored a guardian, or join a restore to a substantiated close.
+        involved = [r["id"] for r in await db.safeguarding_reports.find(
+            {"barn_id": barn_filter(user)["barn_id"], "$or": [{"about_user_id": user.get("id")}, {"reported_by_user_id": user.get("id")}]},
+            {"_id": 0, "id": 1}).to_list(None) if r.get("id")]
+        if involved:
+            q["$nor"] = [{"action": {"$regex": r"^safeguarding\."}, "resource_id": {"$in": involved}}]
+
         # barn_filter forces barn_id last — caller can never escape their barn.
         scoped = barn_filter(user, q)
         total = await db.audit_log.count_documents(scoped)

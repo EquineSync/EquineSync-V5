@@ -453,6 +453,6 @@ def test_a_lead_restores_a_withheld_guardian_through_the_editor_command(_require
         assert 'parent' not in await guardian_notice_exceptions(db, 'student')
         rows = [c for c in captured if c.get('action') == 'safeguarding.guardian_restored']
         assert len(rows) == 1 and rows[0]['resource_id'] == 'report'
-        assert rows[0]['metadata'] == {'student_profile_id': 'student', 'guardian_user_id': 'parent'}
+        assert rows[0]['metadata'] == {}   # the report id is the resource; no guardian or student id
         assert 'Synthetic' not in str(rows[0].get('metadata'))
     run_db(check)
