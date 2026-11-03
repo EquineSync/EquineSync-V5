@@ -5,8 +5,10 @@ Missed care: the task engine derives "overdue" on read and nothing records
 that a horse's care was missed or tells anyone. The sweep (run from the
 materialize loop) stamps `missed_at` on a live task once its window has
 closed plus a grace period, writes one `care_misses` row per task, and puts
-one inbox notification per barn in front of every admin and barn manager.
-A manager or trainer acknowledges a miss with what was done about it.
+an inbox notification in front of barn management (admin, barn owner, barn
+manager) and each horse's assigned trainer (C79), never anyone the horse's
+owner removed (FD-27). Barn management or a trainer acknowledges a miss with
+what was done about it.
 
 Stall rest: an order with a reason, restrictions and a review date; the
 horse's status becomes stall_rest for its duration and the order is history
@@ -47,16 +49,27 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:24]}"
 
 
-# C79 (founder, 3 Nov 2026): who hears that care was missed, besides each horse's assigned trainer.
+# C79 (founder, 3 Nov 2026): who hears that care was missed, besides each horse's assigned trainer. The same set as
+# barn_scope.BARN_MANAGEMENT_ROLES, spelled out here because test harnesses stub barn_scope.
 MISS_NOTICE_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
+# Accounts that are not told: closed or suspended, or a role still under review (core/horse_stays, core/auth).
+_NOT_TOLD = {"account_status": {"$nin": ["suspended", "closed", "deleted"]},
+             "role_status": {"$nin": ["pending_review", "rejected", "suspended"]}}
+
+
+def _assigned_trainer(horse: Dict[str, Any]) -> Optional[str]:
+    """The horse's current trainer: trainer_id, which every writer sets (the horse page, a trainer move); a legacy
+    trainer_user_id only when no trainer_id is recorded."""
+    return horse.get("trainer_id") or horse.get("trainer_user_id")
 
 
 async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = None,
                             grace_minutes: int = MISS_GRACE_MINUTES, barn_id: Optional[str] = None) -> int:
     """Stamp every live task whose window closed more than `grace_minutes`
-    ago, write its miss row, and tell each barn's managers once. Idempotent:
-    a task is stamped once. The loop sweeps the tenant; a person running it
-    now sweeps only their own barn (barn_id)."""
+    ago, write its miss row, and tell barn management and each horse's
+    trainer once (C79). Idempotent: a task is stamped once, even by two sweeps
+    at the same time. The loop sweeps the tenant; a person running it now
+    sweeps only their own barn (barn_id)."""
     now = now or _now()
     cutoff = _iso(now - timedelta(minutes=grace_minutes))
     query = {"tenant_id": tenant_id, "status": {"$in": LIVE_TASK_STATUSES}, "missed_at": None, "window_end": {"$lt": cutoff}}
@@ -64,9 +77,14 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
         query["barn_id"] = barn_id
     rows = await db.tasks.find(query, {"_id": 0}).sort("scheduled_at", 1).to_list(2000)
     by_barn: Dict[str, List[Dict[str, Any]]] = {}
+    stamped = 0
     for task in rows:
         stamp = _iso(now)
-        await db.tasks.update_one({"id": task["id"]}, {"$set": {"missed_at": stamp, "updated_at": stamp}})
+        claimed = await db.tasks.update_one({"id": task["id"], "missed_at": None},
+                                            {"$set": {"missed_at": stamp, "updated_at": stamp}})
+        if not claimed.matched_count:   # another sweep stamped it first, and told everyone
+            continue
+        stamped += 1
         miss = {
             "id": new_id("miss"),
             "barn_id": task.get("barn_id"),
@@ -92,17 +110,17 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
             {"_id": 0, "id": 1, "removed_custodian_user_ids": 1, "trainer_user_id": 1, "trainer_id": 1}).to_list(len(horse_ids))
         } if horse_ids else {}
         managers = [u["id"] for u in await db.users.find(
-            {"barn_id": barn_id, "role": {"$in": list(MISS_NOTICE_ROLES)}}, {"_id": 0, "id": 1}).to_list(200)]
-        named = {h.get("trainer_user_id") or h.get("trainer_id") for h in horses.values()} - {None, ""}
+            {"barn_id": barn_id, "role": {"$in": list(MISS_NOTICE_ROLES)}, **_NOT_TOLD}, {"_id": 0, "id": 1}).to_list(200)]
+        named = {_assigned_trainer(h) for h in horses.values()} - {None, ""}
         trainers = {u["id"] for u in await db.users.find(
-            {"id": {"$in": sorted(named)}, "barn_id": barn_id, "role": "trainer"}, {"_id": 0, "id": 1}).to_list(200)} if named else set()
+            {"id": {"$in": sorted(named)}, "barn_id": barn_id, "role": "trainer", **_NOT_TOLD},
+            {"_id": 0, "id": 1}).to_list(200)} if named else set()
 
         def removed(uid: str, miss: Dict[str, Any]) -> bool:
             return any(uid in (horses.get(h, {}).get("removed_custodian_user_ids") or []) for h in miss["horse_ids"])
 
         def trains(uid: str, miss: Dict[str, Any]) -> bool:
-            return any((horses.get(h, {}).get("trainer_user_id") or horses.get(h, {}).get("trainer_id")) == uid
-                       for h in miss["horse_ids"])
+            return any(_assigned_trainer(horses.get(h, {})) == uid for h in miss["horse_ids"])
 
         audiences: Dict[tuple, List[str]] = {}
         for uid in managers + sorted(trainers - set(managers)):
@@ -122,7 +140,7 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
                 horse_ids=sorted({h for m in own for h in m["horse_ids"]}),
                 now=now,
             )
-    return len(rows)
+    return stamped
 
 
 async def list_misses(db, barn_id: str, *, include_acknowledged: bool = False, limit: int = 200,
