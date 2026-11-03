@@ -646,6 +646,12 @@ async def _training_context(db, user, rows, settings) -> ImportContext:
     return ctx
 
 
+def horse_safety_blocked(horse: Dict[str, Any]) -> bool:
+    """A horse whose own record stops riding: the stop flag on, a blocking suitability, or either unreadable (the
+    training form's _enforce_safety_stop). Shared with planned rides (core/planned_rides.py)."""
+    return _horse_safety_blocked(horse)
+
+
 def _horse_safety_blocked(horse: Dict[str, Any]) -> bool:
     flag, suitability = horse.get("safety_stop_active"), horse.get("suitability_status")
     if (flag is not None and type(flag) is not bool) or (suitability is not None and not isinstance(suitability, str)):

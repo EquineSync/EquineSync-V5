@@ -1,0 +1,85 @@
+"""routes/planned_rides.py — a lessee's planned rides on a leased horse (FF-07-R002 slice R).
+
+Dormant: every route answers 404 unless ``HLC_FEATURES`` names ``planned_rides``. The rules live in
+core/planned_rides.py.
+
+* ``GET /horses/{horse_id}/planned-rides`` — the owner and barn management see every planned ride; a lessee their own.
+* ``POST /horses/{horse_id}/planned-rides`` — the lessee (or barn management on their behalf) plans a ride.
+* ``POST /horses/{horse_id}/planned-rides/{ride_id}/cancel`` — cancel a planned ride.
+* ``POST /horses/{horse_id}/planned-rides/{ride_id}/outcome`` — whether the ride happened.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from core import leasee_grants as grants
+from core import planned_rides as rides
+from core.horse_scope import horse_read_filter
+
+
+class PlannedRideIn(BaseModel):
+    start_time: str = Field(..., min_length=10, max_length=40)
+    duration_min: Optional[int] = None
+    note: Optional[str] = Field(default=None, max_length=500)
+    rider_user_id: Optional[str] = Field(default=None, max_length=64)
+    request_id: Optional[str] = Field(default=None, min_length=6, max_length=128)
+
+
+class OutcomeIn(BaseModel):
+    ridden: bool
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["planned-rides"])
+
+    def _on() -> None:
+        if not rides.enabled():
+            raise HTTPException(404, "Not found")
+
+    async def _horse(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        return horse
+
+    async def _ride(horse: Dict[str, Any], ride_id: str) -> Dict[str, Any]:
+        ride = await db[rides.COLLECTION].find_one({"id": ride_id, "horse_id": horse["id"],
+                                                    "barn_id": horse.get("barn_id")}, {"_id": 0})
+        if not ride:
+            raise HTTPException(404, "Planned ride not found")
+        return ride
+
+    @router.get("/horses/{horse_id}/planned-rides")
+    async def list_planned_rides(horse_id: str, user=Depends(get_current_user)):
+        _on()
+        horse = await _horse(horse_id, user)
+        owner = await grants.acts_as_owner(db, user, horse)
+        items = await rides.rides_for(db, actor=user, horse=horse, owner=owner)
+        return {"horse_id": horse_id, "items": items, "count": len(items)}
+
+    @router.post("/horses/{horse_id}/planned-rides")
+    async def plan_ride(horse_id: str, body: PlannedRideIn, user=Depends(get_current_user)):
+        _on()
+        horse = await _horse(horse_id, user)
+        result = await rides.book(db, actor=user, horse=horse, rider_user_id=body.rider_user_id,
+                                  start_time=body.start_time, duration_min=body.duration_min, note=body.note,
+                                  request_id=body.request_id)
+        return {"ok": True, **result}
+
+    @router.post("/horses/{horse_id}/planned-rides/{ride_id}/cancel")
+    async def cancel_ride(horse_id: str, ride_id: str, user=Depends(get_current_user)):
+        _on()
+        horse = await _horse(horse_id, user)
+        return {"ok": True, "ride": await rides.cancel(db, actor=user, horse=horse, ride=await _ride(horse, ride_id))}
+
+    @router.post("/horses/{horse_id}/planned-rides/{ride_id}/outcome")
+    async def ride_outcome(horse_id: str, ride_id: str, body: OutcomeIn, user=Depends(get_current_user)):
+        _on()
+        horse = await _horse(horse_id, user)
+        return {"ok": True, "ride": await rides.record_outcome(db, actor=user, horse=horse,
+                                                               ride=await _ride(horse, ride_id), ridden=body.ridden)}
+
+    return router
