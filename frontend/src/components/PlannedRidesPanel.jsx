@@ -144,7 +144,7 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
         </label>
         <label className="flex flex-col flex-1 min-w-[160px]">
           <span className="text-[12px]">Note (optional)</span>
-          <input value={note} maxLength={500} disabled={busy} onChange={(e) => setNote(e.target.value)}
+          <input value={note} maxLength={500} disabled={busy} onChange={(e) => { setNote(e.target.value); freshAttempt(); }}
             className="border rounded px-2 py-1" data-testid="planned-ride-note" />
         </label>
         <button type="submit" disabled={busy} className="underline" data-testid="planned-ride-submit">Plan a ride</button>
