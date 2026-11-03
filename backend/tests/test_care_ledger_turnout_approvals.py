@@ -277,3 +277,14 @@ def test_the_granted_view_and_the_ai_handoff_read_the_horse_records_turnout(clie
     assert care["stall_bedding"]["stall_number"] == "A1"   # the fallback, the horse record having none
     plan = ai_care_handoffs.planned_snapshot(horse(db), ledger(db))
     assert plan["turnout"]["turnout_group"] == "mares"
+
+
+def test_a_ledger_written_at_another_barn_gives_no_fallback_and_its_copy_never_moves(client, db, on):
+    # The horse arrived from another barn (the move cleared its stall); the ledger still holds that barn's "A1".
+    db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$set": {"barn_id": "barn_before"}})
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": None}})
+    assert "stall_number" not in (view(client)["stall_bedding"] or {}).get("structured", {})
+    r = client.patch(PROFILE, headers=h("mgr_m"), json={"stall_bedding": {"stall_number": "A1", "bedding_type": "straw"}})
+    assert r.status_code == 200, r.text
+    assert horse(db)["stall"] == "A1" and len(notices(db)) == 1   # a change at this barn, told to the owner
+    assert db.horse_ledger_audit.find_one({"field_paths": "stall_bedding.stall_number"})

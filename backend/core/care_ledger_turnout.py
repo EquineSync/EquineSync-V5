@@ -66,6 +66,12 @@ def _blank(value: Any) -> bool:
     return value in (None, "")
 
 
+def _same_barn(horse: Mapping[str, Any], ledger_barn_id: Any) -> bool:
+    """A ledger written at another barn says nothing about the horse here: a move clears the horse record's stall and
+    turnout group on arrival, and the old barn's copies must not come back as this barn's (review A, 3 Nov)."""
+    return ledger_barn_id in (None, "") or ledger_barn_id == horse.get("barn_id")
+
+
 # --- writes ------------------------------------------------------------------------
 
 def _clean_horse_value(field: str, value: Any) -> Any:
@@ -111,6 +117,8 @@ def _moves(horse: Mapping[str, Any], taken: Mapping[str, Any], profile: Optional
     the value moves to the horse record as it is. Nothing about the horse changed, so no gate, notice, review or
     audit row follows."""
     out = {}
+    if not _same_barn(horse, (profile or {}).get("barn_id")):
+        return out
     for path, field in HORSE_FIELDS.items():
         value, stored = taken.get(field), _value_at(profile, path)
         if field in taken and _blank(horse.get(field)) and not _blank(value) and isinstance(stored, str) \
@@ -187,16 +195,19 @@ async def send_notices(db) -> None:
 
 # --- reads -------------------------------------------------------------------------
 
-def project(section: str, body: Any, horse: Mapping[str, Any], show_had: bool = False) -> Any:
+def project(section: str, body: Any, horse: Mapping[str, Any], show_had: bool = False,
+            ledger_barn_id: Any = None) -> Any:
     """The ledger section as read with C72 on: the horse record's fields in place of the ledger's, the ledger's own
     copy only where the horse record has none, and (show_had: barn management's reads only) the ledger's differing
-    old value under LEDGER_HAD. Every other reader gets the section without the note."""
+    old value under LEDGER_HAD. Every other reader gets the section without the note. A ledger written at another
+    barn (ledger_barn_id) gives no fallback."""
     if not enabled():
         return body
     mine = {p.partition(".")[2]: f for p, f in HORSE_FIELDS.items() if p.startswith(section + ".")}
     if not mine:
         return body
     out = dict(body) if isinstance(body, Mapping) else {}
+    here = _same_barn(horse, ledger_barn_id)
     had = {}
     for key, field in mine.items():
         stored, canonical = out.get(key), horse.get(field)
@@ -204,7 +215,7 @@ def project(section: str, body: Any, horse: Mapping[str, Any], show_had: bool = 
             out[key] = canonical
             if not _blank(stored) and stored != canonical:
                 had[key] = stored
-        elif _blank(stored):
+        elif _blank(stored) or not here:
             out.pop(key, None)
     out.pop(LEDGER_HAD, None)
     if had and show_had:

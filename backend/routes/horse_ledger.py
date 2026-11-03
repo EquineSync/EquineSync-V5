@@ -352,7 +352,8 @@ def _build_stall_bedding(profile: Optional[Dict[str, Any]],
                          show_had: bool = False) -> Optional[Dict[str, Any]]:
     # With C72 on the stall is the horse record's; the ledger shows it, never stores it.
     from core.care_ledger_turnout import project
-    structured = project("stall_bedding", (profile or {}).get("stall_bedding"), horse or {}, show_had)
+    structured = project("stall_bedding", (profile or {}).get("stall_bedding"), horse or {}, show_had,
+                         (profile or {}).get("barn_id"))
     if not structured:
         return None
     if owner_view:
@@ -366,7 +367,7 @@ def _build_turnout(horse: Dict[str, Any], profile: Optional[Dict[str, Any]],
                    policy_keys: Optional[set] = None, show_had: bool = False) -> Optional[Dict[str, Any]]:
     # With C72 on the turnout group and time are the horse record's; the ledger shows them, never stores them.
     from core.care_ledger_turnout import project
-    structured = project("turnout", (profile or {}).get("turnout"), horse, show_had)
+    structured = project("turnout", (profile or {}).get("turnout"), horse, show_had, (profile or {}).get("barn_id"))
     legacy_group = horse.get("turnout_group")
     envelope = _legacy_envelope(structured, legacy_group)
     if envelope is None:
