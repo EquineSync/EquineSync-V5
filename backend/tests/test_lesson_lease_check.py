@@ -231,3 +231,41 @@ def test_an_ai_proposed_move_the_trainer_applies_is_asked_too(monkeypatch):
     applied = client.post(f"{apply_tests.ROOT}/{pid}/apply", json={"context_version": view["context_version"], "confirm_apply": True})
     _refused(applied, "rider_not_allowed_by_lease")
     assert "reschedule_history" not in fake.lessons.rows[0]
+
+
+def _minor_consent(db):
+    """The guardian's lesson consent the minor r_m's booking needs (as test_lesson_notices sets up)."""
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+    db.guardian_workflow_consents.insert_one({
+        "id": "consent_m", "barn_id": BARN, "student_profile_id": "s_m", "guardian_user_id": "guardian_br",
+        "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope("s_m", WORKFLOW_LESSON_READY),
+        "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
+
+
+def test_c80_a_guardians_lease_with_lessons_covers_their_minor(client, db):
+    """Founder C80 (3 Nov): a guardian's lease covers the minors they are a verified guardian of, lessons included."""
+    _minor_consent(db)
+    _lease(db, lessons=True, lessee="guardian_br")
+    assert ok(_book(client, rider="r_m"))["horse_id"] == "h_lease"
+
+
+def test_c80_a_guardians_lease_without_lessons_refuses_their_minor_as_its_lessee(client, db):
+    """The covered minor is answered from the lease's own rights (lessons_not_granted), not as another rider."""
+    _minor_consent(db)
+    _lease(db, lessons=False, lessee="guardian_br")
+    assert _refused(_book(client, rider="r_m"), "lease_lessons_not_granted")["reason"] == "lessons_not_granted"
+
+
+def test_c80_what_the_minor_may_do_as_a_lesson_student_still_stands(client, db):
+    """HLC (C80): the guardian's lease only adds; a lease allowing lesson students allows the minor too."""
+    _minor_consent(db)
+    _lease(db, lessons=False, others={"lesson_students": True}, lessee="guardian_br")
+    ok(_book(client, rider="r_m"))
+
+
+def test_c80_the_covered_minors_answer_decides_over_another_login_on_the_rider_record(client, db):
+    """As for a lessee: a covered minor is not let in under a second identity the rider record names (here the record
+    id, which the lease names as a rider) when the lease the guardian holds does not include lessons."""
+    _minor_consent(db)
+    _lease(db, lessons=False, others={"named_user_ids": ["r_m"]}, lessee="guardian_br")
+    _refused(_book(client, rider="r_m"), "lease_lessons_not_granted")
