@@ -870,6 +870,55 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
 
+    async def _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now):
+        """FF-15-R010 slice 1: a stop joins the subject revision fence lesson completion uses, in one transaction.
+
+        Completion bumps lesson_completion_authority_revision on the rider and horse rows in its snapshot
+        transaction (core.lesson_coverage_safety). Bumping the same row here makes a completion and a stop on one
+        subject conflict, so one retries and sees the other: a lesson is never completed (and its credit drawn)
+        after a stop was raised, nor cancelled by a stop after it was completed. Two stops on one subject conflict
+        the same way, so the active-stop check below cannot be raced. The lesson is cancelled only while it is
+        neither completed nor cancelled."""
+        from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+        collection = "horses" if subject == "horse" else "riders"
+        try:
+            for name in ("safety_stops", "lessons", collection):  # a collection cannot be created inside the transaction
+                try:
+                    await db.create_collection(name, check_exists=False)
+                except CollectionInvalid:
+                    pass
+                except OperationFailure as error:
+                    if error.code != 48:
+                        raise
+
+            async def apply(session):
+                fenced = await db[collection].update_one(barn_filter(user, {"id": subject_id}),
+                                                         {"$inc": {"lesson_completion_authority_revision": 1}}, session=session)
+                if fenced.matched_count != 1:
+                    raise HTTPException(409, f"This lesson's {subject} record is unavailable")
+                already = await db.safety_stops.find_one(
+                    barn_filter(user, {"subject_id": subject_id, "status": {"$in": SAFETY_STOP_ACTIVE}}),
+                    {"_id": 0, "id": 1}, session=session)
+                if already:
+                    raise HTTPException(409, f"A safety stop is already active for this {subject}")
+                await db.safety_stops.insert_one(dict(stop), session=session)
+                await db.lessons.update_one(
+                    {**scope, "completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}},
+                    {"$set": {"status": "cancelled", "cancelled": True, "cancelled_at": now,
+                              "cancelled_by_user_id": user["id"], "cancel_reason": f"Safety stop: {reason[:480]}",
+                              "safety_stop": True, "safety_stop_id": stop["id"], "updated_at": now}},
+                    session=session)
+
+            async with await db.client.start_session() as session:
+                await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except HTTPException:
+            raise
+        except PyMongoError:
+            raise HTTPException(503, "Safety stop not confirmed. Refresh the lesson and the stop list before trying again.") from None
+
     @router.post(
         "/lessons/{lesson_id}/safety-stop",
         dependencies=[Depends(require_capability("safety_stop:raise", get_current_user))],
@@ -893,11 +942,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         subject_id = lesson.get(f"{subject}_id")
         if not subject_id:
             raise HTTPException(409, f"This lesson has no {subject} to stop")
-        already = await db.safety_stops.find_one(
-            barn_filter(user, {"subject_id": subject_id, "status": {"$in": SAFETY_STOP_ACTIVE}}), {"_id": 0, "id": 1}
-        )
-        if already:
-            raise HTTPException(409, f"A safety stop is already active for this {subject}")
         now = _iso(_now_utc())
         stop = {
             "id": new_id(),
@@ -912,18 +956,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "raised_at": now,
         }
         stamp_barn(user, stop)
-        await db.safety_stops.insert_one(stop)
-        if not (lesson.get("cancelled") or lesson.get("status") == "cancelled"):
-            await db.lessons.update_one(scope, {"$set": {
-                "status": "cancelled",
-                "cancelled": True,
-                "cancelled_at": now,
-                "cancelled_by_user_id": user["id"],
-                "cancel_reason": f"Safety stop: {reason[:480]}",
-                "safety_stop": True,
-                "safety_stop_id": stop["id"],
-                "updated_at": now,
-            }})
+        await _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now)
         await _record_lesson_training_event(
             "lessons", lesson_id, "lesson.safety_stop", user,
             {"safety_stop_id": stop["id"], "subject_type": subject, "subject_id": subject_id, "reason": reason[:500]},
