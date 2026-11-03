@@ -263,9 +263,10 @@ def test_c80_what_the_minor_may_do_as_a_lesson_student_still_stands(client, db):
     ok(_book(client, rider="r_m"))
 
 
-def test_c80_the_covered_minors_answer_decides_over_another_login_on_the_rider_record(client, db):
-    """As for a lessee: a covered minor is not let in under a second identity the rider record names (here the record
-    id, which the lease names as a rider) when the lease the guardian holds does not include lessons."""
+@pytest.mark.parametrize("named", ["minor_br", "r_m"])
+def test_c80_any_identity_of_the_minor_the_lease_names_as_a_rider_stands(client, db, named):
+    """The guardian's lease only adds (permits answers each identity that way): one identity of the minor the lease
+    names as a rider lets them in although another is answered from the lease, which has no lessons."""
     _minor_consent(db)
-    _lease(db, lessons=False, others={"named_user_ids": ["r_m"]}, lessee="guardian_br")
-    _refused(_book(client, rider="r_m"), "lease_lessons_not_granted")
+    _lease(db, lessons=False, others={"named_user_ids": [named]}, lessee="guardian_br")
+    ok(_book(client, rider="r_m"))

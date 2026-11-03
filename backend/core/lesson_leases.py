@@ -7,8 +7,10 @@ ends is not limited by it; a lesson already past is not asked. A lease without i
 
 A lesson names a rider record, not a login. The rider is every login the record names (their student profile's login
 and the record's own user fields), and the record's id, which older records share with the rider's login. Where any of
-those is the lessee, or a minor a guardian's lease covers (C80), that answer decides; otherwise the rider goes ahead
-when any of them is allowed, since all of them are the same person.
+those is the lessee, the lessee's answer decides; otherwise the rider goes ahead when any of them is allowed, since all
+of them are the same person. A minor a guardian's lease covers (C80) is answered from that lease by permits
+("lessee_minor") only where they are not allowed as another rider (the guardian's lease only adds), so that answer is
+not given precedence here: an identity of theirs the lease allows lets them in.
 """
 from __future__ import annotations
 
@@ -19,10 +21,6 @@ from fastapi import HTTPException
 
 # The rider record fields that name the rider's own login (core.minor_communication._RIDER_USER_FIELDS, less "id").
 RIDER_USER_FIELDS = ("user_id", "rider_user_id", "minor_user_id", "student_user_id")
-
-# Who is answered from a lease's own rights: its lessee, and a minor a guardian's lease covers (founder C80, 3 Nov:
-# "lessee_minor", for every use the lease grants its lessee, lessons included).
-LESSEE_ROLES = ("lessee", "lessee_minor")
 
 REFUSALS = {
     "lessons_not_granted": ("lease_lessons_not_granted", "This horse's lease does not include lessons."),
@@ -64,7 +62,7 @@ async def check(db, *, rider: Optional[Dict[str, Any]], horse_id: Optional[str],
         return
     answers = [await lease_terms.permits(db, horse_id=horse_id, person_user_id=person, use="lesson", now=at)
                for person in await rider_people(db, rider)]
-    deciding = [a for a in answers if a.get("role") in LESSEE_ROLES] or answers
+    deciding = [a for a in answers if a.get("role") == "lessee"] or answers
     if not deciding or any(not a.get("restricted") or a.get("allowed") for a in deciding):
         return
     reason = deciding[0].get("reason") or "rider_not_allowed_by_lease"
