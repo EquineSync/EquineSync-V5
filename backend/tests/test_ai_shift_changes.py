@@ -218,6 +218,7 @@ def test_a_removed_custodian_gets_no_change_to_that_horse(on):
     db.audit_log.rows.append({"id": "l-pip", "barn_id": "barn", "ts": recent, "action": "horse.feed_schedule.off",
                               "actor_role": "barn_manager", "resource_id": "h2", "metadata": {"meal": "noon"}})
     ctx = client.get(ROOT + "/context").json()
-    assert {s["id"] for s in ctx["sources"]} == {"care_plan_change:c-pip", "profile_edit:a-pip", "meal:l-pip",
-                                                 "turnout_plan:e1"}
-    assert "Juniper" not in json.dumps(ctx) and ctx["omitted"] == 0
+    # The pasture plan e1 names June (Juniper's barn name): left out too, by name, as plans carry no horse id.
+    assert {s["id"] for s in ctx["sources"]} == {"care_plan_change:c-pip", "profile_edit:a-pip", "meal:l-pip"}
+    text = json.dumps(ctx)
+    assert "Juniper" not in text and "June" not in text and ctx["omitted"] == 0

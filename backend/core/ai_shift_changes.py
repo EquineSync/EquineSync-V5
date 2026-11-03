@@ -202,6 +202,25 @@ async def sources(db, reader):
     events, beyond = await _window(db, "backlog_audit_events", {"barn_id": barn_id, "module_key": {"$in": list(TURNOUT_MODULES)},
                                                              "created_at": {"$gte": since}}, "created_at")
     omitted += beyond
+    # FD-27: turnout and stall plans name horses by name (horse_names, horse_name), not id; a plan naming a horse
+    # whose owner removed the reader, by its name or barn name, is left out (one sharing that name with it too).
+    fenced_names = set()
+    if by_horse:
+        fenced_rows = await db.horses.find({"id": {"$in": by_horse["horse_id"]["$nin"]}},
+                                           {"_id": 0, "name": 1, "barn_name": 1}).to_list(1000)
+        for horse in fenced_rows:
+            fenced_names |= {" ".join(str(n).split()).lower() for n in (horse.get("name"), horse.get("barn_name")) if n}
+
+    def names_a_fenced_horse(event) -> bool:
+        for side in ("before", "after"):
+            data = (event.get(side) or {}).get("data") or {}
+            named = data.get("horse_names") or []
+            named = [named] if isinstance(named, str) else list(named)
+            named.append(data.get("horse_name"))
+            if any(n and " ".join(str(n).split()).lower() in fenced_names for n in named):
+                return True
+        return False
+    events = [e for e in events if not names_a_fenced_horse(e)]
     plans = []
     for event in events:
         before = (event.get("before") or {}).get("data")

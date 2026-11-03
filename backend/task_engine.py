@@ -1513,6 +1513,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                               owner_view: bool = False,
                               notes: bool = False):
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
+        from core.horse_scope import fenced_horse_ids   # FD-27: a removed custodian gets the same 404 as any other horse
+        if horse_id in await fenced_horse_ids(db, user, barn_id):
+            raise HTTPException(404, "Horse not found")
         q: Dict[str, Any] = {
             "tenant_id": DEFAULT_TENANT_ID,
             "barn_id": barn_id,

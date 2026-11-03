@@ -94,14 +94,23 @@ def test_the_watch_glance_counts_and_acknowledges_no_fenced_task_or_alert(client
 
 
 def test_the_barn_board_and_the_dashboard_count_leave_out_a_fenced_horse(client, db):
+    today = datetime.now(timezone.utc).date().isoformat()
+    db.lessons.insert_many([
+        {"id": "l_fenced", "barn_id": BARN, "horse_id": "h_fenced", "start_time": f"{today}T09:00:00+00:00"},
+        {"id": "l_sub", "barn_id": BARN, "horse_id": "h_open", "substitute_horse_id": "h_fenced",
+         "substitute_horse_name": "Fenced", "start_time": f"{today}T10:00:00+00:00"},
+        {"id": "l_ridden", "barn_id": BARN, "horse_id": "h_open", "actual_horse_id": "h_fenced",
+         "start_time": f"{today}T11:00:00+00:00"},
+        {"id": "l_open", "barn_id": BARN, "horse_id": "h_open", "start_time": f"{today}T12:00:00+00:00"}])
     board = client.get("/api/dashboard/barn-board", headers=h("mgr_removed"))
     assert board.status_code == 200, board.text
     body = board.json()
     assert ids(body["feed"]) == ["t_open", "t_yard"]
     assert ids(body["stall_rest"]) == ["h_open"] and "removed_custodian_user_ids" not in board.text
-    assert ids(body["urgent"]) == ["i_open"]
+    assert ids(body["urgent"]) == ["i_open"] and ids(body["lessons"]) == ["l_open"]
     other = client.get("/api/dashboard/barn-board", headers=h("mgr_other")).json()
     assert ids(other["stall_rest"]) == ["h_fenced", "h_open"] and ids(other["urgent"]) == ["i_fenced", "i_open"]
+    assert ids(other["lessons"]) == ["l_fenced", "l_open", "l_ridden", "l_sub"]
     summary = client.get("/api/dashboard/summary", headers=h("mgr_removed"))
     assert summary.status_code == 200, summary.text
     assert summary.json()["stall_rest"] == 1
@@ -121,3 +130,9 @@ def test_community_help_routes_to_the_current_trainer(client, db):
     async def run_legacy():
         return await community_help.assigned_trainer_id(app_db, BARN, legacy)
     assert client.portal.call(run_legacy) == "tr_old"   # a legacy field alone still counts
+
+
+def test_the_per_horse_task_timeline_is_404_for_a_removed_custodian(client, db):
+    assert client.get("/api/horses/h_fenced/timeline", headers=h("mgr_removed")).status_code == 404
+    assert client.get("/api/horses/h_open/timeline", headers=h("mgr_removed")).status_code == 200
+    assert client.get("/api/horses/h_fenced/timeline", headers=h("mgr_other")).status_code == 200

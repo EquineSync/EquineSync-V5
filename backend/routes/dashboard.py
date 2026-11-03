@@ -205,8 +205,12 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
             "tenant_id": tenant_id, "barn_id": barn_id, "category": "medication",
             "scheduled_at": {"$gte": today_start.isoformat(), "$lt": today_end.isoformat()}, **tasks_fence,
         }, {"_id": 0}).sort("scheduled_at", 1).to_list(200)
-        lessons = await db.lessons.find({"barn_id": barn_id, "start_time": {"$regex": f"^{today_str}"}, **horse_fence},
-                                        {"_id": 0}).to_list(200)
+        # A lesson names its horse, a substitute and the horse actually ridden: none may be a fenced horse.
+        lesson_q = {"barn_id": barn_id, "start_time": {"$regex": f"^{today_str}"}}
+        if horse_fence:
+            fenced = horse_fence["horse_id"]["$nin"]
+            lesson_q["$and"] = [{f: {"$nin": fenced}} for f in ("horse_id", "substitute_horse_id", "actual_horse_id")]
+        lessons = await db.lessons.find(lesson_q, {"_id": 0}).to_list(200)
         stall_rest = await db.horses.find({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]},
                                            **await fence_clause(db, user, "id", barn_id)},
                                           {"_id": 0, "removed_custodian_user_ids": 0}).to_list(100)
