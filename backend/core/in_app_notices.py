@@ -17,8 +17,10 @@ rule as a message:
 - no guardian who may receive it (none current, or withheld under HLF-115):
   nothing is written, never the minor alone; except (founder C77, 3 Nov 2026,
   17:06Z) an account or billing notice (``ACCOUNT_AND_BILLING_CATEGORIES``) to an
-  account holder whose age is only unknown (no age on file), which is written for
-  them as given. Every other notice to them is still held.
+  account holder whose age is only unknown (no record anywhere holds an age:
+  core.minor_communication.no_age_on_file), which is written for them as given.
+  Every other notice to them is still held, and so is any notice to someone a
+  record shows is a minor.
 
 Only a guardian whose own link to the minor stands gets a copy (the full check
 HLC notices use, core.care_item_instructions.guardian_stands_for_minor: a
@@ -52,7 +54,7 @@ _COPY_DROPS = ("link", "link_label")
 # Founder C77 (3 Nov 2026, 17:06Z): the notice categories that still reach an account holder whose age is unknown
 # (no age on file) and who has no guardian who may receive them. A closed list: anything not named here is held.
 ACCOUNT_AND_BILLING_CATEGORIES = frozenset({
-    "account",           # the account holder's own account requests (testimonial consent)
+    "account",           # the account holder's own account requests (testimonial consent; guardian document copies)
     "billing",           # invoices, payments, payment recovery, refunds, disputes, chargebacks, barn credit
     "trainer_packages",  # lesson package purchases, credits and expiry
 })
@@ -135,6 +137,7 @@ async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, Li
     uid = str(doc.get("user_id") or "").strip()
     if not uid:
         return False, True, []
+    from core import minor_communication
     from core.minor_communication import RULE_GUARDIAN_COPY, resolve_minor_recipients
     resolved = await resolve_minor_recipients(db, barn_id=str(doc.get("barn_id") or "primary"), user_ids=[uid])
     if not resolved:
@@ -145,7 +148,8 @@ async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, Li
                  if g and str(g) != uid and await guardian_stands_for_minor(db, str(g), item)]
     keep = item.get("rule") == RULE_GUARDIAN_COPY and bool(guardians)
     if not guardians:
-        if str(item.get("minor_status") or "") == "unknown" and doc.get("category") in ACCOUNT_AND_BILLING_CATEGORIES:
+        if (str(item.get("minor_status") or "") == "unknown" and doc.get("category") in ACCOUNT_AND_BILLING_CATEGORIES
+                and await minor_communication.no_age_on_file(db, user_id=uid)):
             return True, True, []        # founder C77: the account holder's own account or billing notice
         logger.info("in-app notice held: no guardian may receive it (event_type=%s)", doc.get("event_type"))
         return True, False, []

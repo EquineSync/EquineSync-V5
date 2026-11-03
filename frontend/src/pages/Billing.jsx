@@ -56,6 +56,7 @@ export const invoiceNoticeSummary = (delivery, evidence) => {
   const inboxState = delivery.in_app?.status || (delivery.inbox ? 'created' : 'unknown');
   const inbox = ({ created: 'In-app notice created.', pending: 'In-app notice pending confirmation.',
     failed: 'In-app notice failed.', held: 'In-app notice held by recipient rules.',
+    guardian_copies: "In-app notice sent to the recipient's guardians.",
     unknown: 'In-app notice outcome unknown.' })[inboxState] || 'In-app notice outcome unknown.';
   const email = delivery.email || {};
   if (evidence?.protocol === 'invoice-email-delivery-v1' && evidence.request_id === delivery.request_id) {

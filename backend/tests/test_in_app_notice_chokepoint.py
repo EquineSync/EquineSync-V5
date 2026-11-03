@@ -86,14 +86,47 @@ class _Notifications:
 
 
 class _Users:
+    def __init__(self):
+        self.extra = {}
+
     async def find_one(self, q, _p=None):
+        if q.get("id") in self.extra:
+            return dict(self.extra[q["id"]])
         return {"teen": {"full_name": "Tia Rider"}, "kid": {"full_name": "Kit"}}.get(q.get("id"))
+
+
+class _Rows:
+    """A collection the C77 age check reads: find_one, and find(...).to_list with an $or of equalities."""
+
+    def __init__(self):
+        self.rows = []
+
+    def _match(self, q):
+        clauses = q.get("$or") or [q]
+        return [r for r in self.rows if any(all(r.get(k) == v for k, v in c.items()) for c in clauses)]
+
+    async def find_one(self, q, _p=None):
+        found = self._match(q)
+        return dict(found[0]) if found else None
+
+    def find(self, q, _p=None):
+        found = [dict(r) for r in self._match(q)]
+
+        class _Cursor:
+            async def to_list(self, _n):
+                return found
+        return _Cursor()
 
 
 class _DB:
     def __init__(self):
         self.notifications = _Notifications()
         self.users = _Users()
+        self.student_profiles = _Rows()
+        self.riders = _Rows()
+
+    def __getitem__(self, name):
+        return getattr(self, name)
 
 
 RESOLVED = {
@@ -422,3 +455,104 @@ def test_the_c77_list_is_closed_and_a_known_minor_is_never_let_through(world):
     assert notices.ACCOUNT_AND_BILLING_CATEGORIES == frozenset({"account", "billing", "trainer_packages"})
     asyncio.run(notices.insert_one(world, {**_doc("alone"), "category": "billing"}))   # a known 13-17 with no guardian
     assert world.notifications.rows == []
+
+
+_NOAGE = {"user_id": "noage", "rule": "guardian_only", "minor_status": "unknown", "guardian_user_ids": []}
+
+
+@pytest.mark.parametrize("status", ["under_13", "minor_13_to_17"])
+def test_a_known_minor_with_no_guardian_never_gets_a_billing_notice(world, status):
+    """Review: the gate is the recorded age, not the rule; an under-13 and a 13-17 are held either way."""
+    RESOLVED["known"] = {"user_id": "known", "rule": "guardian_only" if status == "under_13" else "guardian_copy",
+                         "minor_status": status, "guardian_user_ids": []}
+    try:
+        result = asyncio.run(notices.insert_one(world, {**_doc("known"), "category": "billing"}))
+    finally:
+        RESOLVED.pop("known")
+    assert world.notifications.rows == [] and notices.outcome(result) == notices.HELD
+
+
+@pytest.mark.parametrize("where", ["profile_status", "profile_birthdate", "linked_profile", "rider_age", "account_birthdate"])
+def test_unknown_only_by_folding_is_not_no_age_on_file(world, where):
+    """Review: the resolver folds a recorded 13-17 profile and an unknown account into unknown (the protective
+    direction). C77 lets a billing notice through only when no record anywhere holds an age."""
+    world.users.extra["noage"] = {"id": "noage", "role": "rider", "minor_status": "unknown"}
+    if where == "profile_status":
+        world.student_profiles.rows.append({"id": "sp", "linked_user_id": "noage", "minor_status": "minor_13_to_17"})
+    elif where == "profile_birthdate":
+        world.student_profiles.rows.append({"id": "sp", "user_id": "noage", "birthdate": "2012-01-01"})
+    elif where == "linked_profile":
+        world.users.extra["noage"]["student_profile_id"] = "sp-own"
+        world.student_profiles.rows.append({"id": "sp-own", "minor_status": "minor_13_to_17"})
+    elif where == "rider_age":
+        world.riders.rows.append({"id": "r1", "user_id": "noage", "age": 15})
+    else:
+        world.users.extra["noage"]["birthdate"] = "2012-01-01"
+    RESOLVED["noage"] = _NOAGE
+    world.audit_log = _Notifications()
+    try:
+        result = asyncio.run(notices.insert_one(world, {**_doc("noage"), "category": "billing"}))
+    finally:
+        RESOLVED.pop("noage")
+    assert world.notifications.rows == [] and notices.outcome(result) == notices.HELD
+    assert world.audit_log.rows[0]["metadata"]["outcome"] == "held_no_guardian"
+
+
+def test_the_age_check_fails_closed(world):
+    async def broken(*_a, **_k):
+        raise RuntimeError("read failed")
+    world.riders.find = None          # a find that cannot run
+    world.student_profiles.find_one = broken
+    world.users.extra["noage"] = {"id": "noage", "role": "rider", "student_profile_id": "sp"}
+    RESOLVED["noage"] = _NOAGE
+    try:
+        asyncio.run(notices.insert_one(world, {**_doc("noage"), "category": "billing"}))
+    finally:
+        RESOLVED.pop("noage")
+    assert world.notifications.rows == []
+
+
+def test_c77_through_an_upsert_audits_once_and_through_insert_many(world):
+    RESOLVED["noage"] = _NOAGE
+    world.audit_log = _Notifications()
+    try:
+        for _ in range(2):            # a replay creates nothing and leaves no second audit row
+            asyncio.run(notices.update_one(world, {"_id": "u"}, {"$setOnInsert": {**_doc("noage", "u"), "category": "billing"}},
+                                           upsert=True))
+        asyncio.run(notices.insert_many(world, [{**_doc("noage", "m1"), "category": "trainer_packages"},
+                                                {**_doc("noage", "m2"), "category": "training"}]))
+    finally:
+        RESOLVED.pop("noage")
+    assert sorted(r["id"] for r in world.notifications.rows if "id" in r) == ["m1", "u"]
+    assert [r["metadata"]["outcome"] for r in world.audit_log.rows] == [
+        "account_notice_unknown_age", "account_notice_unknown_age", "held_no_guardian"]
+
+
+@pytest.mark.requires_mongo
+def test_the_real_resolver_holds_a_recorded_teen_folded_to_unknown(monkeypatch, _require_mongo):
+    """Review, on real Mongo: an account holding unknown with a linked 13-17 profile (no birthdate on either) gets no
+    billing notice alone; a rider with no age anywhere does (C77)."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core.mongo import mongo_client_kwargs
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    url = os.environ["MONGO_URL"]
+    name = f"es_inapp_{uuid.uuid4().hex[:10]}"
+
+    async def run():
+        client = AsyncIOMotorClient(url, **mongo_client_kwargs(url))
+        db = client[name]
+        try:
+            await db.users.insert_many([
+                {"id": "folded", "full_name": "Fo Ld", "role": "rider", "barn_id": "b", "account_status": "active",
+                 "minor_status": "unknown"},
+                {"id": "noage", "full_name": "No Age", "role": "rider", "barn_id": "b", "account_status": "active"}])
+            await db.student_profiles.insert_one({"id": "sp-f", "barn_id": "b", "linked_user_id": "folded",
+                                                  "minor_status": "minor_13_to_17"})
+            for uid in ("folded", "noage"):
+                await notices.insert_one(db, {**_doc(uid, f"n-{uid}"), "barn_id": "b", "category": "billing"})
+            return sorted(r["user_id"] for r in await db.notifications.find({}, {"_id": 0}).to_list(20))
+        finally:
+            await client.drop_database(name)
+            client.close()
+
+    assert asyncio.run(run()) == ["noage"]

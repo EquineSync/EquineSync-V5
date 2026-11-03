@@ -155,6 +155,8 @@ async def repair(db, attempt, actor):
         in_app = {'status': 'created', 'notification_id': document['id']}
         if stored is None:
             from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            # Rows (and any guardian copies) are written in this session; the ids-free routing audit row is
+            # not, so a retried or aborted transaction can leave an extra one (fail-open, like every audit).
             written = await in_app_notices.insert_one(db, copy.deepcopy(document), session=session)
             in_app = _in_app_outcome(in_app_notices.outcome(written), document)
         elif any(stored.get(k) != document[k] for k in ('id', 'barn_id', 'user_id', 'event_id', 'invoice_notice_attempt')):
