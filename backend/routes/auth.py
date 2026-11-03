@@ -261,10 +261,15 @@ async def user_safe_with_context(db, user: dict) -> dict:
     for internal in ("home_role", "active_membership_id"):
         safe.pop(internal, None)
     if role in {"admin", "barn_owner"} and not safe.get("platform_role"):
-        progress = await db.onboarding_progress.find_one(
-            {"user_id": safe["id"]}, {"_id": 0, "completed": 1}
-        )
-        completed = bool(progress.get("completed")) if progress else False
+        # FF-05-R001: progress is per person and barn. Setup counts as complete for this barn when this person
+        # completed it here (a record from before, with no barn, still answers), or when this barn's setup was
+        # launched by anyone (only /onboarding/complete stamps completed_at; a joining member's row never does).
+        from core.onboarding_progress import find_progress
+        barn = resolve_barn_id(safe)
+        mine = await find_progress(db, safe["id"], barn, {"_id": 0, "completed": 1})
+        launched = None if (mine or {}).get("completed") else await db.onboarding_progress.find_one(
+            {"barn_id": barn, "completed": True, "completed_at": {"$nin": [None, ""]}}, {"_id": 0, "completed": 1})
+        completed = bool((mine or {}).get("completed") or launched)
         safe["onboarding_completed"] = completed
         safe["facility_setup_complete"] = completed
     # FF-04-R008: a rider account with no age is asked for its date of birth.

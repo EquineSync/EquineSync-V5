@@ -147,6 +147,7 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 pass
             out.append({
                 "user_id": p["user_id"],
+                "progress_barn_id": p.get("barn_id"),
                 "email": u["email"],
                 "full_name": u.get("full_name", ""),
                 "role": u.get("role"),
@@ -160,7 +161,16 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 "channel": "email",
                 "will_skip_reason": will_skip_reason,
             })
-        return out
+        # FF-05-R001: progress is per person and barn, but a person is nudged once: a person with any row in
+        # cooldown is skipped; otherwise their most stalled row speaks for them.
+        by_person: Dict[str, Dict[str, Any]] = {}
+        for c in out:
+            kept = by_person.get(c["user_id"])
+            if kept is None or (c["will_skip_reason"] and not kept["will_skip_reason"]) or (
+                    bool(c["will_skip_reason"]) == bool(kept["will_skip_reason"])
+                    and c["days_stalled"] > kept["days_stalled"]):
+                by_person[c["user_id"]] = c
+        return list(by_person.values())
 
     async def send_nudges(request: Optional[Request], inviter_name: str,
                            min_days: int = 3, cooldown_hours: int = 24,
@@ -221,6 +231,8 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 update_scope: Dict[str, Any] = {"user_id": c["user_id"]}
                 if barn_id is not None:
                     update_scope["barn_id"] = barn_id
+                else:
+                    update_scope["barn_id"] = c.get("progress_barn_id")  # FF-05-R001: the row that was nudged
                 await db.onboarding_progress.update_one(
                     update_scope,
                     {"$set": {"last_nudged_at": _iso(_now_utc())},

@@ -13,6 +13,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pymongo.errors import DuplicateKeyError
 from pydantic import BaseModel, EmailStr
 
 from core import horse_ledger_grants, leasee_grants
@@ -408,19 +409,23 @@ def build_router(
             )
 
             has_setup_role = inv["role"] in ("admin", "barn_manager")
-            if not await db.onboarding_progress.find_one({"user_id": accepted_user["id"]}, {"_id": 0, "id": 1}):
-                progress = {
-                    "user_id": accepted_user["id"],
-                    "barn_id": invite_barn,
-                    "steps": {s["id"]: "pending" for s in onboarding_steps},
-                    "current_step": onboarding_steps[0]["id"],
-                    "data": {},
-                    "completed": not has_setup_role,
-                    "auto_launch": has_setup_role,
-                    "created_at": _iso(_now_utc()),
-                    "updated_at": _iso(_now_utc()),
-                }
-                await db.onboarding_progress.insert_one(progress)
+            # FF-05-R001: progress is per person and barn; joining this barn starts this barn's.
+            # Made only when missing, in one step, so a second accept or a setup read alongside never collides.
+            try:
+                await db.onboarding_progress.update_one(
+                    {"user_id": accepted_user["id"], "barn_id": invite_barn},
+                    {"$setOnInsert": {
+                        "steps": {s["id"]: "pending" for s in onboarding_steps},
+                        "current_step": onboarding_steps[0]["id"],
+                        "data": {},
+                        "completed": not has_setup_role,
+                        "auto_launch": has_setup_role,
+                        "created_at": _iso(_now_utc()),
+                        "updated_at": _iso(_now_utc()),
+                    }},
+                    upsert=True)
+            except DuplicateKeyError:
+                pass
 
             from core.session_epochs import user_epoch
             source_epoch = user_epoch(accepted_user)
