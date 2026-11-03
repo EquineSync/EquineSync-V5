@@ -1674,13 +1674,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             for key in ("horse_id", "selected_recipient_ids", "recipient_context_version"):
                 payload.pop(key, None)
 
-            async def compose(db, user, doc, request, *, new_id):
-                # Lead ruling, 3 Nov: a named person who may not receive it (made up, ended, another barn's, a
-                # provider with no grant here) answers exactly as a guardian withheld by a protected report does
-                # (HLF-115): checked here, under the send command like the withheld case, with the same refusal.
-                if named and await pm.members_of_barn(db, named, resolve_barn_id(user)) != named:
-                    await pm.refuse_no_eligible(db, user, request, doc, doc.get("to_user_id"))
-                return await compose_message(db, user, doc, request, new_id=new_id)
+            compose = compose_message
+            if named:
+                async def compose(db, user, doc, request, *, new_id):
+                    # Lead ruling, 3 Nov: a named person who may not receive it (made up, ended, another barn's, a
+                    # provider with no grant here) answers exactly as a guardian withheld by a protected report does
+                    # (HLF-115): checked here, under the send command like the withheld case, with the same refusal.
+                    if await pm.members_of_barn(db, named, resolve_barn_id(user)) != named:
+                        await pm.refuse_no_eligible(db, user, request, doc, doc.get("to_user_id"))
+                    return await compose_message(db, user, doc, request, new_id=new_id)
         else:
             async def compose(db, user, doc, request, *, new_id):
                 from core.message_recipients import prepare_addressed_message
