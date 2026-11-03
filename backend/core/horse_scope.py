@@ -65,15 +65,23 @@ async def account_horse_read_filter(
     return query
 
 
-async def fenced_horse_ids(db, user: Optional[Dict[str, Any]]) -> List[str]:
-    """Ids of the horses in the caller's barn whose owner removed the caller."""
+async def fenced_horse_ids(db, user: Optional[Dict[str, Any]], barn_id: Optional[str] = None) -> List[str]:
+    """Ids of the horses in the caller's barn (or ``barn_id``, the facility a read resolved) whose owner removed the
+    caller."""
     user_id = (user or {}).get("id")
     if not user_id:
         return []
     rows = await db.horses.find(
-        {"barn_id": resolve_barn_id(user), REMOVED_FIELD: user_id}, {"_id": 0, "id": 1},
+        {"barn_id": barn_id or resolve_barn_id(user), REMOVED_FIELD: user_id}, {"_id": 0, "id": 1},
     ).to_list(1000)
     return [row["id"] for row in rows if row.get("id")]
+
+
+async def fence_clause(db, user: Optional[Dict[str, Any]], field: str, barn_id: Optional[str] = None) -> Dict[str, Any]:
+    """FD-27 for a barn-wide read of rows naming horses in ``field`` (a horse id or a list of them): leave out the
+    horses whose owner removed the reader. Empty for everyone else, so their query is unchanged."""
+    fenced = await fenced_horse_ids(db, user, barn_id)
+    return {field: {"$nin": fenced}} if fenced else {}
 
 
 async def care_read_filter(
