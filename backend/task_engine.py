@@ -770,7 +770,8 @@ class TaskEngine:
         if category_row and care_instruction_reviews.enabled() and not await self.db.task_completions.find_one(
                 {"task_id": task_id, "tenant_id": tenant_id, "client_completion_id": body.client_completion_id}, {"_id": 1}):
             await care_instruction_reviews.require_reviewed(self.db, user, resolve_barn_id(user),
-                                                            category_row.get("linked_horse_ids") or [], body.outcome)
+                                                            category_row.get("linked_horse_ids") or [], body.outcome,
+                                                            body.completed_at)
         if body.turnout_source_version is not None or (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import record
             return await record(self, task_id, body, user, tenant_id, review=turnout_review)
