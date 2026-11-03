@@ -140,3 +140,43 @@ def test_an_approved_ledger_request_asks_the_horses_workers_to_review_where_revi
     change = db.care_instruction_changes.find_one({"horse_id": "h_ace"})
     assert change["source"] == "turnout_request" and change["paths"] == ["turnout.turnout_group"]
     assert db.care_instruction_reviews.find_one({"worker_id": "groom_g"})["status"] == "open"
+
+
+# --- the turnout schedule: one source of truth, the horse record's ----------------------
+
+def test_the_ledger_shows_and_writes_the_horse_records_schedule_and_never_stores_its_own(client, db, monkeypatch):
+    monkeypatch.delenv("FACILITY_FEATURES", raising=False)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"turnout_schedule": "day"}})
+    view = client.get("/api/horse-ledger/h_ace", headers=h("mgr_m")).json()
+    assert view["turnout"]["structured"]["turnout_schedule"] == "day"
+    r = client.patch(PROFILE, headers=h("mgr_m"), json={"turnout": {"turnout_schedule": "night"}})
+    assert r.status_code == 200, r.text
+    assert db.horses.find_one({"id": "h_ace"})["turnout_schedule"] == "night"
+    stored = ledger(db)["turnout"]
+    assert "turnout_schedule" not in stored                       # never on the ledger
+    assert stored["turnout_group"] == "geldings" and stored["buddies"] == "Juno"   # the section was not cleared
+    assert client.get("/api/horse-ledger/h_ace", headers=h("owner_o")).json()["turnout"]["structured"]["turnout_schedule"] == "night"
+    # The horse page writes the same value the ledger shows.
+    assert client.patch("/api/horses/h_ace", headers=h("mgr_m"), json={"turnout_schedule": "day"}).status_code == 200
+    assert client.get("/api/horse-ledger/h_ace", headers=h("mgr_m")).json()["turnout"]["structured"]["turnout_schedule"] == "day"
+    bad = client.patch(PROFILE, headers=h("mgr_m"), json={"turnout": {"turnout_schedule": "evening"}})
+    assert bad.status_code == 422
+
+
+def test_a_care_plan_change_to_the_schedule_is_kept_in_its_history(client, db, monkeypatch):
+    monkeypatch.delenv("FACILITY_FEATURES", raising=False)
+    r = client.post(CHANGES, headers=h("mgr_m"), json={"reason": "Summer nights out", "sections": {"turnout": {"turnout_schedule": "night"}}})
+    assert r.status_code == 200, r.text
+    assert db.horses.find_one({"id": "h_ace"})["turnout_schedule"] == "night"
+    row = db.care_plan_changes.find_one({"id": r.json()["id"]})
+    assert row["sections"]["turnout"]["turnout_schedule"] == "night" and row["previous"]["turnout"]["turnout_schedule"] is None
+    assert "turnout.turnout_schedule" in row["changed_paths"]
+    assert "turnout_schedule" not in (ledger(db).get("turnout") or {})
+
+
+def test_with_c72_on_the_ledger_schedule_follows_the_horse_pages_rule(client, db, on):
+    withdraw_authority(client)
+    r = client.patch(PROFILE, headers=h("mgr_m"), json={"turnout": {"turnout_schedule": "night"}})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "owner_approval_required"
+    assert db.horses.find_one({"id": "h_ace"}).get("turnout_schedule") is None
+    assert client.patch("/api/horses/h_ace", headers=h("mgr_m"), json={"turnout_schedule": "night"}).status_code == 403   # same rule

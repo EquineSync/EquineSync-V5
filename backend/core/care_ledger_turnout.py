@@ -15,6 +15,12 @@ horse record's turnout fields (founder, Facilities session, 3 Nov 2026, 08:51Z a
   instructions where reviews are on (FF-08-R005).
 
 Off, nothing here runs and the ledger behaves as before.
+
+The turnout schedule (day or night) has one source of truth: the horse record's turnout_schedule (Facilities #992;
+lead, 3 Nov 2026). The ledger never stores it. Its turnout section shows the horse's value, and a ledger write of
+turnout.turnout_schedule is written to the horse record through turnout_plans.check_horse_record, which is the same
+rule, gate and owner notice as the horse page. The ledger's turnout.schedule entries (times, labels, paddocks)
+stay ledger detail.
 """
 from __future__ import annotations
 
@@ -111,6 +117,62 @@ async def _apply(db, barn_id: str, horse: Mapping[str, Any], field: str, base: A
     await cir.after_write(db, horse=dict(horse), actor={}, source="turnout_request", source_id=None,
                           paths=[path], reason=f"Approved turnout request: {LABELS[path]}")
     return True
+
+
+# --- the turnout schedule: the horse record's, never the ledger's ----------------------
+
+SCHEDULE_KEY = "turnout_schedule"
+SCHEDULES = ("day", "night")
+_MISSING = object()
+
+
+def clean_schedule(value: Any) -> Optional[str]:
+    if value in (None, ""):
+        return None
+    if value not in SCHEDULES:
+        raise HTTPException(422, "turnout_schedule is day or night.")
+    return value
+
+
+def split_schedule(updates: Dict[str, Dict[str, Any]]):
+    """Take turnout.turnout_schedule out of a ledger write: (the write without it, the value or _MISSING). A turnout
+    section left empty is dropped, so a section replace never clears the rest of the turnout section."""
+    turnout = updates.get("turnout")
+    if not isinstance(turnout, dict) or SCHEDULE_KEY not in turnout:
+        return updates, _MISSING
+    rest = {k: v for k, v in turnout.items() if k != SCHEDULE_KEY}
+    out = {s: b for s, b in updates.items() if s != "turnout"}
+    if rest:
+        out["turnout"] = rest
+    return out, clean_schedule(turnout[SCHEDULE_KEY])
+
+
+def schedule_given(value: Any) -> bool:
+    return value is not _MISSING
+
+
+async def check_schedule(db, user: Mapping[str, Any], horse: Mapping[str, Any], value: Any) -> bool:
+    """Before the write: refuse a schedule change this person may not make (the horse page's rule). True when the
+    write will change the horse's schedule."""
+    if not schedule_given(value) or value == horse.get(SCHEDULE_KEY):
+        return False
+    from core import turnout_plans
+    await turnout_plans.check_horse_record(db, dict(user), horse["barn_id"], dict(horse), {SCHEDULE_KEY: value})
+    return True
+
+
+async def write_schedule(db, horse: Mapping[str, Any], value: Any) -> None:
+    """After the ledger write: set the horse record's schedule (the one source of truth)."""
+    await db.horses.update_one({"id": horse["id"], "barn_id": horse["barn_id"]},
+                               {"$set": {SCHEDULE_KEY: value, "updated_at": datetime.now(timezone.utc).isoformat()}})
+
+
+def with_schedule(turnout: Optional[Mapping[str, Any]], horse: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The ledger's turnout section as read: its own fields plus the horse record's schedule."""
+    value = horse.get(SCHEDULE_KEY)
+    if value in (None, ""):
+        return dict(turnout) if isinstance(turnout, Mapping) else turnout
+    return {**(dict(turnout) if isinstance(turnout, Mapping) else {}), SCHEDULE_KEY: value}
 
 
 def register() -> None:
