@@ -142,11 +142,13 @@ const renderFeedingStructured = (s) => (
 
 // C72: a turnout group or stall the Care Ledger held before the horse record became their one source, kept by the
 // switch-on migration where it differed (or for a moved horse). The server sends it to barn management only, at the
-// horse's own barn, with C72 on; saving the field clears it.
-export const LedgerHadNote = ({ field, value }) => (value == null || value === "" ? null : (
-  <div className="pb-1.5 pl-[152px] text-[12px] text-equine-platinum/70" data-testid={`ledger-had-${field}`}>
+// barn it was made at, with C72 on, while it differs from the horse record; a save of that field clears it.
+const hasNote = (value) => value != null && value !== "";
+
+export const LedgerHadNote = ({ field, value }) => (!hasNote(value) ? null : (
+  <div className="pb-1.5 sm:pl-[152px] text-[12px] text-equine-platinum/70 break-words" data-testid={`ledger-had-${field}`}>
     Care Ledger had: <span className="text-equine-silver">{String(value)}</span>
-    <span className="block text-equine-platinum/55">The horse record holds this now. Saving this field clears the note.</span>
+    <span className="block text-equine-platinum/55">Kept from before the horse record held this field. It clears when the field is saved in the Care Ledger.</span>
   </div>
 ));
 
@@ -154,7 +156,7 @@ export const renderTurnoutStructured = (s) => (
   <>
     {s.pasture_paddock_assignment && <KV label="Paddock" value={s.pasture_paddock_assignment} />}
     {s.turnout_group && <KV label="Group" value={s.turnout_group} />}
-    {s.ledger_had?.turnout_group != null && !s.turnout_group && <KV label="Group" value={null} />}
+    {hasNote(s.ledger_had?.turnout_group) && !s.turnout_group && <KV label="Group" value={null} />}
     <LedgerHadNote field="turnout_group" value={s.ledger_had?.turnout_group} />
   </>
 );

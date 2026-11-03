@@ -1,37 +1,83 @@
-// C72: the "Care Ledger had" note. The server sends it only to barn management, at the horse's own barn, with C72 on;
-// the ledger shows it under the field it belongs to, and saying a save clears it.
+// C72: the "Care Ledger had" note. The server sends it only to barn management, at the barn it was made at, with C72
+// on, while it differs from the horse record; the ledger shows it under its field and never sends it back.
 import React from "react";
-import { render, screen } from "@testing-library/react";
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { role: "barn_manager" } }) }));
-jest.mock("../lib/api", () => ({ api: { post: jest.fn(), get: jest.fn() }, activeBarn: { get: () => "barn" }, fmtDateTime: (s) => s }));
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+if (!globalThis.crypto?.randomUUID) Object.defineProperty(globalThis, "crypto", { value: require("crypto").webcrypto, configurable: true });
+const mockExecute = jest.fn();
+let mockEditor;
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "mgr", barn_id: "barn", role: "barn_manager" } }) }));
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => "barn" } }));
 jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {} }));
-jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
-jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: () => ({}) }));
-import { renderStallStructured, renderTurnoutStructured } from "./CareLedgerTab";
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: () => {
+  if (!mockEditor) {
+    mockEditor = { disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {},
+      capture: () => () => true, guardLeave: (action) => action(), execute: (...a) => mockExecute(...a),
+      read: (...a) => require("../lib/api").api.get(...a) };
+  }
+  return mockEditor;
+} }));
+import { api } from "../lib/api";
+import CareLedgerTab, { renderStallStructured, renderTurnoutStructured } from "./CareLedgerTab";
 
-test("the stall shows the horse record's value and the old ledger value as a note", () => {
-  render(renderStallStructured({ stall_number: "B2", bedding_type: "straw", ledger_had: { stall_number: "A1" } }));
-  expect(screen.getByText("B2")).toBeInTheDocument();
+// A moved horse: neither field set on the horse record yet, both old values kept as notes for management to decide.
+const MOVED = {
+  horse: { id: "h1", name: "Comet" }, view: "staff", profile: {}, daily_checks: [], alerts: [], history: [],
+  turnout: { structured: { pasture_paddock_assignment: "North", ledger_had: { turnout_group: "geldings" } } },
+  stall_bedding: { structured: { ledger_had: { stall_number: "A1" } } },
+};
+const show = (data) => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/horse-ledger/h1" ? data : { items: [] } }));
+  return render(<MemoryRouter><CareLedgerTab horseId="h1" /></MemoryRouter>);
+};
+const rowOf = (label) => screen.getAllByText(label).map((el) => el.parentElement);
+const follows = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+beforeEach(() => { jest.clearAllMocks(); mockExecute.mockResolvedValue(true); });
+
+test("the page shows both notes for a moved horse, each under its empty field", async () => {
+  show(MOVED);
+  const stallNote = await screen.findByTestId("ledger-had-stall_number");
+  expect(stallNote).toHaveTextContent("Care Ledger had: A1");
+  expect(stallNote).toHaveTextContent("It clears when the field is saved in the Care Ledger.");
+  const [stallRow] = rowOf("Stall");
+  expect(stallRow).toHaveTextContent("—");
+  expect(follows(stallRow, stallNote)).toBe(true);
+  const groupNote = screen.getByTestId("ledger-had-turnout_group");
+  expect(groupNote).toHaveTextContent("Care Ledger had: geldings");
+  const [groupRow] = rowOf("Group");
+  expect(groupRow).toHaveTextContent("—");
+  expect(follows(groupRow, groupNote)).toBe(true);
+});
+
+test("saving the stall drawer never sends the note back", async () => {
+  show({ ...MOVED, stall_bedding: { structured: { bedding_type: "shavings", ledger_had: { stall_number: "A1" } } } });
+  fireEvent.click(await screen.findByTestId("horse-ledger-edit-stall_bedding"));
+  fireEvent.change(screen.getByTestId("horse-ledger-stall_bedding-field-bedding_type"), { target: { value: "straw" } });
+  fireEvent.click(screen.getByTestId("horse-ledger-drawer-save"));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalled());
+  const [, data] = mockExecute.mock.calls[0];
+  expect(data.stall_bedding.bedding_type).toBe("straw");
+  expect(JSON.stringify(data)).not.toContain("ledger_had");
+});
+
+test("the stall rows are as before, with the note between Stall and Bedding", () => {
+  render(renderStallStructured({ stall_number: "B2", bedding_type: "straw", bedding_depth_preference: "deep",
+                                 banked_bedding_required: true, ledger_had: { stall_number: "A1" } }));
+  expect(rowOf("Stall")[0]).toHaveTextContent("B2");
+  expect(rowOf("Bedding type")[0]).toHaveTextContent("straw");
+  expect(rowOf("Depth")[0]).toHaveTextContent("deep");
+  expect(rowOf("Banked")[0]).toHaveTextContent("Required");
   const note = screen.getByTestId("ledger-had-stall_number");
-  expect(note).toHaveTextContent("Care Ledger had: A1");
-  expect(note).toHaveTextContent("Saving this field clears the note.");
+  expect(follows(rowOf("Stall")[0], note) && follows(note, rowOf("Bedding type")[0])).toBe(true);
 });
 
-test("a moved horse's group the barn has not set yet shows an empty group with the note beneath", () => {
-  render(renderTurnoutStructured({ pasture_paddock_assignment: "North", ledger_had: { turnout_group: "geldings" } }));
-  expect(screen.getByText("Group")).toBeInTheDocument();
-  expect(screen.getByTestId("ledger-had-turnout_group")).toHaveTextContent("Care Ledger had: geldings");
-});
-
-test("no note, no note line; a group without a note shows once", () => {
-  render(<>{renderStallStructured({ stall_number: "B2" })}{renderTurnoutStructured({ turnout_group: "mares" })}</>);
-  expect(screen.queryByTestId("ledger-had-stall_number")).toBeNull();
-  expect(screen.queryByTestId("ledger-had-turnout_group")).toBeNull();
-  expect(screen.getAllByText("Group")).toHaveLength(1);
-});
-
-test("a note for another field is not shown here", () => {
-  render(renderTurnoutStructured({ turnout_group: "mares", ledger_had: { stall_number: "A1" } }));
-  expect(screen.queryByTestId("ledger-had-turnout_group")).toBeNull();
+test("no note, no note line; a group shows once; a note for another field or an empty one is not shown", () => {
+  render(<>
+    {renderStallStructured({ stall_number: "B2" })}
+    {renderTurnoutStructured({ turnout_group: "mares", ledger_had: { stall_number: "A1" } })}
+    {renderTurnoutStructured({ ledger_had: { turnout_group: "" } })}
+  </>);
   expect(screen.queryByText(/Care Ledger had/)).toBeNull();
+  expect(screen.getAllByText("Group")).toHaveLength(1);
+  expect(rowOf("Banked")[0]).toHaveTextContent("—");
 });

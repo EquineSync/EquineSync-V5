@@ -45,6 +45,7 @@ LABELS: Mapping[str, str] = {
     PADDOCK: "turnout location", SLOT_PADDOCKS: "turnout paddock",
 }
 LEDGER_HAD = "ledger_had"   # the read-only note on a field whose old ledger copy differs from the horse record
+NOTE_BARN = "_barn_id"      # inside the note: the barn it was made at (a move never carries it to the next barn)
 _registered = False
 
 
@@ -170,6 +171,21 @@ async def write_horse_fields(db, horse: Mapping[str, Any], changes: Mapping[str,
         await db.horse_care_profiles.update_one({"horse_id": horse["id"]}, {"$unset": {p: "" for p in paths + notes}})
 
 
+def carry_notes(written: Dict[str, Any], existing: Optional[Mapping[str, Any]], taken: Mapping[str, Any]) -> Dict[str, Any]:
+    """A section saved whole replaces the stored one; keep its "Care Ledger had" note, less the fields the save sent
+    (a save of the field clears its note; a save of another field in the section does not). On or off: with C72 off
+    nothing is taken and the note waits, unseen, for C72."""
+    out = dict(written)
+    for section, body in written.items():
+        note = ((existing or {}).get(section) or {}).get(LEDGER_HAD) if isinstance((existing or {}).get(section), Mapping) else None
+        if not isinstance(body, Mapping) or not isinstance(note, Mapping):
+            continue
+        keep = {k: v for k, v in note.items() if k == NOTE_BARN or HORSE_FIELDS.get(f"{section}.{k}") not in taken}
+        if set(keep) - {NOTE_BARN}:
+            out[section] = {**body, LEDGER_HAD: keep}
+    return out
+
+
 async def send_notices(db) -> None:
     if enabled():
         from core import turnout_approvals
@@ -201,8 +217,10 @@ def project(section: str, body: Any, horse: Mapping[str, Any], show_had: bool = 
         else:
             out[key] = canonical
     note = out.pop(LEDGER_HAD, None)
-    had = {k: v for k, v in note.items() if k in mine and not _blank(v)} if isinstance(note, Mapping) else {}
-    if had and show_had and _same_barn(horse, ledger_barn_id):
+    note = note if isinstance(note, Mapping) else {}
+    # Shown only at the barn the note was made at, and only while it says something the horse record does not.
+    had = {k: v for k, v in note.items() if k in mine and not _blank(v) and v != horse.get(mine[k])}
+    if had and show_had and _same_barn(horse, ledger_barn_id) and note.get(NOTE_BARN) == horse.get("barn_id"):
         out[LEDGER_HAD] = had
     if out:
         return out
@@ -459,7 +477,8 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
             change: Dict[str, Any] = {"$unset": {path: ""}}
             # Finishing a stopped take over a copy saved since: the horse keeps what was taken, the newer copy is noted.
             if kind in ("noted", "moved_noted", "dealt_with_before") or (finishing and value != row.get("value")):
-                change["$set"] = {f"{section}.{LEDGER_HAD}.{key}": stored}
+                change["$set"] = {f"{section}.{LEDGER_HAD}.{key}": stored,
+                                  f"{section}.{LEDGER_HAD}.{NOTE_BARN}": horse["barn_id"]}
             done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], path: stored}, change)
             counts[kind if done.matched_count else
                    "copy_changed_after_take" if kind == "taken" else "changed_since_read"] += 1

@@ -59,6 +59,12 @@ def horse(db):
     return db.horses.find_one({"id": "h_ace"}, {"_id": 0})
 
 
+def note(db, section):
+    """The stored "Care Ledger had" note without its barn stamp."""
+    stored = (ledger(db).get(section) or {}).get("ledger_had") or {}
+    return {k: v for k, v in stored.items() if k != clt.NOTE_BARN}
+
+
 def view(client, user="mgr_m"):
     return client.get("/api/horse-ledger/h_ace", headers=h(user)).json()
 
@@ -262,7 +268,8 @@ def test_blank_takes_the_copy_differing_keeps_a_note_and_the_owner_is_told_once(
     assert counts["taken"] == 1 and counts["noted"] == 1 and counts["horses_told"] == 1
     assert horse(db)["stall"] == "A1" and horse(db)["turnout_group"] == "mares" and horse(db)["profile_version"] == 1
     assert "stall_number" not in ledger(db)["stall_bedding"] and "turnout_group" not in ledger(db)["turnout"]
-    assert ledger(db)["turnout"]["ledger_had"] == {"turnout_group": "geldings"}
+    assert note(db, "turnout") == {"turnout_group": "geldings"}
+    assert ledger(db)["turnout"]["ledger_had"][clt.NOTE_BARN] == BARN   # made at, and shown only at, this barn
     assert [a["field_paths"] for a in take_audits(db)] == [["stall_bedding.stall_number"]]
     told = owner_notices(db)
     assert len(told) == 1 and "stall shown in its Care Ledger is now kept" in told[0]["summary"]
@@ -291,8 +298,8 @@ def test_a_moved_horses_copy_is_never_taken_but_kept_as_a_note_for_barn_manageme
     counts = migrate(client)
     assert counts["moved_noted"] == 2 and counts["taken"] == 0 and counts["horses_told"] == 0
     assert horse(db).get("stall") is None and horse(db)["turnout_group"] == "mares" and notices(db) == []
-    assert ledger(db)["stall_bedding"]["ledger_had"] == {"stall_number": "A1"}
-    assert ledger(db)["turnout"]["ledger_had"] == {"turnout_group": "geldings"}
+    assert note(db, "stall_bedding") == {"stall_number": "A1"}
+    assert note(db, "turnout") == {"turnout_group": "geldings"}
     shown = view(client)
     assert shown["stall_bedding"]["structured"]["ledger_had"] == {"stall_number": "A1"}   # for management to decide
     assert "stall_number" not in shown["stall_bedding"]["structured"]
@@ -337,7 +344,7 @@ def test_a_horse_field_set_meanwhile_is_left_alone_and_never_taken_later(client,
     again = migrate(client)
     assert again["dealt_with_before"] == 1 and again["taken"] == 0 and horse(db)["stall"] is None
     assert "stall_number" not in ledger(db)["stall_bedding"]
-    assert ledger(db)["stall_bedding"]["ledger_had"] == {"stall_number": "A1"}   # kept for management, never taken
+    assert note(db, "stall_bedding") == {"stall_number": "A1"}   # kept for management, never taken
 
 
 def test_a_run_that_stops_after_the_horse_write_is_finished_by_the_next(client, db, on, monkeypatch):
@@ -416,7 +423,7 @@ def test_finishing_a_stopped_take_keeps_a_copy_saved_since_as_the_note(client, d
     db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$set": {"stall_bedding.stall_number": "B7"}})   # saved since
     counts = migrate(client)
     assert counts["taken"] == 1 and horse(db)["stall"] == "A1" and len(take_audits(db)) == 1
-    assert ledger(db)["stall_bedding"]["ledger_had"] == {"stall_number": "B7"}
+    assert note(db, "stall_bedding") == {"stall_number": "B7"}
 
 
 def test_a_stopped_take_is_finished_even_once_its_ledger_copy_is_gone(client, db, on, monkeypatch):
@@ -464,7 +471,7 @@ def test_a_clear_made_after_a_stopped_take_stands(client, db, on):
     db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": None, "profile_version": 1}})
     counts = migrate(client)
     assert counts["taken"] == 0 and counts["dealt_with_before"] == 1 and horse(db)["stall"] is None
-    assert ledger(db)["stall_bedding"]["ledger_had"] == {"stall_number": "A1"} and owner_notices(db) == []
+    assert note(db, "stall_bedding") == {"stall_number": "A1"} and owner_notices(db) == []
     assert db[clt.JOURNAL].find_one({"path": "stall_bedding.stall_number"})["state"] == "dealt_with_before"
 
 
@@ -486,7 +493,7 @@ def test_a_copy_changed_between_the_take_and_its_drop_is_counted_and_left(client
     assert counts["taken"] == 1 and counts["copy_changed_after_take"] == 1 and horse(db)["stall"] == "A1"
     monkeypatch.setattr(clt, "_record_take", real)
     again = migrate(client)
-    assert again["noted"] == 1 and ledger(db)["stall_bedding"]["ledger_had"] == {"stall_number": "B7"}
+    assert again["noted"] == 1 and note(db, "stall_bedding") == {"stall_number": "B7"}
 
 
 def test_after_the_migration_a_cleared_horse_field_never_takes_a_leftover_copy(client, db, on):
@@ -630,3 +637,56 @@ def test_the_script_dry_runs_end_to_end_printing_counts_only(db):
     assert ledger(db)["stall_bedding"]["stall_number"] == "A1"   # nothing written
     refused = run("--environment", "local", "--database", "someone_elses_db", "--apply")
     assert refused.returncode == 3 and "REFUSED" in refused.stdout and url not in refused.stdout + refused.stderr
+
+
+# --- the note screen (#1016 review, 3 Nov): what clears a note, and where it shows -------------------------
+
+def test_a_save_of_another_field_in_the_section_keeps_the_note_a_save_of_the_field_clears_it(client, db, on):
+    migrate(client)   # group noted ("geldings"), stall taken
+    r = client.patch(PROFILE, headers=h("mgr_m"), json={"turnout": {"pasture_paddock_assignment": "South", "schedule": SLOT}})
+    assert r.status_code == 200, r.text   # the drawer leaves an unchanged group out when the horse record has none
+    assert view(client)["turnout"]["structured"]["ledger_had"] == {"turnout_group": "geldings"}
+    assert ledger(db)["turnout"]["pasture_paddock_assignment"] == "South"
+    r = client.patch(PROFILE, headers=h("mgr_m"), json=turnout(turnout_group="pairs"))
+    assert r.status_code == 200, r.text
+    assert "ledger_had" not in view(client)["turnout"]["structured"]
+
+
+def test_a_moved_horses_stall_note_survives_a_bedding_only_save(client, db, on):
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"moved_at": "2026-10-01T00:00:00+00:00", "moved_from_barn_id": "b0"}})
+    migrate(client)
+    r = client.patch(PROFILE, headers=h("mgr_m"), json={"stall_bedding": {"bedding_type": "straw"}})
+    assert r.status_code == 200, r.text
+    assert view(client)["stall_bedding"]["structured"]["ledger_had"] == {"stall_number": "A1"}
+
+
+def test_with_c72_off_a_section_save_keeps_the_note_for_when_c72_is_on(client, db, on, monkeypatch):
+    migrate(client)
+    monkeypatch.delenv("FACILITY_FEATURES", raising=False)
+    r = client.patch(PROFILE, headers=h("mgr_m"), json={"turnout": {"pasture_paddock_assignment": "South"}})
+    assert r.status_code == 200, r.text
+    assert "ledger_had" not in view(client)["turnout"]["structured"]   # never shown with C72 off
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans,trainer_authority")
+    assert view(client)["turnout"]["structured"]["ledger_had"] == {"turnout_group": "geldings"}
+
+
+def test_a_note_equal_to_the_horse_record_or_made_at_another_barn_is_not_shown():
+    import os
+    os.environ["FACILITY_FEATURES"] = "turnout_plans,trainer_authority"
+    try:
+        note = {"turnout_group": "geldings", clt.NOTE_BARN: "barn_a"}
+        here = {"id": "h", "barn_id": "barn_a", "turnout_group": "mares"}
+        shown = clt.project("turnout", {"ledger_had": note}, here, show_had=True, ledger_barn_id="barn_a")
+        assert shown["ledger_had"] == {"turnout_group": "geldings"}   # the barn stamp is never shown
+        same = clt.project("turnout", {"ledger_had": note}, {**here, "turnout_group": "geldings"}, show_had=True,
+                           ledger_barn_id="barn_a")
+        assert "ledger_had" not in same   # the horse page set the same value: nothing to say
+        # Moved to barn_b, whose save stamped the ledger with barn_b: barn_a's note stays out of sight.
+        moved = clt.project("turnout", {"ledger_had": note}, {**here, "barn_id": "barn_b", "turnout_group": None},
+                            show_had=True, ledger_barn_id="barn_b")
+        assert not (moved or {}).get("ledger_had")
+        unstamped = clt.project("turnout", {"ledger_had": {"turnout_group": "geldings"}}, here, show_had=True,
+                                ledger_barn_id="barn_a")
+        assert "ledger_had" not in unstamped
+    finally:
+        os.environ.pop("FACILITY_FEATURES", None)

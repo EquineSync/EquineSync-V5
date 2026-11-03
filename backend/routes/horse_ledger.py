@@ -368,7 +368,9 @@ def _build_turnout(horse: Dict[str, Any], profile: Optional[Dict[str, Any]],
     # With C72 on the turnout group and time are the horse record's; the ledger shows them, never stores them.
     from core.care_ledger_turnout import project
     structured = project("turnout", (profile or {}).get("turnout"), horse, show_had, (profile or {}).get("barn_id"))
-    legacy_group = horse.get("turnout_group")
+    # With C72 on the structured group is the horse record's own value, so the legacy line would repeat it.
+    from core.care_ledger_turnout import enabled as c72_on
+    legacy_group = None if c72_on() else horse.get("turnout_group")
     envelope = _legacy_envelope(structured, legacy_group)
     if envelope is None:
         return None
@@ -1263,7 +1265,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         updates, taken = care_ledger_turnout.split_horse_fields(updates)
         changed_paths = [p for p in changed_paths if p not in care_ledger_turnout.HORSE_FIELDS or not taken]
         existing = None
-        if plan_only or cir.enabled() or care_ledger_turnout.enabled():
+        # The ledger as stored: for a plan-only writer, reviews and C72, and for a turnout or stall section whose
+        # "Care Ledger had" note a whole-section save must keep (C72 on or off).
+        if plan_only or cir.enabled() or care_ledger_turnout.enabled() or {"turnout", "stall_bedding"} & set(updates):
             existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
         horse_changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
         if plan_only:
@@ -1271,6 +1275,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # A section is replaced whole by its editor; a plan-only writer sets just the plan fields it sent, so the
         # rest of the section (written by barn management) stays as it was.
         written = _field_sets(updates, existing) if plan_only else updates
+        if not plan_only and existing:   # C72: a section saved whole keeps its "Care Ledger had" note for unsent fields
+            written = care_ledger_turnout.carry_notes(written, existing, taken)
         # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
         await care_ledger_turnout.gate_save(db, user, horse, existing, cir.profile_after(existing, written), horse_changes)
         now_iso = datetime.now(timezone.utc).isoformat()
