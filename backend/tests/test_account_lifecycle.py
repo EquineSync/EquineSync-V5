@@ -134,6 +134,7 @@ class _FakeDB:
         self.account_memberships = _Collection([])
         self.owner_tack_items = _Collection([])
         self.recurring_orders = _Collection([])
+        self.safeguarding_reports = _Collection([])   # C48: the export hides a case's rows from its parties
 
     def __getitem__(self, name):
         return getattr(self, name)
