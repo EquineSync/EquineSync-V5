@@ -34,7 +34,7 @@ def _clock():
 
 
 def matches(row, query):
-    """The shared matcher plus the range operators the day plan queries use."""
+    """The shared matcher plus the range operators and the array match the day plan queries use."""
     plain = {}
     for key, value in query.items():
         if isinstance(value, dict) and set(value) & {"$lt", "$gte"}:
@@ -44,6 +44,9 @@ def matches(row, query):
                 return False
             if rest:
                 plain[key] = rest
+        elif not isinstance(value, (dict, list)) and isinstance(care_tests.field(row, key), list):
+            if value not in care_tests.field(row, key):   # Mongo: a scalar matches an array holding it
+                return False
         else:
             plain[key] = value
     return care_tests.matches(row, plain)
@@ -257,6 +260,16 @@ def test_a_barn_owner_gets_the_care_lists_their_care_routes_now_admit(on):
     _, _, client = setup("barn_owner")
     ids = [s["id"] for s in client.get(ROOT + "/context").json()["sources"]]
     assert ids == ["task:t-over", "task:t-early", "task:t-late", "miss:m1", "stall_rest:s1", "handoff:hand1"]
+
+
+def test_a_removed_custodian_gets_nothing_about_that_horse(on):
+    # FD-27 (lead, 3 Nov 2026): the owner removed the reader from Juniper (h1); every task, miss and stall-rest order
+    # here names h1, so only the handoff is left, and a task naming no horse still shows.
+    db, _, client = setup()
+    db.horses.rows[0]["removed_custodian_user_ids"] = ["reader"]
+    db.tasks.rows.append(task("t-yard", TODAY, "10", title="Sweep the yard", linked_horse_ids=[]))
+    ids = [s["id"] for s in client.get(ROOT + "/context").json()["sources"]]
+    assert ids == ["task:t-yard", "handoff:hand1"]
 
 
 def test_a_groom_sees_only_tasks_assigned_to_them(on):

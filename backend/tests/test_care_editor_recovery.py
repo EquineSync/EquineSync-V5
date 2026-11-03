@@ -256,3 +256,22 @@ def test_a_barn_owner_acknowledges_a_miss_and_starts_and_ends_stall_rest_through
         assert (await db.horses.find_one({'id': 'horse'}))['status'] == 'active'
         assert await db.stall_rest_orders.count_documents({'horse_id': 'horse', 'ended_at': {'$ne': None}}) == 1
     run_db(check)
+
+
+def test_a_removed_custodian_cannot_open_or_acknowledge_a_miss_on_that_horse_through_the_editor(_require_mongo):
+    """FD-27 (lead, 3 Nov 2026): the miss editor refuses a custodian the horse's owner removed, as the route does."""
+    async def check(db):
+        await seed(db)
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'removed_custodian_user_ids': ['manager']}})
+        await db.care_misses.update_one({'id': 'miss'}, {'$set': {'horse_ids': ['horse']}})
+        user = {'id': 'manager', 'barn_id': 'barn', 'role': 'barn_manager'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(db, user)), base_url='http://test') as client:
+            source = await client.get('/editor-sources/care_editor_miss', params={'subject_id': 'miss'})
+            assert source.status_code == 404, source.text
+            body = {'request_id': 'fd27-miss', 'context': {'subject_id': 'miss', 'record_id': None,
+                    'source_version': registry.SOURCE_VERSION}, 'base_version': 'x',
+                    'data': {'reason': 'weather', 'action_taken': 'kept inside'}}
+            response = await client.post('/editor-commands/care_editor_miss/acknowledge', json=body)
+            assert response.status_code == 404, response.text
+        assert (await db.care_misses.find_one({'id': 'miss'})).get('acknowledged_at') is None
+    run_db(check)
