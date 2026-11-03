@@ -110,7 +110,8 @@ async def email_audience(db, doc: Dict[str, Any], audience: List[str], *, author
     guardians = set()
     for gid in candidates:
         guardian = await db.users.find_one({"id": gid}, {"_id": 0})
-        if guardian and doc.get("horse_id") in await guardian_horses(db, guardian, care=care):
+        wards = (await guardian_horses(db, guardian, care=care)).get(doc.get("horse_id"), []) if guardian else []
+        if any(uid in hidden for uid, _name in wards):   # the app shows it to them for one of the hidden minors
             guardians.add(gid)
     return sorted((set(audience) - hidden) | guardians)
 

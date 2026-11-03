@@ -207,3 +207,26 @@ def test_the_daily_pass_does_not_depend_on_how_a_link_spells_its_scope(monkeypat
         await owner_digest.run_daily_digest_pass(db, mailer=None)
         assert "mom" in asked
     _run(check)
+
+
+def test_a_guardian_is_told_only_for_a_hidden_minor_they_stand_for(monkeypatch):
+    """Re-check: mom's link to the hidden reader does not stand (restricted); her standing ward co-owns the horse but
+    is not in this training update's audience, so the app does not show her the update and she is not told."""
+    monkeypatch.setattr(oue, "TRAINING_UPDATES_AVAILABLE", True)
+    from core import training_features
+    monkeypatch.setattr(training_features, "enabled", lambda *_a, **_k: True)
+
+    async def check(db):
+        await db.guardian_links.update_one({"id": "gl-mom"}, {"$set": {"restricted_scopes": ["COMMUNICATION"]}})
+        await db.users.insert_one({"id": "sib", "barn_id": BARN, "email": "sib@example.test", "account_status": "active",
+                                   "role_status": "active", "role": "horse_owner", "full_name": "Sam Rider",
+                                   "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["adult", "sib"]}})
+        await db.student_profiles.insert_one({"id": "sp-sib", "barn_id": BARN, "user_id": "sib", "birthdate": "2012-05-01",
+                                              "minor_status": "minor_13_to_17"})
+        await db.guardian_links.insert_one({"id": "gl-sib", "barn_id": BARN, "student_profile_id": "sp-sib",
+                                            "guardian_user_id": "mom", "status": "active", "version": 1,
+                                            "authority_scopes": ["COMMUNICATION"]})
+        audience = await oue.training_update_audience(db, _training("t-mgr", "mgr", author_may_reach_minors=False))
+        assert "mom" not in audience and "kid" not in audience
+    _run(check)
