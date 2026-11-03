@@ -103,6 +103,9 @@ def test_a_minor_books_on_the_guardians_lease_and_shares_its_limit(_require_mong
     async def check(db):
         await _seed(db)   # 2 rides in any 7 days, 24 hours' notice
         await _minor(db, monkeypatch)
+        # Before booking anything, the minor reads the list and may plan (the panel shows its form).
+        first = (await _call(db, KID, "GET", "/horses/h-bella/planned-rides")).json()
+        assert first["can_plan"] is True and first["count"] == 0
         mine = await _call(db, KID, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(48)})
         assert mine.status_code == 200, mine.text
         assert (await db[planned_rides.COLLECTION].find_one({"id": mine.json()["ride"]["id"]}))["lessee_user_id"] == "lessee-1"

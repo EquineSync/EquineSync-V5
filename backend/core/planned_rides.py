@@ -100,6 +100,16 @@ async def _lessee_lease(db, horse: Dict[str, Any], rider: Dict[str, Any]) -> Dic
     return next((r for r in covering if r.get("lease_terms_v2")), covering[0])
 
 
+async def may_plan(db, horse: Dict[str, Any], user: Dict[str, Any]) -> bool:
+    """Whether this person books rides on the horse for themselves: its lessee, or a minor a lease covers (C80)."""
+    me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or user
+    try:
+        await _lessee_lease(db, horse, me)
+    except HTTPException:
+        return False
+    return True
+
+
 async def _owner_notice(db, horse: Dict[str, Any], *, event: str, title: str, summary: str, ride_id: str) -> None:
     from core.horse_documents import owner_user_ids
     await _notice_to(db, horse, owner_user_ids(horse), event=event, title=title, summary=summary, ride_id=ride_id)
