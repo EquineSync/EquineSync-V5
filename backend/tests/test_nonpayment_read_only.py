@@ -3,6 +3,8 @@ or edits; reads and exports stay), replacing the day-60 block entirely. Emails a
 are unchanged. Behind FINANCE_FEATURES=nonpayment_read_only; with it off, dunning is exactly as before.
 """
 import asyncio
+
+import pytest
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
@@ -22,12 +24,14 @@ class _Missing(Exception):
 
 class _Stripe:
     """Stripe as dunning reads and writes it: a subscription's invoices (listed two to a page, so the
-    paging is exercised), invoice items and invoices. ``unreadable`` makes every read fail."""
+    paging is exercised), invoice items and invoices, and Checkout sessions (retrieve, expire).
+    ``unreadable`` makes every read fail; ``fail_delete`` makes an item delete fail."""
 
     PAGE = 2
 
     def __init__(self, calls):
         self.calls, self.invoice_facts, self.item_facts, self.unreadable = calls, {}, {}, False
+        self.session_facts, self.fail_delete, self.items_made = {}, False, 0
         self.v1 = self
         stripe = self
 
@@ -42,8 +46,17 @@ class _Stripe:
         class Items:
             def create(self, params):
                 stripe.calls.append({"kind": "invoice_item", "params": params})
-                stripe.item_facts["ii_test_1"] = {"id": "ii_test_1", "invoice": None}
-                return {"id": "ii_test_1", "amount": params.get("amount")}
+                stripe.items_made += 1
+                item_id = f"ii_test_{stripe.items_made}"
+                stripe.item_facts[item_id] = {"id": item_id, "invoice": None}
+                return {"id": item_id, "amount": params.get("amount")}
+
+            def delete(self, item_id):
+                stripe.calls.append({"kind": "delete_item", "item": item_id})
+                if stripe.fail_delete:
+                    raise ConnectionError("Stripe unreachable")
+                del stripe.item_facts[item_id]
+                return {"id": item_id, "deleted": True}
 
             def retrieve(self, item_id):
                 stripe._read()
@@ -51,7 +64,20 @@ class _Stripe:
                     raise _Missing(item_id)
                 return dict(stripe.item_facts[item_id])
 
+        class Sessions:
+            def retrieve(self, session_id):
+                stripe._read()
+                return dict(stripe.session_facts[session_id])
+
+            def expire(self, session_id):
+                stripe.calls.append({"kind": "expire_session", "session": session_id})
+                if stripe.session_facts[session_id]["status"] != "open":
+                    raise ValueError("only an open session can be expired")
+                stripe.session_facts[session_id]["status"] = "expired"
+                return dict(stripe.session_facts[session_id])
+
         self.invoices, self.invoice_items = Invoices(), Items()
+        self.checkout = type("Checkout", (), {"sessions": Sessions()})()
 
     def _read(self):
         if self.unreadable:
@@ -1159,6 +1185,268 @@ def test_no_restored_email_while_an_old_debt_keeps_the_barn_restricted(monkeypat
     _paid(db, "sub_dunning_1")
     _paid(db, "sub_new", fee)
     assert "dunning_restored" in db.subscriptions.rows[1]["pending_emails"]
+
+
+def _owing_with_pending_fee(monkeypatch, calls=None):
+    """A barn restricted at day 61, its plan cancelled owing with the $50 fee pending; re-subscribed."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch, calls)
+    db = _held()
+    fee = _restricted_with_fee(db)
+    _at(db, 62, "canceled")
+    return db, fee
+
+
+def _claim(db):
+    return asyncio.run(dunning.claim_checkout_fee(db, "barn-dunning-1", client=_stripe()))
+
+
+def _session(session_id, status="open", payment_status="unpaid"):
+    _stripe().session_facts[session_id] = {"id": session_id, "status": status, "payment_status": payment_status}
+
+
+def _marker(db):
+    return db.subscriptions.rows[0].get("dunning_fee_checkout_session_id")
+
+
+def test_the_fee_moves_onto_the_re_subscribe_checkout(monkeypatch):
+    """Founder decision 3 Nov: with an old debt ended owing and its fee pending, the re-subscribe Checkout
+    carries a one-time $50 line, the pending item is deleted first, and the old subscription is named in the
+    metadata. Until that session is paid the fee is owed: the deleted item never reads as forgiven."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    assert claim["line_item"] == {"price_data": {"currency": "usd", "unit_amount": dunning.REINSTATEMENT_FEE_CENTS,
+                                                 "product_data": {"name": "EquineSync reinstatement fee"}},
+                                  "quantity": 1}
+    assert claim["metadata"] == {"dunning_fee_for": "sub_dunning_1"}
+    assert fee not in _stripe().item_facts  # deleted before the session
+    asyncio.run(dunning.attach_checkout_fee(db, claim, "cs_1"))
+    _session("cs_1")
+    assert _marker(db) == "cs_1"
+    _paid(db, "sub_dunning_1")  # the old balance alone
+    asyncio.run(dunning.run_dunning_tick(db))
+    assert db.barns.rows[0]["dunning_restricted"] is True
+
+
+def test_no_fee_line_without_a_pending_fee(monkeypatch):
+    """A re-subscribe with no ended-owing debt, a fee never billed, a fee already paid, or a fee item already
+    on an invoice adds nothing."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)  # past due but not cancelled: no ended-owing debt
+    assert _claim(db) is None
+    for shape in ("paid", "on_invoice", "never_billed"):
+        db, fee = _owing_with_pending_fee(monkeypatch)
+        if shape == "paid":
+            db.subscriptions.rows[0]["dunning_fee_paid_at"] = START.isoformat()
+        elif shape == "on_invoice":
+            _stripe().item_facts[fee]["invoice"] = "in_renewal"
+        else:
+            db.subscriptions.rows[0].pop("dunning_fee_invoice_item_id")
+        assert _claim(db) is None, shape
+        assert _marker(db) is None, shape
+        assert not [c for c in _stripe().calls if c["kind"] == "delete_item"], shape
+
+
+def test_a_failed_delete_adds_no_line(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _stripe().fail_delete = True
+    with pytest.raises(dunning.CheckoutFeeUnavailable):
+        _claim(db)
+    assert _marker(db) is None and fee in _stripe().item_facts  # released, the fee still pending
+
+
+def test_concurrent_checkouts_carry_the_fee_once(monkeypatch):
+    """A claim is a compare-and-set: a second checkout racing the first gets no line. A later checkout,
+    the first session still open (abandoned), expires it before taking the line over."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    first = _claim(db)
+    assert first and _claim(db) is None  # racing: the claim is held
+    asyncio.run(dunning.attach_checkout_fee(db, first, "cs_1"))
+    _session("cs_1")
+    later = _claim(db)
+    assert later["previous"] == "cs_1" and later["deleted_item"] is None
+    assert _stripe().session_facts["cs_1"]["status"] == "expired"  # it can no longer be paid
+    assert [c["kind"] for c in _stripe().calls].count("delete_item") == 1
+
+
+def test_a_racing_claim_that_read_the_row_first_gets_nothing(monkeypatch):
+    """Two checkouts read the debt's row before either wrote: the compare-and-set lets only the first move
+    the fee, and the second leaves the first's claim in place."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    stale = dict(db.subscriptions.rows[0])
+    first = _claim(db)
+    second = asyncio.run(dunning._claim_fee(db, stale, _stripe()))
+    assert first and second is None
+    assert _marker(db) == first["token"]
+
+
+def test_a_checkout_that_completed_keeps_the_fee(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    asyncio.run(dunning.attach_checkout_fee(db, claim, "cs_1"))
+    _session("cs_1", "complete", "paid")
+    assert _claim(db) is None
+
+
+def test_an_expired_checkout_lets_the_next_one_add_the_fee_again(monkeypatch):
+    """Chosen over restoring the pending item: an expired session leaves the fee owed and the next checkout
+    adds the line again, once; no pending item is created again, so a late completion can never meet a
+    restored fee, and no expiry webhook is needed."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    asyncio.run(dunning.attach_checkout_fee(db, claim, "cs_1"))
+    _session("cs_1", "expired")
+    asyncio.run(dunning.run_dunning_tick(db))
+    assert db.barns.rows[0]["dunning_restricted"] is True  # still owed
+    items_before = dict(_stripe().item_facts)
+    again = _claim(db)
+    assert again["previous"] == "cs_1" and again["line_item"]["price_data"]["unit_amount"] == 5000
+    assert _stripe().item_facts == items_before  # nothing restored
+    assert not [c for c in _stripe().calls if c["kind"] == "expire_session"]  # it was already expired
+    assert _claim(db) is None  # and only once while this claim stands
+
+
+def test_a_failed_session_puts_the_fee_back_once(monkeypatch):
+    """Creating the session failed after the claim: a pending item this claim deleted is created again,
+    once; a fee moved from an expired session stays with that session."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    asyncio.run(dunning.release_checkout_fee(db, claim, client=_stripe()))
+    restored = db.subscriptions.rows[0]["dunning_fee_invoice_item_id"]
+    assert restored != fee and _stripe().item_facts[restored]["invoice"] is None
+    assert _marker(db) is None
+    claim = _claim(db)  # the restored item moves on the next try
+    asyncio.run(dunning.attach_checkout_fee(db, claim, "cs_1"))
+    _session("cs_1", "expired")
+    moved = _claim(db)
+    made = _stripe().items_made
+    asyncio.run(dunning.release_checkout_fee(db, moved, client=_stripe()))
+    assert _marker(db) == "cs_1" and _stripe().items_made == made
+
+
+def test_paying_the_checkout_and_the_old_balance_lifts_the_barn(monkeypatch):
+    """The new subscription's first invoice (with the fee line) is paid: its dunning_fee_for metadata pays the
+    old fee; with the old balance paid the barn is lifted. Without that webhook the tick sees it on the
+    session."""
+    for path in ("webhook", "tick"):
+        db, fee = _owing_with_pending_fee(monkeypatch)
+        claim = _claim(db)
+        asyncio.run(dunning.attach_checkout_fee(db, claim, "cs_1"))
+        _session("cs_1")
+        _resubscribe(db)
+        _paid(db, "sub_dunning_1")
+        assert db.barns.rows[0]["dunning_restricted"] is True, path
+        _stripe().session_facts["cs_1"].update(status="complete", payment_status="paid")
+        if path == "webhook":
+            first = {"id": "in_first", "billing_reason": "subscription_create", "lines": {"data": []},
+                     "parent": {"subscription_details": {"subscription": "sub_new",
+                                                         "metadata": {"dunning_fee_for": "sub_dunning_1"}}}}
+            asyncio.run(dunning.record_invoice_paid(db, first, subscription_id="sub_new"))
+            assert db.subscriptions.rows[0]["dunning_fee_paid_at"], path
+        else:
+            asyncio.run(dunning.run_dunning_tick(db))
+        assert db.barns.rows[0]["dunning_restricted"] is False, path
+
+
+def test_a_renewal_carrying_the_metadata_does_not_pay_the_fee(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    renewal = {"id": "in_renewal", "billing_reason": "subscription_cycle", "lines": {"data": []},
+               "parent": {"subscription_details": {"metadata": {"dunning_fee_for": "sub_dunning_1"}}}}
+    asyncio.run(dunning.record_invoice_paid(db, renewal, subscription_id="sub_new"))
+    assert "dunning_fee_paid_at" not in db.subscriptions.rows[0]
+
+
+def _route_fake(calls, *, fail_delete=False, fail_create=False):
+    """The activation-proof Checkout fake, plus the reads and writes the fee claim makes."""
+    from tests.test_stripe_test_mode_activation_proof import _FakeStripeClient as _CheckoutFake
+
+    class Fake(_CheckoutFake):
+        def __init__(self, calls):
+            super().__init__(calls)
+            outer = self
+            self.invoice_items = type("Items", (), {
+                "retrieve": lambda _, item_id: {"id": item_id, "invoice": None},
+                "delete": lambda _, item_id: outer._delete(item_id),
+                "create": lambda _, params: outer._restore(params)})()
+
+        def create(self, params):
+            if fail_create and "line_items" in params:
+                import stripe
+                raise stripe.error.APIConnectionError("Stripe unreachable")
+            return super().create(params)
+
+        def _restore(self, params):
+            self.calls.append({"kind": "restore_item", "params": params})
+            return {"id": "ii_restored"}
+
+        def _delete(self, item_id):
+            self.calls.append({"kind": "delete_item", "item": item_id})
+            if fail_delete:
+                raise ConnectionError("Stripe unreachable")
+            return {"id": item_id, "deleted": True}
+
+    return Fake(calls)
+
+
+def _route_db():
+    from tests.test_stripe_test_mode_activation_proof import _FakeDB as _EventDB
+
+    db = _EventDB()
+    db.users.rows.append({"id": "manager-1", "role": "barn_manager", "barn_id": "barn-stripe-proof"})
+    db.subscriptions.rows.append(_sub_row(id="sub_old", stripe_subscription_id="sub_old", barn_id="barn-stripe-proof",
+                                          owner_user_id="manager-1", status="canceled",
+                                          dunning_stage=dunning.STAGE_RESTRICTED, dunning_ended_owing=True,
+                                          dunning_fee_invoice_item_id="ii_old_fee"))
+    return db
+
+
+def _route_checkout(monkeypatch, calls, db, **fake):
+    from tests.test_stripe_test_mode_activation_proof import _client
+
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_activation_guard")
+    monkeypatch.setenv("APP_BASE_URL", "https://app.equine-sync.test")
+    monkeypatch.setenv("ALLOWED_BILLING_ORIGINS", "https://app.equine-sync.test")
+    monkeypatch.setattr("routes.subscriptions.stripe_client", lambda api_key=None: _route_fake(calls, **fake))
+    client, _ = _client({"id": "manager-1", "barn_id": "barn-stripe-proof", "role": "barn_manager"}, db)
+    return client.post("/api/subscriptions/checkout", json={
+        "plan_tier_code": "starter_barn", "billing_cycle": "monthly",
+        "origin_url": "https://app.equine-sync.test/dashboard"})
+
+
+def test_the_checkout_route_adds_the_fee_line_and_names_the_old_subscription(monkeypatch):
+    calls = []
+    db = _route_db()
+    response = _route_checkout(monkeypatch, calls, db)
+    assert response.status_code == 200, response.text
+    params = next(c for c in calls if c["kind"] == "checkout_session")["params"]
+    assert params["line_items"][0] == {"price": "price_test_starter_monthly", "quantity": 1}
+    assert params["line_items"][1]["price_data"]["unit_amount"] == dunning.REINSTATEMENT_FEE_CENTS
+    assert params["metadata"]["dunning_fee_for"] == "sub_old"
+    assert params["subscription_data"]["metadata"]["dunning_fee_for"] == "sub_old"
+    assert "trial_period_days" not in params["subscription_data"]  # a re-subscribe has no trial
+    assert db.subscriptions.rows[0]["dunning_fee_checkout_session_id"] == "cs_test_activation_proof"
+
+
+def test_the_checkout_route_puts_the_fee_back_when_the_session_fails(monkeypatch):
+    calls = []
+    db = _route_db()
+    response = _route_checkout(monkeypatch, calls, db, fail_create=True)
+    assert response.status_code == 502, response.text
+    assert [c["kind"] for c in calls].count("restore_item") == 1
+    row = db.subscriptions.rows[0]
+    assert (row["dunning_fee_invoice_item_id"], row.get("dunning_fee_checkout_session_id")) == ("ii_restored", None)
+
+
+def test_the_checkout_route_opens_no_session_when_the_fee_cannot_move(monkeypatch):
+    calls = []
+    db = _route_db()
+    response = _route_checkout(monkeypatch, calls, db, fail_delete=True)
+    assert response.status_code == 503, response.text
+    assert not [c for c in calls if c["kind"] == "checkout_session"]
+    assert db.subscriptions.rows[0].get("dunning_fee_checkout_session_id") is None
 
 
 def test_switched_off_a_new_subscription_that_does_not_hold_the_barn_lifts_nothing(monkeypatch):

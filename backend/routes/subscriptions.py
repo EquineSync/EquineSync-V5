@@ -771,11 +771,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
             checkout_params["automatic_tax"] = {"enabled": True}
             checkout_params["customer_update"] = {"address": "auto"}
             checkout_params["billing_address_collection"] = "required"
+        # #960 (founder decision, 3 Nov): a barn re-subscribing while an old debt is ended owing pays the $50
+        # reinstatement fee on this Checkout, as a one-time line (core.dunning.claim_checkout_fee).
+        from core.dunning import CheckoutFeeUnavailable, attach_checkout_fee, claim_checkout_fee, release_checkout_fee
+        try:
+            fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
+        except CheckoutFeeUnavailable:
+            raise HTTPException(503, "We couldn't prepare your checkout. Nothing was charged; please try again in a moment.")
+        if fee_claim:
+            checkout_params["line_items"].append(fee_claim["line_item"])
+            checkout_params["metadata"] = {**session_metadata, **fee_claim["metadata"]}
+            sub_data["metadata"].update(fee_claim["metadata"])
         try:
             session = client.v1.checkout.sessions.create(params=checkout_params)
         except stripe.error.StripeError as ex:
             logger.exception("subscriptions.checkout create failed")
+            if fee_claim:
+                await release_checkout_fee(db, fee_claim, client=client)
             raise HTTPException(502, f"Could not start checkout: {ex}")
+        if fee_claim:
+            await attach_checkout_fee(db, fee_claim, session["id"])
         return {
             "url": session["url"],
             "session_id": session["id"],
