@@ -39,7 +39,7 @@ async def _release_held_assessment_notices(db, user, report_id, request) -> None
         if report and report.get("student_profile_id"):
             from core import rider_assessments
             await rider_assessments.release_held_notices_for_student(db, user, report["barn_id"], report["student_profile_id"],
-                                                                     request=request, cause_report_id=report_id)
+                                                                     request=request)
     except Exception:
         import logging
         logging.getLogger(__name__).exception("report %s: held assessment notices not looked at again", report_id)

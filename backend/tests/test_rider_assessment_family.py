@@ -495,8 +495,9 @@ def test_when_the_protected_report_check_fails_no_one_is_told_and_the_lapsed_not
         raise RuntimeError("reports unreadable")
     row = ok(record(client, "fam-down-1", rider="r_minor", user="manager_ra"))
     _lapse(family)
-    readable = safeguarding.guardian_notice_exceptions
+    readable, readable_cases = safeguarding.guardian_notice_exceptions, safeguarding.notice_cases
     monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", down)
+    monkeypatch.setattr(safeguarding, "notice_cases", down)   # C48: the withheld set and the cases are one read
     signed = ok(record(client, "fam-down-0", rider="r_adult"))  # an adult: no guardian path at all, unaffected
     assert signed["version"] == 1
     fixed = ok(base.correct(client, row, "fam-down-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
@@ -510,6 +511,7 @@ def test_when_the_protected_report_check_fails_no_one_is_told_and_the_lapsed_not
     assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed",
                                              "resource_id": fixed["id"]}) == 1  # the retry wrote no second one
     monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", readable)
+    monkeypatch.setattr(safeguarding, "notice_cases", readable_cases)
     ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
     assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]  # told once readable
 
@@ -735,3 +737,57 @@ def test_a_protected_reports_held_and_released_notices_are_hidden_from_its_repor
                 if i["action"].startswith("safeguarding.guardian_notice") or i.get("metadata", {}).get("reason") == "guardian_notice_exception"}
     assert notice_rows("manager_ra") == set()
     assert notice_rows("platform_ra") == {"safeguarding.guardian_notice_held", "safeguarding.guardian_notice_released"}
+
+
+def _case_rows(client, headers):
+    """The notice rows of a protected-report case this reader is served by /audit-logs."""
+    r = client.get("/api/audit-logs", headers=headers, params={"limit": 200})
+    assert r.status_code == 200, r.text
+    return {i["action"] for i in r.json()["items"]
+            if i["action"].startswith("safeguarding.guardian_notice") or "guardian_ra" in str(i.get("metadata"))}
+
+
+def _uninvolved_admin(family):
+    family.users.insert_one({"id": "admin_case", "email": "admin_case@example.test", "full_name": "admin_case", "role": "admin",
+                             "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                             "minor_status": "adult"})
+    return {"Authorization": f"Bearer {create_token('admin_case', 'admin', BARN)}", "Content-Type": "application/json"}
+
+
+def test_a_cases_notice_rows_reach_no_party_to_it_in_the_audit_log_or_the_export(client, family):
+    """C48 (lead ruling): every notice row about a guardian in a protected-report case is a system row under the
+    case (the oldest report's id). Neither the reporter who signs the assessments nor the filer of a newer report
+    about the same guardian reads them, in /audit-logs or in their account export; an uninvolved admin does."""
+    _protected_report(family)
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"reported_by_user_id": "manager_ra",
+                                                                     "created_at": "2026-10-01T00:00:00+00:00"}})
+    family.safeguarding_reports.insert_one({"id": "sg_2", "barn_id": BARN, "student_profile_id": "s_minor", "status": "open",
+                                            "guardian_notice_exception": True, "about_user_id": "guardian_ra",
+                                            "reported_by_user_id": "platform_ra", "created_at": "2026-10-02T00:00:00+00:00"})
+    ok(record(client, "fam-case-1", rider="r_minor", user="manager_ra"))
+    held = family.audit_log.find_one({"action": "safeguarding.guardian_notice_held"})
+    assert held and held["resource_id"] == "sg_1" and not held.get("actor_user_id") and held["metadata"] == {"held": 1}
+    admin = _uninvolved_admin(family)
+    assert _case_rows(client, fh("manager_ra")) == set()           # the reporter, who also signed
+    assert _case_rows(client, fh("platform_ra")) == set()          # the filer of the newer report in the same case
+    assert "safeguarding.guardian_notice_held" in _case_rows(client, admin)
+    exported = client.get("/api/account/export", headers=fh("manager_ra"))
+    assert exported.status_code == 200, exported.text
+    assert not [a for a in exported.json()["audit_log_about_me"]
+                if a["action"].startswith("safeguarding.guardian_notice") or "guardian_ra" in str(a.get("metadata"))]
+
+
+def test_a_release_after_a_link_is_verified_again_is_a_case_row(client, family):
+    """C48 (lead ruling): a release with no report behind it (a link verified again) that reaches a guardian in a
+    case is still a case row, so it never names the guardian on the assessment row."""
+    _protected_report(family)
+    row = ok(record(client, "fam-cl-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    ok(base.correct(client, row, "fam-cl-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"status": "closed", "outcome": "withdrawn"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})            # verified again
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))                # the lazy release
+    released = family.audit_log.find_one({"action": "safeguarding.guardian_notice_released", "resource_id": "sg_1"})
+    assert released and not released.get("actor_user_id") and "guardian_ra" not in str(released)
+    assert not [a for a in family.audit_log.find({"action": "rider_assessment.guardian_notice_released"})
+                if "guardian_ra" in str(a.get("metadata"))]

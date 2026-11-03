@@ -205,14 +205,47 @@ def _withholding_filter(student_profile_id: str) -> Dict[str, Any]:
                     {"status": REPORT_CLOSED, "outcome": {"$in": list(WITHHOLDING_CLOSE_OUTCOMES)}, "guardian_restored_at": None}]}
 
 
-async def withholding_report_id(db, student_profile_id: Optional[str], guardian_user_id: Optional[str]) -> Optional[str]:
-    """The oldest report that now keeps this guardian off this student's notices: the resource an audit row of
-    that withholding is filed under, so /audit-logs hides it from the report's subject and reporter (C48)."""
-    if not student_profile_id or not guardian_user_id:
-        return None
-    rows = await db[REPORTS_COLLECTION].find({**_withholding_filter(student_profile_id), "about_user_id": guardian_user_id},
-                                             {"_id": 0, "id": 1, "created_at": 1}).sort("created_at", 1).limit(1).to_list(1)
-    return rows[0]["id"] if rows else None
+async def notice_cases(db, student_profile_id: Optional[str]):
+    """One read for a student's notices (C48, lead ruling): (the guardians withheld now, {guardian: case id}).
+    A case is every report about the same guardian for the same student; its id is the oldest report's id, chosen
+    from this same read, so an audit row about a case guardian always has a case to be filed under."""
+    if not student_profile_id:
+        return set(), {}
+    rows = await db[REPORTS_COLLECTION].find(
+        {"student_profile_id": student_profile_id, "guardian_notice_exception": True, "about_user_id": {"$ne": None}},
+        {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(None)
+    cases: Dict[str, str] = {}
+    withheld: Set[str] = set()
+    for row in rows:
+        cases.setdefault(row["about_user_id"], row["id"])
+        if withholds_guardian(row):
+            withheld.add(row["about_user_id"])
+    return withheld, cases
+
+
+async def case_report_ids_for_party(db, user_id: Optional[str], barn_id: Optional[str] = None) -> List[str]:
+    """Every report id in a case this person is party to (the subject or the reporter of any report about the same
+    guardian for the same student): the safeguarding.* audit rows filed under them are not served to this person
+    (/audit-logs, the account export). Two bounded queries on the report indexes."""
+    if not user_id:
+        return []
+    scope = {"barn_id": barn_id} if barn_id else {}
+    mine = await db[REPORTS_COLLECTION].find({**scope, "$or": [{"about_user_id": user_id}, {"reported_by_user_id": user_id}]},
+                                             {"_id": 0, "id": 1, "student_profile_id": 1, "about_user_id": 1}).to_list(None)
+    ids = {r["id"] for r in mine if r.get("id")}
+    pairs = {(r.get("student_profile_id"), r.get("about_user_id")) for r in mine if r.get("about_user_id") and r.get("student_profile_id")}
+    if pairs:
+        ids |= {r["id"] for r in await db[REPORTS_COLLECTION].find(
+            {**scope, "$or": [{"student_profile_id": s, "about_user_id": g} for s, g in sorted(pairs)]},
+            {"_id": 0, "id": 1}).to_list(None) if r.get("id")}
+    return sorted(ids)
+
+
+async def record_case_row(db, action: str, case_id: str, barn_id: Optional[str], metadata: Dict[str, Any]) -> None:
+    """A case's notice audit row: a system row (no actor, no request) under the case id, with counts only."""
+    from core import audit
+    await audit.record(action=action, user=None, request=None, barn_id=barn_id, resource_type="safeguarding_report",
+                       resource_id=case_id, outcome="success", metadata=metadata, _db=db)
 
 
 async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> Set[str]:

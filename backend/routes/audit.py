@@ -83,11 +83,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if ts:
             q["ts"] = ts
 
-        # A safeguarding report's audit rows are not for its subject or its reporter (C48 lead review):
-        # they could read when a lead restored a guardian, or join a restore to a substantiated close.
-        involved = [r["id"] for r in await db.safeguarding_reports.find(
-            {"barn_id": barn_filter(user)["barn_id"], "$or": [{"about_user_id": user.get("id")}, {"reported_by_user_id": user.get("id")}]},
-            {"_id": 0, "id": 1}).to_list(None) if r.get("id")]
+        # A safeguarding case's audit rows are not for anyone party to it (C48 lead ruling): the subject or reporter
+        # of any report about the same guardian for the same student could read a withholding or a restore.
+        from core.safeguarding import case_report_ids_for_party
+        involved = await case_report_ids_for_party(db, user.get("id"), barn_filter(user)["barn_id"])
         if involved:
             q["$nor"] = [{"action": {"$regex": r"^safeguarding\."}, "resource_id": {"$in": involved}}]
 
