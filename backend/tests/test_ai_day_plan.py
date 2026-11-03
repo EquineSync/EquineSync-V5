@@ -251,10 +251,12 @@ def test_tied_times_show_the_same_rows_on_every_read(on):
     assert [s["id"] for s in first["sources"]][:25] == [f"task:tie{i:02d}" for i in range(25)] and first["omitted"] == 5
 
 
-def test_a_barn_owner_gets_no_care_lists_its_care_routes_refuse(on):
+def test_a_barn_owner_gets_the_care_lists_their_care_routes_now_admit(on):
+    # C75 (founder, 3 Nov 2026): the barn owner reads, acknowledges and manages missed care and stall rest, so the
+    # day plan, which includes a source only for readers its own route admits, includes both.
     _, _, client = setup("barn_owner")
     ids = [s["id"] for s in client.get(ROOT + "/context").json()["sources"]]
-    assert ids == ["task:t-over", "task:t-early", "task:t-late", "handoff:hand1"]
+    assert ids == ["task:t-over", "task:t-early", "task:t-late", "miss:m1", "stall_rest:s1", "handoff:hand1"]
 
 
 def test_a_groom_sees_only_tasks_assigned_to_them(on):

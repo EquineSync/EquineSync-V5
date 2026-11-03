@@ -86,7 +86,7 @@ Every summary kind runs on the shared cited-summary module (`core/ai_cited_summa
 - Retries and replays follow T2 and B3.
 
 **B1 notes:**
-- Missed care and stall rest are included only for the roles whose routes read them (`routes/care_lifecycle.py` `STAFF`), so a barn owner's day plan has tasks and handoffs only.
+- Missed care and stall rest are included only for the roles whose routes read them (`routes/care_lifecycle.py` `STAFF`). Since C75 (founder, 3 Nov 2026) that includes the barn owner, who acknowledges misses and manages stall rest.
 - "Open work tickets" is left out: the only tickets are AI-saved ones, and no general read route exists for them.
 
 ## Founder approval, 27 Oct 2026 (B20–B26)
