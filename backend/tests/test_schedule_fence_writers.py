@@ -85,7 +85,7 @@ def test_a_stop_committed_while_a_training_session_waits_refuses_it(client, db):
         lambda s: db.safety_stops.insert_one({"id": "stop_h1", "barn_id": BARN, "subject_type": "horse",
                                               "subject_id": "h1", "status": "active"}, session=s))
     assert response.status_code == 409 and "Safety Stop" in response.text, response.text
-    assert db.training.count_documents({}) == 0
+    assert db.training.count_documents({}) == 0   # the route's checks before its transaction ran before the stop existed
 
 
 def test_a_move_refuses_a_booking_committed_while_it_waited(client, db):
@@ -100,7 +100,9 @@ def test_a_move_refuses_a_booking_committed_while_it_waited(client, db):
                                                             "horse_id": "h1", "trainer_id": "trainer_2",
                                                             "start_time": new.isoformat(), "duration_min": 45,
                                                             "status": "scheduled"}, session=s))
-    assert response.status_code == 409 and response.json()["detail"]["code"] == "lesson_conflict_review_required", response.text
+    detail = response.json()["detail"]
+    assert response.status_code == 409 and detail["code"] == "lesson_conflict_review_required", response.text
+    assert "guardian" not in detail   # the transaction's own refusal, not the check before it (which names guardian)
     assert db.lessons.find_one({"id": "l_mine"})["start_time"] == old.isoformat()
 
 
