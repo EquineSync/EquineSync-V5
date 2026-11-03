@@ -331,3 +331,28 @@ def test_training_counts_every_ward_who_owns_the_horse_whatever_their_role_and_n
             await tpu.owner_updates(db, mom, "h5")            # sib only leases h5: training is owners only
         assert refused.value.status_code == 404
     _scenario(check, seed=seed)
+
+
+def test_a_ward_linked_only_through_a_rider_row_is_found():
+    """Lead item 2 (3 Nov): the profile names no account; only a rider row ties the minor to it, as the recipient
+    rules read it. The guardian reads that minor's horse, the child named; an unrelated rider row adds no one."""
+    async def seed(db):
+        await db.users.insert_one({"id": "rr", "barn_id": BARN, "email": "rr@example.test", "account_status": "active",
+                                   "role_status": "active", "role": "horse_owner", "full_name": "Ria Rider",
+                                   "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
+        await db.horses.insert_one({"id": "h6", "barn_id": BARN, "name": "Fable", "owner_id": "rr"})
+        await db.student_profiles.insert_one({"id": "sp-rr", "barn_id": BARN, "birthdate": "2012-05-01",
+                                              "minor_status": "minor_13_to_17"})
+        await db.riders.insert_many([{"id": "r-rr", "barn_id": BARN, "user_id": "rr", "student_profile_id": "sp-rr"},
+                                     {"id": "r-ghost", "barn_id": BARN, "student_profile_id": "sp-rr"}])
+        await db.guardian_links.insert_one({"id": "gl-rr", "barn_id": BARN, "student_profile_id": "sp-rr",
+                                            "guardian_user_id": "mom", "status": "active", "version": 1,
+                                            "authority_scopes": ["COMMUNICATION"]})
+
+    async def check(db, as_):
+        from core import owner_update_readers as readers
+        update = await _publish(as_, "tr", horse="h6")
+        got = (await as_("mom").get(f"/api/owner-updates/{update['id']}")).json()
+        assert got["for_child"] == "Ria" and got["body"].startswith("For Ria: ")
+        assert set(await readers.guardian_minors(db, {"id": "mom", "barn_id": BARN})) == {"kid", "rr"}
+    _scenario(check, seed=seed)
