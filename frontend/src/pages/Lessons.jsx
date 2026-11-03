@@ -378,6 +378,12 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
       if (Array.isArray(result?.conflict_warnings) && result.conflict_warnings.length) {
         toast.warning("Lesson moved. Some participants' availability could not be confirmed; check the schedule.");
       }
+      // A substitution's overlaps on what it did not change only warn (the kinds only, never whose booking).
+      if (Array.isArray(result?.overlaps) && result.overlaps.length) {
+        toast.warning(result.overlaps.some((entry) => entry?.state === "recorded_conflict")
+          ? "Substitution recorded. Someone in this lesson is also booked at this time; check the schedule."
+          : "Substitution recorded. Some participants' availability could not be confirmed; check the schedule.");
+      }
       return onSubmit();
     } });
   const canSubmit = (isReschedule ? Boolean(newStart) : reason.trim().length > 0) && !saving && !editor.disabled;
