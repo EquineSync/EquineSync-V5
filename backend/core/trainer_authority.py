@@ -10,14 +10,16 @@ With the switch on, a trainer's horses (community_help.trainer_roster_horse_ids,
 help and its programs, tack setups, and tack and consumable recommendations) come only from these grounds:
 
 * G1  the horse's owner side granted this trainer ``care_changes`` for the horse (revocable at any time);
+* G2  the horse's owner side is this trainer's client: an invitation the client accepted, either side may end it
+      (core/trainer_clients, C72 slice c; founder Q1, 3 Nov);
 * G3  the horse is in an accepted training-program enrollment with this trainer that covers today
       (core/training_programs, FF-13-R001; one ended early runs to its end date);
 * G4  the trainer is the horse's owner (named on it, or on an owner record it names; core/care_item_instructions).
 
 Recommendation callers (purpose "recommend") also count the owner side's ``recommend`` opt-in, which keeps a trainer
 recommending after the contract while the horse is at this facility. Past lessons, training-log entries and the
-barn's plain trainer assignment on the horse record grant nothing here. G2 (an owner "attached" to the trainer) and
-the assignment wait on the founder (C72 Q1, Q2). With the switch off nothing here runs.
+barn's plain trainer assignment on the horse record grant nothing here (C72 Q2). With the switch off nothing here
+runs.
 
 The owner side is the horse's owner, a person on its owner record, or a minor owner's verified guardian
 (care_item_instructions.speaks_for_horse); only they grant or revoke, and a minor's own account never does.
@@ -104,8 +106,9 @@ async def roster(db, barn_id: str, trainer_id: Any, purpose: str = ADJUST) -> Se
     if not isinstance(trainer_id, str) or not trainer_id:
         return set()
     kinds = (CARE_CHANGES, RECOMMEND) if purpose == RECOMMENDING else (CARE_CHANGES,)
+    from core import trainer_clients
     return (await _granted(db, barn_id, trainer_id, kinds)) | (await _enrolled(db, barn_id, trainer_id)) | (
-        await _owned(db, barn_id, trainer_id))
+        await _owned(db, barn_id, trainer_id)) | (await trainer_clients.attached_horse_ids(db, barn_id, trainer_id))
 
 
 # --- the owner side's grants -------------------------------------------------------

@@ -62,6 +62,44 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await _audit("trainer_authority.revoked", user, request, row)
         return row
 
+    # --- C72 slice c: a trainer's clients (G2) ----------------------------------------------------------
+    from core import trainer_clients as tc
+
+    async def _audit_link(action: str, user, request: Request, row: Dict[str, Any]) -> None:
+        await audit.record(action=action, user=user, request=request, barn_id=resolve_barn_id(user),
+                           resource_type="trainer_client_link", resource_id=row["id"], outcome="success", status_code=200,
+                           metadata={"trainer_user_id": row["trainer_user_id"], "client_user_id": row["client_user_id"],
+                                     "state": row["state"]}, _db=db)
+
+    @router.get(f"{root}/clients")
+    async def my_clients(user=Depends(get_current_user)):
+        _require_on()
+        return {"links": await tc.list_mine(db, resolve_barn_id(user), user)}
+
+    @router.get(f"{root}/clients/candidates")
+    async def client_candidates(user=Depends(get_current_user)):
+        _require_on()
+        return {"candidates": await tc.candidates(db, resolve_barn_id(user), user)}
+
+    @router.post(f"{root}/clients")
+    async def invite_client(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _require_on()
+        row = await tc.invite(db, resolve_barn_id(user), user, body)
+        if not row.get("replayed"):
+            await _audit_link("trainer_client.invited", user, request, row)
+        return row
+
+    @router.post(f"{root}/clients/{{link_id}}/{{action}}")
+    async def answer_client(link_id: str, action: str, request: Request, body: Dict[str, Any] = Body(...),
+                            user=Depends(get_current_user)):
+        _require_on()
+        step = {"accept": tc.accept, "decline": tc.decline, "withdraw": tc.withdraw, "end": tc.end}.get(action)
+        if not step:
+            raise HTTPException(404, "Not found")
+        row = await step(db, resolve_barn_id(user), user, link_id, body)
+        await _audit_link(f"trainer_client.{row['state']}", user, request, row)
+        return row
+
     # --- C72 slice b: the owner's standing care authority and turnout requests ---------------------
     from core import turnout_approvals as tap
 
