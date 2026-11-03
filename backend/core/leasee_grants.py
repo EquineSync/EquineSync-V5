@@ -488,7 +488,8 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
         metadata={"horse_id": horse.get("id"), "grantee_user_id": doc["grantee_user_id"],
                   "grantee_email_domain": (doc["grantee_email"].split("@")[-1] if doc["grantee_email"] else None),
                   "granted_by_role": grantor_kind, "status": doc["status"], "ends_at": ends_at,
-                  "awaiting_agreement": bool(doc.get("awaiting_agreement")), **_terms_audit(doc["lease_terms"])},
+                  **({"awaiting_agreement": True} if doc.get("awaiting_agreement") else {}),
+                  **_terms_audit(doc["lease_terms"])},
     )
     return doc
 
@@ -522,6 +523,8 @@ def lessee_view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[s
     out = view(grant, now)
     out["history"] = [{k: v for k, v in h.items() if k not in ("lease_terms", "previous_lease_terms")}
                       for h in (out.get("history") or [])]
+    if out.get("agreement"):
+        out["agreement"] = {k: v for k, v in out["agreement"].items() if k != "marked_by_user_id"}
     return out
 
 
@@ -607,13 +610,18 @@ async def mark_agreement_in_effect(db, *, grant_row: Dict[str, Any], agreement: 
     if agreement.get("kind") not in AGREEMENT_KINDS:
         raise ValueError("unknown agreement kind")
     current = now or now_utc()
+    ends = parse_iso(grant_row.get("ends_at"))
+    if ends and ends <= current:
+        raise AgreementConflict("This lease's end date has passed; grant a new lease instead.")
     grantee = grant_row.get("grantee_user_id")
     starts = bool(grantee)
     record = {**agreement, "in_effect_at": iso(current)}
     history = list(grant_row.get("history") or []) + [
         _history("agreement_in_effect", (actor or {}).get("id"), current, kind=agreement["kind"],
                  status=STATUS_ACTIVE if starts else STATUS_PENDING)]
-    guard = {"id": grant_row["id"], "status": STATUS_PENDING, "awaiting_agreement": True}
+    # The terms version rides in the guard so a terms write meanwhile is never dropped from the history.
+    guard = {"id": grant_row["id"], "status": STATUS_PENDING, "awaiting_agreement": True,
+             "lease_terms_version": grant_row.get("lease_terms_version")}
     update = {"awaiting_agreement": False, "agreement": record, "history": history, "updated_at": iso(current)}
     if starts:
         update.update(status=STATUS_ACTIVE, activated_at=iso(current))
@@ -739,6 +747,13 @@ async def active_lessee_ids(db, horse: Dict[str, Any], now: Optional[datetime] =
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     people = await db.users.find({"id": {"$in": sorted(ids)}}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1}).to_list(len(ids))
     return sorted(p["id"] for p in people if is_lessee_role(p) and principal_is_current(p))
+
+
+async def awaiting_grants_for_user(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """FF-07-R002: leases addressed to this person that wait for their signed agreement."""
+    return await db[COLLECTION].find(
+        {"grant_type": GRANT_TYPE, "grantee_user_id": user.get("id"), "status": STATUS_PENDING,
+         "awaiting_agreement": True}, {"_id": 0}).to_list(200)
 
 
 async def active_grants_for_user(db, user: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:

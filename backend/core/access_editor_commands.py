@@ -35,6 +35,8 @@ def safe_result(row):
     for key in ('grant','removal','link'):
         if isinstance(row.get(key),dict):
             out.update({k:row[key][k] for k in ('id','status') if k in row[key]})
+            # FF-07-R002: a lease awaiting its signed agreement says so (only then, so other receipts are unchanged).
+            if row[key].get('awaiting_agreement') is True: out['awaiting_agreement'] = True
     return out
 
 

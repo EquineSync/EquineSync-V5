@@ -42,8 +42,12 @@ def safe_copy(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in SAFE_KEYS}
 
 
+def may_mark(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    return grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id")
+
+
 def require_management(user: Dict[str, Any], horse: Dict[str, Any]) -> None:
-    if not grants.has_oversight(user) or resolve_barn_id(user) != horse.get("barn_id"):
+    if not may_mark(user, horse):
         raise HTTPException(403, "Only the barn's admin or manager marks a signed lease copy in effect.")
 
 
@@ -106,6 +110,10 @@ async def confirm(db, user: Dict[str, Any], horse: Dict[str, Any], grant_row: Di
             db, grant_row=grant_row, actor=user, request=request,
             agreement={"kind": "signed_copy", "document_id": copy_id, "marked_by_user_id": user.get("id")})
     except grants.AgreementConflict as exc:
+        # A confirm alongside this one may have started the lease with this same copy: that is success, not a conflict.
+        latest = await db[grants.COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0}) or {}
+        if (latest.get("agreement") or {}).get("document_id") == copy_id:
+            return {"copy": safe_copy(row), "grant": grants.view(latest)}
         raise HTTPException(409, str(exc)) from exc
     return {"copy": safe_copy(row), "grant": grants.view(started)}
 

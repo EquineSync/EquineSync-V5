@@ -185,3 +185,48 @@ def test_the_paper_fallback_is_management_only_and_audited(agreement_on, storage
     entry = next(a for a in _quiet_audit if a["action"] == "leasee_grant.agreement_in_effect")
     assert entry["user"]["id"] == "mgr-1" and entry["resource_id"] == gid
     assert entry["metadata"]["kind"] == "signed_copy" and entry["metadata"]["started"] is True
+
+
+def test_a_lease_past_its_end_is_not_started_and_a_racing_confirm_is_success(agreement_on, storage, monkeypatch):
+    from core import lease_agreements
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    stale = dict(fd08t._grant_row(db, gid))
+    intent = fd08t._client(db, MANAGER).post(f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy",
+                                             json={"filename": "lease.pdf", "mime_type": "application/pdf",
+                                                   "byte_size": 2048}).json()
+    copy_id = intent["copy"]["id"]
+    past = dict(stale, ends_at="2020-01-01T00:00:00+00:00")
+    with pytest.raises(lg.AgreementConflict):
+        asyncio.run(lg.mark_agreement_in_effect(db, grant_row=past, actor=MANAGER,
+                                                agreement={"kind": "signed_copy", "document_id": copy_id}))
+    first = fd08t._client(db, MANAGER).post(f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy/{copy_id}/confirm",
+                                            json={})
+    assert first.status_code == 200
+    # A confirm that read the grant before the first one finished: same copy, so it reports success.
+    second = asyncio.run(lease_agreements.confirm(db, dict(MANAGER), fd08t._horse(db), stale, copy_id))
+    assert second["grant"]["status"] == "active" and second["grant"]["agreement"]["document_id"] == copy_id
+
+
+def test_the_lessee_sees_an_awaiting_lease_and_a_cancelled_one_is_named_as_cancelled(agreement_on):
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    mine = fd08t._client(db, LESSEE).get("/api/me/leasee-grants").json()["items"]
+    assert [(g["id"], g["awaiting_agreement"]) for g in mine] == [(gid, True)]
+    fd08t._client(db, OWNER).post(f"/api/horses/h-bella/leasee-grants/{gid}/revoke", json={"reason": "fell through"})
+    notice = [n for n in db.notifications.rows if n.get("user_id") == "lessee-1"][-1]
+    assert "cancelled before its agreement was signed" in (notice.get("summary") or notice.get("body") or "")
+
+
+def test_the_create_receipt_says_a_lease_awaits_and_says_nothing_new_otherwise():
+    from core.access_editor_commands import safe_result
+    assert safe_result({"grant": {"id": "g1", "status": "pending", "awaiting_agreement": True}})["awaiting_agreement"] is True
+    assert "awaiting_agreement" not in safe_result({"grant": {"id": "g1", "status": "active", "awaiting_agreement": False}})
+
+
+def test_management_who_also_owns_the_horse_may_mark_the_agreement(agreement_on):
+    db = fd08t._db()
+    owner_manager = {**MANAGER, "id": "owner-1"}          # the horse's owner holds the barn manager role too
+    listing = fd08t._client(db, owner_manager).get("/api/horses/h-bella/leasee-grants").json()
+    assert listing["viewer_role"] == "owner" and listing["can_mark_agreement"] is True
+    assert fd08t._client(db, OWNER).get("/api/horses/h-bella/leasee-grants").json()["can_mark_agreement"] is False

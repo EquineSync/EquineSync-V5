@@ -16,8 +16,6 @@ import { StatusPill } from "./Primitives";
 
 const STATUS_TONE = { active: "success", pending: "warning", revoked: "neutral", expired: "neutral" };
 const OVERSIGHT_ROLES = new Set(["owner", "admin", "barn_manager"]);
-// FF-07-R002: barn management marks a signed paper lease in effect.
-const MANAGEMENT_ROLES = new Set(["admin", "barn_manager"]);
 
 const endOfDayIso = (dateValue) => (dateValue ? new Date(`${dateValue}T23:59:59`).toISOString() : null);
 
@@ -264,11 +262,12 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
               )}
             </div>
           )}
-          {grant.awaiting_agreement && showActions && MANAGEMENT_ROLES.has(viewerRole) && (
+          {grant.awaiting_agreement && showActions && data.can_mark_agreement && (
             <label className={`text-[12px] ${muted} mt-1 inline-flex items-center gap-2`}>
               Upload the signed lease (PDF or image)
               <input type="file" accept="application/pdf,image/jpeg,image/png" disabled={saving}
-                onChange={(e) => uploadSignedCopy(grant, e.target.files?.[0])} data-testid={`leasee-grant-upload-${grant.id}`} />
+                onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; uploadSignedCopy(grant, file); }}
+                data-testid={`leasee-grant-upload-${grant.id}`} />
             </label>
           )}
         </div>
@@ -398,6 +397,11 @@ export function MyLeaseeAccessCard({ className = "" }) {
               <span className="text-equine-ink">{g.horse?.name || g.horse_id}</span>
               <span className="text-equine-inkMuted">{g.ends_at ? `until ${fmtDate(g.ends_at)}` : "open-ended"}</span>
             </div>
+            {g.awaiting_agreement && (
+              <div className="text-[12px] text-equine-inkMuted mt-1" data-testid={`my-leasee-awaiting-${g.id}`}>
+                Starts when the lease agreement is signed.
+              </div>
+            )}
             <LeaseTermsSummary terms={g.lease_terms} options={context.permitted_use_options} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
           </li>
         ))}

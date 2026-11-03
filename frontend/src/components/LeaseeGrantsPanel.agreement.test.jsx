@@ -30,7 +30,8 @@ const started = { ...awaiting, status: "active", awaiting_agreement: false,
 
 function listing(items, viewerRole) {
   api.get.mockImplementation((url) => {
-    if (url === "/horses/h1/leasee-grants") return Promise.resolve({ data: { items, viewer_role: viewerRole } });
+    if (url === "/horses/h1/leasee-grants") return Promise.resolve({ data: { items, viewer_role: viewerRole,
+      can_mark_agreement: viewerRole === "barn_manager" } });
     if (url === "/horses/h1/leasee-grants/hag_1/signed-copy") return Promise.resolve({ data: { url: "https://r2.example/get/x?sig=1" } });
     return Promise.resolve({ data: {} });
   });

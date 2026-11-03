@@ -159,11 +159,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, "That account already owns this horse.")
             dup = await db[grants.COLLECTION].find_one(
                 {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE, "grantee_user_id": grantee["id"],
-                 "status": {"$in": [grants.STATUS_ACTIVE, grants.STATUS_PENDING]}},
+                 "status": grants.STATUS_ACTIVE},
                 {"_id": 0, "id": 1, "status": 1, "ends_at": 1})
             if dup and grants.effective_status(dup) == grants.STATUS_ACTIVE:
                 raise HTTPException(409, "That account already holds an active leasee grant on this horse.")
-            if dup and dup.get("status") == grants.STATUS_PENDING:  # FF-07-R002: one awaiting its agreement
+            if await db[grants.COLLECTION].find_one(  # FF-07-R002: one awaiting its agreement
+                    {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE, "grantee_user_id": grantee["id"],
+                     "status": grants.STATUS_PENDING}, {"_id": 0, "id": 1}):
                 raise HTTPException(409, "A lease for that account is already awaiting its signed agreement.")
         else:
             dup = await db[grants.COLLECTION].find_one(
@@ -214,7 +216,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # FF-07-R004: the lease decides, so a lapsed lessee is not shown as current.
                 "active_lessee_user_ids": await grants.active_lessee_ids(db, horse, now) if full else [],
                 "people_shown": full,
-                "viewer_role": grants.grantor_role(user, horse, owner=reads), **_terms_context()}
+                "viewer_role": grants.grantor_role(user, horse, owner=reads),
+                # FF-07-R002: barn management marks a signed paper lease in effect, whatever else they are.
+                "can_mark_agreement": lease_agreements.may_mark(user, horse),
+                **_terms_context()}
 
     @router.put("/horses/{horse_id}/leasee-grants/{grant_id}/terms")
     async def record_leasee_terms(horse_id: str, grant_id: str, body: RecordTermsIn, request: Request,
@@ -266,7 +271,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await hlc_notices.notify_grant(
                 db, horse=horse, collection=grants.COLLECTION, user_ids=[row["grantee_user_id"]], result=updated, event_type="leasee_grant.revoked", category="leasee_access",
                 title=f"Leasee access to {horse.get('name') or 'a horse'} ended",
-                summary="Your leasee access to this horse has been revoked.",
+                summary=("The lease set up for you on this horse was cancelled before its agreement was signed."
+                         if row.get("awaiting_agreement") else "Your leasee access to this horse has been revoked."),
                 resource_id=grant_id, now=_now(),
             )
         return {"ok": True, "grant": grants.view(updated)}
@@ -314,7 +320,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/me/leasee-grants")
     async def my_leasee_grants(user=Depends(get_current_user)):
-        rows = await grants.active_grants_for_user(db, user)
+        rows = await grants.active_grants_for_user(db, user) + await grants.awaiting_grants_for_user(db, user)
         items = []
         for row in rows:
             horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})
