@@ -2,7 +2,9 @@ import AiExtractionFailure from "./AiExtractionFailure";
 import InventorySourceObservation from "./InventorySourceObservation";
 import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, activeBarn } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { eligibleBarnContexts } from "./BarnSwitcher";
 import { normalizeStaffDirectory, staffNameById } from "../lib/staffDirectory";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
@@ -11,6 +13,20 @@ import BarnWalkCarePanel from "./BarnWalkCarePanel";
 
 const TYPES = [["care_evidence", "Care instructions — photo, CSV or text"], ["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
 const LANES = { inventory_supply: "Inventory", work_task_repair: "Work ticket" };
+// FF-05-R008: what an official save writes, field by field, with the server's own defaults
+// (core/ai_workflows.py confirm), so the confirmation shows exactly the values that will be saved.
+const blankAs = (value, fallback) => value == null || value === "" ? fallback : String(value);
+const notesText = (notes) => (Array.isArray(notes) ? notes : notes ? [notes] : []).filter(Boolean).join("; ") || "None";
+const confirmRows = (lane, f, staff) => lane === "inventory_supply" ? [
+  ["Name", f.name], ["Category", blankAs(f.category, "uncategorized")], ["Current quantity", blankAs(f.quantity, "Unknown")],
+  ["Unit", blankAs(f.unit, "None")], ["Storage", blankAs(f.storage_location, "Unknown")],
+  ["Horse or barn assignment", blankAs(f.horse_or_barn_assignment, "None")], ["Notes", notesText(f.notes)],
+] : [
+  ["Name", f.name], ["Title", blankAs(f.title, f.name)], ["Type", blankAs(f.category, "repair")], ["Details", blankAs(f.details, f.name)],
+  ["Priority", blankAs(f.priority, "standard")], ["Due date", blankAs(f.due_date, "None")],
+  ["Assigned to", f.assigned_user_id ? `${staffNameById(staff, f.assigned_user_id) || "Selected staff member"}${f.assigned_role ? ` (${String(f.assigned_role).replace(/_/g, " ")})` : ""}` : f.assigned_role ? `Role: ${String(f.assigned_role).replace(/_/g, " ")}` : "Unassigned"],
+  ["Notes", notesText(f.notes)],
+];
 const TERMINAL = new Set(["completed", "partial", "rejected", "cancelled"]);
 const human = (value) => String(value || "Unavailable").replace(/_/g, " ");
 const id = () => `workflow_${globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
@@ -39,6 +55,10 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   // Barn walk notes (B2) only while switched on. A walk or a voice transcript is typed or dictated text, never a file,
   // so young riders' names are withheld before anything is kept.
   const types = barnWalk ? [...TYPES, ["barn_walk", "Barn walk notes"]] : TYPES;
+  const user = useAuth()?.user;
+  const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || "";
+  const facility = eligibleBarnContexts(user).find((context) => context.barn_id === barnId)?.name ||
+    (user?.barn_id === barnId ? user?.barn_name : null) || "the current facility";
   const [workflow, setWorkflow] = useState(null);
   const [title, setTitle] = useState("");
   const [sources, setSources] = useState(() => workflowId ? [] : guidedMigration ? [
@@ -290,7 +310,8 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const prepareConfirm = () => {
     const selected = units.filter((unit) => selectedUnitIds.includes(unit.id));
     if (!selected.length || selected.length > 25 || selected.some((unit) => !unit.capabilities?.can_confirm || changed(unit) || !LANES[unit.lane] || !assignmentReady(unit)) || pendingConfirmation || selected.some(unitPending)) return;
-    setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id) }));
+    setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id),
+      rows: selected.map((unit) => ({ lane: unit.lane, values: confirmRows(unit.lane, unit.fields || {}, staff) })) }));
   };
   if (locked) return <p role="status">This private workflow is locked. Sign in and reopen it in the authorized facility.</p>;
   return <div className="mt-4 space-y-4" aria-label="Workflow editor" onClickCapture={(event) => { lastPressed.current = event.target.closest?.("button") || null; }}>
@@ -386,7 +407,11 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       </section>; })}
       <button ref={reviewButtonRef} className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review selected items</button>
       {review && <section role="region" aria-label="Confirm selected items" className="border rounded p-4">
-        <h4 ref={reviewHeadingRef} tabIndex={-1}>Save only these reviewed items</h4><ul>{review.names.map((name, index) => <li key={review.items[index].unit_id}>{name}</li>)}</ul>
+        <h4 ref={reviewHeadingRef} tabIndex={-1}>Save only these reviewed items</h4><ul className="space-y-3">{review.names.map((name, index) => <li key={review.items[index].unit_id} className="border-t pt-2">
+          <p className="font-semibold">{name}</p>
+          <p>Saves as: {review.rows[index].lane === "inventory_supply" ? "an inventory record" : "a work ticket"} in {facility}</p>
+          <dl className="grid grid-cols-[auto,1fr] gap-x-3 text-sm">{review.rows[index].values.map(([label, value]) => <React.Fragment key={label}><dt className="font-medium">{label}</dt><dd className="break-words">{value}</dd></React.Fragment>)}</dl>
+        </li>)}</ul>
         <p>Items are applied independently. If one fails, earlier completed records remain; later items are not automatically retried.</p>
         <label><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} /> I reviewed these exact items and their destinations in the current facility.</label>
         <button className="btn-primary" disabled={!checked || pendingConfirmation || !recovery.ready} onClick={() => command("confirm", { items: review.items }, "confirm")}>Confirm selected official saves</button>
