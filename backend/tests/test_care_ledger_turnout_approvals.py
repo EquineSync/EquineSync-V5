@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 import pytest
 from fastapi import HTTPException
 
+from scripts import migrate_c72_ledger_turnout as cli
+
 from core import care_ledger_turnout as clt
 from core.auth import create_token
 
@@ -104,15 +106,12 @@ def test_off_the_ledger_keeps_and_shows_its_own_turnout_and_never_takes_a_time(c
 
 # --- on: one source, read ----------------------------------------------------------------
 
-def test_on_the_ledger_shows_the_horse_records_values_a_fallback_and_a_differing_old_copy(client, db, on):
+def test_on_the_ledger_shows_only_the_horse_records_values_never_a_ledger_copy(client, db, on):
     db.horses.update_one({"id": "h_ace"}, {"$set": {"turnout_schedule": "night"}})
     shown = view(client)
     t, s = shown["turnout"]["structured"], shown["stall_bedding"]["structured"]
-    assert t["turnout_group"] == "mares" and t["ledger_had"] == {"turnout_group": "geldings"}   # conflict noted
-    assert t["turnout_schedule"] == "night"
-    assert s["stall_number"] == "A1" and "ledger_had" not in s   # fallback: the horse record has no stall
-    owner = view(client, "owner_o")["turnout"]["structured"]
-    assert owner["turnout_group"] == "mares" and "ledger_had" not in owner   # the note is the barn's
+    assert t["turnout_group"] == "mares" and t["turnout_schedule"] == "night" and "ledger_had" not in t
+    assert "stall_number" not in s and s["bedding_type"] == "shavings"   # the horse record has no stall: none shown
 
 
 # --- on: writes go to the horse record; one notice per save ------------------------------
@@ -225,37 +224,109 @@ def test_a_plan_only_writer_never_changes_the_horse_records_turnout_through_the_
     assert clt.horse_changes({"turnout_group": "mares"}, {"turnout_group": "mares"}, plan_only=True) == {}
 
 
-# --- delta review, 3 Nov: the old copy moves silently; the note never leaves barn management --------------
+# --- the switch-on migration (lead, 3 Nov) ------------------------------------------------------------------
 
-def test_the_first_save_after_switch_on_moves_the_shown_old_copy_without_a_change(client, db, on):
-    # The horse record has no stall; the ledger showed its own "A1". Saving the drawer as shown moves it.
-    r = client.patch(PROFILE, headers=h("mgr_m"), json={"stall_bedding": {"stall_number": "A1", "bedding_type": "straw"}})
-    assert r.status_code == 200, r.text
-    assert horse(db)["stall"] == "A1" and "stall_number" not in ledger(db)["stall_bedding"]
+def migrate(client, apply=True):
+    from core.db import db as app_db
+
+    async def run():
+        return await clt.migrate_ledger_copies(app_db, apply=apply)
+    return client.portal.call(run)
+
+
+def stall_audits(db):
+    return list(db.horse_ledger_audit.find({"action": "c72_ledger_copy_taken"}))
+
+
+def owner_notices(db):
+    return [n for n in notices(db) if n["event_id"].startswith("c72-ledger-migration:")]
+
+
+def test_a_dry_run_counts_and_writes_nothing(client, db, on):
+    before_horse, before_ledger = horse(db), ledger(db)
+    counts = migrate(client, apply=False)
+    assert counts["rows"] == 1 and counts["taken"] == 1 and counts["noted"] == 1 and counts["horses_with_a_take"] == 1
+    assert horse(db) == before_horse and ledger(db) == before_ledger and notices(db) == [] and stall_audits(db) == []
+
+
+def test_blank_takes_the_copy_differing_keeps_a_note_and_the_owner_is_told_once(client, db, on):
+    # Fixture: horse group "mares" vs ledger "geldings" (differs); horse stall none vs ledger "A1" (blank).
+    counts = migrate(client)
+    assert counts["taken"] == 1 and counts["noted"] == 1 and counts["horses_told"] == 1
+    assert horse(db)["stall"] == "A1" and horse(db)["turnout_group"] == "mares" and horse(db)["profile_version"] == 1
+    assert "stall_number" not in ledger(db)["stall_bedding"] and "turnout_group" not in ledger(db)["turnout"]
+    assert ledger(db)["turnout"]["ledger_had"] == {"turnout_group": "geldings"}
+    assert [a["field_paths"] for a in stall_audits(db)] == [["stall_bedding.stall_number"]]
+    told = owner_notices(db)
+    assert len(told) == 1 and "stall shown in its Care Ledger is now kept" in told[0]["summary"]
+    shown = view(client)
+    assert shown["stall_bedding"]["structured"]["stall_number"] == "A1"
+    assert shown["turnout"]["structured"]["ledger_had"] == {"turnout_group": "geldings"}   # management sees the note
+    # Again: nothing to do, nobody told twice.
+    again = migrate(client)
+    assert again["rows"] == 0 and again["taken"] == 0 and len(owner_notices(db)) == 1 and len(stall_audits(db)) == 1
+
+
+def test_an_equal_copy_is_only_dropped(client, db, on):
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"turnout_group": "geldings", "stall": "A1"}})
+    counts = migrate(client)
+    assert counts["same"] == 2 and counts["taken"] == 0 and counts["horses_told"] == 0
+    assert "turnout_group" not in ledger(db)["turnout"] and "ledger_had" not in ledger(db)["turnout"]
+    assert notices(db) == [] and stall_audits(db) == [] and "profile_version" not in horse(db)
+
+
+def test_a_moved_horses_copy_is_dropped_neither_taken_nor_noted(client, db, on):
+    db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$set": {"barn_id": "barn_before"}})
+    counts = migrate(client)
+    assert counts["other_barn"] == 2 and counts["taken"] == 0 and counts["noted"] == 0
+    assert horse(db).get("stall") is None and horse(db)["turnout_group"] == "mares"
+    assert "stall_number" not in ledger(db)["stall_bedding"] and "ledger_had" not in ledger(db)["turnout"]
     assert notices(db) == []
-    assert not db.horse_ledger_audit.find_one({"field_paths": "stall_bedding.stall_number"})
-    # A real change after that is a change.
-    r = client.patch(PROFILE, headers=h("mgr_m"), json={"stall_bedding": {"stall_number": "B2", "bedding_type": "straw"}})
+
+
+def test_a_horse_field_set_meanwhile_is_left_alone_and_counted(client, db, on, monkeypatch):
+    # The stall is set on the horse page after the migration read the horse and before it writes.
+    real = clt._same_barn
+
+    def meanwhile(horse_row, ledger_barn_id):
+        db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": "C3"}})
+        return real(horse_row, ledger_barn_id)
+    monkeypatch.setattr(clt, "_same_barn", meanwhile)
+    counts = migrate(client)
+    assert counts["changed_since_read"] == 1 and counts["taken"] == 0 and counts["noted"] == 1
+    assert horse(db)["stall"] == "C3" and ledger(db)["stall_bedding"]["stall_number"] == "A1"   # left for a re-run
+    assert stall_audits(db) == [] and owner_notices(db) == []
+    monkeypatch.setattr(clt, "_same_barn", real)
+    again = migrate(client)
+    assert again["noted"] == 1 and ledger(db)["stall_bedding"]["ledger_had"] == {"stall_number": "A1"}
+
+
+def test_after_the_migration_no_save_brings_an_old_value_back(client, db, on):
+    migrate(client)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": None}})   # cleared on the horse page
+    assert "stall_number" not in view(client)["stall_bedding"]["structured"]
+    r = client.patch(PROFILE, headers=h("mgr_m"), json={"stall_bedding": {"bedding_type": "straw"}})
     assert r.status_code == 200, r.text
-    assert horse(db)["stall"] == "B2" and len(notices(db)) == 1
-    assert db.horse_ledger_audit.find_one({"field_paths": "stall_bedding.stall_number"})
-
-
-def test_a_plan_change_resending_the_old_copy_keeps_no_history_of_it(client, db, on):
-    r = client.post(CHANGES, headers=h("mgr_m"), json={"reason": "Bedding", "sections": {
-        "stall_bedding": {"stall_number": "A1", "bedding_type": "straw"}}})
+    assert horse(db)["stall"] is None and "stall_number" not in ledger(db)["stall_bedding"]
+    # A save of the noted field clears its note; the value goes to the horse record, never the ledger.
+    r = client.patch(PROFILE, headers=h("mgr_m"), json=turnout(turnout_group="pairs"))
     assert r.status_code == 200, r.text
-    change = db.care_plan_changes.find_one({"horse_id": "h_ace"})
-    assert "stall_bedding.stall_number" not in change["changed_paths"] and horse(db)["stall"] == "A1"
-    assert notices(db) == []
+    assert horse(db)["turnout_group"] == "pairs" and "turnout_group" not in ledger(db)["turnout"]
+    assert not (ledger(db)["turnout"].get("ledger_had") or {})
+    r = client.post(CHANGES, headers=h("mgr_m"), json={"reason": "Stall", "sections": {
+        "stall_bedding": {"stall_number": "D9", "bedding_type": "straw"}}})
+    assert r.status_code == 200, r.text
+    assert horse(db)["stall"] == "D9" and "stall_number" not in ledger(db)["stall_bedding"]
 
 
-def test_the_ledger_had_note_reaches_no_reader_but_barn_management(client, db, on):
+def test_the_note_reaches_no_reader_but_barn_management(client, db, on):
+    migrate(client)
     db.users.insert_one({"id": "groom_n", "email": "n@example.test", "full_name": "Groom N", "role": "groom",
                          "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
     USERS["groom_n"] = "groom"
     try:
         assert view(client)["turnout"]["structured"]["ledger_had"] == {"turnout_group": "geldings"}
+        assert "ledger_had" not in view(client, "owner_o")["turnout"]["structured"]
         groom = client.get("/api/horse-ledger/h_ace", headers=h("groom_n"))
         assert groom.status_code == 200, groom.text
         assert "ledger_had" not in (groom.json()["turnout"] or {}).get("structured", {})
@@ -274,17 +345,41 @@ def test_the_granted_view_and_the_ai_handoff_read_the_horse_records_turnout(clie
     assert r.status_code == 200, r.text
     care = r.json()["care_profile"]
     assert care["turnout"]["turnout_group"] == "mares" and "ledger_had" not in care["turnout"]
-    assert care["stall_bedding"]["stall_number"] == "A1"   # the fallback, the horse record having none
+    assert "stall_number" not in care["stall_bedding"]   # never a ledger copy
     plan = ai_care_handoffs.planned_snapshot(horse(db), ledger(db))
     assert plan["turnout"]["turnout_group"] == "mares"
 
 
-def test_a_ledger_written_at_another_barn_gives_no_fallback_and_its_copy_never_moves(client, db, on):
-    # The horse arrived from another barn (the move cleared its stall); the ledger still holds that barn's "A1".
-    db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$set": {"barn_id": "barn_before"}})
-    db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": None}})
-    assert "stall_number" not in (view(client)["stall_bedding"] or {}).get("structured", {})
-    r = client.patch(PROFILE, headers=h("mgr_m"), json={"stall_bedding": {"stall_number": "A1", "bedding_type": "straw"}})
-    assert r.status_code == 200, r.text
-    assert horse(db)["stall"] == "A1" and len(notices(db)) == 1   # a change at this barn, told to the owner
-    assert db.horse_ledger_audit.find_one({"field_paths": "stall_bedding.stall_number"})
+def test_the_script_refuses_anything_but_the_environment_named_twice():
+    staging = {"MONGO_URL": "mongodb+srv://cluster.example.test/", "DB_NAME": cli.STAGING_DB}
+    assert cli.refusal("staging", cli.STAGING_DB, staging) is None
+    assert "does not match" in cli.refusal("staging", "other_db", staging)
+    assert "not the staging" in cli.refusal("staging", "prod_db", {**staging, "DB_NAME": "prod_db"})
+    assert "is the staging" in cli.refusal("production", cli.STAGING_DB, staging)
+    assert cli.refusal("production", "prod_db", {**staging, "DB_NAME": "prod_db"}) is None
+    assert "loopback" in cli.refusal("local", cli.STAGING_DB, staging)
+    assert "loopback" in cli.refusal("local", "x", {"MONGO_URL": "mongodb://db.example.test:27017/", "DB_NAME": "x"})
+    assert "loopback" in cli.refusal("local", "x", {"MONGO_URL": "mongodb://127.0.0.1,db.example.test/", "DB_NAME": "x"})
+    assert cli.refusal("local", "x", {"MONGO_URL": "mongodb://127.0.0.1:27079/?replicaSet=rs", "DB_NAME": "x"}) is None
+    assert "must both be set" in cli.refusal("local", "x", {"DB_NAME": "x"})
+    assert "mongodb" not in "".join(filter(None, (cli.refusal(e, "y", staging) for e in ("local", "staging", "production"))))
+
+
+def test_the_script_dry_runs_end_to_end_printing_counts_only(db):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    backend = Path(__file__).resolve().parents[1]
+    url, name = os.environ["MONGO_URL"], db.name
+    env = {**os.environ, "MONGO_URL": url, "DB_NAME": name}
+    run = lambda *args: subprocess.run([sys.executable, "-m", "scripts.migrate_c72_ledger_turnout", *args],
+                                       cwd=backend, env=env, capture_output=True, text=True, timeout=120)
+    if not ({h for h in ("localhost", "127.0.0.1") if h in url}):
+        pytest.skip("needs a loopback MongoDB")
+    dry = run("--environment", "local", "--database", name)
+    assert dry.returncode == 0, dry.stderr[-2000:]
+    assert '"taken": 1' in dry.stdout and "Dry run on local" in dry.stdout and url not in dry.stdout + dry.stderr
+    assert "stall_number" in str(ledger(db)["stall_bedding"])   # nothing written
+    refused = run("--environment", "local", "--database", "someone_elses_db", "--apply")
+    assert refused.returncode == 3 and "REFUSED" in refused.stdout and url not in refused.stdout + refused.stderr

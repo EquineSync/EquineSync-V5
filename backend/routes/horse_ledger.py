@@ -1112,7 +1112,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         updates, taken = care_ledger_turnout.split_horse_fields(updates)
         changed_paths = [p for p in changed_paths if p not in care_ledger_turnout.HORSE_FIELDS or not taken]
         existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
-        horse_changes = care_ledger_turnout.horse_changes(horse, taken, plan_only, existing)
+        horse_changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
         if plan_only:
             if (body or {}).get("notify_owner"):  # an owner update is published by barn management
                 raise HTTPException(403, {"code": "plan_fields_only",
@@ -1142,7 +1142,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "notify_owner": bool((body or {}).get("notify_owner")),
             "created_at": now_iso, "created_by_user_id": user.get("id"), "created_by_name": user.get("full_name"),
         }
-        await care_ledger_turnout.write_horse_fields(db, horse, horse_changes, taken, existing)
+        await care_ledger_turnout.write_horse_fields(db, horse, horse_changes, taken)
         horse_paths = sorted(p for p, f in care_ledger_turnout.HORSE_FIELDS.items() if f in horse_changes)
         for path in horse_paths:
             section, _, key = path.partition(".")
@@ -1265,7 +1265,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         existing = None
         if plan_only or cir.enabled() or care_ledger_turnout.enabled():
             existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
-        horse_changes = care_ledger_turnout.horse_changes(horse, taken, plan_only, existing)
+        horse_changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
         if plan_only:
             updates, changed_paths = _plan_fields_of(updates, existing)
         # A section is replaced whole by its editor; a plan-only writer sets just the plan fields it sent, so the
@@ -1293,7 +1293,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 field_paths=[p for p in changed_paths if p.startswith(section + ".")],
                 sensitivity=sens,
             )
-        await care_ledger_turnout.write_horse_fields(db, horse, horse_changes, taken, existing)
+        await care_ledger_turnout.write_horse_fields(db, horse, horse_changes, taken)
         horse_paths = sorted(p for p, f in care_ledger_turnout.HORSE_FIELDS.items() if f in horse_changes)
         for path in horse_paths:
             section = path.partition(".")[0]
@@ -3066,7 +3066,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if horse and care_ledger_turnout.enabled():
             from core import care_instruction_reviews as cir
             existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
-            changes = care_ledger_turnout.horse_changes(horse, taken, plan_only, existing)
+            changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
             sets = _field_sets(draft, existing) if plan_change else draft
             await care_ledger_turnout.gate_save(db, user, horse, existing, cir.profile_after(existing, sets), changes)
         if horse and plan_only:
