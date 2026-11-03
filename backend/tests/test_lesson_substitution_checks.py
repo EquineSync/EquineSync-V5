@@ -67,10 +67,13 @@ def test_a_new_rider_already_booked_then_refuses(client, db):
     _refused(_substitute(client, "l_mine", substitute_rider_id="r_b"), "rider_busy", ["lesson"])
 
 
-def test_an_overlap_on_a_subject_not_changed_only_warns(client, db):
+@pytest.mark.parametrize("prefilled", [False, True])
+def test_an_overlap_on_a_subject_not_changed_only_warns(client, db, prefilled):
+    """The Lessons screen sends the lesson's current rider and horse with every substitution (prefilled)."""
     _lesson(db, "l_mine")
     _lesson(db, "l_other", rider="r_b", horse="h1", trainer="trainer_2")   # the same horse, booked already
-    done = ok(_substitute(client, "l_mine", substitute_trainer_id="trainer_2"))
+    current = {"substitute_rider_id": "r_a", "substitute_horse_id": "h1"} if prefilled else {}
+    done = ok(_substitute(client, "l_mine", substitute_trainer_id="trainer_2", **current))
     assert done["substitute_trainer_id"] == "trainer_2"
     assert {"subject": "horse", "state": "recorded_conflict", "with": ["lesson"]} in done["overlaps"]
 
@@ -138,5 +141,16 @@ def test_the_lessons_screen_substitution_is_rejected_not_left_pending(client, db
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected", refused.text
     assert db[COLLECTION].find_one({"request_id": "sub-cmd-0001"}) is None
     assert not db.lessons.find_one({"id": "l_mine"}).get("substitute_horse_id")
-    done = _command(client, "l_mine", "sub-cmd-0002", substitute_trainer_id="trainer_2")
+    # The screen's own payload for a new trainer: the current rider and horse sent with it.
+    done = _command(client, "l_mine", "sub-cmd-0002", substitute_trainer_id="trainer_2",
+                    substitute_rider_id="r_a", substitute_horse_id="h1")
     assert done.status_code == 200 and done.json()["state"] == "completed", done.text
+
+
+def test_the_lessons_screen_is_told_of_an_overlap_it_did_not_change(client, db):
+    _lesson(db, "l_mine")
+    _lesson(db, "l_other", rider="r_b", horse="h1", trainer="trainer_2")
+    done = _command(client, "l_mine", "sub-cmd-0003", substitute_trainer_id="trainer_2",
+                    substitute_rider_id="r_a", substitute_horse_id="h1")
+    assert done.status_code == 200, done.text
+    assert {"subject": "horse", "state": "recorded_conflict", "with": ["lesson"]} in done.json()["result"]["overlaps"]

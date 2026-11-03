@@ -1218,7 +1218,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
         async def apply(session):
             # As a booking: the subjects' fences, then the stop and overlap checks and the write in one snapshot
-            # transaction, so a stop or a booking made meanwhile on the new horse or rider is seen, never raced.
+            # transaction, so a safety stop, a lesson booked or a planned ride made meanwhile on the new horse or rider
+            # (the writers that take these fences) is seen, never raced. A training session and a lesson move take no
+            # fence yet; the in-transaction read still sees one committed before it.
             await schedule_fences.bump_subject_fences(db, user, plan["subjects"], session)
             stopped = await db.safety_stops.find_one(
                 barn_filter(user, {"subject_id": {"$in": [plan["rider"]["id"], *([plan["horse"]["id"]] if plan["horse"] else [])]},
@@ -1277,7 +1279,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                               or existing.get("horse_id"))
         effective_horse = substitute_horse or await _require_same_barn_horse(user, effective_horse_id)
         await _enforce_safety_stop(user=user, horse=effective_horse, rider=effective_rider)
-        if body.substitute_rider_id or body.substitute_horse_id:  # C68: a new rider or horse is asked of the lease
+        # What this substitution changes: an id other than the one the lesson uses now. The Lessons screen sends the
+        # current rider and horse with every substitution, so a given id alone is not a change.
+        changed = [subject for subject, given in (("horse", body.substitute_horse_id), ("rider", body.substitute_rider_id))
+                   if given and given != (existing.get(f"substitute_{subject}_id") or existing.get(f"{subject}_id"))]
+        if changed:  # C68: a new rider or horse is asked of the lease
             from core import lesson_leases
             await lesson_leases.check(db, rider=effective_rider, horse_id=(effective_horse or {}).get("id"),
                                       start_time=existing.get("start_time"))
@@ -1292,8 +1298,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             fields["substitute_rider_id"] = substitute_rider["id"]
             fields["substitute_rider_name"] = substitute_rider.get("full_name")
         from core import schedule_fences
-        plan = {"rider": effective_rider, "horse": effective_horse, "fields": fields,
-                "changed": [s for s, given in (("horse", body.substitute_horse_id), ("rider", body.substitute_rider_id)) if given],
+        plan = {"rider": effective_rider, "horse": effective_horse, "fields": fields, "changed": changed,
                 "subjects": schedule_fences.lesson_subjects({**existing, **fields})}
         await _refuse_substitution_overlaps(user, existing, plan, None)
         return plan

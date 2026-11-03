@@ -266,7 +266,7 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         # Full sensitive responses are displayed only through the normal
         # authorized read path; the private command receipt holds an ack.
         if not isinstance(result, dict): result = {'ok': True}
-        return {'ok': True, **{k: result[k] for k in ('id', 'status', 'state', 'count', 'generated_count', 'held_count', 'conflict_warnings') if k in result}}
+        return {'ok': True, **{k: result[k] for k in ('id', 'status', 'state', 'count', 'generated_count', 'held_count', 'conflict_warnings', 'overlaps') if k in result}}
     async def reconcile(user, context, claim):
         request_id = claim.get('request_id')
         async def completed(result):

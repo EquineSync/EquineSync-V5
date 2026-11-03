@@ -152,7 +152,13 @@ def test_a_cover_trainer_alone_is_not_asked_of_the_lease(client, db):
     db.lessons.insert_one({"id": "l_before", "barn_id": BARN, "rider_id": "r_b", "horse_id": "h_lease",
                            "trainer_id": "trainer_br", "start_time": START, "duration_min": 45, "status": "scheduled"})
     ok(_substitute(client, "l_before", substitute_trainer_id="trainer_2"))
-    _refused(_substitute(client, "l_before", substitute_horse_id="h_lease"), "rider_not_allowed_by_lease")
+    # The Lessons screen sends the current rider and horse with every substitution: those are not changes.
+    ok(_substitute(client, "l_before", substitute_trainer_id="trainer_br", substitute_rider_id="r_b",
+                   substitute_horse_id="h_lease"))
+    db.lessons.insert_one({"id": "l_free", "barn_id": BARN, "rider_id": "r_b", "horse_id": "h_free",
+                           "trainer_id": "trainer_br", "start_time": _day(7).isoformat(), "duration_min": 45,
+                           "status": "scheduled"})
+    _refused(_substitute(client, "l_free", substitute_horse_id="h_lease"), "rider_not_allowed_by_lease")
 
 
 def _move(client, lesson_id, start):
