@@ -413,6 +413,43 @@ def test_a_change_to_an_agreement_not_started_yet_does_not_supersede_it():
     assert al.governing_version(agr, "2026-02-15")["number"] == 2
 
 
+def test_a_change_replacing_an_agreed_version_not_started_yet_compares_with_it():
+    for starts in ("2026-01-01", "2025-12-20"):             # the agreed version's own start, and before it
+        agr = accept(fresh())                                                  # agreed, starts 2026-01-01
+        agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+                         effective_from=starts, supersede=True, today=SET_UP)
+        cmp = al.compare(agr, 2, today=SET_UP)
+        assert cmp["current_number"] == 1 and cmp["supersedes"] == [1], starts
+        assert cmp["changed"] == {"price_cents": {"from": 9000, "to": 9900}}, starts
+
+
+def test_with_two_agreed_versions_still_to_start_a_change_replacing_both_compares_with_the_later():
+    agr = accept(fresh(effective_from="2026-03-01"))                            # v1 agreed for March
+    agr = accept(al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9500},
+                            effective_from="2026-02-01", supersede=True, today=SET_UP), 2)   # v2 agreed for February
+    agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+                     effective_from="2026-01-01", supersede=True, today=SET_UP)
+    cmp = al.compare(agr, 3, today=SET_UP)
+    assert cmp["current_number"] == 2 and cmp["supersedes"] == [1, 2]
+    assert cmp["changed"] == {"price_cents": {"from": 9500, "to": 9900}}
+
+
+def test_a_declined_version_in_between_is_not_what_a_change_compares_with():
+    agr = accept(fresh())                                                      # v1 agreed, starts 2026-01-01
+    agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9500},
+                     effective_from="2026-01-01", supersede=True, today=SET_UP)
+    agr = al.decide(agr, 2, by=ACCEPTOR, accept=False, terms_hash_seen=None, today=SET_UP)
+    agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9900},
+                     effective_from="2026-01-01", supersede=True, today=SET_UP)
+    cmp = al.compare(agr, 3, today=SET_UP)
+    assert cmp["current_number"] == 1 and cmp["changed"] == {"price_cents": {"from": 9000, "to": 9900}}
+
+
+def test_a_first_offer_compares_with_nothing():
+    cmp = al.compare(fresh(), 1, today=SET_UP)
+    assert cmp["current_number"] is None and cmp["changed"]["price_cents"] == {"from": None, "to": 9000}
+
+
 def test_a_change_after_an_agreed_renewal_compares_with_that_renewal():
     agr = accept(fresh())
     agr = accept(al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9500},
