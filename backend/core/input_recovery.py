@@ -58,7 +58,7 @@ FORM_FIELDS = {
     "invoice_composer": {"service_from", "service_through", "owner_id", "horse_id", "issue_date", "due_date", "notes", "payer_assignment_id", "payer_assignment_version", "rider_id", "student_profile_id", "billing_agreement_id", "attachment_refs"},
     "quick_add_owner": {"full_name", "email", "phone"},
     "quick_add_rider": {"full_name", "age", "skill_level", "goals", "emergency_contact"},
-    "quick_add_horse": {"name", "barn_name", "owner_id", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "status", "feed_plan"},
+    "quick_add_horse": {"name", "barn_name", "owner_id", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "status", "feed_plan", "turnout_schedule"},
     "quick_add_incident": {"type", "severity", "horse_id", "medication_name", "dose_given", "dose_expected", "route", "last_seen_location", "containment", "title", "occurred_at", "description", "follow_up"},
 }
 # Per-feature allowlists and current-authority checks remain with their owners.

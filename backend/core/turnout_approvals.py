@@ -78,17 +78,21 @@ async def owner_side_recipients(db, barn_id: str, horse: Dict[str, Any]) -> List
     from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
     named = {horse.get(f) for f in OWNER_FIELDS} | {v for f in OWNER_LIST_FIELDS for v in (horse.get(f) or [])}
     named.discard(None)
-    people = set(named)
+    people, account_links = set(named), {}
     async for rec in db.owners.find({"id": {"$in": sorted(n for n in named if isinstance(n, str))}}, {"_id": 0}):
-        for key in ("user_id", "owner_user_id", "account_user_id", "linked_user_id"):
-            if rec.get(key):
-                people.add(rec[key])
-        people.update(u for u in (rec.get("user_ids") or []) if u)
+        own = {rec.get(k) for k in ("user_id", "owner_user_id", "linked_user_id")} | set(rec.get("user_ids") or [])
+        own.discard(None)
+        people.update(own)
+        if rec.get("account_user_id"):
+            account_links[rec["account_user_id"]] = own
+    from core.minor_communication import resolve_minor_recipients
+    minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(p for p in people if isinstance(p, str)))
+    minor_ids = {m.get("user_id") for m in minors}
+    # An account link on a minor's owner record (a payer) is not the owner side (founder B7-5); on an adult's it is.
+    people.update(a for a, own in account_links.items() if not own & minor_ids)
     users = {u["id"] for u in await db.users.find({"id": {"$in": sorted(p for p in people if isinstance(p, str))}},
                                                   {"_id": 0, "id": 1}).to_list(None)}
-    from core.minor_communication import resolve_minor_recipients
-    minors = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(users)) if users else []
-    out = users - {m.get("user_id") for m in minors}
+    out = users - minor_ids
     for m in minors:
         out.update(g for g in (m.get("guardian_user_ids") or []) if g)
     return sorted(out)
@@ -186,16 +190,13 @@ async def send_owner_notices(db) -> None:
                           summary=f"{item['by']} changed {item['what']} under the care authority you gave the barn.")
 
 
-async def gate(db, user: Dict[str, Any], barn_id: str, horse_ids: Optional[Set[str]], *, what: str,
+async def gate(db, user: Dict[str, Any], barn_id: str, horse_ids: Set[str], *, what: str,
                names_given: bool) -> None:
     """Refuse a direct turnout change this person may not make; stash an owner notice for one they may."""
     role = _role(user)
     if role in OPERATORS:
-        if not names_given:
-            return  # planning that names no horse touches no horse's care
-        if horse_ids is None:
-            raise HTTPException(403, {"code": "owner_approval_required",
-                                      "message": "Every horse named must be on record before the barn changes its turnout."})
+        if not names_given or not horse_ids:
+            return  # names matching no horse on record (free text, a renamed horse) touch no owner's horse
         missing = sorted([h for h in horse_ids if not await has_authority(db, barn_id, h)])
         if missing:
             raise HTTPException(403, {"code": "owner_approval_required", "horse_ids": missing,
@@ -213,9 +214,10 @@ def _horse_value(field: str, value: Any) -> Any:
         return None
     if not isinstance(value, str) or len(value) > 200:
         raise HTTPException(422, f"{field} is a short text.")
+    value = value.strip()
     if field == "turnout_schedule" and value not in SCHEDULES:
         raise HTTPException(422, "turnout_schedule is day or night.")
-    return value.strip()
+    return value or None
 
 
 async def _read_horse_field(db, barn_id: str, horse: Dict[str, Any], field: str) -> Any:
@@ -280,7 +282,7 @@ def _view(row: Dict[str, Any]) -> Dict[str, Any]:
 async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     horse = await _horse(db, barn_id, horse_id)
     target = body.get("target") or "horse"
-    spec = TARGETS.get(target)
+    spec = TARGETS.get(target) if isinstance(target, str) else None
     field = body.get("field")
     if not spec or field not in spec["fields"]:
         raise HTTPException(422, "Choose a turnout field this request can change.")
@@ -293,21 +295,21 @@ async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Di
     # Asked by someone on the owner side (an owner, or a trainer who owns the horse): barn management decides.
     owner_side_request = kind == "owner" or await _speaks(db, user, horse, barn_id)
     value = spec["clean"](field, body.get("value"))
-    base = await spec["read"](db, barn_id, horse, field)
-    if value == base:
-        raise HTTPException(422, "That is already the horse's turnout.")
     rid = body.get("request_id")
     if rid is not None and (not isinstance(rid, str) or not 8 <= len(rid) <= 100):
         raise HTTPException(422, "request_id is 8-100 characters.")
     await db[REQUESTS].create_index([("barn_id", 1), ("request_id", 1)], unique=True, name="turnout_requests_once",
                                     partialFilterExpression={"request_id": {"$type": "string"}})
-    if rid:
+    if rid:  # a retry answers with the request it made, even once that request has been applied
         seen = await db[REQUESTS].find_one({"barn_id": barn_id, "request_id": rid}, {"_id": 0})
         if seen:
             if (seen["horse_id"], seen["target"], seen["field"], seen["value"], seen["requested_by_user_id"]) != (
                     horse["id"], target, field, value, user["id"]):
                 raise HTTPException(409, {"code": "request_id_reused", "message": "That request id was used for something else."})
             return {**_view(seen), "replayed": True}
+    base = await spec["read"](db, barn_id, horse, field)
+    if value == base:
+        raise HTTPException(422, "That is already the horse's turnout.")
     now = _now()
     row = {"id": f"tcr_{uuid.uuid4().hex}", "barn_id": barn_id, "horse_id": horse["id"], "horse_name": horse.get("name"),
            "target": target, "field": field, "value": value, "base": base, "state": PENDING, "version": 1,
@@ -376,7 +378,7 @@ async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: 
         raise HTTPException(422, "decision is approve or decline.")
     title_horse = horse.get("name") or "the horse"
     if decision == "decline":
-        reason = (body.get("reason") or "").strip()
+        reason = body.get("reason").strip() if isinstance(body.get("reason"), str) else ""
         if not reason or len(reason) > 500:
             raise HTTPException(422, "Say why (up to 500 characters).")
         out = await _close(db, row, DECLINED, user, reason)

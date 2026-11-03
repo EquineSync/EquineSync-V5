@@ -130,6 +130,14 @@ def _names(value: Any) -> List[str]:
     return [n for n in _split_horse_names(value) if n]
 
 
+async def _known_horse_ids(db, barn_id: str, names: List[str]) -> Set[str]:
+    """The horses among these names that are on record; names matching none (free text, a renamed horse) drop out."""
+    found: Set[str] = set()
+    for name in names:
+        found |= (await _horse_ids_for(db, barn_id, [name])) or set()
+    return found
+
+
 async def _horse_ids_for(db, barn_id: str, names: List[str]) -> Optional[Set[str]]:
     """The horses these names refer to, or None when any name matches no horse
     (a roster-scoped planner cannot plan for a horse they cannot identify)."""
@@ -204,7 +212,7 @@ async def check(db, user: Dict[str, Any], barn_id: str, module_key: str, data: D
     if turnout_approvals.enabled():  # C72: the owner decides, or the barn under the owner's standing authority
         field = "horse_names" if module_key == "pasture-schedule" else "horse_name"
         names = _names((data or {}).get(field)) + _names((previous or {}).get(field))
-        ids = await _horse_ids_for(db, barn_id, names)
+        ids = await _known_horse_ids(db, barn_id, names)
         await turnout_approvals.gate(db, user, barn_id, ids, names_given=bool(names),
                                      what="a turnout plan" if module_key == "pasture-schedule" else "a stall assignment")
         return
