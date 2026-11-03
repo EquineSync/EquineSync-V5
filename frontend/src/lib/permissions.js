@@ -34,6 +34,9 @@ export const ROLE_GROUPS = {
   // FF-25-R009: the barn's equipment is the barn owner's too (every API the page reads already admits them).
   equipment: [...STAFF_ROLES, "barn_owner"],
   stallMap: [...STAFF_ROLES, "barn_owner"],
+  // C72 turnout requests: barn management, trainers and the owner side (a minor owner may hold the rider role);
+  // the server decides what each person sees and decides.
+  turnoutRequests: ["admin", "barn_owner", "barn_manager", "trainer", ...OWNER_ROLES, "rider"],
   reporting: ["admin", "barn_manager", "trainer"],
   integrations: ADMIN_ROLES,
   ownerPortal: ["admin", "barn_manager", "trainer", ...OWNER_ROLES],
