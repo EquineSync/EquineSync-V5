@@ -135,3 +135,100 @@ def test_a_revoked_lease_or_another_document_is_never_started(_require_mongo):
         assert (await _post(db, _payload("env-waiver", "completed"))).status_code == 200
         assert (await db[lg.COLLECTION].find_one({"id": gid}))["status"] == "pending"
     run_db(other)
+
+
+async def _api(db, user, body):
+    app = FastAPI()
+    app.include_router(build_router(get_current_user=lambda: dict(user), db=db), prefix="/api")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        return await client.post("/api/document-signatures/requests", json=body)
+
+
+@pytest.mark.requires_mongo
+def test_the_request_route_links_only_a_lease_agreement_and_records_the_lease(_require_mongo):
+    async def check(db):
+        gid = await _seed(db)
+        await db.document_templates.insert_many([
+            {"id": "tmpl-lease", "barn_id": "barn-1", "document_type": "lease_agreement", "display_name": "Lease",
+             "workflow_kind": document_workflows.WORKFLOW_PROVIDER_SIGNATURE, "provider": document_workflows.PROVIDER_DOCUSIGN},
+            {"id": "tmpl-waiver", "barn_id": "barn-1", "document_type": "general_liability_waiver", "display_name": "Waiver",
+             "workflow_kind": document_workflows.WORKFLOW_PROVIDER_SIGNATURE, "provider": document_workflows.PROVIDER_DOCUSIGN}])
+        body = {"template_id": "tmpl-lease", "subject_user_id": "lessee-1", "minor_status": "adult", "leasee_grant_id": gid}
+        made = await _api(db, MANAGER, body)
+        assert made.status_code == 200, made.text
+        stored = await db.document_requests.find_one({"id": made.json().get("id") or made.json()["request"]["id"]})
+        assert (stored["leasee_grant_id"], stored["horse_id"]) == (gid, "h-bella")
+        assert (await _api(db, MANAGER, {**body, "template_id": "tmpl-waiver"})).status_code == 422
+        assert (await _api(db, MANAGER, {**body, "subject_user_id": "owner-1"})).status_code == 422
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_guardian_signed_copy_starts_the_minors_lease(_require_mongo):
+    from core import guardian_envelopes
+    async def check(db):
+        gid = await _seed(db, envelope=None)
+        # The lessee is a minor: their verified guardian signs (founder row D3), as on every DocuSign agreement.
+        await db.student_profiles.insert_one({"id": "sp-lee", "barn_id": "barn-1", "user_id": "lessee-1",
+                                              "minor_status": "minor_13_to_17"})
+        await db.guardian_links.insert_one({"id": "gl-1", "barn_id": "barn-1", "student_profile_id": "sp-lee",
+                                            "guardian_user_id": "guardian-1", "status": "active", "version": 1,
+                                            "authority_scopes": ["DOCUMENT_SIGNATURE"]})
+        await db.guardian_workflow_consents.insert_one({
+            "id": "c-1", "barn_id": "barn-1", "student_profile_id": "sp-lee", "guardian_user_id": "guardian-1",
+            "workflow": "document_signature", "scope_reference": "document_template:tpl-lease:v1",
+            "policy_version": "lease_agreement-v1", "status": "granted", "version": 1})
+        await db.document_requests.update_one({"id": "doc_req_lease"}, {"$set": {
+            "subject_student_profile_id": "sp-lee", "minor_status": "minor_13_to_17",
+            "guardian_guard_workflow": "document_signature",
+            "guardian_guard_scope_reference": "document_template:tpl-lease:v1",
+            "guardian_guard_policy_version": "lease_agreement-v1"}})
+        parent = await db.document_requests.find_one({"id": "doc_req_lease"}, {"_id": 0})
+        child = guardian_envelopes.child_row(parent, "guardian-1", ["guardian-1"])
+        child.update(provider_envelope_id="env-guardian", status="sent", local_status="sent")
+        await db.document_requests.insert_one(dict(child))
+        done = await _post(db, _payload("env-guardian", "completed"))
+        assert done.status_code == 200, done.text
+        assert (await db.document_requests.find_one({"id": "doc_req_lease"}))["local_status"] == "completed"
+        row = await db[lg.COLLECTION].find_one({"id": gid}, {"_id": 0})
+        assert row["status"] == "active" and row["agreement"]["request_id"] == "doc_req_lease"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_gated_webhook_path_starts_the_lease_too(_require_mongo, monkeypatch):
+    from core import comms_features
+    monkeypatch.setenv(comms_features.ENV_VAR, comms_features.SIGNATURE_WEBHOOK_GATE)
+    async def check(db):
+        gid = await _seed(db)
+        done = await _post(db, _payload("env-lease-1", "completed"))
+        assert done.status_code == 200, done.text
+        assert (await db[lg.COLLECTION].find_one({"id": gid}))["status"] == "active"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_retry_heals_an_interrupted_start_and_a_lease_that_cannot_start_is_audited(_require_mongo, monkeypatch):
+    seen = []
+
+    async def record(**kwargs):
+        seen.append(kwargs)
+    monkeypatch.setattr(audit, "record", record)
+
+    async def check(db):
+        gid = await _seed(db)
+        # The start wrote the lease but stopped before putting the lessee on the horse.
+        await db[lg.COLLECTION].update_one({"id": gid}, {"$set": {
+            "status": "active", "awaiting_agreement": False,
+            "agreement": {"kind": "docusign", "request_id": "doc_req_lease"}}})
+        assert (await _post(db, _payload("env-lease-1", "completed"))).status_code == 200
+        assert "lessee-1" in (await db.horses.find_one({"id": "h-bella"}))[lg.HORSE_FIELD]
+    run_db(check)
+
+    async def ended(db):
+        gid = await _seed(db)
+        await db[lg.COLLECTION].update_one({"id": gid}, {"$set": {"ends_at": "2020-01-01T00:00:00+00:00"}})
+        assert (await _post(db, _payload("env-lease-1", "completed"))).status_code == 200
+        assert (await db[lg.COLLECTION].find_one({"id": gid}))["status"] == "pending"
+        assert any(a["action"] == "leasee_grant.agreement_not_started" and a["resource_id"] == gid for a in seen)
+    run_db(ended)

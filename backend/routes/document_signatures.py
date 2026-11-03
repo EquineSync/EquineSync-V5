@@ -462,7 +462,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         if body.leasee_grant_id:  # FF-07-R002: the lease this agreement starts when its envelope completes
             from core import lease_agreements
             lease = await lease_agreements.grant_for_signature_request(
-                database, user, body.leasee_grant_id, body.subject_user_id, template["document_type"])
+                database, user, body.leasee_grant_id, body.subject_user_id, template["document_type"],
+                body.subject_student_profile_id)
         minor_status = normalize_minor_status(body.minor_status or MINOR_STATUS_UNKNOWN)
         student = None
         if body.subject_student_profile_id:
@@ -718,6 +719,10 @@ def build_webhook_router(*, db=None) -> APIRouter:
         """FF-07-R002: a completed lease agreement starts its lease. Read after the status (and any guardian
         settlement) is written, so it sees the request as stored; repeated events change nothing."""
         stored = await database[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
+        if stored and stored.get(guardian_envelopes.PARENT_FIELD):
+            # A guardian's copy of a minor's agreement: its request (settled just before this) names the lease.
+            stored = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
+                {"id": stored[guardian_envelopes.PARENT_FIELD], "barn_id": stored.get("barn_id")}, {"_id": 0})
         if stored and stored.get("leasee_grant_id"):
             from core import lease_agreements
             await lease_agreements.start_from_signed_request(database, stored)

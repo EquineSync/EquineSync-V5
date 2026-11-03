@@ -598,6 +598,12 @@ def agreement_view(agreement: Optional[Dict[str, Any]]) -> Optional[Dict[str, An
             if agreement.get(k) is not None}
 
 
+async def ensure_lessee_on_horse(db, grant_row: Dict[str, Any]) -> None:
+    """Puts a started lease's lessee on the horse; safe to repeat (a retry after an interrupted start heals it)."""
+    if grant_row.get("status") == STATUS_ACTIVE and grant_row.get("grantee_user_id"):
+        await _add_to_horse(db, grant_row["horse_id"], grant_row["grantee_user_id"])
+
+
 class AgreementConflict(ValueError):
     """The grant is not awaiting an agreement (already started, revoked or ended)."""
 
