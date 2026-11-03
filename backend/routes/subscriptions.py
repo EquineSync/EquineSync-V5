@@ -31,6 +31,7 @@ from core.stripe_client import (
     stripe_env_flag_enabled,
     stripe_key_mode,
     stripe_live_session_enabled,
+    stripe_value,
 )
 from core.account_context import standalone_owner_membership_from_user
 from core import billing_workspace
@@ -779,16 +780,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except CheckoutFeeUnavailable:
             raise HTTPException(503, "We couldn't prepare your checkout. Nothing was charged; please try again in a moment.")
         if fee_claim:
-            checkout_params["line_items"].append(fee_claim["line_item"])
+            line = fee_claim["line_item"]
+            try:
+                # Taxed like the plan price, so a session with automatic tax accepts the fee line.
+                tax_behavior = stripe_value(client.v1.prices.retrieve(price_id), "tax_behavior")
+            except Exception:
+                logger.exception("subscriptions.checkout plan price read failed")
+                await release_checkout_fee(db, fee_claim, client=client)
+                raise HTTPException(503, "We couldn't prepare your checkout. Nothing was charged; please try again in a moment.")
+            if tax_behavior in ("exclusive", "inclusive"):
+                line["price_data"]["tax_behavior"] = tax_behavior
+            checkout_params["line_items"].append(line)
             checkout_params["metadata"] = {**session_metadata, **fee_claim["metadata"]}
             sub_data["metadata"].update(fee_claim["metadata"])
+            # A promotion code could discount the fee; any discount on it is support's call (#960 review).
+            checkout_params["allow_promotion_codes"] = False
         try:
             session = client.v1.checkout.sessions.create(params=checkout_params)
-        except stripe.error.StripeError as ex:
+        except Exception as ex:
             logger.exception("subscriptions.checkout create failed")
             if fee_claim:
                 await release_checkout_fee(db, fee_claim, client=client)
-            raise HTTPException(502, f"Could not start checkout: {ex}")
+            if isinstance(ex, stripe.error.StripeError):
+                raise HTTPException(502, f"Could not start checkout: {ex}")
+            raise HTTPException(502, "Could not start checkout.")
         if fee_claim:
             await attach_checkout_fee(db, fee_claim, session["id"])
         return {

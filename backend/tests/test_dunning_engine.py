@@ -160,7 +160,9 @@ class _FakeDB:
         self.billing_actions = _Collection([])
         self.subscription_invoices = _Collection([])
         self.subscription_email_log = _Collection([])
-        self.users = _Collection([])
+        # The barn owner who bought the plan (#960: a buyer with no user row counts as a personal plan).
+        self.users = _Collection([{"id": "owner-1", "role": "barn_owner", "barn_id": "barn-dunning-1"}])
+        self.account_memberships = _Collection([])
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -626,7 +628,7 @@ def test_dispatcher_sends_dunning_email_and_pulls_queue():
     db.subscriptions.rows.append(_sub_row(
         pending_emails=["dunning_suspended_fee"], dunning_started_at=started,
     ))
-    db.users.rows.append({"id": "owner-1", "email": "owner@example.com", "full_name": "Jamie Rider"})
+    db.users.rows[0].update({"email": "owner@example.com", "full_name": "Jamie Rider"})
 
     sent = []
 
