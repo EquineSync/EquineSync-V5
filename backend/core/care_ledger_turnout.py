@@ -312,7 +312,8 @@ async def _record_take(db, horse: Mapping[str, Any], path: str) -> None:
 
 async def _tell_owners(db) -> Tuple[int, int]:
     """One notice per horse for every take not yet told, from the journal, so a run that stopped part-way still tells
-    the owner side on the next one; the notice id is per horse, so nobody is told twice."""
+    the owner side on the next one; the notice id is per horse and set of fields told, so nobody is told the same
+    take twice and a take on a later run is a new notice."""
     from core import turnout_approvals
     by_horse: Dict[str, List[str]] = {}
     async for row in db[JOURNAL].find({"state": "taken", "told": {"$ne": True}}, {"_id": 0, "horse_id": 1, "path": 1}):
@@ -342,6 +343,23 @@ async def _tell_owners(db) -> Tuple[int, int]:
             told += 1 if reached else 0
         await db[JOURNAL].update_many({"horse_id": horse_id, "path": {"$in": paths}}, {"$set": {"told": True}})
     return told, failed
+
+
+async def _finish_stopped_takes(db) -> int:
+    """A take whose horse write landed before its run stopped, finished even where the ledger copy has gone since (so it
+    is not met in the main pass): the horse holds the journalled value and has been written since the take began."""
+    from core import horse_profile_writes
+    finished = 0
+    async for row in db[JOURNAL].find({"state": "taking"}, {"_id": 0}):
+        horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0})
+        field = HORSE_FIELDS.get(row.get("path"))
+        if not horse or not field or _blank(horse.get("barn_id")) or _blank(row.get("value")):
+            continue
+        if horse.get(field) == row["value"] and \
+                (horse.get(horse_profile_writes.VERSION_FIELD) or 0) > (row.get("version_before") or 0):
+            await _record_take(db, horse, row["path"])
+            finished += 1
+    return finished
 
 
 async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
@@ -436,5 +454,6 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
                 counts["taken"] += 1   # the horse took it; the newer copy is left for a re-run, which notes or drops it
         counts["horses_with_a_take"] += 1 if took else 0
     if apply:
+        counts["taken"] += await _finish_stopped_takes(db)
         counts["horses_told"], counts["notices_failed"] = await _tell_owners(db)
     return counts
