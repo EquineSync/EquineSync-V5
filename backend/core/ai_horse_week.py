@@ -129,6 +129,10 @@ async def sources(db, reader, horse_id):
 
     updates = await db.owner_updates.find(barn_filter(reader, {"horse_id": horse["id"], "status": "published", "visibility": "owner_facing",
                                                               "published_at": {"$gte": since}}), {"_id": 0}).sort([("published_at", -1), ("id", 1)]).to_list(100)
+    from core import owner_update_readers  # C47 row 13: a minor's summary uses only the updates the app shows them
+    if owner_update_readers.in_effect() and await owner_update_readers.is_minor_reader(db, reader):
+        updates = await owner_update_readers.visible_to_minor(db, updates, author_field="author_user_id", kind="ai_week",
+                                                              barn_id=horse.get("barn_id"))
     for row in take(updates):
         rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": clean(f"Update {str(row.get('published_at') or '')[:10]}", 120),
                      "values": {"kind": clean(row.get("kind"), 50), "body": clean(row.get("body"), 1500), "published_at": row.get("published_at")},

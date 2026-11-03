@@ -331,3 +331,39 @@ def test_training_counts_every_ward_who_owns_the_horse_whatever_their_role_and_n
             await tpu.owner_updates(db, mom, "h5")            # sib only leases h5: training is owners only
         assert refused.value.status_code == 404
     _scenario(check, seed=seed)
+
+
+# ---------------------------------------------------------------- lead item 3 (3 Nov): the AI weekly summary
+
+@pytest.mark.parametrize("c47", [True, False])
+def test_a_minors_ai_weekly_summary_uses_only_the_updates_the_app_shows_them(c47):
+    async def check(db, as_):
+        from datetime import datetime, timedelta, timezone
+        from core import ai_horse_week
+        await db.barns.insert_one({"id": BARN, "status": "active", "timezone": "UTC"})
+        recent = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        base = {"barn_id": BARN, "horse_id": "h1", "body": "A session.", "kind": "routine", "visibility": "owner_facing",
+                "status": "published", "published_at": recent}
+        await db.owner_updates.insert_many([{**base, "id": "u-mgr", "author_user_id": "mgr", "author_may_reach_minors": False},
+                                            {**base, "id": "u-tr", "author_user_id": "tr", "author_may_reach_minors": True},
+                                            {**base, "id": "u-old", "author_user_id": "mgr"}])
+        got = await ai_horse_week.sources(db, {"id": "kid", "barn_id": BARN, **PEOPLE["kid"]}, "h1")
+        ids = sorted(s["id"] for s in got["sources"] if s["kind"] == "owner_update")
+        assert ids == (["update:u-tr"] if c47 else ["update:u-mgr", "update:u-old", "update:u-tr"])
+        hidden = await db.audit_log.find({"action": "minor_communication.owner_update_hidden"}, {"_id": 0}).to_list(5)
+        assert [r["metadata"] for r in hidden] == ([{"kind": "ai_week", "hidden": 2, "shown": 1}] if c47 else [])
+    _scenario(check, c47=c47)
+
+
+def test_an_adults_ai_weekly_summary_is_unchanged_with_c47_on():
+    async def check(db, as_):
+        from datetime import datetime, timedelta, timezone
+        from core import ai_horse_week
+        await db.barns.insert_one({"id": BARN, "status": "active", "timezone": "UTC"})
+        recent = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        await db.owner_updates.insert_one({"id": "u-mgr", "barn_id": BARN, "horse_id": "h2", "body": "x", "kind": "routine",
+                                           "visibility": "owner_facing", "status": "published", "published_at": recent,
+                                           "author_user_id": "mgr", "author_may_reach_minors": False})
+        got = await ai_horse_week.sources(db, {"id": "adult", "barn_id": BARN, **PEOPLE["adult"]}, "h2")
+        assert [s["id"] for s in got["sources"] if s["kind"] == "owner_update"] == ["update:u-mgr"]
+    _scenario(check)
