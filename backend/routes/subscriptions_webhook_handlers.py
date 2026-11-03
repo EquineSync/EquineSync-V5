@@ -64,6 +64,8 @@ REPLAY_STATUSES = {
 }
 
 DEFAULT_STALE_LOCK_SECONDS = 60
+# Stripe never moves a subscription out of these.
+_ENDED_SUBSCRIPTION_STATUSES = {"canceled", "cancelled", "incomplete_expired"}
 SUMMARY_MAX_CHARS = 500
 
 # 13 handler groups / 15 event types. The last four record per-payment facts
@@ -977,6 +979,14 @@ async def _h_subscription_updated(db, event):
         return barn_id, ("subscription_updated_bootstrapped", stripe_subscription_id, plan_tier_code)
 
     # ---------- Existing local row: standard update path ----------
+    incoming_status = (obj.get("status") or "").strip().lower()
+    if (local.get("status") or "").strip().lower() in _ENDED_SUBSCRIPTION_STATUSES \
+            and incoming_status not in _ENDED_SUBSCRIPTION_STATUSES:
+        # Stripe's ended statuses are terminal: a later non-ended update is a stale event (#960 review), which
+        # would otherwise restart the dunning clock of a settled or ended-owing debt.
+        logger.warning("subscription %s already ended locally; a later %r update is ignored",
+                       stripe_subscription_id, incoming_status)
+        return barn_id, ("subscription_update_after_end_ignored", stripe_subscription_id)
     new_raw_amount = (items[0].get("price") or {}).get("unit_amount")
     set_doc = {
         "barn_id": barn_id,
@@ -1444,6 +1454,9 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
         barn_id, summary = await _h_subscription_updated(db, synthetic)
     except _MetadataMissing as ex:
         raise HTTPException(status_code=409, detail=f"Subscription cannot be tied to a barn: {ex.reason}")
+    # #960: an ended subscription resynced (its deleted webhook lost) gets the same invoice-facts check.
+    from core.dunning import record_subscription_ended
+    await record_subscription_ended(db, stripe_subscription_id)
     row = await _resolve_subscription_local(db, stripe_subscription_id) or {}
     return {
         "barn_id": barn_id,
