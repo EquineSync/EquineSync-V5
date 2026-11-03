@@ -57,6 +57,10 @@ class Spec:
     # Source kinds that are health, vet or provider records: a point citing one
     # is marked, so the page can say it is not medical advice (founder B25).
     sensitive_kinds: frozenset = frozenset()
+    # True when what this reader may see is filtered now (a minor's horse week, C47 row 13). A stored summary built
+    # without that filter still holds what it hid, so for them it is stale: never served or listed, the next ask
+    # rebuilds it. Nothing is swept, and anyone else keeps theirs.
+    reader_filtered: Optional[Callable[[Any, Dict[str, Any]], Awaitable[bool]]] = None
 
 
 def digest(value) -> str:
@@ -65,6 +69,18 @@ def digest(value) -> str:
 
 def fail(message, status=409):
     raise HTTPException(status, {"code": "summary_unavailable", "message": message}, headers=PRIVATE)
+
+
+FILTERED = "reader_filtered"
+
+
+async def _filtered(spec: Spec, db, actor) -> bool:
+    return bool(spec.reader_filtered) and await spec.reader_filtered(db, actor)
+
+
+async def _refuse_stale(spec: Spec, db, actor, job: Dict[str, Any]) -> None:
+    if not (job.get(CONTEXT_KEY) or {}).get(FILTERED) and await _filtered(spec, db, actor):
+        fail("This summary is out of date. Ask for a new one.")
 
 
 def spec_for(kind: Optional[str]) -> Spec:
@@ -150,6 +166,7 @@ class Summaries:
             stored = prior.get(CONTEXT_KEY) or {}
             if prior.get("source_type") != SOURCE_TYPE or stored.get("kind") != kind or stored.get("subject") != body.subject:
                 fail("That request id belongs to a different summary.")
+            await _refuse_stale(spec, self.db, actor, prior)
             return {"job": _private_projection(_job_projection(prior)), "request_id": body.request_id, "replayed": True}
         current = await context(self.db, user, kind, body.subject)
         if body.source_version != current["source_version"]:
@@ -161,6 +178,8 @@ class Summaries:
             fail("There is too much to summarise at once. Use the records directly.", 422)
         metadata = {"kind": kind, "subject": current["subject"], "source_version": body.source_version,
                     "request_id": body.request_id, "schema": SCHEMA}
+        if await _filtered(spec, self.db, actor):
+            metadata[FILTERED] = True
         response = await self.create_job(DraftJobCreateIn(
             idempotency_key=body.request_id, source_type=SOURCE_TYPE, requested_output=OUTPUT,
             source_text=source_text, prompt=spec.prompt + COMMON_PROMPT), request, actor, summary_context=metadata)
@@ -175,6 +194,7 @@ class Summaries:
                                                     "source_type": SOURCE_TYPE, CONTEXT_KEY + ".kind": kind}, {"_id": 0})
         if not job or job.get("deleted_at"):
             fail("Summary not found.", 404)
+        await _refuse_stale(spec, self.db, actor, job)
         return spec, actor, job
 
     async def read(self, user, kind, job_id):
@@ -212,14 +232,16 @@ class Summaries:
         job = await self._prior(actor, request_id)
         if not job or job.get("source_type") != SOURCE_TYPE or (job.get(CONTEXT_KEY) or {}).get("kind") != kind:
             fail("The summary receipt is unavailable. Keep this request; do not submit again.", 404)
-        return await self.read(actor, kind, job["id"])
+        return await self.read(actor, kind, job["id"])   # load refuses a stale one
 
     async def recent(self, user, kind, subject=None):
-        _spec, actor = await current_summary_actor(self.db, user, kind)
+        spec, actor = await current_summary_actor(self.db, user, kind)
         query = {"user_id": actor["id"], "barn_id": resolve_barn_id(actor), "source_type": SOURCE_TYPE,
                  CONTEXT_KEY + ".kind": kind, "deleted_at": None}
         if subject:
             query[CONTEXT_KEY + ".subject"] = subject
+        if await _filtered(spec, self.db, actor):
+            query[CONTEXT_KEY + "." + FILTERED] = True
         rows = await self.db.ai_draft_jobs.find(query,
                                                 {"_id": 0, "id": 1, "created_at": 1, "status": 1}).sort("created_at", -1).limit(20).to_list(20)
         return {"jobs": rows}

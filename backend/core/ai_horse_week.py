@@ -96,6 +96,11 @@ def _owned(reader, horse_id):
                                 "$or": [{"primary_owner_id": uid}, {"owner_id": uid}, {"secondary_owner_ids": uid}]})
 
 
+async def _minor_filter(db, reader) -> bool:
+    from core import owner_update_readers
+    return owner_update_readers.in_effect() and await owner_update_readers.is_minor_reader(db, reader)
+
+
 async def sources(db, reader, horse_id):
     from core.barn_clock import barn_zone
     from core.tenancy import barn_filter, resolve_barn_id
@@ -129,8 +134,8 @@ async def sources(db, reader, horse_id):
 
     updates = await db.owner_updates.find(barn_filter(reader, {"horse_id": horse["id"], "status": "published", "visibility": "owner_facing",
                                                               "published_at": {"$gte": since}}), {"_id": 0}).sort([("published_at", -1), ("id", 1)]).to_list(100)
-    from core import owner_update_readers  # C47 row 13: a minor's summary uses only the updates the app shows them
-    if owner_update_readers.in_effect() and await owner_update_readers.is_minor_reader(db, reader):
+    if await _minor_filter(db, reader):  # C47 row 13: a minor's summary uses only the updates the app shows them
+        from core import owner_update_readers
         updates = await owner_update_readers.visible_to_minor(db, updates, author_field="author_user_id", kind="ai_week",
                                                               barn_id=horse.get("barn_id"))
     for row in take(updates):
@@ -175,7 +180,7 @@ async def sources(db, reader, horse_id):
 
 SPEC = Spec(
     kind="horse-week", feature=FEATURE, label="Your horse's week", actor=actor, sources=sources, subject=True,
-    notice=NOTICE, sensitive_kinds=HEALTH_KINDS,
+    notice=NOTICE, sensitive_kinds=HEALTH_KINDS, reader_filtered=_minor_filter,
     prompt=("Write a short, plain-language summary for the owner of how the horse's week went, from the separately "
             "identified records: shared training, published updates, vet visits, medications, injuries, wellness "
             "checks and documents. For any vet, provider, medication, injury or wellness record, restate only what "
