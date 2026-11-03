@@ -23,10 +23,13 @@ On (lead rulings, 3 Nov 2026):
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from fastapi import HTTPException
+
+logger = logging.getLogger(__name__)
 
 TARGET = "care_ledger"
 # Ledger path -> the horse record's field (the one source of truth while C72 is on).
@@ -48,6 +51,7 @@ LEDGER_HAD = "ledger_had"   # the read-only note on a field whose old ledger cop
 NOTE_BARN = "_barn_id"      # inside the note: the barn it was made at (a move never carries it to the next barn)
 NOTE_HORSE = "_horse"       # inside the note: {key: the horse record's value when the note was made}; once any writer
                             # changes the field (here, the horse page, an approved request), the note is not shown
+NOTE_MADE = "_made_at"      # inside the note: when it was made; a horse moved since never shows it (#1024 review)
 _registered = False
 
 
@@ -119,7 +123,7 @@ def split_horse_fields(updates: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Di
 def horse_changes(horse: Mapping[str, Any], taken: Mapping[str, Any], plan_only: bool = False) -> Dict[str, Any]:
     """The horse-record fields this save really changes. A plan-only writer changes none of them (they are the barn's
     turnout facts, set as on the horse page)."""
-    changed = {f: v for f, v in taken.items() if v != horse.get(f)}
+    changed = {f: v for f, v in taken.items() if _norm(v) != _norm(horse.get(f))}   # blank is blank
     if changed and plan_only:
         raise HTTPException(403, {"code": "plan_fields_only",
                                   "message": "Ask a barn manager to change this horse's turnout group, stall or time."})
@@ -204,20 +208,28 @@ async def horse_record_written(db, horse_id: str, before: Mapping[str, Any], upd
     back later never shows it again (lead, 3 Nov). A value written unchanged keeps its note, as in the ledger. On or
     off C72: a note is never shown off, and one cleared stays cleared."""
     changed = [f for f in ("turnout_group", "stall") if f in updates and _norm(updates[f]) != _norm(before.get(f))]
-    if changed:
+    if not changed:
+        return
+    try:   # the write it follows has happened: a failure here is logged, never the write's failure
         await _clear_notes(db, {"id": horse_id, "barn_id": before.get("barn_id")}, _copy_paths(changed))
+    except Exception as ex:
+        logger.warning("Care Ledger had note not cleared after a horse-record write (%s)", type(ex).__name__)
 
 
 async def horse_moved(db, horse_id: str) -> None:
     """A horse that moves leaves its "Care Ledger had" notes behind: they describe the barn it left, and a move clears
     its stall and turnout group on arrival (lead, 3 Nov; a move back never brings them back)."""
-    sections = sorted({p.partition(".")[0] for p in _copy_paths(HORSE_FIELDS.values())})
-    profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0, **{s: 1 for s in sections}}) or {}
-    for section in sections:
-        body = profile.get(section)
-        if isinstance(body, Mapping) and LEDGER_HAD in body:   # guarded on the section as read: a save meanwhile stands
-            await db.horse_care_profiles.update_one({"horse_id": horse_id, section: body},
-                                                    {"$set": {section: {k: v for k, v in body.items() if k != LEDGER_HAD}}})
+    try:   # never the move's failure: a note made before the move is not shown anyway (NOTE_MADE)
+        sections = sorted({p.partition(".")[0] for p in _copy_paths(HORSE_FIELDS.values())})
+        profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0, **{s: 1 for s in sections}}) or {}
+        for section in sections:
+            body = profile.get(section)
+            if isinstance(body, Mapping) and LEDGER_HAD in body:   # guarded on the section as read: a save meanwhile stands
+                await db.horse_care_profiles.update_one(
+                    {"horse_id": horse_id, section: body},
+                    {"$set": {section: {k: v for k, v in body.items() if k != LEDGER_HAD}}})
+    except Exception as ex:
+        logger.warning("Care Ledger had notes not cleared after a move (%s)", type(ex).__name__)
 
 
 def _note_shown(note: Any, key: str, field: str, horse: Mapping[str, Any], ledger_barn_id: Any) -> bool:
@@ -227,6 +239,9 @@ def _note_shown(note: Any, key: str, field: str, horse: Mapping[str, Any], ledge
     if not isinstance(note, Mapping) or _blank(note.get(key)):
         return False
     made_against = note.get(NOTE_HORSE)
+    moved_at = horse.get("moved_at")
+    if moved_at and str(note.get(NOTE_MADE) or "") < str(moved_at):   # made before the horse's last move
+        return False
     return (note.get(NOTE_BARN) == horse.get("barn_id") and _same_barn(horse, ledger_barn_id)
             and isinstance(made_against, Mapping) and key in made_against
             and _norm(horse.get(field)) == _norm(made_against[key]) and note[key] != horse.get(field))
@@ -557,7 +572,8 @@ async def migrate_ledger_copies(db, *, apply: bool) -> Dict[str, int]:
             if kind in ("noted", "moved_noted", "dealt_with_before") or (finishing and value != row.get("value")):
                 change["$set"] = {f"{section}.{LEDGER_HAD}.{key}": value,   # as the horse page would store it
                                   f"{section}.{LEDGER_HAD}.{NOTE_BARN}": horse["barn_id"],
-                                  f"{section}.{LEDGER_HAD}.{NOTE_HORSE}.{key}": _norm(canonical)}
+                                  f"{section}.{LEDGER_HAD}.{NOTE_HORSE}.{key}": _norm(canonical),
+                                  f"{section}.{LEDGER_HAD}.{NOTE_MADE}": _now()}
             done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], path: stored}, change)
             counts[kind if done.matched_count else
                    "copy_changed_after_take" if kind == "taken" else "changed_since_read"] += 1
