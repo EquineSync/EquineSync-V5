@@ -813,6 +813,8 @@ def test_the_full_withhold_then_restore_sequence_leaves_the_reporter_who_signs_n
     released = family.audit_log.find_one({"action": "safeguarding.guardian_notice_released", "resource_id": rid})
     assert released and not released.get("actor_user_id")
     assert _case_rows(client, fh("manager_ra")) == set()
+    logs = client.get("/api/audit-logs", headers=fh("manager_ra"), params={"limit": 200}).json()["items"]
+    assert not [i for i in logs if i["action"].startswith("safeguarding.") and i.get("resource_id") == rid]   # restore, close too
     exported = client.get("/api/account/export", headers=fh("manager_ra"))
     assert exported.status_code == 200, exported.text
     mine = exported.json()["audit_log_about_me"]
@@ -848,6 +850,51 @@ def test_the_admin_portal_serves_no_case_rows_to_a_platform_admin_who_is_party_t
     ref = f"al_{held['_id']}"
     assert client.get(f"/api/admin/portal/audit-logs/{ref}", headers=party).status_code == 404
     assert client.get(f"/api/admin/portal/audit-logs/{ref}", headers=outsider).status_code == 200
-    facility = client.get(f"/api/admin/portal/facilities/{BARN}", headers=party)
-    assert facility.status_code == 200, facility.text
-    assert not [a for a in facility.json().get("recent_audit") or [] if str(a.get("action", "")).startswith("safeguarding.guardian_notice")]
+    def facility_actions(headers):
+        r = client.get(f"/api/admin/portal/facilities/{BARN}", headers=headers)
+        assert r.status_code == 200, r.text
+        return {a.get("action") for a in r.json()["recent_activity"]}
+    assert "safeguarding.guardian_notice_held" not in facility_actions(party)
+    assert "safeguarding.guardian_notice_held" in facility_actions(outsider)
+
+
+def test_a_release_whose_case_read_fails_writes_a_system_row_naming_no_one(client, family, monkeypatch):
+    """C48 (lead review): if the release's own case read fails while the notice step's read succeeds and tells a
+    restored guardian, the release row is a system row with a count only, so it is no one's own row in an export."""
+    from core import safeguarding
+    _protected_report(family)
+    row = ok(record(client, "fam-rf-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    ok(base.correct(client, row, "fam-rf-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"status": "closed", "outcome": "withdrawn"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    readable, calls = safeguarding.notice_cases, {"n": 0}
+
+    async def first_read_fails(db, student_profile_id):
+        calls["n"] += 1
+        if calls["n"] == 1:             # the release's own read; the notice step's read that follows works
+            raise RuntimeError("reports unreadable")
+        return await readable(db, student_profile_id)
+    monkeypatch.setattr(safeguarding, "notice_cases", first_read_fails)
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    released = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_released"})
+    assert released and not released.get("actor_user_id") and released["metadata"]["guardians"] == 1
+    assert "guardian_ra" not in str(released)
+    mine = client.get("/api/account/export", headers=fh("manager_ra")).json()["audit_log_about_me"]
+    assert not [a for a in mine if a["action"].endswith("guardian_notice_released")]   # the release is no one's own row
+
+
+def test_a_failed_notice_write_for_a_case_guardian_is_a_case_row(client, family):
+    """C48 (lead review): a guardian in a case (here cleared, so told) whose notice cannot be written gets a system
+    safeguarding.guardian_notice_failed row under the case with a count, never an assessment row naming them."""
+    _protected_report(family)
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"status": "closed", "outcome": "withdrawn"}})
+    # Any training notice for guardian_ra now collides on a unique index, so writing it fails.
+    family.notifications.insert_one({"_id": "existing-training-notice", "user_id": "guardian_ra", "category": "training"})
+    family.notifications.create_index([("user_id", 1), ("category", 1)], unique=True,
+                                      partialFilterExpression={"category": "training"})
+    ok(record(client, "fam-nf-1", rider="r_minor", user="manager_ra"))
+    failed = family.audit_log.find_one({"action": "safeguarding.guardian_notice_failed"})
+    assert failed and failed["resource_id"] == "sg_1" and failed["metadata"] == {"failed": 1} and not failed.get("actor_user_id")
+    assert not [a for a in family.audit_log.find({"action": "rider_assessment.guardian_notice_failed"})
+                if "guardian_ra" in str(a.get("metadata"))]

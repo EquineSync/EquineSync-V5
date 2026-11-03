@@ -746,8 +746,11 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *,
                 # C48 (lead ruling): a release reaching a guardian in a protected-report case, whatever caused it, is
                 # a system safeguarding row under the case with counts only; anyone else stays on the assessment row.
                 if cases is None:
-                    await audit.record(action="rider_assessment.guardian_notice_released", user=actor, request=request,
-                                       resource_type="rider_assessment", resource_id=signed_id, outcome="success",
+                    # Not known whether a told guardian is in a case: a system row (no actor, no request), a count only,
+                    # so it reaches no one's export as theirs (lead review).
+                    await audit.record(action="rider_assessment.guardian_notice_released", user=None, request=None,
+                                       barn_id=rider["barn_id"], resource_type="rider_assessment", resource_id=signed_id,
+                                       outcome="success",
                                        metadata={"rider_id": rider["id"], "outcome": outcome, "guardians": len(guardians or [])},
                                        _db=db)
                     return True
