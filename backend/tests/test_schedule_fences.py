@@ -31,6 +31,7 @@ def test_a_booking_crossing_midnight_keeps_its_real_span_and_no_readable_start_h
         "2026-11-02", "23:30", "00:30", "2026-11-03")
     assert fences.window("2026-11-02T23:00:00", 60, DENVER)["end_date"] == "2026-11-02"  # ends at midnight: its own day
     assert fences.window("not a time", 60, DENVER) is None
+    assert fences.window("0001-01-01T00:00:00", 60, ZoneInfo("Pacific/Auckland")) is None   # off the calendar in UTC
     assert fences.window(None, 60, DENVER) is None
 
 

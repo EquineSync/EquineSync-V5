@@ -78,9 +78,12 @@ def window(start_time: Any, duration_min: Any, zone) -> Optional[Dict[str, str]]
         return None
     start = start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
     minutes = duration_min if type(duration_min) is int and duration_min > 0 else 60
-    start_at = start.astimezone(timezone.utc)
-    end_at = start_at + timedelta(minutes=minutes)
-    last_moment = (end_at - timedelta(microseconds=1)).astimezone(zone)
+    try:
+        start_at = start.astimezone(timezone.utc)
+        end_at = start_at + timedelta(minutes=minutes)
+        last_moment = (end_at - timedelta(microseconds=1)).astimezone(zone)
+    except (OverflowError, ValueError):   # a date at the very edge of the calendar: unreadable, never a 500
+        return None
     return {"date": start.date().isoformat(), "start_time": start.strftime("%H:%M"),
             "end_time": end_at.astimezone(zone).strftime("%H:%M"), "start_at": start_at.isoformat(), "minutes": minutes,
             "end_date": last_moment.date().isoformat()}
