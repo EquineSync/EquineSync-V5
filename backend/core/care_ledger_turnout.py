@@ -106,10 +106,25 @@ def split_horse_fields(updates: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Di
     return out, taken
 
 
-def horse_changes(horse: Mapping[str, Any], taken: Mapping[str, Any], plan_only: bool = False) -> Dict[str, Any]:
-    """The horse-record fields this save really changes. A plan-only writer changes none of them (they are the barn's
-    turnout facts, set as on the horse page)."""
-    changed = {f: v for f, v in taken.items() if v != horse.get(f)}
+def _moves(horse: Mapping[str, Any], taken: Mapping[str, Any], profile: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Fields the horse record has no value for, sent back as the ledger's own old copy (the value the ledger showed):
+    the value moves to the horse record as it is. Nothing about the horse changed, so no gate, notice, review or
+    audit row follows."""
+    out = {}
+    for path, field in HORSE_FIELDS.items():
+        value, stored = taken.get(field), _value_at(profile, path)
+        if field in taken and _blank(horse.get(field)) and not _blank(value) and isinstance(stored, str) \
+                and stored.strip() == value:
+            out[field] = value
+    return out
+
+
+def horse_changes(horse: Mapping[str, Any], taken: Mapping[str, Any], plan_only: bool = False,
+                  profile: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """The horse-record fields this save really changes (the ledger's old copy resent as shown is a move, not a
+    change). A plan-only writer changes none of them (they are the barn's turnout facts, set as on the horse page)."""
+    moved = _moves(horse, taken, profile)
+    changed = {f: v for f, v in taken.items() if v != horse.get(f) and f not in moved}
     if changed and plan_only:
         raise HTTPException(403, {"code": "plan_fields_only",
                                   "message": "Ask a barn manager to change this horse's turnout group, stall or time."})
@@ -149,13 +164,16 @@ def _copy_paths(fields: Iterable[str]) -> List[str]:
     return [p for p, f in HORSE_FIELDS.items() if f in set(fields) and p != "turnout.turnout_schedule"]
 
 
-async def write_horse_fields(db, horse: Mapping[str, Any], changes: Mapping[str, Any], taken: Mapping[str, Any]) -> None:
-    """After the ledger write: the horse record's fields (as the horse page writes them, its version moving too), and
-    the ledger's old copies of every field the save sent cleared, so the horse record is the only place they live."""
-    if changes:
+async def write_horse_fields(db, horse: Mapping[str, Any], changes: Mapping[str, Any], taken: Mapping[str, Any],
+                             profile: Optional[Mapping[str, Any]] = None) -> None:
+    """After the ledger write: the horse record's fields (as the horse page writes them, its version moving too), the
+    values moved from the ledger's old copy (profile: the ledger as read before the write), and the ledger's old
+    copies of every field the save sent cleared, so the horse record is the only place they live."""
+    sets = {**_moves(horse, taken, profile), **changes}
+    if sets:
         from core import horse_profile_writes
         await horse_profile_writes.legacy_write(db, {"id": horse["id"], "barn_id": horse["barn_id"]},
-                                                {**changes, "updated_at": _now()})
+                                                {**sets, "updated_at": _now()})
     paths = _copy_paths(taken)
     if paths:
         await db.horse_care_profiles.update_one({"horse_id": horse["id"]}, {"$unset": {p: "" for p in paths}})
@@ -169,9 +187,10 @@ async def send_notices(db) -> None:
 
 # --- reads -------------------------------------------------------------------------
 
-def project(section: str, body: Any, horse: Mapping[str, Any]) -> Any:
+def project(section: str, body: Any, horse: Mapping[str, Any], show_had: bool = False) -> Any:
     """The ledger section as read with C72 on: the horse record's fields in place of the ledger's, the ledger's own
-    copy only where the horse record has none, and the ledger's differing old value under LEDGER_HAD."""
+    copy only where the horse record has none, and (show_had: barn management's reads only) the ledger's differing
+    old value under LEDGER_HAD. Every other reader gets the section without the note."""
     if not enabled():
         return body
     mine = {p.partition(".")[2]: f for p, f in HORSE_FIELDS.items() if p.startswith(section + ".")}
@@ -188,7 +207,7 @@ def project(section: str, body: Any, horse: Mapping[str, Any]) -> Any:
         elif _blank(stored):
             out.pop(key, None)
     out.pop(LEDGER_HAD, None)
-    if had:
+    if had and show_had:
         out[LEDGER_HAD] = had
     if out:
         return out

@@ -21,7 +21,8 @@ COLLECTIONS = ("horse_daily_check_logs", "horse_ledger_audit", "horse_ledger_ale
 def planned_snapshot(horse, profile):
     """Only named care facts; no copied private/unknown profile fields."""
     from routes.horse_ledger import _project_schedule
-    feeding, turnout = profile.get("feeding") or {}, profile.get("turnout") or {}
+    from core.care_ledger_turnout import project  # C72: turnout group read from the horse record
+    feeding, turnout = profile.get("feeding") or {}, project("turnout", profile.get("turnout"), horse) or {}
     feeding = feeding if isinstance(feeding, dict) else {}
     turnout = turnout if isinstance(turnout, dict) else {}
     scalar = lambda row, keys: {k: deepcopy(row[k]) for k in keys if k in row and (row[k] is None or isinstance(row[k], (str, int, float, bool)))}

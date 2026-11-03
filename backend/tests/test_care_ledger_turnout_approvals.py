@@ -223,3 +223,57 @@ def test_a_plan_only_writer_never_changes_the_horse_records_turnout_through_the_
         clt.horse_changes({"turnout_group": "mares"}, {"turnout_group": "geldings"}, plan_only=True)
     assert refused.value.status_code == 403 and refused.value.detail["code"] == "plan_fields_only"
     assert clt.horse_changes({"turnout_group": "mares"}, {"turnout_group": "mares"}, plan_only=True) == {}
+
+
+# --- delta review, 3 Nov: the old copy moves silently; the note never leaves barn management --------------
+
+def test_the_first_save_after_switch_on_moves_the_shown_old_copy_without_a_change(client, db, on):
+    # The horse record has no stall; the ledger showed its own "A1". Saving the drawer as shown moves it.
+    r = client.patch(PROFILE, headers=h("mgr_m"), json={"stall_bedding": {"stall_number": "A1", "bedding_type": "straw"}})
+    assert r.status_code == 200, r.text
+    assert horse(db)["stall"] == "A1" and "stall_number" not in ledger(db)["stall_bedding"]
+    assert notices(db) == []
+    assert not db.horse_ledger_audit.find_one({"field_paths": "stall_bedding.stall_number"})
+    # A real change after that is a change.
+    r = client.patch(PROFILE, headers=h("mgr_m"), json={"stall_bedding": {"stall_number": "B2", "bedding_type": "straw"}})
+    assert r.status_code == 200, r.text
+    assert horse(db)["stall"] == "B2" and len(notices(db)) == 1
+    assert db.horse_ledger_audit.find_one({"field_paths": "stall_bedding.stall_number"})
+
+
+def test_a_plan_change_resending_the_old_copy_keeps_no_history_of_it(client, db, on):
+    r = client.post(CHANGES, headers=h("mgr_m"), json={"reason": "Bedding", "sections": {
+        "stall_bedding": {"stall_number": "A1", "bedding_type": "straw"}}})
+    assert r.status_code == 200, r.text
+    change = db.care_plan_changes.find_one({"horse_id": "h_ace"})
+    assert "stall_bedding.stall_number" not in change["changed_paths"] and horse(db)["stall"] == "A1"
+    assert notices(db) == []
+
+
+def test_the_ledger_had_note_reaches_no_reader_but_barn_management(client, db, on):
+    db.users.insert_one({"id": "groom_n", "email": "n@example.test", "full_name": "Groom N", "role": "groom",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+    USERS["groom_n"] = "groom"
+    try:
+        assert view(client)["turnout"]["structured"]["ledger_had"] == {"turnout_group": "geldings"}
+        groom = client.get("/api/horse-ledger/h_ace", headers=h("groom_n"))
+        assert groom.status_code == 200, groom.text
+        assert "ledger_had" not in (groom.json()["turnout"] or {}).get("structured", {})
+        summary = client.get("/api/horse-ledger/h_ace/owner-summary", headers=h("owner_o"))
+        assert summary.status_code == 200, summary.text
+        assert "ledger_had" not in summary.text and "geldings" not in summary.text
+    finally:
+        USERS.pop("groom_n")
+
+
+def test_the_granted_view_and_the_ai_handoff_read_the_horse_records_turnout(client, db, on):
+    from core import ai_care_handoffs, leasee_grants
+    db[leasee_grants.COLLECTION].insert_one({"id": "lg_clt", "horse_id": "h_ace", "grant_type": "ledger_view",
+                                             "category": "provider", "redactions": [], "status": "active"})
+    r = client.get("/api/horses/h_ace/ledger-view", params={"grant_id": "lg_clt"}, headers=h("owner_o"))
+    assert r.status_code == 200, r.text
+    care = r.json()["care_profile"]
+    assert care["turnout"]["turnout_group"] == "mares" and "ledger_had" not in care["turnout"]
+    assert care["stall_bedding"]["stall_number"] == "A1"   # the fallback, the horse record having none
+    plan = ai_care_handoffs.planned_snapshot(horse(db), ledger(db))
+    assert plan["turnout"]["turnout_group"] == "mares"
