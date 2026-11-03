@@ -199,6 +199,22 @@ async def restore_guardian_notices(db, user: Dict[str, Any], report_id: str) -> 
     return out
 
 
+def _withholding_filter(student_profile_id: str) -> Dict[str, Any]:
+    return {"student_profile_id": student_profile_id, "guardian_notice_exception": True, "about_user_id": {"$ne": None},
+            "$or": [{"status": REPORT_OPEN},
+                    {"status": REPORT_CLOSED, "outcome": {"$in": list(WITHHOLDING_CLOSE_OUTCOMES)}, "guardian_restored_at": None}]}
+
+
+async def withholding_report_id(db, student_profile_id: Optional[str], guardian_user_id: Optional[str]) -> Optional[str]:
+    """The oldest report that now keeps this guardian off this student's notices: the resource an audit row of
+    that withholding is filed under, so /audit-logs hides it from the report's subject and reporter (C48)."""
+    if not student_profile_id or not guardian_user_id:
+        return None
+    rows = await db[REPORTS_COLLECTION].find({**_withholding_filter(student_profile_id), "about_user_id": guardian_user_id},
+                                             {"_id": 0, "id": 1, "created_at": 1}).sort("created_at", 1).limit(1).to_list(1)
+    return rows[0]["id"] if rows else None
+
+
 async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> Set[str]:
     """Guardians who must not be copied on messages to this student: the
     subjects of protected reports naming the student that are open, or were
@@ -207,9 +223,7 @@ async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> S
     if not student_profile_id:
         return set()
     rows = await db[REPORTS_COLLECTION].find(
-        {"student_profile_id": student_profile_id, "guardian_notice_exception": True, "about_user_id": {"$ne": None},
-         "$or": [{"status": REPORT_OPEN},
-                 {"status": REPORT_CLOSED, "outcome": {"$in": list(WITHHOLDING_CLOSE_OUTCOMES)}, "guardian_restored_at": None}]},
+        _withholding_filter(student_profile_id),
         {"_id": 0, "about_user_id": 1},
     ).to_list(None)   # no cap: closed withholding reports stay until restored (C48), and a cap would fail open
     return {r["about_user_id"] for r in rows if r.get("about_user_id")}

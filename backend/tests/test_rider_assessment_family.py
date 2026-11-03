@@ -371,8 +371,10 @@ def test_a_guardian_an_open_protected_report_names_is_never_told(client, family)
     _protected_report(family)
     row = ok(record(client, "fam-sg-1", rider="r_minor", user="manager_ra"))
     assert row["id"] not in {n["event_id"] for n in _notices(family)}
-    skipped = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_skipped", "resource_id": row["id"]})
-    assert skipped and skipped["metadata"]["reason"] == "guardian_notice_exception"
+    # C48 (lead review): filed under the report, with no guardian or student id, not as an assessment skip.
+    held = family.audit_log.find_one({"action": "safeguarding.guardian_notice_held"})
+    assert held and held["resource_id"] == "sg_1" and held["metadata"] == {"held": 1}
+    assert not family.audit_log.find_one({"action": "rider_assessment.guardian_notice_skipped", "resource_id": row["id"]})
     _lapse(family)
     fixed = ok(base.correct(client, row, "fam-sg-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
     family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
@@ -629,3 +631,29 @@ def test_a_guardian_whose_login_is_switched_off_is_not_told(client, family):
     row = ok(record(client, "fam-dis-1", rider="r_minor", user="manager_ra"))
     assert not list(family.notifications.find({"event_id": row["id"]}))
 
+
+
+def test_a_protected_reports_held_and_released_notices_are_hidden_from_its_reporter(client, family):
+    """C48 (lead review): the held and released rows of a guardian a report withholds are safeguarding rows
+    under that report, so /audit-logs never tells its reporter that the guardian stayed withheld, or when the
+    guardian was let back in. An uninvolved lead still reads them."""
+    _protected_report(family)
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"reported_by_user_id": "manager_ra"}})
+    row = ok(record(client, "fam-sgr-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    ok(base.correct(client, row, "fam-sgr-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    closed = client.post("/api/safeguarding/reports/sg_1/close", headers=fh("platform_ra"), json={"outcome": "withdrawn", "note": "Done"})
+    assert closed.status_code == 200, closed.text
+    released = family.audit_log.find_one({"action": "safeguarding.guardian_notice_released"})
+    assert released and released["resource_id"] == "sg_1" and set(released["metadata"]) == {"outcome", "guardians"}
+    assert "guardian_ra" not in str(released) and "s_minor" not in str(released)
+
+    def notice_rows(user):
+        r = client.get("/api/audit-logs", headers=fh(user), params={"limit": 200})
+        assert r.status_code == 200, r.text
+        return {i["action"] for i in r.json()["items"]
+                if i["action"].startswith("safeguarding.guardian_notice") or i.get("metadata", {}).get("reason") == "guardian_notice_exception"}
+    assert notice_rows("manager_ra") == set()
+    assert notice_rows("platform_ra") == {"safeguarding.guardian_notice_held", "safeguarding.guardian_notice_released"}

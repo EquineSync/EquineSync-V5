@@ -225,7 +225,8 @@ def test_actor_email_not_echoed_in_view_metadata():
     assert row, "expected an audit_logs.view success row"
     assert "actor_email" not in row["metadata"]["filters"]
     assert row["metadata"]["filters"]["action"] == "test5d.gamma"
-    assert "result_count" in row["metadata"] and "total" in row["metadata"]
+    # No counts (C48 lead review): a count of rows hidden from some viewers would reveal they changed.
+    assert "result_count" not in row["metadata"] and "total" not in row["metadata"]
 
 
 # --------------------------------------------------------------------------

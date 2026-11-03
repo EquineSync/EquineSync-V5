@@ -263,6 +263,10 @@ def register_lifecycle(app, *, send_nudges):
             try:
                 await ensure_minor_safety_indexes(db)
                 await ensure_guardian_minor_safeguarding_indexes(db)
+                # C48: protected reports are read per subject, reporter and student (audit reads, notice exceptions).
+                await db.safeguarding_reports.create_index([("barn_id", 1), ("about_user_id", 1)])
+                await db.safeguarding_reports.create_index([("barn_id", 1), ("reported_by_user_id", 1)])
+                await db.safeguarding_reports.create_index([("student_profile_id", 1), ("status", 1)])
                 runtime_state.mark_index_block("minor_safety", True)
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")

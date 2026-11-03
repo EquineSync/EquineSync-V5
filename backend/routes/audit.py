@@ -102,7 +102,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(
             action="audit_logs.view", user=user, request=request,
             resource_type="audit_log", outcome="success", status_code=200,
-            metadata={"filters": echoed, "result_count": len(items), "total": total},
+            # No counts (C48 lead review): a count of rows hidden from some viewers would reveal they changed.
+            metadata={"filters": echoed},
         )
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 

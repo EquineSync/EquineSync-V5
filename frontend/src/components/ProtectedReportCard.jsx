@@ -92,7 +92,9 @@ export default function ProtectedReportCard({ className = "" }) {
             <div key={r.id} className="py-2 hairline" data-testid={`protected-report-${r.id}`}>
               <div className="text-[13px] text-equine-ivory">{r.details}</div>
               <div className="text-[12px] text-equine-platinum/55">{fmtDate(r.created_at)} · {r.anonymous ? "reporter withheld" : `by ${r.reported_by_name}`}{r.about_description ? ` · about ${r.about_description}` : r.about_role ? ` · about a ${String(r.about_role).replace(/_/g, " ")}` : ""}{r.guardian_notice_exception ? " · guardian-notice exception in force" : ""}</div>
-              {closing !== r.id ? (
+              {r.reported_by_user_id && r.reported_by_user_id === user?.id ? (
+                <div className="text-[12px] text-equine-platinum/55 mt-2" data-testid={`protected-report-own-${r.id}`}>You filed this report, so another safeguarding lead closes it.</div>
+              ) : closing !== r.id ? (
                 <button type="button" onClick={() => { setClosing(r.id); }} data-testid={`protected-report-close-${r.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 mt-2">Close with outcome</button>
               ) : (
                 <ProtectedReportCloseForm key={r.id} report={r} onSaved={() => { setClosing(null); load(); }} onClose={() => setClosing(null)} />

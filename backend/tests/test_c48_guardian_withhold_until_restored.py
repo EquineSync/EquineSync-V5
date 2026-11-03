@@ -223,13 +223,17 @@ def test_audit_rows_of_a_report_are_not_served_to_its_subject_or_its_reporter(cl
         "details": "Pat Parent was seen pulling Tina roughly by the arm at pickup.", "about_user_id": "c48_pat", "student_profile_id": "stu_c48"})
     _close(client, by_mgr.json()["id"], "substantiated")
     assert client.post(f"/api/safeguarding/reports/{by_mgr.json()['id']}/restore-guardian", headers=ADMIN).status_code == 200
-    involved = {about_mgr.json()["id"], by_mgr.json()["id"]}
+    uninvolved = client.post("/api/safeguarding/reports", headers=GROOM, json={
+        "details": "Perry Parent left Tina waiting alone at the gate for an hour.", "about_user_id": "c48_perry", "student_profile_id": "stu_c48"})
+    _close(client, uninvolved.json()["id"], "unsubstantiated")
+    involved = {about_mgr.json()["id"], by_mgr.json()["id"], uninvolved.json()["id"]}
 
     def safeguarding_rows(headers):
         r = client.get("/api/audit-logs", headers=headers, params={"limit": 200})
         assert r.status_code == 200, r.text
         return [i for i in r.json()["items"] if str(i.get("action", "")).startswith("safeguarding.") and i.get("resource_id") in involved]
-    assert safeguarding_rows(MGR) == []
+    # Only the manager's own two reports are hidden from them; a report they have no part in is not (lead review).
+    assert {i["resource_id"] for i in safeguarding_rows(MGR)} == {uninvolved.json()["id"]}
     seen = safeguarding_rows(ADMIN)
     assert {i["action"] for i in seen} >= {"safeguarding.report_closed", "safeguarding.guardian_restored"}
     closes = [i for i in seen if i["action"] == "safeguarding.report_closed"]

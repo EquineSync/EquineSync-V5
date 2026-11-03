@@ -640,7 +640,15 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
             reason = None
         if reason is not None:
             out["skipped"].append(guardian)
-            if fresh:
+            if fresh and reason == "guardian_notice_exception":
+                # C48 (lead review): a protected report's withholding is a safeguarding row filed under that report
+                # (hidden from its subject and reporter in /audit-logs), with no guardian or student id.
+                from core.safeguarding import withholding_report_id
+                await audit.record(action="safeguarding.guardian_notice_held", user=user, request=request,
+                                   resource_type="safeguarding_report",
+                                   resource_id=await withholding_report_id(db, rider.get("student_profile_id"), guardian),
+                                   outcome="success", metadata={"held": 1}, _db=db)
+            elif fresh:
                 await audit.record(action="rider_assessment.guardian_notice_skipped", user=user, request=request,
                                    resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
                                    metadata={"guardian_user_id": guardian, "reason": reason}, _db=db)
@@ -706,7 +714,8 @@ async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
 WAITING_NO_GUARDIAN = "waiting_no_guardian"
 
 
-async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *, include_waiting: bool = False) -> int:
+async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *, include_waiting: bool = False,
+                               cause_report_id: Optional[str] = None) -> int:
     """Send each held correction notice of this rider once a guardian link is verified again (C34). Called when a
     link is created or a restriction lifted, a student profile's status changes or a safeguarding report closes
     (``include_waiting``), and lazily on the rider's next assessment write or staff read. Idempotent: the notice
@@ -728,7 +737,13 @@ async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *,
             done = await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
                                                      {"$set": {"released_at": _te()._now(), "outcome": outcome},
                                                       "$unset": {"state": "", "waiting_since": ""}})
-            if done.modified_count:
+            if done.modified_count and cause_report_id:
+                # C48 (lead review): released because a protected report closed or a lead restored its guardian:
+                # filed under that report, with counts only, so its subject and reporter never read when.
+                await audit.record(action="safeguarding.guardian_notice_released", user=actor, request=request,
+                                   resource_type="safeguarding_report", resource_id=cause_report_id, outcome="success",
+                                   metadata={"outcome": outcome, "guardians": len(guardians or [])}, _db=db)
+            elif done.modified_count:
                 await audit.record(action="rider_assessment.guardian_notice_released", user=actor, request=request,
                                    resource_type="rider_assessment", resource_id=signed_id, outcome="success",
                                    metadata={"rider_id": rider["id"], "outcome": outcome, "guardians": guardians or []}, _db=db)
@@ -774,7 +789,8 @@ async def release_held_notices_for_rider(db, user, rider_id: str, request=None) 
     return await release_held_notices(db, user, rider, request=request) if rider else 0
 
 
-async def release_held_notices_for_student(db, user, barn_id: str, student_profile_id: str, request=None) -> int:
+async def release_held_notices_for_student(db, user, barn_id: str, student_profile_id: str, request=None, *,
+                                           cause_report_id: Optional[str] = None) -> int:
     """The guardian-link routes' hook: release for every rider of this student profile. Never raises."""
     try:
         riders = await db.riders.find({"barn_id": barn_id, "student_profile_id": student_profile_id}, {"_id": 0}).to_list(20)
@@ -783,5 +799,5 @@ async def release_held_notices_for_student(db, user, barn_id: str, student_profi
         return 0
     total = 0
     for rider in riders:
-        total += await release_held_notices(db, user, rider, request=request, include_waiting=True)
+        total += await release_held_notices(db, user, rider, request=request, include_waiting=True, cause_report_id=cause_report_id)
     return total

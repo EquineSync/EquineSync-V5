@@ -88,3 +88,12 @@ test("C48: when another report still withholds the guardian, the restore says so
   fireEvent.click(screen.getByTestId("protected-report-restore-confirm-r3"));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Another report still keeps this guardian off")));
 });
+
+
+test("C48: a lead's own report shows no close button", async () => {
+  useAuth.mockReturnValue({ user: { id: "me", role: "barn_manager" } });
+  mockLoads({ is_lead: true, mine: [], reports: [{ id: "r9", status: "open", details: "My concern", created_at: "2026-11-01", reported_by_user_id: "me", reported_by_name: "Me", guardian_notice_exception: true }] });
+  render(<ProtectedReportCard />);
+  expect(await screen.findByTestId("protected-report-own-r9")).toHaveTextContent("another safeguarding lead closes it");
+  expect(screen.queryByTestId("protected-report-close-r9")).not.toBeInTheDocument();
+});
