@@ -622,6 +622,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         await db[TRANSFER_ARCHIVE_COLLECTION].insert_one(archive)
         await db.horses.update_one({"id": transfer["horse_id"]}, {"$set": horse_updates})
         if transfer.get("destination_barn_id") and transfer.get("destination_barn_id") != transfer.get("source_barn_id"):
+            from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
+            await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
             await db.horse_equipment.update_many(
                 {
                     "horse_id": transfer["horse_id"],

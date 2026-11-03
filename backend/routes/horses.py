@@ -342,6 +342,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                      request_id=request_id, base=base)
         from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
         await turnout_approvals.send_owner_notices(db)
+        from core import care_ledger_turnout  # C72: a changed stall or group clears its "Care Ledger had" note
+        await care_ledger_turnout.horse_record_written(db, horse_id, {**existing, **(base or {})}, updates)
         return await db.horses.find_one(scope, {"_id": 0})
 
     @router.post(
