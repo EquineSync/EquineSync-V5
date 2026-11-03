@@ -307,13 +307,15 @@ def compare(agreement: Dict[str, Any], number: int, *, today: Optional[str] = No
     day before it takes effect (or today, if later). So a change to an agreement not started yet compares
     with the agreed version, and one after an agreed renewal compares with that renewal. When nothing governs
     that day (a change taking effect on or before the agreed version's own start, which it would replace), it
-    compares with the latest agreed version before it, so the other side sees what moves (lead, 2 Nov 2026)."""
+    compares with the latest agreed version before it, so the other side sees what moves (lead, 2 Nov 2026).
+    Only versions numbered before it count, so a version already decided is never compared with a later one
+    agreed since. (A decided version that superseded an earlier one can still read differently once that one's
+    start date has passed: the comparison date is today, not the day it was decided.)"""
     target = _find(agreement.get("versions"), "number", number, "Version")
     before = (date.fromisoformat(target["effective_from"]) - timedelta(days=1)).isoformat()
-    others = {**agreement, "versions": [v for v in agreement.get("versions") or [] if v["number"] != number]}
+    others = {**agreement, "versions": [v for v in agreement.get("versions") or [] if v["number"] < number]}
     current = governing_version(others, max(before, _today(today))) or max(
-        (v for v in others["versions"] if v.get("status") == ACCEPTED and v["number"] < number),
-        key=lambda v: v["number"], default=None) or {}
+        (v for v in others["versions"] if v.get("status") == ACCEPTED), key=lambda v: v["number"], default=None) or {}
     old, new = current.get("terms") or {}, target.get("terms") or {}
     changed = {k: {"from": old.get(k), "to": new.get(k)} for k in sorted(set(old) | set(new))
                if old.get(k) != new.get(k)}

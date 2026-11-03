@@ -445,6 +445,18 @@ def test_a_declined_version_in_between_is_not_what_a_change_compares_with():
     assert cmp["current_number"] == 1 and cmp["changed"] == {"price_cents": {"from": 9000, "to": 9900}}
 
 
+def test_a_decided_version_still_compares_with_what_it_followed_after_a_later_one_is_agreed():
+    agr = accept(fresh())                                                      # v1 9000, starts 2026-01-01
+    agr = accept(al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9500},
+                            effective_from="2026-02-01", today="2026-01-10"), 2, today="2026-01-10")
+    agr = accept(al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9700},
+                            effective_from="2026-03-01", today="2026-02-10"), 3, today="2026-02-10")
+    for seen_on in ("2026-01-10", "2026-06-01"):        # before and long after v3 took effect
+        cmp = al.compare(agr, 2, today=seen_on)
+        assert cmp["current_number"] == 1, seen_on
+        assert cmp["changed"] == {"price_cents": {"from": 9000, "to": 9500}}, seen_on
+
+
 def test_a_first_offer_compares_with_nothing():
     cmp = al.compare(fresh(), 1, today=SET_UP)
     assert cmp["current_number"] is None and cmp["changed"]["price_cents"] == {"from": None, "to": 9000}
