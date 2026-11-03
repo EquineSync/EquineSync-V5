@@ -285,3 +285,25 @@ def test_stale_sender_home_role_cannot_override_explicit_membership_authority(me
     assert client.get("/api/messages/recipients", params={"horse_id": "horse"}).status_code == 403
     assert client.post("/api/messages", json=send_body(old)).status_code == 403
     assert not db.messages.rows
+
+
+@pytest.mark.parametrize("status", ["minor_13_to_17", "under_13"])
+def test_a_sender_who_may_not_message_minors_reaches_a_minor_owner_through_the_guardian(status):
+    """Founder C47: a manager who runs no training program is offered the minor owner's guardian instead; the
+    contact sends to the guardian, and the minor is never named (so the C47 refusal never fires)."""
+    db, client = world(); make_minor(db, status)
+    db.training_program_runners.rows = []                 # this manager runs no training program
+    scope = preview(client)
+    owner = next(row for row in scope["contacts"] if row["user_id"] == "owner")
+    assert owner["through_guardian"] is True and [g["name"] for g in owner["required_guardians"]] == ["Active Guardian"]
+    response = client.post("/api/messages", json=send_body(scope))
+    assert response.status_code == 200, response.text
+    row = db.messages.rows[0]
+    assert set(row["participant_user_ids"]) == {"manager", "guardian"} and row["to_user_id"] == "guardian"
+    assert row["guardian_user_ids"] == ["guardian"]
+
+
+def test_an_eligible_sender_still_messages_the_minor_owner_directly():
+    db, client = world(); make_minor(db)
+    owner = next(row for row in preview(client)["contacts"] if row["user_id"] == "owner")
+    assert owner["through_guardian"] is False
