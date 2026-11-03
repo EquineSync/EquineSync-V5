@@ -532,7 +532,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             # The account's own reading never loosens the profile's (the stricter of the two, as the recipient
             # rules take it).
             from core.minor_communication import _stricter
-            for account_id in sorted(_student_account_ids(student))[:1]:
+            for account_id in sorted(_student_account_ids(student)):   # every account the profile names
                 minor_status = _stricter(minor_status, await _subject_minor_status(database, user, account_id))
         else:
             minor_status = await _subject_minor_status(database, user, body.subject_user_id)

@@ -134,3 +134,13 @@ def test_a_profile_never_loosens_the_students_own_account_age(client, isolated_a
     db.student_profiles.update_one({"id": "stu_teen"}, {"$set": {"minor_status": "adult"}, "$unset": {"birthdate": ""}})
     r = _request(client)
     assert r.status_code == 422 and "guardian_user_ids is required" in r.text, r.text
+
+
+def test_every_account_the_profile_names_is_read_not_only_the_first(client, isolated_app_database):
+    """Review: a profile naming two accounts takes the stricter of both, whichever sorts first."""
+    db = isolated_app_database
+    _seed(db)
+    db.student_profiles.update_one({"id": "stu_teen"}, {"$set": {"minor_status": "adult", "user_id": "dsg_adult",
+                                                                 "linked_user_id": "dsg_teen"}, "$unset": {"birthdate": ""}})
+    r = _request(client)
+    assert r.status_code == 422 and "guardian_user_ids is required" in r.text, r.text
