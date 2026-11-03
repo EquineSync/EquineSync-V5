@@ -1,0 +1,78 @@
+"""A strict JSON Schema derived from the example object the extractor already sends.
+
+The extractor asks for JSON by showing an example object (``output_schema_hint``) rather
+than a formal schema. The structured-output arms need a schema, so this builds one from that
+same example, changing nothing about which fields exist:
+
+- every object lists all its keys as required, with ``additionalProperties: false``
+  (both providers' strict modes require this);
+- an example ``None`` or number may be a string, a number or null; an example string may be
+  a string or null; booleans stay booleans;
+- a non-empty example list takes its first element's shape;
+- an empty example list has no shape to copy, so the few whose items are records get one
+  below (line items, count estimates, expense, task and schedule candidates); the rest are
+  lists of strings.
+
+Unions use ``anyOf``, which OpenAI strict mode accepts. Claude structured outputs allow at most
+16 union-typed fields per schema (the app's shapes have 7 to 48), so ``flat=True`` gives Claude a
+schema with no unions: every scalar is a string (an empty string is a blank, a number is written
+as text) and booleans stay booleans.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Dict
+
+NULLABLE_SCALAR = {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "null"}]}
+NULLABLE_STRING = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+NULLABLE_NUMBER = {"anyOf": [{"type": "number"}, {"type": "null"}]}
+
+
+def _record(**fields: Dict[str, Any]) -> Dict[str, Any]:
+    return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+
+
+EMPTY_LIST_ITEMS = {
+    "line_items": _record(description=NULLABLE_STRING, quantity=NULLABLE_NUMBER, unit=NULLABLE_STRING,
+                          unit_price=NULLABLE_NUMBER, amount=NULLABLE_NUMBER),
+    "visible_count_estimates": _record(item=NULLABLE_STRING, count=NULLABLE_NUMBER, note=NULLABLE_STRING),
+    "draft_expense_candidates": _record(description=NULLABLE_STRING, amount=NULLABLE_NUMBER, category=NULLABLE_STRING,
+                                        notes=NULLABLE_STRING),
+    "draft_tasks": _record(title=NULLABLE_STRING, details=NULLABLE_STRING, due_date=NULLABLE_STRING),
+    "draft_schedule_candidates": _record(title=NULLABLE_STRING, date=NULLABLE_STRING, time=NULLABLE_STRING,
+                                         details=NULLABLE_STRING),
+}
+
+
+def flatten(schema: Any) -> Any:
+    """The same schema with every union replaced by a plain string."""
+    if isinstance(schema, dict):
+        if "anyOf" in schema:
+            return {"type": "string"}
+        return {k: flatten(v) for k, v in schema.items()}
+    if isinstance(schema, list):
+        return [flatten(v) for v in schema]
+    return schema
+
+
+def derive(value: Any, key: str | None = None) -> Dict[str, Any]:
+    if isinstance(value, dict):
+        return {"type": "object", "properties": {k: derive(v, k) for k, v in value.items()},
+                "required": list(value), "additionalProperties": False}
+    if isinstance(value, list):
+        if value:
+            return {"type": "array", "items": derive(value[0], key)}
+        return {"type": "array", "items": EMPTY_LIST_ITEMS.get(key or "", {"type": "string"})}
+    if isinstance(value, bool):
+        return {"type": "boolean"}
+    if isinstance(value, (int, float)):
+        return NULLABLE_NUMBER
+    if isinstance(value, str):
+        return NULLABLE_STRING
+    return NULLABLE_SCALAR
+
+
+def schema_for(hint_json: str, flat: bool = False) -> Dict[str, Any]:
+    """The schema for one source type, from ``output_schema_hint(source_type)``."""
+    schema = derive(json.loads(hint_json))
+    return flatten(schema) if flat else schema

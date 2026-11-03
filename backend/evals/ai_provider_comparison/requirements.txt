@@ -1,0 +1,6 @@
+# Harness only (run_comparison.py, build_documents.py). Not part of the app; score.py uses
+# the backend's own environment (backend/requirements-dev.txt) so it can call the app's normaliser.
+anthropic==2.4.0
+httpx==0.28.1
+pillow==13.0.0
+reportlab==5.1.0
