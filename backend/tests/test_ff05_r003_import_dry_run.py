@@ -95,3 +95,26 @@ def test_horse_owner_is_an_owner_record_or_member_and_an_unknown_owner_is_an_err
         owners = {h["name"]: h.get("owner_id") async for h in db.horses.find({"barn_id": user["barn_id"]})}
         assert owners == {"R003 One": "r003-owner-record", "R003 Two": "r003-member", "R003 Four": None}
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_training_for_a_horse_whose_rider_is_not_a_proven_adult_is_held_for_the_form(_require_mongo):
+    async def check(db):
+        user = actor()
+        barn = user["barn_id"]
+        await db.riders.insert_many([{"id": "r003-teen", "barn_id": barn, "full_name": "Teen", "age": 15},
+                                     {"id": "r003-adult", "barn_id": barn, "full_name": "Adult", "age": 34}])
+        await db.horses.insert_many([
+            {"id": "r003-h-teen", "barn_id": barn, "name": "R003 Teen Ride", "rider_id": "r003-teen"},
+            {"id": "r003-h-adult", "barn_id": barn, "name": "R003 Adult Ride", "rider_id": "r003-adult"},
+            {"id": "r003-h-ghost", "barn_id": barn, "name": "R003 Ghost Ride", "rider_id": "r003-no-record"},
+            {"id": "r003-h-none", "barn_id": barn, "name": "R003 No Rider"}])
+        text = ("horse,date\nR003 Teen Ride,2026-11-01\nR003 Adult Ride,2026-11-01\n"
+                "R003 Ghost Ride,2026-11-01\nR003 No Rider,2026-11-01")
+        async with _client(db, user) as client:
+            response = await _preview(client, "training", text)
+            assert response.status_code == 200, response.text
+            reviews = response.json()["row_reviews"]
+            assert [r["status"] for r in reviews] == ["hold", "ready", "ready", "ready"]
+            assert "guardian checks" in reviews[0]["messages"][0]
+    run_db(check)

@@ -605,7 +605,29 @@ async def _training_context(db, user, rows, settings) -> ImportContext:
     ctx.lookups["trainers"] = await _trainers_by_name(db, user)
     existing = await _rows(db.training.find(barn_filter(user), {"_id": 0, "horse_id": 1, "date": 1, "discipline": 1}))
     ctx.existing = {_key(t.get("horse_id") or "", t.get("date") or "", t.get("discipline") or "") for t in existing}
+    # FF-05-R003: the training form puts a session through the guardian checks when the horse's rider is not a
+    # proven adult. An import cannot answer those checks, so such a horse's rows are held for the form.
+    ridden = await _rows(db.horses.find(horse_read_filter(user, {"rider_id": {"$nin": [None, ""]}}),
+                                        {"_id": 0, "id": 1, "rider_id": 1}))
+    ridden = [h for h in ridden if h.get("id") and h.get("rider_id")]
+    riders = {r["id"]: r for r in await _rows(db.riders.find(
+        barn_filter(user, {"id": {"$in": [h["rider_id"] for h in ridden]}}),
+        {"_id": 0, "id": 1, "minor_status": 1, "birthdate": 1, "age": 1, "student_profile_id": 1}))}
+    # As on the form: a rider id with no rider record names no one, so it brings no guardian check.
+    ctx.lookups["guarded_horses"] = {h["id"] for h in ridden
+                                     if h["rider_id"] in riders and not _rider_is_adult(riders[h["rider_id"]])}
     return ctx
+
+
+def _rider_is_adult(rider: Dict[str, Any]) -> bool:
+    """Proven adult from the rider record. A rider linked to a student profile is decided by the form, which
+    reads the profile; an import holds it."""
+    if rider.get("student_profile_id"):
+        return False
+    status = minor_status_for_student({"minor_status": rider.get("minor_status"), "birthdate": rider.get("birthdate")})
+    if status == MINOR_STATUS_UNKNOWN and rider.get("age") is not None:
+        status = _minor_status_from_age(rider.get("age"))
+    return status == MINOR_STATUS_ADULT
 
 
 def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
@@ -618,6 +640,10 @@ def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     horse = ctx.lookups.get("horses", {}).get(horse_name.lower())
     if not horse:
         return RowResult(STATUS_ERROR, [f"Horse {horse_name!r} not found in this barn."])
+    if horse.get("id") in ctx.lookups.get("guarded_horses", set()):
+        return RowResult(STATUS_HOLD, ["This horse's rider is not recorded as an adult. Record this session from "
+                                       "the training page so the guardian checks apply."],
+                         display=f"{horse_name} {date_value}")
     messages: List[str] = []
     user = ctx.user
     trainer_col = _first(row, "trainer", "trainer_name", "trainer_email")
@@ -793,7 +819,8 @@ SIDE_EFFECTS: Dict[str, Tuple[str, ...]] = {
     "riders": ("A rider whose birthdate or age is missing or under 18 is held for guardian review, not created.",),
     "horses": ("An owner named in the file must already be an owner record or a member of this barn.",),
     "medications": ("Creates medication records for the named horses. No dose is given or logged.",),
-    "training": ("Imported sessions are internal: not shown to owners, with no safety stop or student link.",),
+    "training": ("Imported sessions are internal: not shown to owners, with no safety stop or student link.",
+                 "A session for a horse whose rider is not recorded as an adult is held for the training page.",),
 }
 NO_SIDE_EFFECTS = ("Creates records only. No one is notified.",)
 

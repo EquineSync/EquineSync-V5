@@ -74,6 +74,7 @@ class FakeDb:
     def __init__(self):
         for name in [
             "barn",
+            "barns",  # FF-05-R003: the preview names the barn the rows go to
             "feed_templates",
             "horses",
             "inventory",
@@ -82,6 +83,7 @@ class FakeDb:
             "owners",
             "riders",
             "staff_invites",
+            "users",  # FF-05-R003: a horse's owner may be a member of the barn
         ]:
             setattr(self, name, FakeCollection())
 
