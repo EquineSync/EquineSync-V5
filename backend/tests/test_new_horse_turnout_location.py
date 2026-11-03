@@ -195,3 +195,11 @@ def test_an_owner_who_answered_at_onboarding_is_not_sent_the_c73_notice(client, 
     asyncio.run(sweep())
     told = {n["link"] for n in db.notifications.find({"event_type": "turnout.facility_authority_default"})}
     assert told == {f"/horses/{silent['id']}"} and f"/horses/{answered['id']}" not in told
+
+
+def test_a_reused_request_id_with_a_different_body_writes_nothing(client, db, on):
+    quick = lambda body: client.post("/api/horses", headers={**h("owner_o"), "X-Editor-Request-ID": "req-reuse001"}, json=body)
+    assert quick({"name": "Pip"}).status_code == 200
+    other = quick({"name": "Pip", "stall": "B4", "facility_care_authority": False})
+    assert other.status_code == 409 and other.json()["detail"]["code"] == "quick_add_mismatch"
+    assert db.horses.count_documents({}) == 1 and db.horse_facility_care_authority.count_documents({}) == 0
