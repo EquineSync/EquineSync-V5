@@ -44,12 +44,13 @@ DECLARED=set()
 # domain effects. The Mongo primary key atomically binds that record to its
 # claimed command without storing form contents in the receipt.
 SINGLE_RECORDS={'quick_add_owner':'owners','quick_add_rider':'riders','quick_add_horse':'horses','quick_add_inventory':'inventory','quick_add_lesson':'lessons'}
-async def insert_record(db,collection,document):
+async def insert_record(db,collection,document,session=None):
     request=CURRENT_REQUEST.get()
     claim=request.scope.get('quick_add_key') if request else None
     if claim and SINGLE_RECORDS.get(claim['adapter'])==collection:
         document['_id']='quickadd:'+claim['_id']
         request.scope['quick_add_insert_started']=True
+    if session is not None:return await db[collection].insert_one(document,session=session)
     return await db[collection].insert_one(document)
 
 async def recover_record(db,row):

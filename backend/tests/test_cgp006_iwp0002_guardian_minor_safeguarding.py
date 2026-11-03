@@ -581,7 +581,9 @@ def test_gms_t_039_alternate_sinks_call_central_guard_before_write():
     billing = _read("backend/routes/billing.py")
     recurring = _read("backend/routes/recurring_charges.py")
     documents = _read("backend/routes/document_signatures.py")
-    assert operations.index("_enforce_guarded_students") < operations.index('insert_quick_record(db,"lessons",doc)')
+    assert operations.index("_enforce_guarded_students") < operations.index('insert_quick_record(db,"lessons",doc,session=session)')
+    create_lesson = operations[operations.index("    async def create_lesson("):]
+    assert create_lesson.index("await _enforce_guarded_students(") < create_lesson.index("await _insert_lesson_fenced(")
     # G1 A8: the message sink is core/provider_messaging.compose_message; no route inserts on its own.
     messaging = _read("backend/core/provider_messaging.py")
     assert messaging.index("message_guardian_minor_safeguarding_gate") < messaging.index("db.messages.insert_one")
