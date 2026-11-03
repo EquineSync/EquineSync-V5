@@ -324,8 +324,11 @@ def test_an_urgent_change_holds_done_until_that_worker_reviews(client, on, db):
     assert held.status_code == 409 and held.json()["detail"]["code"] == "instruction_review_required"
     assert held.json()["detail"]["horse_ids"] == ["h_comet"] and held.json()["detail"]["versions"] == {"h_comet": 1}
     assert complete(client, "groom_a", "t_a", "cir-c65-0002", outcome="partial").status_code == 409
-    # Not done, refused or an issue is still recorded: the block holds only "done".
-    assert complete(client, "groom_a", "t_a", "cir-c65-0003", outcome="skipped").status_code == 200
+    # Lead-confirmed 3 Nov: only "done" and "partial" are held; not done, refused or an issue still records.
+    for n, outcome in enumerate(("skipped", "refused", "issue")):
+        task(db, f"t_rec{n}", user="groom_a")
+        r = complete(client, "groom_a", f"t_rec{n}", f"cir-c65-00{n}3", outcome=outcome)
+        assert r.status_code == 200, (outcome, r.text)
     assert complete(client, "groom_a", "t_other", "cir-c65-0004").status_code == 200   # another horse
     review_now(db, "groom_b", 1)   # someone else's review lifts nothing for groom_a
     task(db, "t_a2", user="groom_a")
@@ -342,31 +345,32 @@ def test_a_routine_change_never_holds_done(client, on, db):
     assert complete(client, "groom_a", "t_a", "cir-c65-0101").status_code == 200
 
 
-def test_closing_as_unassigned_lifts_the_hold_and_a_newer_routine_change_keeps_it(client, on, db):
+def test_lead_rule_a_superseded_unread_urgent_change_stays_urgent_and_a_reviewer_gets_a_routine_need(client, on, db):
+    """Lead-confirmed 3 Nov: a routine change over an urgent one keeps the worker who had not read the urgent one
+    held (urgent_carried); a worker who had reviewed it gets an ordinary routine need."""
     task(db, "t_a", user="groom_a")
-    task(db, "t_keep", user="groom_a")
     task(db, "t_b", user="groom_b")
     urgent(client)
-    # A routine change lands before groom_a reviewed: the newest version still holds the urgent change unread.
+    review_now(db, "groom_b", 1)
     client.patch(PROFILE, headers=h("mgr_cir"), json={"turnout": {"buddies": "Juno"}})
-    assert needs(db)[("groom_a", 2)] == "open"
-    row = db.care_instruction_reviews.find_one({"worker_id": "groom_a", "version": 2})
-    assert row["urgent"] is True and row["urgent_carried"] is True
+    unread = db.care_instruction_reviews.find_one({"worker_id": "groom_a", "version": 2})
+    assert unread["status"] == "open" and unread["urgent"] is True and unread["urgent_carried"] is True
+    read = db.care_instruction_reviews.find_one({"worker_id": "groom_b", "version": 2})
+    assert read["status"] == "open" and read["urgent"] is False and read["urgent_carried"] is False
     assert complete(client, "groom_a", "t_a", "cir-c65-0201").status_code == 409
-    # groom_b had reviewed version 1 before the routine change: version 2 is routine for them.
-    # (groom_b's version-1 need was superseded unread too, so it carries as well; review clears it.)
-    review_now(db, "groom_b", 2)
     assert complete(client, "groom_b", "t_b", "cir-c65-0202").status_code == 200
-    # Taken off the horse's tasks, groom_a's need closes as unassigned and the hold goes with it.
-    db.tasks.update_many({"assignee_user_id": "groom_a", "status": "scheduled"}, {"$set": {"assignee_user_id": "groom_b"}})
-    task(db, "t_later", user="groom_b")
-    db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": None, "assignee_role": None}})
-    db.tasks.insert_one({**db.tasks.find_one({"id": "t_a"}, {"_id": 0}), "id": "t_far",
-                         "assignee_user_id": "groom_a", "scheduled_at": at(days=12)})
-    db.tasks.update_one({"id": "t_far"}, {"$set": {"scheduled_at": at(days=12)}})
-    # groom_a completes a task on Comet that is due beyond the window (so they are no longer affected): released.
-    assert complete(client, "groom_a", "t_far", "cir-c65-0203").status_code == 200
-    assert needs(db)[("groom_a", 2)] == "unassigned"
+    review_now(db, "groom_a", 2)   # reviewing the newest version covers both
+    task(db, "t_a2", user="groom_a")
+    assert complete(client, "groom_a", "t_a2", "cir-c65-0203").status_code == 200
+
+
+def test_closing_as_unassigned_lifts_the_hold(client, on, db):
+    task(db, "t_a", user="groom_a")
+    urgent(client)
+    db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_b"}})   # moved off before reviewing
+    task(db, "t_far", user="groom_a", due=at(days=12))   # their only Comet task is beyond the 7 days
+    assert complete(client, "groom_a", "t_far", "cir-c65-0211").status_code == 200
+    assert needs(db)[("groom_a", 1)] == "unassigned"
 
 
 def test_off_nothing_holds_done(client, monkeypatch, db):
