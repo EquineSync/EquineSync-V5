@@ -87,10 +87,6 @@ def test_the_facility_changes_directly_under_standing_authority_and_the_owner_he
     assert (view["granted"], view["by_default"]) == (True, True)
 
 
-
-
-
-
 @pytest.mark.parametrize("field,value", [("turnout_schedule", "night"), ("turnout_group", "mares"), ("stall", "B4")])
 def test_trainers_and_owners_never_change_turnout_directly(client, db, on, field, value):
     grant_trainer(client)
@@ -197,10 +193,6 @@ def test_a_minors_own_account_cannot_set_the_facilitys_authority(client, db, on,
     assert notices(db, "owner_o", "turnout.changed_by_facility") == 0
 
 
-
-
-
-
 def test_with_approvals_on_the_care_ledger_is_no_way_around_the_owner(client, db, on):
     grant_trainer(client)
     r = client.patch("/api/horse-ledger/h_ace/care-profile", headers=h("trainer_t"),
@@ -256,8 +248,6 @@ def test_requests_stay_in_their_barn_and_bad_bodies_are_refused(client, db, on):
     assert decide(client, req).json()["state"] == "approved"
     again = ask(client, request_id="req-00000009").json()                                 # a retry after approval
     assert again["replayed"] is True and again["state"] == "approved"
-
-
 
 
 def test_an_account_link_on_an_adults_owner_record_is_told(client, db, on):
@@ -345,7 +335,6 @@ def test_turnout_notices_open_the_right_page(client, db, on):
     assert db.notifications.find_one({"user_id": "owner_o", "event_type": "turnout.changed_by_facility"})["link"] == "/horses/h_ace"
 
 
-
 # --- founder via the lead, 11:33Z: "Turnout is the barn or trainer's decision." ---
 
 def test_without_standing_authority_the_barn_still_sets_location_but_asks_about_time(client, db, on):
@@ -405,8 +394,10 @@ def test_pasture_blocks_are_the_barns_and_the_owner_hears(client, db, on):
     assert client.post(f"{PASTURE}/records", headers=h("mgr_m"), json=body).status_code == 200
     assert notices(db, "owner_o", "turnout.changed_by_facility") == 1
     grant_trainer(client)                                                                # shared facility: trainers ask
-    assert client.post(f"{PASTURE}/records", headers=h("trainer_t"), json=body).json()["detail"]["code"] == "turnout_request_required"
-    assert client.post(f"{PASTURE}/records", headers=h("owner_o"), json=body).status_code == 403
+    only_ace = {"data": {"pasture": "North", "horse_names": "Ace", "status": "planned"}}  # every name known: not the cause
+    refused = client.post(f"{PASTURE}/records", headers=h("trainer_t"), json=only_ace)
+    assert refused.json()["detail"]["code"] == "turnout_request_required"
+    assert client.post(f"{PASTURE}/records", headers=h("owner_o"), json=only_ace).status_code == 403  # staff-only module
 
 
 def test_the_inbox_leaves_out_archived_horses_and_other_trainers(client, db, on):
@@ -418,6 +409,7 @@ def test_the_inbox_leaves_out_archived_horses_and_other_trainers(client, db, on)
     box = lambda u: client.get(f"{ROOT}/turnout-requests", headers=h(u)).json()
     assert [r["id"] for r in box("trainer_t")["mine"]] == [req["id"]]
     assert box("trainer_u") == {"to_decide": [], "mine": [], "truncated": False}
+    assert [r["id"] for r in box("owner_o")["to_decide"]] == [req["id"]]                # before archiving
     db.horses.update_one({"id": "h_ace"}, {"$set": {"archived_at": "2026-11-03T00:00:00+00:00"}})
     assert box("owner_o")["to_decide"] == [] and [r["id"] for r in box("trainer_t")["mine"]] == [req["id"]]
 
@@ -427,3 +419,69 @@ def test_a_minors_own_account_is_not_offered_the_authority_switch(client, db, on
         return [{"user_id": "owner_o", "guardian_user_ids": ["parent_p"]}] if "owner_o" in list(user_ids) else []
     monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
     assert client.get(f"{ROOT}/horses/h_ace/turnout", headers=h("owner_o")).json()["can_set_authority"] is False
+
+
+def test_a_change_to_location_and_time_together_follows_the_time_rule(client, db, on):
+    out = edit(client, "mgr_m", turnout_group="mares", turnout_schedule="night")
+    assert out.status_code == 200
+    told = db.notifications.find_one({"user_id": "owner_o", "event_type": "turnout.changed_by_facility"})
+    assert "Turnout time changes are made under the care authority" in told["summary"]
+    client.put(f"{ROOT}/horses/h_ace/facility-care", headers=h("owner_o"), json={"granted": False, "version": 0})
+    both = edit(client, "mgr_m", turnout_group="geldings", turnout_schedule="day")
+    assert both.json()["detail"]["code"] == "owner_approval_required"
+
+
+def test_barn_management_does_not_ask_for_location(client, db, on):
+    assert ask(client, user="mgr_m", field="stall", value="C2").json()["detail"]["code"] == "turnout_change_directly"
+    panel = client.get(f"{ROOT}/horses/h_ace/turnout", headers=h("mgr_m")).json()
+    assert [f["field"] for f in panel["may_ask"]] == ["turnout_schedule"]
+
+
+def test_who_counts_as_other_barn_management(client, db, on):
+    grant_trainer(client)
+    db.users.update_one({"id": "mgr_m"}, {"$set": {"account_status": "suspended"}})     # a suspended manager: no one
+    assert edit(client, "trainer_t", turnout_group="mares").status_code == 200
+    db.users.insert_one({"id": "mgr_x", "email": "mgr_x@example.test", "full_name": "Mgr X", "role": "groom",
+                         "barn_id": "barn_x", "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"user_id": "mgr_x", "barn_id": BARN, "account_id": BARN, "role": "barn_manager",
+                                       "membership_status": "active", "account_type": "facility", "source": "invite"})
+    assert edit(client, "trainer_t", turnout_group="geldings").json()["detail"]["code"] == "turnout_request_required"
+
+
+def test_a_legacy_manager_with_no_barn_id_manages_the_primary_barn(client, db):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import turnout_approvals
+    db.users.insert_one({"id": "mgr_legacy", "email": "legacy@example.test", "role": "barn_manager",
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+
+    async def run():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await turnout_approvals.shared_facility(motor[db.name], "primary", "trainer_t")
+        finally:
+            motor.close()
+    assert asyncio.run(run()) is True
+
+
+def test_the_inbox_asks_each_horse_its_own_owner(client, db, on):
+    db.users.insert_one({"id": "owner_b", "email": "owner_b@example.test", "full_name": "Owner B", "role": "horse_owner",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.horses.insert_one({"id": "h_bo", "barn_id": BARN, "name": "Bo", "owner_id": "owner_b"})
+    grant_trainer(client)
+    owner_b = {"Authorization": f"Bearer {create_token('owner_b', 'horse_owner', BARN)}"}
+    assert client.post(f"{ROOT}/horses/h_bo/grants", headers=owner_b,
+                       json={"trainer_user_id": "trainer_t", "kind": "care_changes"}).status_code == 200
+    ace = ask(client).json()
+    bo = client.post(f"{ROOT}/horses/h_bo/turnout-requests", headers=h("trainer_t"),
+                     json={"field": "turnout_schedule", "value": "night"}).json()
+    box = client.get(f"{ROOT}/turnout-requests", headers=h("owner_o")).json()
+    assert [r["id"] for r in box["to_decide"]] == [ace["id"]] and bo["id"] not in [r["id"] for r in box["to_decide"]]
+
+
+def test_a_target_declares_its_location_fields():
+    from core import turnout_approvals
+    with pytest.raises(ValueError):
+        turnout_approvals.register_target("bad", fields=("a",), location_fields=("b",), clean=None, read=None, apply=None)
+    assert turnout_approvals.is_location("horse", "stall") and not turnout_approvals.is_location("horse", "turnout_schedule")

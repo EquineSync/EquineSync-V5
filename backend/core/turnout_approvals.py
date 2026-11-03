@@ -44,11 +44,11 @@ EXISTING_HORSES_START_GRANTED = True
 OPERATORS = frozenset({"admin", "barn_owner", "barn_manager"})
 PENDING, APPROVED, DECLINED, WITHDRAWN, LAPSED = "pending", "approved", "declined", "withdrawn", "lapsed"
 SCHEDULES = ("day", "night")
-OWNER_REQUEST_FIELDS = ("turnout_schedule",)  # founder ~10:03Z: owners ask about turnout times, never location
-# Founder via the lead, 11:33Z: "Turnout is the barn or trainer's decision." Location is never the owner side's: barn
-# management changes it directly and decides a trainer's location request; a trainer with grounds changes it directly
-# where there is no barn management besides them (not a shared facility). Turnout time stays as above.
-LOCATION_FIELDS = ("turnout_group", "stall")
+# Founder ~10:03Z: owners ask about turnout times, never location. Via the lead, 11:33Z: "Turnout is the barn or
+# trainer's decision." Location is never the owner side's: barn management changes it directly and decides a
+# trainer's location request; a trainer with grounds changes it directly where there is no barn management besides
+# them (not a shared facility). Each request target declares which of its fields are location (register_target).
+LOCATION_FIELDS = ("turnout_group", "stall")  # the horse record's
 _NOTICES: ContextVar = ContextVar("turnout_owner_notices", default=None)
 
 
@@ -181,7 +181,10 @@ async def set_authority(db, barn_id: str, user: Dict[str, Any], horse_id: str, b
 async def management_ids(db, barn_id: str) -> List[str]:
     """Current barn management here (admin, barn owner, barn manager), second-barn members included."""
     from core.facility_maintenance import MEMBERSHIPS, barn_principals
-    ids = {u["id"] for u in await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(OPERATORS)}},
+    from core.tenancy import PRIMARY_BARN_ID
+    home = {"barn_id": barn_id} if barn_id != PRIMARY_BARN_ID else {  # missing/empty barn_id resolves to primary
+        "$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}}, {"barn_id": {"$exists": False}}]}
+    ids = {u["id"] for u in await db.users.find({**home, "role": {"$in": sorted(OPERATORS)}},
                                                {"_id": 0, "id": 1}).to_list(500) if u.get("id")}
     async for m in db[MEMBERSHIPS].find({"membership_status": "active", "account_type": "facility",
                                          "role": {"$in": sorted(OPERATORS)}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
@@ -228,8 +231,9 @@ async def send_owner_notices(db) -> None:
                           event_id=f"{horse_id}:{uuid.uuid4().hex[:12]}", event_type="turnout.changed_by_facility",
                           link=f"/horses/{horse_id}",
                           title=f"{horse.get('name') or 'Your horse'}'s turnout was changed",
-                          summary=f"{item['by']} changed {item['what']}"
-                                  + (" under the care authority you gave the barn." if item.get("under_authority") else "."))
+                          summary=f"{item['by']} changed {item['what']}."
+                                  + (" Turnout time changes are made under the care authority you gave the barn."
+                                     if item.get("under_authority") else ""))
 
 
 async def gate(db, user: Dict[str, Any], barn_id: str, horse_ids: Set[str], *, what: str,
@@ -283,14 +287,26 @@ async def _apply_horse_field(db, barn_id: str, horse: Dict[str, Any], field: str
 
 # Targets a request can change. Care adds its ledger fields here (its own PR): same store, same flow.
 TARGETS: Dict[str, Dict[str, Any]] = {
-    "horse": {"fields": ("turnout_group", "stall", "turnout_schedule"), "clean": _horse_value,
-              "read": _read_horse_field, "apply": _apply_horse_field},
+    "horse": {"fields": ("turnout_group", "stall", "turnout_schedule"), "location": LOCATION_FIELDS,
+              "clean": _horse_value, "read": _read_horse_field, "apply": _apply_horse_field},
 }
 
 
-def register_target(name: str, *, fields: tuple, clean: Callable, read: Callable[..., Awaitable[Any]],
-                    apply: Callable[..., Awaitable[bool]]) -> None:
-    TARGETS[name] = {"fields": fields, "clean": clean, "read": read, "apply": apply}
+def register_target(name: str, *, fields: tuple, location_fields: tuple, clean: Callable,
+                    read: Callable[..., Awaitable[Any]], apply: Callable[..., Awaitable[bool]]) -> None:
+    """A request target: its fields, which of them are turnout location (the barn's or a trainer's decision; the
+    owner side never asks for or approves them) and which are turnout time (the owner's say, or the barn's under the
+    owner's standing care authority), and how to validate, read and conditionally apply a value.
+    clean(field, value) -> value (raise HTTPException 422); read(db, barn_id, horse, field) -> current value;
+    apply(db, barn_id, horse, field, base, value) -> True if written (only while the field still equals base)."""
+    if not set(location_fields) <= set(fields):
+        raise ValueError("location_fields must be among fields")
+    TARGETS[name] = {"fields": tuple(fields), "location": tuple(location_fields), "clean": clean, "read": read,
+                     "apply": apply}
+
+
+def is_location(target: str, field: str) -> bool:
+    return field in (TARGETS.get(target) or {}).get("location", ())
 
 
 async def _requester_kind(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any]) -> str:
@@ -308,16 +324,18 @@ async def _requester_kind(db, user: Dict[str, Any], barn_id: str, horse: Dict[st
     return ""
 
 
-def _kind_may_ask(kind: str, field: str) -> bool:
-    return bool(kind) and (kind != "owner" or field in OWNER_REQUEST_FIELDS)
+def _kind_may_ask(kind: str, target: str, field: str) -> bool:
+    return bool(kind) and (kind != "owner" or not is_location(target, field))
 
 
-async def _asks_for(db, kind: str, user: Dict[str, Any], barn_id: str, field: str) -> bool:
-    """May ask for this field: a trainer off a shared facility changes location directly instead (nobody else
-    would decide it)."""
-    if not _kind_may_ask(kind, field):
+async def _asks_for(db, kind: str, user: Dict[str, Any], barn_id: str, target: str, field: str) -> bool:
+    """May ask for this field. Location is asked for only by a trainer at a shared facility: barn management, and a
+    trainer with no other management in the barn, change it directly (nobody else would decide it)."""
+    if not _kind_may_ask(kind, target, field):
         return False
-    return not (kind == "trainer" and field in LOCATION_FIELDS and not await shared_facility(db, barn_id, user.get("id")))
+    if not is_location(target, field):
+        return True
+    return kind == "trainer" and await shared_facility(db, barn_id, user.get("id"))
 
 
 async def _may_decide(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any], row: Dict[str, Any],
@@ -331,7 +349,7 @@ async def _may_decide(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, A
         return memo[key]
     if user.get("id") == row["requested_by_user_id"]:
         return ""  # nobody decides their own request
-    if row["field"] in LOCATION_FIELDS:  # location is the barn's decision, never the owner side's (11:33Z)
+    if is_location(row["target"], row["field"]):  # location is the barn's decision, never the owner side's (11:33Z)
         return "facility" if _role(user) in OPERATORS else ""
     if not row.get("owner_side_request") and await once(("owner", horse["id"]),
                                                         lambda: _acting_owner_side(db, user, horse, barn_id)):
@@ -356,14 +374,14 @@ async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Di
     if not spec or field not in spec["fields"]:
         raise HTTPException(422, "Choose a turnout field this request can change.")
     kind = await _requester_kind(db, user, barn_id, horse)
-    if kind == "owner" and field not in OWNER_REQUEST_FIELDS:
+    if kind == "owner" and is_location(target, field):
         raise HTTPException(403, {"code": "turnout_location_is_the_barns",
                                   "message": "Owners can ask for a turnout time change; the barn sets turnout location."})
-    if not _kind_may_ask(kind, field):
+    if not _kind_may_ask(kind, target, field):
         raise HTTPException(403, "Only this horse's owner, trainer or barn management asks for a turnout change.")
-    if not await _asks_for(db, kind, user, barn_id, field):
+    if not await _asks_for(db, kind, user, barn_id, target, field):
         raise HTTPException(409, {"code": "turnout_change_directly",
-                                  "message": "No one manages this barn besides you: change the horse's turnout location directly."})
+                                  "message": "Turnout location is yours to set here: change it directly."})
     # Asked by someone on the owner side (an owner, or a trainer who owns the horse): barn management decides.
     owner_side_request = kind == "owner" or await _speaks(db, user, horse, barn_id)
     value = spec["clean"](field, body.get("value"))
@@ -396,7 +414,7 @@ async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Di
     except DuplicateKeyError:
         seen = await db[REQUESTS].find_one({"barn_id": barn_id, "request_id": rid}, {"_id": 0})
         return {**_view(seen), "replayed": True}
-    if owner_side_request or field in LOCATION_FIELDS:
+    if owner_side_request or is_location(target, field):
         approvers = await management_ids(db, barn_id)
     else:
         approvers = await owner_side_recipients(db, barn_id, horse)
@@ -459,7 +477,7 @@ async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: 
                       title=f"Turnout request for {title_horse} declined", summary=reason)
         return _view(out)
     requester = {"id": row["requested_by_user_id"], "role": await _role_here(db, barn_id, row["requested_by_user_id"])}
-    if not _kind_may_ask(await _requester_kind(db, requester, barn_id, horse), row["field"]):
+    if not _kind_may_ask(await _requester_kind(db, requester, barn_id, horse), row["target"], row["field"]):
         out = await _close(db, row, LAPSED, None, "The requester no longer has authority for this horse.")
         raise HTTPException(409, {"code": "request_lapsed", "message": out["reason"]})
     spec = TARGETS[row["target"]]
@@ -473,7 +491,7 @@ async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: 
                   link=f"/horses/{horse['id']}",
                   title=f"Turnout request for {title_horse} approved", summary=f"{row['field'].replace('_', ' ')} changed.")
     if as_whom == "facility" and not row.get("owner_side_request"):  # the owner side is told (Q5; location: 11:33Z)
-        authority = "" if row["field"] in LOCATION_FIELDS else " under the care authority you gave it"
+        authority = "" if is_location(row["target"], row["field"]) else " under the care authority you gave it"
         await _notify(db, await owner_side_recipients(db, barn_id, horse), event_id=row["id"], link=f"/horses/{horse['id']}",
                       event_type="turnout.changed_by_facility", title=f"{title_horse}'s turnout was changed",
                       summary=f"The barn approved a change to {row['field'].replace('_', ' ')}{authority}.")
@@ -516,7 +534,7 @@ async def horse_panel(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> 
     management = barn_scope.is_barn_management(user)
     if not (kind or speaks or management):
         raise HTTPException(403, "Only the horse's owner, its trainer or barn management sees its turnout requests.")
-    fields = [f for f in TARGETS["horse"]["fields"] if await _asks_for(db, kind, user, barn_id, f)]
+    fields = [f for f in TARGETS["horse"]["fields"] if await _asks_for(db, kind, user, barn_id, "horse", f)]
     rows = [await _row_for(db, barn_id, user, r, horse) for r in await list_for_horse(db, barn_id, user, horse["id"])]
     authority = await authority_view(db, barn_id, user, horse["id"]) if (speaks or management) else None
     return {"horse_id": horse["id"], "horse_name": horse.get("name"),
