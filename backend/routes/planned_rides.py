@@ -7,6 +7,7 @@ core/planned_rides.py.
 * ``POST /horses/{horse_id}/planned-rides`` — the lessee (or barn management on their behalf) plans a ride.
 * ``POST /horses/{horse_id}/planned-rides/{ride_id}/cancel`` — cancel a planned ride.
 * ``POST /horses/{horse_id}/planned-rides/{ride_id}/outcome`` — whether the ride happened.
+* ``GET /horses/{horse_id}/planned-rides/exercise`` — each lease's exercise minimum against the rides ridden.
 """
 from __future__ import annotations
 
@@ -92,5 +93,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await _horse(horse_id, user)
         return {"ok": True, "ride": await rides.record_outcome(db, actor=user, horse=horse,
                                                                ride=await _ride(horse, ride_id), ridden=body.ridden)}
+
+    @router.get("/horses/{horse_id}/planned-rides/exercise")
+    async def lease_exercise(horse_id: str, user=Depends(get_current_user)):
+        """FF-07-R002: each lease's exercise minimum against the rides recorded ridden (the owner sees it)."""
+        _on()
+        horse = await _horse(horse_id, user)
+        from core import lease_exercise
+        from core.tenancy import resolve_barn_id
+        everyone = (await grants.reads_as_owner(db, user, horse)
+                    or (grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id")))
+        if not everyone:
+            from core.provider_lessee_reads import is_active_lessee
+            me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or user
+            if not await is_active_lessee(db, me, horse):
+                raise HTTPException(403, "The exercise minimum is for the horse's owner, its lessee, and barn management.")
+        items = await lease_exercise.summary(db, horse=horse, viewer_id=user.get("id"), everyone=everyone)
+        return {"horse_id": horse_id, "items": items}
 
     return router

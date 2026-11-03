@@ -117,3 +117,14 @@ test("a ride the lease's end cancelled says so, not just cancelled", async () =>
   expect(screen.getByTestId("planned-ride-pr_8")).not.toHaveTextContent("the lease ended");
   expect(screen.getByTestId("planned-ride-pr_8")).toHaveTextContent("cancelled");
 });
+
+test("the owner sees the lease's exercise minimum against the rides ridden", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner" };
+  api.get.mockImplementation((url) => Promise.resolve(url.endsWith("/exercise")
+    ? { data: { items: [{ lease_id: "l1", minimum_per_week: 3, ridden_last_7_days: 1, planned_next_7_days: 2, met: false }] } }
+    : { data: { items: [upcoming], can_plan: false, viewer_manages: false } }));
+  render(<PlannedRidesPanel horseId="h1" />);
+  const line = await screen.findByTestId("planned-rides-exercise");
+  expect(line).toHaveTextContent("Exercise minimum 1 of 3 rides in the last 7 days, 2 planned in the next 7.");
+  expect(line).toHaveTextContent("below the minimum");
+});
