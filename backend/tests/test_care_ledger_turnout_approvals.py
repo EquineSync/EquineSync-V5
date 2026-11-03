@@ -281,26 +281,22 @@ def test_an_equal_copy_is_only_dropped(client, db, on):
     assert notices(db) == [] and take_audits(db) == [] and "profile_version" not in horse(db)
 
 
-def test_a_moved_horses_old_barn_copy_is_dropped_even_once_the_new_barn_saved_the_ledger(client, db, on):
-    # Ace came from another barn (the move cleared its stall). A save at this barn stamped the ledger with this
-    # barn but left the old barn's "A1" and "geldings" in place.
-    db.horses.update_one({"id": "h_ace"}, {"$set": {"moved_at": "2026-10-01T00:00:00+00:00", "moved_from_barn_id": "b0"}})
-    db.horse_ledger_audit.insert_one({"id": "hla_feed", "horse_id": "h_ace", "barn_id": BARN, "ts": "2026-10-02T00:00:00+00:00",
-                                      "actor_role": "barn_manager", "section": "feeding", "field_paths": ["feeding.amount"]})
-    counts = migrate(client)
-    assert counts["other_barn"] == 2 and counts["taken"] == 0 and counts["noted"] == 0
-    assert horse(db).get("stall") is None and horse(db)["turnout_group"] == "mares"
-    assert "stall_number" not in ledger(db)["stall_bedding"] and "ledger_had" not in ledger(db)["turnout"]
-    assert notices(db) == []
-
-
-def test_a_moved_horses_copy_written_at_its_new_barn_since_the_move_is_taken(client, db, on):
+def test_a_moved_horses_copy_is_never_taken_but_kept_as_a_note_for_barn_management(client, db, on):
+    # Ace came from another barn (the move cleared its stall). At this barn a manager changed only the bedding: the
+    # drawer re-sent the old barn's "A1", so the audit lists the stall and the ledger is stamped with this barn.
     db.horses.update_one({"id": "h_ace"}, {"$set": {"moved_at": "2026-10-01T00:00:00+00:00", "moved_from_barn_id": "b0"}})
     db.horse_ledger_audit.insert_one({"id": "hla_stall", "horse_id": "h_ace", "barn_id": BARN, "ts": "2026-10-02T00:00:00+00:00",
-                                      "actor_role": "barn_manager", "section": "stall_bedding",
+                                      "actor_role": "barn_manager", "section": "stall_bedding", "action": "updated",
                                       "field_paths": ["stall_bedding.bedding_type", "stall_bedding.stall_number"]})
     counts = migrate(client)
-    assert counts["taken"] == 1 and counts["other_barn"] == 1 and horse(db)["stall"] == "A1"
+    assert counts["moved_noted"] == 2 and counts["taken"] == 0 and counts["horses_told"] == 0
+    assert horse(db).get("stall") is None and horse(db)["turnout_group"] == "mares" and notices(db) == []
+    assert ledger(db)["stall_bedding"]["ledger_had"] == {"stall_number": "A1"}
+    assert ledger(db)["turnout"]["ledger_had"] == {"turnout_group": "geldings"}
+    shown = view(client)
+    assert shown["stall_bedding"]["structured"]["ledger_had"] == {"stall_number": "A1"}   # for management to decide
+    assert "stall_number" not in shown["stall_bedding"]["structured"]
+    assert migrate(client)["taken"] == 0
 
 
 def test_a_ledger_still_stamped_with_another_barn_is_dropped(client, db, on):
@@ -341,6 +337,7 @@ def test_a_horse_field_set_meanwhile_is_left_alone_and_never_taken_later(client,
     again = migrate(client)
     assert again["dealt_with_before"] == 1 and again["taken"] == 0 and horse(db)["stall"] is None
     assert "stall_number" not in ledger(db)["stall_bedding"]
+    assert ledger(db)["stall_bedding"]["ledger_had"] == {"stall_number": "A1"}   # kept for management, never taken
 
 
 def test_a_run_that_stops_after_the_horse_write_is_finished_by_the_next(client, db, on, monkeypatch):
@@ -365,12 +362,46 @@ def test_a_notice_that_could_not_be_written_is_sent_by_the_next_run(client, db, 
     async def down(*a, **kw):
         raise RuntimeError("down")
     monkeypatch.setattr(turnout_approvals, "owner_side_recipients", down)
-    with pytest.raises(RuntimeError):
-        migrate(client)
+    counts = migrate(client)
+    assert counts["taken"] == 1 and counts["horses_told"] == 0 and counts["notices_failed"] == 1
     assert horse(db)["stall"] == "A1" and len(take_audits(db)) == 1 and owner_notices(db) == []
     monkeypatch.setattr(turnout_approvals, "owner_side_recipients", real)
     counts = migrate(client)
     assert counts["rows"] == 0 and counts["horses_told"] == 1 and len(owner_notices(db)) == 1
+
+
+def test_a_take_on_the_run_after_the_switch_gets_its_own_notice(client, db, on, monkeypatch):
+    migrate(client)   # just before the switch: the stall taken and told
+    assert len(owner_notices(db)) == 1
+    # Before the switch a manager entered a turnout group where the horse record had none, on a ledger the C72-off
+    # drawer still writes.
+    db.horses.update_one({"id": "h_ace"}, {"$unset": {"turnout_group": ""}})
+    db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$set": {"turnout.turnout_group": "pairs"},
+                                                              "$unset": {"turnout.ledger_had": ""}})
+    db[clt.JOURNAL].delete_one({"horse_id": "h_ace", "path": "turnout.turnout_group"})   # a path never seen before
+    counts = migrate(client)   # just after the switch
+    assert counts["taken"] == 1 and counts["horses_told"] == 1 and horse(db)["turnout_group"] == "pairs"
+    told = {n["event_id"].rpartition(":")[2]: n["summary"] for n in owner_notices(db)}
+    assert set(told) == {"stall", "turnout_group"}
+    assert "turnout group shown" in told["turnout_group"] and "stall" not in told["turnout_group"]
+
+
+def test_a_take_whose_horse_field_changed_after_a_stop_is_settled_and_never_taken_later(client, db, on, monkeypatch):
+    real = clt._record_take
+
+    async def stop(*a, **kw):
+        raise RuntimeError("connection lost")
+    monkeypatch.setattr(clt, "_record_take", stop)
+    with pytest.raises(RuntimeError):
+        migrate(client)
+    monkeypatch.setattr(clt, "_record_take", real)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": "E5"}})   # changed on the horse page meanwhile
+    again = migrate(client)
+    assert again["taken"] == 0 and again["noted"] == 1 and horse(db)["stall"] == "E5"   # the group was noted before the stop
+    assert db[clt.JOURNAL].find_one({"horse_id": "h_ace", "path": "stall_bedding.stall_number"})["state"] == "noted"
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": None}})
+    db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$set": {"stall_bedding.stall_number": "A1"}})
+    assert migrate(client)["taken"] == 0 and horse(db)["stall"] is None
 
 
 def test_a_copy_changed_between_the_take_and_its_drop_is_counted_and_left(client, db, on, monkeypatch):
@@ -471,7 +502,8 @@ def test_the_script_refuses_anything_but_the_environment_named_twice(monkeypatch
     assert cli.refusal("staging", cli.STAGING_DB, staging) is None
     assert "does not match" in cli.refusal("staging", "other_db", staging)
     assert "not the staging" in cli.refusal("staging", "prod_db", {**staging, "DB_NAME": "prod_db"})
-    assert "loopback" in cli.refusal("staging", cli.STAGING_DB, {**staging, "MONGO_URL": "mongodb://127.0.0.1:27017/"})
+    for host in ("127.0.0.1:27017", "127.0.0.2", "0.0.0.0", "[::1]", "db.localhost"):
+        assert "loopback" in cli.refusal("staging", cli.STAGING_DB, {**staging, "MONGO_URL": f"mongodb://{host}/"}), host
     assert "not pinned" in cli.refusal("production", "prod_db", {**staging, "DB_NAME": "prod_db"})
     monkeypatch.setattr(cli, "PRODUCTION_DB", "prod_db")
     assert cli.refusal("production", "prod_db", {**staging, "DB_NAME": "prod_db"}) is None

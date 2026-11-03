@@ -46,7 +46,17 @@ STAGING_DB = "equinesync_gate_d_app_development"   # the staging API's database 
 # The production API's database. Not pinned yet: production is refused until it is, from the production service's
 # DB_NAME, in the PR that schedules the production run (the founder approves that run).
 PRODUCTION_DB: Optional[str] = None
-LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+
+
+def _loopback(host: str) -> bool:
+    import ipaddress
+    if host.lower() in ("localhost", "localhost.localdomain") or host.lower().endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
 
 
 def _hosts(url: str) -> Optional[set]:
@@ -70,8 +80,8 @@ def refusal(environment: str, database: str, env: Mapping[str, str]) -> Optional
     if not hosts:
         return "MONGO_URL could not be read"
     if environment == "local":
-        return None if hosts <= LOOPBACK else "local runs need a loopback MongoDB"
-    if hosts & LOOPBACK:
+        return None if all(_loopback(h) for h in hosts) else "local runs need a loopback MongoDB"
+    if any(_loopback(h) for h in hosts):
         return f"{environment} runs never use a loopback MongoDB"
     if environment == "staging" and connected != STAGING_DB:
         return "DB_NAME is not the staging database"
@@ -111,10 +121,12 @@ async def _main() -> None:
     print(json.dumps(counts, indent=2, sort_keys=True))
     print(f"{'Applied' if args.apply else 'Dry run'} on {args.environment}: {counts['rows']} ledger(s) with a copy; "
           f"{counts['taken']} taken ({counts['horses_with_a_take']} horse(s), {counts['horses_told']} told), "
-          f"{counts['same']} equal dropped, {counts['noted']} kept as a note, {counts['other_barn']} from another barn "
+          f"{counts['same']} equal dropped, {counts['noted']} kept as a note, {counts['moved_noted']} moved horse(s)' "
+          f"copies kept as a note, {counts['other_barn']} from another barn "
           f"dropped, {counts['dealt_with_before']} dealt with before, {counts['odd_value']} odd values left, "
           f"{counts['no_horse']} with no horse, {counts['no_barn']} horse(s) with no barn, "
-          f"{counts['changed_since_read'] + counts['copy_changed_after_take']} changed since read."
+          f"{counts['changed_since_read'] + counts['copy_changed_after_take']} changed since read, "
+          f"{counts['notices_failed']} notice(s) to retry."
           + ("" if args.apply else " Re-run with --apply to write."))
 
 
