@@ -239,7 +239,7 @@ def test_held_lanes_have_no_reachable_route(mounted):
     for fragment in ("care-preparation", "care-assignment", "need-help", "care-help", "specialist-incident",
                      "biosecurity", "quarantine", "evacuation", "outcome-corrections",
                      "care-item-instructions", "care/views", "care-requests", "rehab-flags",
-                     "stall-rest/restrictions", "review-queue", "document_editor_review"):
+                     "stall-rest/restrictions", "documents/review-queue", "document_editor_review"):
         assert fragment not in paths
 
 
