@@ -1107,6 +1107,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             updates, changed_paths = _plan_fields_of(updates, existing)
         previous = {section: {k: (existing.get(section) or {}).get(k) for k in section_body}
                     for section, section_body in updates.items()}
+        from core import care_ledger_turnout  # read when used: harnesses stub core modules
+        from core import care_instruction_reviews as cir
+        # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
+        await care_ledger_turnout.gate_write(db, user, horse, existing,
+                                             cir.profile_after(existing, _field_sets(updates, existing)))
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
@@ -1126,7 +1131,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "created_at": now_iso, "created_by_user_id": user.get("id"), "created_by_name": user.get("full_name"),
         }
         await db.care_plan_changes.insert_one(change)
-        from core import care_instruction_reviews as cir  # read when used: harnesses stub core modules
+        await care_ledger_turnout.send_notices(db)
         if cir.enabled():  # FF-08-R005: a material change asks the horse's workers to review the new version
             change["instruction_review"] = await cir.after_write(
                 db, horse=horse, actor=user, source="care_plan_change", source_id=change["id"], reason=reason,
@@ -1230,14 +1235,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 changed_paths.append(f"{section}.{k}")
 
         from core import care_instruction_reviews as cir  # read when used: harnesses stub core modules
+        from core import care_ledger_turnout
         existing = None
-        if plan_only or cir.enabled():
+        if plan_only or cir.enabled() or care_ledger_turnout.enabled():
             existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
         if plan_only:
             updates, changed_paths = _plan_fields_of(updates, existing)
         # A section is replaced whole by its editor; a plan-only writer sets just the plan fields it sent, so the
         # rest of the section (written by barn management) stays as it was.
         written = _field_sets(updates, existing) if plan_only else updates
+        # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
+        await care_ledger_turnout.gate_write(db, user, horse, existing, cir.profile_after(existing, written))
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
@@ -1258,6 +1266,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 field_paths=[p for p in changed_paths if p.startswith(section + ".")],
                 sensitivity=sens,
             )
+        await care_ledger_turnout.send_notices(db)
         out = {"ok": True, "horse_id": horse_id, "sections_updated": sorted(updates.keys())}
         if cir.enabled():  # FF-08-R005: the same test of what is material as a care-plan change
             review = await cir.after_write(
@@ -3014,6 +3023,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # FF-08-R002: a plan editor's draft is checked here, before its command is claimed, so a refusal is a
         # rejection the editor can show and release rather than a claimed command left pending.
         horse = await db.horses.find_one({"id": context.get("subject_id")}, {"_id": 0})
+        from core import care_ledger_turnout  # C72: refused before its command is claimed
+        if horse and care_ledger_turnout.enabled():
+            from core import care_instruction_reviews as cir
+            existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
+            sections = (body.get("sections") if context["adapter"] == "care_editor_plan_change" else body) or {}
+            sets = _field_sets(sections, existing) if context["adapter"] == "care_editor_plan_change" else sections
+            await care_ledger_turnout.gate_write(db, user, horse, existing, cir.profile_after(existing, sets))
         if horse and await _plan_editor(user, horse):
             plan_change = context["adapter"] == "care_editor_plan_change"
             if plan_change and body.get("notify_owner"):
