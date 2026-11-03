@@ -22,9 +22,10 @@ const detailText = (err, fallback) => {
   return detail?.message || fallback;
 };
 
-// Today as the viewer's calendar reads it (a show's dates are calendar days).
-const localToday = () => {
-  const d = new Date();
+// Yesterday on the viewer's calendar: the barn's day may lag the viewer's by up to a day, and the server (on the
+// barn's clock) refuses a revoke once the show is over, so the button stays until the show is surely past.
+const lastPossibleShowDay = () => {
+  const d = new Date(Date.now() - 24 * 3600 * 1000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
@@ -120,7 +121,7 @@ export default function ShowApprovalsPanel({ horseId, className = "" }) {
               aria-label={`Decline ${name}`}
               onClick={() => act(item, "decide", { approve: false }, "Declined; the lessee is told.")}>Decline</button>
           </>}
-          {meta.owner && item.status === "approved" && String(item.show?.ends_on || "") >= localToday() && (
+          {meta.owner && item.status === "approved" && String(item.show?.ends_on || "") >= lastPossibleShowDay() && (
             <button type="button" className="underline" disabled={busy} data-testid={`show-approval-revoke-${item.id}`}
               aria-label={`Withdraw the approval for ${name}`}
               onClick={() => act(item, "revoke", {}, "Approval withdrawn; the lessee is told.")}>Withdraw approval</button>

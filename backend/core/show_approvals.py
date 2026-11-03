@@ -183,12 +183,20 @@ _INDEXED: set = set()
 
 async def _ensure_index(db) -> None:
     """One request per (horse, lessee, request_id), so two retries at once make one row. Made once per database."""
+    from pymongo.errors import PyMongoError
     key = getattr(db, "name", None)
-    if key not in _INDEXED:
+    if key in _INDEXED:
+        return
+    try:
         await db[COLLECTION].create_index(
             [("barn_id", 1), ("horse_id", 1), ("lessee_user_id", 1), ("request_id", 1)], unique=True,
             partialFilterExpression={"request_id": {"$type": "string"}}, name="show_approvals_request_once")
-        _INDEXED.add(key)
+    except PyMongoError:
+        # Rows that already repeat a request id keep the index from building; asking still works (the find before
+        # the insert answers a retry), so this is logged rather than failing the request.
+        import logging
+        logging.getLogger(__name__).warning("show_approvals request index not built", exc_info=True)
+    _INDEXED.add(key)
 
 
 async def _earlier(db, horse: Dict[str, Any], actor: Dict[str, Any], request_id: str) -> Optional[Dict[str, Any]]:
@@ -350,16 +358,7 @@ async def approval_covering(db, *, lease_ids: List[str], person_user_id: str, on
         return None
     query: Dict[str, Any] = {"lease_id": {"$in": lease_ids}, "lessee_user_id": person_user_id, "status": APPROVED}
     if event_id:
-        query["show.event_id"] = event_id
-        row = await db[COLLECTION].find_one(query, {"_id": 0})
-        if not row:
-            return None
-        event = await db.training_events.find_one({"id": event_id, "barn_id": row.get("barn_id")}, {"_id": 0}) or {}
-        moved = (str(event.get("start_date") or "")[:10] != row["show"]["starts_on"]
-                 or str(event.get("end_date") or event.get("start_date") or "")[:10] != row["show"]["ends_on"])
-        if event.get("kind") != "show" or event.get("status") in ("draft", "cancelled") or moved:
-            return None   # a cancelled or rescheduled show needs asking again
-        return row
+        return await _event_approval(db, query, event_id)
     try:
         day = date.fromisoformat(str(on_date)[:10]).isoformat()
     except (TypeError, ValueError):
@@ -368,11 +367,24 @@ async def approval_covering(db, *, lease_ids: List[str], person_user_id: str, on
     return await db[COLLECTION].find_one(query, {"_id": 0})
 
 
+async def _event_approval(db, query: Dict[str, Any], event_id: str) -> Optional[Dict[str, Any]]:
+    """The approval for this Training event as it stands now: still a show, not draft or cancelled, and approved for
+    its current dates. An approval for the event's earlier dates never answers (a rescheduled show is asked again)."""
+    event = await db.training_events.find_one({"id": event_id}, {"_id": 0}) or {}
+    if event.get("kind") != "show" or event.get("status") in ("draft", "cancelled") or not event.get("start_date"):
+        return None
+    starts = str(event["start_date"])[:10]
+    ends = str(event.get("end_date") or event["start_date"])[:10]
+    return await db[COLLECTION].find_one(
+        {**query, "barn_id": event.get("barn_id"), "show.event_id": event_id, "show.starts_on": starts,
+         "show.ends_on": ends}, {"_id": 0}, sort=[("decided_at", -1)])
+
+
 async def organizer_contact_for(db, *, horse_id: str, person_user_id: str, event_id: str) -> Optional[Dict[str, Any]]:
-    """For a Training show's staff: the owner's name and chosen contact, when an approval covers this lessee there and
-    the owner chose to share one (None otherwise)."""
-    row = await db[COLLECTION].find_one({"horse_id": horse_id, "lessee_user_id": person_user_id,
-                                         "show.event_id": event_id, "status": APPROVED}, {"_id": 0})
+    """For a Training show's staff: the owner's name and chosen contact, when an approval covers this lessee at the
+    event as it stands and the owner chose to share one (None otherwise)."""
+    row = await _event_approval(db, {"horse_id": horse_id, "lessee_user_id": person_user_id, "status": APPROVED},
+                                event_id)
     return (await _contacts(db, [row])).get(row["id"]) if row else None
 
 

@@ -373,3 +373,27 @@ def test_two_retries_at_once_make_one_request(_require_mongo):
         assert len({r.json()["approval"]["id"] for r in both}) == 1
         assert await db[show_approvals.COLLECTION].count_documents({}) == 1
     run_db(check)
+
+
+
+@pytest.mark.requires_mongo
+def test_a_rescheduled_show_asked_again_is_covered_by_the_new_approval(_require_mongo):
+    async def check(db):
+        await _seed(db)
+        await db.training_events.insert_one({"id": "ev-show", "barn_id": BARN, "kind": "show", "status": "open",
+                                             "title": "Spring Show", "start_date": _day(14), "end_date": _day(14)})
+        first = (await _call(db, LESSEE, "POST", PATH, {"event_id": "ev-show"})).json()["approval"]
+        await _call(db, OWNER, "POST", f"{PATH}/{first['id']}/decide",
+                    {"approve": True, "agree_disclosure": True, "contact_kind": "email"})
+        await db.training_events.update_one({"id": "ev-show"}, {"$set": {"start_date": _day(15), "end_date": _day(15)}})
+        assert (await _compete(db, event_id="ev-show"))["allowed"] is False
+        assert await show_approvals.organizer_contact_for(db, horse_id="h-bella", person_user_id="lessee-1",
+                                                          event_id="ev-show") is None
+        second = (await _call(db, LESSEE, "POST", PATH, {"event_id": "ev-show"})).json()["approval"]
+        await _call(db, OWNER, "POST", f"{PATH}/{second['id']}/decide",
+                    {"approve": True, "agree_disclosure": True, "contact_kind": "phone"})
+        covered = await _compete(db, event_id="ev-show")
+        assert covered["allowed"] is True and covered["show_approval_id"] == second["id"]
+        assert (await show_approvals.organizer_contact_for(db, horse_id="h-bella", person_user_id="lessee-1",
+                                                           event_id="ev-show"))["kind"] == "phone"
+    run_db(check)
