@@ -94,3 +94,43 @@ def test_the_subject_must_be_the_students_own_account(client, isolated_app_datab
     other = _request(client, subject_user_id="dsg_adult", guardian_user_ids=["dsg_mom"])
     assert other.status_code == 422 and "own account" in other.text
     assert db.document_requests.count_documents({}) == 0
+
+
+def test_a_rider_with_no_age_on_file_is_told_to_record_it(client, isolated_app_database):
+    """Review: an invited rider with no age is a possible minor (FF-04-R008); the fix is recording the age."""
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "dsg_noage", "email": "noage@example.test", "full_name": "No age", "role": "rider", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    r = client.post("/api/document-signatures/requests", headers=_h("dsg_admin"),
+                    json={"template_id": TEMPLATE, "subject_user_id": "dsg_noage", "minor_status": "adult"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "subject_age_unknown", r.text
+
+
+def test_the_facility_countersigner_is_one_of_this_barns_managers(client, isolated_app_database):
+    """Review: the countersigner is a required signer too, checked as sending checks it."""
+    db = isolated_app_database
+    _seed(db)
+    db.document_templates.insert_one({**build_template_contract("boarding_facility_services_agreement", template_id="tmpl_board",
+                                                                barn_id=BARN, provider_template_id="p-2", status="active"),
+                                      "created_at": "2026-09-01T00:00:00Z", "updated_at": "2026-09-01T00:00:00Z"})
+
+    def board(counter):
+        return client.post("/api/document-signatures/requests", headers=_h("dsg_admin"), json={
+            "template_id": "tmpl_board", "subject_user_id": "dsg_adult", "facility_countersigner_user_id": counter})
+    for not_management in ("dsg_teen", "dsg_stranger", "nobody"):
+        refused = board(not_management)
+        assert refused.status_code == 422 and refused.json()["detail"]["code"] == "countersigner_not_barn_management", refused.text
+    assert db.document_requests.count_documents({}) == 0
+    ok = board("dsg_admin")
+    assert ok.status_code == 200, ok.text
+    assert db.document_requests.find_one({})["required_signer_user_ids"] == ["dsg_adult", "dsg_admin"]
+
+
+def test_a_profile_never_loosens_the_students_own_account_age(client, isolated_app_database):
+    """Review: a profile marked adult with no birthdate, whose account holds a minor's birthdate, is a minor."""
+    db = isolated_app_database
+    _seed(db)
+    db.student_profiles.update_one({"id": "stu_teen"}, {"$set": {"minor_status": "adult"}, "$unset": {"birthdate": ""}})
+    r = _request(client)
+    assert r.status_code == 422 and "guardian_user_ids is required" in r.text, r.text

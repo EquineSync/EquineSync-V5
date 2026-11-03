@@ -252,6 +252,15 @@ STUDENT_PROFILE_REQUIRED = {
     "message": "An agreement about a minor names the student profile, so each guardian can be checked.",
 }
 SUBJECT_NOT_STUDENT = "The subject must be this student's own account."
+SUBJECT_AGE_UNKNOWN = {
+    "code": "subject_age_unknown",
+    "message": ("This person has no age on file, so they are treated as a possible minor. Record their date of "
+                "birth (they are asked when they sign in, or the barn records it), then create the request again."),
+}
+COUNTERSIGNER_NOT_MANAGEMENT = {
+    "code": "countersigner_not_barn_management",
+    "message": "The barn's countersigner is one of this barn's managers.",
+}
 
 
 async def _subject_minor_status(database, user: Dict[str, Any], subject_user_id: Optional[str]) -> str:
@@ -520,6 +529,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             minor_status = minor_status_for_student(student)
             if body.subject_user_id and str(body.subject_user_id) not in _student_account_ids(student):
                 raise HTTPException(status_code=422, detail=SUBJECT_NOT_STUDENT)
+            # The account's own reading never loosens the profile's (the stricter of the two, as the recipient
+            # rules take it).
+            from core.minor_communication import _stricter
+            for account_id in sorted(_student_account_ids(student))[:1]:
+                minor_status = _stricter(minor_status, await _subject_minor_status(database, user, account_id))
         else:
             minor_status = await _subject_minor_status(database, user, body.subject_user_id)
         signer_contract = signer_requirements_for_subject(
@@ -528,9 +542,20 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         )
         signer_roles = list(signer_contract["signer_roles"])
         if SIGNER_GUARDIAN in signer_roles and not student:
+            if minor_status == MINOR_STATUS_UNKNOWN:
+                # No age on file (an invited rider with none is a possible minor, FF-04-R008): recording it is the fix.
+                raise HTTPException(status_code=422, detail=SUBJECT_AGE_UNKNOWN)
             # Each guardian signer is checked against the student's own guardian links, so the profile is named
             # (as docusign_sending already requires before sending).
             raise HTTPException(status_code=422, detail=STUDENT_PROFILE_REQUIRED)
+        if SIGNER_FACILITY_COUNTERSIGNER in signer_roles and body.facility_countersigner_user_id:
+            # The same rule sending applies (docusign_envelopes.load_signers): one of this barn's managers.
+            from core.docusign_envelopes import FACILITY_COUNTERSIGNER_ROLES
+            counter = await database.users.find_one({"id": body.facility_countersigner_user_id},
+                                                    {"_id": 0, "role": 1, "barn_id": 1})
+            if not counter or counter.get("role") not in FACILITY_COUNTERSIGNER_ROLES \
+                    or counter.get("barn_id") != resolve_barn_id(user):
+                raise HTTPException(status_code=422, detail=COUNTERSIGNER_NOT_MANAGEMENT)
         if SIGNER_GUARDIAN in signer_roles and not [gid for gid in body.guardian_user_ids if gid]:
             raise HTTPException(status_code=422, detail="guardian_user_ids is required for guardian-required document requests")
         guard_workflow = _document_guard_workflow(template["document_type"])
