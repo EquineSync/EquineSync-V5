@@ -14,17 +14,18 @@ left undone and never starts a lease twice.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-
-import logging
 
 from fastapi import HTTPException
 
 from core import leasee_grants as grants
 from core.tenancy import resolve_barn_id
 from storage import UploadIntent, build_key, get_provider, validate_upload
+
+log = logging.getLogger(__name__)
 
 COLLECTION = "lease_agreement_copies"
 STORAGE_KIND = "document"  # pdf, jpeg, png up to 20 MB (storage.ALLOWED_MIME / MAX_BYTES)
@@ -170,6 +171,13 @@ async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
             db, grant_row=row, actor=None, agreement={"kind": "docusign", "request_id": request_doc.get("id")})
     except grants.AgreementConflict as exc:
         # A signed agreement that cannot start its lease (revoked or past its end meanwhile) is recorded, not lost.
+        # Once per request: later webhook events on the same envelope add nothing.
+        from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+        first = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
+            {"id": request_doc.get("id"), "lease_not_started_at": {"$exists": False}},
+            {"$set": {"lease_not_started_at": datetime.now(timezone.utc).isoformat()}})
+        if not getattr(first, "matched_count", 0):
+            return False
         from core import audit
         await audit.record(action="leasee_grant.agreement_not_started", actor_role="system",
                            barn_id=row.get("barn_id"), resource_type="horse_access_grant", resource_id=row["id"],
@@ -187,7 +195,7 @@ async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
                 summary="The signed lease agreement is in effect. Open your owner portal to see the horse.",
                 resource_id=started["id"], now=datetime.now(timezone.utc))
         except Exception:  # noqa: BLE001
-            logging.getLogger(__name__).warning("lease started but its notice failed", exc_info=True)
+            log.warning("lease started but its notice failed", exc_info=True)
     return True
 
 

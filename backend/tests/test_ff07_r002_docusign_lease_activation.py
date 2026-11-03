@@ -160,6 +160,8 @@ def test_the_request_route_links_only_a_lease_agreement_and_records_the_lease(_r
         assert (stored["leasee_grant_id"], stored["horse_id"]) == (gid, "h-bella")
         assert (await _api(db, MANAGER, {**body, "template_id": "tmpl-waiver"})).status_code == 422
         assert (await _api(db, MANAGER, {**body, "subject_user_id": "owner-1"})).status_code == 422
+        await db.student_profiles.insert_one({"id": "sp-other", "barn_id": "barn-1", "user_id": "someone-else"})
+        assert (await _api(db, MANAGER, {**body, "subject_student_profile_id": "sp-other"})).status_code == 422
     run_db(check)
 
 
@@ -230,5 +232,6 @@ def test_a_retry_heals_an_interrupted_start_and_a_lease_that_cannot_start_is_aud
         await db[lg.COLLECTION].update_one({"id": gid}, {"$set": {"ends_at": "2020-01-01T00:00:00+00:00"}})
         assert (await _post(db, _payload("env-lease-1", "completed"))).status_code == 200
         assert (await db[lg.COLLECTION].find_one({"id": gid}))["status"] == "pending"
-        assert any(a["action"] == "leasee_grant.agreement_not_started" and a["resource_id"] == gid for a in seen)
+        assert (await _post(db, _payload("env-lease-1", "completed"))).status_code == 200   # a repeated event
+        assert len([a for a in seen if a["action"] == "leasee_grant.agreement_not_started" and a["resource_id"] == gid]) == 1
     run_db(ended)
