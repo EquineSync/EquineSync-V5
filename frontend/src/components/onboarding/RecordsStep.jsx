@@ -209,6 +209,7 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                       Only ready rows can be selected. Other rows remain unresolved or skipped in the itemized results; correct them and preview again when appropriate.
                     </div>
                   )}
+                  {preview.dry_run && <DryRunStatement kind={kind} dryRun={preview.dry_run} />}
                   <button
                     onClick={doCommit}
                     disabled={editor.disabled || previewing || oversized || !selectedIndexes.length || !preview.source_version}
@@ -227,6 +228,37 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
           </div>
         </Card>
       )}
+    </div>
+  );
+};
+
+/**
+ * FF-05-R003: before the import, what it will do: where the records go, which column fills which field,
+ * who may import, what else happens, and that there is no bulk undo.
+ */
+const DryRunStatement = ({ kind, dryRun }) => {
+  const { destination = {}, mapping = [], ignored_columns: ignored = [], absent_fields: absent = [],
+    permission = {}, side_effects: effects = [], constraints = {} } = dryRun;
+  const used = mapping.filter((m) => m.field);
+  return (
+    <div className="mt-3 rounded-lg border border-equine-graphite/40 px-3 py-2 text-[11.5px] text-equine-platinum/80 space-y-1.5" data-testid={`${kind}-csv-dry-run`}>
+      <div data-testid={`${kind}-csv-destination`}>
+        <span className="label-eyebrow mr-1">Goes to</span>
+        {destination.record_type} in {destination.barn_name || "this barn"}
+      </div>
+      <div data-testid={`${kind}-csv-mapping`}>
+        <span className="label-eyebrow mr-1">Columns</span>
+        {used.length ? used.map((m) => (m.column === m.field ? m.column : `${m.column} → ${m.field}`)).join(", ") : "none recognized"}
+        {ignored.length > 0 && <span className="text-equine-amber"> · ignored: {ignored.join(", ")}</span>}
+        {absent.length > 0 && <span className="text-equine-platinum/60"> · not in file: {absent.join(", ")}</span>}
+      </div>
+      <div data-testid={`${kind}-csv-permission`}>
+        <span className="label-eyebrow mr-1">Who may import</span>{permission.who_may_commit}
+      </div>
+      {effects.length > 0 && (
+        <ul className="list-disc pl-4" data-testid={`${kind}-csv-effects`}>{effects.map((e) => <li key={e}>{e}</li>)}</ul>
+      )}
+      {constraints.statement && <div className="text-equine-platinum/60" data-testid={`${kind}-csv-constraints`}>{constraints.statement}</div>}
     </div>
   );
 };

@@ -233,6 +233,10 @@ async def _horses_context(db, user, rows, settings) -> ImportContext:
     ctx.existing = set((await _horses_by_name(db, user)).keys())
     owners = await _rows(db.owners.find(barn_filter(user), {"_id": 0, "id": 1, "full_name": 1}))
     ctx.lookups["owners"] = {(o.get("full_name") or "").lower(): o["id"] for o in owners if o.get("id")}
+    # FF-05-R003: as on the add-horse form, the owner is an owner record or a member of this barn.
+    members = await _rows(db.users.find(barn_filter(user), {"_id": 0, "id": 1, "full_name": 1, "email": 1}))
+    ctx.lookups["members"] = {key.lower(): m["id"] for m in members if m.get("id")
+                              for key in (m.get("full_name"), m.get("email")) if key}
     return ctx
 
 
@@ -250,7 +254,16 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     # BSON integer storage limits; this does not define a clinical score range.
     if wellness_score is not None and not -(1 << 63) <= wellness_score < (1 << 63):
         return RowResult(STATUS_ERROR, ["Wellness score cannot be stored as entered. Check the value or leave it blank."])
-    owners = ctx.lookups.get("owners", {})
+    owner_name = _first(row, "owner", "owner_name")
+    owner_id, messages = None, []
+    if owner_name:
+        owner_id = ctx.lookups.get("owners", {}).get(owner_name.lower()) \
+            or ctx.lookups.get("members", {}).get(owner_name.lower())
+        if not owner_id:
+            return RowResult(STATUS_ERROR, [f"Owner {owner_name!r} not found in this barn. Name an owner record or a "
+                                            "member of this barn, or leave the owner blank."])
+    else:
+        messages.append("No owner named; the horse is saved without one. Choose its owner on the horse's page.")
     doc = {
         "id": ctx.settings["new_id"](),
         "barn_id": ctx.barn_id,
@@ -262,7 +275,7 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "height_hands": _maybe_float(row.get("height_hands")),
         "discipline": row.get("discipline") or None,
         "stall": row.get("stall") or None,
-        "owner_id": owners.get(_first(row, "owner", "owner_name").lower()),
+        "owner_id": owner_id,
         "status": row.get("status") or "active",
         "wellness_score": wellness_score,
         "allergies": _split_list(row.get("allergies", ""), ";"),
@@ -272,7 +285,7 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "photo_url": row.get("photo_url") or None,
         "created_at": _now_iso(),
     }
-    return _result(STATUS_READY, doc, [], name.lower(), name, ctx)
+    return _result(STATUS_READY, doc, messages, name.lower(), name, ctx)
 
 
 # ---------------------------------------------------------------- owners
@@ -745,6 +758,75 @@ def import_kind_catalog() -> List[Dict[str, Any]]:
          "setup_role_required": False, "note": reason, "status": "deferred"}
         for kind, reason in DEFERRED_IMPORT_KINDS.items()
     ]
+
+
+# ---------------------------------------------------------------- dry run (FF-05-R003)
+
+# Columns a kind reads besides its template, and the template field each one fills.
+COLUMN_ALIASES: Dict[str, Dict[str, str]] = {
+    "horses": {"owner_name": "owner"},
+    "owners": {"name": "full_name", "date_of_birth": "birthdate", "dob": "birthdate"},
+    "riders": {"name": "full_name", "trainer_name": "trainer", "trainer_email": "trainer",
+               "date_of_birth": "birthdate", "dob": "birthdate"},
+    "staff": {"name": "full_name"},
+    "inventory": {"item": "name"},
+    "medications": {"horse_name": "horse", "medication": "name"},
+    "recurring_schedules": {"days": "days_of_week", "location_name": "location"},
+    "training": {"horse_name": "horse", "trainer_name": "trainer", "trainer_email": "trainer"},
+    "service_providers": {"full_name": "name"},
+}
+# Fields a kind reads that its template does not list.
+EXTRA_FIELDS: Dict[str, Tuple[str, ...]] = {"owners": ("minor_status", "birthdate", "age")}
+
+# Who may commit each kind; the same authority the commit checks (core/recovery_onboarding.py).
+COMMIT_AUTHORITY: Dict[str, str] = {
+    "horses": "Barn management or a trainer.",
+    "medications": "Barn staff.",
+    "training": "People who record training; a trainer imports only their own sessions.",
+    "riders": "Staff who manage rider records.",
+}
+DEFAULT_COMMIT_AUTHORITY = "Barn management."
+
+# What committing a kind does besides creating its records.
+SIDE_EFFECTS: Dict[str, Tuple[str, ...]] = {
+    "staff": ("Creates pending invitations. No mail is sent; send each from the Team step.",),
+    "riders": ("A rider whose birthdate or age is missing or under 18 is held for guardian review, not created.",),
+    "horses": ("An owner named in the file must already be an owner record or a member of this barn.",),
+    "medications": ("Creates medication records for the named horses. No dose is given or logged.",),
+    "training": ("Imported sessions are internal: not shown to owners, with no safety stop or student link.",),
+}
+NO_SIDE_EFFECTS = ("Creates records only. No one is notified.",)
+
+RECONCILIATION_STATEMENT = (
+    "There is no bulk undo: created records stay, and each is changed or removed on its own page. Every row keeps "
+    "a receipt. A retry writes only rows that failed or never started; a row whose outcome is uncertain is held "
+    "until its receipt confirms it, so nothing is created twice.")
+
+
+def column_mapping(spec: ImportKind, columns: List[str]) -> Dict[str, Any]:
+    """Which uploaded column fills which field, which are ignored, and which template fields are absent."""
+    fields = set(spec.template) | set(EXTRA_FIELDS.get(spec.kind, ()))
+    aliases = COLUMN_ALIASES.get(spec.kind, {})
+    mapping = [{"column": column, "field": column if column in fields else aliases.get(column)} for column in columns]
+    filled = {m["field"] for m in mapping if m["field"]}
+    return {
+        "mapping": mapping,
+        "ignored_columns": [m["column"] for m in mapping if not m["field"]],
+        "absent_fields": [f for f in spec.template if f not in filled],
+    }
+
+
+def dry_run_statement(spec: ImportKind, columns: List[str], barn: Dict[str, Any]) -> Dict[str, Any]:
+    """What a commit would do, stated before it: destination, mapping, authority, effects and constraints."""
+    return {
+        "destination": {"barn_id": barn.get("id"), "barn_name": barn.get("name"), "kind": spec.kind,
+                        "record_type": spec.label},
+        **column_mapping(spec, columns),
+        "permission": {"who_may_commit": COMMIT_AUTHORITY.get(spec.kind, DEFAULT_COMMIT_AUTHORITY),
+                       "actor_may_commit": True},
+        "side_effects": list(SIDE_EFFECTS.get(spec.kind, NO_SIDE_EFFECTS)),
+        "constraints": {"undo": False, "reconciliation": "receipt", "statement": RECONCILIATION_STATEMENT},
+    }
 
 
 async def load_import_context(db, user: Dict[str, Any], spec: ImportKind,
