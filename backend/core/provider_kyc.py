@@ -472,14 +472,12 @@ async def practice_recipients(db, practice: Dict[str, Any]) -> List[Dict[str, An
 
 async def barn_recipients(db, barn: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Who is told about a barn account's step-up or deadline: the barn's
-    active admins, owners and managers (the roles that may run onboarding)."""
-    rows = await db.users.find({"barn_id": barn.get("id")}, {"_id": 0}).to_list(500)
-    out: List[Dict[str, Any]] = []
-    for user in rows:
-        if user.get("role") in _BARN_RECIPIENT_ROLES and user.get("status", "active") == "active" \
-                and user.get("id") not in {u.get("id") for u in out}:
-            out.append(user)
-    return out
+    active admins, owners and managers (the roles that may run onboarding),
+    home barn or by membership."""
+    from core.barn_members import member_ids
+    ids = await member_ids(db, barn.get("id"), _BARN_RECIPIENT_ROLES)
+    rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0}).to_list(len(ids)) if ids else []
+    return list({row["id"]: row for row in rows}.values())
 
 
 async def recipients_for(db, target: Dict[str, Any], row: Dict[str, Any]) -> List[Dict[str, Any]]:

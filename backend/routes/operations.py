@@ -2363,10 +2363,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "$push": {"escalations": step},
             "$set": {"status": "escalated", "escalation_level": body.level, "escalated_at": now, "updated_at": now},
         })
-        managers = await db.users.find(barn_filter(user, {"role": {"$in": ["admin", "barn_manager"]}}), {"_id": 0, "id": 1}).to_list(200)
+        from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts
+        managers = await member_ids(db, resolve_barn_id(user), ["admin", "barn_manager"])
         from core.community_help import notify_users
         told = await notify_users(
-            db, [m["id"] for m in managers if m.get("id") != user["id"]],
+            db, [uid for uid in managers if uid != user["id"]],
             event_type="incident.escalated", title=f"Incident escalated to {body.level.replace('_', ' ')}: {row.get('title')}",
             summary=(step["note"] or row.get("description") or "")[:240], resource_id=incident_id,
             horse_ids=[row["horse_id"]] if row.get("horse_id") else None,

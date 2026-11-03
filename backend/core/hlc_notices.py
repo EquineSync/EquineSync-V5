@@ -64,14 +64,10 @@ async def recipients(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
 
 
 async def barn_management_ids(db, barn_id: Optional[str], roles: Iterable[str]) -> List[str]:
-    """The current accounts of a barn that hold one of ``roles``: the caller
-    names the roles that may see and act on what the notice is about."""
-    if not barn_id:
-        return []
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    rows = await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(set(roles))}},
-                               PRINCIPAL_STATUS_PROJECTION).to_list(200)
-    return [r["id"] for r in rows if principal_is_current(r)]
+    """The current accounts of a barn (home or by membership) that hold one of ``roles``:
+    the caller names the roles that may see and act on what the notice is about."""
+    from core.barn_members import member_ids
+    return await member_ids(db, barn_id, roles)
 
 
 async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user_ids: Any,

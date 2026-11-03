@@ -739,8 +739,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             "$set": {"status": ch.REPORT_PENDING, "appeal": appeal, "reviewed_at": None, "reviewed_by_user_id": None, "review_note": None,
                      "recused_reviewer_ids": recused}})
         await db.tasks.update_one({"id": report.get("task_id"), "barn_id": barn_id}, {"$set": {"community_review_state": "pending", "updated_at": ts}})
-        reviewers = await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(ch.REVIEWER_ROLES)}, "id": {"$ne": report.get("reviewed_by_user_id")}}, {"_id": 0, "id": 1}).to_list(200)
-        await ch.notify_users(db, [r["id"] for r in reviewers], event_type="community_help.report_appealed",
+        reviewers = [uid for uid in await ch.barn_staff_ids(db, barn_id, ch.REVIEWER_ROLES) if uid != report.get("reviewed_by_user_id")]
+        await ch.notify_users(db, reviewers, event_type="community_help.report_appealed",
                            title=f"{report.get('reported_by_name')} appealed a rejected report",
                            summary="A different reviewer must decide; the first reviewer is recused.", resource_id=report_id,
                            task_id=report.get("task_id"), horse_ids=report.get("linked_horse_ids"))

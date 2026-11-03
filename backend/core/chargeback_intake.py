@@ -280,7 +280,7 @@ async def barn_billing_authority(db, barn_id: str) -> List[str]:
     for row in await db.users.find({"barn_id": barn_id, "role": {"$in": roles}}, {"_id": 0, "id": 1}).to_list(None):
         candidates.add(row.get("id"))
     for row in await db.account_memberships.find(
-            {"barn_id": barn_id, "membership_status": "active", "account_type": "facility",
+            {"$or": [{"barn_id": barn_id}, {"account_id": barn_id}], "membership_status": "active", "account_type": "facility",
              "source": {"$ne": "users_mirror"}, "role": {"$in": roles}}, {"_id": 0, "user_id": 1}).to_list(None):
         candidates.add(row.get("user_id"))
     candidates.discard(None)

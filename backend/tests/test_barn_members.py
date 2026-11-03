@@ -60,6 +60,11 @@ def test_ended_suspended_mirrored_and_roleless_memberships_are_left_out():
             {"id": "mirror_only", "barn_id": "b2", "role": "trainer"},
             {"id": "roleless", "barn_id": "b2", "role": "trainer"},
             {"id": "home_rider_with_membership", "barn_id": "b1", "role": "rider"},
+            {"id": "closed_home", "barn_id": "b1", "role": "trainer", "account_status": "closed"},
+            {"id": "role_suspended_home", "barn_id": "b1", "role": "trainer", "role_status": "suspended"},
+            {"id": "closed_guest", "barn_id": "b2", "role": "trainer", "account_status": "closed"},
+            {"id": "pending_home", "barn_id": "b1", "role": "trainer", "role_status": "pending_review"},
+            {"id": "disabled_home", "barn_id": "b1", "role": "trainer", "disabled": True},
         ])
         await db.account_memberships.insert_many([
             _membership("suspended_guest", "b1", "trainer"),
@@ -67,6 +72,7 @@ def test_ended_suspended_mirrored_and_roleless_memberships_are_left_out():
             _membership("mirror_only", "b1", "trainer", source="users_mirror"),
             {**_membership("roleless", "b1", "trainer"), "role": None},
             _membership("home_rider_with_membership", "b1", "trainer"),   # at their home barn the home role decides
+            _membership("closed_guest", "b1", "trainer"),
         ])
         return await member_ids(db, "b1", ["trainer"])
     assert _run(seed) == []
