@@ -36,7 +36,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "turnout_requests": requests_on,
                 # Whether this person may give a new horse a stall or turnout group (the add-horse forms ask).
                 "sets_location": (not requests_on)
-                or await turnout_approvals.sets_location_directly(db, user, resolve_barn_id(user))}
+                or await turnout_approvals.sets_location_directly(db, user, resolve_barn_id(user)),
+                # Whether the add-horse form asks this person the standing care authority question (C73).
+                "chooses_authority": requests_on
+                and await turnout_approvals.chooses_authority_at_creation(db, user, resolve_barn_id(user))}
 
     @router.get(f"{root}/horses/{{horse_id}}/grants")
     async def list_grants(horse_id: str, user=Depends(get_current_user)):

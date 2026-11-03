@@ -222,13 +222,53 @@ async def sets_location_directly(db, user: Dict[str, Any], barn_id: str) -> bool
     return role == "trainer" and not await shared_facility(db, barn_id, user.get("id"))
 
 
+def _filled(value: Any) -> bool:
+    return bool(value.strip()) if isinstance(value, str) else value is not None
+
+
+def authority_choice(value: Any) -> Optional[bool]:
+    """The owner's answer at onboarding (C73: "new horses ask the owner at onboarding"): True, False, or no answer."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    raise HTTPException(422, "facility_care_authority is true or false.")
+
+
+async def chooses_authority_at_creation(db, user: Dict[str, Any], barn_id: str) -> bool:
+    """An owner adding their own horse answers the C73 question; never a minor's own account (their guardian does,
+    on the horse's page), and never barn management or a trainer on the owner's behalf."""
+    if _role(user) != "horse_owner":
+        return False
+    from core.minor_communication import resolve_minor_recipients
+    return not await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]])
+
+
 async def check_new_horse(db, user: Dict[str, Any], barn_id: str, doc: Dict[str, Any]) -> None:
     """A new horse's stall and turnout group are turnout location: the barn's (or a trainer's off a shared facility),
-    never the owner side's (lead, 3 Nov). Turnout time may be set by whoever adds the horse."""
-    given = [f for f in LOCATION_FIELDS if doc.get(f) not in (None, "")]
+    never the owner side's (lead, 3 Nov). Turnout time may be set by whoever adds the horse. The standing care
+    authority answer is the adding owner's only. Runs before any receipt is claimed, so a refusal releases the input."""
+    given = [f for f in LOCATION_FIELDS if _filled(doc.get(f))]
     if given and not await sets_location_directly(db, user, barn_id):
         raise HTTPException(403, {"code": "turnout_location_is_the_barns", "fields": given,
                                   "message": "The barn sets a new horse's stall and turnout group. Leave them blank."})
+    if authority_choice(doc.get("facility_care_authority")) is not None \
+            and not await chooses_authority_at_creation(db, user, barn_id):
+        raise HTTPException(403, {"code": "owner_decides_authority",
+                                  "message": "Only the horse's owner answers this, as they add their horse."})
+
+
+async def record_new_horse_authority(db, barn_id: str, horse_id: str, user: Dict[str, Any], granted: bool) -> None:
+    """The adding owner's answer, recorded as the horse's first standing care authority choice."""
+    from pymongo.errors import DuplicateKeyError
+    await db[AUTHORITY].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name="facility_care_authority_horse")
+    try:
+        await db[AUTHORITY].insert_one({"barn_id": barn_id, "horse_id": horse_id, "granted": granted, "version": 1,
+                                        "set_by_user_id": user["id"], "set_at": _now(), "set_when": "horse_added"})
+    except DuplicateKeyError:
+        pass
 
 
 def _stash_notice(barn_id: str, horse_ids: Set[str], user: Dict[str, Any], what: str, under_authority: bool) -> None:
