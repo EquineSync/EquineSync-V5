@@ -48,6 +48,9 @@ PRODUCTION_DB = "equinesync_production"
 
 
 SRV = "srv:"   # a DNS seed list's host, judged by its name alone (never looked up here)
+# The production cluster's host prefix: the same check the read-only production scripts make (for a seed list, the
+# seed list's name). Any other host with the production database name is a copy, never the production run's target.
+PRODUCTION_HOST_PREFIX = "esproduction."
 
 
 def _loopback_address(text: str) -> bool:
@@ -85,6 +88,12 @@ def _loopback(host: str) -> bool:
     return any(_loopback_address(info[4][0]) for info in resolved)
 
 
+def _production_cluster(host: str) -> bool:
+    name = host[len(SRV):] if host.startswith(SRV) else host
+    name = name.strip().strip("[]").rstrip(".").lower()
+    return name.startswith(PRODUCTION_HOST_PREFIX) and len(name) > len(PRODUCTION_HOST_PREFIX)
+
+
 def _hosts(url: str) -> Optional[set]:
     if url.startswith("mongodb+srv://"):
         rest = url[len("mongodb+srv://"):]
@@ -116,6 +125,8 @@ def refusal(environment: str, database: str, env: Mapping[str, str]) -> Optional
         return "DB_NAME is not the staging database"
     if environment == "production" and connected != PRODUCTION_DB:
         return "DB_NAME is not the production database"
+    if environment == "production" and not all(_production_cluster(h) for h in hosts):
+        return "production runs only on the production cluster"
     return None
 
 
