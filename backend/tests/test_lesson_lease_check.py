@@ -218,19 +218,50 @@ def test_a_move_to_a_time_already_past_is_a_correction_and_is_not_asked(client, 
     ok(_move(client, later["id"], _day(-1).isoformat()))               # the lease was in effect then; not asked
 
 
-def test_an_ai_proposed_move_the_trainer_applies_is_asked_too(monkeypatch):
-    """The applied proposal writes through _move_lesson without /reschedule's own check (FF-38-R007)."""
+FAKE_LEASE = {"id": "lease_1", "barn_id": "barn", "horse_id": "horse", "grant_type": grants.GRANT_TYPE,
+              "status": grants.STATUS_ACTIVE, "grantee_user_id": "lessee_x",
+              "lease_terms_v2": {"rights": {"riding": {"mode": "unlimited"}, "lessons": True}}}
+
+
+def test_an_ai_proposed_move_the_lease_refuses_is_shown_blocked_and_never_applied(monkeypatch):
+    """The proposal's view lists the lease as a blocker (never ready to apply), and apply refuses it (FF-38-R007)."""
     import test_lesson_schedule_apply as apply_tests
     monkeypatch.setenv("AI_FEATURES", "assistant_lesson_schedule")
     fake, _, client = apply_tests.setup()
-    fake[grants.COLLECTION].rows = [{"id": "lease_1", "barn_id": "barn", "horse_id": "horse", "grant_type": grants.GRANT_TYPE,
-                                     "status": grants.STATUS_ACTIVE, "grantee_user_id": "lessee_x",
-                                     "lease_terms_v2": {"rights": {"riding": {"mode": "unlimited"}, "lessons": True}}}]
+    fake[grants.COLLECTION].rows = [dict(FAKE_LEASE)]
+    context = client.post(apply_tests.ROOT + "/context", json=apply_tests.SELECTION).json()
+    assert "rider_not_allowed_by_lease" in context["blockers"]
     pid = apply_tests.held(client)
     view = client.get(f"{apply_tests.ROOT}/{pid}/apply").json()
+    assert view["can_apply"] is False and "rider_not_allowed_by_lease" in view["blockers"]
     applied = client.post(f"{apply_tests.ROOT}/{pid}/apply", json={"context_version": view["context_version"], "confirm_apply": True})
-    _refused(applied, "rider_not_allowed_by_lease")
+    assert applied.status_code == 409 and "rider_not_allowed_by_lease" in applied.json()["detail"]["blockers"], applied.text
     assert "reschedule_history" not in fake.lessons.rows[0]
+
+
+def test_the_proposal_is_asked_of_the_lease_at_its_proposed_time(monkeypatch):
+    """The lesson is at 10:00 and the proposal moves it to 11:15 (UTC barn); a lease ending at 11:00 limits only 10:00."""
+    import test_lesson_schedule_apply as apply_tests
+    monkeypatch.setenv("AI_FEATURES", "assistant_lesson_schedule")
+    fake, _, client = apply_tests.setup()
+    fake[grants.COLLECTION].rows = [{**FAKE_LEASE, "ends_at": f"{apply_tests.DAY}T11:00:00+00:00"}]
+    context = client.post(apply_tests.ROOT + "/context", json=apply_tests.SELECTION).json()
+    assert "rider_not_allowed_by_lease" not in context["blockers"], context["blockers"]
+
+
+def test_a_lease_signed_after_the_proposal_was_reviewed_blocks_it_and_changes_its_version(monkeypatch):
+    import test_lesson_schedule_apply as apply_tests
+    monkeypatch.setenv("AI_FEATURES", "assistant_lesson_schedule")
+    fake, _, client = apply_tests.setup()
+    pid = apply_tests.held(client)
+    before = client.get(f"{apply_tests.ROOT}/{pid}/apply").json()
+    assert before["can_apply"] is True
+    fake[grants.COLLECTION].rows = [dict(FAKE_LEASE)]
+    after = client.get(f"{apply_tests.ROOT}/{pid}/apply").json()
+    assert after["can_apply"] is False and "rider_not_allowed_by_lease" in after["blockers"]
+    assert after["context_version"] != before["context_version"]
+    stale = client.post(f"{apply_tests.ROOT}/{pid}/apply", json={"context_version": before["context_version"], "confirm_apply": True})
+    assert stale.status_code == 409 and "reschedule_history" not in fake.lessons.rows[0], stale.text
 
 
 def _minor_consent(db):
