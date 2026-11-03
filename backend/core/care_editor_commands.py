@@ -6,12 +6,18 @@ from core import recovery_care_editors as recovery
 from core.tenancy import resolve_barn_id
 
 
-# Pure concurrency counters other features bump on the horse row. They say nothing about the horse, so a bump
-# never makes a pending hay assignment look changed: Training's lesson completion and safety-stop raise
+# Concurrency counters and claim markers other features set on the horse row. They say nothing about the horse, so a
+# bump never makes a pending hay assignment look changed: Training's lesson completion and safety-stop raise
 # (lesson_completion_authority_revision; lead, 3 Nov 2026, from #973), a horse life-fact write that leaves the life
-# status and its basis fact as they were (life_rev; life_status and life_status_fact_id are kept), and the AI
-# care-handoff confirmation (_care_handoff_revision, core/ai_care_handoffs).
-HORSE_FENCE_COUNTERS = frozenset({'lesson_completion_authority_revision', 'life_rev', '_care_handoff_revision'})
+# status and its basis fact as they were (life_rev; life_status and life_status_fact_id are kept), the AI care-handoff
+# confirmation (_care_handoff_revision, core/ai_care_handoffs), and Finance's board-move claim (board_move_command,
+# routes/recurring_charges.py): set while a board move or board charge is being recorded and cleared (None) when it
+# finishes; a crashed move can leave it set until Finance reconciles it, with the board fields as they were, so the
+# hash rightly stays the same. While set it carries that move's billing intent (catalog item, proration, recurring
+# charge), which no hay assignment reads; the move's lasting result lands in board_item_id, board_level and
+# board_since, and those stay in the hash (lead, 3 Nov 2026).
+HORSE_FENCE_COUNTERS = frozenset({'lesson_completion_authority_revision', 'life_rev', '_care_handoff_revision',
+                                  'board_move_command'})
 
 
 def hay_horse_source_version(horse):
