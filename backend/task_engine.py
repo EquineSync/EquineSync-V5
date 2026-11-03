@@ -890,7 +890,8 @@ class TaskEngine:
         # A partial progress record runs none: they run once, when the task closes.
         side_effects = {} if stays_open else await self._post_complete_hooks(task, body, completion, user, tenant_id)
         from core import care_rehab_limits  # FF-10-R007: what was observed, against the limits in force
-        limits_check = await care_rehab_limits.after_completion(self.db, task, completion, user)
+        limits_check = await care_rehab_limits.after_completion(self.db, task, completion, user,
+                                                                closing=not stays_open)
         if limits_check is not None:
             completion["limits_check"] = limits_check
 
@@ -1182,7 +1183,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         from core import recovery_turnout
         items = await recovery_turnout.decorate(db, {**user, "barn_id": barn_id}, items)
         from core import care_rehab_limits  # FF-10-R007: the limits in force, read now
-        items = await care_rehab_limits.decorate(db, barn_id, items)
+        items = await care_rehab_limits.decorate(db, user, barn_id, items)
         return {"items": items, "total": len(items)}
 
     @router.get("/tasks/{task_id}/completion-receipts/{completion_id}")
@@ -1250,7 +1251,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         for t in items + overdue_prior:
             t["status"] = engine._derive_status(t, now)
         from core import care_rehab_limits  # FF-10-R007: the limits in force, read now
-        await care_rehab_limits.decorate(db, barn_id, items + overdue_prior)
+        await care_rehab_limits.decorate(db, user, barn_id, items + overdue_prior)
 
         groups = {
             "overdue_critical": [],

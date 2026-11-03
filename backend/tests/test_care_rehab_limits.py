@@ -58,23 +58,29 @@ def start_order(client, minutes=10):
     return r.json()["id"]
 
 
-def rehab_task(db, tid, *, own=None, horse="h_rest", category="rehab"):
+SET_BY = {"user_id": "trainer_rl", "name": "Trainer_Rl", "at": "2026-11-03T00:00:00+00:00"}
+
+
+def rehab_task(db, tid, *, own=None, horse="h_rest", category="rehab", authored=True, horses=None):
+    """A task as the engine stores it; ``own`` limits carry their author unless ``authored`` is False."""
     due = at(minutes=-10)
+    payload = {"limits": own, **({"limits_set_by": SET_BY} if authored else {})} if own else {}
     db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "category": category,
-                         "title": f"Walk {tid}", "linked_horse_ids": [horse], "scheduled_at": due,
+                         "title": f"Walk {tid}", "linked_horse_ids": horses or [horse], "scheduled_at": due,
                          "window_start": at(minutes=-40), "window_end": at(minutes=110), "status": "scheduled",
-                         "priority": "standard", "payload": {"limits": own} if own else {},
+                         "priority": "standard", "payload": payload,
                          "created_at": due, "updated_at": due})
 
 
-def complete(client, tid, observed=None, version=None, outcome="done", user="groom_rl"):
+def complete(client, tid, observed=None, version=None, outcome="done", user="groom_rl", key="0001", notes=None):
     actual = {}
     if observed is not None:
         actual["observed"] = observed
     if version is not None:
         actual["limits_version"] = version
     return client.post(f"/api/tasks/{tid}/complete", headers=h(user),
-                       json={"client_completion_id": f"rl-{tid}-0001", "outcome": outcome, "payload_actual": actual})
+                       json={"client_completion_id": f"rl-{tid}-{key}", "outcome": outcome, "payload_actual": actual,
+                             "notes": notes})
 
 
 def run(db, steps):
@@ -114,6 +120,11 @@ def test_off_nothing_changes(client, db):
         "payload": {"limits": {"minutes": 999, "colour": "any"}}})
     assert made.status_code == 200, made.text
     assert made.json()["task"]["payload"] == {"limits": {"minutes": 999, "colour": "any"}}   # stored as sent
+    # ...but never with an author stamp, which only the lane writes, on: these limits are never trusted later.
+    forged = client.post("/api/tasks", headers=h("groom_rl"), json={
+        "category": "rehab", "title": "Forged", "linked_horse_ids": ["h_rest"], "scheduled_at": at(hours=5),
+        "payload": {"limits": {"minutes": 999}, "limits_set_by": {"user_id": "mgr_rl"}}})
+    assert forged.status_code == 200 and forged.json()["task"]["payload"] == {"limits": {"minutes": 999}}
     rehab_task(db, "rl_off", own={"minutes": 10})
     listed = client.get("/api/tasks", headers=h("groom_rl"), params={"task_id": "rl_off"}).json()["items"]
     assert "current_limits" not in listed[0]
@@ -181,20 +192,29 @@ def test_a_rehab_tasks_limits_come_from_whoever_manages_stall_rest(client, db, o
     made = make("trainer_rl", {"activity": "walk", "limits": {"minutes": 10, "surface": " Arena ", "notes": ""}})
     assert made.status_code == 200, made.text
     task = made.json()["task"]
+    by = task["payload"].pop("limits_set_by")
+    assert by["user_id"] == "trainer_rl" and by["name"] == "Trainer_Rl" and by["at"]
     assert task["payload"] == {"activity": "walk", "limits": {"minutes": 10, "surface": "Arena"}}
     assert make("groom_rl", {"activity": "walk"}).status_code == 200   # no limits: anyone on staff, as before
     tid = task["id"]
     # A groom's edit that leaves the limits out keeps them; one that changes them is refused.
     kept = client.patch(f"/api/tasks/{tid}", headers=h("groom_rl"), json={"payload": {"activity": "hand walk"}})
     assert kept.status_code == 200, kept.text
-    assert kept.json()["task"]["payload"] == {"activity": "hand walk", "limits": {"minutes": 10, "surface": "Arena"}}
+    assert kept.json()["task"]["payload"] == {"activity": "hand walk", "limits": {"minutes": 10, "surface": "Arena"},
+                                              "limits_set_by": by}   # the limits and who set them stay
     assert client.patch(f"/api/tasks/{tid}", headers=h("groom_rl"),
                         json={"payload": {"limits": {"minutes": 30}}}).status_code == 403
     assert client.patch(f"/api/tasks/{tid}", headers=h("groom_rl"),
                         json={"payload": {"limits": None}}).status_code == 403
     assert db.tasks.find_one({"id": tid})["payload"]["limits"] == {"minutes": 10, "surface": "Arena"}
+    # A groom can't pass limits off as a manager's by sending an author either.
+    assert client.patch(f"/api/tasks/{tid}", headers=h("groom_rl"), json={"payload": {
+        "limits": {"minutes": 30}, "limits_set_by": {"user_id": "mgr_rl"}}}).status_code == 403
     changed = client.patch(f"/api/tasks/{tid}", headers=h("mgr_rl"), json={"payload": {"limits": {"minutes": 20}}})
     assert changed.status_code == 200 and changed.json()["task"]["payload"]["limits"] == {"minutes": 20}
+    assert changed.json()["task"]["payload"]["limits_set_by"]["user_id"] == "mgr_rl"
+    cleared = client.patch(f"/api/tasks/{tid}", headers=h("mgr_rl"), json={"payload": {"limits": None}})
+    assert cleared.status_code == 200 and cleared.json()["task"]["payload"] == {}
 
 
 def test_a_rehab_templates_limits_are_checked_and_cleaned(client, db, on):
@@ -202,7 +222,15 @@ def test_a_rehab_templates_limits_are_checked_and_cleaned(client, db, on):
         "category": "rehab", "title": "Daily walk", "linked_horse_ids": ["h_rest"],
         "payload_defaults": {"limits": {"minutes": 10, "activity": " walk "}}})
     assert made.status_code == 200, made.text
-    assert made.json()["template"]["payload_defaults"] == {"limits": {"minutes": 10, "activity": "walk"}}
+    template = made.json()["template"]
+    assert template["payload_defaults"]["limits"] == {"minutes": 10, "activity": "walk"}
+    assert template["payload_defaults"]["limits_set_by"]["user_id"] == "trainer_rl"
+    # Moved off rehab, a template keeps no rehab limits (its tasks would not be checked against them).
+    moved = client.patch(f"/api/task-templates/{template['id']}", headers=h("mgr_rl"), json={
+        "category": "custom", "title": "Daily walk", "linked_horse_ids": ["h_rest"],
+        "payload_defaults": template["payload_defaults"]})
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["template"]["payload_defaults"] == {}
     bad = client.post("/api/task-templates", headers=h("trainer_rl"), json={
         "category": "custom", "title": "Not rehab", "payload_defaults": {"limits": {"minutes": 10}}})
     assert bad.status_code == 422
@@ -354,3 +382,102 @@ def test_the_horse_edit_keeps_a_stall_rest_horses_status_until_the_order_ends(cl
     assert client.post("/api/horses/h_rest/stall-rest/end", headers=h("mgr_rl"),
                        json={"reason": "Sound", "outcome": "returned_to_work"}).status_code == 200
     assert client.patch("/api/horses/h_rest", headers=h("mgr_rl"), json={"status": "retired"}).status_code == 200
+
+
+# ---------------- review findings ----------------
+
+def test_limits_stored_without_an_author_are_not_trusted(client, db, on):
+    start_order(client, minutes=60)
+    rehab_task(db, "rl_untrusted", own={"minutes": 5}, authored=False)
+    db.tasks.insert_one({**db.tasks.find_one({"id": "rl_untrusted"}, {"_id": 0}), "id": "rl_odd",
+                         "payload": {"limits": {"surface": 7}, "limits_set_by": SET_BY},
+                         "scheduled_at": at(minutes=-5)})
+    shown = {t["id"]: t["current_limits"] for t in client.get("/api/tasks", headers=h("groom_rl")).json()["items"]}
+    assert shown["rl_untrusted"]["task"] is None and shown["rl_odd"]["task"] is None   # the order's only
+    r = complete(client, "rl_untrusted", observed={"minutes": 30}, version=1)
+    assert r.json()["completion"]["limits_check"]["over"] == [] and r.json()["completion"]["limits_check"]["limits"] is None
+    r = complete(client, "rl_odd", observed={"minutes": 30, "surface": "Field"}, version=1)
+    assert r.json()["completion"]["limits_check"]["over"] == []   # a malformed stored value checks nothing, raises nothing
+
+
+def test_a_removed_custodian_reading_tasks_never_sees_the_horses_restrictions(client, db, on):
+    start_order(client)
+    rehab_task(db, "rl_fence", own={"minutes": 10})
+    rehab_task(db, "rl_fence_free", own={"minutes": 5}, horse="h_free")
+    for path in ("/api/tasks", "/api/tasks/today"):
+        body = client.get(path, headers=h("mgr_gone")).json()
+        items = body["items"] if "items" in body else [t for g in body["groups"].values() for t in g]
+        shown = {t["id"]: t.get("current_limits") for t in items}
+        assert shown.get("rl_fence") in (None, {"stall_rest": [], "task": {"minutes": 10}}), path
+        assert "Tendon" not in str(body) and "hand_walk" not in str(body), path
+        assert shown["rl_fence_free"]["task"] == {"minutes": 5}, path
+
+
+def test_a_revision_asks_the_horses_workers_to_review_it(client, db, on, monkeypatch):
+    from core import care_instruction_reviews as cir
+    monkeypatch.setenv(cir.ENV, "1")
+    monkeypatch.setattr(cir, "_indexed", set())
+    start_order(client)
+    due = at(hours=2)
+    db.tasks.insert_one({"id": "rl_work", "tenant_id": "default", "barn_id": BARN, "category": "custom",
+                         "title": "Muck out", "linked_horse_ids": ["h_rest"], "assignee_user_id": "groom_rl",
+                         "scheduled_at": due, "window_start": due, "window_end": due, "status": "scheduled",
+                         "priority": "standard", "created_at": at(), "updated_at": at()})
+    done = revise(db, "mgr_rl", {**WALK_15, "expected_version": 1})
+    assert done.status_code == 200, done.text
+    assert done.json()["instruction_review"]["recorded"] is True
+    change = db.care_instruction_changes.find_one({"horse_id": "h_rest", "source": "stall_rest_restrictions"})
+    assert change and "stall_rest.restrictions" in change["paths"]
+    assert db.care_instruction_reviews.find_one({"horse_id": "h_rest", "worker_id": "groom_rl",
+                                                 "version": change["version"], "status": "open"})
+
+
+def test_a_revision_lost_between_read_and_write_is_refused(client, db, on, monkeypatch):
+    from core import care_lifecycle as cl
+    order_id = start_order(client)
+    stale = db.stall_rest_orders.find_one({"id": order_id}, {"_id": 0})
+    assert revise(db, "mgr_rl", {**WALK_15, "expected_version": 1}).status_code == 200
+
+    async def read_before_the_other_write(_db, _horse_id):
+        return dict(stale)   # this reviser read version 1 just before the other one wrote version 2
+    monkeypatch.setattr(cl, "current_stall_rest", read_before_the_other_write)
+    lost = revise(db, "trainer_rl", {**WALK_15, "hand_walk_minutes": 30, "expected_version": 1})
+    assert lost.status_code == 409 and lost.json()["detail"]["code"] == "restrictions_changed"
+    stored = db.stall_rest_orders.find_one({"id": order_id})
+    assert stored["restrictions_version"] == 2 and stored["restrictions"]["hand_walk_minutes"] == 15
+    assert len(stored["restrictions_history"]) == 1
+    horse = db.horses.find_one({"id": "h_rest"})["stall_rest"]
+    assert horse["restrictions_version"] == 2 and horse["restrictions"]["hand_walk_minutes"] == 15
+
+
+def test_partial_records_are_checked_together_when_the_step_closes(client, db, on, monkeypatch):
+    from core import care_task_outcomes
+    monkeypatch.setenv(care_task_outcomes.ENV, "1")
+    start_order(client, minutes=60)
+    rehab_task(db, "rl_parts", own={"minutes": 10})
+    first = complete(client, "rl_parts", observed={"minutes": 8}, version=1, outcome="partial", key="0001",
+                     notes="Pulled up; walk again later")
+    assert first.status_code == 200, first.text
+    assert "limits_check" not in first.json()["completion"]   # not closed yet: not checked
+    second = complete(client, "rl_parts", observed={"minutes": 8}, version=1, outcome="partial", key="0002",
+                      notes="Second short walk")
+    assert "limits_check" not in second.json()["completion"]
+    closed = complete(client, "rl_parts", observed={"minutes": 0}, version=1, key="0003")
+    assert closed.status_code == 200, closed.text
+    check = closed.json()["completion"]["limits_check"]
+    assert check["total_minutes"] == 16 and check["partial_records"] == 2
+    assert check["over"] == ["minutes_over_task_limit"]
+    assert db.care_rehab_flags.count_documents({"task_id": "rl_parts"}) == 1
+
+
+def test_a_multi_horse_step_is_judged_stale_per_order(client, db, on):
+    first = start_order(client)
+    second = client.post("/api/horses/h_free/stall-rest", headers=h("admin_rl"),
+                         json={"reason": "Abscess", "turnout": "none"}).json()["id"]
+    assert revise(db, "mgr_rl", {**WALK_15, "expected_version": 1}).status_code == 200   # Rest's order: v2
+    rehab_task(db, "rl_pair", horses=["h_rest", "h_free"])
+    rehab_task(db, "rl_pair_old", horses=["h_rest", "h_free"])
+    current = complete(client, "rl_pair", observed={"minutes": 5}, version={first: 2, second: 1})
+    assert current.json()["completion"]["limits_check"]["over"] == []
+    old = complete(client, "rl_pair_old", observed={"minutes": 5}, version={first: 1, second: 1})
+    assert old.json()["completion"]["limits_check"]["over"] == ["limits_changed_since_shown"]
