@@ -83,9 +83,19 @@ def _clean_terms(terms: Optional[LeaseTermsIn]) -> Optional[Dict[str, Any]]:
 
 
 def _terms_context() -> Dict[str, Any]:
+    from core import lease_terms
     return {"record_only_notice": grants.RECORD_ONLY_NOTICE,
             "permitted_use_options": [{"value": u, "label": grants.PERMITTED_USE_LABELS[u]}
-                                      for u in grants.PERMITTED_USES]}
+                                      for u in grants.PERMITTED_USES],
+            # FF-07-R002 slice B2: what the lease terms editor offers, and the owner's notices and disclosure wording.
+            "lease_terms_v2_options": {"riding_modes": list(lease_terms.RIDING_MODES),
+                                       "other_riders": list(lease_terms.OTHER_RIDERS),
+                                       "cost_categories": list(lease_terms.COST_CATEGORIES),
+                                       "training_levels": list(lease_terms.TRAINING_LEVELS),
+                                       "off_property": list(lease_terms.OFF_PROPERTY),
+                                       "professionals": list(lease_terms.PROFESSIONALS)},
+            "disclosure_wording": lease_terms.DISCLOSURE_WORDING,
+            "standing_notices": list(lease_terms.STANDING_NOTICES)}
 
 
 class RevokeIn(BaseModel):

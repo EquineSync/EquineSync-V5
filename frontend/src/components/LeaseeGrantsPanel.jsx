@@ -5,6 +5,7 @@ import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { putToIntent } from "../lib/uploads";
+import { LeaseTermsV2Editor, LeaseTermsV2Summary } from "./LeaseTermsV2";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
 
@@ -106,6 +107,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const [openHistory, setOpenHistory] = useState(null);
   const [termsFor, setTermsFor] = useState(null);
   const [termsDraft, setTermsDraft] = useState(EMPTY_TERMS);
+  const [termsV2For, setTermsV2For] = useState(null);   // FF-07-R002 slice B: the lease whose own terms are open
 
   const editor = useCareEditor({ name: "access_lease", subjectId: horseId,
     form: { grant: form, revokeFor, revokeReason, termsFor, termsDraft },
@@ -224,6 +226,38 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     }
   };
 
+  // FF-07-R002 slice B: save a lease's own terms (while it awaits its agreement), and the owner's approval.
+  const saveTermsV2 = async (grant, payload) => {
+    setSaving(true);
+    try {
+      await api.put(`/horses/${horseId}/leasee-grants/${grant.id}/lease-terms`,
+        { ...payload, expected_version: grant.lease_terms_v2_version || 0 });
+      toast.success(viewerRole === "owner" ? "Lease terms saved and approved." : "Lease terms saved; the owner approves them next.");
+      setTermsV2For(null);
+      await load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Could not save the lease terms.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const approveTermsV2 = async (grant) => {
+    setSaving(true);
+    try {
+      await api.post(`/horses/${horseId}/leasee-grants/${grant.id}/lease-terms/approve`,
+        { expected_version: grant.lease_terms_v2_version });
+      toast.success("Lease terms approved; the agreement can go out for signature.");
+      await load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Could not approve the lease terms.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const openSignedCopy = async (grant) => {
     try {
       const { data: read } = await api.get(`/horses/${horseId}/leasee-grants/${grant.id}/signed-copy`);
@@ -260,6 +294,34 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
               {grant.agreement.kind === "signed_copy" && peopleShown && (
                 <> · <button type="button" className="underline" onClick={() => openSignedCopy(grant)} data-testid={`leasee-grant-signed-copy-${grant.id}`}>view</button></>
               )}
+            </div>
+          )}
+          {grant.lease_terms_v2 && (
+            <div className={`text-[12px] ${muted} mt-1 break-words`}>
+              <LeaseTermsV2Summary terms={grant.lease_terms_v2} />
+              {grant.awaiting_agreement && (
+                <div data-testid={`leasee-grant-terms-v2-approval-${grant.id}`}>
+                  {grant.lease_terms_v2_owner_approved ? "Approved by the owner." : "Waiting for the owner's approval."}
+                  {!grant.lease_terms_v2_owner_approved && viewerRole === "owner" && showActions && (
+                    <> <button type="button" className="underline" disabled={saving} onClick={() => approveTermsV2(grant)}
+                      data-testid={`leasee-grant-terms-v2-approve-${grant.id}`}>Approve these terms</button></>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {grant.awaiting_agreement && showActions && canRevoke(grant) && termsV2For !== grant.id && (
+            <button type="button" className={`text-[11px] ${muted} underline mt-1`} onClick={() => setTermsV2For(grant.id)}
+              data-testid={`leasee-grant-terms-v2-open-${grant.id}`}>
+              {grant.lease_terms_v2 ? "edit the lease's rights and requirements" : "set the lease's rights and requirements"}
+            </button>
+          )}
+          {termsV2For === grant.id && (
+            <div className="mt-3">
+              <LeaseTermsV2Editor initial={grant.lease_terms_v2} isOwner={viewerRole === "owner"}
+                disclosureAgreed={Boolean(grant.show_disclosure?.agreed_at)} disclosureWording={data.disclosure_wording}
+                standingNotices={data.standing_notices || []} busy={saving} inputClass={input} buttonClass={`${button} ${text}`}
+                onSave={(payload) => saveTermsV2(grant, payload)} onCancel={() => setTermsV2For(null)} />
             </div>
           )}
           {grant.awaiting_agreement && showActions && data.can_mark_agreement && (
@@ -402,6 +464,8 @@ export function MyLeaseeAccessCard({ className = "" }) {
                 Starts when the lease agreement is signed.
               </div>
             )}
+            {/* The lease's own rights and requirements: what the lessee accepts by signing. */}
+            <LeaseTermsV2Summary terms={g.lease_terms_v2} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
             <LeaseTermsSummary terms={g.lease_terms} options={context.permitted_use_options} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
           </li>
         ))}

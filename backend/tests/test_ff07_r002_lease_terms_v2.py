@@ -169,3 +169,13 @@ def test_a_lease_without_its_own_terms_limits_nothing_and_the_owner_always_sees_
     assert _permits(db, "rider-1", "visit") == {"restricted": False, "allowed": True, "role": "lessee"}
     assert _permits(db, "owner-1", "visit") == {"restricted": False, "allowed": True, "role": "owner"}
     assert _permits(db, "owner-1", "compete")["allowed"] is True
+
+
+def test_the_panel_is_given_the_editor_options_the_owner_notices_and_the_disclosure_wording():
+    db = fd08t._db()
+    listing = fd08t._client(db, OWNER).get("/api/horses/h-bella/leasee-grants").json()
+    options = listing["lease_terms_v2_options"]
+    assert options["riding_modes"] == list(lease_terms.RIDING_MODES)
+    assert options["cost_categories"] == ["board", "care", "training"]
+    assert listing["disclosure_wording"] == lease_terms.DISCLOSURE_WORDING
+    assert listing["standing_notices"] == list(lease_terms.STANDING_NOTICES)
