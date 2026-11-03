@@ -47,7 +47,7 @@ def project_receipt(row):
 def public_result(result):
     # Never persist input bodies, invite links/tokens, contact details or raw
     # provider responses in this acknowledgement collection.
-    out = {key: result[key] for key in ("id", "created", "skipped", "held", "errors", "kind", "source_version", "batch_id", "pending", "not_started") if key in result}
+    out = {key: result[key] for key in ("id", "created", "skipped", "held", "errors", "kind", "source_version", "batch_id", "pending", "not_started", "cancelled", "cancelled_at") if key in result}
     if "sends" in result:
         out["mail_status"] = (result.get("sends") or [{}])[-1].get("status")
     return out
