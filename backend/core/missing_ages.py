@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
-from core.minor_safety import (GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION, MINOR_STATUS_UNKNOWN,
+from core.minor_safety import (GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION, MINOR_STATUS_UNDER_13, MINOR_STATUS_UNKNOWN,
                                STUDENT_PROFILE_COLLECTION, minor_status_for_student, minor_status_from_birthdate)
 
 KIND_ACCOUNT = "account"
@@ -34,8 +34,10 @@ _ENDED = {"deleted", "disabled", "suspended"}
 
 
 def _missing(row: Optional[Dict[str, Any]]) -> bool:
+    """No age the classifier reads: no birthdate, and no status or "unknown" (a profile's or account's ``age`` is
+    not read; only a rider row's is, and rider rows are left to their own route)."""
     status = str((row or {}).get("minor_status") or "").strip().lower()
-    return not (row or {}).get("birthdate") and status in ("", MINOR_STATUS_UNKNOWN) and (row or {}).get("age") is None
+    return not (row or {}).get("birthdate") and status in ("", MINOR_STATUS_UNKNOWN)
 
 
 async def _target(db, user_row: Dict[str, Any]) -> Tuple[str, str]:
@@ -50,13 +52,28 @@ async def _target(db, user_row: Dict[str, Any]) -> Tuple[str, str]:
         if row:
             return KIND_STUDENT_PROFILE, str(row["id"])
     for field in _RIDER_USER_FIELDS:
-        row = await db.riders.find_one({field: uid}, {"_id": 0, "id": 1, "student_profile_id": 1})
+        row = await db.riders.find_one({field: uid}, {"_id": 0, "id": 1, "barn_id": 1, "student_profile_id": 1})
         if row:
-            if row.get("student_profile_id") and await db[STUDENT_PROFILE_COLLECTION].find_one(
-                    {"id": str(row["student_profile_id"])}, {"_id": 0, "id": 1}):
+            if not row.get("student_profile_id"):
+                return KIND_RIDER, str(row["id"])
+            # _student_from_rider_row reads a linked profile only in the rider row's own barn, and otherwise
+            # stands in an unknown-age student whatever the row says; the account's own age then decides.
+            if await db[STUDENT_PROFILE_COLLECTION].find_one(
+                    {"id": str(row["student_profile_id"]), "barn_id": row.get("barn_id") or user_row.get("barn_id")},
+                    {"_id": 0, "id": 1}):
                 return KIND_STUDENT_PROFILE, str(row["student_profile_id"])
-            return KIND_RIDER, str(row["id"])
+            return KIND_ACCOUNT, uid
     return KIND_ACCOUNT, uid
+
+
+async def _also_fill_unknown_accounts(db, profile: Dict[str, Any], birthdate: str, status: str) -> None:
+    """An account that says "unknown" itself is stricter than any profile (_stricter), so an account linked to this
+    profile that holds that and no date gets the same age, or the profile's new age would never be read."""
+    from core.minor_communication import _STUDENT_USER_FIELDS
+    linked = {str(profile.get(field)) for field in _STUDENT_USER_FIELDS if profile.get(field)}
+    query = {"$or": [{"student_profile_id": profile["id"]}, *([{"id": {"$in": sorted(linked)}}] if linked else [])],
+             "minor_status": MINOR_STATUS_UNKNOWN, "birthdate": {"$in": [None, ""]}}
+    await db.users.update_many(query, {"$set": {"birthdate": birthdate, "minor_status": status}})
 
 
 async def _barn_rider_ids(db, barn_id: str) -> List[str]:
@@ -94,6 +111,17 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
     from core.minor_communication import resolve_minor_recipients
     items: List[Dict[str, Any]] = []
     seen = set()
+    manages: Dict[str, bool] = {}
+
+    async def can_save(kind: str, target_id: str) -> bool:
+        if kind != KIND_STUDENT_PROFILE:
+            return True
+        profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": target_id}, {"_id": 0, "barn_id": 1}) or {}
+        home = str(profile.get("barn_id") or "")
+        if home not in manages:
+            manages[home] = await _manages_riders(db, home, user)
+        return manages[home]                     # a profile kept by another barn is that barn's to complete
+
     if barn_id and await _manages_riders(db, barn_id, user):
         rider_ids = await _barn_rider_ids(db, barn_id)
         for start in range(0, len(rider_ids), 100):
@@ -104,7 +132,7 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
                 if not row:
                     continue
                 kind, target_id = await _target(db, row)
-                if (kind, target_id) in seen:
+                if (kind, target_id) in seen or not await can_save(kind, target_id):
                     continue
                 seen.add((kind, target_id))
                 items.append({"kind": kind, "target_id": target_id, "user_id": row["id"],
@@ -139,9 +167,15 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
             raise HTTPException(404, "Rider not found")
         if not _missing(profile):
             raise HTTPException(409, ALREADY_RECORDED)
+        if status == MINOR_STATUS_UNDER_13:
+            # Founder, 6 Sep 2026: no profile is kept for a rider under 13 (POST /student-profiles refuses one).
+            # The profile stays unknown age, which is guardian-only, the same as under 13.
+            raise HTTPException(422, "EquineSync does not keep profiles for riders under 13. Ask the barn to review this rider's profile.")
         result = await db[STUDENT_PROFILE_COLLECTION].update_one(
             {"id": target_id, "birthdate": {"$in": [None, ""]}, "minor_status": {"$in": [None, "", MINOR_STATUS_UNKNOWN]}},
             {"$set": {"birthdate": birthdate, "minor_status": status}})
+        if result.matched_count == 1:
+            await _also_fill_unknown_accounts(db, profile, birthdate, status)
         source = "guardian_entry" if guardian else "barn_staff_entry"
     elif kind == KIND_ACCOUNT:
         if not barn_id or not await _manages_riders(db, barn_id, user) or not await _is_barn_rider(db, barn_id, target_id):

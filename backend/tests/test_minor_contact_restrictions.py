@@ -291,3 +291,63 @@ def test_a_named_restriction_with_no_recorded_guardian_still_binds_a_guardian_se
 def _c47_in_effect(monkeypatch):
     """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
     monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+
+# ---- The same tests as on main, with C47 off (COMMS_FEATURES unset, the production default).
+
+def test_restricted_adults_message_is_refused_with_the_reason_code_and_audited_with_c47_off(monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)   # main's expectation: C47 off
+    captured = _capture(monkeypatch)
+    db = _seed(_db())
+    _restrict(db, adult_user_id="trainer-1")
+    r = _messages_client(db, TRAINER).post("/api/messages", json=TEEN_MESSAGE)
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["code"] == "guardian_contact_restriction"
+    assert "off-platform" in r.json()["detail"]["message"] and "Please stop." not in r.text
+    assert db.messages.rows == []
+    blocked = [c for c in captured if c["action"] == "minor_communication.blocked"]
+    assert blocked and blocked[-1]["metadata"]["reason"] == "guardian_contact_restriction"
+    assert blocked[-1]["metadata"]["student_profile_id"] == "sp-teen" and blocked[-1]["metadata"]["scope"] == "adult"
+    assert "body" not in blocked[-1]["metadata"] and "reason_text" not in blocked[-1]["metadata"]
+    # an unrestricted adult in the same barn still reaches the teen with the guardian copied
+    ok = _messages_client(db, ADMIN).post("/api/messages", json=TEEN_MESSAGE)
+    assert ok.status_code == 200, ok.text
+    assert db.messages.rows[0]["recipient_rule"] == "guardian_copy"
+
+
+def test_organization_scope_covers_every_adult_in_the_barn_and_no_one_outside_it_with_c47_off(monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)   # main's expectation: C47 off
+    _capture(monkeypatch)
+    db = _seed(_db())
+    _restrict(db, scope="organization")
+    for adult in (TRAINER, ADMIN, {"id": "groom-9", "role": "groom", "barn_id": "barn-1", "full_name": "G"}):
+        r = _messages_client(db, adult).post("/api/messages", json=TEEN_MESSAGE)
+        assert r.status_code == 403 and r.json()["detail"]["scope"] == "organization", (adult["id"], r.text)
+    assert db.messages.rows == []
+    # an adult in another barn is outside the organization scope: the enforcement
+    # function lets the resolved pair through (the BN5-C guardian gate, which is
+    # barn-scoped, still decides separately whether such a message may exist)
+    import asyncio
+    from core import minor_communication as mc
+    resolved = asyncio.run(mc.resolve_minor_recipients(db, barn_id="barn-2", user_ids=["teen-1"]))
+    assert resolved and resolved[0]["student_profile_id"] == "sp-teen"
+    asyncio.run(mcr.enforce_for_sender(db, actor_user=FAR_TRAINER, resolved=resolved))  # no exception
+    # withdrawal lifts it at once
+    rid = db.minor_contact_restrictions.rows[0]["id"]
+    _client(db, AUNT).post(f"/api/minor-contact-restrictions/{rid}/withdraw")
+    assert _messages_client(db, TRAINER).post("/api/messages", json=TEEN_MESSAGE).status_code == 200
+
+
+def test_the_guardians_own_messages_and_a_group_audience_are_handled_with_c47_off(monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)   # main's expectation: C47 off
+    _capture(monkeypatch)
+    db = _seed(_db())
+    _restrict(db, scope="organization")
+    mine = _messages_client(db, AUNT).post("/api/messages", json={**TEEN_MESSAGE, "participant_user_ids": ["teen-1"]})
+    assert mine.status_code == 200, mine.text
+    # Group Messaging custom audience: the same refusal before the audience rule
+    r = _backlog_client(db, TRAINER).post("/api/feature-modules/group-messaging/records", json={
+        "data": {"title": "Barn news", "recipient_user_ids": ["teen-1"], "status": "draft"}})
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["code"] == "guardian_contact_restriction"

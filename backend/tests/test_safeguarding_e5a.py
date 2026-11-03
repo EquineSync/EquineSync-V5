@@ -388,3 +388,28 @@ def test_a_kid_named_only_as_a_recipient_gives_identical_refusal_rows_for_a_made
 def _c47_in_effect(monkeypatch):
     """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
     monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+
+# ---- The same tests as on main, with C47 off (COMMS_FEATURES unset, the production default).
+
+def test_a_correction_to_an_older_message_never_reaches_a_now_withheld_guardian_with_c47_off(client, isolated_app_database, monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)   # main's expectation: C47 off
+    monkeypatch.setenv("COMMS_FEATURES", "message_corrections")
+    db = isolated_app_database
+    _seed(db); _student(db)
+    admin, groom = _headers("e5_admin", "admin"), _headers("e5_groom", "groom")
+    for gid in ("e5_parent", "e5_parent2"):
+        r = client.post("/api/student-profiles/stu_teen/guardian-links", headers=admin, json={"guardian_user_id": gid, "relationship": "parent", "is_primary": gid == "e5_parent"})
+        assert r.status_code in (200, 201), r.text
+    sent = client.post("/api/messages", headers=admin, json={"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_parent", "student_profile_id": "stu_teen",
+                                                             "participant_user_ids": ["e5_parent", "e5_teen", "e5_parent2"], "guardian_user_ids": ["e5_parent", "e5_parent2"], "visibility": "staff_only"})
+    assert sent.status_code == 200, sent.text
+    mid = sent.json()["id"]
+    assert db.messages.find_one({"id": mid})["to_user_id"] == "e5_parent"   # sent before any report
+    opened = client.post("/api/safeguarding/reports", headers=groom, json={"details": "Pat Parent shouted at Tina after the lesson and grabbed her arm in the aisle.", "about_user_id": "e5_parent", "student_profile_id": "stu_teen"})
+    assert opened.status_code == 201, opened.text
+    corrected = client.post(f"/api/messages/{mid}/corrections", headers=admin,
+                            json={"body": "Collect at 6", "expected_version": 1, "request_id": "corr-0001"})
+    assert corrected.status_code == 409 and corrected.json()["detail"]["code"] == "RECIPIENTS_CHANGED", corrected.text
+    assert "Collect at 6" not in str(db.messages.find_one({"id": mid}))

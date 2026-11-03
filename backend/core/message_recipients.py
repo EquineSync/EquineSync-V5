@@ -158,12 +158,16 @@ async def preview_contact(db, user, person, relation, horse, *, minors_allowed=T
         return None
     if (await minors.message_guardian_minor_safeguarding_gate(db=db, actor_user=user, message=doc))["decision"] != "allow":
         return None
-    return {**person_view(person), "relation": relation,
-            "horse": {"id": horse["id"], "name": horse.get("name") or "Horse"},
-            "routing_rule": target_rule, "through_guardian": through_guardian,
-            "required_guardians": [person_view(active_rows[uid]) for uid in guardian_ids],
-            "recipient_ids": ids(recipients), "guardian_user_ids": guardian_ids,
-            "student_profile_ids": doc["student_profile_ids"]}
+    contact = {**person_view(person), "relation": relation,
+               "horse": {"id": horse["id"], "name": horse.get("name") or "Horse"},
+               "routing_rule": target_rule,
+               "required_guardians": [person_view(active_rows[uid]) for uid in guardian_ids],
+               "recipient_ids": ids(recipients), "guardian_user_ids": guardian_ids,
+               "student_profile_ids": doc["student_profile_ids"]}
+    from core.minor_sender_policy import in_effect   # call time: harnesses stub core modules
+    if in_effect():
+        contact["through_guardian"] = through_guardian       # the shape is main's while C47 is off
+    return contact
 
 
 async def recipient_scope(db, user, horse_id):

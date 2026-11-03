@@ -495,7 +495,7 @@ api_router.include_router(build_trainer_authority_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
-# Founder C47: who runs a training program, for who may message minors. Always on.
+# Founder C47: who runs a training program, and riders' missing ages. 404 unless COMMS_FEATURES opens them.
 api_router.include_router(build_minor_messaging_policy_router(
     db=db,
     get_current_user=get_current_user,

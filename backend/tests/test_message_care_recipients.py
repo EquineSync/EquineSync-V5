@@ -313,3 +313,11 @@ def test_an_eligible_sender_still_messages_the_minor_owner_directly():
 def _c47_in_effect(monkeypatch):
     """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
     monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+def test_with_c47_off_a_contact_keeps_mains_shape_and_c47_on_adds_through_guardian(monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    _db, client = world()
+    assert all("through_guardian" not in item for item in preview(client)["contacts"])
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    assert all(item["through_guardian"] is False for item in preview(client)["contacts"])

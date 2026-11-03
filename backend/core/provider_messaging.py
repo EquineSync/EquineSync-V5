@@ -143,6 +143,8 @@ async def require_sender_for_minors(db, actor: Dict[str, Any], doc: Dict[str, An
     from core.minor_communication import _clean_ids, resolve_minor_recipients
     from core import minor_sender_policy
     from core.tenancy import resolve_barn_id
+    if not minor_sender_policy.in_effect():
+        return                                   # C47 off: no resolver round trips for nothing
     # guardian_user_ids too: the client sends that list, and a minor listed there would otherwise be
     # delivered to without the sender being checked (C47 review, 3 Nov).
     named = set(_clean_ids(doc.get("participant_user_ids"))) | set(_clean_ids(doc.get("guardian_user_ids")))

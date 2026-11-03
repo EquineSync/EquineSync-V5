@@ -344,3 +344,34 @@ def test_page_labels_say_logged_and_held_and_docs_record_both_decisions():
 def _c47_in_effect(monkeypatch):
     """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
     monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+
+# ---- The same tests as on main, with C47 off (COMMS_FEATURES unset, the production default).
+
+def test_group_message_custom_audience_applies_the_rule_and_sent_is_logged_and_held_with_c47_off(monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)   # main's expectation: C47 off
+    db = _db()
+    client = _backlog_client(db, ADMIN)
+    r = client.post("/api/feature-modules/group-messaging/records", json={"data": {
+        "subject": "Barn closed Monday", "body": "Farrier day", "audience": "custom", "channel": "in_app",
+        "status": "queued", "recipient_user_ids": "owner-9, kid-1, teen-1",
+    }})
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["recipient_user_ids"] == ["owner-9", "teen-1", "mom-1", "dad-1", "aunt-1"]
+    assert data["minor_recipient_policy"]["held_from_user_ids"] == ["kid-1"]
+    assert data["minor_recipient_policy"]["guardian_copies_added"] == ["mom-1", "dad-1", "aunt-1"]
+    assert "delivery_state" not in data
+    record_id = r.json()["id"]
+    r = client.patch(f"/api/feature-modules/group-messaging/records/{record_id}", json={"data": {"status": "sent"}})
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["delivery_state"] == "logged_and_held" and data["status"] == "sent"
+    assert data["recipient_user_ids"] == ["owner-9", "teen-1", "mom-1", "dad-1", "aunt-1"]  # stable on re-save
+    # An audience without minors carries no policy; a non-sent record no delivery state.
+    r = client.post("/api/feature-modules/group-messaging/records", json={"data": {
+        "subject": "Hello owners", "body": "Welcome", "audience": "owners", "channel": "in_app", "status": "draft",
+    }})
+    assert r.status_code == 200, r.text
+    assert "minor_recipient_policy" not in r.json()["data"] and "delivery_state" not in r.json()["data"]

@@ -189,3 +189,45 @@ def test_recording_an_age_is_refused_to_anyone_else_and_for_a_record_that_speaks
     assert client.put("/api/me/ages-to-record/rider/row-1", headers=_h("c47_mgr"), json=body).status_code == 422
     assert client.put("/api/me/ages-to-record/account/c47_new", headers=_h("c47_mgr"), json={"birthdate": "soon"}).status_code == 422
     assert db.users.find_one({"id": "c47_new"}).get("birthdate") is None
+
+
+def test_a_rider_row_whose_profile_is_kept_by_another_barn_gets_the_age_on_the_account(client, isolated_app_database, monkeypatch):
+    """Review: the classifier reads a rider row's profile only in the row's own barn, otherwise an unknown stand-in,
+    so the account's own age is what decides; writing the far profile would never be read."""
+    _on(monkeypatch, "minor_sender_policy_setup")
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one({"id": "c47_far", "email": "c47_far@example.test", "full_name": "Far", "role": "rider", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.riders.insert_one({"id": "row-far", "barn_id": BARN, "full_name": "Far", "user_id": "c47_far", "student_profile_id": "stu_far"})
+    db.student_profiles.insert_one({"id": "stu_far", "barn_id": "other_barn", "display_name": "Far", "status": "draft"})
+    items = {i["name"]: (i["kind"], i["target_id"]) for i in client.get("/api/me/ages-to-record", headers=_h("c47_mgr")).json()["items"]}
+    assert items["Far"] == ("account", "c47_far")
+    assert client.put("/api/me/ages-to-record/account/c47_far", headers=_h("c47_mgr"), json={"birthdate": "1990-01-01"}).status_code == 200
+    assert "Far" not in {i["name"] for i in client.get("/api/me/ages-to-record", headers=_h("c47_mgr")).json()["items"]}
+
+
+def test_an_account_that_says_unknown_itself_is_filled_with_its_profile(client, isolated_app_database, monkeypatch):
+    """Review: an account's own "unknown" is stricter than any profile, so it gets the age the profile gets."""
+    _on(monkeypatch, "minor_sender_policy_setup")
+    db = isolated_app_database
+    _seed(db, client)
+    _unknown_riders(db)
+    db.users.update_one({"id": "c47_profrider"}, {"$set": {"minor_status": "unknown"}})
+    assert client.put("/api/me/ages-to-record/student_profile/stu_unknown", headers=_h("c47_mgr"),
+                      json={"birthdate": "1990-01-01"}).status_code == 200
+    assert db.users.find_one({"id": "c47_profrider"})["minor_status"] == "adult"
+    assert "Profrider" not in {i["name"] for i in client.get("/api/me/ages-to-record", headers=_h("c47_mgr")).json()["items"]}
+
+
+def test_a_profile_is_not_given_an_under_13_age_and_another_barns_profile_is_not_listed(client, isolated_app_database, monkeypatch):
+    _on(monkeypatch, "minor_sender_policy_setup")
+    db = isolated_app_database
+    _seed(db, client)
+    _unknown_riders(db)
+    refused = client.put("/api/me/ages-to-record/student_profile/stu_unknown", headers=_h("c47_parent"), json={"birthdate": "2020-01-01"})
+    assert refused.status_code == 422 and "under 13" in refused.text
+    assert db.student_profiles.find_one({"id": "stu_unknown"}).get("birthdate") is None
+    db.student_profiles.update_one({"id": "stu_unknown"}, {"$set": {"barn_id": "other_barn"}})
+    assert "Profrider" not in {i["name"] for i in client.get("/api/me/ages-to-record", headers=_h("c47_mgr")).json()["items"]}
+    assert [i["target_id"] for i in client.get("/api/me/ages-to-record", headers=_h("c47_parent")).json()["items"]] == ["stu_unknown"]

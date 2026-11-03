@@ -273,3 +273,19 @@ def test_many_withholding_reports_never_drop_a_guardian_from_the_withheld_set(cl
 def _c47_in_effect(monkeypatch):
     """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
     monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+
+# ---- The same tests as on main, with C47 off (COMMS_FEATURES unset, the production default).
+
+def test_many_withholding_reports_never_drop_a_guardian_from_the_withheld_set_with_c47_off(monkeypatch, client, isolated_app_database):
+    """Lead review: the query was capped at 50, so with many never-restored closes a guardian fell out (fails open)."""
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)   # main's expectation: C47 off
+    db = isolated_app_database
+    _seed(db, client)
+    db.safeguarding_reports.insert_many([{"id": f"old-{i}", "barn_id": BARN, "student_profile_id": "stu_c48", "status": "closed",
+                                          "outcome": "substantiated", "guardian_notice_exception": True, "about_user_id": f"former-{i}"}
+                                         for i in range(60)])
+    db.safeguarding_reports.insert_one({"id": "late", "barn_id": BARN, "student_profile_id": "stu_c48", "status": "closed",
+                                        "outcome": "referred_externally", "guardian_notice_exception": True, "about_user_id": "c48_perry"})
+    assert _guardians_copied(client, db, 7) == set()        # both Pat (open report) and Perry (the 62nd row) withheld

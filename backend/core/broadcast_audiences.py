@@ -240,14 +240,16 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
         recipients = [uid for uid in recipients if uid not in minor_ids]
     names = {row["id"]: row.get("full_name") or "" for row in await db.users.find(
         {"id": {"$in": recipients}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(recipients) or 1)}
+    minor_rule = {"held": len(policy.get("held_from_user_ids") or []) + len(held_alone),
+                  "guardian_copies": len(policy.get("guardian_copies_added") or [])}
+    if minor_sender_policy.in_effect():
+        minor_rule["through_guardians"] = len(through_guardians)   # the shape is main's while C47 is off
     return {
         "criteria": criteria,
         "count": len(recipients),
         "recipients": [{"user_id": uid, "name": names.get(uid, "")} for uid in recipients],
         "not_eligible_user_ids": not_eligible,
-        "minor_rule": {"held": len(policy.get("held_from_user_ids") or []) + len(held_alone),
-                       "guardian_copies": len(policy.get("guardian_copies_added") or []),
-                       "through_guardians": len(through_guardians)},
+        "minor_rule": minor_rule,
         "held_by_guardian_restriction": len(restricted_ids),
         "channels": list(CHANNELS),
         "held_channels": list(HELD_CHANNELS),

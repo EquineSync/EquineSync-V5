@@ -392,3 +392,38 @@ def test_a_lesson_or_horse_stored_with_explicit_null_deletion_fields_is_still_li
 def _c47_in_effect(monkeypatch):
     """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
     monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+
+# ---- The same tests as on main, with C47 off (COMMS_FEATURES unset, the production default).
+
+def test_a_manager_reviews_every_current_client_with_the_minor_rules_applied_and_nothing_sent_with_c47_off(monkeypatch, on_mongo):
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts")   # main's expectation: broadcasts on, C47 off
+    async def scenario(db, as_):
+        r = await review(as_("mgr"), {"kind": "facility_clients"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        # kid-1 (under 13) is replaced by mom-1; teen-1 keeps their place with aunt-1 copied;
+        # the suspended owner, the other barn's owner, the vet and staff are not clients.
+        assert ids(body) == ["aunt-1", "mom-1", "owner-1", "owner-2", "teen-1"]
+        # Both guardians are clients already, so no copy had to be added.
+        assert body["count"] == 5 and body["minor_rule"] == {"held": 1, "guardian_copies": 0}
+        assert body["channels"] == ["in_app"] and body["held_channels"] == ["email", "sms"]
+        assert body["delivery"] == "not_sent" and body["recipients_visible_to_each_other"] is False
+        assert len(body["review_token"]) == 64
+        assert r.headers["cache-control"] == "no-store, private"
+        assert await db.notifications.count_documents({}) == 0 and await db.messages.count_documents({}) == 0
+    on_mongo(scenario)
+
+
+def test_a_trainer_reaches_only_their_own_program_clients_with_c47_off(monkeypatch, on_mongo):
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts")   # main's expectation: broadcasts on, C47 off
+    async def scenario(db, as_):
+        body = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
+        # owner-1's horse is trained by trainer-1; teen-1 rides with them (aunt-1 copied);
+        # owner-2 is not theirs, and the cancelled lesson does not make kid-1 a client.
+        assert ids(body) == ["aunt-1", "owner-1", "teen-1"]
+        assert body["minor_rule"] == {"held": 0, "guardian_copies": 1}  # aunt-1 added as teen-1's guardian
+        r = await review(as_("trainer-1"), {"kind": "facility_clients"})
+        assert r.status_code == 403
+    on_mongo(scenario)
