@@ -27,6 +27,10 @@ const ADD_FIELDS = [
 
 export default function Horses() {
   const { user } = useAuth();
+  // Founder C66 (b): management sees which horses still need an owner (other readers may not see owner fields).
+  const seesOwnerNeeded = ["admin", "barn_owner", "barn_manager"].includes(String(user?.role || "").toLowerCase());
+  const ownerNeeded = (h) => !h.owner_id && !h.primary_owner_id && !h.owner_user_id
+    && !(h.secondary_owner_ids || []).length && !(h.owner_user_ids || []).length;
   const [params,setParams] = useSearchParams();
   const canEditTemplates = ["admin","barn_owner","barn_manager"].includes(user?.role);
   const [horses, setHorses] = useState([]);
@@ -122,10 +126,13 @@ export default function Horses() {
                   </div>
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-equine-black via-equine-black/30 to-transparent" />
-                <div className="absolute top-3 right-3">
+                <div className="absolute top-3 right-3 flex flex-col items-end gap-1">
                   <StatusPill tone={h.status === "active" ? "success" : h.status === "stall_rest" ? "critical" : "warning"}>
                     {(h.status || "active").replace('_', ' ')}
                   </StatusPill>
+                  {seesOwnerNeeded && ownerNeeded(h) && (
+                    <span data-testid={`horse-owner-needed-${h.id}`}><StatusPill tone="warning">owner needed</StatusPill></span>
+                  )}
                 </div>
                 <div className="absolute bottom-3 left-4 right-4">
                   <div className="font-display text-2xl text-equine-ivory leading-none">{h.name}</div>

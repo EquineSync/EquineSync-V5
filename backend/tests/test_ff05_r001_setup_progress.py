@@ -187,3 +187,17 @@ def test_me_reads_a_completed_record_from_before_with_no_barn():
     db.users.rows.append({"id": "u-old", "full_name": "Olga", "role": "admin", "barn_id": "barn-a", "email_verified": True})
     db.onboarding_progress.rows.append({"user_id": "u-old", "completed": True, "steps": {}})
     assert _me(db, "u-old", "admin", "barn-a")["facility_setup_complete"] is True
+
+
+def test_c66_a_horse_with_no_owner_is_a_to_do_until_an_owner_is_set():
+    """Founder C66 (b): an imported horse may have no owner; management sees it until an owner is set."""
+    db = _db()
+    db.horses.rows += [{"id": "h-none", "barn_id": "barn-a", "name": "Nobody's"},
+                       {"id": "h-owned", "barn_id": "barn-a", "name": "Owned", "owner_id": "own-1"},
+                       {"id": "h-listed", "barn_id": "barn-a", "name": "Listed", "owner_user_ids": ["u-1"]},
+                       {"id": "h-sold", "barn_id": "barn-a", "name": "Sold", "status": "sold"},
+                       {"id": "h-other", "barn_id": "barn-b", "name": "Elsewhere"}]
+    ready = _client(db, OWNER_A).get("/api/onboarding/readiness").json()
+    assert [h["horse_id"] for h in ready["owner_needed"]] == ["h-none"]
+    db.horses.rows[0]["primary_owner_id"] = "own-2"          # an owner set by any path clears it
+    assert _client(db, OWNER_A).get("/api/onboarding/readiness").json()["owner_needed"] == []
