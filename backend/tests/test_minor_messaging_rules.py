@@ -338,3 +338,9 @@ def test_page_labels_say_logged_and_held_and_docs_record_both_decisions():
         assert needle in doc, needle
     decisions = (ROOT / "docs" / "FOUNDER_DECISIONS_2026-09-09.md").read_text(encoding="utf-8")
     assert "Built: recipient rules in `core/minor_communication.py`" in decisions
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

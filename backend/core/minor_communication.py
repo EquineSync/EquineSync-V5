@@ -77,9 +77,10 @@ _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
 def sender_echo(out: Dict[str, Any], doc: Dict[str, Any], viewer_id: Optional[str]) -> Dict[str, Any]:
     """HLF-115, scoped (C47 PR 1): only the sender sees the addressee they chose when delivery went to someone else
     (a withheld guardian); management and the recipients see the real addressee."""
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
     policy = (doc or {}).get("minor_recipient_policy")
     if (isinstance(policy, dict) and policy.get("addressee_withheld") and policy.get("submitted_to_user_id")
-            and viewer_id and viewer_id == (doc or {}).get("from_user_id")):
+            and (not in_effect() or (viewer_id and viewer_id == (doc or {}).get("from_user_id")))):
         out["to_user_id"] = policy["submitted_to_user_id"]
     return out
 
@@ -520,8 +521,9 @@ async def with_minor_reader(db: Any, user: Dict[str, Any]) -> Dict[str, Any]:
     a minor (13 to 17, under 13 or unknown age), so barn_scope's message reads
     show them only what names them (founder C47). Barn management is unmarked."""
     from core.barn_scope import is_barn_management
+    from core.minor_sender_policy import in_effect
     from core.tenancy import resolve_barn_id
-    if not user.get("id") or is_barn_management(user):
+    if not in_effect() or not user.get("id") or is_barn_management(user):
         return user
     resolved = await resolve_minor_recipients(db, barn_id=resolve_barn_id(user), user_ids=[user["id"]])
     return {**user, "minor_reader": True} if resolved else user
@@ -579,6 +581,8 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
     and ``named_withheld`` cover a minor the message names only by student
     profile: it counts as concerning a minor, and that student's withheld
     guardians are withheld here too (HLF-115)."""
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    c47 = in_effect()
     doc = dict(message)
     items = [dict(item) for item in resolved or []]
     if not items and not named_minor:
@@ -622,11 +626,12 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
         live = [g for g in _clean_ids(item.get("guardian_user_ids")) if g not in withheld_guardians]
         # Under 13 or unknown age: guardians stand in. Founder C47 ("always have guardian attached"):
         # any minor recipient left with no guardian who receives is held too, never reached alone.
-        if (item.get("rule") == RULE_GUARDIAN_ONLY or not live) and not is_sender:
+        unguarded = c47 and not live
+        if (item.get("rule") == RULE_GUARDIAN_ONLY or unguarded) and not is_sender:
             if uid in participants:
                 participants.remove(uid)
             if to_user_id == uid:
-                to_user_id = next(iter(live), None)
+                to_user_id = next(iter(live if c47 else _clean_ids(item.get("guardian_user_ids"))), None)
             if uid not in held:
                 held.append(uid)
         applied.append({
@@ -714,9 +719,12 @@ def apply_recipient_list_rules(recipient_user_ids: Iterable[Any], resolved: Iter
     """The same rules for a plain recipient id list (Group Messaging custom
     audiences): guardian-only minors are replaced by their guardians,
     guardian-copy minors keep their place and their guardians are added.
-    A minor left with no guardian is held (founder C47). ``drop_withheld_guardians``
+    A minor left with no guardian is held (founder C47; before it is in effect,
+    only with ``drop_withheld_guardians``). ``drop_withheld_guardians``
     (a sender-written text: broadcasts, Group Messaging) also drops a guardian
     withheld for any minor on the list, even one named directly."""
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    c47 = in_effect()
     ids = _clean_ids(recipient_user_ids)
     items = [dict(item) for item in resolved or []]
     if not items:
@@ -740,7 +748,7 @@ def apply_recipient_list_rules(recipient_user_ids: Iterable[Any], resolved: Iter
             if gid not in ids:
                 ids.append(gid)
                 added.append(gid)
-        if not copied and uid in ids:
+        if (c47 or drop_withheld_guardians) and not copied and uid in ids:
             # No guardian of this minor is left (withheld, for them or another
             # minor on the list, or none current): nothing reaches them alone
             # (founder C47: "always have guardian attached").

@@ -271,7 +271,7 @@ def test_the_sender_sees_the_addressee_they_chose_when_delivery_went_to_someone_
 
 
 def test_a_correction_to_an_older_message_never_reaches_a_now_withheld_guardian(client, isolated_app_database, monkeypatch):
-    monkeypatch.setenv("COMMS_FEATURES", "message_corrections")
+    monkeypatch.setenv("COMMS_FEATURES", "message_corrections,minor_sender_policy")
     db = isolated_app_database
     _seed(db); _student(db)
     admin, groom = _headers("e5_admin", "admin"), _headers("e5_groom", "groom")
@@ -358,3 +358,9 @@ def test_a_made_up_name_and_a_withheld_guardian_leave_the_same_claim_receipt_ret
     assert made_up[0] == 422
     assert made_up == withheld, (made_up, withheld)
     assert made_up[-1] == [{"submitted_to_user_id": "e5_kid", "student_profile_ids": ["stu_kid"]}]   # one row, same metadata
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

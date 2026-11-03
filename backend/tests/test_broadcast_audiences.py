@@ -60,7 +60,7 @@ def world():
 @pytest.fixture
 def on_mongo(mongo_url, _require_mongo, monkeypatch):
     from motor.motor_asyncio import AsyncIOMotorClient
-    monkeypatch.setenv("COMMS_FEATURES", "broadcasts")
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy")
 
     async def no_audit(**kwargs):
         return None
@@ -386,3 +386,9 @@ def test_a_lesson_or_horse_stored_with_explicit_null_deletion_fields_is_still_li
         await db.horses.update_one({"id": "h-1"}, {"$set": {"deleted_at": None}})
         assert ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json()) == ["aunt-1", "owner-1", "teen-1"]
     on_mongo(scenario)
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

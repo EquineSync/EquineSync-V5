@@ -96,7 +96,18 @@ def test_staff_sender_is_told_which_student_has_no_birthdate_and_how_to_fix_it(m
 
 
 def test_a_non_staff_sender_gets_the_direction_but_no_student_names():
-    """Founder C47: a non-staff sender may not message a minor at all; the refusal names no student."""
+    db = _aunt_also_guards_an_unknown_age_student(_db())
+    r = _messages_client(db, AUNT).post("/api/messages", json=TEEN_MESSAGE)
+    assert r.status_code == 403, r.text
+    notice = r.json()["detail"]["notice"]
+    assert notice["reason"] == "unknown_age" and "Barn Admin" in notice["how_to_resolve"]
+    assert "students" not in notice and "Pilot Minor" not in r.text
+    assert [n["user_id"] for n in db.notifications.rows] == ["aunt-1"]
+
+
+def test_with_c47_in_effect_a_non_staff_sender_may_not_message_a_minor_and_no_student_is_named(monkeypatch):
+    """Founder C47 (COMMS_FEATURES=minor_sender_policy): refused before the guardian gates."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
     db = _aunt_also_guards_an_unknown_age_student(_db())
     r = _messages_client(db, AUNT).post("/api/messages", json=TEEN_MESSAGE)
     assert r.status_code == 403, r.text

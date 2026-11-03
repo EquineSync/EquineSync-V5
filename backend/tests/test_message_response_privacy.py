@@ -137,3 +137,9 @@ def test_legacy_guarded_mode_uses_same_private_projection_and_stable_replay(clie
     assert db.messages.count_documents({}) == 1
     assert_public(sent, message_id)
     assert_public(replay, message_id)
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

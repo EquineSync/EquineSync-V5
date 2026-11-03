@@ -142,7 +142,9 @@ async def require_sender_for_minors(db, actor: Dict[str, Any], doc: Dict[str, An
     from core.minor_communication import _clean_ids, resolve_minor_recipients
     from core import minor_sender_policy
     from core.tenancy import resolve_barn_id
-    named = set(_clean_ids(doc.get("participant_user_ids")))
+    # guardian_user_ids too: the client sends that list, and a minor listed there would otherwise be
+    # delivered to without the sender being checked (C47 review, 3 Nov).
+    named = set(_clean_ids(doc.get("participant_user_ids"))) | set(_clean_ids(doc.get("guardian_user_ids")))
     if str(doc.get("to_user_id") or "").strip():
         named.add(str(doc["to_user_id"]).strip())
     named.discard(str(actor.get("id") or ""))
@@ -308,6 +310,18 @@ async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[
                           {"_id": 0, "id": 1}).sort("full_name", 1)
     async for row in staff:
         await add(row.get("id"), "barn_staff")
+    from core import minor_sender_policy
+    if ids and not await minor_sender_policy.may_message_minors(db, horse.get("barn_id"), user):
+        # Founder C47: a provider never messages a rider under 18 (they hold no role in the barn); a minor
+        # contact is offered through their guardians instead, and the minor is not listed.
+        from core.minor_communication import resolve_minor_recipients
+        for item in await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=list(ids)):
+            minor_id = str(item.get("user_id") or "")
+            relation = next((p["relation"] for p in people if p["user_id"] == minor_id), "contact")
+            ids[:] = [uid for uid in ids if uid != minor_id]
+            people[:] = [p for p in people if p["user_id"] != minor_id]
+            for gid in item.get("guardian_user_ids") or []:
+                await add(gid, f"guardian_of_{relation}")
     return {"horse": {"id": horse.get("id"), "name": horse.get("name"), "barn_id": horse.get("barn_id")},
             "recipients": people, "recipient_ids": ids}
 

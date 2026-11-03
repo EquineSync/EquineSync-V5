@@ -18,6 +18,10 @@ The rules live in `core/minor_communication.py` (the BN5-C minor-communication g
 - **Audience sends.** Broadcasts substitute the guardians for an ineligible sender.
 - **The setting.** It lives in `training_program_runners`, one row per barn and person; a home barn's management has only the users-mirror membership row, which the startup backfill rebuilds. The barn owner sets it for themselves (C49 Q1) and for managers and admins. A barn admin sets it for managers. A manager never sets their own.
 - **Guardian always attached.** A minor recipient left with no guardian who may receive is held everywhere, never reached alone. A minor reader sees only messages that name them: no role or barn-wide messages, and no owner-wide announcements.
+- **Providers.** A provider holds no role in the barn, so a minor horse owner is not listed as their contact; the owner's guardians are (`guardian_of_owner`).
+- **Listed as a guardian.** A minor named in a message's `guardian_user_ids` (a list the client sends) counts as named for the sender check.
+- **Behind a switch.** All of this is off until `COMMS_FEATURES` names `minor_sender_policy` (`core/comms_features.py`); unset, sends and reads behave as before C47. `minor_sender_policy_setup` opens only the setting and the age prompt, so barns can get ready first.
+- **Riders with no age on file.** A rider the rules classify as unknown age is treated as a minor: held as a recipient, and with C47 on it reads only messages that name it. The rider is asked at sign-in (`POST /me/birthdate`). Barn management and trainers are asked for the barn's riders, and a guardian for their child, by a prompt in the app (`GET /me/ages-to-record`, `PUT /me/ages-to-record/{kind}/{id}`, `core/missing_ages.py`). The age is written where the classifier reads it: the linked student profile, the rider record (its own `PUT /riders/{id}/age`), or the account. A recorded age is never replaced there. Audit `account.birthdate_recorded` carries the status and source only.
 
 ## The recipient rule
 

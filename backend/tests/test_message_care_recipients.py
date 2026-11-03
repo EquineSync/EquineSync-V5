@@ -307,3 +307,9 @@ def test_an_eligible_sender_still_messages_the_minor_owner_directly():
     db, client = world(); make_minor(db)
     owner = next(row for row in preview(client)["contacts"] if row["user_id"] == "owner")
     assert owner["through_guardian"] is False
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

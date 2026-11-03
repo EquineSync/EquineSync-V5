@@ -343,3 +343,9 @@ def test_a_minor_account_cannot_prepare_a_payment():
     db.invoices.rows.append({"id": "inv-1", "barn_id": "barn-1", "owner_id": "otto", "status": "open", "amount": 10})
     minor = {**OTTO, "minor_status": "minor_13_to_17"}
     assert _client(db, minor).post("/api/owner-portal/billing/inv-1/prepare-payment").status_code == 403
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

@@ -285,3 +285,9 @@ def test_a_named_restriction_with_no_recorded_guardian_still_binds_a_guardian_se
     hits = asyncio.run(mcr.find_violations(
         db, actor_user=dict(TRAINER), resolved=[{"student_profile_id": "sp-teen", "user_id": "teen-1"}]))
     assert [h["id"] for h in hits] == ["legacy-1"], "fails closed when the requesting guardian is unknown"
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

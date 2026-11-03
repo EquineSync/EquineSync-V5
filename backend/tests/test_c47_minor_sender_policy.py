@@ -156,3 +156,9 @@ def test_a_minor_left_with_no_guardian_is_held_never_reached_alone():
     assert doc["minor_recipient_policy"]["held_from_user_ids"] == ["teen"]
     ids, policy = mc.apply_recipient_list_rules(["teen", "adult"], [teen])
     assert ids == ["adult"] and policy["held_from_user_ids"] == ["teen"]
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

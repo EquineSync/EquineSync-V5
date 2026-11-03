@@ -274,3 +274,9 @@ def test_a_legacy_link_counts_only_once_its_barn_is_proven(monkeypatch):
                barn_id=None, barn_scope_verified=True if proven else None)
         assert fd08t._grant(db, fd08t.OWNER, user_id="kid-1").status_code == 200
         assert [n["user_id"] for n in db.notifications.rows if n["event_type"] == "leasee_grant.granted"] == told
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

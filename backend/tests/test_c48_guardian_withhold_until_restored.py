@@ -267,3 +267,9 @@ def test_many_withholding_reports_never_drop_a_guardian_from_the_withheld_set(cl
         "subject": "Lesson 7", "body": "Moved to 4pm", "to_user_id": "c48_teen", "student_profile_id": "stu_c48",
         "guardian_user_ids": ["c48_pat", "c48_perry"], "visibility": "staff_only"})
     assert sent.status_code == 422 and sent.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT", sent.text
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

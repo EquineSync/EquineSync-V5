@@ -24,6 +24,12 @@ a home barn's management has only the users-mirror membership row, which the
 startup backfill rebuilds. The barn owner sets it for themselves and for the
 barn's managers and admins (C49 Q1: an owner may self-attest); a barn admin
 sets it for managers; nobody else sets it, and a manager never sets their own.
+
+Behind ``COMMS_FEATURES`` (core.comms_features), off by default, so a promotion
+changes nothing until the founder turns it on: with ``minor_sender_policy``
+unset every sender may name a minor as before, no reader is marked
+``minor_reader``, and the C47 holds and echo scope do not apply.
+``minor_sender_policy_setup`` opens only the setting and the age prompt.
 """
 from __future__ import annotations
 
@@ -42,6 +48,16 @@ NOT_PERMITTED = {
 }
 HINT_OWNER = 'If you run a training program, turn on "Runs a training program" for your account in Staff.'
 HINT_STAFF_MANAGEMENT = 'If you run a training program, ask the barn owner to turn on "Runs a training program" for you in Staff.'
+
+
+def in_effect() -> bool:
+    from core import comms_features
+    return comms_features.enabled(comms_features.MINOR_SENDER_POLICY)
+
+
+def setup_open() -> bool:
+    from core import comms_features
+    return in_effect() or comms_features.enabled(comms_features.MINOR_SENDER_POLICY_SETUP)
 
 
 def _now_iso() -> str:
@@ -69,6 +85,8 @@ async def runs_training_program(db, barn_id: str, user_id: str) -> bool:
 
 
 async def may_message_minors(db, barn_id: Optional[str], user: Dict[str, Any]) -> bool:
+    if not in_effect():
+        return True                       # the rule is off: every sender may, as before C47
     role = await role_here(db, barn_id, user)
     if role == "trainer":
         return True
