@@ -1096,6 +1096,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 out.add(section.replace("_", " "))
         return out
 
+    @router.post("/horse-ledger/{horse_id}/ledger-had/dismiss")
+    async def dismiss_ledger_had(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user)):
+        """C72 (lead, 3 Nov): barn management dismisses a "Care Ledger had" note, where it is shown (C72 on, at the
+        horse's own barn). A note already gone is a no-op. One audit row, field path only."""
+        from core import care_ledger_turnout  # read when used: harnesses stub core modules
+        if not care_ledger_turnout.enabled():
+            raise HTTPException(404, "Not found")
+        horse = await _load_horse_or_404(horse_id, user)
+        if not barn_scope.is_barn_management(user):
+            raise HTTPException(403, "Barn management dismisses a Care Ledger note.")
+        section, field = str((body or {}).get("section") or ""), str((body or {}).get("field") or "")
+        dismissed = await care_ledger_turnout.dismiss_note(db, horse, section, field)
+        if dismissed:
+            await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="ledger_had_dismissed",
+                              field_paths=[f"{section}.{field}"], sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
+        return {"ok": True, "dismissed": dismissed}
+
     @router.post("/horse-ledger/{horse_id}/care-plan-changes")
     async def create_care_plan_change(horse_id: str, body: Dict[str, Any], request: Request,
                                       user=Depends(get_current_user)):
@@ -1276,7 +1293,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # rest of the section (written by barn management) stays as it was.
         written = _field_sets(updates, existing) if plan_only else updates
         if not plan_only and existing:   # C72: a section saved whole keeps its "Care Ledger had" note for unsent fields
-            written = care_ledger_turnout.carry_notes(written, existing, taken)
+            written = care_ledger_turnout.carry_notes(written, existing, horse_changes)
         # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
         await care_ledger_turnout.gate_save(db, user, horse, existing, cir.profile_after(existing, written), horse_changes)
         now_iso = datetime.now(timezone.utc).isoformat()

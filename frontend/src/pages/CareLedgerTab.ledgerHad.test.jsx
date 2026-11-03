@@ -38,7 +38,7 @@ test("the page shows both notes for a moved horse, each under its empty field", 
   show(MOVED);
   const stallNote = await screen.findByTestId("ledger-had-stall_number");
   expect(stallNote).toHaveTextContent("Care Ledger had: A1");
-  expect(stallNote).toHaveTextContent("It clears when the field is saved in the Care Ledger.");
+  expect(stallNote).toHaveTextContent("It clears when the field's value changes, or when you dismiss it.");
   const [stallRow] = rowOf("Stall");
   expect(stallRow).toHaveTextContent("—");
   expect(follows(stallRow, stallNote)).toBe(true);
@@ -47,6 +47,23 @@ test("the page shows both notes for a moved horse, each under its empty field", 
   const [groupRow] = rowOf("Group");
   expect(groupRow).toHaveTextContent("—");
   expect(follows(groupRow, groupNote)).toBe(true);
+});
+
+test("Dismiss posts the note's section and field, then reloads the ledger", async () => {
+  show(MOVED);
+  api.post.mockResolvedValue({ data: { ok: true, dismissed: true } });
+  fireEvent.click(await screen.findByTestId("ledger-had-dismiss-turnout_group"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horse-ledger/h1/ledger-had/dismiss",
+                                                            { section: "turnout", field: "turnout_group" }));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/horse-ledger/h1").length).toBe(2));
+});
+
+test("a dismiss that fails says so and keeps the note", async () => {
+  show(MOVED);
+  api.post.mockRejectedValue(new Error("network"));
+  fireEvent.click(await screen.findByTestId("ledger-had-dismiss-stall_number"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The note could not be dismissed");
+  expect(screen.getByTestId("ledger-had-stall_number")).toBeInTheDocument();
 });
 
 test("saving the stall drawer never sends the note back", async () => {
@@ -80,4 +97,10 @@ test("no note, no note line; a group shows once; a note for another field or an 
   expect(screen.queryByText(/Care Ledger had/)).toBeNull();
   expect(screen.getAllByText("Group")).toHaveLength(1);
   expect(rowOf("Banked")[0]).toHaveTextContent("—");
+});
+
+test("without a dismiss handler the note has no Dismiss button", () => {
+  render(renderStallStructured({ stall_number: "B2", ledger_had: { stall_number: "A1" } }));
+  expect(screen.getByTestId("ledger-had-stall_number")).toBeInTheDocument();
+  expect(screen.queryByTestId("ledger-had-dismiss-stall_number")).toBeNull();
 });

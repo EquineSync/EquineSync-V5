@@ -642,15 +642,65 @@ def test_the_script_dry_runs_end_to_end_printing_counts_only(db):
 
 # --- the note screen (#1016 review, 3 Nov): what clears a note, and where it shows -------------------------
 
-def test_a_save_of_another_field_in_the_section_keeps_the_note_a_save_of_the_field_clears_it(client, db, on):
-    migrate(client)   # group noted ("geldings"), stall taken
-    r = client.patch(PROFILE, headers=h("mgr_m"), json={"turnout": {"pasture_paddock_assignment": "South", "schedule": SLOT}})
-    assert r.status_code == 200, r.text   # the drawer leaves an unchanged group out when the horse record has none
+DISMISS = "/api/horse-ledger/h_ace/ledger-had/dismiss"
+
+
+def test_a_drawer_save_that_resends_the_field_keeps_the_note_a_changed_value_clears_it(client, db, on):
+    migrate(client)   # horse "mares", note "Care Ledger had: geldings"
+    # The drawer resends the shown group with every save: a paddock-only change keeps the note (lead, 3 Nov).
+    r = client.patch(PROFILE, headers=h("mgr_m"), json=turnout(turnout_group="mares", pasture_paddock_assignment="South"))
+    assert r.status_code == 200, r.text
     assert view(client)["turnout"]["structured"]["ledger_had"] == {"turnout_group": "geldings"}
     assert ledger(db)["turnout"]["pasture_paddock_assignment"] == "South"
+    r = client.post(CHANGES, headers=h("mgr_m"), json={"reason": "Same group", "sections": {"turnout": {"turnout_group": "mares"}}})
+    assert r.status_code == 200, r.text
+    assert view(client)["turnout"]["structured"]["ledger_had"] == {"turnout_group": "geldings"}   # a plan change too
     r = client.patch(PROFILE, headers=h("mgr_m"), json=turnout(turnout_group="pairs"))
     assert r.status_code == 200, r.text
-    assert "ledger_had" not in view(client)["turnout"]["structured"]
+    assert "ledger_had" not in view(client)["turnout"]["structured"] and not note(db, "turnout")
+
+
+def test_the_stall_note_stays_through_a_resent_stall_and_clears_when_the_stall_changes(client, db, on):
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": "B2"}})
+    migrate(client)   # stall "B2", note "Care Ledger had: A1"
+    r = client.patch(PROFILE, headers=h("mgr_m"), json={"stall_bedding": {"stall_number": "B2", "bedding_type": "straw"}})
+    assert r.status_code == 200, r.text
+    assert view(client)["stall_bedding"]["structured"]["ledger_had"] == {"stall_number": "A1"}
+    r = client.post(CHANGES, headers=h("mgr_m"), json={"reason": "Move", "sections": {"stall_bedding": {"stall_number": "C1"}}})
+    assert r.status_code == 200, r.text
+    assert "ledger_had" not in view(client)["stall_bedding"]["structured"]
+    assert "ledger_had" not in ledger(db)["stall_bedding"]   # nor a bare barn stamp
+
+
+def test_barn_management_dismisses_a_note_once_and_others_cannot(client, db, on):
+    migrate(client)
+    add_groom(db)
+    try:
+        assert client.post(DISMISS, headers=h("groom_n"), json={"section": "turnout", "field": "turnout_group"}).status_code == 403
+        assert client.post(DISMISS, headers=h("owner_o"), json={"section": "turnout", "field": "turnout_group"}).status_code == 403
+    finally:
+        USERS.pop("groom_n")
+    assert client.post(DISMISS, headers=h("mgr_m"), json={"section": "feeding", "field": "amount"}).status_code == 422
+    assert client.post(DISMISS, headers=h("mgr_m"), json={"section": "turnout", "field": "turnout_schedule"}).status_code == 422
+    first = client.post(DISMISS, headers=h("mgr_m"), json={"section": "turnout", "field": "turnout_group"})
+    assert first.status_code == 200 and first.json() == {"ok": True, "dismissed": True}, first.text
+    assert "ledger_had" not in view(client)["turnout"]["structured"] and "ledger_had" not in ledger(db)["turnout"]
+    again = client.post(DISMISS, headers=h("mgr_m"), json={"section": "turnout", "field": "turnout_group"})
+    assert again.status_code == 200 and again.json()["dismissed"] is False   # a no-op, not an error
+    rows = list(db.horse_ledger_audit.find({"action": "ledger_had_dismissed"}, {"_id": 0}))
+    assert len(rows) == 1 and rows[0]["field_paths"] == ["turnout.turnout_group"] and rows[0]["actor_user_id"] == "mgr_m"
+    assert "geldings" not in str(rows)   # field path only, never the value
+    assert horse(db)["turnout_group"] == "mares"   # dismissing changes nothing on the horse record
+
+
+def test_dismiss_is_404_with_c72_off_and_a_note_from_another_barn_cannot_be_dismissed(client, db, on, monkeypatch):
+    migrate(client)
+    db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$set": {"turnout.ledger_had._barn_id": "barn_before"}})
+    r = client.post(DISMISS, headers=h("mgr_m"), json={"section": "turnout", "field": "turnout_group"})
+    assert r.status_code == 200 and r.json()["dismissed"] is False   # not shown here, so not dismissed here
+    assert note(db, "turnout") == {"turnout_group": "geldings"}
+    monkeypatch.delenv("FACILITY_FEATURES", raising=False)
+    assert client.post(DISMISS, headers=h("mgr_m"), json={"section": "turnout", "field": "turnout_group"}).status_code == 404
 
 
 def test_a_moved_horses_stall_note_survives_a_bedding_only_save(client, db, on):

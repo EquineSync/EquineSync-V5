@@ -158,33 +158,61 @@ def _copy_paths(fields: Iterable[str]) -> List[str]:
 
 
 async def write_horse_fields(db, horse: Mapping[str, Any], changes: Mapping[str, Any], taken: Mapping[str, Any]) -> None:
-    """After the ledger write: the horse record's fields (as the horse page writes them, its version moving too), and
-    for every field the save sent, any ledger copy and its "Care Ledger had" note cleared, so the horse record is the
-    only place they live."""
+    """After the ledger write: the horse record's fields (as the horse page writes them, its version moving too); for
+    every field the save sent, any ledger copy cleared, so the horse record is the only place they live; and for every
+    field whose value changed, its "Care Ledger had" note cleared (lead, 3 Nov: a resent value keeps the note)."""
     if changes:
         from core import horse_profile_writes
         await horse_profile_writes.legacy_write(db, {"id": horse["id"], "barn_id": horse["barn_id"]},
                                                 {**changes, "updated_at": _now()})
     paths = _copy_paths(taken)
     if paths:
-        notes = [f"{p.partition('.')[0]}.{LEDGER_HAD}.{p.partition('.')[2]}" for p in paths]
-        await db.horse_care_profiles.update_one({"horse_id": horse["id"]}, {"$unset": {p: "" for p in paths + notes}})
-        for section in {p.partition(".")[0] for p in paths}:   # a note left with only its barn stamp goes too
-            await db.horse_care_profiles.update_one(
-                {"horse_id": horse["id"], f"{section}.{LEDGER_HAD}": {"$eq": {NOTE_BARN: horse["barn_id"]}}},
-                {"$unset": {f"{section}.{LEDGER_HAD}": ""}})
+        await db.horse_care_profiles.update_one({"horse_id": horse["id"]}, {"$unset": {p: "" for p in paths}})
+    await _clear_notes(db, horse, _copy_paths(changes))
 
 
-def carry_notes(written: Dict[str, Any], existing: Optional[Mapping[str, Any]], taken: Mapping[str, Any]) -> Dict[str, Any]:
-    """A section saved whole replaces the stored one; keep its "Care Ledger had" note, less the fields the save sent
-    (a save of the field clears its note; a save of another field in the section does not). On or off: with C72 off
-    nothing is taken and the note waits, unseen, for C72."""
+async def _clear_notes(db, horse: Mapping[str, Any], paths: Iterable[str]) -> bool:
+    """Clear the "Care Ledger had" note of each path (section.key); a note left with only its barn stamp goes too.
+    Returns whether anything was cleared."""
+    paths = list(paths)
+    if not paths:
+        return False
+    notes = [f"{p.partition('.')[0]}.{LEDGER_HAD}.{p.partition('.')[2]}" for p in paths]
+    done = await db.horse_care_profiles.update_one(
+        {"horse_id": horse["id"], "$or": [{n: {"$exists": True}} for n in notes]}, {"$unset": {n: "" for n in notes}})
+    for section in {p.partition(".")[0] for p in paths}:
+        await db.horse_care_profiles.update_one(
+            {"horse_id": horse["id"], f"{section}.{LEDGER_HAD}": {"$eq": {NOTE_BARN: horse["barn_id"]}}},
+            {"$unset": {f"{section}.{LEDGER_HAD}": ""}})
+    return bool(done.modified_count)
+
+
+async def dismiss_note(db, horse: Mapping[str, Any], section: str, key: str) -> bool:
+    """Barn management dismisses a "Care Ledger had" note (lead, 3 Nov), with C72 on, at the horse's own barn: the
+    note is shown nowhere else, so nowhere else is it dismissed. A note already gone is not an error. Returns whether
+    a note was removed."""
+    path = f"{section}.{key}"
+    if path not in HORSE_FIELDS or path not in _copy_paths(HORSE_FIELDS.values()):
+        raise HTTPException(422, "Only a turnout group or stall note can be dismissed.")
+    profile = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0, "barn_id": 1, section: 1})
+    note = ((profile or {}).get(section) or {}).get(LEDGER_HAD) if isinstance((profile or {}).get(section), Mapping) else None
+    if not isinstance(note, Mapping) or note.get(NOTE_BARN) != horse.get("barn_id") \
+            or not _same_barn(horse, (profile or {}).get("barn_id")) or _blank(note.get(key)):
+        return False
+    return await _clear_notes(db, horse, [path])
+
+
+def carry_notes(written: Dict[str, Any], existing: Optional[Mapping[str, Any]], changes: Mapping[str, Any]) -> Dict[str, Any]:
+    """A section saved whole replaces the stored one; keep its "Care Ledger had" note, less the fields whose value
+    this save changes (horse_changes, against the value before the save: the drawer resends every shown field, and a
+    resent value keeps the note; lead, 3 Nov). On or off: with C72 off nothing changes here and the note waits,
+    unseen, for C72."""
     out = dict(written)
     for section, body in written.items():
         note = ((existing or {}).get(section) or {}).get(LEDGER_HAD) if isinstance((existing or {}).get(section), Mapping) else None
         if not isinstance(body, Mapping) or not isinstance(note, Mapping):
             continue
-        keep = {k: v for k, v in note.items() if k == NOTE_BARN or HORSE_FIELDS.get(f"{section}.{k}") not in taken}
+        keep = {k: v for k, v in note.items() if k == NOTE_BARN or HORSE_FIELDS.get(f"{section}.{k}") not in changes}
         if set(keep) - {NOTE_BARN}:
             out[section] = {**body, LEDGER_HAD: keep}
     return out
