@@ -265,7 +265,7 @@ class TrainingSubstitutionIn(BaseModel):
 
 class MessageIn(BaseModel):
     horse_id: Optional[str] = None
-    selected_recipient_ids: Optional[list[str]] = None
+    selected_recipient_ids: Optional[list[str]] = Field(None, max_length=50)
     recipient_context_version: Optional[str] = None
     request_id: Optional[str] = None
     to_role: Optional[str] = None
@@ -274,9 +274,11 @@ class MessageIn(BaseModel):
     body: str
     visibility: str = "staff_only"
     student_profile_id: Optional[str] = None
-    student_profile_ids: Optional[list[str]] = None
-    participant_user_ids: Optional[list[str]] = None
-    guardian_user_ids: Optional[list[str]] = None
+    # At most 50 of each (lead, 3 Nov 2026): every id named is checked, and a list
+    # longer than any real message is refused the same way for everyone.
+    student_profile_ids: Optional[list[str]] = Field(None, max_length=50)
+    participant_user_ids: Optional[list[str]] = Field(None, max_length=50)
+    guardian_user_ids: Optional[list[str]] = Field(None, max_length=50)
     # G1 WS-E (ES-FEAT-COMMUNICATIONS-010): the sender's confirmed uploads.
     attachment_ids: Optional[list[str]] = None
 
@@ -1655,18 +1657,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # every member who may read it, so only barn management posts one
             # (lead, 2 Nov 2026). compose_message checks again after the rules.
             # Everyone named must be a current member of this barn (or a provider
-            # with a grant here), or made-up or outside ids would carry a notice past
-            # this check; naming only yourself names nobody.
+            # with a grant here), management included (lead, 3 Nov 2026: anyone can
+            # create a barn and manage it), or made-up or outside ids would carry a
+            # message to them; naming only yourself names nobody.
             payload["to_user_id"] = str(payload.get("to_user_id") or "").strip() or None
-            if not barn_scope.is_barn_management(user):
-                me = str(user.get("id") or "")
-                others = {str(v).strip() for key in ("participant_user_ids", "guardian_user_ids")
-                          for v in (payload.get(key) or []) if str(v or "").strip()} - {me}
-                named = ({payload["to_user_id"]} | others) - {me, None}
-                barn = resolve_barn_id(user)
-                if (not payload["to_user_id"] or payload.get("to_role") or not named
-                        or not all([await pm.member_of_barn(db, uid, barn) for uid in sorted(named)])):
-                    raise HTTPException(403, dict(pm.BARN_NOTICE_MANAGEMENT_ONLY))
+            me = str(user.get("id") or "")
+            others = {str(v).strip() for key in ("participant_user_ids", "guardian_user_ids")
+                      for v in (payload.get(key) or []) if str(v or "").strip()} - {me}
+            named = ({payload["to_user_id"]} | others) - {me, None}
+            if not barn_scope.is_barn_management(user) and (not payload["to_user_id"] or payload.get("to_role") or not named):
+                raise HTTPException(403, dict(pm.BARN_NOTICE_MANAGEMENT_ONLY))
+            if named and await pm.members_of_barn(db, named, resolve_barn_id(user)) != named:
+                raise HTTPException(403, dict(pm.BARN_NOTICE_MANAGEMENT_ONLY))
             # Preserve existing receipt fingerprints for legacy/general sends.
             for key in ("horse_id", "selected_recipient_ids", "recipient_context_version"):
                 payload.pop(key, None)

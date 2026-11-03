@@ -50,31 +50,53 @@ NO_ELIGIBLE_RECIPIENT = {"code": "NO_ELIGIBLE_RECIPIENT",
 RECIPIENT_ROLES = {"admin", "barn_manager"}
 # A message with no person addressed reaches every member who may read it;
 # only barn management posts one (lead, 2 Nov 2026).
+_MEMBERSHIPS = "account_memberships"
+
+
 async def _memberships_elsewhere(db, user_id: Optional[str], home_barn_id: Optional[str]) -> List[Dict[str, Any]]:
     """This person's active facility memberships outside their home barn, one
     per barn, chosen as core.active_barn chooses them (never the users-mirror
-    row; a row's barn_id before its account_id), with a current role."""
+    row; a row's barn_id before its account_id; a current role)."""
     from core.active_barn import _other_memberships
     if not user_id:
         return []
-    rows = await _other_memberships(db, {"id": user_id, "barn_id": home_barn_id})
-    return [r for r in rows if str(r.get("role_status") or "active").strip().lower() == "active"]
+    return await _other_memberships(db, {"id": user_id, "barn_id": home_barn_id})
+
+
+async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:
+    """Which of these ids are current accounts whose home barn, or an active
+    membership (selected as core.active_barn selects it), is this barn, or are
+    service providers with an active grant on a horse here (an owner replies to
+    their farrier or vet by id). One users query and one memberships query for
+    them all; the grant check runs only for provider accounts not otherwise
+    members (bounded by MessageIn's cap)."""
+    from core.account_memberships import principal_is_current
+    from core.tenancy import resolve_barn_id
+    ids = sorted({str(u).strip() for u in user_ids or [] if str(u or "").strip()})
+    if not ids or not barn_id:
+        return set()
+    rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "password_hash": 0}).to_list(len(ids))
+    current = {r["id"]: r for r in rows if r.get("id") and not r.get("disabled") and principal_is_current(r)}
+    members = {uid for uid, r in current.items() if resolve_barn_id(r) == barn_id}
+    rest = [uid for uid in current if uid not in members]
+    if rest:
+        for m in await db[_MEMBERSHIPS].find({"user_id": {"$in": rest}, "membership_status": "active",
+                                              "account_type": "facility"}, {"_id": 0}).to_list(None):
+            here = m.get("barn_id") or m.get("account_id")
+            uid = m.get("user_id")
+            if (uid in current and here == barn_id and here != resolve_barn_id(current[uid])
+                    and m.get("source") != "users_mirror"
+                    and str(m.get("role_status") or "active").strip().lower() == "active"):
+                members.add(uid)
+    from core.provider_access import is_provider_user, provider_grants
+    for uid in [u for u in rest if u not in members and is_provider_user(current[u])]:
+        if any(g.get("barn_id") == barn_id for g in await provider_grants(db, current[uid])):
+            members.add(uid)
+    return members
 
 
 async def member_of_barn(db, user_id: Optional[str], barn_id: Optional[str]) -> bool:
-    """A current account whose home barn, or an active membership, is this
-    barn, or a service provider with an active grant on a horse here (an
-    owner replies to their farrier or vet by id)."""
-    from core.account_memberships import principal_is_current
-    from core.tenancy import resolve_barn_id
-    row = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0}) if user_id and barn_id else None
-    if not row or row.get("disabled") or not principal_is_current(row):
-        return False
-    home = resolve_barn_id(row)
-    if home == barn_id or any(m.get("barn_id") == barn_id for m in await _memberships_elsewhere(db, user_id, home)):
-        return True
-    from core.provider_access import is_provider_user, provider_grants
-    return is_provider_user(row) and any(g.get("barn_id") == barn_id for g in await provider_grants(db, row))
+    return bool(user_id) and str(user_id) in await members_of_barn(db, [user_id], barn_id)
 
 
 async def manages_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:

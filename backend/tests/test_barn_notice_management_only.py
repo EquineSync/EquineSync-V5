@@ -253,3 +253,71 @@ def test_a_message_pinned_to_another_barn_judges_management_there(mongo_url, _re
             await client.drop_database(db.name)
             client.close()
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("sender", ["bn_groom", "bn_mgr"])
+def test_more_than_fifty_named_is_refused_the_same_way_for_everyone(client, isolated_app_database, sender):
+    """Lead review: no cap meant 3000 ids took seconds to refuse or to store."""
+    db = isolated_app_database
+    _seed(db)
+    sent = client.post("/api/messages", headers=_headers(sender), json={
+        "subject": "Arena closed", "body": "Footing work all day", "to_user_id": "bn_horse_owner",
+        "participant_user_ids": [f"p-{i}" for i in range(51)], "visibility": "staff_only"})
+    assert sent.status_code == 422, sent.text
+    assert db.messages.count_documents({}) == 0
+
+
+def test_management_is_not_exempt_from_naming_only_members(client, isolated_app_database):
+    """Lead ruling: anyone can create a barn and manage it, so a manager's named
+    people pass the same check; an unaddressed notice is still theirs to post."""
+    db = isolated_app_database
+    _seed(db)
+    outsider = client.post("/api/messages", headers=_headers("bn_mgr"), json={
+        "subject": "Arena closed", "body": "Footing work", "to_user_id": "bn_horse_owner",
+        "participant_user_ids": ["made-up-id"], "visibility": "owner_visible"})
+    assert outsider.status_code == 403 and outsider.json()["detail"] == REFUSAL, outsider.text
+    notice = client.post("/api/messages", headers=_headers("bn_mgr"), json={"subject": "Arena closed", "body": "Footing work", "visibility": "owner_visible"})
+    assert notice.status_code == 200, notice.text
+
+
+def test_a_membership_whose_role_is_pending_review_is_not_membership(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "bn_pending", "email": "p@example.test", "full_name": "Pat Pending", "role": "horse_owner",
+                         "barn_id": "barn_new", "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": "m-pending", "user_id": "bn_pending", "account_type": "facility", "barn_id": BARN,
+                                       "account_id": BARN, "role": "horse_owner", "membership_status": "active",
+                                       "role_status": "pending_review", "source": "invite"})
+    sent = client.post("/api/messages", headers=_headers("bn_groom"),
+                       json={"subject": "Lesson", "body": "Arena 2 at 4", "to_user_id": "bn_pending", "visibility": "staff_only"})
+    assert sent.status_code == 403 and sent.json()["detail"] == REFUSAL, sent.text
+
+
+@pytest.mark.parametrize("ends_at,expected", [("2020-01-01T00:00:00+00:00", 403), ("2099-01-01T00:00:00+00:00", 200)],
+                         ids=["expired", "current"])
+def test_a_providers_ledger_grant_counts_only_until_it_ends(client, isolated_app_database, ends_at, expected):
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "bn_ledger_farrier", "email": "lf@example.test", "full_name": "Lee Farrier", "role": "farrier",
+                         "barn_id": None, "account_status": "active", "role_status": "active"})
+    db.horses.insert_one({"id": "h_l", "barn_id": BARN, "name": "Ledger", "status": "active"})
+    db.horse_access_grants.insert_one({"id": "g-l", "grant_type": "ledger_view", "category": "provider", "grantee_user_id": "bn_ledger_farrier",
+                                       "horse_id": "h_l", "barn_id": BARN, "status": "active", "ends_at": ends_at})
+    sent = client.post("/api/messages", headers=_headers("bn_horse_owner"),
+                       json={"subject": "Re: Trim", "body": "Thank you", "to_user_id": "bn_ledger_farrier", "visibility": "owner_visible"})
+    assert sent.status_code == expected, sent.text
+
+
+def test_a_pending_manager_membership_does_not_open_the_barn(client, isolated_app_database):
+    """Lead ruling (pre-existing): active_barn took the role from a membership
+    whatever its role_status, so a pending barn_manager row counted as management."""
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "bn_hopeful", "email": "h@example.test", "full_name": "Hope Ful", "role": "horse_owner",
+                         "barn_id": "barn_home", "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": "m-hope", "user_id": "bn_hopeful", "account_type": "facility", "barn_id": BARN,
+                                       "account_id": BARN, "role": "barn_manager", "membership_status": "active",
+                                       "role_status": "pending_review", "source": "invite"})
+    headers = {"Authorization": f"Bearer {create_token('bn_hopeful', 'horse_owner', 'barn_home')}", "X-Active-Barn": BARN}
+    r = client.get("/api/messages", headers=headers)
+    assert r.status_code == 403 and r.json()["detail"] == "You are not a member of that barn", r.text
