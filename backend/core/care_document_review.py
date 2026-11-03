@@ -77,14 +77,15 @@ def projected(row: Mapping[str, Any]) -> Dict[str, Any]:
 # ---------------- the queue ----------------
 
 QUEUE_LIMIT = 200
+# Who reviews, in this one place: a reviewer can both open a document and write the barn's health records.
+REVIEWER_CAPABILITIES = ("health:read", "health:write")
 
 
-def _require_reviewer(user: Mapping[str, Any]) -> None:
+def require_reviewer(user: Mapping[str, Any]) -> None:
     from core import horse_documents as docs
     from core.provider_access import PROVIDER_ROLES
     who = dict(user)
-    if (user.get("role") or "") in PROVIDER_ROLES or not (docs.has_capability(who, "health:read")
-                                                         and docs.has_capability(who, "health:write")):
+    if (user.get("role") or "") in PROVIDER_ROLES or not all(docs.has_capability(who, c) for c in REVIEWER_CAPABILITIES):
         raise HTTPException(403, "Barn health staff only.")
 
 
@@ -92,7 +93,7 @@ async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
     from core import horse_documents as docs
     from core.horse_scope import fenced_horse_ids
     from core.leasee_grants import is_owner_of
-    _require_reviewer(user)
+    require_reviewer(user)
     # By the barn's current horses: a document keeps the barn it was uploaded in when its horse moves.
     fenced = set(await fenced_horse_ids(db, dict(user), barn_id))
     horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0}).to_list(5000)
@@ -120,7 +121,7 @@ async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
     from core import document_editor_effects as effects
     if viewer != docs.VIEWER_FACILITY:
         raise HTTPException(403, "Barn health staff only.")
-    _require_reviewer(user)
+    require_reviewer(user)
     await refuse_fenced(db, user, horse)
     row = await db[docs.COLLECTION].find_one({"id": body.document_id, "horse_id": horse["id"],
                                               "archived_at": {"$exists": False}})
