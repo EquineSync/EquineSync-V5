@@ -23,7 +23,7 @@ import HorseIdentityPanel from "../components/HorseIdentityPanel";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
 import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
-import { ROLE_GROUPS } from "../lib/permissions";
+import { ROLE_GROUPS, can } from "../lib/permissions";
 import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
 import LifeEventsPanel from "../components/LifeEventsPanel";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
@@ -173,7 +173,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Overview" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* G1 WS-E (ES-FEAT-CARE-007): stall rest with reason, restrictions and review date */}
-          <StallRestPanel key={id} horseId={id} canManage={canManage} className="md:col-span-2" />
+          <StallRestPanel key={id} horseId={id} canManage={can(user, "stall_rest:manage")} className="md:col-span-2" />
           <Card><h3 className="font-display text-2xl mb-3">Feed Plan</h3><p className="text-equine-silver/80 text-[14px] leading-relaxed">{horse.feed_plan}</p></Card>
           <Card><h3 className="font-display text-2xl mb-3">Recent Wellness</h3>
             <ListBody items={wellness?.slice(0, 3)} failed={failedLists.wellness} onRetry={retry} render={(w) => (

@@ -14,7 +14,9 @@ from core.provider_lessee_reads import is_active_lessee
 from core.permissions import require_capability
 from core.tenancy import barn_filter, resolve_barn_id
 
-STAFF = {"admin", "barn_manager", "trainer", "groom", "working_student"}
+# Who reads missed care and stall rest: the barn's staff, and (C75, founder 3 Nov 2026) its owner, who acknowledges
+# misses and manages stall rest.
+STAFF = {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}
 
 
 class AcknowledgeMissIn(BaseModel):
@@ -75,8 +77,8 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
 
     @router.post("/care/missed/sweep", dependencies=[Depends(require_capability("care:acknowledge_miss", get_current_user))])
     async def run_sweep_now(user=Depends(get_current_user)):
-        """The loop runs this every fifteen minutes; a manager may run it now."""
-        return {"stamped": await cl.sweep_missed_care(db, tenant_id=tenant_id)}
+        """The loop runs this every fifteen minutes for every barn; barn management may run it now for its own."""
+        return {"stamped": await cl.sweep_missed_care(db, tenant_id=tenant_id, barn_id=resolve_barn_id(user))}
 
     async def _instruction_review(horse, user, source, result, order_id, reason):
         """FF-08-R005: starting or ending stall rest changes what the horse's workers do, so it is a material

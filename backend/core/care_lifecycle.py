@@ -48,16 +48,17 @@ def new_id(prefix: str) -> str:
 
 
 async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = None,
-                            grace_minutes: int = MISS_GRACE_MINUTES) -> int:
+                            grace_minutes: int = MISS_GRACE_MINUTES, barn_id: Optional[str] = None) -> int:
     """Stamp every live task whose window closed more than `grace_minutes`
     ago, write its miss row, and tell each barn's managers once. Idempotent:
-    a task is stamped once."""
+    a task is stamped once. The loop sweeps the tenant; a person running it
+    now sweeps only their own barn (barn_id)."""
     now = now or _now()
     cutoff = _iso(now - timedelta(minutes=grace_minutes))
-    rows = await db.tasks.find(
-        {"tenant_id": tenant_id, "status": {"$in": LIVE_TASK_STATUSES}, "missed_at": None, "window_end": {"$lt": cutoff}},
-        {"_id": 0},
-    ).sort("scheduled_at", 1).to_list(2000)
+    query = {"tenant_id": tenant_id, "status": {"$in": LIVE_TASK_STATUSES}, "missed_at": None, "window_end": {"$lt": cutoff}}
+    if barn_id is not None:
+        query["barn_id"] = barn_id
+    rows = await db.tasks.find(query, {"_id": 0}).sort("scheduled_at", 1).to_list(2000)
     by_barn: Dict[str, List[Dict[str, Any]]] = {}
     for task in rows:
         stamp = _iso(now)
