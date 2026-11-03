@@ -429,10 +429,31 @@ def test_a_stopped_take_is_finished_even_once_its_ledger_copy_is_gone(client, db
         migrate(client)
     monkeypatch.setattr(clt, "_record_take", real)
     db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$unset": {"stall_bedding.stall_number": ""}})   # emptied
+    dry = migrate(client, apply=False)
+    assert dry["taken"] == 1 and dry["horses_with_a_take"] == 1
     counts = migrate(client)
-    assert counts["taken"] == 1 and horse(db)["stall"] == "A1" and len(take_audits(db)) == 1
-    assert len(owner_notices(db)) == 1
+    assert counts["taken"] == 1 and counts["horses_with_a_take"] == 1 and horse(db)["stall"] == "A1"
+    assert len(take_audits(db)) == 1 and len(owner_notices(db)) == 1
     assert db[clt.JOURNAL].find_one({"path": "stall_bedding.stall_number"})["state"] == "taken"
+
+
+def test_a_stopped_take_cleared_since_is_never_claimed_when_the_barn_sets_the_value_again(client, db, on, monkeypatch):
+    real = clt._record_take
+
+    async def stop(*a, **kw):
+        raise RuntimeError("connection lost")
+    monkeypatch.setattr(clt, "_record_take", stop)
+    with pytest.raises(RuntimeError):
+        migrate(client)
+    monkeypatch.setattr(clt, "_record_take", real)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": None}, "$inc": {"profile_version": 1}})   # cleared
+    db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$unset": {"stall_bedding.stall_number": ""}})
+    dry = migrate(client, apply=False)
+    assert dry["taken"] == 0
+    assert migrate(client)["taken"] == 0
+    assert db[clt.JOURNAL].find_one({"path": "stall_bedding.stall_number"})["state"] == "left"
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": "A1"}, "$inc": {"profile_version": 1}})   # set again by hand
+    assert migrate(client)["taken"] == 0 and take_audits(db) == [] and owner_notices(db) == []
 
 
 def test_a_clear_made_after_a_stopped_take_stands(client, db, on):
