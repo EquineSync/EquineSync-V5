@@ -529,6 +529,14 @@ async def with_minor_reader(db: Any, user: Dict[str, Any]) -> Dict[str, Any]:
     return {**user, "minor_reader": True} if resolved else user
 
 
+async def account_minor_status(db: Any, *, barn_id: str, user_id: str) -> str:
+    """One account's age as the recipient rules read it (its own records in any
+    barn): a minor status, or adult for an id they do not list (the 6 Sep account
+    rule). Document requests take the subject's age from here, never the client."""
+    found = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user_id])
+    return normalize_minor_status(found[0].get("minor_status")) if found else MINOR_STATUS_ADULT
+
+
 async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[Any]) -> List[Dict[str, Any]]:
     """For every user id that belongs to a minor (or an unknown-age student):
     the rule that applies and the active guardians who stand in or are

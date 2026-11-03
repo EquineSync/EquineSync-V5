@@ -247,6 +247,27 @@ async def _load_student_profile(database, user: Dict[str, Any], student_id: Opti
     return student
 
 
+STUDENT_PROFILE_REQUIRED = {
+    "code": "student_profile_required",
+    "message": "An agreement about a minor names the student profile, so each guardian can be checked.",
+}
+SUBJECT_NOT_STUDENT = "The subject must be this student's own account."
+
+
+async def _subject_minor_status(database, user: Dict[str, Any], subject_user_id: Optional[str]) -> str:
+    """The subject account's age as the recipient rules read it (its own records in any barn); an id they do not
+    list is an adult (the 6 Sep account rule). Never the client's word (lead, 3 Nov 2026)."""
+    from core.minor_communication import account_minor_status  # call time: harnesses stub core modules
+    if not subject_user_id:
+        return MINOR_STATUS_UNKNOWN
+    return await account_minor_status(database, barn_id=resolve_barn_id(user), user_id=str(subject_user_id))
+
+
+def _student_account_ids(student: Dict[str, Any]) -> set:
+    from core.minor_communication import _STUDENT_USER_FIELDS
+    return {str(student.get(field)) for field in _STUDENT_USER_FIELDS if student.get(field)}
+
+
 def _document_guard_workflow(document_type: str) -> str:
     normalized = (document_type or "").strip().lower()
     if normalized == "media_photo_release":
@@ -326,6 +347,33 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             _db=database,
         )
         raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
+
+    async def _require_each_guardian_verified(*, workflow: str, student: Dict[str, Any], guardian_user_ids: List[str],
+                                             subject_user_id: Optional[str], scope_reference: str, policy_version: str,
+                                             expected_state_token: Optional[str], request: Request,
+                                             user: Dict[str, Any]) -> None:
+        """Every listed guardian signer is a verified guardian of this student on their own (the per-person check
+        docusign_sending makes before sending), never the student or the subject: a minor or an unrelated adult
+        listed beside a real guardian is refused with the guard's own 403 (lead, 3 Nov 2026)."""
+        barn_id = resolve_barn_id(user)
+        links, consents = await load_guardian_minor_authority_rows(
+            database, barn_id=barn_id, student_profile_ids=[student.get("id")], workflow=workflow)
+        not_signers = _student_account_ids(student) | ({str(subject_user_id)} if subject_user_id else set())
+        for gid in dict.fromkeys(str(g) for g in guardian_user_ids if g):
+            gate = guardian_minor_workflow_gate(
+                workflow=workflow, students=[student], guardian_links=links, workflow_consents=consents, barn_id=barn_id,
+                participant_user_ids=[gid], scope_reference=scope_reference, policy_version=policy_version,
+                expected_state_token=expected_state_token, require_guardian_participant=True,
+                action="document_request.create")
+            if gid not in not_signers and gate["decision"] == DECISION_ALLOW \
+                    and gid in [str(q) for q in gate.get("qualifying_guardian_user_ids") or []]:
+                continue
+            blocked = gate if gate["decision"] != DECISION_ALLOW else {**gate, "decision": "block", "public_code": None}
+            await audit.record(
+                action="document_request.guardian_minor_blocked", user=user, request=request,
+                resource_type="document_request", resource_id=scope_reference, outcome="denied", status_code=403,
+                metadata={**audit_safe_guardian_minor_metadata(blocked), "listed_signer_not_verified": True}, _db=database)
+            raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(blocked))
 
     @router.get(
         "/document-signatures/providers",
@@ -464,16 +512,25 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             lease = await lease_agreements.grant_for_signature_request(
                 database, user, body.leasee_grant_id, body.subject_user_id, template["document_type"],
                 body.subject_student_profile_id)
-        minor_status = normalize_minor_status(body.minor_status or MINOR_STATUS_UNKNOWN)
+        # The subject's age is the server's reading, never the client's (lead, 3 Nov 2026): the named student
+        # profile, else the recipient rules' reading of the subject account. body.minor_status is ignored.
         student = None
         if body.subject_student_profile_id:
             student = await _load_student_profile(database, user, body.subject_student_profile_id)
             minor_status = minor_status_for_student(student)
+            if body.subject_user_id and str(body.subject_user_id) not in _student_account_ids(student):
+                raise HTTPException(status_code=422, detail=SUBJECT_NOT_STUDENT)
+        else:
+            minor_status = await _subject_minor_status(database, user, body.subject_user_id)
         signer_contract = signer_requirements_for_subject(
             template["document_type"],
             minor_status=minor_status,
         )
         signer_roles = list(signer_contract["signer_roles"])
+        if SIGNER_GUARDIAN in signer_roles and not student:
+            # Each guardian signer is checked against the student's own guardian links, so the profile is named
+            # (as docusign_sending already requires before sending).
+            raise HTTPException(status_code=422, detail=STUDENT_PROFILE_REQUIRED)
         if SIGNER_GUARDIAN in signer_roles and not [gid for gid in body.guardian_user_ids if gid]:
             raise HTTPException(status_code=422, detail="guardian_user_ids is required for guardian-required document requests")
         guard_workflow = _document_guard_workflow(template["document_type"])
@@ -491,6 +548,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 request=request,
                 user=user,
             )
+            if SIGNER_GUARDIAN in signer_roles:
+                await _require_each_guardian_verified(
+                    workflow=guard_workflow, student=student, guardian_user_ids=body.guardian_user_ids,
+                    subject_user_id=body.subject_user_id, scope_reference=guard_scope, policy_version=guard_policy,
+                    expected_state_token=body.guardian_state_token, request=request, user=user)
         else:
             gate = None
         required_signer_user_ids = _required_signer_ids(signer_roles, body)
