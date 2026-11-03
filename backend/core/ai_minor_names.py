@@ -225,40 +225,39 @@ async def barn_minor_names(db, reader, max_riders=None):
 
 
 # Every other record that names a rider (lead, 3 Nov 2026): the student profile, the rider's own account and its
-# rider profile, and the name a guardian typed on their minor-rider intake. Some of these are typed by riders and
-# guardians rather than staff, so only name-shaped words are taken from them (a capital, two or more letters, no
-# digits, not an ordinary word such as "the", "kid" or "age"), and never one of the barn's horse names: "Emma (age
-# 13)" adds "Emma", "the kid" adds nothing, a nickname "Biscuit" is left alone when a horse is called Biscuit.
+# rider profile, and the name a guardian typed on their minor-rider intake. Riders and guardians type some of these,
+# so each value is split as a name is split (the redactor's separators, after NFC) and only its name parts are kept:
+# no lone letter outside scripts written without spaces, no part with a digit, no ordinary word ("the", "kid", "age", "beginner", "Jr"), and no word of the barn's horse
+# names. "Emma (age 13)" keeps "Emma"; "the kid" keeps nothing; "pip" stays (case is not a test); a nickname that is
+# also a horse's name is left alone. What is kept then goes through the redactor exactly like the rider's own names.
 _NAME_FIELDS = ("display_name", "full_name", "preferred_name", "name", "first_name", "nickname")
 _ACCOUNT_LINKS = ("linked_user_id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")
 _NOT_NAMES = frozenset("""the a an and or of to in on at for with by from my our his her their your its this that
-age aged yrs years year old kid kids child children son daughter boy girl junior senior rider riders student horse
-pony beginner novice intermediate advanced level lesson lessons group class team mr mrs ms miss dr sir madam
-mum mom dad mother father parent guardian family""".split())
-_WORD = re.compile(r"[^\W\d_]+(?:['’.-][^\W\d_]+)*")
+age aged yrs years year old kid kids child children son daughter boy girl junior senior jr sr ii iii iv rider riders
+student horse pony beginner novice intermediate advanced level lesson lessons group class team mr mrs ms miss dr sir
+madam mum mom dad mother father parent guardian family""".split())
 
 
-def _name_words(value):
-    """The name-shaped words of a typed name."""
+def _parts(value):
+    return [p for p in re.split(_SEPARATORS, unicodedata.normalize("NFC", value)) if p]
+
+
+def _typed_name(value, blocked):
+    """The name parts of a typed value, as one name for the redactor, or None."""
     if not isinstance(value, str):
-        return set()
-    words = set()
-    for word in _WORD.findall(value):
-        cased = word[0].isupper() or word[0].islower()
-        if cased and (not word[0].isupper() or len(word) < 2):
-            continue  # a lower-case or one-letter word is not taken as a name
-        if plain(word).lower() in _NOT_NAMES:
-            continue
-        words.add(word)
-    return words
+        return None
+    kept = [p for p in _parts(value)
+            if (_letters(p) >= 2 or NO_SPACE.search(plain(p)))  # not a lone Latin initial ("G", the "s" of "Tommy's")
+            and not any(c.isdigit() for c in p) and plain(p).lower() not in _NOT_NAMES and plain(p).lower() not in blocked]
+    return " ".join(kept) or None
 
 
-def _names_in(row, fields=_NAME_FIELDS):
-    return {w for f in fields for w in _name_words(row.get(f))}
+def _values(row, fields=_NAME_FIELDS):
+    return {row[f] for f in fields if isinstance(row.get(f), str) and row[f].strip()}
 
 
 async def _other_names(db, reader, minors):
-    """{student profile id: name words} for the young riders' linked records, all read through this barn's student
+    """{student profile id: names} for the young riders' linked records, all read through this barn's student
     profiles. Nothing is read when no rider links one."""
     from core.tenancy import barn_filter
     wanted = sorted({r["student_profile_id"] for r in minors if r.get("student_profile_id")})
@@ -267,8 +266,8 @@ async def _other_names(db, reader, minors):
     students = await db.student_profiles.find(
         barn_filter(reader, {"id": {"$in": wanted}}),
         {"_id": 0, "id": 1, **{f: 1 for f in (*_NAME_FIELDS, *_ACCOUNT_LINKS)}}).to_list(None)
-    names = {s["id"]: _names_in(s) for s in students}
-    sids = sorted(names)
+    raw = {s["id"]: _values(s) for s in students}
+    sids = sorted(raw)
     if not sids:
         return {}
     accounts = {}  # account id -> the student profiles it is
@@ -282,11 +281,11 @@ async def _other_names(db, reader, minors):
     if accounts:
         for user in await db.users.find({"id": {"$in": sorted(accounts)}}, user_fields).to_list(None):
             for sid in accounts[user["id"]]:
-                names[sid] |= _names_in(user)
+                raw[sid] |= _values(user)
         for profile in await db.rider_profiles.find({"user_id": {"$in": sorted(accounts)}},
                                                     {"_id": 0, "user_id": 1, "preferred_name": 1, "full_name": 1}).to_list(None):
             for sid in accounts[profile["user_id"]]:
-                names[sid] |= _names_in(profile, ("preferred_name", "full_name"))
+                raw[sid] |= _values(profile, ("preferred_name", "full_name"))
     guardians = {}
     links = await db.guardian_links.find(barn_filter(reader, {"student_profile_id": {"$in": sids}, "status": {"$ne": "revoked"}}),
                                          {"_id": 0, "guardian_user_id": 1, "student_profile_id": 1}).to_list(None)
@@ -298,13 +297,16 @@ async def _other_names(db, reader, minors):
                                                                   {"_id": 0, "guardian_user_id": 1,
                                                                    "minor_display_name": 1}).to_list(None):
             for sid in guardians[intake["guardian_user_id"]]:
-                names[sid] |= _names_in(intake, ("minor_display_name",))
-    if any(names.values()):
-        horses = await db.horses.find(barn_filter(reader, {}), {"_id": 0, "name": 1, "barn_name": 1}).to_list(None)
-        horse_words = {plain(w).lower() for h in horses for f in ("name", "barn_name")
-                       for w in _WORD.findall(h.get(f) or "")}
-        for sid in names:
-            names[sid] = {w for w in names[sid] if plain(w).lower() not in horse_words}
+                raw[sid] |= _values(intake, ("minor_display_name",))
+    blocked = set()
+    if any(raw.values()):
+        for horse in await db.horses.find(barn_filter(reader, {}), {"_id": 0, "name": 1, "barn_name": 1}).to_list(None):
+            for field in ("name", "barn_name"):
+                if isinstance(horse.get(field), str):
+                    blocked |= {plain(p).lower() for p in _parts(horse[field])}
+    names = {}
+    for sid, values in raw.items():
+        names[sid] = {name for name in (_typed_name(v, blocked) for v in values) if name}
     return names
 
 

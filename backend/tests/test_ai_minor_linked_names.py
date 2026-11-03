@@ -90,16 +90,16 @@ def test_every_name_on_a_young_riders_linked_records_is_withheld():
     minors = asyncio.run(barn_minor_names(db, READER))
     assert [m["id"] for m in minors] == ["r-young"]
     # A lone initial ("G.") is not taken as a name: it would withhold the letter everywhere.
-    assert minors[0]["other_names"] == ["Flip", "Grant", "Philippa", "Pip", "Pippa"]
+    assert minors[0]["other_names"] == ["Flip", "Philippa", "Pip", "Pippa Grant"]
     clean = redactor(minors)
     said = "Pip rode; Pippa Grant and Flip watched; Philippa G. signed; Dee and Dana Adult stayed."
-    assert clean(said) == (f"{THE_RIDER} rode; {THE_RIDER} {THE_RIDER} and {THE_RIDER} watched; "
+    assert clean(said) == (f"{THE_RIDER} rode; {THE_RIDER} and {THE_RIDER} watched; "
                            f"{THE_RIDER} G. signed; Dee and Dana Adult stayed.")
 
 
 def test_an_adult_riders_linked_names_are_not_withheld():
-    names = {n for ns in other_names(linked_barn()).values() for n in ns}
-    assert not names & {"Dana", "Adult", "Dee"}
+    names = " ".join(n for ns in other_names(linked_barn()).values() for n in ns)
+    assert not {"Dana", "Adult", "Dee"} & set(names.split())
 
 
 @pytest.mark.parametrize("typed,kept", [
@@ -107,15 +107,17 @@ def test_an_adult_riders_linked_names_are_not_withheld():
     ("Emma - beginner", ["Emma"]),
     ("the kid", []),
     ("our daughter Ava", ["Ava"]),
-    ("O'Brien-Smith Jr", ["Jr", "O'Brien-Smith"]),
-    ("花子", ["花子"]),  # a script without capitals still counts
+    ("O'Brien-Smith Jr", ["Brien Smith"]),  # split as the redactor splits; the lone "O" and the suffix are not names
+    ("pip", ["pip"]),  # case is not a test: a name typed in lower case is still withheld
+    ("花子", ["花子"]),
+    ("प्रिया", ["प्रिया"]),  # vowel signs stay with their letters
 ])
 def test_a_typed_name_adds_only_name_shaped_words(typed, kept):
     db = linked_barn()
     db.guardian_minor_rider_profiles.rows[0]["minor_display_name"] = typed
     db.rider_profiles.rows[0]["preferred_name"] = ""
     names = other_names(db)["r-young"]
-    assert sorted(set(names) - {"Grant", "Philippa", "Pippa"}) == kept
+    assert sorted(set(names) - {"Philippa", "Pippa Grant"}) == kept
 
 
 def test_ordinary_words_numbers_and_a_horse_named_like_the_nickname_are_left_alone():
@@ -141,10 +143,12 @@ def test_another_barns_profile_and_a_revoked_link_add_nothing():
     db.riders.rows.append({"id": "r-stray", "barn_id": "b1", "full_name": "Kit Lane", "student_profile_id": "s-other"})
     db.student_profiles.rows.append({"id": "s-other", "barn_id": "b2", "display_name": "Foreign Name"})
     db.guardian_links.rows.append({"guardian_user_id": "g2", "student_profile_id": "s-other", "barn_id": "b2", "status": "active"})
+    db.guardian_links.rows.append({"guardian_user_id": "g3", "student_profile_id": "s1", "barn_id": "b2", "status": "active"})
+    db.guardian_minor_rider_profiles.rows.append({"guardian_user_id": "g3", "minor_display_name": "Elsewhere"})
     db.guardian_links.rows[0]["status"] = "revoked"
     names = other_names(db)
     assert names["r-stray"] == []
-    assert "Flip" not in names["r-young"]
+    assert "Flip" not in names["r-young"] and "Elsewhere" not in names["r-young"]  # revoked; another barn's link
 
 
 def test_an_account_linked_from_its_own_side_or_an_older_field_is_read_too():
@@ -156,8 +160,8 @@ def test_an_account_linked_from_its_own_side_or_an_older_field_is_read_too():
     db.student_profiles.rows.append({"id": "s4", "barn_id": "b1", "display_name": "Lee", "student_user_id": "u-legacy"})
     db.users.rows.append({"id": "u-legacy", "full_name": "Leeann Park"})
     names = other_names(db)
-    assert {"Pippa", "Pip"} <= set(names["r-young"])
-    assert "Leeann" in names["r-legacy"]
+    assert {"Pippa Grant", "Pip"} <= set(names["r-young"])
+    assert "Leeann Park" in names["r-legacy"]
 
 
 def test_no_linked_record_means_nothing_else_is_read():
