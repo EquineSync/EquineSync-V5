@@ -1,8 +1,10 @@
 """FF-15-R002: lesson booking requests in approval mode, and extra-lesson requests.
 
-Behind ``TRAINING_FEATURES=lessons``. Every request is only a request: nothing here writes
-a lesson. The trainer approves one by booking the lesson through the existing lesson
-route (``POST /lessons``, with its guardian, safety-stop and record checks) and linking it.
+Behind ``TRAINING_FEATURES=lessons``. A request is only a request until the trainer approves
+it. Approving books the lesson for it (FF-15-R010 slice 3b) by the path ``POST /lessons``
+takes, with its guardian, safety-stop and record checks (core/lesson_booking_writer.py),
+and the request settles in the same transaction as the lesson insert: a request that
+changed, was withdrawn or was answered meanwhile leaves no lesson.
 
 * **For an opening's date** (core/lesson_openings.py): the rider must be in the opening's
   audience and the date one the opening runs. A blackout date, a date another rider's
@@ -31,7 +33,8 @@ from core.tenancy import barn_filter, resolve_barn_id
 REQUESTS = "lesson_booking_requests"
 PENDING, APPROVED, DECLINED, WITHDRAWN = "pending", "approved", "declined", "withdrawn"
 NOTE_LIMIT = 500
-APPROVE_TOLERANCE = timedelta(minutes=1)
+# What the approver adds to the lesson an approval books; the rider, trainer, time and length are the request's.
+LESSON_FIELDS = ("horse_id", "focus", "notes", "student_profile_id", "guardian_guard_scope_reference", "guardian_state_token")
 AHEAD_MAX = timedelta(days=365)
 
 
@@ -201,19 +204,24 @@ async def withdraw(db, user, booking_request_id: str, body: Dict[str, Any]) -> D
     return await _settle(db, user, row, body, request_id, body_hash, {"status": WITHDRAWN}, staff=False)
 
 
-async def _settle(db, user, row, body, request_id, body_hash, sets, *, staff: bool) -> Dict[str, Any]:
+def _still_pending(row, body, *, staff: bool) -> None:
     te = _te()
     if te._version(body) != row["version"]:
         raise te._changed("request_changed", "This request changed. Review it again.", _view(row, staff=staff))
     if row["status"] != PENDING:
         raise te._changed("request_settled", "This request has already been answered or withdrawn.", _view(row, staff=staff))
+
+
+async def _settle(db, user, row, body, request_id, body_hash, sets, *, staff: bool, session=None) -> Dict[str, Any]:
+    te = _te()
+    _still_pending(row, body, staff=staff)
     result = await db[REQUESTS].update_one(
         {"id": row["id"], "barn_id": row["barn_id"], "version": row["version"], "status": PENDING},
         {"$set": {**sets, "decided_at": te._now(), "decided_by_user_id": user.get("id")}, "$inc": {"version": 1},
-         "$push": te._push_log(te._log_entry(request_id, sets["status"], user, body_hash))})
+         "$push": te._push_log(te._log_entry(request_id, sets["status"], user, body_hash))}, session=session)
     if result.modified_count != 1:
         raise te._changed("request_changed", "This request changed. Review it again.")
-    return _view(await db[REQUESTS].find_one({"id": row["id"], "barn_id": row["barn_id"]}, {"_id": 0}), staff=staff)
+    return _view(await db[REQUESTS].find_one({"id": row["id"], "barn_id": row["barn_id"]}, {"_id": 0}, session=session), staff=staff)
 
 
 def _require_trainer_or_management(user, row=None) -> None:
@@ -240,13 +248,10 @@ async def staff_list(db, user, status: str = PENDING) -> Dict[str, Any]:
     return {"requests": [_view(r, staff=True) for r in rows]}
 
 
-async def _linked(db, barn_id: str, lesson_id: str):
-    return await db[REQUESTS].find_one({"barn_id": barn_id, "lesson_id": lesson_id, "status": APPROVED}, {"_id": 0, "id": 1})
+async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, request=None, operations_router=None) -> Dict[str, Any]:
+    """Approve by booking the lesson for it, in one transaction with the request settling; or decline with a reason.
 
-
-async def decide(db, user, booking_request_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    """Approve by linking the lesson booked for it, or decline with a reason."""
-    from core import barn_clock
+    A retry with the same request_id answers the request as it stands (with the lesson it booked)."""
     te = _te()
     row = await _request(db, user, booking_request_id)
     _require_trainer_or_management(user, row)
@@ -260,24 +265,25 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any]) -> Dic
         return await _settle(db, user, row, body, request_id, body_hash, {"status": DECLINED, "decision_reason": reason}, staff=True)
     if decision != "approve":
         raise HTTPException(422, 'decision must be "approve" or "decline".')
-    lesson_id = body.get("lesson_id")
-    if not isinstance(lesson_id, str) or not lesson_id:
-        raise HTTPException(422, "Approving needs the lesson booked for this request (lesson_id): book it through the lesson page first.")
-    lesson = await db.lessons.find_one(barn_filter(user, {"id": lesson_id}), {"_id": 0})
-    zone = await barn_clock.barn_zone(db, row["barn_id"])
-    wanted = _instant(row["start_time"], zone)
-    booked = _instant((lesson or {}).get("start_time"), zone)
-    if (not lesson or lesson.get("deleted_at") or lesson.get("cancelled") or lesson.get("status") == "cancelled"
-            or (lesson.get("substitute_rider_id") or lesson.get("rider_id")) != row["rider_id"]
-            or (lesson.get("substitute_trainer_id") or lesson.get("trainer_id")) != row["trainer_user_id"]
-            or not booked or abs(booked - wanted) > APPROVE_TOLERANCE
-            or (lesson.get("duration_min") if type(lesson.get("duration_min")) is int else 60) != row["duration_min"]):
-        raise te._changed("lesson_mismatch", "That lesson is not this rider's, with this trainer, at the requested time.")
-    if await _linked(db, row["barn_id"], lesson_id):
-        raise te._changed("lesson_already_linked", "That lesson already answers another request.")
-    from pymongo.errors import DuplicateKeyError
+    if "lesson_id" in body:
+        raise HTTPException(422, "Approving books the lesson for this request: send its details (lesson), not a lesson_id.")
+    lesson = body.get("lesson", {})
+    if not isinstance(lesson, dict) or set(lesson) - set(LESSON_FIELDS):
+        raise HTTPException(422, f"lesson may carry only {', '.join(LESSON_FIELDS)}; the rest is the request's.")
+    _still_pending(row, body, staff=True)  # before the lesson checks run; the settle compares again in the transaction
+    from core import lesson_openings as lo
+    trainer = await db.users.find_one({"id": row["trainer_user_id"], "barn_id": row["barn_id"], "role": "trainer"},
+                                      {"_id": 0, "id": 1, "account_status": 1, "status": 1, "disabled": 1})
+    if not lo._active_person(trainer):  # as when it was asked: never a lesson with a trainer who has left
+        raise te._changed("trainer_unavailable", "The requested trainer is no longer current in this barn. Decline it with a reason.")
     await _indexes(db)
-    try:
-        return await _settle(db, user, row, body, request_id, body_hash, {"status": APPROVED, "lesson_id": lesson_id}, staff=True)
-    except DuplicateKeyError:  # a racing approval linked the same lesson first
-        raise te._changed("lesson_already_linked", "That lesson already answers another request.") from None
+    from core import lesson_booking_writer
+    fields = {**lesson, "rider_id": row["rider_id"], "trainer_id": row["trainer_user_id"],
+              "start_time": row["start_time"], "duration_min": row["duration_min"]}
+
+    async def settle(session, booked):
+        return await _settle(db, user, row, body, request_id, body_hash, {"status": APPROVED, "lesson_id": booked["id"]},
+                             staff=True, session=session)
+
+    _, view = await lesson_booking_writer.book(operations_router, fields, request, user, settle)
+    return view

@@ -824,8 +824,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(409, "Safety Stop blocks lesson/training participation")
         await insert_quick_record(db,"lessons",doc,session=session)
 
-    async def _insert_lesson_fenced(user, doc):
-        """A lesson insert in its own snapshot transaction (_insert_lesson_in_session)."""
+    async def _insert_lesson_fenced(user, doc, also=None):
+        """A lesson insert in its own snapshot transaction (_insert_lesson_in_session). ``also(session, doc)``, when
+        given, is the caller's own write in that same transaction (an approved lesson request settling, slice 3b): a
+        refusal there leaves no lesson. Returns what ``also`` returns."""
         from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
@@ -842,15 +844,38 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
             async def apply(session):
                 await _insert_lesson_in_session(user, doc, session)
+                return await also(session, doc) if also else None
 
             async with await db.client.start_session() as session:
-                await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
-                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+                return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                                      write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
         except PyMongoError:
             raise HTTPException(503, "Lesson not confirmed. Refresh the lessons list before booking it again.") from None
 
+    async def _book_lesson(fields: Dict[str, Any], request: Request, user, also):
+        """FF-15-R010 slice 3b: book a lesson from ``fields`` (a POST /lessons body) on create_lesson's own checks and
+        fenced insert, with ``also(session, doc)`` committed in the same transaction. The one path an approved lesson
+        request books by (core/lesson_booking_writer.py)."""
+        from pydantic import ValidationError
+        try:
+            body = LessonIn(**fields)
+        except ValidationError as error:
+            raise HTTPException(422, error.errors(include_url=False, include_context=False)) from None
+        doc = await _prepare_lesson(body, request, user)
+        return clean(doc), await _insert_lesson_fenced(user, doc, also=also)
+
+    from core import lesson_booking_writer
+    lesson_booking_writer.attach(router, _book_lesson)
+
     @router.post("/lessons", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_lesson(body: LessonIn, request: Request, user=Depends(get_current_user)):
+        doc = await _prepare_lesson(body, request, user)
+        await _insert_lesson_fenced(user, doc)
+        return clean(doc)
+
+    async def _prepare_lesson(body: LessonIn, request: Request, user) -> Dict[str, Any]:
+        """create_lesson's checks: the rider and horse records, safety stops, the trainer, and the guardian gate.
+        Returns the lesson to insert; nothing is written here."""
         doc = body.model_dump()
         # Best-effort name resolution so list views render without an extra
         # lookup hop. Missing references are tolerated (operationally a
@@ -906,8 +931,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["guardian_guard_scope_reference"] = guard_scope
         doc["guardian_guard_policy_version"] = "lesson-ready-v1"
         doc["guardian_guard_state_token"] = gate.get("state_token")
-        await _insert_lesson_fenced(user, doc)
-        return clean(doc)
+        return doc
 
     @router.post("/lessons/{lesson_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def cancel_lesson(lesson_id: str, body: LessonCancelIn, user=Depends(get_current_user)):
