@@ -331,3 +331,50 @@ def test_a_minor_account_link_is_told_through_their_guardian_only_where_it_count
     edit(client, "mgr_m", turnout_group="mares")
     told = {u: notices(db, u, "turnout.changed_by_facility") for u in ("parent_p", "mgr_m", "groom_g", "trainer_t")}
     assert told == {"parent_p": 0, "mgr_m": 1, "groom_g": 0, "trainer_t": 0}   # minor link on an adult record: guardian
+
+
+# --- what the request UI reads (C72 follow-up a) ---
+
+def test_the_horse_panel_says_what_each_person_may_ask_and_do(client, db, on):
+    panel = lambda u: client.get(f"{ROOT}/horses/h_ace/turnout", headers=h(u))
+    assert client.get(f"{ROOT}/capabilities", headers=h("owner_o")).json()["turnout_requests"] is True
+    owner = panel("owner_o").json()
+    assert [f["field"] for f in owner["may_ask"]] == ["turnout_schedule"]
+    assert owner["can_set_authority"] is True and owner["authority"]["granted"] is True
+    assert owner["turnout"]["turnout_group"] == "geldings"
+    assert panel("groom_g").status_code == 403 and panel("trainer_t").status_code == 403   # no grounds yet
+    grant_trainer(client)
+    trainer = panel("trainer_t").json()
+    assert [f["field"] for f in trainer["may_ask"]] == ["turnout_group", "stall", "turnout_schedule"]
+    assert trainer["authority"] is None and trainer["can_set_authority"] is False
+    req = ask(client).json()
+    rows = lambda u: {r["id"]: r for r in panel(u).json()["requests"]}
+    assert (rows("trainer_t")[req["id"]]["can_withdraw"], rows("trainer_t")[req["id"]]["can_decide"]) == (True, False)
+    assert rows("owner_o")[req["id"]]["can_decide"] is True and rows("owner_o")[req["id"]]["field_label"] == "Turnout time"
+    manager = panel("mgr_m").json()
+    assert manager["can_set_authority"] is False and manager["authority"]["granted"] is True
+    assert manager["requests"][0]["can_decide"] is True                                  # under standing authority
+
+
+def test_the_inbox_lists_what_to_decide_and_ones_own_pending(client, db, on):
+    grant_trainer(client)
+    trainers = ask(client).json()
+    owners = ask(client, user="owner_o", value="day", request_id="req-00000077").json()
+    box = lambda u: client.get(f"{ROOT}/turnout-requests", headers=h(u)).json()
+    assert [r["id"] for r in box("owner_o")["to_decide"]] == [trainers["id"]]
+    assert [r["id"] for r in box("owner_o")["mine"]] == [owners["id"]]
+    assert sorted(r["id"] for r in box("mgr_m")["to_decide"]) == sorted([trainers["id"], owners["id"]])
+    assert box("trainer_t") == {"to_decide": [], "mine": [box("trainer_t")["mine"][0]], "truncated": False}
+    assert box("groom_g")["to_decide"] == [] and box("groom_g")["mine"] == []
+    decide(client, trainers)
+    assert box("owner_o")["to_decide"] == []
+
+
+def test_turnout_notices_open_the_right_page(client, db, on):
+    grant_trainer(client)
+    req = ask(client).json()
+    assert db.notifications.find_one({"user_id": "owner_o", "event_type": "turnout.request"})["link"] == "/turnout-requests"
+    decide(client, req)
+    assert db.notifications.find_one({"user_id": "trainer_t", "event_type": "turnout.request_approved"})["link"] == "/horses/h_ace"
+    edit(client, "mgr_m", turnout_group="mares")
+    assert db.notifications.find_one({"user_id": "owner_o", "event_type": "turnout.changed_by_facility"})["link"] == "/horses/h_ace"

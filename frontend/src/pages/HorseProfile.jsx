@@ -24,6 +24,7 @@ import { useAuth } from "../context/AuthContext";
 import { ROLE_GROUPS } from "../lib/permissions";
 import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
 import LifeEventsPanel from "../components/LifeEventsPanel";
+import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 
 const BASE_TABS = ["Overview", "Care Ledger", "Timeline", "Feed", "Training", "Health", "Injuries", "Medications", "Wellness", "Billing", "Owner"];
 
@@ -158,6 +159,8 @@ function HorseProfileBody({id,user}) {
         <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-equine-black to-transparent rounded-l-lg md:hidden" />
       </div>
 
+      {/* C72: turnout change requests and the owner's standing care authority (renders nothing when switched off). */}
+      {tab === "Overview" && <TurnoutRequestsPanel key={id} horseId={horse.id || id} />}
       {tab === "Overview" && <TackSetupsCard horseId={horse.id || id} />}
       {tab === "Overview" && <EquipmentComparisonCard horseId={horse.id || id} />}
       {tab === "Overview" && <TrainerTackCard horseId={horse.id || id} />}
