@@ -599,6 +599,32 @@ def test_c73_a_new_owner_is_told_and_those_told_are_not_again(client, db, on):
     assert _sweep(db)["told"] == 1
     assert notices(db, "parent_p", "turnout.facility_authority_default") == 1
     assert notices(db, "owner_o", "turnout.facility_authority_default") == 1
+    assert _sweep(db)["told"] == 0                                                     # nobody new
+
+
+def test_c73_an_unchanged_horse_is_passed_over_without_lookups(client, db, on, monkeypatch):
+    from core import turnout_approvals
+    assert _sweep(db)["told"] == 1
+    calls = []
+    real = turnout_approvals.owner_side_recipients
+
+    async def counted(*a, **k):
+        calls.append(a)
+        return await real(*a, **k)
+    monkeypatch.setattr(turnout_approvals, "owner_side_recipients", counted)
+    assert _sweep(db)["told"] == 0 and calls == []
+
+
+def test_c73_a_notice_not_written_is_tried_again(client, db, on, monkeypatch):
+    from core import turnout_approvals
+    real = turnout_approvals._notify
+
+    async def lost(db_, user_ids, **k):
+        return []
+    monkeypatch.setattr(turnout_approvals, "_notify", lost)
+    assert _sweep(db)["failed"] == 1
+    monkeypatch.setattr(turnout_approvals, "_notify", real)
+    assert _sweep(db)["told"] == 1 and notices(db, "owner_o", "turnout.facility_authority_default") == 1
 
 
 def test_c73_one_bad_horse_does_not_stop_the_sweep(client, db, on):
