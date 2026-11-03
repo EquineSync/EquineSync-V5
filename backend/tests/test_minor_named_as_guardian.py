@@ -106,3 +106,50 @@ def test_the_move_also_covers_a_minor_mains_guardian_gates_cannot_see():
     row = db.messages.rows[-1]
     assert "norec-1" not in (row.get("guardian_user_ids") or []) and "norec-1" not in row["participant_user_ids"]
     assert row["to_user_id"] == "admin-1" and "norec-1" in row["minor_recipient_policy"]["held_from_user_ids"]
+
+
+# ---- With the C47 sender rule (real app, the C47 test world): a minor named only as a guardian is seen by the
+# sender check exactly as one named in the participants, because the move runs first (lead, 3 Nov 2026).
+
+def _groom_names_the_teen(client, *, only_as_guardian):
+    from test_c47_minor_sender_policy import _h as c47_h
+    body = {"subject": "Pickup", "body": "Boots in the tack room", "to_user_id": "c47_parent", "student_profile_id": "stu_teen",
+            "visibility": "staff_only"}
+    if only_as_guardian:
+        body.update(participant_user_ids=["c47_parent"], guardian_user_ids=["c47_teen"])
+    else:
+        body.update(participant_user_ids=["c47_parent", "c47_teen"])
+    return client.post("/api/messages", headers=c47_h("c47_groom"), json=body)
+
+
+def _stored(db):
+    row = db.messages.find_one({}, {"_id": 0, "to_user_id": 1, "participant_user_ids": 1, "guardian_user_ids": 1})
+    return row and {k: sorted(v) if isinstance(v, list) else v for k, v in row.items()}
+
+
+def test_with_c47_on_a_minor_named_only_as_a_guardian_is_refused_exactly_as_one_named_directly(client, isolated_app_database, monkeypatch):
+    from test_c47_minor_sender_policy import _seed as c47_seed
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    db = isolated_app_database
+    c47_seed(db, client)
+    listed = _groom_names_the_teen(client, only_as_guardian=True)
+    named = _groom_names_the_teen(client, only_as_guardian=False)
+    assert listed.status_code == named.status_code == 403, (listed.text, named.text)
+    assert listed.json() == named.json() and listed.json()["detail"]["code"] == "MINOR_MESSAGING_NOT_PERMITTED"
+    assert db.messages.count_documents({}) == 0
+    assert db.audit_log.count_documents({"action": "minor_communication.sender_not_permitted"}) == 2
+
+
+def test_with_c47_off_a_minor_named_only_as_a_guardian_is_treated_exactly_as_one_named_directly(client, isolated_app_database, monkeypatch):
+    from test_c47_minor_sender_policy import _seed as c47_seed
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    db = isolated_app_database
+    c47_seed(db, client)
+    listed = _groom_names_the_teen(client, only_as_guardian=True)
+    assert listed.status_code == 200, listed.text
+    as_listed = _stored(db)
+    db.messages.delete_many({})
+    named = _groom_names_the_teen(client, only_as_guardian=False)
+    assert named.status_code == 200, named.text
+    assert as_listed == _stored(db) and "c47_teen" in as_listed["participant_user_ids"]
+    assert "c47_teen" not in (as_listed.get("guardian_user_ids") or [])
