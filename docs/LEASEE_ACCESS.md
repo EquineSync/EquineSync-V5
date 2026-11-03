@@ -39,6 +39,22 @@ These terms are a record, not a rule. Access still starts when the grant is issu
 
 The full lease grant path comes later (founder, 31 Oct 2026): the grant goes active when the lease agreement's DocuSign envelope completes, or when management marks an uploaded signed copy in effect, and the fixed uses list is enforced.
 
+## Activation by signed agreement (FF-07-R002, `HLC_FEATURES=lease_agreement_activation`)
+
+With the switch on, a new lessee grant awaits its agreement:
+
+- **Awaiting.** It is stored `pending` with `awaiting_agreement: true`, even when the lessee has an account.
+  - It gives nothing: access is decided only from active grants.
+  - Every check that treats a pending grant as open still does, including offboarding, account end and transfer holds.
+  - The lessee is told the lease starts when the agreement is signed.
+- **Signed paper copy.** Barn management (admin or manager) uploads the copy: `POST /horses/{id}/leasee-grants/{gid}/signed-copy`, then `…/signed-copy/{copy_id}/confirm`.
+  - The upload is store-verified, with the same plumbing as horse documents, and held in `lease_agreement_copies`.
+  - Confirming marks the agreement in effect (`core/leasee_grants.mark_agreement_in_effect`). The lease starts at once if the lessee has an account, otherwise when they join.
+  - The write is compare-and-set on the awaiting state: a repeated confirm changes nothing, and a lease revoked meanwhile is never started.
+  - The grant records `agreement` (`kind`, `in_effect_at`, the copy's id, who marked it). The owner, the lessee and management read the copy through a 15-minute signed link (`GET …/signed-copy`).
+- **DocuSign.** Activation from a completed envelope is the next slice. It needs a lease document type on the FF-30 send path behind `docusign_send`.
+- **Switch off.** Grants start exactly as before.
+
 ## In the app
 
 `frontend/src/components/LeaseeGrantsPanel.jsx` is the one panel behind every surface: the owner's horse view (`/owner/horses/{id}`, a "Leasee access" section under the passport transfer panel), the staff horse profile (`/horses/{id}`, a "Leasee access" tab for admins, managers, and trainers), and the owner portal (a "Leasee access" card listing the horses the signed-in person follows as a lessee). The panel grants by email or user id with an optional end date and note, lists live grants with a history toggle and an ended-access list, offers revoke and a lease-terms editor to the owner and oversight roles for any grant and to a trainer for the grants they issued, shows each grant's recorded terms (the lessee's card shows theirs), and hides itself when the backend says the viewer may not see grants. The backend enforces every rule; the panel only reflects it.

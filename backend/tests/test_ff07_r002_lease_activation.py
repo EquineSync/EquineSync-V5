@@ -1,0 +1,156 @@
+"""FF-07-R002: a lease starts when its agreement is signed (founder, 31 Oct 2026).
+
+With ``HLC_FEATURES=lease_agreement_activation``:
+- a new lessee grant awaits its agreement: it stays pending and gives nothing, even when the lessee has an account;
+- barn management uploads a signed paper copy and confirming it marks the agreement in effect: the lease starts,
+  once (a repeated confirm changes nothing; a revoked lease is never revived);
+- a lease to an email with no account learns its lessee at signup but still waits for the agreement;
+- the owner, the lessee and management read the signed copy through a short-lived link.
+Off (the default), grants start exactly as before.
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+from typing import List
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+for p in (BACKEND, BACKEND / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import test_leasee_grants as fd08t  # noqa: E402
+from core import hlc_features  # noqa: E402
+from core import leasee_grants as lg  # noqa: E402
+from storage import UploadIntent  # noqa: E402
+
+_quiet_audit = fd08t._quiet_audit
+OWNER, MANAGER, LESSEE, GROOM = fd08t.OWNER, fd08t.MANAGER, fd08t.LESSEE, fd08t.GROOM
+
+
+class _Storage:
+    def __init__(self):
+        self.puts: List[str] = []
+        self.reads: List[str] = []
+
+    def name(self):
+        return "stub"
+
+    def prepare_upload(self, *, key, mime, byte_size, ttl_minutes=15, **kwargs):
+        self.puts.append(key)
+        return UploadIntent(media_id="m1", upload_url=f"https://r2.example/put/{key}", upload_method="PUT",
+                            public_url=None, storage_key=key, expires_at="2026-11-03T13:00")
+
+    def prepare_read(self, *, key, ttl_minutes=15):
+        self.reads.append(key)
+        return f"https://r2.example/get/{key}?sig=short-lived"
+
+
+@pytest.fixture
+def storage(monkeypatch):
+    stub = _Storage()
+    monkeypatch.setattr("core.lease_agreements.get_provider", lambda: stub)
+    return stub
+
+
+@pytest.fixture
+def agreement_on(monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.LEASE_AGREEMENT_ACTIVATION)
+
+
+def _lessees(db):
+    return fd08t._horse(db).get(lg.HORSE_FIELD) or []
+
+
+def _signed_copy(db, by, grant_id):
+    client = fd08t._client(db, by)
+    intent = client.post(f"/api/horses/h-bella/leasee-grants/{grant_id}/signed-copy",
+                         json={"filename": "lease.pdf", "mime_type": "application/pdf", "byte_size": 2048})
+    if intent.status_code != 200:
+        return intent
+    copy_id = intent.json()["copy"]["id"]
+    return client.post(f"/api/horses/h-bella/leasee-grants/{grant_id}/signed-copy/{copy_id}/confirm",
+                       json={"byte_size": 2048})
+
+
+def test_switch_off_a_grant_starts_at_once_as_before(monkeypatch):
+    monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
+    db = fd08t._db()
+    grant = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]
+    assert grant["status"] == "active" and grant["awaiting_agreement"] is False and grant["agreement"] is None
+    assert "lessee-1" in _lessees(db)
+
+
+def test_a_new_lease_awaits_its_agreement_and_gives_nothing(agreement_on):
+    db = fd08t._db()
+    grant = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]
+    assert grant["status"] == "pending" and grant["awaiting_agreement"] is True
+    assert "lessee-1" not in _lessees(db)
+    notice = next(n for n in db.notifications.rows if n.get("user_id") == "lessee-1")
+    assert "starts when the lease agreement is signed" in (notice.get("summary") or notice.get("body") or "")
+    again = fd08t._grant(db, OWNER, user_id="lessee-1")
+    assert again.status_code == 409 and "awaiting its signed agreement" in again.json()["detail"]
+
+
+def test_management_marks_a_signed_copy_in_effect_once_and_the_lease_starts(agreement_on, storage):
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    assert _signed_copy(db, OWNER, gid).status_code == 403          # the owner grants; management marks it signed
+    assert _signed_copy(db, GROOM, gid).status_code == 403
+    done = _signed_copy(db, MANAGER, gid)
+    assert done.status_code == 200, done.text
+    grant = done.json()["grant"]
+    assert grant["status"] == "active" and grant["awaiting_agreement"] is False
+    assert grant["agreement"]["kind"] == "signed_copy" and grant["agreement"]["marked_by_user_id"] == "mgr-1"
+    assert "lessee-1" in _lessees(db)
+    copy_id = grant["agreement"]["document_id"]
+    repeat = fd08t._client(db, MANAGER).post(
+        f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy/{copy_id}/confirm", json={})
+    assert repeat.status_code == 200 and repeat.json()["grant"]["activated_at"] == grant["activated_at"]
+    assert _signed_copy(db, MANAGER, gid).status_code == 409        # nothing left to start
+    for reader in (OWNER, LESSEE, MANAGER):
+        read = fd08t._client(db, reader).get(f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy")
+        assert read.status_code == 200 and read.json()["url"].endswith("sig=short-lived")
+        assert "storage_key" not in read.json()["copy"]
+    assert fd08t._client(db, GROOM).get(f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy").status_code == 403
+
+
+def test_a_revoked_lease_is_never_started_by_its_agreement(agreement_on, storage):
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    intent = fd08t._client(db, MANAGER).post(f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy",
+                                             json={"filename": "lease.pdf", "mime_type": "application/pdf",
+                                                   "byte_size": 2048}).json()
+    fd08t._client(db, OWNER).post(f"/api/horses/h-bella/leasee-grants/{gid}/revoke", json={"reason": "fell through"})
+    late = fd08t._client(db, MANAGER).post(
+        f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy/{intent['copy']['id']}/confirm", json={})
+    assert late.status_code == 409
+    assert fd08t._grant_row(db, gid)["status"] == "revoked" and "lessee-1" not in _lessees(db)
+
+
+def test_a_lease_to_an_email_learns_its_lessee_at_signup_but_waits_for_the_agreement(agreement_on, storage):
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, email="newlee@x.test").json()["grant"]["id"]
+    newcomer = {"id": "lessee-new", "role": "horse_owner", "barn_id": "barn-1", "email": "newlee@x.test"}
+    db.users.rows.append(dict(newcomer))
+    assert asyncio.run(lg.activate_pending_grants(db, newcomer)) == 0
+    row = fd08t._grant_row(db, gid)
+    assert (row["status"], row["grantee_user_id"], row["awaiting_agreement"]) == ("pending", "lessee-new", True)
+    assert "lessee-new" not in _lessees(db)
+    assert _signed_copy(db, MANAGER, gid).json()["grant"]["status"] == "active"
+    assert "lessee-new" in _lessees(db)
+
+
+def test_an_agreement_signed_before_the_lessee_joins_starts_the_lease_at_signup(agreement_on, storage):
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, email="later@x.test").json()["grant"]["id"]
+    signed = _signed_copy(db, MANAGER, gid).json()["grant"]
+    assert (signed["status"], signed["awaiting_agreement"]) == ("pending", False)
+    joiner = {"id": "lessee-later", "role": "horse_owner", "barn_id": "barn-1", "email": "later@x.test"}
+    db.users.rows.append(dict(joiner))
+    assert asyncio.run(lg.activate_pending_grants(db, joiner)) == 1
+    assert fd08t._grant_row(db, gid)["status"] == "active" and "lessee-later" in _lessees(db)
