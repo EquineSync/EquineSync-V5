@@ -284,3 +284,36 @@ def test_another_lessees_rides_never_count_and_the_window_edges(_require_mongo):
         await db[planned_rides.COLLECTION].update_one({"id": passed["id"]}, {"$set": {"start_time": _at(-1)}})
         assert (await _call(db, LESSEE, "POST", f"/horses/h-bella/planned-rides/{passed['id']}/cancel")).json()["ride"]["cancelled_inside_notice"] is True
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_expiry_ends_rides_still_to_come_keeps_a_started_ride_and_no_ride_is_booked_past_the_lease(_require_mongo):
+    async def check(db):
+        lease = await _seed(db)
+        ends = _at(30)
+        await db[lg.COLLECTION].update_one({"id": lease}, {"$set": {"ends_at": ends}})
+        after = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(40)})
+        assert after.status_code == 409 and after.json()["detail"]["code"] == "after_lease_ends"
+        future = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(20)})).json()["ride"]
+        started = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(10)})).json()["ride"]
+        await db[planned_rides.COLLECTION].update_one({"id": started["id"]}, {"$set": {"start_time": _at(-1)}})
+        result = await lg.run_expiry_pass(db, barn_id=BARN, now=datetime.now(timezone.utc) + timedelta(hours=31))
+        assert result["expired"] == 1
+        assert (await db[planned_rides.COLLECTION].find_one({"id": future["id"]}))["status"] == "planned"   # pass ran at +31h
+        await db[planned_rides.COLLECTION].update_one({"id": future["id"]}, {"$set": {"start_time": _at(5)}})
+        assert await planned_rides.end_lease_rides(db, lease_id=lease) == 1
+        assert (await db[planned_rides.COLLECTION].find_one({"id": future["id"]}))["cancelled_reason"] == "lease_ended"
+        assert (await db[planned_rides.COLLECTION].find_one({"id": started["id"]}))["status"] == "planned"   # started: kept
+    run_db(check)
+
+
+def test_a_failure_ending_rides_never_fails_the_revoke(monkeypatch):
+    import asyncio
+    import test_leasee_grants as fd08t
+    async def boom(*args, **kwargs):
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr(planned_rides, "end_lease_rides", boom)
+    db = fd08t._db()
+    gid = fd08t._grant(db, fd08t.OWNER, user_id="lessee-1").json()["grant"]["id"]
+    row = fd08t._grant_row(db, gid)
+    assert asyncio.run(lg.revoke(db, grant_row=row, actor=fd08t.OWNER, reason="ended"))["status"] == "revoked"

@@ -139,6 +139,10 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
     current = now_utc()
     if start <= current:
         raise HTTPException(422, "A planned ride is in the future.")
+    lease_end = grants.parse_iso(lease.get("ends_at"))
+    if lease_end and start >= lease_end:
+        raise HTTPException(409, {"code": "after_lease_ends",
+                                  "message": "That time is after the lease ends; a renewal makes later rides possible."})
     minutes = 60 if duration_min is None else duration_min
     if type(minutes) is not int or not 15 <= minutes <= 480:
         raise HTTPException(422, "duration_min is a whole number of minutes from 15 to 480")
