@@ -155,7 +155,7 @@ async def _current_trainer(db, barn_id: str, trainer_id: Any) -> Dict[str, Any]:
 
 def _view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "horse_id", "trainer_user_id", "trainer_name", "kind", "active",
-                                     "granted_at", "granted_by_user_id", "revoked_at", "revoked_by_user_id")} | {
+                                     "granted_at", "granted_by_user_id", "revoked_at", "revoked_by_user_id", "lapsed")} | {
         "kind_label": KINDS.get(row.get("kind"))}
 
 
@@ -175,7 +175,11 @@ async def list_grants(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> 
             raise HTTPException(403, "Only the horse's owner, barn management or the trainer named sees these.")
         query["trainer_user_id"] = user.get("id")
     rows = await db[GRANTS].find(query, {"_id": 0}).sort([("granted_at", -1), ("id", 1)]).to_list(200)
-    return [_view(r) for r in rows]
+    out = []
+    for r in rows:  # in_force: an active grant counts only while its granter still speaks for the horse
+        in_force = bool(r.get("active")) and await _owner_side(db, {"id": r.get("granted_by_user_id")}, horse, barn_id)
+        out.append({**_view(r), "in_force": in_force})
+    return out
 
 
 async def grant(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dict[str, Any]) -> Dict[str, Any]:

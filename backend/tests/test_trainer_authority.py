@@ -184,6 +184,8 @@ def test_a_grant_lapses_when_its_granter_no_longer_owns_the_horse(client, db, on
     grant(client)
     db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "buyer_b"}})          # sold
     assert _run(db, _turnout) is False
+    listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("buyer_b")).json()["grants"]
+    assert [(g["active"], g["in_force"]) for g in listed] == [(True, False)]               # shown as not counting
     made = grant(client, user="buyer_b")                                               # the new owner grants afresh
     assert made.status_code == 200 and made.json()["replayed"] is False and _run(db, _turnout) is True
     assert db.trainer_horse_grants.count_documents({"horse_id": "h_ace", "active": True}) == 1
