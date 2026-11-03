@@ -45,3 +45,11 @@ def test_with_c72_on_a_blank_rewrite_tells_the_owner_nothing(client, db, monkeyp
     assert db.notifications.count_documents({"event_type": "turnout.changed_by_facility"}) == 0
     assert edit(client, "mgr_m", stall="B4").status_code == 200                        # a real change: the owner hears
     assert db.notifications.count_documents({"event_type": "turnout.changed_by_facility"}) == 1
+
+
+def test_stall_and_turnout_group_are_stored_as_checked(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans,trainer_authority")
+    out = edit(client, "mgr_m", stall="  B4 ", turnout_group="   ").json()
+    assert (out["stall"], out["turnout_group"]) == ("B4", None)
+    assert edit(client, "mgr_m", stall="B4  ").status_code == 200
+    assert db.notifications.count_documents({"event_type": "turnout.changed_by_facility"}) == 1   # padding alone: no change

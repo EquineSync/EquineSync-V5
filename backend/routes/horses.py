@@ -326,6 +326,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         refused = sorted(k for k in updates if k not in allowed)
         if refused:
             raise HTTPException(422, f"These fields cannot be changed here: {', '.join(refused)}")
+        # Stall and turnout group are stored as checked: trimmed, and blank means not set (turnout_plans compares them so).
+        for key in ("stall", "turnout_group"):
+            if isinstance(updates.get(key), str):
+                updates[key] = updates[key].strip() or None
         if "turnout_schedule" in updates:
             if updates["turnout_schedule"] in ("", None):
                 updates["turnout_schedule"] = None
