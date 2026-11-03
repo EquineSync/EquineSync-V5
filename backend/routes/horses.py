@@ -344,9 +344,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # A merge that lands between the read above and this write leaves the merged profile untouched.
         write_scope = {**scope, "lifecycle_state": {"$ne": "merged"}}
         if request_id is None:
-            await horse_profile_writes.legacy_write(db, write_scope, updates)
-            after = await db.horses.find_one(scope, {"_id": 0, "lifecycle_state": 1})
-            _refuse_merged(after or {})   # a merge that landed first: the edit was not written, and says so
+            if not await horse_profile_writes.legacy_write(db, write_scope, updates):
+                _refuse_merged({"lifecycle_state": "merged"})   # a merge landed first: the edit was not written
         else:
             # Once per request id, and only over the values the editor read (no last write wins).
             await horse_profile_writes.guarded_write(db, scope=write_scope, horse_id=horse_id, user=user,
