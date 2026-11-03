@@ -367,3 +367,22 @@ def test_an_adults_ai_weekly_summary_is_unchanged_with_c47_on():
         got = await ai_horse_week.sources(db, {"id": "adult", "barn_id": BARN, **PEOPLE["adult"]}, "h2")
         assert [s["id"] for s in got["sources"] if s["kind"] == "owner_update"] == ["update:u-mgr"]
     _scenario(check)
+
+
+def test_hidden_updates_never_crowd_a_minors_visible_ones_out_of_the_summary():
+    """Review: the rule runs before the summary's cap, so many hidden updates do not push a visible one out, and
+    they are not counted as omitted."""
+    async def check(db, as_):
+        from datetime import datetime, timedelta, timezone
+        from core import ai_horse_week
+        await db.barns.insert_one({"id": BARN, "status": "active", "timezone": "UTC"})
+        now = datetime.now(timezone.utc)
+        base = {"barn_id": BARN, "horse_id": "h1", "body": "x", "kind": "routine", "visibility": "owner_facing", "status": "published"}
+        await db.owner_updates.insert_many(
+            [{**base, "id": f"u-mgr{i}", "author_user_id": "mgr", "author_may_reach_minors": False,
+              "published_at": (now - timedelta(minutes=i + 1)).isoformat()} for i in range(ai_horse_week.CAP + 2)]
+            + [{**base, "id": "u-tr", "author_user_id": "tr", "author_may_reach_minors": True,
+                "published_at": (now - timedelta(hours=3)).isoformat()}])
+        got = await ai_horse_week.sources(db, {"id": "kid", "barn_id": BARN, **PEOPLE["kid"]}, "h1")
+        assert [s["id"] for s in got["sources"] if s["kind"] == "owner_update"] == ["update:u-tr"] and got["omitted"] == 0
+    _scenario(check)
