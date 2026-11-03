@@ -91,3 +91,18 @@ def test_a_minor_sender_listing_themselves_is_only_dropped():
     out = asyncio.run(mc.route_minors_named_as_guardians(
         _db(), actor_user=teen, message={"participant_user_ids": ["trainer-1"], "guardian_user_ids": ["teen-1", "aunt-1"]}))
     assert out["guardian_user_ids"] == ["aunt-1"] and out["participant_user_ids"] == ["trainer-1"]
+
+
+
+
+def test_the_move_also_covers_a_minor_mains_guardian_gates_cannot_see():
+    """Review: a rider account with no age anywhere (no profile, no rider row) is unknown age, so guardian-only
+    (FF-04-R008), but no guardian gate sees it. On main it was stored as a guardian copy and read the message;
+    moved to the participants, the rule holds it and the message reaches only the person addressed."""
+    db = _db()
+    db.users.rows.append({"id": "norec-1", "role": "rider", "barn_id": "barn-1", "full_name": "No record", "account_status": "active"})
+    r = _send(db, to_user_id="admin-1", participant_user_ids=["admin-1"], guardian_user_ids=["norec-1"])
+    assert r.status_code == 200, r.text
+    row = db.messages.rows[-1]
+    assert "norec-1" not in (row.get("guardian_user_ids") or []) and "norec-1" not in row["participant_user_ids"]
+    assert row["to_user_id"] == "admin-1" and "norec-1" in row["minor_recipient_policy"]["held_from_user_ids"]
