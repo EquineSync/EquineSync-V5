@@ -8,6 +8,8 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import {
   enqueueComplete, enqueueSkip, getPendingForTask, reconcileTurnoutForTask, subscribeSyncState,
 } from "./taskSync";
+import { toast } from "sonner";
+import { newlyRefused, useInstructionReviewHold, withoutRefused } from "./instructionReviews";
 
 // Map a sync-queue snapshot to `{ task_id: state }` and the count of synced items.
 const summarizeQueue = (q) => {
@@ -55,6 +57,10 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
     setError(""); setReadError(false); setLoading(false); submissions.current.clear();
   });
   const { capture, requestConfig, locked } = scope;
+  // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off), and the
+  // same client hold Today applies. The server enforces it whatever this says.
+  const reviews = useInstructionReviewHold();
+  const reloadReviews = reviews.reload;
 
   const reload = useCallback(async () => {
     const current = capture(); if (!current()) return;
@@ -92,10 +98,19 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
   // Listen for queue completions and refresh data when something syncs.
   useEffect(() => {
     const seen = new Set();
+    let lastFailed = null;   // the first snapshot sets the baseline
     return subscribeSyncState((q) => {
       if (!capture()()) return;
       const { map, syncedCount } = summarizeQueue(q);
       setQueueState(map);
+      // A record the server just refused (it may be the instruction-review hold) never reads as recorded: its
+      // optimistic state goes, and the reviews are read again so the flag shows.
+      const { failed, taskIds } = newlyRefused(q, lastFailed);
+      lastFailed = failed;
+      if (taskIds.size) {
+        setOptimistic((previous) => withoutRefused(previous, taskIds));
+        reloadReviews();
+      }
       let newlySynced = false;
       if (syncedCount) q.filter(item => item.state === "synced").forEach(item => {
         const id = item.id || `${item.task_id}:${item.action}:${item.syncedAt || ""}`;
@@ -103,7 +118,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
       });
       if (newlySynced) reload();
     });
-  }, [reload, capture]);
+  }, [reload, capture, reloadReviews]);
 
   const decoratedTasks = useMemo(() => {
     return tasks.map((t) => {
@@ -128,7 +143,15 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
       return false;
     } finally { submissions.current.delete(task.id); }
   }, [capture]);
-  const complete = useCallback((task, opts = {}) => submit(task, opts, enqueueComplete, "completed"), [submit]);
+  const { isHeld, message: holdMessage } = reviews;
+  const complete = useCallback((task, opts = {}) => {
+    if (isHeld(task, opts.outcome || "done")) {
+      const text = holdMessage([task], horses);
+      setError(text); toast.error(text);
+      return Promise.resolve(false);
+    }
+    return submit(task, opts, enqueueComplete, "completed");
+  }, [submit, isHeld, holdMessage, horses]);
   const skip = useCallback((task, opts = {}) => submit(task, opts, enqueueSkip, "skipped"), [submit]);
 
   const syncStateForTask = useCallback((id) => queueState[id] || (optimistic[id] && !tasks.some(task => task.id === id && task.status === optimistic[id]) ? "queued" : undefined), [queueState, optimistic, tasks]);
@@ -145,6 +168,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
     reload,
     syncStateForTask,
     checkTurnout: reconcileTurnoutForTask,
+    instructionReviews: reviews.byHorse,
   };
 };
 

@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { fmtTime } from "../lib/api";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
+import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 import { Link } from "react-router-dom";
 
 /**
@@ -12,7 +13,7 @@ import { Link } from "react-router-dom";
  * Reads `category=rehab` tasks via the shared hook; no parallel scheduling
  * logic. Completions flow through the same offline-capable taskSync queue.
  */
-const RehabRow = ({ task, horses, onComplete, onSkip, syncState }) => {
+const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
   const done = task.status === "completed" || task.status === "skipped";
   const payload = task.payload || {};
   const detail = [
@@ -61,12 +62,13 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState }) => {
           </div>
         )}
       </div>
+      {!done && <div className="ml-[94px]"><InstructionReviewNotices task={task} horses={horses} reviews={reviews} /></div>}
     </div>
   );
 };
 
 export default function Rehab() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews } =
     useEngineTasksToday(["rehab"]);
   const done = tasks.filter((t) => t.status === "completed" || t.status === "skipped").length;
 
@@ -126,6 +128,7 @@ export default function Rehab() {
               onComplete={complete}
               onSkip={skip}
               syncState={syncStateForTask(t.id)}
+              reviews={instructionReviews}
             />
           ))
         )}
