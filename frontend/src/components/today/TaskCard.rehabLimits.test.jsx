@@ -95,7 +95,7 @@ test("minutes that cannot be read are refused with a message, never dropped", as
   const complete = jest.fn(async () => true);
   card({ ...base, current_limits: limits }, complete);
   await userEvent.click(screen.getByTestId("complete-btn-walk"));
-  for (const typed of ["25 min", "-5", "1,5"]) {
+  for (const typed of ["25 min", "-5", "1,5,0"]) {
     await userEvent.clear(screen.getByTestId("task-observe-minutes-walk"));
     await userEvent.type(screen.getByTestId("task-observe-minutes-walk"), typed);
     await userEvent.click(screen.getByTestId("task-observe-save-walk"));

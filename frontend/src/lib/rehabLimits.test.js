@@ -36,7 +36,8 @@ test("each reason reads in plain words", () => {
 });
 
 test("only blank or a plain number of minutes can be recorded", () => {
-  for (const ok of ["", " ", "25", "12.5", " 7 "]) expect(minutesProblem(ok)).toBe("");
-  for (const bad of ["25 min", "-5", "1,5", "abc", "1e3"]) expect(minutesProblem(bad)).not.toBe("");
+  for (const ok of ["", " ", "25", "12.5", "1,5", " 7 "]) expect(minutesProblem(ok)).toBe("");
+  for (const bad of ["25 min", "-5", "1,5,0", "abc", "1e3"]) expect(minutesProblem(bad)).not.toBe("");
+  expect(observationPayload({}, { minutes: "1,5" }).observed).toEqual({ minutes: 1.5 });
   expect(observationPayload({}, { minutes: "-5" }).observed).toEqual({});
 });

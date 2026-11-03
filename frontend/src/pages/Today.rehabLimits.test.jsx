@@ -34,7 +34,7 @@ test('a bulk completion that includes a rehab session with limits is not sent',a
  tasks=[{id:'walk',category:'rehab',title:'Walk Comet',status:'due',scheduled_at:'2026-10-19T12:00:00Z',linked_horse_ids:['comet'],current_limits:limits},
         {id:'gate',category:'custom',title:'Check gate',status:'due',scheduled_at:'2026-10-19T12:00:00Z'}];
  await bulk();
- await waitFor(()=>expect(toast.error).toHaveBeenCalledWith('Log Walk Comet on its own, so what was done is recorded.'));
+ await waitFor(()=>expect(toast.error).toHaveBeenCalledWith('Log Walk Comet (Comet) on its own, so what was done is recorded.'));
  expect(enqueueBulkComplete).not.toHaveBeenCalled();
 });
 test('with no limits in force a rehab session completes in bulk as before',async()=>{
