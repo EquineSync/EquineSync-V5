@@ -121,7 +121,7 @@ async def _advisor(db, user: Dict[str, Any], horse_id: Any) -> str:
         return barn_id
     if _role(user) == "trainer":
         from core import community_help as ch
-        if horse_id in await ch.trainer_roster_horse_ids(db, barn_id, user.get("id")):
+        if horse_id in await ch.trainer_roster_horse_ids(db, barn_id, user.get("id"), "recommend"):
             return barn_id
     raise HTTPException(403, "Only this horse's trainer or barn management advises on its owners' tack.")
 

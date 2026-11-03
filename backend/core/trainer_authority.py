@@ -1,0 +1,227 @@
+"""Trainer authority over a horse (C72, slice a), behind FACILITY_FEATURES=trainer_authority.
+
+Founder, Facilities session, 3 Nov 2026 ~08:51Z: "A trainer may change a horse's turnout schedule and location if
+the owner has granted the trainer permission, if the horse owner's profile is attached to the trainer's profile, if
+the horse is actively enrolled in training, or if the trainer is also the horse's owner." And ~08:46Z: after a
+training contract ends, "owners may opt for the trainer to continue to make recommendations regarding the horse's
+care, as long as horse is housed in a facility the trainer has access to."
+
+With the switch on, a trainer's horses (community_help.trainer_roster_horse_ids, read by turnout plans, community
+help and its programs, tack setups, and tack and consumable recommendations) come only from these grounds:
+
+* G1  the horse's owner side granted this trainer ``care_changes`` for the horse (revocable at any time);
+* G3  the horse is in an accepted training-program enrollment with this trainer that covers today
+      (core/training_programs, FF-13-R001; one ended early runs to its end date);
+* G4  the trainer is the horse's owner (named on it, or on an owner record it names; core/care_item_instructions).
+
+Recommendation callers (purpose "recommend") also count the owner side's ``recommend`` opt-in, which keeps a trainer
+recommending after the contract while the horse is at this facility. Past lessons, training-log entries and the
+barn's plain trainer assignment on the horse record grant nothing here. G2 (an owner "attached" to the trainer) and
+the assignment wait on the founder (C72 Q1, Q2). With the switch off nothing here runs.
+
+The owner side is the horse's owner, a person on its owner record, or a minor owner's verified guardian
+(care_item_instructions.speaks_for_horse); only they grant or revoke, and a minor's own account never does.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Set
+
+from fastapi import HTTPException
+
+from core import facility_features
+
+FEATURE = "trainer_authority"
+GRANTS = "trainer_horse_grants"
+CARE_CHANGES, RECOMMEND = "care_changes", "recommend"
+KINDS = {
+    CARE_CHANGES: "May change this horse's care and turnout",
+    RECOMMEND: "May keep recommending care for this horse",
+}
+ADJUST, RECOMMENDING = "adjust", "recommend"
+# C72 Q2 (founder, open): the barn's plain trainer assignment on the horse record does not count yet.
+ASSIGNMENT_COUNTS = False
+
+
+def enabled() -> bool:
+    return facility_features.enabled(FEATURE)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def _enrolled(db, barn_id: str, trainer_id: str) -> Set[str]:
+    """G3: horses in an accepted enrollment with this trainer that covers today."""
+    from core import training_programs as tp
+    today = datetime.now(timezone.utc).date().isoformat()
+    rows = await db[tp.ENROLLMENTS].find(
+        {"barn_id": barn_id, "trainer_user_id": trainer_id, "effective_from": {"$lte": today},
+         "$and": [{"$or": [{"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED}]},
+                  {"$or": [{"effective_to": None}, {"effective_to": {"$gte": today}}]}]},
+        {"_id": 0, "horse_id": 1}).to_list(None)
+    return {r["horse_id"] for r in rows if r.get("horse_id")}
+
+
+async def _owned(db, barn_id: str, trainer_id: str) -> Set[str]:
+    """G4: horses this trainer owns: named on the horse, or on an owner record the horse names."""
+    from core import care_item_instructions as ci
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+    records = [r["id"] for r in await db.owners.find(
+        {"$or": [{"user_id": trainer_id}, {"owner_user_id": trainer_id}, {"account_user_id": trainer_id},
+                 {"linked_user_id": trainer_id}, {"user_ids": trainer_id}]}, {"_id": 0, "id": 1}).to_list(None) if r.get("id")]
+    names = [trainer_id, *records]
+    clauses = [{f: {"$in": names}} for f in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)]
+    out: Set[str] = set()
+    async for horse in db.horses.find({"barn_id": barn_id, "archived_at": {"$exists": False}, "$or": clauses}, {"_id": 0}):
+        basis = await ci.owner_side_basis(db, {"id": trainer_id}, horse, barn_id)
+        if basis in (ci.OWNER_SIDE_OWNER, ci.OWNER_SIDE_RECORD):  # a guardian of a minor owner is not the owner
+            out.add(horse["id"])
+    return out
+
+
+async def _granted(db, barn_id: str, trainer_id: str, kinds: tuple) -> Set[str]:
+    """G1 (and the recommend opt-in): live grants from the horse's owner side to this trainer. A grant counts only
+    while the horse is here and its granter still speaks for it: a sale, or a guardian link that lapsed, ends it."""
+    from core import care_item_instructions as ci
+    rows = await db[GRANTS].find({"barn_id": barn_id, "trainer_user_id": trainer_id, "kind": {"$in": list(kinds)},
+                                  "active": True}, {"_id": 0, "horse_id": 1, "granted_by_user_id": 1}).to_list(None)
+    horses = {h["id"]: h for h in await db.horses.find(
+        {"barn_id": barn_id, "archived_at": {"$exists": False}, "id": {"$in": sorted({r["horse_id"] for r in rows})}},
+        {"_id": 0}).to_list(None)}
+    out: Set[str] = set()
+    for row in rows:
+        horse = horses.get(row.get("horse_id"))
+        if horse and row["horse_id"] not in out and await ci.speaks_for_horse(
+                db, {"id": row.get("granted_by_user_id")}, horse, barn_id):
+            out.add(row["horse_id"])
+    return out
+
+
+async def roster(db, barn_id: str, trainer_id: Any, purpose: str = ADJUST) -> Set[str]:
+    """The horses this trainer has authority for, on the C72 grounds. ``purpose`` "recommend" adds the opt-in."""
+    if not isinstance(trainer_id, str) or not trainer_id:
+        return set()
+    kinds = (CARE_CHANGES, RECOMMEND) if purpose == RECOMMENDING else (CARE_CHANGES,)
+    return (await _granted(db, barn_id, trainer_id, kinds)) | (await _enrolled(db, barn_id, trainer_id)) | (
+        await _owned(db, barn_id, trainer_id))
+
+
+# --- the owner side's grants -------------------------------------------------------
+
+async def _horse(db, barn_id: str, horse_id: Any) -> Dict[str, Any]:
+    if not isinstance(horse_id, str) or not horse_id:
+        raise HTTPException(422, "Choose a horse.")
+    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0})
+    if not horse:
+        raise HTTPException(404, "Horse not found")
+    return horse
+
+
+async def _owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    from core import care_item_instructions as ci
+    return await ci.speaks_for_horse(db, user, horse, barn_id)
+
+
+async def _acting_owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> None:
+    """Care's rule for acting for the horse: the owner side, never a minor's own account (their guardian acts)."""
+    if not await _owner_side(db, user, horse, barn_id):
+        raise HTTPException(403, "Only the horse's owner or guardian can do this.")
+    from core.minor_communication import resolve_minor_recipients
+    if await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]]):
+        raise HTTPException(403, "A minor owner's guardian gives or withdraws a trainer's permission.")
+
+
+async def _live_grant(db, barn_id: str, horse: Dict[str, Any], trainer_id: str, kind: str) -> Dict[str, Any] | None:
+    """The live grant for this horse, trainer and kind, if its granter still speaks for the horse. A row whose granter
+    no longer does (a sale, a lapsed guardian link) is retired here, so the new owner side can grant afresh."""
+    live = await db[GRANTS].find_one({"barn_id": barn_id, "horse_id": horse["id"], "trainer_user_id": trainer_id,
+                                      "kind": kind, "active": True}, {"_id": 0})
+    if live and not await _owner_side(db, {"id": live.get("granted_by_user_id")}, horse, barn_id):
+        await db[GRANTS].update_one({"id": live["id"], "active": True}, {"$set": {
+            "active": False, "revoked_at": _now(), "revoked_by_user_id": None, "lapsed": "granter_no_longer_owner_side"}})
+        return None
+    return live
+
+
+async def _current_trainer(db, barn_id: str, trainer_id: Any) -> Dict[str, Any]:
+    from core.facility_maintenance import barn_principal
+    person = await barn_principal(db, barn_id, trainer_id)
+    if not person or person.get("role") != "trainer":
+        raise HTTPException(422, "Choose a current trainer at this barn.")
+    return person
+
+
+def _view(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: row.get(k) for k in ("id", "horse_id", "trainer_user_id", "trainer_name", "kind", "active",
+                                     "granted_at", "granted_by_user_id", "revoked_at", "revoked_by_user_id", "lapsed")} | {
+        "kind_label": KINDS.get(row.get("kind"))}
+
+
+async def ensure_indexes(db) -> None:
+    await db[GRANTS].create_index([("barn_id", 1), ("horse_id", 1), ("trainer_user_id", 1), ("kind", 1)], unique=True,
+                                  partialFilterExpression={"active": True}, name="trainer_horse_grants_live")
+    await db[GRANTS].create_index([("barn_id", 1), ("trainer_user_id", 1), ("active", 1)], name="trainer_horse_grants_trainer")
+
+
+async def list_grants(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> List[Dict[str, Any]]:
+    """The owner side and barn management see a horse's grants; a trainer sees their own."""
+    from core import barn_scope
+    horse = await _horse(db, barn_id, horse_id)
+    query: Dict[str, Any] = {"barn_id": barn_id, "horse_id": horse["id"]}
+    if not (await _owner_side(db, user, horse, barn_id) or barn_scope.is_barn_management(user)):
+        if (user or {}).get("role") != "trainer":
+            raise HTTPException(403, "Only the horse's owner, barn management or the trainer named sees these.")
+        query["trainer_user_id"] = user.get("id")
+    rows = await db[GRANTS].find(query, {"_id": 0}).sort([("granted_at", -1), ("id", 1)]).to_list(200)
+    out = []
+    for r in rows:  # in_force: an active grant counts only while its granter still speaks for the horse
+        in_force = bool(r.get("active")) and await _owner_side(db, {"id": r.get("granted_by_user_id")}, horse, barn_id)
+        out.append({**_view(r), "in_force": in_force})
+    return out
+
+
+async def grant(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    horse = await _horse(db, barn_id, horse_id)
+    await _acting_owner_side(db, user, horse, barn_id)
+    kind = body.get("kind")
+    if kind not in KINDS:
+        raise HTTPException(422, "kind is care_changes or recommend.")
+    trainer = await _current_trainer(db, barn_id, body.get("trainer_user_id"))
+    if trainer["id"] == user.get("id"):
+        raise HTTPException(422, "A trainer who owns the horse needs no grant.")
+    await ensure_indexes(db)
+    live = await _live_grant(db, barn_id, horse, trainer["id"], kind)
+    if live:
+        return {**_view(live), "replayed": True}
+    row = {"id": f"tag_{uuid.uuid4().hex}", "barn_id": barn_id, "horse_id": horse["id"], "trainer_user_id": trainer["id"],
+           "trainer_name": trainer["name"], "kind": kind, "active": True, "granted_at": _now(),
+           "granted_by_user_id": user.get("id"), "revoked_at": None, "revoked_by_user_id": None}
+    from pymongo.errors import DuplicateKeyError
+    try:
+        await db[GRANTS].insert_one(dict(row))
+    except DuplicateKeyError:  # a concurrent grant of the same thing landed first
+        live = await _live_grant(db, barn_id, horse, trainer["id"], kind)
+        if not live:  # and was revoked again before this read, or its granter no longer speaks for the horse
+            raise HTTPException(409, "This grant changed at the same time. Try again.")
+        return {**_view(live), "replayed": True}
+    return {**_view(row), "replayed": False}
+
+
+async def revoke(db, barn_id: str, user: Dict[str, Any], grant_id: str) -> Dict[str, Any]:
+    """The granter, or whoever speaks for the horse now, wherever the horse is (moved or archived included)."""
+    row = await db[GRANTS].find_one({"id": grant_id}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Grant not found")
+    if row.get("granted_by_user_id") != user.get("id"):
+        horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0})
+        if not horse:
+            raise HTTPException(404, "Grant not found")
+        await _acting_owner_side(db, user, horse, horse.get("barn_id") or barn_id)
+    if not row.get("active"):
+        return {**_view(row), "replayed": True}
+    done = await db[GRANTS].update_one({"id": grant_id, "active": True},
+                                       {"$set": {"active": False, "revoked_at": _now(), "revoked_by_user_id": user.get("id")}})
+    row = await db[GRANTS].find_one({"id": grant_id}, {"_id": 0})
+    return {**_view(row), "replayed": not done.modified_count}
