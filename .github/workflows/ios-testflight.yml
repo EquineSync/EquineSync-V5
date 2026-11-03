@@ -64,6 +64,8 @@ jobs:
         working-directory: frontend
     steps:
       - name: Check the inputs
+        # Runs before checkout, so not inside frontend/ (the job default), which doesn't exist yet.
+        working-directory: .
         env:
           BUILD: ${{ inputs.build_number }}
         run: |
@@ -165,4 +167,6 @@ jobs:
 
       - name: Remove the private files
         if: ${{ always() }}
-        run: rm -rf "$RUNNER_TEMP/asc" ios/App/App/GoogleService-Info.plist
+        # From the workspace root, so it still runs when an early step failed before checkout created frontend/.
+        working-directory: .
+        run: rm -rf "$RUNNER_TEMP/asc" frontend/ios/App/App/GoogleService-Info.plist
