@@ -142,7 +142,7 @@ def redactor(riders):
     before it is shortened, so a cut name cannot leave a fragment behind."""
     bounded, single, free, titled = set(), set(), set(), set()
     for rider in riders:
-        for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name")):
+        for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name"), *rider.get("other_names", ())):
             if isinstance(name, str) and name.strip():
                 pieces, parts = _name_pieces(name.strip())
                 titled.update(f for f in map(plain, parts) if f)
@@ -217,7 +217,114 @@ async def barn_minor_names(db, reader, max_riders=None):
                                              "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
                                              "age": 1, "birthdate": 1}).to_list((max_riders or MAX_RIDERS))
     adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
-    return [r for r in riders if r.get("id") not in adults]
+    minors = [r for r in riders if r.get("id") not in adults]
+    known = await _other_names(db, reader, minors)
+    for rider in minors:
+        rider["other_names"] = sorted(known.get(rider.get("student_profile_id"), ()))
+    return minors
+
+
+# Every other record that names a rider (lead, 3 Nov 2026): the student profile, the rider's own account and its
+# rider profile, and the name a guardian typed on their minor-rider intake. Riders and guardians type some of these,
+# so each value is split at anything that is not a letter or a mark, in its own and its folded form, and only its
+# name parts are kept: no lone letter outside scripts written without spaces, no ordinary word ("the", "kid", "age",
+# "beginner", "Jr") and no word of the barn's horse names. "Emma (age 13)" keeps "Emma", "Ava13" keeps "Ava", "the
+# kid" keeps nothing, "pip" stays (case is not a test), and a nickname that is also a horse's name is left alone.
+# What is kept then goes through the redactor exactly like the rider's own names.
+_NAME_FIELDS = ("display_name", "full_name", "preferred_name", "name", "first_name", "nickname")
+_ACCOUNT_LINKS = ("linked_user_id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")
+_NOT_NAMES = frozenset("""the a an and or of to in on at for with by from my our his her their your its this that
+age aged yrs years year old kid kids child children son daughter boy girl junior senior jr sr ii iii iv rider riders
+student horse pony beginner novice intermediate advanced level lesson lessons group class team mr mrs ms miss dr sir
+madam mum mom dad mother father parent guardian family""".split())
+
+
+def _parts(value):
+    """The runs of letters and marks in a typed value, in its own form and its folded form (as the redactor
+    reads names): a digit, "_", "/", "!", an emoji or a fullwidth bracket ends a part ("Ava13", "Pip/Pippa",
+    "Ava（13）"), while vowel signs and accents stay with their letters."""
+    parts = []
+    for form in (unicodedata.normalize("NFC", value), unicodedata.normalize("NFC", plain(value))):
+        run = []
+        for char in form + " ":
+            if unicodedata.category(char)[0] in "LM":
+                run.append(char)
+            elif run:
+                parts.append("".join(run))
+                run = []
+    return list(dict.fromkeys(parts))
+
+
+def _typed_name(value, blocked):
+    """The name parts of a typed value, as one name for the redactor, or None."""
+    if not isinstance(value, str):
+        return None
+    kept = []
+    for part in _parts(value):
+        word = plain(part).lower()
+        if _letters(part) < 2 and not NO_SPACE.search(plain(part)):
+            continue  # a lone Latin initial: "G", the "s" of "Tommy's"
+        if word not in _NOT_NAMES and word not in blocked:
+            kept.append(part)
+    return " ".join(kept) or None
+
+
+def _values(row, fields=_NAME_FIELDS):
+    return {row[f] for f in fields if isinstance(row.get(f), str) and row[f].strip()}
+
+
+async def _other_names(db, reader, minors):
+    """{student profile id: names} for the young riders' linked records, all read through this barn's student
+    profiles. Nothing is read when no rider links one."""
+    from core.tenancy import barn_filter
+    wanted = sorted({r["student_profile_id"] for r in minors if r.get("student_profile_id")})
+    if not wanted:
+        return {}
+    students = await db.student_profiles.find(
+        barn_filter(reader, {"id": {"$in": wanted}}),
+        {"_id": 0, "id": 1, **{f: 1 for f in (*_NAME_FIELDS, *_ACCOUNT_LINKS)}}).to_list(None)
+    raw = {s["id"]: _values(s) for s in students}
+    sids = sorted(raw)
+    if not sids:
+        return {}
+    accounts = {}  # account id -> the student profiles it is
+    for student in students:
+        for link in _ACCOUNT_LINKS:
+            if isinstance(student.get(link), str) and student[link]:
+                accounts.setdefault(student[link], set()).add(student["id"])
+    user_fields = {"_id": 0, "id": 1, "student_profile_id": 1, **{f: 1 for f in _NAME_FIELDS}}
+    for user in await db.users.find({"student_profile_id": {"$in": sids}}, user_fields).to_list(None):
+        accounts.setdefault(user["id"], set()).add(user["student_profile_id"])  # the account's own link back
+    if accounts:
+        for user in await db.users.find({"id": {"$in": sorted(accounts)}}, user_fields).to_list(None):
+            for sid in accounts[user["id"]]:
+                raw[sid] |= _values(user)
+        for profile in await db.rider_profiles.find({"user_id": {"$in": sorted(accounts)}},
+                                                    {"_id": 0, "user_id": 1, "preferred_name": 1, "full_name": 1}).to_list(None):
+            for sid in accounts[profile["user_id"]]:
+                raw[sid] |= _values(profile, ("preferred_name", "full_name"))
+    guardians = {}
+    links = await db.guardian_links.find(barn_filter(reader, {"student_profile_id": {"$in": sids}, "status": {"$ne": "revoked"}}),
+                                         {"_id": 0, "guardian_user_id": 1, "student_profile_id": 1}).to_list(None)
+    for link in links:
+        if link.get("guardian_user_id"):
+            guardians.setdefault(link["guardian_user_id"], set()).add(link["student_profile_id"])
+    if guardians:
+        for intake in await db.guardian_minor_rider_profiles.find({"guardian_user_id": {"$in": sorted(guardians)}},
+                                                                  {"_id": 0, "guardian_user_id": 1,
+                                                                   "minor_display_name": 1}).to_list(None):
+            for sid in guardians[intake["guardian_user_id"]]:
+                raw[sid] |= _values(intake, ("minor_display_name",))
+    blocked = set()
+    if any(raw.values()):
+        for horse in await db.horses.find(barn_filter(reader, {}), {"_id": 0, "name": 1, "barn_name": 1}).to_list(None):
+            for field in ("name", "barn_name"):
+                if isinstance(horse.get(field), str):
+                    blocked |= {plain(p).lower() for p in _parts(horse[field])}
+    names = {}
+    for sid, values in raw.items():
+        names[sid] = {name for name in (_typed_name(v, blocked) for v in values) if name}
+    return names
 
 
 async def redact_intake(db, reader, value, limit=INTAKE_MAX):
