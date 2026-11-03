@@ -197,3 +197,69 @@ def test_the_real_resolver_routes_a_teen_and_an_under_13(monkeypatch, _require_m
 
     assert asyncio.run(run()) == [("adult", "n-adult"), ("mom", "n-kid:guardian:mom"), ("mom", "n-teen:guardian:mom"),
                                   ("teen", "n-teen")]
+
+
+# ---------------------------------------- C47 off: a pure pass-through (lead, 3 Nov)
+
+class _Recorder:
+    """Records every call; any read other than the one write fails the test."""
+
+    def __init__(self):
+        self.calls = []
+        self.results = {}
+
+    def __getattr__(self, name):
+        if name in ("insert_one", "insert_many", "update_one"):
+            async def call(*args, **kwargs):
+                self.calls.append((name, args, kwargs))
+                self.results[name] = object()
+                return self.results[name]
+            return call
+        raise AssertionError(f"unexpected notifications.{name}")
+
+
+class _NoReads:
+    def __getattr__(self, name):
+        raise AssertionError(f"C47 off read db.{name}")
+
+
+class _OffDB(_NoReads):
+    def __init__(self):
+        object.__setattr__(self, "notifications", _Recorder())
+
+
+def test_with_c47_off_every_wrapper_is_the_raw_call_with_the_same_arguments_and_result(monkeypatch):
+    from core import minor_communication
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+
+    async def never(*_a, **_k):
+        raise AssertionError("C47 off resolved a recipient")
+    monkeypatch.setattr(minor_communication, "resolve_minor_recipients", never)
+    db = _OffDB()
+    doc, docs, session = _doc("kid"), [_doc("kid", "a"), _doc("teen", "b")], object()
+    upsert = {"$setOnInsert": _doc("teen", "u")}
+
+    async def run():
+        return [await notices.insert_one(db, doc, session=session),
+                await notices.insert_many(db, docs, ordered=False),
+                await notices.update_one(db, {"_id": "u"}, upsert, upsert=True, session=session),
+                await notices.update_one(db, {"id": "u"}, {"$set": {"read_at": "now"}})]
+    results = asyncio.run(run())
+    rec = db.notifications
+    assert rec.calls == [("insert_one", (doc,), {"session": session}),
+                         ("insert_many", (docs,), {"ordered": False}),
+                         ("update_one", ({"_id": "u"}, upsert), {"upsert": True, "session": session}),
+                         ("update_one", ({"id": "u"}, {"$set": {"read_at": "now"}}), {"upsert": False})]
+    assert rec.calls[0][1][0] is doc and rec.calls[1][1][0] is docs and rec.calls[2][1][1] is upsert   # same objects
+    assert results[0] is rec.results["insert_one"] and results[1] is rec.results["insert_many"]
+    assert doc == _doc("kid") and docs == [_doc("kid", "a"), _doc("teen", "b")]                         # not changed
+
+
+def test_a_rerouted_or_held_notice_leaves_one_ids_free_audit_row(world):
+    world.audit_log = _Notifications()
+    for uid, nid in (("teen", "t"), ("kid", "k"), ("alone", "x"), ("adult", "a")):
+        asyncio.run(notices.insert_one(world, {**_doc(uid, nid), "barn_id": "b"}))
+    rows = [(r["action"], r["metadata"]) for r in world.audit_log.rows]
+    assert rows == [("minor_communication.in_app_notice_routed", {"event_type": "lesson.moved", "outcome": o, "guardian_copies": n})
+                    for o, n in (("guardian_copied", 1), ("guardian_only", 2), ("held_no_guardian", 0))]
+    assert not any(u in str(world.audit_log.rows) for u in ("teen", "kid", "alone", "mom", "dad"))

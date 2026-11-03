@@ -21,6 +21,10 @@ A guardian's copy is the same row for that guardian, with its own stable id
 (``<id>:guardian:<guardian id>``, written once), ``guardian_copy_for`` naming the
 minor and the title prefixed with the minor's first name. Marking a row read and
 other updates are not creation and stay where they are.
+
+Every row rerouted or held while C47 is on leaves one ids-free audit row
+(``minor_communication.in_app_notice_routed``: the event type, what happened and
+how many guardian copies), so a notice a minor did not get is visible.
 """
 from __future__ import annotations
 
@@ -65,8 +69,25 @@ def _copy_id(base: Any, guardian_id: str) -> str:
     return f"{base}:guardian:{guardian_id}"
 
 
+async def _note(db, doc: Mapping[str, Any], keep: bool, copies: List[Dict[str, Any]]) -> None:
+    """One ids-free audit row for a row C47 changed (fail-open, like every audit write)."""
+    from core import audit  # call time: harnesses stub core modules
+    outcome = "held_no_guardian" if not keep and not copies else ("guardian_only" if not keep else "guardian_copied")
+    await audit.record(action="minor_communication.in_app_notice_routed", user=None, request=None,
+                       barn_id=doc.get("barn_id"), resource_type="notification", resource_id=None,
+                       metadata={"event_type": doc.get("event_type"), "outcome": outcome, "guardian_copies": len(copies)},
+                       _db=db)
+
+
 async def _route(db, doc: Mapping[str, Any]) -> Tuple[bool, List[Dict[str, Any]]]:
-    """(keep the row for its own reader, guardian copies to write)."""
+    """(keep the row for its own reader, guardian copies to write); a changed row is audited."""
+    keep, copies = await _decide(db, doc)
+    if not keep or copies:
+        await _note(db, doc, keep, copies)
+    return keep, copies
+
+
+async def _decide(db, doc: Mapping[str, Any]) -> Tuple[bool, List[Dict[str, Any]]]:
     uid = str(doc.get("user_id") or "").strip()
     if not uid:
         return True, []
