@@ -33,7 +33,7 @@ async def rider_people(db, rider: Dict[str, Any]) -> List[str]:
     return list(dict.fromkeys(str(i) for i in found if isinstance(i, str) and i))
 
 
-async def _at(db, start_time: Any, barn_id: Optional[str]) -> Optional[datetime]:
+async def start_at(db, start_time: Any, barn_id: Optional[str]) -> Optional[datetime]:
     """The lesson's start as an aware time; a wall-clock start is read at the barn, as stored lessons are."""
     try:
         parsed = datetime.fromisoformat(str(start_time).replace("Z", "+00:00"))
@@ -55,7 +55,7 @@ async def check(db, *, rider: Optional[Dict[str, Any]], horse_id: Optional[str],
     if not horse_id or not rider:
         return
     from core import lease_terms
-    at = await _at(db, start_time, rider.get("barn_id"))
+    at = await start_at(db, start_time, rider.get("barn_id"))
     if at is not None and at <= datetime.now(timezone.utc):
         return
     answers = [await lease_terms.permits(db, horse_id=horse_id, person_user_id=person, use="lesson", now=at)
