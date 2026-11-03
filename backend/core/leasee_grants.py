@@ -588,6 +588,8 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
         final_result={"id":grant_row["id"],"status":STATUS_REVOKED} if final and not grant_row.get("grantee_user_id") else None,
     )
     await _remove_from_horse(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
+    from core import planned_rides   # FF-07-R002: the lease's rides still to come end with it
+    await planned_rides.end_lease_rides(db, lease_id=grant_row.get("id"), now=current)
     await audit.record(
         action="leasee_grant.revoked", user=actor, request=request, barn_id=grant_row.get("barn_id"),
         resource_type="horse_access_grant", resource_id=grant_row["id"],
@@ -813,6 +815,8 @@ async def run_expiry_pass(db, *, barn_id: Optional[str] = None, now: Optional[da
         await access_update(db, COLLECTION,
             {"id": row["id"]}, {"$set": {"status": STATUS_EXPIRED, "history": history, "updated_at": iso(current)}})
         await _remove_from_horse(db, row["horse_id"], row.get("grantee_user_id"))
+        from core import planned_rides   # FF-07-R002: the lease's rides still to come end with it
+        await planned_rides.end_lease_rides(db, lease_id=row.get("id"), now=current)
         await audit.record(
             action="leasee_grant.expired", actor_role="system", barn_id=row.get("barn_id"),
             resource_type="horse_access_grant", resource_id=row["id"],

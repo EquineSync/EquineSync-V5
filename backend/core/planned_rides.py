@@ -19,7 +19,12 @@ the same arrangement continuing does not restart the count).
 Per-ride charging is Finance's to build (founder C74: a per-ride lease is charged when the ride is marked ridden; a
 cancellation inside the lease's notice window may be charged, the owner deciding each time). The facts it charges from
 are recorded here: ``status`` ridden with ``outcome_at``; ``cancelled_at`` with ``cancelled_inside_notice`` against the
-``notice_hours_required`` the ride was booked under.
+``notice_hours_required`` the ride was booked under. Two notes for Finance: a ride cancelled after its start is
+inside the window (a no-show is late); a ride recorded ``not_ridden`` (only possible after its start) is always inside
+it; a ride booked at short notice and cancelled is inside it too, the owner deciding each time.
+
+When a lease ends (revoked or expired), its future planned rides are cancelled as ``lease_ended``: they free the horse,
+stop counting toward a later lease's limit, and are never a late cancellation by the lessee.
 """
 from __future__ import annotations
 
@@ -226,6 +231,26 @@ def _safe_start(value: Any) -> Optional[datetime]:
     except (TypeError, ValueError):
         return None
     return parsed if parsed.tzinfo else None
+
+
+async def end_lease_rides(db, *, lease_id: Optional[str], now: Optional[datetime] = None) -> int:
+    """A lease that ended cancels its rides still to come (``lease_ended``). Safe to repeat. Returns how many."""
+    if not lease_id:
+        return 0
+    current = now or now_utc()
+    stamp = current.isoformat()
+    rows = await db[COLLECTION].find({"lease_id": lease_id, "status": STATUS_PLANNED},
+                                     {"_id": 0, "id": 1, "start_time": 1}).to_list(500)
+    ended = 0
+    for row in rows:
+        start = _safe_start(row.get("start_time"))
+        if start is not None and start <= current:
+            continue   # one that has started keeps its own outcome
+        await db[COLLECTION].update_one({"id": row["id"], "status": STATUS_PLANNED}, {"$set": {
+            "status": STATUS_CANCELLED, "cancelled": True, "cancelled_at": stamp, "cancelled_reason": "lease_ended",
+            "cancelled_inside_notice": False, "updated_at": stamp}})
+        ended += 1
+    return ended
 
 
 def _may_change(actor: Dict[str, Any], horse: Dict[str, Any], ride: Dict[str, Any]) -> bool:
