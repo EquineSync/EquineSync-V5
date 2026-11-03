@@ -103,16 +103,16 @@ Walk the pilot surfaces on each device class (phone, tablet, Android) and record
   3. Required reviewers: the founder. Leave **Prevent self-review** off: the founder's account both starts and approves runs, so with it on nobody could approve.
   4. Turn off **Allow administrators to bypass**. The founder's account is an admin, and agent sessions use the same GitHub login.
   5. Add the four secrets below as **environment secrets** of `testflight`.
-  6. Confirm that no repository or organization secret holds the same values. A copy there could be read by any workflow outside the environment.
+  6. Confirm that no repository or organization secret has these names or holds these values. GitHub never shows secret values, so check the names; the founder confirms nothing else holds them. A copy there could be read by any workflow outside the environment.
 
-  **Who does what (founder decision, 2 Nov 2026).** At the founder's request, Cowork may do steps 1–4 and 6 in the founder's signed-in browser, start runs, and type each secret's *name* in step 5. **The founder pastes every secret value and approves every run in person.** No agent session pastes, reads or prints a secret value, approves or rejects a run, or changes the environment's rules unless the founder asks. Agent sessions share the founder's admin GitHub login, so these rules hold only by that discipline: the founder checks the saved rules after setup. While they hold, only jobs on `main` that the founder approves can read the secrets.
+  **Who does what (founder decision, 2 Nov 2026).** At the founder's request, Cowork may do steps 1–4 and 6 in the founder's signed-in browser, start runs, and type each secret's *name* in step 5. **The founder pastes every secret value and approves every run in person.** GitHub's secret Value box shows a pasted value in plain text, so after typing a name Cowork hands the browser to the founder, who pastes and clicks **Add secret**; Cowork takes no screenshot and does nothing in the browser until the founder says the secret is saved. No agent session pastes, reads or prints a secret value, or approves or rejects a run. No agent session changes the environment's rules unless the founder asks. Agent sessions share the founder's admin GitHub login, so these rules hold only by that discipline: the founder checks the saved rules after setup. While they hold, only jobs on `main` that the founder approves can read the secrets.
 - **The environment secrets** (never printed):
   - `ASC_API_KEY_ID`: the Admin App Store Connect key's id. In 1Password it's `APPLE_ASC_API_KEY_ID` in the Employee vault.
   - `ASC_API_ISSUER_ID`: the issuer id. In 1Password it's `APPLE_ASC_API_ISSUER_ID` in EquineSync Development.
   - `ASC_API_KEY_P8_B64`: that key's `.p8` file, base64. In 1Password it's the document `APPLE_ASC_API_KEY_P8` in the Employee vault.
   - `IOS_GOOGLE_SERVICE_INFO_PLIST_B64`: `frontend/ios/App/App/GoogleService-Info.plist` from the founder's Mac, base64.
 
-  To paste a value without it appearing on screen, the founder copies it straight to the clipboard from the repository root, pastes it into the secret's Value box, then copies something harmless:
+  To paste a value without it appearing in a terminal, the founder runs these from the main checkout (`~/EquineSync-V5`; the Firebase config is gitignored and isn't in worktrees), pastes into the secret's Value box, then copies something harmless before handing the browser back:
 
   ```bash
   op read "op://Employee/APPLE_ASC_API_KEY_ID/credential" | tr -d '\n' | pbcopy
