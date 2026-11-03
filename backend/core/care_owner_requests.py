@@ -377,8 +377,8 @@ async def _close(db, *, user, barn_id, horse_id, rid, status, reason=None, now=N
     entry = {"status": status, "at": stamp, "by": user["id"], **({"reason": reason} if reason else {})}
     # The status is the lock: one change from submitted wins, so the history written with it is whole.
     # (A later writer that adds history while the status stays submitted must $push instead.)
-    won = await db[COLLECTION].update_one(
-        {"_id": row["_id"], "status": "submitted"},
+    won = await db[COLLECTION].update_one(   # nor an end review written since this row was read
+        {"_id": row["_id"], "status": "submitted", "end_review": row.get("end_review")},
         {"$set": {"status": status, "closed": closed, "status_history": [*_history(row), entry], "updated_at": stamp}})
     if won.matched_count != 1:
         current = await db[COLLECTION].find_one({"_id": row["_id"]})
@@ -433,9 +433,15 @@ async def record_end_review(db, *, user, barn_id: str, horse_id: str, rid: str, 
               "by": {"user_id": user["id"], "name": user.get("full_name") or user.get("email")}}
     entry = {"status": "end_reviewed", "at": stamp, "by": user["id"], "outcome": body["outcome"]}
     # The status stays submitted, so the history is appended ($push), and only an unreviewed open request takes it.
-    won = await db[COLLECTION].update_one(
-        {"_id": row["_id"], "status": "submitted", "end_review": None},
-        {"$set": {"end_review": review, "updated_at": stamp}, "$push": {"status_history": entry}})
+    # A request from before the history was kept gets its whole history once, its submission included.
+    if row.get("status_history"):
+        won = await db[COLLECTION].update_one(
+            {"_id": row["_id"], "status": "submitted", "end_review": None},
+            {"$set": {"end_review": review, "updated_at": stamp}, "$push": {"status_history": entry}})
+    else:
+        won = await db[COLLECTION].update_one(
+            {"_id": row["_id"], "status": "submitted", "end_review": None, "status_history": {"$exists": False}},
+            {"$set": {"end_review": review, "updated_at": stamp, "status_history": [*_history(row), entry]}})
     if won.matched_count != 1:
         current = await db[COLLECTION].find_one({"_id": row["_id"]}) or row
         done = current.get("end_review") or {}
@@ -450,28 +456,23 @@ async def record_end_review(db, *, user, barn_id: str, horse_id: str, rid: str, 
 
 async def review_required_for(db, *, user, barn_id: str) -> List[Dict[str, Any]]:
     """Barn management: every temporary change in the barn that has ended and waits for review; the horse's
-    trainer: those on horses assigned to them. Anyone else: nothing."""
-    from core import barn_scope
-    from core.leasee_grants import is_assigned_trainer
+    trainer: those on horses assigned to them. Each horse as the reader may see it (horse_for's fence: this barn,
+    not archived, never to a custodian the owner removed), so nobody reads here what a horse's own page refuses."""
+    from datetime import timedelta
+    from core.horse_scope import horse_read_filter
     if user.get("barn_id") != barn_id:
         return []
-    management = barn_scope.is_barn_management(user)
+    # Only requests whose end could have passed anywhere (UTC today plus a day); the exact end is by each one's zone.
+    latest = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
     rows = await db[COLLECTION].find({"barn_id": barn_id, "status": "submitted", "duration": "temporary",
-                                      "end_review": None}, {"_id": 0}).sort("created_at", 1).to_list(500)
-    out = []
-    horses: Dict[str, Any] = {}
-    for row in rows:
-        state = temporary_state(row)
-        if not state or not state["review_required"]:
-            continue
-        if not management:
-            hid = row.get("horse_id")
-            if hid not in horses:
-                horses[hid] = await db.horses.find_one({"id": hid, "barn_id": barn_id}, {"_id": 0}) or {}
-            if not is_assigned_trainer(user, horses[hid]):
-                continue
-        out.append(view(row))
-    return out
+                                      "end_review": None, "temporary.end_date": {"$lt": latest}},
+                                     {"_id": 0}).sort("created_at", 1).to_list(1000)
+    rows = [r for r in rows if (temporary_state(r) or {}).get("review_required")]
+    hids = sorted({r.get("horse_id") for r in rows if r.get("horse_id")})
+    horses = {h["id"]: h for h in await db.horses.find(
+        horse_read_filter({**user, "barn_id": barn_id}, {"id": {"$in": hids}, "archived_at": {"$exists": False}}),
+        {"_id": 0}).to_list(1000)} if hids else {}
+    return [view(r) for r in rows if r.get("horse_id") in horses and reads_all(user, horses[r["horse_id"]], barn_id)]
 
 
 # ---------------- in-app notices (FF-11-R007) ----------------

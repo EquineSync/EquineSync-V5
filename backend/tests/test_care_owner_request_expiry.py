@@ -67,7 +67,7 @@ def test_the_barn_records_the_review_and_the_requester_is_told(on):
     path = f"{URL}/{req['id']}/end-review"
     body = {"outcome": "care_plan_updated", "note": "Back to full ration from today, set in the care plan."}
     assert _client(db, OWNER).post(path, json=body).status_code == 403   # the requester never reviews
-    assert _client(db, GROOM).post(path, json=body).status_code in (403, 404)
+    assert _client(db, GROOM).post(path, json=body).status_code == 404   # not theirs to see: the same 404
     assert _client(db, MANAGER).post(path, json={"outcome": "restore", "note": "x"}).status_code == 422
     assert _client(db, MANAGER).post(path, json={"outcome": "no_change"}).status_code == 422   # a note is needed
     r = _client(db, MANAGER).post(path, json=body)
@@ -112,3 +112,45 @@ def test_the_horses_trainer_reviews_their_horses_only(on):
     assert queue(TRAINER) == [req["id"]] and queue(TRAINER_2) == []
     r = _client(db, TRAINER).post(f"{URL}/{req['id']}/end-review", json={"outcome": "no_change", "note": "Fine as is"})
     assert r.status_code == 200, r.text
+
+
+def test_the_queue_keeps_each_horses_fence_a_removed_custodian_or_an_archived_horse_is_left_out(on):
+    db = _db()
+    req = _temporary(db, _day(-4), _day(-1), rid="req-fence-01")
+    queue = lambda who: [r["id"] for r in _client(db, who).get("/api/care-requests/review-required").json()["items"]]  # noqa: E731
+    assert queue(MANAGER) == [req["id"]]
+    bella = next(h for h in db.horses.rows if h["id"] == "horse-2")
+    bella["removed_custodian_user_ids"] = ["manager-1"]   # the owner removed the manager from Bella (FD-27)
+    assert queue(MANAGER) == []
+    bella.pop("removed_custodian_user_ids")
+    bella["archived_at"] = "2026-11-01T00:00:00+00:00"   # an archived horse's request leaves the queue
+    assert queue(MANAGER) == []
+
+
+def test_a_close_racing_a_review_never_overwrites_it(on, monkeypatch):
+    db = _db()
+    req = _temporary(db, _day(-4), _day(-1), rid="req-race-01")
+    stale = dict(next(r for r in db[cor.COLLECTION].rows if r["id"] == req["id"]))   # what the withdraw read
+    reviewed = _client(db, MANAGER).post(f"{URL}/{req['id']}/end-review",
+                                         json={"outcome": "no_change", "note": "Nothing to change"})
+    assert reviewed.status_code == 200
+    real = cor._visible
+
+    async def read_before_the_review(*args, **kwargs):
+        _row, horse, lead, mine = await real(*args, **kwargs)
+        return stale, horse, lead, mine
+    monkeypatch.setattr(cor, "_visible", read_before_the_review)
+    r = _client(db, OWNER).post(f"{URL}/{req['id']}/withdraw")
+    assert r.status_code == 409   # refused: the review is never written over
+    row = next(r for r in db[cor.COLLECTION].rows if r["id"] == req["id"])
+    assert row["status"] == "submitted" and row["status_history"][-1]["status"] == "end_reviewed"
+
+
+def test_an_older_request_without_a_history_keeps_its_submission(on):
+    db = _db()
+    req = _temporary(db, _day(-4), _day(-1), rid="req-old-01")
+    row = next(r for r in db[cor.COLLECTION].rows if r["id"] == req["id"])
+    row.pop("status_history")   # written before the history was kept (#796)
+    r = _client(db, MANAGER).post(f"{URL}/{req['id']}/end-review", json={"outcome": "no_change", "note": "Fine"})
+    assert r.status_code == 200, r.text
+    assert [e["status"] for e in r.json()["request"]["status_history"]] == ["submitted", "end_reviewed"]
