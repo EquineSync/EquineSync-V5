@@ -292,6 +292,7 @@ def test_a_second_approval_into_the_same_slot_is_refused_trainer_busy(client, db
     ok(decide(client, a, decision="approve"))
     refused = decide(client, b, rid="br-dec-b", decision="approve")
     assert code(refused) == "trainer_busy", refused.text
+    assert refused.json()["detail"]["overlaps"] == [{"subject": "trainer", "state": "recorded_conflict", "with": ["lesson"]}]
     assert db.lessons.count_documents({}) == 1
     assert db.lesson_booking_requests.find_one({"id": b["id"]})["status"] == "pending"
 
@@ -378,7 +379,7 @@ def test_a_trainers_own_booking_reports_its_overlap_and_books(client, db, openin
                            "start_time": _slot(), "duration_min": 45})
     made = ok(client.post("/api/lessons", headers=h("trainer_br"),
                           json={"rider_id": "r_a", "start_time": _slot(), "duration_min": 45}))
-    assert made["overlaps"] == [{"subject": "trainer", "state": "recorded_conflict"}]
+    assert made["overlaps"] == [{"subject": "trainer", "state": "recorded_conflict", "with": ["lesson"]}]
     assert db.lessons.count_documents({}) == 2
 
 
