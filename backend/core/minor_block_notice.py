@@ -182,6 +182,7 @@ async def notify_sender(db: Any, *, actor_user: Dict[str, Any], internal_reason:
     }
     if getattr(db, "notifications", None) is not None and row["user_id"]:
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
-        await in_app_notices.insert_one(db, dict(row))
-        notice["notice_id"] = row["id"]
+        written = await in_app_notices.insert_one(db, dict(row))
+        if in_app_notices.outcome(written) is None:   # the sender's own row exists (not held or rerouted, C47)
+            notice["notice_id"] = row["id"]
     return notice

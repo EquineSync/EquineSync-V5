@@ -48,16 +48,34 @@ _COPY_DROPS = ("link", "link_label")
 
 
 class _Result:
-    """What a write returns when the minor's own row was not written."""
+    """What a write returns when the minor's own row was not written: ``held`` (nobody got it) or
+    ``guardian_only`` (only the guardians did). See ``outcome``."""
 
     acknowledged = True
 
-    def __init__(self, inserted_id: Any = None, upserted_id: Any = None, inserted_ids: Optional[List[Any]] = None):
+    def __init__(self, inserted_id: Any = None, upserted_id: Any = None, inserted_ids: Optional[List[Any]] = None,
+                 held: bool = False, guardian_only: bool = False):
         self.inserted_id = inserted_id
         self.upserted_id = upserted_id
         self.inserted_ids = inserted_ids or []
         self.matched_count = 0
         self.modified_count = 0
+        self.held = held
+        self.guardian_only = guardian_only
+
+
+HELD = "held"
+GUARDIAN_ONLY = "guardian_only"
+
+
+def outcome(result: Any) -> Optional[str]:
+    """For a caller that records delivery: ``HELD`` when the row reached nobody (a minor with no guardian who
+    may receive it), ``GUARDIAN_ONLY`` when only the guardians got it, None when the row was written as given."""
+    if getattr(result, "held", False) is True:
+        return HELD
+    if getattr(result, "guardian_only", False) is True:
+        return GUARDIAN_ONLY
+    return None
 
 
 def _collection(db):
@@ -157,7 +175,8 @@ async def insert_one(db, doc: Dict[str, Any], *, already_routed: bool = False, *
         await _note(db, doc, keep, copies)
     if result is not None:
         return result
-    return _Result(inserted_id=getattr(copied, "upserted_id", None) or getattr(copied, "inserted_id", None))
+    return _Result(inserted_id=getattr(copied, "upserted_id", None) or getattr(copied, "inserted_id", None),
+                   held=not copies, guardian_only=bool(copies))
 
 
 async def insert_many(db, docs: List[Dict[str, Any]], *, already_routed: bool = False, **kwargs) -> Any:
@@ -193,4 +212,4 @@ async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upse
         await _note(db, row, keep, copies)
     if result is not None:
         return result
-    return _Result(upserted_id=getattr(copied, "upserted_id", None))
+    return _Result(upserted_id=getattr(copied, "upserted_id", None), held=not copies, guardian_only=bool(copies))

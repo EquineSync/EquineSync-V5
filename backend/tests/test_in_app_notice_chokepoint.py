@@ -350,3 +350,52 @@ def test_the_scan_sees_a_collection_held_in_a_name():
     sample = 'coll = getattr(db, "notifications", None)\nawait coll.insert_one(row)\n'
     names = [m.group(1) for m in scan._ALIAS.finditer(sample)]
     assert names == ["coll"]
+
+
+# --------------------------- callers that record delivery see a held notice (lead, 3 Nov)
+
+def test_outcome_tells_a_caller_whether_the_row_was_held_or_went_to_guardians_only(world):
+    assert notices.outcome(asyncio.run(notices.insert_one(world, _doc("alone", "x")))) == notices.HELD
+    assert notices.outcome(asyncio.run(notices.insert_one(world, _doc("kid", "k")))) == notices.GUARDIAN_ONLY
+    assert notices.outcome(asyncio.run(notices.insert_one(world, _doc("teen", "t")))) is None
+    assert notices.outcome(asyncio.run(notices.update_one(world, {"_id": "u"}, {"$setOnInsert": _doc("alone", "u")},
+                                                          upsert=True))) == notices.HELD
+
+
+class _Attempts:
+    def __init__(self, row):
+        self.row = row
+
+    async def update_one(self, query, update, **_kw):
+        cond = query.get("delivery.in_app.status")
+        if cond and self.row["delivery"]["in_app"]["status"] == cond.get("$ne"):
+            return
+        for key, value in update["$set"].items():
+            node = self.row
+            *path, last = key.split(".")
+            for part in path:
+                node = node.setdefault(part, {})
+            node[last] = value
+
+    async def find_one(self, _q, *_a, **_k):
+        return self.row
+
+
+class _Invoices:
+    async def update_one(self, *_a, **_k):
+        return None
+
+
+@pytest.mark.parametrize("payer,status", [("alone", "held"), ("kid", "guardian_copies"), ("adult", "created")])
+def test_an_invoice_notice_held_for_a_minor_is_recorded_as_held_not_created(world, payer, status):
+    from core import invoice_notices
+    attempt = {"_id": "att-1", "invoice_id": "inv-1", "barn_id": "b", "request_id": "r-1",
+               "notification": {"_id": "invoice-notice:att-1", "id": "invoice-notice:att-1", "barn_id": "b", "user_id": payer,
+                                "event_id": "inv-1", "invoice_notice_attempt": "att-1", "title": "Invoice sent"},
+               "delivery": {"inbox": False, "emails": 0, "in_app": {"status": "pending"}, "email": {"status": "pending"}}}
+    world.invoice_notice_attempts = _Attempts(attempt)
+    world.invoices = _Invoices()
+    recorded = asyncio.run(invoice_notices.inbox(world, attempt))
+    assert recorded["status"] == status
+    assert attempt["delivery"]["inbox"] is (status == "created")
+    assert ("notification_id" in recorded) is (status == "created")
