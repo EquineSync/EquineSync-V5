@@ -72,15 +72,28 @@ const detailsFor = (ev) => {
   return lines;
 };
 
+// FF-06-R003: when the care happened (the server's happened_at; older responses carry occurred_at only).
+const happened = (ev) => {
+  if (ev.time_known === false) return null;   // the server could not read it: never guessed from occurred_at here
+  const value = ev.time_known === undefined ? ev.occurred_at : ev.happened_at;
+  if (typeof value !== "string" || !value) return null;   // new Date(null) would be 1970, never a real time
+  const t = new Date(value);
+  return Number.isFinite(t.getTime()) ? t : null;
+};
+
+// Days newest first, in the server's order within a day; items whose time is not recorded come last, together.
 const groupByDay = (items) => {
   const groups = new Map();
+  const unknown = [];
   for (const ev of items) {
-    const d = new Date(ev.occurred_at);
+    const d = happened(ev);
+    if (!d) { unknown.push(ev); continue; }
     const key = d.toDateString();
     if (!groups.has(key)) groups.set(key, { date: d, items: [] });
     groups.get(key).items.push(ev);
   }
-  return Array.from(groups.values()).sort((a, b) => b.date - a.date);
+  const days = Array.from(groups.values()).sort((a, b) => b.date - a.date);
+  return unknown.length ? [...days, { date: null, items: unknown }] : days;
 };
 
 const UNDER_REVIEW = "An older note the barn is reviewing";
@@ -111,7 +124,8 @@ function ScopedTimeline({horseId,limit,ownerView}) {
     if(!horseId){setItems([]);return;}
     try {
       const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}${showNotes?"&notes=1":""}`);
-      if(!Array.isArray(data?.items)||data.items.some(row=>!row||typeof row.id!=="string"||!row.id||typeof row.occurred_at!=="string"||!row.occurred_at||!Number.isFinite(new Date(row.occurred_at).getTime())))throw new Error("Recent care could not be confirmed");
+      // A row whose time is not recorded is shown as such (FF-06-R003); only a malformed row fails the read.
+      if(!Array.isArray(data?.items)||data.items.some(row=>!row||typeof row.id!=="string"||!row.id||(row.time_known!==false&&!happened(row))))throw new Error("Recent care could not be confirmed");
       if(attempt===epoch.current){setItems(data.items);setOffered(data.notes_available===true);}
     } catch {if(attempt===epoch.current){setItems(null);setFailed(true);}}
   },[horseId,limit,ownerView,read,showNotes]);
@@ -152,11 +166,11 @@ function ScopedTimeline({horseId,limit,ownerView}) {
                 data-testid="timeline-show-notes">{showNotes ? "Hide notes" : "Show notes"}</button>
       </div>}
       {days.map(({ date, items: dayItems }) => (
-        <section key={date.toISOString()}>
+        <section key={date ? date.toISOString() : "time-not-recorded"} data-testid={date ? undefined : "timeline-time-not-recorded"}>
           <div className="flex items-center gap-3 mb-3">
             <Calendar className="w-3.5 h-3.5 text-equine-inkSoft" />
             <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft font-semibold">
-              {fmtDate(date.toISOString())}
+              {date ? fmtDate(date.toISOString()) : "Time not recorded"}
             </div>
             <div className="flex-1 h-px bg-equine-hairline" />
           </div>
@@ -175,7 +189,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
                       <div className="flex-1 min-w-0">
                         <div className="text-[13.5px] text-equine-ink font-medium">{phrase(ev)}</div>
                         <div className="text-[11.5px] text-equine-inkMuted mt-0.5 flex items-center gap-2 flex-wrap">
-                          <span>{fmtTime(ev.occurred_at)}</span>
+                          {happened(ev) && <span>{fmtTime((ev.happened_at || ev.occurred_at))}</span>}
                           {detailsFor(ev).map((line, i) => (
                             <React.Fragment key={i}>
                               <span className="text-equine-inkSoft">·</span>

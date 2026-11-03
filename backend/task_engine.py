@@ -72,6 +72,46 @@ _OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "comple
 # task's title and payload were written when the task was made, often long before, so they keep the held view's rules.
 
 
+# FF-06-R003: when the work itself happened, where the event carries it (a device's or a member's report of the
+# completion); otherwise the event is its own occurrence and happened when it was entered. A reported time is
+# client-typed, so it is believed only within HAPPENED_WINDOW before the entry (an offline device syncing late), never
+# after it: a fast clock or a typo cannot pin an item above everything or bury it, and the entry stands instead.
+_HAPPENED_AT_KEYS = ("completed_at", "performed_at")
+HAPPENED_WINDOW = timedelta(days=30)
+
+
+def _instant(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else None
+
+
+def timeline_order(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """FF-06-R003: Activity & History in the order things happened. Each item gains ``happened_at`` (the work's own
+    time where the event carries one, else its entry), ``entered_at`` (when it was recorded) and ``time_known``.
+    Ordered by happened, then entered, then the stable id, all newest first; an item whose time cannot be read is
+    kept (never a failed list), labelled unknown and ordered after the others by entry, then id."""
+    known, unknown = [], []
+    for event in items:
+        snap = event.get("payload_snapshot") or {}
+        entered = _instant(event.get("occurred_at"))
+        reported = next((t for t in (_instant(snap.get(k)) for k in _HAPPENED_AT_KEYS) if t), None)
+        # Without a server time to bound it, a reported time is not believed: the item is unknown, not dated by it.
+        believable = reported and entered is not None and entered - HAPPENED_WINDOW <= reported <= entered
+        happened = reported if believable else entered
+        row = {**event, "entered_at": event.get("occurred_at") if entered else None,
+               "happened_at": happened.isoformat() if happened else None, "time_known": happened is not None}
+        (known if happened else unknown).append((happened, entered, str(event.get("id") or ""), row))
+    floor = datetime.min.replace(tzinfo=timezone.utc)
+    known.sort(key=lambda t: (t[0], t[1] or floor, t[2]), reverse=True)
+    unknown.sort(key=lambda t: (t[1] or floor, t[2]), reverse=True)
+    return [t[3] for t in known] + [t[3] for t in unknown]
+
+
 def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict[str, Any]:
     """One task event as the owner side sees it. show_notes: the owner side tapped "Show notes" (owner transparency
     T4, founder Q1-Q4, 31 Oct 2026 18:21Z): the event's note and reason as written when core.care_note_release
@@ -1563,12 +1603,16 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         elif owner:  # a rider who only rides, or another owner-view reader, keeps the curated view
             q["event_type"] = {"$in": list(OWNER_VISIBLE_EVENT_TYPES)}
             q["category"] = {"$in": list(OWNER_VISIBLE_CATEGORIES)}
-        items = await db.task_events.find(q, {"_id": 0}).sort("occurred_at", -1).to_list(min(limit, 500))
+        # The newest `limit` entries (by when they were recorded, the id breaking ties), then ordered by when each
+        # happened (FF-06-R003). The window counts entries: a device syncing many late completions can push earlier
+        # entries past the limit.
+        items = await db.task_events.find(q, {"_id": 0}).sort([("occurred_at", -1), ("id", -1)]).to_list(min(limit, 500))
         # "Show notes" is the owner side's (founder Q2); a rider who only rides keeps the curated view.
         if not owner:
-            return {"items": items}
+            return {"items": timeline_order(items)}
         from core import care_note_release
-        out = {"items": [owner_timeline_view(e, show_notes=notes and wide) for e in items]}
+        # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
+        out = {"items": timeline_order([owner_timeline_view(e, show_notes=notes and wide) for e in items])}
         if wide and care_note_release.enabled():
             out["notes_available"] = True  # said only when true: a dormant response is shaped as before
         return out
