@@ -7,7 +7,7 @@ No new collection and no new writes: each part is read from the fields today's r
   only. The actuals route keys each record to the start time it belongs to, so a rescheduled lesson reads
   ``not_recorded`` until its new occurrence is recorded (the stored ``attendance`` field is not cleared by a move).
 * ``allocation`` (staff): the package credit state lesson_coverage_safety.completion_state derives.
-* ``notice``: ``not_sent`` until lesson notices exist (slice 5).
+* ``notice`` (staff): ``not_sent``, ``owed`` or ``sent`` (slice 5, core/lesson_notices.py).
 
 Staff read every part, with ``substituted`` and ``rescheduled``. A family reads the booking state and attendance only
 (lead, 3 Nov: a no-show or a late cancel can carry a charge under C53, so the family sees it); a stopped lesson shows
@@ -35,11 +35,19 @@ def attendance(row: Dict[str, Any]) -> str:
     return value if value in ATTENDANCE else "not_recorded"
 
 
+def notice(row: Dict[str, Any]) -> str:
+    """Slice 5 (core/lesson_notices.py): ``owed`` while a notice is still to be delivered, ``sent`` once the lesson's
+    notices were delivered (or skipped, with a reason, for everyone), ``not_sent`` when none was ever owed."""
+    if row.get("notice_outbox"):
+        return "owed"
+    return "sent" if row.get("notice_deliveries") else NOT_SENT
+
+
 def outcome(row: Dict[str, Any], completion_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The staff outcome of a lesson."""
     return {"booking": booking(row), "substituted": row.get("substitution_state") == "substituted",
             "rescheduled": bool(row.get("rescheduled_at")), "attendance": attendance(row),
-            "allocation": (completion_state or {}).get("allocation"), "notice": NOT_SENT}
+            "allocation": (completion_state or {}).get("allocation"), "notice": notice(row)}
 
 
 def family_outcome(row: Dict[str, Any]) -> Dict[str, str]:

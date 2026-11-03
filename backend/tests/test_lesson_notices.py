@@ -1,0 +1,253 @@
+"""FF-15-R010 slice 5: in-app lesson notices (founder C52; lead rulings D1-D6, 3 Nov). Real app and MongoDB.
+
+Booked, cancelled, completed and stopped tell the rider (by the one minors policy: an adult's own login; a 13-17
+rider and their guardians; under 13, the guardians only) and the trainer; a stop also tells barn management. Never
+the person who acted, never the paying account, never a withheld guardian (skipped with a reason, never held).
+An undone completion sends one correction to whoever was told it was completed."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+from test_lesson_booking_requests import BARN, db, h, ok  # noqa: F401 (db is the shared fixture)
+
+START = (datetime.now(timezone.utc) + timedelta(days=5)).replace(hour=10, minute=0, second=0, microsecond=0).isoformat()
+
+
+def _consent(db):
+    db.guardian_workflow_consents.insert_one({
+        "id": "consent_m", "barn_id": BARN, "student_profile_id": "s_m", "guardian_user_id": "guardian_br",
+        "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope("s_m", WORKFLOW_LESSON_READY),
+        "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
+
+
+def _book(client, rider="r_a", user="trainer_br", **extra):
+    return ok(client.post("/api/lessons", headers=h(user), json={"rider_id": rider, "start_time": START, "duration_min": 45,
+                                                                "trainer_id": "trainer_br", **extra}))
+
+
+def _told(db, lesson_id, op):
+    return sorted(n["user_id"] for n in db.notifications.find({"event_id": lesson_id, "event_type": f"lesson.{op}"}))
+
+
+def _record(db, lesson_id, op, ref=None):
+    return db.lesson_notice_deliveries.find_one({"_id": f"{lesson_id}:{op}:{ref or lesson_id}"}) or {}
+
+
+def _staff(client, lesson_id):
+    return next(row for row in ok(client.get("/api/lessons", headers=h("manager_br"))) if row["id"] == lesson_id)
+
+
+def test_an_adult_riders_booking_tells_the_rider_and_never_the_actor(client, db):
+    lesson = _book(client)
+    assert _told(db, lesson["id"], "booked") == ["rider_br"]  # the trainer booked it: not told of their own action
+    row = db.lessons.find_one({"id": lesson["id"]})
+    assert row["notice_outbox"] == [] and row["notice_deliveries"] == 1 and "notices" not in row
+    record = _record(db, lesson["id"], "booked")
+    assert record["sent"] == {"rider_br": "rider"} and record["skipped"] == 1 and record["done"] is True
+    assert _staff(client, lesson["id"])["outcome"]["notice"] == "sent"
+    notice = db.notifications.find_one({"event_id": lesson["id"]})
+    assert notice["_id"] == f"lesson-{lesson['id']}-booked-{lesson['id']}-rider_br" and notice["link"] == "/my-lessons"
+
+
+def test_a_managers_booking_tells_the_trainer_and_the_rider(client, db):
+    lesson = _book(client, user="manager_br")
+    assert _told(db, lesson["id"], "booked") == ["rider_br", "trainer_br"]
+
+
+def test_the_paying_account_is_not_told(client, db):
+    db.users.insert_one({"id": "payer_br", "email": "payer@example.test", "full_name": "Payer", "role": "parent",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.riders.update_one({"id": "r_a"}, {"$set": {"account_user_id": "payer_br"}})
+    lesson = _book(client)
+    assert "payer_br" not in _told(db, lesson["id"], "booked")
+
+
+def test_a_13_to_17_rider_and_their_guardian_are_told(client, db):
+    _consent(db)
+    lesson = _book(client, rider="r_m")
+    assert _told(db, lesson["id"], "booked") == ["guardian_br", "minor_br"]
+    guardian = db.notifications.find_one({"event_id": lesson["id"], "user_id": "guardian_br"})
+    assert guardian["summary"].startswith("Tia's lesson")
+
+
+def test_an_under_13_rider_is_not_told_and_their_guardian_is(client, db):
+    _consent(db)
+    db.student_profiles.update_one({"id": "s_m"}, {"$set": {"minor_status": "under_13"}})
+    db.riders.update_one({"id": "r_m"}, {"$set": {"minor_status": "under_13"}})
+    lesson = _book(client, rider="r_m")
+    assert _told(db, lesson["id"], "booked") == ["guardian_br"]
+
+
+def _report(db):
+    db.safeguarding_reports.insert_one({"id": "sg_ln", "barn_id": BARN, "student_profile_id": "s_m", "status": "open",
+                                        "guardian_notice_exception": True, "about_user_id": "guardian_br"})
+
+
+def test_a_withheld_guardian_is_skipped_unseen_by_staff_and_the_minor_is_not_told_alone(client, db):
+    """HLF-115/C48: the case guardian is skipped with a case row (counts only); canon §27: with no guardian told, the
+    13-17 rider gets no copy alone. Nothing on the lesson row or in a staff read says who was skipped or why."""
+    _consent(db)
+    _report(db)
+    lesson = _book(client, rider="r_m")
+    assert _told(db, lesson["id"], "booked") == []
+    assert db.audit_log.count_documents({"action": "safeguarding.guardian_notice_held", "resource_id": "sg_ln"}) == 1
+    row = db.lessons.find_one({"id": lesson["id"]})
+    assert row["notice_outbox"] == [] and _record(db, lesson["id"], "booked")["skipped"] == 3  # guardian, minor, the booking trainer
+    staff = client.get("/api/lessons", headers=h("manager_br"))
+    assert "guardian_notice_exception" not in staff.text and "no_guardian_copy" not in staff.text
+    assert "guardian_br" not in str({k: v for k, v in row.items() if k != "_id"})
+
+
+def test_the_stricter_record_decides_a_minors_copy(client, db):
+    _consent(db)
+    db.riders.update_one({"id": "r_m"}, {"$set": {"minor_status": "under_13"}})  # the profile still says 13 to 17
+    lesson = _book(client, rider="r_m")
+    assert _told(db, lesson["id"], "booked") == ["guardian_br"]
+
+
+def test_a_trainer_whose_account_is_not_current_is_not_told(client, db):
+    db.users.update_one({"id": "trainer_br"}, {"$set": {"role_status": "pending_review"}})
+    lesson = _book(client, user="manager_br")
+    assert _told(db, lesson["id"], "booked") == ["rider_br"]
+
+
+def test_a_cancellation_tells_rider_and_trainer_once_even_when_retried(client, db):
+    lesson = _book(client, user="manager_br")
+    body = {"reason": "Rider unwell", "request_id": "ln-cancel-1"}
+    ok(client.post(f"/api/lessons/{lesson['id']}/cancel", headers=h("manager_br"), json=body))
+    ok(client.post(f"/api/lessons/{lesson['id']}/cancel", headers=h("manager_br"), json=body))  # a retry
+    assert _told(db, lesson["id"], "cancelled") == ["rider_br", "trainer_br"]
+    assert db.notifications.count_documents({"event_id": lesson["id"], "event_type": "lesson.cancelled"}) == 2
+
+
+def test_a_notice_that_could_not_be_written_stays_owed_and_a_retry_sends_it(client, db, monkeypatch):
+    from core import lesson_notices
+    lesson = _book(client, user="manager_br")
+    original = lesson_notices._rider_audience
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr(lesson_notices, "_rider_audience", down)
+    body = {"reason": "Weather", "request_id": "ln-cancel-2"}
+    ok(client.post(f"/api/lessons/{lesson['id']}/cancel", headers=h("manager_br"), json=body))  # the cancel itself stands
+    assert _told(db, lesson["id"], "cancelled") == []
+    assert _staff(client, lesson["id"])["outcome"]["notice"] == "owed"
+    monkeypatch.setattr(lesson_notices, "_rider_audience", original)
+    ok(client.post(f"/api/lessons/{lesson['id']}/cancel", headers=h("manager_br"), json=body))  # the replay delivers it
+    assert _told(db, lesson["id"], "cancelled") == ["rider_br", "trainer_br"]
+    assert _staff(client, lesson["id"])["outcome"]["notice"] == "sent"
+
+
+def test_one_recipients_failed_write_keeps_the_whole_notice_owed_and_writes_none_twice(client, db, monkeypatch):
+    from core import lesson_notices
+    lesson = _book(client, user="manager_br")
+    original = lesson_notices._write
+
+    async def flaky(db_, notice):
+        if notice["user_id"] == "trainer_br":
+            raise RuntimeError("write refused")
+        await original(db_, notice)
+    monkeypatch.setattr(lesson_notices, "_write", flaky)
+    body = {"reason": "Weather", "request_id": "ln-cancel-3"}
+    ok(client.post(f"/api/lessons/{lesson['id']}/cancel", headers=h("manager_br"), json=body))
+    assert _told(db, lesson["id"], "cancelled") == ["rider_br"]
+    row = db.lessons.find_one({"id": lesson["id"]})
+    assert [o["op"] for o in row["notice_outbox"]] == ["cancelled"]
+    assert _record(db, lesson["id"], "cancelled")["sent"] == {"rider_br": "rider"} and not _record(db, lesson["id"], "cancelled").get("done")
+    monkeypatch.setattr(lesson_notices, "_write", original)
+    ok(client.post(f"/api/lessons/{lesson['id']}/cancel", headers=h("manager_br"), json=body))
+    assert _told(db, lesson["id"], "cancelled") == ["rider_br", "trainer_br"]  # the rider's notice is not written twice
+    assert db.lessons.find_one({"id": lesson["id"]})["notice_outbox"] == []
+
+
+def test_an_undone_completion_corrects_whoever_was_told(client, db):
+    lesson = _book(client, user="manager_br")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("manager_br"), json={}))
+    assert _told(db, lesson["id"], "completed") == ["rider_br", "trainer_br"]
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("manager_br"), json={"reason": "Wrong lesson"}))
+    assert _told(db, lesson["id"], "updated") == ["rider_br", "trainer_br"]
+    assert db.notifications.find_one({"event_id": lesson["id"], "event_type": "lesson.updated"})["title"] == "Lesson record updated"
+
+
+def test_an_undone_completion_no_one_was_told_of_sends_nothing(client, db):
+    lesson = _book(client, user="manager_br")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("manager_br"), json={}))
+    db.notifications.delete_many({"event_type": "lesson.completed"})
+    db.lesson_notice_deliveries.delete_many({})
+    db.lessons.update_one({"id": lesson["id"]}, {"$set": {"completion_notice_ref": "owed-ref", "notice_outbox": [
+        {"op": "completed", "ref": "owed-ref", "by": "manager_br", "at": START}]}})  # completion notice still owed
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("manager_br"), json={}))
+    row = db.lessons.find_one({"id": lesson["id"]})
+    assert row["notice_outbox"] == [] and _told(db, lesson["id"], "updated") == [] and _told(db, lesson["id"], "completed") == []
+
+
+def test_the_correction_reaches_only_those_who_may_still_be_told(client, db):
+    """A guardian withheld after being told of the completion gets no correction (and so, by canon §27, nor does the
+    13-17 rider alone); the trainer still does."""
+    _consent(db)
+    lesson = _book(client, rider="r_m", user="manager_br")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("manager_br"), json={}))
+    assert _told(db, lesson["id"], "completed") == ["guardian_br", "minor_br", "trainer_br"]
+    _report(db)
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("manager_br"), json={}))
+    assert _told(db, lesson["id"], "updated") == ["trainer_br"]
+
+
+def test_a_correction_during_a_safeguarding_outage_stays_owed_until_it_can_be_checked(client, db, monkeypatch):
+    from core import safeguarding
+    _consent(db)
+    lesson = _book(client, rider="r_m", user="manager_br")
+    ok(client.post(f"/api/lessons/{lesson['id']}/complete", headers=h("manager_br"), json={}))
+    real = safeguarding.notice_cases
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("reports unreadable")
+    monkeypatch.setattr(safeguarding, "notice_cases", down)
+    body = {"reason": "Wrong lesson", "request_id": "ln-reopen-1"}
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("manager_br"), json=body))
+    assert _told(db, lesson["id"], "updated") == ["trainer_br"]  # the guardians' side waits until it can be checked
+    assert [o["op"] for o in db.lessons.find_one({"id": lesson["id"]})["notice_outbox"]] == ["updated"]
+    monkeypatch.setattr(safeguarding, "notice_cases", real)
+    ok(client.post(f"/api/lessons/{lesson['id']}/reopen", headers=h("manager_br"), json=body))  # the replay delivers it
+    assert _told(db, lesson["id"], "updated") == ["guardian_br", "minor_br", "trainer_br"]
+
+
+def test_a_stop_tells_rider_trainer_and_management_without_its_reason(client, db):
+    db.horses.insert_one({"id": "h_ln", "barn_id": BARN, "name": "Comet", "status": "active"})
+    lesson = _book(client, user="manager_br", horse_id="h_ln")
+    stop = ok(client.post(f"/api/lessons/{lesson['id']}/safety-stop", headers=h("trainer_br"),
+                          json={"subject": "horse", "reason": "PRIVATE bolted at the gate"}))
+    assert "management_notice_owed" not in stop
+    assert _told(db, lesson["id"], "stopped") == ["rider_br"]  # the trainer raised it
+    told = list(db.notifications.find({"event_type": "lesson.stopped"})) + list(db.notifications.find({"event_type": "lesson.safety_stop"}))
+    assert all("PRIVATE" not in n["title"] + n["summary"] for n in told)
+    assert sorted(n["user_id"] for n in db.notifications.find({"event_id": stop["id"], "event_type": "lesson.safety_stop"})) == ["manager_br"]
+    assert "management_notice_owed" not in db.safety_stops.find_one({"id": stop["id"]})
+
+
+def test_a_stop_on_a_completed_lesson_tells_management_only(client, db):
+    db.horses.insert_one({"id": "h_ln", "barn_id": BARN, "name": "Comet", "status": "active"})
+    lesson = _book(client, user="manager_br", horse_id="h_ln")
+    db.lessons.update_one({"id": lesson["id"]}, {"$set": {"completed": True, "status": "completed"}})
+    stop = ok(client.post(f"/api/lessons/{lesson['id']}/safety-stop", headers=h("trainer_br"),
+                          json={"subject": "horse", "reason": "Lame after"}))
+    assert _told(db, lesson["id"], "stopped") == []
+    assert db.notifications.count_documents({"event_id": stop["id"], "event_type": "lesson.safety_stop"}) == 1
+
+
+def test_an_approved_request_books_and_tells_like_any_booking(client, db):
+    from test_lesson_booking_requests import ask, decide, opening as _opening  # noqa: F401
+    made = ok(client.post("/api/lesson-openings", headers=h("trainer_br"), json={
+        "request_id": "ln-open-1", "weekday": (datetime.now(timezone.utc) + timedelta(days=3)).weekday(), "start": "10:00",
+        "duration_min": 45, "valid_from": datetime.now(timezone.utc).date().isoformat(), "audience": {"kind": "all_riders"},
+        "notice_hours": 24, "horizon_days": 14}))
+    req = ok(ask(client, made))
+    done = ok(decide(client, req, user="manager_br", decision="approve"))
+    assert _told(db, done["lesson_id"], "booked") == ["rider_br", "trainer_br"]
+
+
+def test_a_family_never_reads_the_notice_bookkeeping(client, db):
+    lesson = _book(client)
+    family = next(row for row in ok(client.get("/api/lessons", headers=h("rider_br"))) if row["id"] == lesson["id"])
+    assert "notice_outbox" not in family and "notices" not in family and "notice" not in family["outcome"]
