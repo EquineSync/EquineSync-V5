@@ -573,13 +573,16 @@ async def inbox(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
 # authority; each owner is told once and can withdraw it.
 
 C73_NOTICES = "facility_care_authority_notices"
+C73_RECHECK_HOURS = 24  # a horse already looked at is looked at again after this (new owners, new links, new guardians)
 
 
 async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
     """Tell each horse's owner side, once per person, that the barn holds standing care authority over the horse's
     turnout time because no choice is recorded, and where to change it. A new owner (a sale, a co-owner added) is
-    told too; those already told are not. A horse whose named owners are unchanged since its last notice is passed
-    over without lookups (the marker keeps the owner fields it saw); a notice that could not be written is retried. Never told: a horse whose owner side has chosen (a recorded choice), an
+    told too; those already told are not. Each horse is looked at again C73_RECHECK_HOURS after it was last looked
+    at (who speaks for a horse can change through its owner records, account links and guardians, not only its own
+    fields), so the hourly sweep stays light and a new person is told within a day. A notice that could not be
+    written is retried next sweep. Never told: a horse whose owner side has chosen (a recorded choice), an
     archived or merged horse. A horse with no one to tell is simply passed over until someone is linked. The marker
     records who was told; the notice's id is per person, so a retry or a second worker never repeats it. One bad
     horse record is counted as failed and the sweep goes on. No-op unless the switches are on and the default is
@@ -590,31 +593,30 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
     from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
     await db[C73_NOTICES].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name="c73_notice_once")
     fields = {"_id": 0, "id": 1, "barn_id": 1, "name": 1, **{f: 1 for f in OWNER_FIELDS + OWNER_LIST_FIELDS}}
+    from datetime import timedelta
+    recheck_after = (datetime.now(timezone.utc) - timedelta(hours=C73_RECHECK_HOURS)).isoformat()
     cursor = db.horses.find({"archived_at": {"$exists": False}, "lifecycle_state": {"$ne": "merged"}}, fields).sort("_id", 1)
 
     async def run(horses: List[Dict[str, Any]]) -> bool:
         keys = [{"barn_id": h.get("barn_id"), "horse_id": h.get("id")} for h in horses]
         chosen = {(r["barn_id"], r["horse_id"]) async for r in db[AUTHORITY].find({"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1})}
         told = {(r["barn_id"], r["horse_id"]): r async for r in db[C73_NOTICES].find(
-            {"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1, "told_user_ids": 1, "owner_key": 1})}
+            {"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1, "told_user_ids": 1, "checked_at": 1})}
         for horse in horses:
             key = (horse.get("barn_id"), horse.get("id"))
             if not all(key) or key in chosen:
                 continue
-            # Who the horse names as its owners. Unchanged since the last notice: nobody new to tell, no lookups.
-            owner_key = sorted(str(v) for f in OWNER_FIELDS + OWNER_LIST_FIELDS
-                               for v in ([horse.get(f)] if f in OWNER_FIELDS else (horse.get(f) or [])) if v)
             marker = told.get(key) or {}
-            if marker and marker.get("owner_key") == owner_key:
-                continue
+            if (marker.get("checked_at") or "") > recheck_after:
+                continue  # looked at recently
             try:
                 people = await owner_side_recipients(db, key[0], horse)
                 new = [p for p in people if p not in set(marker.get("told_user_ids") or [])]
                 if not people:
                     counts["no_owner"] += 1
-                if not new:  # no one to tell yet, or all told: look again once the named owners change
+                if not new:  # no one to tell yet, or all told: look again after C73_RECHECK_HOURS
                     await db[C73_NOTICES].update_one({"barn_id": key[0], "horse_id": key[1]},
-                                                     {"$set": {"owner_key": owner_key}}, upsert=True)
+                                                     {"$set": {"checked_at": _now()}}, upsert=True)
                     continue
                 name = horse.get("name") or "your horse"
                 reached = await _notify(db, new, event_id=f"c73:{key[1]}", event_type="turnout.facility_authority_default",
@@ -626,8 +628,10 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
                     counts["failed"] += 1
                 await db[C73_NOTICES].update_one({"barn_id": key[0], "horse_id": key[1]}, {
                     "$addToSet": {"told_user_ids": {"$each": reached}},
-                    "$set": {"told_at": _now(), **({"owner_key": owner_key} if len(reached) == len(new) else {})}},
+                    "$set": {"told_at": _now(), **({"checked_at": _now()} if len(reached) == len(new) else {})}},
                     upsert=True)
+                if not reached:
+                    continue
             except Exception:  # one bad record must not stop every later horse, every hour
                 logger.exception("C73 notice failed for horse %s", key[1])
                 counts["failed"] += 1

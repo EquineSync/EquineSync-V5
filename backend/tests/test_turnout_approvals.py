@@ -529,6 +529,10 @@ def test_a_request_for_an_unregistered_target_is_decided_by_no_one(client, db, o
 
 # --- C73: each owner told once (founder via the lead, 3 Nov 11:33Z) ---
 
+def _age_markers(db):
+    db.facility_care_authority_notices.update_many({}, {"$set": {"checked_at": "2026-01-01T00:00:00+00:00"}})
+
+
 def _sweep(db, **kw):
     import asyncio
     import os
@@ -582,7 +586,17 @@ def test_c73_a_horse_with_no_one_to_tell_waits_for_an_owner(client, db, on):
     db.horses.update_one({"id": "h_ace"}, {"$unset": {"owner_id": ""}})
     assert _sweep(db) == {"told": 0, "no_owner": 1, "failed": 0}
     db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "owner_o"}})
+    _age_markers(db)
     assert _sweep(db)["told"] == 1
+
+
+def test_c73_a_person_linked_through_an_owner_record_is_told_on_the_next_look(client, db, on):
+    db.owners.insert_one({"id": "own_rec", "barn_id": BARN})                           # no user linked yet
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "own_rec"}})
+    assert _sweep(db)["no_owner"] == 1
+    db.owners.update_one({"id": "own_rec"}, {"$set": {"user_id": "owner_o"}})          # the horse's fields unchanged
+    _age_markers(db)
+    assert _sweep(db)["told"] == 1 and notices(db, "owner_o", "turnout.facility_authority_default") == 1
 
 
 def test_c73_a_sweep_tells_at_most_its_limit(client, db, on):
@@ -596,6 +610,8 @@ def test_c73_a_sweep_tells_at_most_its_limit(client, db, on):
 def test_c73_a_new_owner_is_told_and_those_told_are_not_again(client, db, on):
     assert _sweep(db)["told"] == 1
     db.horses.update_one({"id": "h_ace"}, {"$set": {"secondary_owner_ids": ["parent_p"]}})   # a co-owner added
+    assert _sweep(db)["told"] == 0                                                     # within the day: not yet looked at
+    _age_markers(db)
     assert _sweep(db)["told"] == 1
     assert notices(db, "parent_p", "turnout.facility_authority_default") == 1
     assert notices(db, "owner_o", "turnout.facility_authority_default") == 1
@@ -622,7 +638,8 @@ def test_c73_a_notice_not_written_is_tried_again(client, db, on, monkeypatch):
     async def lost(db_, user_ids, **k):
         return []
     monkeypatch.setattr(turnout_approvals, "_notify", lost)
-    assert _sweep(db)["failed"] == 1
+    first = _sweep(db)
+    assert (first["failed"], first["told"]) == (1, 0)
     monkeypatch.setattr(turnout_approvals, "_notify", real)
     assert _sweep(db)["told"] == 1 and notices(db, "owner_o", "turnout.facility_authority_default") == 1
 
