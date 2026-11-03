@@ -1479,6 +1479,10 @@ async def _apply_group_message_minor_rules(db, user: Dict[str, Any], module_key:
         # FD-2026-09-20-02: a restricted adult-minor pair is refused before the rule runs.
         from core import minor_contact_restrictions as mcr
         await mcr.enforce_for_sender(db, actor_user=user, resolved=resolved)
+        # Founder C47: the sender picked these people, so one who may not message a minor is refused.
+        from core import minor_sender_policy
+        await minor_sender_policy.require_may_message(db, barn_id=barn_id, user=user,
+                                                      minors=minor_sender_policy.minors_among(resolved, user.get("id")))
         recipient_ids, policy = minor_comms.apply_recipient_list_rules(recipient_ids, resolved, drop_withheld_guardians=True)
         normalized["recipient_user_ids"] = recipient_ids
         if policy:
@@ -1609,7 +1613,8 @@ def _owner_announcement_clauses(user: Dict[str, Any]) -> List[Dict[str, Any]]:
         "data.parent_user_ids",
     )
     clauses = [{field: user_id} for field in targeted_fields]
-    if user.get("role") == "horse_owner":
+    if user.get("role") == "horse_owner" and not user.get("minor_reader"):
+        # Founder C47: an announcement to every owner is not addressed with a minor owner's guardian.
         clauses.append({"data.audience": "owners"})
     return clauses
 
@@ -3018,7 +3023,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "data.audience": {"$in": ["owners", "custom"]},
         }
         if role in ("horse_owner", "parent"):
-            clauses = _owner_announcement_clauses(user)
+            from core.minor_communication import with_minor_reader
+            clauses = _owner_announcement_clauses(await with_minor_reader(db, user))
             if not clauses:
                 return []
             q["$or"] = clauses

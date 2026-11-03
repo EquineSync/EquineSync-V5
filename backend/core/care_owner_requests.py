@@ -598,11 +598,11 @@ async def send_message(db, *, user, barn_id: str, horse_id: str, rid: str, body:
 async def messages_for(db, *, user, barn_id: str, horse_id: str, rid: str) -> List[Dict[str, Any]]:
     """The request's conversation: the linked messages this reader would see in their Inbox or Sent."""
     from core import barn_scope
-    from core.minor_communication import message_response_projection
+    from core.minor_communication import message_response_projection, with_minor_reader
     row, _horse, _lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
     q: Dict[str, Any] = {"barn_id": barn_id, "care_owner_request_id": row["id"]}
-    clause = barn_scope.message_visibility_clause(user)
+    clause = barn_scope.message_visibility_clause(await with_minor_reader(db, user))   # founder C47
     if clause:
         q = {"$and": [q, clause]}
     rows = await db.messages.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)  # the newest 200
-    return [message_response_projection(r) for r in reversed(rows)]
+    return [message_response_projection(r, viewer_id=user.get('id')) for r in reversed(rows)]

@@ -213,7 +213,8 @@ async def check(db, user: Dict[str, Any], barn_id: str, module_key: str, data: D
         field = "horse_names" if module_key == "pasture-schedule" else "horse_name"
         names = _names((data or {}).get(field)) + _names((previous or {}).get(field))
         ids = await _known_horse_ids(db, barn_id, names)
-        await turnout_approvals.gate(db, user, barn_id, ids, names_given=bool(names),
+        await turnout_approvals.gate(db, user, barn_id, ids, names_given=bool(names),  # location (founder 11:33Z)
+                                     all_known=await _horse_ids_for(db, barn_id, names) is not None,
                                      what="a turnout plan" if module_key == "pasture-schedule" else "a stall assignment")
         return
     auth = await authority(db, barn_id, user)
@@ -244,14 +245,28 @@ def move_entry(previous: Optional[Dict[str, Any]], data: Dict[str, Any], user: D
             "horse_ids": horse_ids}
 
 
+def _plan_value(value: Any) -> Any:
+    """A plan field's value for comparison: None, empty and whitespace-only text all mean "not set", so writing one
+    over another is no change (no authority check, no owner notice)."""
+    if isinstance(value, str):
+        return value.strip() or None
+    return value
+
+
+def _changed_plan_fields(horse: Dict[str, Any], updates: Dict[str, Any]) -> List[str]:
+    return [k for k in ("turnout_group", "stall", "turnout_schedule")
+            if k in updates and _plan_value(updates[k]) != _plan_value(horse.get(k))]
+
+
 async def check_horse_record(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any], updates: Dict[str, Any]) -> None:
     """The horse record's own turnout group and stall fields are plan fields too."""
-    if not enabled() or not any(k in updates and updates[k] != horse.get(k) for k in ("turnout_group", "stall", "turnout_schedule")):
+    if not enabled() or not _changed_plan_fields(horse, updates):
         return
     from core import turnout_approvals
     if turnout_approvals.enabled():  # C72: the owner decides, or the barn under the owner's standing authority
-        changed = [k for k in ("turnout_group", "stall", "turnout_schedule") if k in updates and updates[k] != horse.get(k)]
+        changed = _changed_plan_fields(horse, updates)
         await turnout_approvals.gate(db, user, barn_id, {horse["id"]}, names_given=True,
+                                     time_change=any(not turnout_approvals.is_location("horse", k) for k in changed),
                                      what=" and ".join(k.replace("_", " ") for k in changed))
         return
     auth = await authority(db, barn_id, user)

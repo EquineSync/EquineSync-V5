@@ -29,6 +29,8 @@ def _seed(db, client):
                             ("c48_teen", "rider", "Tina Teen")):
         db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": name, "role": role, "barn_id": BARN,
                              "email_verified": True, "account_status": "active", "role_status": "active"})
+    # Founder C47: the barn admin who messages the student runs a training program here.
+    db.training_program_runners.insert_one({"_id": f"tpr:{BARN}:c48_admin", "barn_id": BARN, "user_id": "c48_admin", "on": True, "version": 1})
     db.student_profiles.insert_one({"id": "stu_c48", "barn_id": BARN, "full_name": "Tina Teen", "birthdate": "2011-05-01",
                                     "minor_status": "minor_13_17", "user_id": "c48_teen", "linked_user_id": "c48_teen"})
     for gid in ("c48_pat", "c48_perry"):
@@ -252,6 +254,33 @@ def test_the_restore_says_whether_another_report_still_withholds_the_guardian(cl
 
 def test_many_withholding_reports_never_drop_a_guardian_from_the_withheld_set(client, isolated_app_database):
     """Lead review: the query was capped at 50, so with many never-restored closes a guardian fell out (fails open)."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.safeguarding_reports.insert_many([{"id": f"old-{i}", "barn_id": BARN, "student_profile_id": "stu_c48", "status": "closed",
+                                          "outcome": "substantiated", "guardian_notice_exception": True, "about_user_id": f"former-{i}"}
+                                         for i in range(60)])
+    db.safeguarding_reports.insert_one({"id": "late", "barn_id": BARN, "student_profile_id": "stu_c48", "status": "closed",
+                                        "outcome": "referred_externally", "guardian_notice_exception": True, "about_user_id": "c48_perry"})
+    # Both Pat (open report) and Perry (the 62nd row) are withheld, so the teen has no guardian left and (founder
+    # C47) is not reached alone: refused. Were Perry dropped by a cap, the message would send with Perry copied.
+    sent = client.post("/api/messages", headers=ADMIN, json={
+        "subject": "Lesson 7", "body": "Moved to 4pm", "to_user_id": "c48_teen", "student_profile_id": "stu_c48",
+        "guardian_user_ids": ["c48_pat", "c48_perry"], "visibility": "staff_only"})
+    assert sent.status_code == 422 and sent.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT", sent.text
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+
+# ---- The same tests as on main, with C47 off (COMMS_FEATURES unset, the production default).
+
+def test_many_withholding_reports_never_drop_a_guardian_from_the_withheld_set_with_c47_off(monkeypatch, client, isolated_app_database):
+    """Lead review: the query was capped at 50, so with many never-restored closes a guardian fell out (fails open)."""
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)   # main's expectation: C47 off
     db = isolated_app_database
     _seed(db, client)
     db.safeguarding_reports.insert_many([{"id": f"old-{i}", "barn_id": BARN, "student_profile_id": "stu_c48", "status": "closed",

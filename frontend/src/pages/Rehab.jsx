@@ -77,7 +77,7 @@ export default function Rehab() {
       <PageHeader
         eyebrow="Stall Rest & Rehab"
         title="Today's Rehab Plan"
-        subtitle="Hand-walking, icing and rehab sessions for every horse on restricted exercise. Every log flows through the unified care engine."
+        subtitle="Hand-walking, icing and rehab sessions for every horse on restricted exercise. Every log flows through the unified care engine. Logging a session does not end stall rest or certify fitness."
         action={
           <Link
             to="/today"

@@ -7,6 +7,22 @@ Status: `BUILT` — founder decisions, 9 Sep 2026.
 
 The rules live in `core/minor_communication.py` (the BN5-C minor-communication guard module); the tests are `backend/tests/test_minor_messaging_rules.py`.
 
+## Who may message a minor (founder C47, 2 Nov 2026; design approved as C49)
+
+> "Staff doesn't need to be able to message minors. The only person who should be able to message minors are trainers barn owners who also run their own training program, or managers who also run a training program. Any communication with minor must alway have guardian attached regardless of sender."
+
+- **Who may send.** In the barn a message is sent in (`core/minor_sender_policy.py`), only these senders may name a minor (13 to 17, under 13 or unknown age) as a recipient:
+  - a current trainer of that barn (C49 Q2: any trainer in the barn);
+  - a barn owner, manager or admin with **Runs a training program** on (Settings), or an active training program naming them as its trainer.
+- **Who may not.** Anyone else, including grooms, working students, providers, and a guardian messaging their own child (C49 Q3). They get 403 `MINOR_MESSAGING_NOT_PERMITTED` and an ids-only audit row `minor_communication.sender_not_permitted`, and are told to message the guardian. The picker offers a minor's guardians to them instead (`through_guardian`).
+- **Audience sends.** Broadcasts substitute the guardians for an ineligible sender.
+- **The setting.** It lives in `training_program_runners`, one row per barn and person; a home barn's management has only the users-mirror membership row, which the startup backfill rebuilds. The barn owner sets it for themselves (C49 Q1) and for managers and admins. A barn admin sets it for managers. A manager never sets their own.
+- **Guardian always attached.** A minor recipient left with no guardian who may receive is held everywhere, never reached alone. A minor reader sees only messages that name them: no role or barn-wide messages, and no owner-wide announcements.
+- **Providers.** A provider holds no role in the barn, so a minor horse owner is not listed as their contact; the owner's guardians are (`guardian_of_owner`).
+- **Listed as a guardian.** A minor named in a message's `guardian_user_ids` (a list the client sends) counts as named for the sender check.
+- **Behind a switch.** All of this is off until `COMMS_FEATURES` names `minor_sender_policy` (`core/comms_features.py`); unset, sends and reads behave as before C47, with the same response shapes (`minor_rule.through_guardians` and a contact's `through_guardian` appear only with the rule on). `minor_sender_policy_setup` opens only the setting and the age prompt, so barns can get ready first.
+- **Riders with no age on file.** A rider the rules classify as unknown age is treated as a minor: held as a recipient, and with C47 on it reads only messages that name it. The rider is asked at sign-in (`POST /me/birthdate`). Barn management and trainers are asked for the barn's riders, and a guardian for their child, by a prompt in the app (`GET /me/ages-to-record`, `PUT /me/ages-to-record/{kind}/{id}`, `core/missing_ages.py`). The age is written where the classifier reads it: the linked student profile, the rider record (its own `PUT /riders/{id}/age`), or the account. A recorded age is never replaced there, and a profile is not given an under-13 date (no profile is kept for a rider under 13, founder 6 Sep 2026; it stays unknown age, which is guardian-only too). Audit `account.birthdate_recorded` carries the status and source only.
+
 ## The recipient rule
 
 | The recipient is | Rule | What happens to the recipient list |

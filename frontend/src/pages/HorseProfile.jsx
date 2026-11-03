@@ -14,6 +14,8 @@ import UnavailableState from "../components/UnavailableState";
 import CuratedTimeline from "../components/CuratedTimeline";
 import HorseOwnerUpdates from "../components/HorseOwnerUpdates";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
+import PlannedRidesPanel from "../components/PlannedRidesPanel";
+import ShowApprovalsPanel from "../components/ShowApprovalsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import StallRestPanel from "../components/StallRestPanel";
@@ -21,9 +23,11 @@ import HorseFeedPanel from "../components/HorseFeedPanel";
 import HorseIdentityPanel from "../components/HorseIdentityPanel";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
-import { ROLE_GROUPS } from "../lib/permissions";
+import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
+import { ROLE_GROUPS, can } from "../lib/permissions";
 import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
 import LifeEventsPanel from "../components/LifeEventsPanel";
+import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 
 const BASE_TABS = ["Overview", "Care Ledger", "Timeline", "Feed", "Training", "Health", "Injuries", "Medications", "Wellness", "Billing", "Owner"];
 
@@ -105,6 +109,9 @@ function HorseProfileBody({id,user}) {
             <div className="mt-4 flex gap-2 flex-wrap">
               <StatusPill tone={horse.status === "active" ? "success" : horse.status === "stall_rest" ? "critical" : "warning"}>{horse.status.replace('_', ' ')}</StatusPill>
               {horse.lifecycle_state === "merged" && <StatusPill tone="neutral" data-testid="horse-merged-pill">merged into another profile</StatusPill>}
+              {/* Founder C66 (b): management sees that this horse still needs an owner. */}
+              {seesOwnerNeeded(user) && ownerNeeded(horse)
+                && <span data-testid="horse-owner-needed-pill"><StatusPill tone="warning">owner needed</StatusPill></span>}
               {/* FF-18-R009: where the horse is lives on the facility board. */}
               {ROLE_GROUPS.locationBoard.includes(user?.role)
                 ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the facility board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
@@ -158,6 +165,8 @@ function HorseProfileBody({id,user}) {
         <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-equine-black to-transparent rounded-l-lg md:hidden" />
       </div>
 
+      {/* C72: turnout change requests and the owner's standing care authority (renders nothing when switched off). */}
+      {tab === "Overview" && <TurnoutRequestsPanel key={id} horseId={horse.id || id} />}
       {tab === "Overview" && <TackSetupsCard horseId={horse.id || id} />}
       {tab === "Overview" && <EquipmentComparisonCard horseId={horse.id || id} />}
       {tab === "Overview" && <TrainerTackCard horseId={horse.id || id} />}
@@ -165,7 +174,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Overview" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* G1 WS-E (ES-FEAT-CARE-007): stall rest with reason, restrictions and review date */}
-          <StallRestPanel key={id} horseId={id} canManage={canManage} className="md:col-span-2" />
+          <StallRestPanel key={id} horseId={id} canManage={can(user, "stall_rest:manage")} className="md:col-span-2" />
           <Card><h3 className="font-display text-2xl mb-3">Feed Plan</h3><p className="text-equine-silver/80 text-[14px] leading-relaxed">{horse.feed_plan}</p></Card>
           <Card><h3 className="font-display text-2xl mb-3">Recent Wellness</h3>
             <ListBody items={wellness?.slice(0, 3)} failed={failedLists.wellness} onRetry={retry} render={(w) => (
@@ -186,7 +195,9 @@ function HorseProfileBody({id,user}) {
       {tab === "Owner" && <Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p></Card>}
       {tab === "Identity" && canManageIdentity && <HorseIdentityPanel key={id} horseId={id} onChanged={reloadHorse} />}
       {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
-      {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} /></Card>}
+      {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
+        <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
+        <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
       {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} /></Card>}
       {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} /></Card>}
     </div>

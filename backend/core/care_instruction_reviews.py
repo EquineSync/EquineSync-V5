@@ -73,7 +73,7 @@ RECORDED_GRACE = timedelta(days=1)
 OPEN, REVIEWED, SUPERSEDED, UNASSIGNED = "open", "reviewed", "superseded", "unassigned"
 # Outcomes that say the care was done; a need for an urgent version blocks only these (C65).
 COMPLETING_OUTCOMES = frozenset({"done", "partial"})
-SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended")
+SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended", "turnout_request")
 # Descriptive care-profile fields that are not instructions anyone carries out.
 NOT_MATERIAL: Mapping[str, frozenset] = {
     "riding_training": frozenset({"discipline", "current_level", "goals_short_term", "goals_long_term",
@@ -124,7 +124,8 @@ def material_paths(before: Optional[Mapping[str, Any]], after: Optional[Mapping[
             old, new = {"": old}, {"": new}
         skip = NOT_MATERIAL.get(section, frozenset())
         for key in sorted(set(old) | set(new), key=str):
-            if not isinstance(key, str) or key.startswith("_") or key in skip:
+            # ledger_had: the C72 "Care Ledger had" note (core/care_ledger_turnout), barn management's, not an instruction
+            if not isinstance(key, str) or key.startswith("_") or key in skip or key == "ledger_had":
                 continue
             if old.get(key) != new.get(key):
                 out.append(f"{section}.{key}" if key else section)

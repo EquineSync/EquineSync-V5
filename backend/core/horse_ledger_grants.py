@@ -550,8 +550,10 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     redactions = list(grant_row.get("redactions") or [])
     identity = redact_horse(_identity(horse), redactions)
     profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
-    care_profile = {k: profile.get(k) for k in ("feeding", "hay_access", "stall_bedding", "turnout",
-                                                 "handling_behavior", "riding_training") if profile.get(k)}
+    from core.care_ledger_turnout import project  # C72: turnout group, stall and time read from the horse record
+    care_profile = {k: project(k, profile.get(k), horse, ledger_barn_id=profile.get("barn_id"))
+                    for k in ("feeding", "hay_access", "stall_bedding", "turnout", "handling_behavior", "riding_training")}
+    care_profile = {k: v for k, v in care_profile.items() if v}
     # FF-07-R004: each section says how many rows it shows and whether the
     # cap cut it short, so a long history is never silently partial.
     sections: Dict[str, Dict[str, Any]] = {}

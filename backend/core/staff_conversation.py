@@ -29,6 +29,8 @@ def register_routes(router, db, get_current_user) -> None:
         unavailable = HTTPException(404, UNAVAILABLE, headers=PRIVATE)
         if not barn_scope.is_barn_staff(user):
             raise unavailable
+        from core.minor_communication import with_minor_reader
+        user = await with_minor_reader(db, user)   # founder C47: a minor on staff reads only what names them
         clause = barn_scope.message_visibility_clause(user)
         row = await db.messages.find_one(barn_filter(user, {"id": message_id}), {"_id": 0})
         if not row or not barn_scope.message_visible_to(user, row):
@@ -39,5 +41,5 @@ def register_routes(router, db, get_current_user) -> None:
                                       {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(MAX_REPLIES + 1)
         if not rows:
             raise unavailable
-        items = message_corrections.annotate(user, rows, [message_response_projection(r) for r in rows])
+        items = message_corrections.annotate(user, rows, [message_response_projection(r, viewer_id=user.get('id')) for r in rows])
         return JSONResponse({"conversation_id": root_id, "messages": items}, headers=PRIVATE)

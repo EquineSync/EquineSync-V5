@@ -19,6 +19,7 @@ RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
 PROGRAMS = "programs"  # FF-13 training programs and enrollment
 PACKAGES = "packages"  # FF-14 lesson package terms (credit expiry)
 ASSESSMENTS = "assessments"  # FF-16-R008 rider assessment rubric
+LESSON_NOTICES = "lesson_notices"  # FF-15-R010 slice 5: in-app lesson notices (C52)
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

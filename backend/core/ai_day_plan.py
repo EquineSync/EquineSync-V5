@@ -4,7 +4,8 @@ Behind ``AI_FEATURES=assistant_day_plan``. Founder answer B23 (27 Oct 2026):
 barn owners and managers see the whole barn; grooms see only the tasks assigned
 to them. Each further source is included only for readers its own route admits:
 
-- open tasks for the barn's day, plus earlier ones still open (``/tasks/today``);
+- open tasks for the barn's day, plus earlier ones still open (``/tasks/today``), less those of a horse whose
+  owner removed the reader (FD-27; ``/tasks/today`` does not apply that fence yet, so the day plan is the stricter);
 - unacknowledged missed care and active stall rest (``/care/missed``,
   ``/care/stall-rest``: care_lifecycle.STAFF);
 - today's shift handoffs (``staff:read``, as the handoff reports).
@@ -64,7 +65,11 @@ async def sources(db, reader):
     now = datetime.now(timezone.utc)
     start, end = local_day_bounds(now, zone)
     own_only = role_of(reader) == GROOM
+    from core.horse_scope import fenced_horse_ids
+    fenced = await fenced_horse_ids(db, reader)   # FD-27: nothing about a horse whose owner removed the reader
     base = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "status": {"$nin": list(TERMINAL)}}
+    if fenced:
+        base["linked_horse_ids"] = {"$nin": fenced}
     if own_only:
         base["assignee_user_id"] = reader["id"]
     today_q = {**base, "scheduled_at": {"$gte": iso(start), "$lt": iso(end)}}
@@ -93,6 +98,8 @@ async def sources(db, reader):
 
     if role_of(reader) in CARE_READERS:
         miss_q, order_q = {"barn_id": barn_id, "acknowledged_at": None}, {"barn_id": barn_id, "ended_at": None}
+        if fenced:
+            miss_q["horse_ids"], order_q["horse_id"] = {"$nin": fenced}, {"$nin": fenced}
         misses = await db.care_misses.find(miss_q, {"_id": 0}).sort([("missed_at", -1), ("id", 1)]).limit(MAX_CARE).to_list(MAX_CARE)
         orders = await db.stall_rest_orders.find(order_q, {"_id": 0}).sort([("started_at", -1), ("id", 1)]).limit(MAX_CARE).to_list(MAX_CARE)
         omitted += await _left_out(db.care_misses, miss_q, misses) + await _left_out(db.stall_rest_orders, order_q, orders)

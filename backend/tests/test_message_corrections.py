@@ -27,7 +27,7 @@ LINKED = {
 @pytest.fixture
 def on_mongo(mongo_url, _require_mongo, monkeypatch):
     from motor.motor_asyncio import AsyncIOMotorClient
-    monkeypatch.setenv("COMMS_FEATURES", "message_corrections")
+    monkeypatch.setenv("COMMS_FEATURES", "message_corrections,minor_sender_policy")
     audits = []
 
     async def keep_audit(**kwargs):
@@ -361,7 +361,7 @@ def test_the_staff_conversation_view_carries_every_version(client, isolated_app_
     # one goes through the full app and the canonical POST /messages.
     from test_ordinary_owner_messages import canonical_root, setup, staff_read
     from test_participant_inbox_reads import headers
-    monkeypatch.setenv("COMMS_FEATURES", "message_corrections")
+    monkeypatch.setenv("COMMS_FEATURES", "message_corrections,minor_sender_policy")
     setup(isolated_app_database)
     root = canonical_root(client)
     fixed = client.post(f"/api/messages/{root}/corrections", headers=headers("trainer", "trainer"),
@@ -422,6 +422,12 @@ def test_an_acknowledgment_racing_a_correction_is_refused(on_mongo):
 
         class RacingDB:
             messages = Racing(db.messages)
+
+            def __getitem__(self, name):      # every other collection reads through (C47: minor readers)
+                return self.messages if name == "messages" else db[name]
+
+            def __getattr__(self, name):
+                return db[name]
 
         owner = next(u for u in seed["users"] if u["id"] == "owner-1")
         with pytest.raises(HTTPException) as refused:
@@ -595,3 +601,9 @@ def test_a_message_about_a_student_to_their_guardians_drops_an_ended_guardian(on
         assert r.status_code == 409 and r.json()["detail"]["code"] == "RECIPIENTS_CHANGED", r.text
         assert (await db.messages.find_one({"id": mid}))["body"] == "Lesson moves to 11am."
     on_mongo(scenario)
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

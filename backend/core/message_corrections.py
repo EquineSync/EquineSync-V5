@@ -189,6 +189,9 @@ async def _recheck_recipients(db, user: Dict[str, Any], actor: Dict[str, Any], r
     # The gates see everyone the sender named, as they did at send time, so a
     # guardian-only minor taken off the row is still checked.
     gated = {**candidate, "participant_user_ids": sorted(set(_recipient_ids(row)["participants"]) | set(held))}
+    # Founder C47: an author who may no longer message a minor cannot correct a message to one.
+    from core.provider_messaging import require_sender_for_minors
+    await require_sender_for_minors(db, actor, gated, request)
     gate = await message_minor_communication_gate(db=db, actor_user=actor, message=gated)
     if gate["decision"] != "allow":
         await audit.record(
@@ -242,7 +245,7 @@ def _replay(row: Dict[str, Any], request_id: str, body: str, reason: Optional[st
     made = next((v for v in row.get("correction_versions") or [] if v.get("version") == landed.get("version")), None)
     if not made or made.get("body") != body or made.get("reason") != reason:
         raise HTTPException(409, "This request id was already used for a different correction.")
-    return message_response_projection(row)
+    return message_response_projection(row, viewer_id=row.get('from_user_id'))   # corrections are the author's own
 
 
 async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, Any],
@@ -300,7 +303,7 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
         action="message.corrected", user=user, request=request, resource_type="message", resource_id=message_id,
         metadata={"version": version + 1, "reason_given": bool(reason)}, _db=db,
     )
-    return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}))
+    return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}), viewer_id=user.get('id'))
 
 
 def register_routes(router, db, get_current_user) -> None:

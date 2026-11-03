@@ -4,9 +4,9 @@ import "@testing-library/jest-dom";
 import AiWorkflowPanel from "./AiWorkflowPanel";
 import { api } from "../lib/api";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
-let mockRecovery;
+let mockRecovery; let mockReady = true;
 const mockPreserve = jest.fn(); const mockComplete = jest.fn();
-jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => { mockRecovery = options; return { ready: true, status: "saved", preserve: mockPreserve, complete: mockComplete, guardLeave: (fn) => fn() }; } }));
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: (options) => { mockRecovery = options; return { ready: mockReady, status: "saved", preserve: mockPreserve, complete: mockComplete, guardLeave: (fn) => fn() }; } }));
 jest.mock("../context/InputRecoveryContext", () => ({ RecoveryStatus: () => <p>Private recovery available</p> }));
 const deferred = () => { let resolve; let reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const unit = (id, state = "reviewed", lane = "inventory_supply") => ({ id, source_slot_id: "source1", job_id: "job1", output_version: "output1", version: `version-${id}`, lane, fields: { name: id, quantity: null, category: "feed", review_status: state }, state, receipt: null, capabilities: { can_review: true, can_confirm: state === "reviewed", can_cancel: true } });
@@ -17,7 +17,7 @@ let current;
 async function open() { render(<AiWorkflowPanel />); fireEvent.click(screen.getByText("Open private workflows")); fireEvent.click(await screen.findByRole("button", { name: /Open Barn transition/ })); await screen.findByRole("heading", { name: "Barn transition" }); }
 function select(name) { fireEvent.click(screen.getByLabelText(`Select ${name} for official save`)); }
 function confirm() { fireEvent.click(screen.getByText("Review selected items")); fireEvent.click(screen.getByLabelText(/I reviewed these exact items/)); fireEvent.click(screen.getByText("Confirm selected official saves")); }
-beforeEach(() => { jest.clearAllMocks(); current = workflow(); mockPreserve.mockResolvedValue(true); mockComplete.mockResolvedValue(true); api.get.mockImplementation(async (path) => path === "/ai/workflows" ? { data: { workflows: [current] } } : { data: { workflow: current } }); api.post.mockImplementation(async (_path, body) => result(body, { ...current, revision: current.revision + 1 })); });
+beforeEach(() => { jest.clearAllMocks(); mockReady = true; current = workflow(); mockPreserve.mockResolvedValue(true); mockComplete.mockResolvedValue(true); api.get.mockImplementation(async (path) => path === "/ai/workflows" ? { data: { workflows: [current] } } : { data: { workflow: current } }); api.post.mockImplementation(async (_path, body) => result(body, { ...current, revision: current.revision + 1 })); });
 
 test("opening is read-only and recovery identity stays stable across revisions", async () => {
   await open(); expect(api.post).not.toHaveBeenCalled(); expect(mockRecovery).toMatchObject({ adapter: "ai_workflow", recordId: "w1", sourceVersion: "ai-workflow-v1" });
@@ -224,4 +224,45 @@ test("a unit whose source was removed shows no values and cannot be reviewed or 
   expect(screen.getByLabelText("Select A for official save")).toBeDisabled();
   expect(screen.queryByText("Save private review for A")).not.toBeInTheDocument();
   expect(screen.getByLabelText("Select B for official save")).not.toBeDisabled();
+});
+test("keyboard focus follows the confirmation and outcome lines (FF-38-R014, small screens)", async () => {
+  await open();
+  const status = screen.getByRole("status");
+  expect(status).toHaveTextContent(/^$/); // always present, so a later message is announced
+  select("A"); const review = screen.getByText("Review selected items"); review.focus(); fireEvent.click(review);
+  const region = screen.getByRole("region", { name: "Confirm selected items" });
+  expect(within(region).getByText("Save only these reviewed items")).toHaveFocus();
+  fireEvent.click(within(region).getByText("Keep reviewing"));
+  expect(screen.queryByRole("region", { name: "Confirm selected items" })).not.toBeInTheDocument();
+  expect(review).toHaveFocus();
+  fireEvent.change(within(screen.getByRole("region", { name: "Item A" })).getByLabelText("Current quantity (blank means unknown)"), { target: { value: "-bad" } });
+  const save = screen.getByText("Save private review for A"); save.focus(); fireEvent.click(save);
+  expect(status).toHaveTextContent("valid nonnegative quantity"); expect(status).toHaveFocus();
+  const shown = status.firstChild; save.focus(); fireEvent.click(save);
+  expect(status.firstChild).not.toBe(shown); // the same text is re-inserted, so the live region announces it again
+  expect(status).toHaveFocus();
+});
+test("keep reviewing falls back to the items heading when the review button is disabled", async () => {
+  await open(); select("A"); fireEvent.click(screen.getByText("Review selected items"));
+  const region = screen.getByRole("region", { name: "Confirm selected items" });
+  mockReady = false; fireEvent.click(within(region).getByLabelText(/I reviewed these exact items/)); // re-render, recovery no longer ready
+  expect(screen.getByText("Review selected items")).toBeDisabled();
+  fireEvent.click(within(region).getByText("Keep reviewing"));
+  expect(screen.getByText("Review individual items")).toHaveFocus();
+});
+test("a late outcome never takes focus out of a field being typed in, and a repeated message is announced again", async () => {
+  current = workflow({ sources: [source(), source({ id: "source2", client_id: "client2", label: "Tack room" })],
+    units: [unit("A", "needs_review"), { ...unit("B", "needs_review"), source_slot_id: "source2" }] });
+  await open();
+  const pending = deferred(); api.post.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByText("Save private review for A")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const typing = within(screen.getByRole("region", { name: "Item B" })).getByLabelText("Name"); typing.focus();
+  await act(async () => { pending.resolve(result(api.post.mock.calls[0][1], current)); });
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("recorded outcome"));
+  expect(typing).toHaveFocus();
+  fireEvent.change(within(screen.getByRole("region", { name: "Item B" })).getByLabelText("Current quantity (blank means unknown)"), { target: { value: "-bad" } });
+  const save = screen.getByText("Save private review for B");
+  save.focus(); fireEvent.click(save); expect(screen.getByRole("status")).toHaveFocus();
+  save.focus(); fireEvent.click(save); expect(screen.getByRole("status")).toHaveFocus();
+  expect(screen.getByRole("status")).toHaveTextContent("valid nonnegative quantity");
 });

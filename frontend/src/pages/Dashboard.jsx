@@ -277,6 +277,20 @@ function DashboardWorkspace({ actorId, barnId }) {
       />
 
       <FacilityReadinessPanel progress={progress} steps={steps} />
+      {progress?.owner_needed?.length > 0 && (
+        /* Founder C66 (b): a to-do for management until each horse has an owner (sent only to setup roles). */
+        <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 text-[13px]" data-testid="dashboard-owner-needed">
+          <div className="label-eyebrow mb-1">Owner needed</div>
+          <p className="text-equine-inkMuted mb-1">
+            {progress.owner_needed.length} {progress.owner_needed.length === 1 ? "horse has" : "horses have"} no owner yet. Choose each owner on the horse's page.
+          </p>
+          <ul className="space-y-0.5">
+            {progress.owner_needed.slice(0, 6).map((item) => (
+              <li key={item.horse_id}><Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link></li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* SECTION 1 · Right now */}
       <SectionEyebrow

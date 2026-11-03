@@ -593,39 +593,34 @@ def _restricts_communication(link: Dict[str, Any]) -> bool:
     return AUTHORITY_SCOPE_COMMUNICATION in scopes or WORKFLOW_MESSAGING in workflows
 
 
-async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None) -> Dict[str, List[str]]:
-    from core import audit
-    from core.tenancy import barn_filter
+async def guardian_audience(db, rider: Dict[str, Any]) -> Dict[str, Any]:
+    """Which of a minor rider's guardians may be told about them, by the student profile (C47, HLF-115, C48).
+
+    ``{"reasons": {guardian: None (tell) or why not}, "cases": {guardian: case id}, "uncertain": bool,
+    "verified": bool}``. A guardian is told only when their own link stands for lesson participation (consent
+    granted, not restricted or expired), their account is usable, communication is not restricted, they are a
+    verified guardian of the rider, and safeguarding.notice_cases withholds no one from them. When that read fails,
+    every guardian is withheld (``uncertain``): no one is told while it cannot be known who is withheld. Shared by
+    assessment notices and lesson notices (FF-15-R010 slice 5)."""
     pa = _pa()
-    rider = await db.riders.find_one(barn_filter(user, {"id": signed["rider_id"]}), {"_id": 0}) or {}
-    out: Dict[str, List[str]] = {"notified": [], "skipped": [], "failed": []}
-    if not rider or not await pa._is_minor(db, user, rider):  # an early exit: an adult's profile has no guardian links here
-        return out
-    corrected = (signed.get("version") or 1) > 1
-    name = (rider.get("full_name") or "your rider").strip()
-    now = _te()._now()
     by_guardian: Dict[str, List[Tuple[Dict[str, Any], Optional[str]]]] = {}
     snapshot = await _guardian_links(db, rider)
-    verified = any(reason is None for _, reason in snapshot)  # the hold decision uses this same read
     for link, reason in snapshot:
         if link.get("guardian_user_id"):
             by_guardian.setdefault(str(link["guardian_user_id"]), []).append((link, reason))
+    uncertain = False
     # HLF-115: a guardian an open protected report names is never told (as messages, the inbox and adulthood do).
     try:
         from core.safeguarding import notice_cases
         withheld, cases = await notice_cases(db, rider.get("student_profile_id"))   # one read decides both
     except Exception:  # fail closed: no guardian is told while it cannot be known who is withheld
-        logger.exception("rider assessment %s: protected-report exceptions not read; no guardian told", signed.get("id"))
-        withheld, cases = set(by_guardian), {}
-        out["uncertain"] = ["guardian_notice_exceptions"]
-        if fresh:  # once, on the call that signed; a release retry during an outage writes none
-            await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
-                               resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
-                               metadata={"stage": "guardian_notice_exceptions"}, _db=db)
+        logger.exception("rider %s: protected-report exceptions not read; no guardian told", rider.get("id"))
+        withheld, cases, uncertain = set(by_guardian), {}, True
+    reasons: Dict[str, Optional[str]] = {}
     for guardian, links in by_guardian.items():
         account = await db.users.find_one({"id": guardian}, {"_id": 0})
         if guardian in withheld:
-            reason = "exceptions_unreadable" if out.get("uncertain") else "guardian_notice_exception"
+            reason = "exceptions_unreadable" if uncertain else "guardian_notice_exception"
         elif (not account or account.get("disabled")
                 or str(account.get("account_status") or "active").lower() in {"disabled", "deleted", "suspended"}):
             reason = "account_unavailable"
@@ -637,6 +632,31 @@ async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None
             reason = "not_verified"
         else:
             reason = None
+        reasons[guardian] = reason
+    return {"reasons": reasons, "cases": cases, "uncertain": uncertain,
+            "verified": any(reason is None for _, reason in snapshot)}
+
+
+async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None) -> Dict[str, List[str]]:
+    from core import audit
+    from core.tenancy import barn_filter
+    pa = _pa()
+    rider = await db.riders.find_one(barn_filter(user, {"id": signed["rider_id"]}), {"_id": 0}) or {}
+    out: Dict[str, List[str]] = {"notified": [], "skipped": [], "failed": []}
+    if not rider or not await pa._is_minor(db, user, rider):  # an early exit: an adult's profile has no guardian links here
+        return out
+    corrected = (signed.get("version") or 1) > 1
+    name = (rider.get("full_name") or "your rider").strip()
+    now = _te()._now()
+    audience = await guardian_audience(db, rider)
+    verified, cases = audience["verified"], audience["cases"]  # the hold decision uses this same read
+    if audience["uncertain"]:
+        out["uncertain"] = ["guardian_notice_exceptions"]
+        if fresh:  # once, on the call that signed; a release retry during an outage writes none
+            await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
+                               resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
+                               metadata={"stage": "guardian_notice_exceptions"}, _db=db)
+    for guardian, reason in audience["reasons"].items():
         if reason is not None:
             out["skipped"].append(guardian)
             if fresh and guardian in cases:

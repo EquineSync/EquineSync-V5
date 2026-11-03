@@ -478,6 +478,10 @@ async def reply_in_thread(db, user: Dict[str, Any], thread_id: str, *, body: Any
         resolved = await minors.resolve_minor_recipients(db, barn_id=broadcast["barn_id"],
                                                           user_ids=[thread["client_user_id"]])
         await restrictions.enforce_for_sender(db, actor_user=user, resolved=resolved)
+        # Founder C47: only a trainer, or management who runs a training program, writes to a minor.
+        from core import minor_sender_policy
+        await minor_sender_policy.require_may_message(db, barn_id=broadcast["barn_id"], user=user,
+                                                      minors=minor_sender_policy.minors_among(resolved, uid))
         # The minor rule as at send: never to a minor alone or to a guardian-only minor.
         for item in resolved:
             if item.get("rule") == minors.RULE_GUARDIAN_ONLY or not item.get("guardian_user_ids"):

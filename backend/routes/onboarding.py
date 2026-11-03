@@ -370,6 +370,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         pending_approvals = [{"kind": "staff_invite", "step_id": "staff", "id": i.get("id"), "email": i.get("email"),
                               "role": i.get("role"), "since": i.get("created_at"),
                               "reason": "Invited; counts once they accept."} for i in pending_invites]
+        from core.horse_owner_needed import owner_needed as _owner_needed   # founder C66 (b), fenced read
+        owner_needed = await _owner_needed(db, user)
 
         required_statuses = {
             "barn": "complete" if (barn and (barn.get("name") or "").strip()) else "blocked",
@@ -444,6 +446,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "warnings": [],
             # FF-05-R001: waiting on someone else; shown apart, never counted as a completed step.
             "pending_approvals": pending_approvals,
+            # Founder C66 (b): a horse with no owner (as a CSV import may leave it) is a to-do for management until
+            # an owner is set. Read from the records, so any way of setting an owner clears it.
+            "owner_needed": owner_needed,
             "progress": {
                 "required_completed": required_completed,
                 "required_total": len(BN16B_REQUIRED_STEP_IDS),
@@ -456,6 +461,10 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         doc = await _ensure_progress(user)
         completed = sum(1 for v in doc.get("steps", {}).values() if v == "complete")
         doc["percent"] = round(100 * completed / len(ONBOARDING_STEPS))
+        if _actor_role(user) in BN16B_SETUP_ACCESS_ROLES:
+            # Founder C66 (b): the dashboard's setup card shows management the horses still without an owner.
+            from core.horse_owner_needed import owner_needed as _owner_needed
+            doc["owner_needed"] = await _owner_needed(db, user)
         return doc
 
     async def _derived_complete(user, step_id: str) -> bool:

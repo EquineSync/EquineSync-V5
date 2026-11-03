@@ -26,6 +26,8 @@ def _seed(db):
         db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": name, "role": role, "barn_id": barn,
                              "email_verified": True, "account_status": "active", "role_status": "active"})
     db.horses.insert_one({"id": "h_comet", "barn_id": BARN, "name": "Comet", "status": "active", "owner_id": "e5_owner"})
+    # Founder C47: the barn admin who sends these messages to minors runs a training program here.
+    db.training_program_runners.insert_one({"_id": f"tpr:{BARN}:e5_admin", "barn_id": BARN, "user_id": "e5_admin", "on": True, "version": 1})
 
 
 def _student(db, sid="stu_teen", user_id="e5_teen", birth="2011-05-01"):
@@ -269,7 +271,7 @@ def test_the_sender_sees_the_addressee_they_chose_when_delivery_went_to_someone_
 
 
 def test_a_correction_to_an_older_message_never_reaches_a_now_withheld_guardian(client, isolated_app_database, monkeypatch):
-    monkeypatch.setenv("COMMS_FEATURES", "message_corrections")
+    monkeypatch.setenv("COMMS_FEATURES", "message_corrections,minor_sender_policy")
     db = isolated_app_database
     _seed(db); _student(db)
     admin, groom = _headers("e5_admin", "admin"), _headers("e5_groom", "groom")
@@ -343,16 +345,71 @@ def test_a_made_up_name_and_a_withheld_guardian_leave_the_same_claim_receipt_ret
         body = {"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_kid", "student_profile_id": "stu_kid",
                 "participant_user_ids": ["e5_kid", "e5_parent"] + ([extra] if extra else []), "guardian_user_ids": ["e5_parent"],
                 "visibility": "owner_visible", "request_id": request_id}
-        before = db.audit_log.count_documents({"action": "minor_communication.no_eligible_recipient"})
         first = client.post("/api/messages", headers=admin, json=body)
         retry = client.post("/api/messages", headers=admin, json=body)
         receipt = client.get(f"/api/messages/send-receipts/{request_id}", headers=admin)
-        rows = list(db.audit_log.find({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0, "metadata": 1}))[before:]
-        return (first.status_code, first.content, retry.status_code, retry.content, receipt.status_code, receipt.content,
-                [r["metadata"] for r in rows])
+        return (first.status_code, first.content, retry.status_code, retry.content, receipt.status_code, receipt.content)
     made_up = attempt("send-made-up-0001", "made-up-id")
     _open_report_about_pat(client, "stu_kid")
     withheld = attempt("send-withheld-0001")
     assert made_up[0] == 422
     assert made_up == withheld, (made_up, withheld)
-    assert made_up[-1] == [{"submitted_to_user_id": "e5_kid", "student_profile_ids": ["stu_kid"]}]   # one row, same metadata
+    # Every refusal row, read once after both sends (a count taken between sends can miss a late audit write):
+    # exactly one per cause, identical, and no second one from either retry.
+    rows = [r["metadata"] for r in db.audit_log.find({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0, "metadata": 1})]
+    assert rows == [{"submitted_to_user_id": "e5_kid", "student_profile_ids": ["stu_kid"]}] * 2, rows
+
+
+def test_a_kid_named_only_as_a_recipient_gives_identical_refusal_rows_for_a_made_up_and_a_withheld_name(client, isolated_app_database):
+    """Lead review (#971 follow-up): with no student_profile_id in the message, the refusal row must not gain the
+    minor the rules resolved (stu_kid) for one cause and not the other; a made-up id and a withheld guardian write the
+    same row and give the same answer."""
+    db = isolated_app_database
+    _seed(db); _kid_with_one_guardian(db, client)
+    admin = _headers("e5_admin", "admin")
+
+    def refused(extra=None):
+        return client.post("/api/messages", headers=admin, json={
+            "subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_kid",
+            "participant_user_ids": ["e5_kid", "e5_parent"] + ([extra] if extra else []), "guardian_user_ids": ["e5_parent"],
+            "visibility": "owner_visible"})
+    made_up = refused("made-up-id")
+    _open_report_about_pat(client, "stu_kid")
+    withheld = refused()
+    assert made_up.status_code == withheld.status_code == 422 and made_up.content == withheld.content
+    rows = [{k: v for k, v in row.items() if k in ("resource_type", "resource_id", "outcome", "status_code", "metadata")}
+            for row in db.audit_log.find({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0})]
+    expected = {"resource_type": "student_profile", "resource_id": None, "outcome": "denied", "status_code": 422,
+                "metadata": {"submitted_to_user_id": "e5_kid", "student_profile_ids": []}}
+    assert rows == [expected, expected], rows      # one row per refusal, identical whatever the cause
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+
+# ---- The same tests as on main, with C47 off (COMMS_FEATURES unset, the production default).
+
+def test_a_correction_to_an_older_message_never_reaches_a_now_withheld_guardian_with_c47_off(client, isolated_app_database, monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)   # main's expectation: C47 off
+    monkeypatch.setenv("COMMS_FEATURES", "message_corrections")
+    db = isolated_app_database
+    _seed(db); _student(db)
+    admin, groom = _headers("e5_admin", "admin"), _headers("e5_groom", "groom")
+    for gid in ("e5_parent", "e5_parent2"):
+        r = client.post("/api/student-profiles/stu_teen/guardian-links", headers=admin, json={"guardian_user_id": gid, "relationship": "parent", "is_primary": gid == "e5_parent"})
+        assert r.status_code in (200, 201), r.text
+    sent = client.post("/api/messages", headers=admin, json={"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_parent", "student_profile_id": "stu_teen",
+                                                             "participant_user_ids": ["e5_parent", "e5_teen", "e5_parent2"], "guardian_user_ids": ["e5_parent", "e5_parent2"], "visibility": "staff_only"})
+    assert sent.status_code == 200, sent.text
+    mid = sent.json()["id"]
+    assert db.messages.find_one({"id": mid})["to_user_id"] == "e5_parent"   # sent before any report
+    opened = client.post("/api/safeguarding/reports", headers=groom, json={"details": "Pat Parent shouted at Tina after the lesson and grabbed her arm in the aisle.", "about_user_id": "e5_parent", "student_profile_id": "stu_teen"})
+    assert opened.status_code == 201, opened.text
+    corrected = client.post(f"/api/messages/{mid}/corrections", headers=admin,
+                            json={"body": "Collect at 6", "expected_version": 1, "request_id": "corr-0001"})
+    assert corrected.status_code == 409 and corrected.json()["detail"]["code"] == "RECIPIENTS_CHANGED", corrected.text
+    assert "Collect at 6" not in str(db.messages.find_one({"id": mid}))

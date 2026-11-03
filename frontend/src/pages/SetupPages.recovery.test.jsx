@@ -104,3 +104,11 @@ test('an invitation not yet accepted is shown apart and never counted as done', 
   expect(screen.getByTestId('setup-pending-inv-1')).toHaveTextContent('groom@example.com (barn staff): Invited; counts once they accept.');
   expect(progress.steps.staff).toBeUndefined();
 });
+
+test('horses with no owner are listed as a to-do until an owner is set (C66)', async () => {
+  const withOwnerNeeded = { ...readiness, owner_needed: [{ horse_id: 'h-1', name: 'Juniper', reason: 'No owner is set for this horse.' }] };
+  api.get.mockImplementation(async path => ({ data: path === '/onboarding/steps' ? { steps } : path === '/onboarding/progress' ? progress : path === '/onboarding/readiness' ? withOwnerNeeded : { kinds: [] } }));
+  render(view(Onboarding, '/setup/facility')); await screen.findByLabelText('barn raw');
+  expect(screen.getByTestId('setup-readiness-owner-needed')).toHaveTextContent('Owner needed for 1 horse');
+  expect(screen.getByTestId('setup-owner-needed-h-1')).toHaveTextContent('Juniper');
+});

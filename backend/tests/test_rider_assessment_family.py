@@ -607,12 +607,14 @@ def test_a_notice_that_cannot_be_written_never_undoes_the_signature_and_a_replay
     # A planted row holds the notice's id under a unique index, so the notice's write fails.
     family.notifications.create_index("id", unique=True, name="test_block_notice")
     family.notifications.insert_one({"_id": "planted", "id": "rider-assessment-signed-ras_blocked-guardian_ra"})
-    row = ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))
-    assert row["id"] == "ras_blocked" and family.rider_assessments.count_documents({"id": "ras_blocked"}) == 1
-    assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed", "resource_id": "ras_blocked"}) == 1
-    assert _notices(family) == []
-    family.notifications.delete_many({})
-    family.notifications.drop_index("test_block_notice")
+    try:
+        row = ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))
+        assert row["id"] == "ras_blocked" and family.rider_assessments.count_documents({"id": "ras_blocked"}) == 1
+        assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed", "resource_id": "ras_blocked"}) == 1
+        assert _notices(family) == []
+    finally:  # a test database keeps its indexes between tests
+        family.notifications.delete_many({})
+        family.notifications.drop_index("test_block_notice")
     ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))  # the client retries
     assert [n["event_id"] for n in _notices(family)] == ["ras_blocked"]
 
@@ -891,9 +893,12 @@ def test_a_failed_notice_write_for_a_case_guardian_is_a_case_row(client, family)
     family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"status": "closed", "outcome": "withdrawn"}})
     # Any training notice for guardian_ra now collides on a unique index, so writing it fails.
     family.notifications.insert_one({"_id": "existing-training-notice", "user_id": "guardian_ra", "category": "training"})
-    family.notifications.create_index([("user_id", 1), ("category", 1)], unique=True,
+    family.notifications.create_index([("user_id", 1), ("category", 1)], unique=True, name="test_one_training_notice",
                                       partialFilterExpression={"category": "training"})
-    ok(record(client, "fam-nf-1", rider="r_minor", user="manager_ra"))
+    try:
+        ok(record(client, "fam-nf-1", rider="r_minor", user="manager_ra"))
+    finally:  # a test database keeps its indexes between tests: this one would block every later training notice
+        family.notifications.drop_index("test_one_training_notice")
     failed = family.audit_log.find_one({"action": "safeguarding.guardian_notice_failed"})
     assert failed and failed["resource_id"] == "sg_1" and failed["metadata"] == {"failed": 1} and not failed.get("actor_user_id")
     assert not [a for a in family.audit_log.find({"action": "rider_assessment.guardian_notice_failed"})
