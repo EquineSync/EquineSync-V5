@@ -20,8 +20,6 @@ const list = (value) => Array.isArray(value) ? value : [];
 const fieldValue = (value) => value == null ? "" : String(value);
 const mimeFor = (file) => file.type || ({ pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", csv: "text/csv", json: "application/json" }[file.name.toLowerCase().split(".").pop()] || "text/plain");
 const button = "btn-secondary";
-const TEXT_INPUTS = new Set(["text", "search", "email", "number", "tel", "url", "password", "date"]);
-const typingIn = (el) => Boolean(el && (el.isContentEditable || ["TEXTAREA", "SELECT"].includes(el.tagName) || (el.tagName === "INPUT" && TEXT_INPUTS.has(el.type || "text"))));
 const input = "input w-full border rounded p-2";
 
 function Cleanup({ cleanup }) {
@@ -73,11 +71,15 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const reviewHeadingRef = useRef(null);
   const reviewButtonRef = useRef(null);
   const itemsHeadingRef = useRef(null);
+  const lastPressed = useRef(null);
   useEffect(() => {
-    // Never out of a field the person is typing in: a late result must not close a phone's keyboard.
-    if (!message || typingIn(document.activeElement)) return;
+    // Only while focus is still where the action left it: on the button pressed, on the page body
+    // (that button became disabled), or on this line. A late result never pulls focus from a field
+    // or control the person has moved on to, so it can't close a phone's keyboard mid-entry.
+    const active = document.activeElement;
+    if (!message || !(active == null || active === document.body || active === messageRef.current || active === lastPressed.current)) return;
     messageRef.current?.focus();
-  }, [notice]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [notice, message]);
   useEffect(() => { if (review) reviewHeadingRef.current?.focus(); }, [review]);
   const snapshot = useMemo(() => ({ workflowId: workflowId || null, title, sources, edits, selectedUnitIds, attempts }), [workflowId, title, sources, edits, selectedUnitIds, attempts]);
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
@@ -291,7 +293,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
     setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id) }));
   };
   if (locked) return <p role="status">This private workflow is locked. Sign in and reopen it in the authorized facility.</p>;
-  return <div className="mt-4 space-y-4" aria-label="Workflow editor">
+  return <div className="mt-4 space-y-4" aria-label="Workflow editor" onClickCapture={(event) => { lastPressed.current = event.target.closest?.("button") || null; }}>
     <RecoveryStatus recovery={recovery} />
     <div className="flex gap-2 flex-wrap"><button className={button} onClick={() => recovery.guardLeave(onBack)}>Back to workflows</button>{workflowId && <button className={button} onClick={load}>Refresh workflow</button>}</div>
     <p ref={messageRef} role="status" tabIndex={-1} className={message ? undefined : "sr-only"}><span key={notice.seq}>{message}</span></p>
