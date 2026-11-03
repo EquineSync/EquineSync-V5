@@ -111,7 +111,7 @@ class _Collection:
     def __init__(self, rows=None):
         self.rows = list(rows or [])
 
-    async def find_one(self, query, projection=None, sort=None):
+    async def find_one(self, query, projection=None, sort=None, **kwargs):
         candidates = [row for row in self.rows if _matches(row, query or {})]
         if not candidates:
             return None
@@ -120,13 +120,13 @@ class _Collection:
             candidates.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
         return _project(candidates[0], projection)
 
-    def find(self, query=None, projection=None):
+    def find(self, query=None, projection=None, **kwargs):
         return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
 
-    async def insert_one(self, doc):
+    async def insert_one(self, doc, **kwargs):
         self.rows.append(dict(doc))
 
-    async def update_one(self, query, update, upsert=False):
+    async def update_one(self, query, update, upsert=False, **kwargs):
         for row in self.rows:
             if _matches(row, query or {}):
                 for key, value in (update or {}).get("$set", {}).items():
@@ -143,9 +143,30 @@ class _Collection:
         return type("UpdateResult", (), {"matched_count": 0})()
 
 
+class _FakeSession:
+    """A transaction stand-in: the lesson writes run their callback once (no concurrency in these tests)."""
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def with_transaction(self, apply, **kwargs):
+        return await apply(self)
+
+
+class _FakeClient:
+    async def start_session(self):
+        return _FakeSession()
+
+
 class _FakeDB:
     def __init__(self):
         self._collections: Dict[str, _Collection] = {}
+        self.client = _FakeClient()
+
+    async def create_collection(self, name, **kwargs):
+        self._get(name)
 
     def _get(self, name: str) -> _Collection:
         if name not in self._collections:

@@ -106,7 +106,13 @@ class Collection(care_tests.Collection):
                 row.update(update.get("$set", {}))
                 for key in update.get("$unset", {}):
                     row.pop(key, None)
+                for key, step in update.get("$inc", {}).items():  # the subject fences' revision
+                    row[key] = row.get(key, 0) + step
                 return SimpleNamespace(matched_count=1, modified_count=1)
+        if upsert:  # a fence seeded before its booking's transaction (core/schedule_fences.py)
+            self.rows.append({**{k: v for k, v in query.items() if not k.startswith("$")},
+                              **update.get("$setOnInsert", {}), **update.get("$set", {})})
+            return SimpleNamespace(matched_count=0, modified_count=0, upserted_id=query.get("_id"))
         return SimpleNamespace(matched_count=0, modified_count=0)
 
 
