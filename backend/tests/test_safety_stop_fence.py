@@ -52,6 +52,24 @@ def test_a_stop_on_a_completed_lesson_never_cancels_it(client, isolated_app_data
     lesson = db.lessons.find_one({"id": lid})
     assert lesson["completed"] is True and lesson["status"] == "completed" and not lesson.get("cancelled")
     assert db.safety_stops.count_documents({"subject_id": "horse_a16", "status": "active"}) == 1
+    # FF-15-R010 slice 4: its outcome is still the completed lesson, not a stopped one
+    rows = {row["id"]: row for row in client.get("/api/lessons", headers=_headers("a16_admin", "admin")).json()}
+    assert rows[lid]["outcome"]["booking"] == "completed"
+
+
+def test_a_lesson_a_stop_ends_reads_stopped_and_stays_so_after_the_lift(client, isolated_app_database):
+    """FF-15-R010 slice 4: "stopped" is the lesson the stop cancelled; lifting the stop frees the subject for later
+    lessons and leaves this one as it ended."""
+    db = isolated_app_database
+    _seed(db)
+    admin = _headers("a16_admin", "admin")
+    lid = _lesson(client, admin).json()["id"]
+    stop = _stop(client, lid).json()
+    rows = {row["id"]: row for row in client.get("/api/lessons", headers=admin).json()}
+    assert rows[lid]["outcome"]["booking"] == "stopped" and rows[lid]["cancel_reason"].startswith("Safety stop:")
+    assert client.post(f"/api/safety-stops/{stop['id']}/lift", headers=admin, json={"reason": "Vet cleared him."}).status_code == 200
+    rows = {row["id"]: row for row in client.get("/api/lessons", headers=admin).json()}
+    assert rows[lid]["outcome"]["booking"] == "stopped"
 
 
 def test_two_stops_raised_at_once_leave_one(client, isolated_app_database):

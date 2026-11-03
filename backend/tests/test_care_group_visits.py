@@ -1279,23 +1279,23 @@ def test_switch_mounts_the_routes_only_when_on():
 
 def test_our_index_name_on_another_key_is_reported_not_called_equivalent(db, caplog):
     from core.minor_safety import ensure_guardian_minor_safeguarding_indexes
-    for name in list(db.owners.index_information()):
-        if name.startswith("owners_"):
-            db.owners.drop_index(name)
-    db.owners.create_index("account_user_id", name="owners_user_id")   # our name, another key
-
     async def ensure():
         mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
         try:
             await ensure_guardian_minor_safeguarding_indexes(mongo[db.name])
         finally:
             mongo.close()
-    try:
+    try:  # the setup too, so a failure in it still reaches the clean-up below
+        for name in list(db.owners.index_information()):
+            if name.startswith("owners_"):
+                db.owners.drop_index(name)
+        db.owners.create_index("account_user_id", name="owners_user_id")   # our name, another key
         with caplog.at_level("INFO"):
             asyncio.run(ensure())   # startup carries on
         assert any(r.levelname == "ERROR" and "owners_user_id" in r.getMessage() for r in caplog.records)
         assert not any("equivalent" in r.getMessage() and "owners_user_id" in r.getMessage() for r in caplog.records)
         assert "owners_linked_user_id" in db.owners.index_information()
-    finally:   # the database is shared by later tests: put our index back as startup makes it
-        db.owners.drop_index("owners_user_id")
-        db.owners.create_index("user_id", name="owners_user_id", sparse=True)
+    finally:   # the database is shared by later tests: remove what this test made and put startup's indexes back
+        if "owners_user_id" in db.owners.index_information():
+            db.owners.drop_index("owners_user_id")
+        asyncio.run(ensure())

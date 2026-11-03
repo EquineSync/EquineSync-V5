@@ -50,31 +50,49 @@ NO_ELIGIBLE_RECIPIENT = {"code": "NO_ELIGIBLE_RECIPIENT",
 RECIPIENT_ROLES = {"admin", "barn_manager"}
 # A message with no person addressed reaches every member who may read it;
 # only barn management posts one (lead, 2 Nov 2026).
+_MEMBERSHIPS = "account_memberships"
+
+
 async def _memberships_elsewhere(db, user_id: Optional[str], home_barn_id: Optional[str]) -> List[Dict[str, Any]]:
     """This person's active facility memberships outside their home barn, one
     per barn, chosen as core.active_barn chooses them (never the users-mirror
-    row; a row's barn_id before its account_id), with a current role."""
+    row; a row's barn_id before its account_id; a current role)."""
     from core.active_barn import _other_memberships
     if not user_id:
         return []
-    rows = await _other_memberships(db, {"id": user_id, "barn_id": home_barn_id})
-    return [r for r in rows if str(r.get("role_status") or "active").strip().lower() == "active"]
+    return await _other_memberships(db, {"id": user_id, "barn_id": home_barn_id})
 
 
-async def member_of_barn(db, user_id: Optional[str], barn_id: Optional[str]) -> bool:
-    """A current account whose home barn, or an active membership, is this
-    barn, or a service provider with an active grant on a horse here (an
-    owner replies to their farrier or vet by id)."""
+async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:
+    """Which of these ids are current accounts whose home barn, or an active
+    membership (selected as core.active_barn selects it), is this barn, or are
+    service providers with an active grant on a horse here (an owner replies to
+    their farrier or vet by id). One users query and one memberships query for
+    them all; the grant check runs only for provider accounts not otherwise
+    members (bounded by MessageIn's cap)."""
     from core.account_memberships import principal_is_current
     from core.tenancy import resolve_barn_id
-    row = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0}) if user_id and barn_id else None
-    if not row or row.get("disabled") or not principal_is_current(row):
-        return False
-    home = resolve_barn_id(row)
-    if home == barn_id or any(m.get("barn_id") == barn_id for m in await _memberships_elsewhere(db, user_id, home)):
-        return True
+    ids = sorted({str(u).strip() for u in user_ids or [] if str(u or "").strip()})
+    if not ids or not barn_id:
+        return set()
+    rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "password_hash": 0}).to_list(len(ids))
+    current = {r["id"]: r for r in rows if r.get("id") and not r.get("disabled") and principal_is_current(r)}
+    members = {uid for uid, r in current.items() if resolve_barn_id(r) == barn_id}
+    rest = [uid for uid in current if uid not in members]
+    if rest:
+        for m in await db[_MEMBERSHIPS].find({"user_id": {"$in": rest}, "membership_status": "active",
+                                              "account_type": "facility"}, {"_id": 0}).to_list(None):
+            here = m.get("barn_id") or m.get("account_id")
+            uid = m.get("user_id")
+            if (uid in current and here == barn_id and here != resolve_barn_id(current[uid])
+                    and m.get("source") != "users_mirror"
+                    and str(m.get("role_status") or "active").strip().lower() == "active"):
+                members.add(uid)
     from core.provider_access import is_provider_user, provider_grants
-    return is_provider_user(row) and any(g.get("barn_id") == barn_id for g in await provider_grants(db, row))
+    for uid in [u for u in rest if u not in members and is_provider_user(current[u])]:
+        if any(g.get("barn_id") == barn_id for g in await provider_grants(db, current[uid])):
+            members.add(uid)
+    return members
 
 
 async def manages_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:
@@ -100,6 +118,20 @@ MAX_SUBJECT, MAX_BODY = 160, 4000
 def _now_iso() -> str:
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).isoformat()
+
+
+async def refuse_no_eligible(db, user: Dict[str, Any], request: Optional[Request], doc: Dict[str, Any],
+                             submitted_to: Optional[str]) -> None:
+    """The one HLF-115 refusal, for every cause nobody named may receive a message (a withheld guardian, an ended,
+    made-up or outside id): the same 422 body and the same lead-visible audit row, whose metadata is only what the
+    sender submitted (the addressee and the payload's student profiles), never what the rules resolved, so the row
+    itself never tells the causes apart (lead review)."""
+    profiles = sorted({str(x) for x in [doc.get("student_profile_id"), *(doc.get("student_profile_ids") or [])] if x})
+    await audit.record(action="minor_communication.no_eligible_recipient", user=user, request=request,
+                       resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
+                       outcome="denied", status_code=422,
+                       metadata={"submitted_to_user_id": submitted_to, "student_profile_ids": profiles})
+    raise HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
 
 
 async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request: Optional[Request], *,
@@ -143,17 +175,7 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         # is protected, and never stored unaddressed, which would reach the
         # barn (a withheld guardian included). Safeguarding leads see the
         # refused attempt (ids only).
-        policy = doc.get("minor_recipient_policy") or {}
-        await audit.record(
-            action="minor_communication.no_eligible_recipient", user=user, request=request,
-            resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
-            outcome="denied", status_code=422,
-            metadata={"submitted_to_user_id": policy.get("submitted_to_user_id") or message_submitted_to,
-                      "student_profile_ids": sorted({str(a.get("student_profile_id")) for a in policy.get("applied") or []
-                                                     if a.get("student_profile_id")}
-                                                    | {str(x) for x in [doc.get("student_profile_id"), *(doc.get("student_profile_ids") or [])] if x})},
-        )
-        raise HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
+        await refuse_no_eligible(db, user, request, doc, message_submitted_to)
     if recipient_policy:
         await audit.record(
             action="minor_communication.recipients_adjusted", user=user, request=request,

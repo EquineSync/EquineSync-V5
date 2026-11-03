@@ -113,7 +113,7 @@ def test_families_see_the_actuals_but_not_who_recorded_them(client, db):
 
 
 FAMILY_KEYS = {"id", "rider_id", "start_time", "duration_min", "trainer_name", "horse_name", "actual_horse_id",
-               "location_name", "location_source", "status", "completed"}
+               "location_name", "location_source", "status", "completed", "outcome"}
 
 
 def test_a_family_reads_only_the_shared_projection_even_for_a_stopped_lesson(client, db):
@@ -135,12 +135,32 @@ def test_a_family_reads_only_the_shared_projection_even_for_a_stopped_lesson(cli
     by_id = {row["id"]: row for row in rows}
     assert "l_deleted" not in by_id  # a deleted lesson is not the family's to read
     assert (by_id["l_cancelled"]["status"], by_id["l_past"]["status"], by_id["l_past"]["completed"]) == ("cancelled", "completed", True)
+    # FF-15-R010 slice 4: a stop reads "stopped", never why; an attendance with no record behind it is not recorded
+    assert by_id["l_cancelled"]["outcome"] == {"booking": "stopped", "attendance": "not_recorded"}
+    assert by_id["l_past"]["outcome"] == {"booking": "completed", "attendance": "not_recorded"}
     # one projection for both: the family's lessons read the same on /my-lessons
     mine = ok(client.get("/api/my-lessons", headers=h("owner_la")))["lessons"]
     assert mine == rows  # the same rows in the same (start) order
     assert response.headers["cache-control"] == "no-store"
     staff = {row["id"]: row for row in ok(client.get("/api/lessons", headers=h("manager_la")))}
     assert staff["l_cancelled"]["cancel_reason"] == private["cancel_reason"]  # staff still read the stored row
+
+
+def test_the_outcome_shows_recorded_attendance_until_the_lesson_moves(client, db):
+    """FF-15-R010 slice 4: staff read every part, a family the booking state and attendance; a reschedule begins a
+    fresh record, so the earlier no-show is not shown as this occurrence's."""
+    ok(record(client, attendance="no_show"))
+    family = {row["id"]: row for row in ok(client.get("/api/lessons", headers=h("owner_la")))}
+    assert family["l_past"]["outcome"] == {"booking": "scheduled", "attendance": "no_show"}
+    staff = {row["id"]: row for row in ok(client.get("/api/lessons", headers=h("manager_la")))}
+    assert staff["l_past"]["outcome"] == {"booking": "scheduled", "substituted": False, "rescheduled": False,
+                                          "attendance": "no_show", "allocation": "not_used", "notice": "not_sent"}
+    moved = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ok(client.post("/api/lessons/l_past/reschedule", headers=h(), json={"start_time": moved, "reason": "Moved"}))
+    staff = {row["id"]: row for row in ok(client.get("/api/lessons", headers=h("manager_la")))}
+    assert (staff["l_past"]["outcome"]["attendance"], staff["l_past"]["outcome"]["rescheduled"]) == ("not_recorded", True)
+    mine = {row["id"]: row for row in ok(client.get("/api/my-lessons", headers=h("owner_la")))["lessons"]}
+    assert mine["l_past"]["outcome"] == {"booking": "scheduled", "attendance": "not_recorded"}
 
 
 def test_an_account_with_no_lesson_workspace_reads_an_empty_list(client, db):
