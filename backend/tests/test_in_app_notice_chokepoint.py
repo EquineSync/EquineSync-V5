@@ -399,3 +399,26 @@ def test_an_invoice_notice_held_for_a_minor_is_recorded_as_held_not_created(worl
     assert recorded["status"] == status
     assert attempt["delivery"]["inbox"] is (status == "created")
     assert ("notification_id" in recorded) is (status == "created")
+
+
+# ------------------- founder C77 (3 Nov 17:06Z): account and billing notices reach an unknown-age account holder
+
+@pytest.mark.parametrize("category,kept", [("billing", True), ("trainer_packages", True), ("account", True),
+                                           ("training", False), ("providers", False), (None, False)])
+def test_an_unknown_age_rider_with_no_guardian_gets_only_account_and_billing_notices(world, category, kept):
+    RESOLVED["noage"] = {"user_id": "noage", "rule": "guardian_only", "minor_status": "unknown", "guardian_user_ids": []}
+    world.audit_log = _Notifications()
+    try:
+        result = asyncio.run(notices.insert_one(world, {**_doc("noage"), "category": category}))
+    finally:
+        RESOLVED.pop("noage")
+    assert [r["user_id"] for r in world.notifications.rows] == (["noage"] if kept else [])
+    assert notices.outcome(result) == (None if kept else notices.HELD)
+    outcome = world.audit_log.rows[0]["metadata"]["outcome"]
+    assert outcome == ("account_notice_unknown_age" if kept else "held_no_guardian")
+
+
+def test_the_c77_list_is_closed_and_a_known_minor_is_never_let_through(world):
+    assert notices.ACCOUNT_AND_BILLING_CATEGORIES == frozenset({"account", "billing", "trainer_packages"})
+    asyncio.run(notices.insert_one(world, {**_doc("alone"), "category": "billing"}))   # a known 13-17 with no guardian
+    assert world.notifications.rows == []

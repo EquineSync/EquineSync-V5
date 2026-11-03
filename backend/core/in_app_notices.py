@@ -15,7 +15,10 @@ rule as a message:
   gets a copy;
 - under 13 or unknown age: the guardians get it instead (guardian-only);
 - no guardian who may receive it (none current, or withheld under HLF-115):
-  nothing is written, never the minor alone.
+  nothing is written, never the minor alone; except (founder C77, 3 Nov 2026,
+  17:06Z) an account or billing notice (``ACCOUNT_AND_BILLING_CATEGORIES``) to an
+  account holder whose age is only unknown (no age on file), which is written for
+  them as given. Every other notice to them is still held.
 
 Only a guardian whose own link to the minor stands gets a copy (the full check
 HLC notices use, core.care_item_instructions.guardian_stands_for_minor: a
@@ -45,6 +48,14 @@ logger = logging.getLogger(__name__)
 
 COLLECTION = "notifications"
 _COPY_DROPS = ("link", "link_label")
+
+# Founder C77 (3 Nov 2026, 17:06Z): the notice categories that still reach an account holder whose age is unknown
+# (no age on file) and who has no guardian who may receive them. A closed list: anything not named here is held.
+ACCOUNT_AND_BILLING_CATEGORIES = frozenset({
+    "account",           # the account holder's own account requests (testimonial consent)
+    "billing",           # invoices, payments, payment recovery, refunds, disputes, chargebacks, barn credit
+    "trainer_packages",  # lesson package purchases, credits and expiry
+})
 
 
 class _Result:
@@ -109,7 +120,10 @@ def _base(doc: Mapping[str, Any], filter: Optional[Mapping[str, Any]] = None) ->
 async def _note(db, doc: Mapping[str, Any], keep: bool, copies: List[Dict[str, Any]]) -> None:
     """One ids-free audit row for a row C47 changed (fail-open, like every audit write)."""
     from core import audit  # call time: harnesses stub core modules
-    outcome = "held_no_guardian" if not keep and not copies else ("guardian_only" if not keep else "guardian_copied")
+    if keep and not copies:     # changed yet kept alone: only the C77 account or billing notice
+        outcome = "account_notice_unknown_age"
+    else:
+        outcome = "held_no_guardian" if not keep and not copies else ("guardian_only" if not keep else "guardian_copied")
     await audit.record(action="minor_communication.in_app_notice_routed", user=None, request=None,
                        barn_id=doc.get("barn_id"), resource_type="notification", resource_id=None,
                        metadata={"event_type": doc.get("event_type"), "outcome": outcome, "guardian_copies": len(copies)},
@@ -131,6 +145,8 @@ async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, Li
                  if g and str(g) != uid and await guardian_stands_for_minor(db, str(g), item)]
     keep = item.get("rule") == RULE_GUARDIAN_COPY and bool(guardians)
     if not guardians:
+        if str(item.get("minor_status") or "") == "unknown" and doc.get("category") in ACCOUNT_AND_BILLING_CATEGORIES:
+            return True, True, []        # founder C77: the account holder's own account or billing notice
         logger.info("in-app notice held: no guardian may receive it (event_type=%s)", doc.get("event_type"))
         return True, False, []
     name = await _first_name(db, uid)
