@@ -163,6 +163,8 @@ class _Coll:
             row.pop(k, None)
         for k, v in (update.get("$inc") or {}).items():
             row[k] = (row.get(k) or 0) + v
+        for k, v in (update.get("$push") or {}).items():
+            row[k] = [*(row.get(k) or []), copy.deepcopy(v)]
 
     async def update_one(self, query, update, upsert=False):
         self.db.written.add(self.name)

@@ -360,7 +360,7 @@ ACTIONS: Tuple[Action, ...] = (
            on_note="All three views list the same occurrences from one read (also FF-21-R010's views). A horse's "
                    "location is its stall or active turnout; a planned turnout is shown as a plan, and no stall is "
                    "made up."),
-    Action("typed_owner_requests", "FF-11", ("FF-11-R002", "FF-11-R007", "FF-11-R008"),
+    Action("typed_owner_requests", "FF-11", ("FF-11-R002", "FF-11-R004", "FF-11-R007", "FF-11-R008"),
            "Ask the barn for a care change, a service or a visibility change", HELD,
            reason="Off here. Owners send a simple care request from the horse's care page.",
            prerequisites=("environment_switch",), switch="core.care_owner_requests",
@@ -371,17 +371,23 @@ ACTIONS: Tuple[Action, ...] = (
                               "POST /api/horses/{horse_id}/care-requests/{rid}/cancel",
                               "GET /api/horses/{horse_id}/care-requests/{rid}/messages",
                               "GET /api/horses/{horse_id}/care-requests/{rid}/messages/draft",
-                              "POST /api/horses/{horse_id}/care-requests/{rid}/messages"),
+                              "POST /api/horses/{horse_id}/care-requests/{rid}/messages",
+                              "POST /api/horses/{horse_id}/care-requests/{rid}/end-review",
+                              "GET /api/care-requests/review-required"),
            switched_authority="submit, receipts and withdraw: the horse's owner, linked owner record or a minor "
                               "owner's verified guardian (never the minor), on their own requests; read: that "
                               "owner side's own requests, barn_scope.is_barn_management, or the horse's "
                               "assigned trainer (leasee_grants.is_assigned_trainer); cancel and messages: "
-                              "management or the assigned trainer (the owner side starting a message is held)",
+                              "management or the assigned trainer (the owner side starting a message is held); "
+                              "end review of a temporary change and the review-required list: management or "
+                              "the assigned trainer",
            switched_writers=("care_owner_requests", "notifications", "messages"),
            on_note="A request records what was asked and nothing else: no plan change, booking or charge. "
                    "A custom service is shown as not quoted. State notices are in-app only. The barn writes to "
                    "the requester through the shared message path; the owner side starting a message waits "
-                   "on Communications."),
+                   "on Communications. A temporary change shows its phase by its own dates; at the end nothing "
+                   "goes back or is marked done, and the barn records a review (the care plan changes only "
+                   "through its own workflow)."),
     Action("owner_wellness_pulse", "FF-11", ("FF-11-R006",),
            "A dated account of what was recorded about a horse over recent days", HELD,
            reason="Off here. Owners read their horse's recorded care activity on its care page.",
