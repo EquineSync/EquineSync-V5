@@ -381,6 +381,18 @@ def test_horse_hash_keeps_business_missing_null_but_excludes_exact_technical_gua
         with pytest.raises(ValueError):bundle.editors.hay_horse_source_version({**horse,'_care_authority_guard_rev':value})
 
 
+def test_a_lesson_completion_or_life_fact_bump_does_not_change_the_horse_hash_but_a_real_field_does(bundle):
+    # Training's completion and safety-stop raise bump lesson_completion_authority_revision on the horse row, and
+    # every life-fact write bumps life_rev: neither may hold a pending hay assignment as horse_source_changed.
+    horse={'_id':'physical-a','id':'horse-a','name':'Bella','life_status':'active'}
+    before=bundle.editors.hay_horse_source_version(horse)
+    bumped={**horse,'lesson_completion_authority_revision':3,'life_rev':7}
+    assert bundle.editors.hay_horse_source_version(bumped)==before
+    assert bundle.editors.hay_horse_source_version({**bumped,'lesson_completion_authority_revision':4,'life_rev':8})==before
+    assert bundle.editors.hay_horse_source_version({**bumped,'name':'Bella II'})!=before   # a real field still counts
+    assert bundle.editors.hay_horse_source_version({**bumped,'life_status':'retired'})!=before
+
+
 def test_readiness_and_route_remain_unbound_without_any_storage(bundle):
     for f in [lambda:bundle.care.require_w1_readiness(object()),lambda:bundle.route.build_w1_router(db=object(),get_current_user=unavailable)]:
         with pytest.raises(bundle.care.CareAssignmentHeld,match='not_activated'):f()

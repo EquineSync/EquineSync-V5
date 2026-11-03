@@ -6,8 +6,15 @@ from core import recovery_care_editors as recovery
 from core.tenancy import resolve_barn_id
 
 
+# Pure concurrency counters other features bump on the horse row. They say nothing about the horse, so a bump
+# never makes a pending hay assignment look changed: Training's lesson completion and safety-stop raise
+# (lesson_completion_authority_revision; lead, 3 Nov 2026, from #973) and every horse life-fact write (life_rev;
+# life_status itself is kept).
+HORSE_FENCE_COUNTERS = frozenset({'lesson_completion_authority_revision', 'life_rev'})
+
+
 def hay_horse_source_version(horse):
-    """W1-only logical source: retain business/missing/null fields, exclude G1.
+    """W1-only logical source: retain business/missing/null fields, exclude G1 and the fence counters above.
 
     Existing editor hash/CAS behavior is unchanged. The W1 consumer must also
     use the real Identity guard; this projection alone is no conflict fence.
@@ -16,7 +23,7 @@ def hay_horse_source_version(horse):
     field = '_care_authority_guard_rev'
     if field in horse and (type(horse[field]) is not Int64 or not 0 <= horse[field] < 2**63):
         raise ValueError('Invalid technical horse guard revision')
-    logical = {k: v for k, v in horse.items() if k not in {'_id', field}}
+    logical = {k: v for k, v in horse.items() if k not in {'_id', field, *HORSE_FENCE_COUNTERS}}
     return hashlib.sha256(json.dumps(logical, sort_keys=True, separators=(',', ':'),
                                     default=str, allow_nan=False).encode()).hexdigest()
 
