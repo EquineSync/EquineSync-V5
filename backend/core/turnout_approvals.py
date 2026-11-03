@@ -29,6 +29,7 @@ request store is general (target, field, value, base) so Care's ledger fields ca
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -50,6 +51,7 @@ SCHEDULES = ("day", "night")
 # them (not a shared facility). Each request target declares which of its fields are location (register_target).
 LOCATION_FIELDS = ("turnout_group", "stall")  # the horse record's
 _NOTICES: ContextVar = ContextVar("turnout_owner_notices", default=None)
+logger = logging.getLogger(__name__)
 
 
 def enabled() -> bool:
@@ -111,8 +113,10 @@ async def owner_side_recipients(db, barn_id: str, horse: Dict[str, Any]) -> List
 
 
 async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, title: str, summary: str,
-                  link: Optional[str] = None) -> None:
+                  link: Optional[str] = None) -> List[str]:
+    """Write each person's notice (once: the id is per event and person). Returns those whose notice is written."""
     ts = _now()
+    written: List[str] = []
     for uid in user_ids:
         nid = f"{event_type}:{event_id}:{uid}"
         try:
@@ -120,8 +124,10 @@ async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, ti
                 "id": nid, "user_id": uid, "event_id": event_id, "event_type": event_type, "category": "turnout",
                 "title": title, "summary": summary[:200], "link": link, "occurred_at": ts, "read_at": None,
                 "created_at": ts}}, upsert=True)
+            written.append(uid)
         except Exception:  # the change stands; a lost notice is not raised
             pass
+    return written
 
 
 # --- standing care authority -----------------------------------------------------------
@@ -560,3 +566,113 @@ async def inbox(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
                  if (out := await _row_for(db, barn_id, user, row, horses.get(row["horse_id"]), memo))["can_decide"]]
     mine = [await _row_for(db, barn_id, user, row, horses.get(row["horse_id"]), memo) for row in own]
     return {"to_decide": to_decide, "mine": mine, "truncated": len(rows) == 500}
+
+
+# --- C73: each owner told once that the barn holds standing care authority by default ------------
+# Founder via the lead, 3 Nov 11:33Z: "Yes" to (a): existing horses start with the barn holding standing care
+# authority; each owner is told once and can withdraw it.
+
+C73_NOTICES = "facility_care_authority_notices"
+C73_RECHECK_HOURS = 24  # a horse already looked at is looked at again after this (new owners, new links, new guardians)
+
+
+async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
+    """Tell each horse's owner side, once per person, that the barn holds standing care authority over the horse's
+    turnout time because no choice is recorded, and where to change it. A new owner (a sale, a co-owner added) is
+    told too; those already told are not. Each horse is looked at again C73_RECHECK_HOURS after it was last looked
+    at (who speaks for a horse can change through its owner records, account links and guardians, not only its own
+    fields), so the hourly sweep stays light and a new person is told within a day. A notice that could not be
+    written is retried next sweep, after every other due horse (so failing horses cannot starve the rest). Never told: a horse whose owner side has chosen (a recorded choice), an
+    archived or merged horse. A horse with no one to tell is simply passed over until someone is linked. The marker
+    records who was told; the notice's id is per person, so a retry or a second worker never repeats it. One bad
+    horse record is counted as failed and the sweep goes on. No-op unless the switches are on and the default is
+    granted. At most `limit` horses are looked at per sweep; the rest on the next. Returns counts."""
+    counts = {"told": 0, "no_owner": 0, "failed": 0}
+    if not enabled() or not EXISTING_HORSES_START_GRANTED:
+        return counts
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+    await db[C73_NOTICES].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name="c73_notice_once")
+    fields = {"_id": 0, "id": 1, "barn_id": 1, "name": 1, **{f: 1 for f in OWNER_FIELDS + OWNER_LIST_FIELDS}}
+    from datetime import timedelta
+    recheck_after = (datetime.now(timezone.utc) - timedelta(hours=C73_RECHECK_HOURS)).isoformat()
+    cursor = db.horses.find({"archived_at": {"$exists": False}, "lifecycle_state": {"$ne": "merged"}}, fields).sort("_id", 1)
+
+    looked = 0
+    deferred: List[tuple] = []  # (failed_at, horse) for horses that failed last time: after every other due horse
+
+    async def failed(key) -> None:
+        counts["failed"] += 1
+        try:
+            await db[C73_NOTICES].update_one({"barn_id": key[0], "horse_id": key[1]}, {"$set": {"failed_at": _now()}},
+                                             upsert=True)
+        except Exception:  # the horse is still retried next sweep, only not moved behind the rest
+            logger.exception("C73 notice: could not mark horse %s as failed", key[1])
+
+    async def run(horses: List[Dict[str, Any]], retrying: bool = False) -> bool:
+        nonlocal looked
+        keys = [{"barn_id": h.get("barn_id"), "horse_id": h.get("id")} for h in horses]
+        chosen = {(r["barn_id"], r["horse_id"]) async for r in db[AUTHORITY].find({"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1})}
+        told = {(r["barn_id"], r["horse_id"]): r async for r in db[C73_NOTICES].find(
+            {"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1, "told_user_ids": 1, "checked_at": 1, "failed_at": 1})}
+        for horse in horses:
+            key = (horse.get("barn_id"), horse.get("id"))
+            if not all(key) or key in chosen:
+                continue
+            marker = told.get(key) or {}
+            if str(marker.get("checked_at") or "") > recheck_after:
+                continue  # looked at recently
+            if marker.get("failed_at") and not retrying:
+                deferred.append((str(marker["failed_at"]), horse))  # failed last time: after the rest
+                continue
+            # The limit bounds the horses looked at (a day's rechecks spread over sweeps), failures included.
+            if looked >= limit:
+                return False
+            looked += 1
+            try:
+                people = await owner_side_recipients(db, key[0], horse)
+                new = [p for p in people if p not in set(marker.get("told_user_ids") or [])]
+                if not people:
+                    counts["no_owner"] += 1
+                if not new:  # no one to tell yet, or all told: look again after C73_RECHECK_HOURS
+                    await db[C73_NOTICES].update_one({"barn_id": key[0], "horse_id": key[1]},
+                                                     {"$set": {"checked_at": _now()}, "$unset": {"failed_at": ""}}, upsert=True)
+                    continue
+                name = horse.get("name") or "your horse"
+                reached = await _notify(db, new, event_id=f"c73:{key[1]}", event_type="turnout.facility_authority_default",
+                                        link=f"/horses/{key[1]}", title=f"The barn can set {name}'s turnout time",
+                                        summary=("Until you choose, the barn can change this horse's turnout time (day or "
+                                                 "night) without asking you first, and tells you each time. You can change "
+                                                 "this on the horse's page."))
+                whole = len(reached) == len(new)
+                await db[C73_NOTICES].update_one({"barn_id": key[0], "horse_id": key[1]}, {
+                    "$addToSet": {"told_user_ids": {"$each": reached}},
+                    "$set": {"told_at": _now(), **({"checked_at": _now()} if whole else {})},
+                    **({"$unset": {"failed_at": ""}} if whole else {})}, upsert=True)
+                if not whole:  # a notice not written: that person is tried again next sweep
+                    logger.warning("C73 notice: %d of %d notices not written for horse %s", len(new) - len(reached),
+                                   len(new), key[1])
+                    await failed(key)
+                if not reached:
+                    continue
+            except Exception:  # one bad record must not stop every later horse, every hour
+                logger.exception("C73 notice failed for horse %s", key[1])
+                await failed(key)
+                continue
+            counts["told"] += 1
+        return True
+
+    batch: List[Dict[str, Any]] = []
+    async for horse in cursor:
+        batch.append(horse)
+        if len(batch) == 200:
+            if not await run(batch):
+                return counts
+            batch = []
+    if batch and not await run(batch):
+        return counts
+    # Oldest failure first: each retry that fails again moves to the back, so retries rotate through them all.
+    retries = [horse for _, horse in sorted(deferred, key=lambda d: d[0])]
+    for i in range(0, len(retries), 200):
+        if not await run(retries[i:i + 200], retrying=True):
+            break
+    return counts

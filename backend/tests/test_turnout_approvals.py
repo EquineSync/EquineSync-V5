@@ -525,3 +525,175 @@ def test_a_request_for_an_unregistered_target_is_decided_by_no_one(client, db, o
     db.turnout_change_requests.update_one({"id": req["id"]}, {"$set": {"target": "gone"}})
     assert decide(client, req).status_code == 403
     assert client.get(f"{ROOT}/turnout-requests", headers=h("owner_o")).json()["to_decide"] == []
+
+
+# --- C73: each owner told once (founder via the lead, 3 Nov 11:33Z) ---
+
+def _age_markers(db):
+    db.facility_care_authority_notices.update_many({}, {"$set": {"checked_at": "2026-01-01T00:00:00+00:00"}})
+
+
+def _sweep(db, **kw):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import turnout_approvals
+
+    async def run():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await turnout_approvals.c73_notice_sweep(motor[db.name], **kw)
+        finally:
+            motor.close()
+    return asyncio.run(run())
+
+
+def test_c73_notice_waits_for_the_switches(client, db):
+    assert _sweep(db) == {"told": 0, "no_owner": 0, "failed": 0}
+    assert db.notifications.count_documents({"event_type": "turnout.facility_authority_default"}) == 0
+
+
+def test_c73_each_owner_is_told_once_where_they_have_not_chosen(client, db, on):
+    db.horses.insert_many([{"id": "h_bo", "barn_id": BARN, "name": "Bo", "owner_id": "owner_o"},
+                           {"id": "h_old", "barn_id": BARN, "name": "Old", "owner_id": "owner_o",
+                            "archived_at": "2026-11-01T00:00:00+00:00"},
+                           {"id": "h_dup", "barn_id": BARN, "name": "Ace", "owner_id": "owner_o", "lifecycle_state": "merged"}])
+    client.put(f"{ROOT}/horses/h_bo/facility-care", headers=h("owner_o"), json={"granted": True, "version": 0})  # chose
+    assert _sweep(db)["told"] == 1
+    told = list(db.notifications.find({"event_type": "turnout.facility_authority_default"}))
+    assert [(n["user_id"], n["link"]) for n in told] == [("owner_o", "/horses/h_ace")]
+    assert "change this on the horse's page" in told[0]["summary"]
+    assert _sweep(db)["told"] == 0                                                     # once
+    assert db.notifications.count_documents({"event_type": "turnout.facility_authority_default"}) == 1
+
+
+def test_c73_a_minor_owners_guardian_is_told(client, db, on, monkeypatch):
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": "owner_o", "guardian_user_ids": ["parent_p"]}] if "owner_o" in list(user_ids) else []
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+    _sweep(db)
+    assert notices(db, "parent_p", "turnout.facility_authority_default") == 1
+    assert notices(db, "owner_o", "turnout.facility_authority_default") == 0
+
+
+def test_c73_nothing_is_said_when_the_default_is_not_granted(client, db, on, monkeypatch):
+    from core import turnout_approvals
+    monkeypatch.setattr(turnout_approvals, "EXISTING_HORSES_START_GRANTED", False)
+    assert _sweep(db)["told"] == 0
+
+
+def test_c73_a_horse_with_no_one_to_tell_waits_for_an_owner(client, db, on):
+    db.horses.update_one({"id": "h_ace"}, {"$unset": {"owner_id": ""}})
+    assert _sweep(db) == {"told": 0, "no_owner": 1, "failed": 0}
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "owner_o"}})
+    _age_markers(db)
+    assert _sweep(db)["told"] == 1
+
+
+def test_c73_a_person_linked_through_an_owner_record_is_told_on_the_next_look(client, db, on):
+    db.owners.insert_one({"id": "own_rec", "barn_id": BARN})                           # no user linked yet
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "own_rec"}})
+    assert _sweep(db)["no_owner"] == 1
+    db.owners.update_one({"id": "own_rec"}, {"$set": {"user_id": "owner_o"}})          # the horse's fields unchanged
+    _age_markers(db)
+    assert _sweep(db)["told"] == 1 and notices(db, "owner_o", "turnout.facility_authority_default") == 1
+
+
+def test_c73_a_sweep_tells_at_most_its_limit(client, db, on):
+    db.horses.insert_many([{"id": f"h_{i}", "barn_id": BARN, "name": f"H{i}", "owner_id": "owner_o"} for i in range(3)])
+    assert _sweep(db, limit=2)["told"] == 2
+    assert _sweep(db, limit=2)["told"] == 2                                            # the rest, next time
+    assert db.facility_care_authority_notices.count_documents({}) == 4
+
+
+
+def test_c73_a_new_owner_is_told_and_those_told_are_not_again(client, db, on):
+    assert _sweep(db)["told"] == 1
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"secondary_owner_ids": ["parent_p"]}})   # a co-owner added
+    assert _sweep(db)["told"] == 0                                                     # within the day: not yet looked at
+    _age_markers(db)
+    assert _sweep(db)["told"] == 1
+    assert notices(db, "parent_p", "turnout.facility_authority_default") == 1
+    assert notices(db, "owner_o", "turnout.facility_authority_default") == 1
+    assert _sweep(db)["told"] == 0                                                     # nobody new
+
+
+def test_c73_an_unchanged_horse_is_passed_over_without_lookups(client, db, on, monkeypatch):
+    from core import turnout_approvals
+    assert _sweep(db)["told"] == 1
+    calls = []
+    real = turnout_approvals.owner_side_recipients
+
+    async def counted(*a, **k):
+        calls.append(a)
+        return await real(*a, **k)
+    monkeypatch.setattr(turnout_approvals, "owner_side_recipients", counted)
+    assert _sweep(db)["told"] == 0 and calls == []
+
+
+def test_c73_a_notice_not_written_is_tried_again(client, db, on, monkeypatch):
+    from core import turnout_approvals
+    real = turnout_approvals._notify
+
+    async def lost(db_, user_ids, **k):
+        return []
+    monkeypatch.setattr(turnout_approvals, "_notify", lost)
+    first = _sweep(db)
+    assert (first["failed"], first["told"]) == (1, 0)
+    monkeypatch.setattr(turnout_approvals, "_notify", real)
+    assert _sweep(db)["told"] == 1 and notices(db, "owner_o", "turnout.facility_authority_default") == 1
+
+
+def test_c73_one_bad_horse_does_not_stop_the_sweep(client, db, on):
+    db.horses.insert_many([{"id": "h_0bad", "barn_id": BARN, "name": "Bad", "owner_id": {"odd": "shape"}},
+                           {"id": "h_zed", "barn_id": BARN, "name": "Zed", "owner_id": "owner_o"}])
+    out = _sweep(db)
+    assert out["failed"] == 1 and out["told"] == 2                                   # Ace and Zed still told
+
+
+def test_c73_horses_past_the_first_batch_are_told(client, db, on):
+    db.horses.insert_many([{"id": f"h_b{i:03d}", "barn_id": BARN, "name": f"B{i}", "owner_id": "owner_o"} for i in range(205)])
+    assert _sweep(db)["told"] == 206
+
+
+def test_c73_a_miss_on_a_horse_looked_at_before_is_retried_next_sweep(client, db, on, monkeypatch):
+    from core import turnout_approvals
+    db.horses.update_one({"id": "h_ace"}, {"$unset": {"owner_id": ""}})
+    _sweep(db)                                                                          # looked at: no one to tell
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "owner_o"}})
+    _age_markers(db)
+    real = turnout_approvals._notify
+
+    async def lost(db_, user_ids, **k):
+        return []
+    monkeypatch.setattr(turnout_approvals, "_notify", lost)
+    assert _sweep(db)["failed"] == 1
+    monkeypatch.setattr(turnout_approvals, "_notify", real)
+    assert _sweep(db)["told"] == 1                                                      # not held back for a day
+
+
+def test_c73_the_limit_bounds_horses_looked_at(client, db, on):
+    db.horses.insert_many([{"id": f"h_n{i}", "barn_id": BARN, "name": f"N{i}"} for i in range(3)])  # no one to tell
+    out = _sweep(db, limit=2)
+    assert out["told"] + out["no_owner"] == 2
+
+
+def test_c73_failing_horses_cannot_starve_the_rest(client, db, on):
+    db.horses.insert_many([{"id": f"h_0bad{i}", "barn_id": BARN, "name": "Bad", "owner_id": {"odd": i}} for i in range(3)]
+                          + [{"id": "h_zed", "barn_id": BARN, "name": "Zed", "owner_id": "owner_o"}])
+    for _ in range(3):                                                                  # each bad horse costs one look,
+        _sweep(db, limit=2)                                                             # then waits behind the rest
+    assert notices(db, "owner_o", "turnout.facility_authority_default") == 2              # Ace and Zed
+    assert _sweep(db, limit=2)["failed"] == 2                                           # still retried, last
+    assert db.facility_care_authority_notices.count_documents({"failed_at": {"$exists": True}}) == 3
+
+
+def test_c73_retries_rotate_so_a_recovered_horse_is_reached(client, db, on):
+    db.horses.insert_many([{"id": f"h_0bad{i}", "barn_id": BARN, "name": "Bad", "owner_id": {"odd": i}} for i in range(2)]
+                          + [{"id": "h_0fix", "barn_id": BARN, "name": "Fix", "owner_id": {"odd": "x"}}])
+    for _ in range(3):
+        _sweep(db, limit=2)                                                             # all three have failed
+    db.horses.update_one({"id": "h_0fix"}, {"$set": {"owner_id": "owner_o"}})            # this one recovers
+    for _ in range(3):
+        _sweep(db, limit=1)                                                             # one retry slot per sweep
+    assert notices(db, "owner_o", "turnout.facility_authority_default") == 2            # Ace and the recovered horse
