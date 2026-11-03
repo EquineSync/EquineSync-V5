@@ -195,7 +195,7 @@ def test_c66_a_horse_with_no_owner_is_a_to_do_until_an_owner_is_set():
     db.horses.rows += [{"id": "h-none", "barn_id": "barn-a", "name": "Nobody's"},
                        {"id": "h-owned", "barn_id": "barn-a", "name": "Owned", "owner_id": "own-1"},
                        {"id": "h-listed", "barn_id": "barn-a", "name": "Listed", "owner_user_ids": ["u-1"]},
-                       {"id": "h-sold", "barn_id": "barn-a", "name": "Sold", "status": "sold"},
+                       {"id": "h-gone", "barn_id": "barn-a", "name": "Gone", "status": "archived"},
                        {"id": "h-other", "barn_id": "barn-b", "name": "Elsewhere"}]
     ready = _client(db, OWNER_A).get("/api/onboarding/readiness").json()
     assert [h["horse_id"] for h in ready["owner_needed"]] == ["h-none"]
@@ -217,3 +217,16 @@ def test_c66_owner_needed_clears_by_any_owner_field_and_reaches_only_setup_roles
     assert [h["horse_id"] for h in _client(db, OWNER_A).get("/api/onboarding/progress").json()["owner_needed"]] == ["h-new"]
     assert "owner_needed" not in _client(db, GROOM).get("/api/onboarding/progress").json()   # not a setup role
     assert _client(db, GROOM).get("/api/onboarding/readiness").status_code == 403
+
+
+def test_c66_horses_no_longer_in_the_barns_care_are_not_owner_to_dos_and_empty_values_are_no_owner():
+    db = _db()
+    db.horses.rows += [
+        {"id": "h-empty", "barn_id": "barn-a", "name": "Empty", "owner_id": "", "owner_user_ids": []},
+        {"id": "h-archived", "barn_id": "barn-a", "name": "Archived", "archived_at": "2026-10-01T00:00:00+00:00"},
+        {"id": "h-merged", "barn_id": "barn-a", "name": "Merged", "lifecycle_state": "merged"},
+        {"id": "h-deceased", "barn_id": "barn-a", "name": "Deceased", "life_status": "deceased"},
+        {"id": "h-inactive", "barn_id": "barn-a", "name": "Inactive", "status": "inactive"},
+        {"id": "h-retired", "barn_id": "barn-a", "name": "Retired", "status": "retired"}]   # retired still needs one
+    ready = _client(db, OWNER_A).get("/api/onboarding/readiness").json()
+    assert [h["horse_id"] for h in ready["owner_needed"]] == ["h-empty", "h-retired"]

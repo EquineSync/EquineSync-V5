@@ -8,6 +8,7 @@ import { useAuth } from "../context/AuthContext";
 import QuickAddSheet from "../components/QuickAddSheet";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
+import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
 
 const ADD_FIELDS = [
   { key: "name", label: "Show name", required: true, placeholder: "Horse name" },
@@ -27,10 +28,7 @@ const ADD_FIELDS = [
 
 export default function Horses() {
   const { user } = useAuth();
-  // Founder C66 (b): management sees which horses still need an owner (other readers may not see owner fields).
-  const seesOwnerNeeded = ["admin", "barn_owner", "barn_manager"].includes(String(user?.role || "").toLowerCase());
-  const ownerNeeded = (h) => !h.owner_id && !h.primary_owner_id && !h.owner_user_id
-    && !(h.secondary_owner_ids || []).length && !(h.owner_user_ids || []).length;
+
   const [params,setParams] = useSearchParams();
   const canEditTemplates = ["admin","barn_owner","barn_manager"].includes(user?.role);
   const [horses, setHorses] = useState([]);
@@ -130,7 +128,8 @@ export default function Horses() {
                   <StatusPill tone={h.status === "active" ? "success" : h.status === "stall_rest" ? "critical" : "warning"}>
                     {(h.status || "active").replace('_', ' ')}
                   </StatusPill>
-                  {seesOwnerNeeded && ownerNeeded(h) && (
+                  {/* Founder C66 (b): management only (other readers may not see owner fields). */}
+                  {seesOwnerNeeded(user) && ownerNeeded(h) && (
                     <span data-testid={`horse-owner-needed-${h.id}`}><StatusPill tone="warning">owner needed</StatusPill></span>
                   )}
                 </div>
