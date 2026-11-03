@@ -744,6 +744,42 @@ def test_a_planned_late_create_withdraws_the_request_a_faster_send_recorded(on, 
     run(db, steps)
 
 
+def test_a_send_never_records_over_a_planned_visit_of_another_request(on, db):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="overplanned")
+        first = await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        await pvr.accept(mdb, VET_USER, first["request"]["id"])
+        await as_(MANAGER, "get", f"/api/care/group-visits/{gid}")   # links the planned visit
+        row = await mdb.care_group_visits.find_one({"id": gid}, {"_id": 0})
+        made = await pvr.create(mdb, OTHER, {
+            "horse_ids": ["gv-h1"], "category": row["category"], "service": row["service"],
+            "preferred_timing": row["timing"], "provider_user_id": row["provider_user_id"],
+            "respond_by": later(days=3), "note": row.get("note"), "operation_id": f"cgv-{gid}-v5",
+            "source": {"kind": "care_group_visit", "id": gid}})
+        entry = {**row["requests"][0], "version": 5, "request_id": made["id"]}
+        with pytest.raises(Exception) as late:   # a later version, whatever its number, never replaces the visit
+            await gv._record_send(mdb, OTHER, BARN, gid, row, made["id"], 5, entry, None)
+        assert late.value.detail["code"] == "group_visit_planned"
+        after = await mdb.care_group_visits.find_one({"id": gid})
+        assert after["request_id"] == first["request"]["id"] and after["visit_id"] == row["visit_id"]
+        assert (await mdb.provider_visit_requests.find_one({"id": made["id"]}))["status"] == "withdrawn"
+    run(db, steps)
+
+
+def test_keeping_a_planned_request_never_writes_over_a_row_that_changed(on, db):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="staleplan")
+        stale = await mdb.care_group_visits.find_one({"id": gid}, {"_id": 0})
+        await as_(MANAGER, "put", f"/api/care/group-visits/{gid}/roster/gv-h2", json={})   # the row moves on
+        kept = await gv._keep_planned(mdb, MGR, stale, "pvr_x", 1, {"version": 1, "request_id": "pvr_x"},
+                                      {"visit_id": "pvisit_x"})
+        assert kept is False
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert row.get("request_id") is None and row.get("visit_id") is None   # nothing written over it
+    run(db, steps)
+
+
 def test_two_planned_requests_for_one_group_keep_the_first_and_name_the_second(on, db):
     async def steps(as_, mdb):
         from core import provider_visit_requests as pvr
