@@ -72,7 +72,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
   const update = (id, field, value) => setResults(previous => ({ ...previous, [id]: { ...previous[id], [field]: value } }));
   const save = async event => {
     event.preventDefault();
-    if (gate.current || !valid || !recovery.ready || scope.locked || pending) return;
+    if (gate.current || !valid || !recovery.ready || scope.locked || pending || (held && !isException)) return;
     gate.current = true; setBusy(true);
     const explanation = needsExplanation ? `Determination: ${determination.trim()}\nAction taken: ${action.trim()}\nReason: ${reason.trim()}` : "";
     const notes = [explanation, note.trim()].filter(Boolean).join("\n");
