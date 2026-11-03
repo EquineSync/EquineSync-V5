@@ -15,6 +15,11 @@ ENV_VAR = "COMMS_FEATURES"
 SIGNATURE_WEBHOOK_GATE = "signature_webhook_gate"
 BROADCASTS = "broadcasts"
 MESSAGE_CORRECTIONS = "message_corrections"
+# Founder C47 (who may message a minor). ``minor_sender_policy`` puts the rule in effect;
+# ``minor_sender_policy_setup`` only opens the settings and the age prompt so barns can get
+# ready first (the rule implies it). See core/minor_sender_policy.py.
+MINOR_SENDER_POLICY = "minor_sender_policy"
+MINOR_SENDER_POLICY_SETUP = "minor_sender_policy_setup"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

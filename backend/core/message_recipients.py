@@ -124,12 +124,18 @@ def person_view(row):
     return {"user_id": str(row["id"]), "name": row.get("full_name") or "Member", "role": row.get("role") or "member"}
 
 
-async def preview_contact(db, user, person, relation, horse):
+async def preview_contact(db, user, person, relation, horse, *, minors_allowed=True):
     target_id = str(person["id"])
     resolved = await minors.resolve_minor_recipients(db, barn_id=resolve_barn_id(user), user_ids=ids([target_id, user["id"]]))
     if await restrictions.find_violations(db, actor_user=user, resolved=resolved):
         return None
     recipients, _policy = minors.apply_recipient_list_rules([target_id, user["id"]], resolved)
+    target_rule = next((item["rule"] for item in resolved if str(item.get("user_id")) == target_id), "direct")
+    # Founder C47: a sender who may not message minors reaches this rider through their guardians only, so the
+    # contact's recipients are the guardians and the minor is never named (the picker says so).
+    through_guardian = not minors_allowed and target_rule != "direct"
+    if through_guardian:
+        recipients = [uid for uid in recipients if uid != target_id]
     guardian_ids = ids(g for item in resolved for g in item.get("guardian_user_ids") or [])
     if any(not item.get("guardian_user_ids") for item in resolved):
         return None
@@ -152,13 +158,16 @@ async def preview_contact(db, user, person, relation, horse):
         return None
     if (await minors.message_guardian_minor_safeguarding_gate(db=db, actor_user=user, message=doc))["decision"] != "allow":
         return None
-    target_rule = next((item["rule"] for item in resolved if str(item.get("user_id")) == target_id), "direct")
-    return {**person_view(person), "relation": relation,
-            "horse": {"id": horse["id"], "name": horse.get("name") or "Horse"},
-            "routing_rule": target_rule,
-            "required_guardians": [person_view(active_rows[uid]) for uid in guardian_ids],
-            "recipient_ids": ids(recipients), "guardian_user_ids": guardian_ids,
-            "student_profile_ids": doc["student_profile_ids"]}
+    contact = {**person_view(person), "relation": relation,
+               "horse": {"id": horse["id"], "name": horse.get("name") or "Horse"},
+               "routing_rule": target_rule,
+               "required_guardians": [person_view(active_rows[uid]) for uid in guardian_ids],
+               "recipient_ids": ids(recipients), "guardian_user_ids": guardian_ids,
+               "student_profile_ids": doc["student_profile_ids"]}
+    from core.minor_sender_policy import in_effect   # call time: harnesses stub core modules
+    if in_effect():
+        contact["through_guardian"] = through_guardian       # the shape is main's while C47 is off
+    return contact
 
 
 async def recipient_scope(db, user, horse_id):
@@ -185,6 +194,8 @@ async def recipient_scope(db, user, horse_id):
             for uid, person in people.items():
                 if person.get("role") == task["assignee_role"]:
                     relations.setdefault(uid, "assigned_care_staff")
+    from core.minor_sender_policy import may_message_minors   # call time: harnesses stub core modules
+    minors_allowed = await may_message_minors(db, resolve_barn_id(user), user)
     contacts = []
     for uid, relation in sorted(relations.items()):
         if uid == str(user["id"]) or uid not in people:
@@ -195,7 +206,7 @@ async def recipient_scope(db, user, horse_id):
             continue
         if relation not in {"owner", "trainer", "barn_management"} and not barn_scope.is_barn_staff(person):
             continue
-        contact = await preview_contact(db, user, person, relation, horse)
+        contact = await preview_contact(db, user, person, relation, horse, minors_allowed=minors_allowed)
         if contact:
             contacts.append(contact)
     contacts.sort(key=lambda item: (item["name"].lower(), item["user_id"]))

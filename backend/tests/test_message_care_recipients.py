@@ -17,6 +17,8 @@ def no_audit_transport(monkeypatch):
 
 def world(actor=None):
     db = _DB(); actor = dict(actor or MANAGER)
+    # Founder C47: the manager who messages a minor's people here runs a training program in barn-1.
+    db.training_program_runners.rows = [{"_id": "tpr:barn-1:manager", "barn_id": "barn-1", "user_id": "manager", "on": True}]
     db.users.rows = [dict(MANAGER),
         {"id": "owner", "full_name": "Alex Owner", "role": "horse_owner", "barn_id": "barn-1", "email": "private@example.invalid"},
         {"id": "trainer", "full_name": "Tess Trainer", "role": "trainer", "barn_id": "barn-1"},
@@ -283,3 +285,39 @@ def test_stale_sender_home_role_cannot_override_explicit_membership_authority(me
     assert client.get("/api/messages/recipients", params={"horse_id": "horse"}).status_code == 403
     assert client.post("/api/messages", json=send_body(old)).status_code == 403
     assert not db.messages.rows
+
+
+@pytest.mark.parametrize("status", ["minor_13_to_17", "under_13"])
+def test_a_sender_who_may_not_message_minors_reaches_a_minor_owner_through_the_guardian(status):
+    """Founder C47: a manager who runs no training program is offered the minor owner's guardian instead; the
+    contact sends to the guardian, and the minor is never named (so the C47 refusal never fires)."""
+    db, client = world(); make_minor(db, status)
+    db.training_program_runners.rows = []                 # this manager runs no training program
+    scope = preview(client)
+    owner = next(row for row in scope["contacts"] if row["user_id"] == "owner")
+    assert owner["through_guardian"] is True and [g["name"] for g in owner["required_guardians"]] == ["Active Guardian"]
+    response = client.post("/api/messages", json=send_body(scope))
+    assert response.status_code == 200, response.text
+    row = db.messages.rows[0]
+    assert set(row["participant_user_ids"]) == {"manager", "guardian"} and row["to_user_id"] == "guardian"
+    assert row["guardian_user_ids"] == ["guardian"]
+
+
+def test_an_eligible_sender_still_messages_the_minor_owner_directly():
+    db, client = world(); make_minor(db)
+    owner = next(row for row in preview(client)["contacts"] if row["user_id"] == "owner")
+    assert owner["through_guardian"] is False
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+def test_with_c47_off_a_contact_keeps_mains_shape_and_c47_on_adds_through_guardian(monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    _db, client = world()
+    assert all("through_guardian" not in item for item in preview(client)["contacts"])
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    assert all(item["through_guardian"] is False for item in preview(client)["contacts"])
