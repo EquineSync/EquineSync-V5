@@ -229,12 +229,32 @@ def _other_allowed(terms: Dict[str, Any], *, use: str, person_user_id: str, is_o
     return False
 
 
+async def covering_guardian_leases(db, *, barn_id: Optional[str], person_user_id: str,
+                                   leases: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Founder C80 (3 Nov): a guardian's lease covers the minors they are a verified guardian of. Of ``leases``, the
+    ones held by a guardian whose own link to this minor stands (the check HLC notices use:
+    ``care_item_instructions.guardian_stands_for_minor``). Empty for an adult or a person with no standing guardian."""
+    if not leases:
+        return []
+    from core.care_item_instructions import guardian_stands_for_minor
+    from core.minor_communication import resolve_minor_recipients
+    holders = {r.get("grantee_user_id") for r in leases} - {None}
+    covered: List[Dict[str, Any]] = []
+    for minor in await resolve_minor_recipients(db, barn_id=barn_id or "", user_ids=[person_user_id]):
+        for guardian in minor.get("guardian_user_ids") or []:
+            if guardian in holders and await guardian_stands_for_minor(db, guardian, minor):
+                covered.extend(r for r in leases if r.get("grantee_user_id") == guardian and r not in covered)
+    return covered
+
+
 async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None) -> Dict[str, Any]:
     """Whether a person may use a leased horse in this way under the leases in effect on it.
 
     ``restricted`` is False when no lease in effect carries these terms (nothing here limits anyone). A lessee is
-    answered from their own lease's rights. Anyone else who would ride (``ride``, ``lesson``, ``training_ride``) must
-    be allowed by every lease in effect (founder, 3 Nov: the lease decides who else may ride)."""
+    answered from their own lease's rights, and so is a minor their lease covers (founder C80: a guardian's lease
+    covers the minors they are a verified guardian of, for every use it grants; role ``lessee_minor``, with
+    ``lessee_user_id``). Anyone else who would ride (``ride``, ``lesson``, ``training_ride``) must be allowed by every
+    lease in effect (founder, 3 Nov: the lease decides who else may ride)."""
     from core import leasee_grants as grants
     if use not in USES:
         raise ValueError(f"unknown use: {use}")
@@ -253,6 +273,16 @@ async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None)
         best = next((a for a in answers if a["allowed"]), answers[0])
         return {"restricted": True, "role": "lessee", **best}
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}
+    guardians = await covering_guardian_leases(db, barn_id=horse.get("barn_id"), person_user_id=person_user_id,
+                                               leases=in_effect)
+    if any(not r.get("lease_terms_v2") for r in guardians):
+        # As for its lessee: a guardian's lease without its own terms limits nothing the minors it covers do.
+        return {"restricted": False, "allowed": True, "role": "lessee_minor"}
+    if guardians:
+        answers = [{**_lessee_allowed(r["lease_terms_v2"], r, use), "lease_id": r["id"],
+                    "lessee_user_id": r.get("grantee_user_id")} for r in guardians]
+        best = next((a for a in answers if a["allowed"]), answers[0])
+        return {"restricted": True, "role": "lessee_minor", **best}
     from core.helpers import USER_SECRET_FIELDS
     person = await db.users.find_one({"id": person_user_id}, {"_id": 0, **{f: 0 for f in USER_SECRET_FIELDS}}) \
         or {"id": person_user_id}

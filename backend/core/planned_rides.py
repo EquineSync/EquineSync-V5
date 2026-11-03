@@ -12,9 +12,11 @@ lessons, training sessions and other planned rides, and refuses a recorded confl
 planned ride in its own PR (lead, 3 Nov).
 
 Who: the lessee of an active lease on the horse books for themselves; barn management may book on a lessee's behalf.
-What the lease allows comes from ``core.lease_terms.permits(use="ride")``. The owner is told of every booking and
-cancellation. The rolling limit counts the lessee's rides on the horse across a renewal of the lease (founder C76:
-the same arrangement continuing does not restart the count).
+A minor the lease covers (founder C80: a guardian's lease covers the minors they are a verified guardian of) books on
+it too, and the guardian may book for them. What the lease allows comes from ``core.lease_terms.permits(use="ride")``.
+The owner is told of every booking and cancellation. The rolling limit counts the rides on the lessee's lease (their
+own and their covered minors', ``lessee_user_id``) on the horse across a renewal of the lease (founder C76: the same
+arrangement continuing does not restart the count).
 
 Per-ride charging is Finance's to build (founder C74: a per-ride lease is charged when the ride is marked ridden; a
 cancellation inside the lease's notice window may be charged, the owner deciding each time). The facts it charges from
@@ -81,16 +83,21 @@ def over_rolling_limit(starts: List[datetime], new_start: datetime, limit: int) 
 
 
 async def _lessee_lease(db, horse: Dict[str, Any], rider: Dict[str, Any]) -> Dict[str, Any]:
+    """The rider's own lease on the horse, or (founder C80) the lease of a guardian whose link to this minor stands."""
     from core.provider_lessee_reads import is_active_lessee
-    if not await is_active_lessee(db, rider, horse):
-        raise HTTPException(403, "Planned rides are for the lessee of an active lease on this horse.")
+    refused = HTTPException(403, "Planned rides are for the lessee of an active lease on this horse, or a minor it covers.")
     rows = await db[grants.COLLECTION].find(
-        {"horse_id": horse["id"], "grant_type": grants.GRANT_TYPE, "grantee_user_id": rider["id"],
-         "status": grants.STATUS_ACTIVE}, {"_id": 0}).to_list(20)
-    leases = [r for r in rows if grants.effective_status(r) == grants.STATUS_ACTIVE]
-    if not leases:
-        raise HTTPException(403, "Planned rides are for the lessee of an active lease on this horse.")
-    return next((r for r in leases if r.get("lease_terms_v2")), leases[0])
+        {"horse_id": horse["id"], "grant_type": grants.GRANT_TYPE, "status": grants.STATUS_ACTIVE},
+        {"_id": 0}).to_list(50)
+    in_effect = [r for r in rows if grants.effective_status(r) == grants.STATUS_ACTIVE]
+    own = [r for r in in_effect if r.get("grantee_user_id") == rider["id"]]
+    if own and await is_active_lessee(db, rider, horse):
+        return next((r for r in own if r.get("lease_terms_v2")), own[0])
+    covering = await lease_terms.covering_guardian_leases(db, barn_id=horse.get("barn_id"), person_user_id=rider["id"],
+                                                          leases=[r for r in in_effect if not own or r not in own])
+    if not covering:
+        raise refused
+    return next((r for r in covering if r.get("lease_terms_v2")), covering[0])
 
 
 async def _owner_notice(db, horse: Dict[str, Any], *, event: str, title: str, summary: str, ride_id: str) -> None:
@@ -118,8 +125,7 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
     rider_id = rider_user_id or actor.get("id")
-    if rider_id != actor.get("id") and not (grants.has_oversight(actor) and resolve_barn_id(actor) == horse.get("barn_id")):
-        raise HTTPException(403, "Only the lessee, or barn management on their behalf, plans a ride.")
+    manages = grants.has_oversight(actor) and resolve_barn_id(actor) == horse.get("barn_id")
     if request_id:
         earlier = await db[COLLECTION].find_one({"barn_id": horse.get("barn_id"), "horse_id": horse["id"],
                                                  "request_id": request_id, "created_by_user_id": actor.get("id")},
@@ -128,6 +134,10 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
             return {"ride": view(earlier), "overlaps": [], "replayed": True}
     rider = await db.users.find_one({"id": rider_id}, {"_id": 0}) or {"id": rider_id}
     lease = await _lessee_lease(db, horse, rider)
+    # Someone else books only as barn management, or as the lessee for a minor their lease covers (C80).
+    if rider_id != actor.get("id") and not manages and lease.get("grantee_user_id") != actor.get("id"):
+        raise HTTPException(403, "Only the lessee (for themselves or a minor their lease covers), or barn management "
+                                 "on their behalf, plans a ride.")
     allowed = await lease_terms.permits(db, horse_id=horse["id"], person_user_id=rider_id, use="ride")
     if allowed.get("restricted") and not allowed.get("allowed"):
         raise HTTPException(409, {"code": allowed.get("reason") or "riding_not_granted",
@@ -154,7 +164,8 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
     rider_row = await db.riders.find_one({"barn_id": horse.get("barn_id"), "user_id": rider_id}, {"_id": 0, "id": 1})
     stamp = current.isoformat()
     doc = {"id": f"pr_{uuid.uuid4().hex[:24]}", "barn_id": horse.get("barn_id"), "horse_id": horse["id"],
-           "lease_id": lease["id"], "rider_user_id": rider_id, "rider_id": (rider_row or {}).get("id"),
+           "lease_id": lease["id"], "lessee_user_id": lease.get("grantee_user_id"), "rider_user_id": rider_id,
+           "rider_id": (rider_row or {}).get("id"),
            "start_time": start.astimezone(timezone.utc).isoformat(), "duration_min": minutes, "note": note, "status": STATUS_PLANNED,
            "short_notice": short_notice, "notice_hours_required": notice_hours, "request_id": request_id,
            "created_by_user_id": actor.get("id"), "created_at": stamp, "updated_at": stamp}
@@ -185,9 +196,11 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
                 # Read inside the transaction, after the horse fence is bumped: two bookings at once serialise on the
                 # fence, and the retried one counts the other (a rolling 7-day limit, founder 3 Nov).
                 nearby = await db[COLLECTION].find(
-                    # Founder C76: the lessee's rides on this horse, across a renewal of the lease.
-                    {"horse_id": horse["id"], "barn_id": horse.get("barn_id"),
-                     "rider_user_id": rider_id, "status": {"$in": list(COUNTED)}},
+                    # Founder C76: the rides on the lessee's lease on this horse, across a renewal of the lease;
+                    # C80: a covered minor's rides count toward the same limit (rides before C80 carry the lessee
+                    # only as their rider).
+                    {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": {"$in": list(COUNTED)},
+                     "$or": [{"lessee_user_id": doc["lessee_user_id"]}, {"rider_user_id": doc["lessee_user_id"]}]},
                     {"_id": 0, "start_time": 1}, session=session).to_list(500)
                 starts = [s for s in (_safe_start(r.get("start_time")) for r in nearby) if s and abs(s - start) < WEEK]
                 if over_rolling_limit(starts, start, limit):
@@ -208,14 +221,20 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
         raise HTTPException(503, "The ride was not confirmed. Refresh the planned rides before booking it again.") from None
     when = await _barn_time(db, horse, start)
     flag = (f" This is less than the {notice_hours} hours' notice the lease asks for." if short_notice else "")
-    by = "The lessee plans a ride" if rider_id == actor.get("id") else "Barn management planned a ride for the lessee"
+    minor = rider_id != lease.get("grantee_user_id")
+    by = ("A minor on the lessee's lease plans a ride" if minor and rider_id == actor.get("id")
+          else "The lessee planned a ride for a minor on their lease" if minor and actor.get("id") == lease.get("grantee_user_id")
+          else "The lessee plans a ride" if rider_id == actor.get("id")
+          else "Barn management planned a ride for the lessee")
     await _owner_notice(db, horse, event="booked", ride_id=doc["id"],
                         title=f"A ride is planned on {horse.get('name') or 'your horse'}",
                         summary=f"{by} on {when} for {minutes} minutes.{flag}")
     if rider_id != actor.get("id"):
         await _notice_to(db, horse, [rider_id], event="booked_for_you", ride_id=doc["id"],
                          title=f"A ride on {horse.get('name') or 'the horse'} was planned for you",
-                         summary=f"Barn management planned your ride on {when} for {minutes} minutes.")
+                         summary=(f"Your guardian planned your ride on {when} for {minutes} minutes."
+                                  if actor.get("id") == lease.get("grantee_user_id") and not manages
+                                  else f"Barn management planned your ride on {when} for {minutes} minutes."))
     return {"ride": view(doc), "overlaps": overlaps, "replayed": False}
 
 
@@ -258,7 +277,8 @@ async def end_lease_rides(db, *, lease_id: Optional[str], now: Optional[datetime
 
 
 def _may_change(actor: Dict[str, Any], horse: Dict[str, Any], ride: Dict[str, Any]) -> bool:
-    return actor.get("id") in (ride.get("rider_user_id"), ride.get("created_by_user_id")) or (
+    # The rider, whoever booked it, the lessee whose lease it is on (C80: a guardian for their minor), or management.
+    return actor.get("id") in (ride.get("rider_user_id"), ride.get("created_by_user_id"), ride.get("lessee_user_id")) or (
         grants.has_oversight(actor) and resolve_barn_id(actor) == horse.get("barn_id"))
 
 
@@ -318,9 +338,10 @@ async def record_outcome(db, *, actor: Dict[str, Any], horse: Dict[str, Any], ri
 
 
 async def rides_for(db, *, actor: Dict[str, Any], horse: Dict[str, Any], owner: bool) -> List[Dict[str, Any]]:
-    """The owner and barn management see every planned ride on the horse; a lessee sees their own."""
+    """The owner and barn management see every planned ride on the horse; a lessee sees their own and those of the
+    minors their lease covers (C80); a minor sees their own."""
     query: Dict[str, Any] = {"horse_id": horse["id"], "barn_id": horse.get("barn_id")}
     if not (owner or (grants.has_oversight(actor) and resolve_barn_id(actor) == horse.get("barn_id"))):
-        query["rider_user_id"] = actor.get("id")
+        query["$or"] = [{"rider_user_id": actor.get("id")}, {"lessee_user_id": actor.get("id")}]
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("start_time", 1).to_list(500)
     return [view(r) for r in rows]
