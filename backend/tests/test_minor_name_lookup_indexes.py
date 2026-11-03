@@ -19,8 +19,10 @@ def db(isolated_app_database):
         isolated_app_database[collection].drop()  # start from no index at all
     yield isolated_app_database
     for collection, _ in PROFILES:
-        # Leave no index behind: a stray one on the owner key would break a later test's profile save.
+        # Leave no stray index behind (one on the owner key would break a later test's profile save), and put
+        # startup's own back, as the database is shared with later tests.
         isolated_app_database[collection].drop()
+    ensure(isolated_app_database)
 
 
 def ensure(db):
