@@ -429,7 +429,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 raise HTTPException(404, "Horse not found")
             _refuse_merged(current)
             care_editor_commands.guarded_source("horses", current)   # unchanged since the editor read it
-            before_version = int(current.get(VERSION_FIELD) or 0)
+            try:   # a version written by older code as something other than a number counts from zero
+                before_version = int(current.get(VERSION_FIELD) or 0)
+            except (TypeError, ValueError):
+                before_version = 0
             correction = {
                 "id": new_id(),
                 "horse_id": horse_id,
