@@ -119,6 +119,7 @@ function HorseProfileBody({id,user}) {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
             <Mini label="Wellness" value={horse.wellness_score} accent="sage" />
             <Mini label="Turnout" value={horse.turnout_group || "—"} small />
+            <Mini label="Turnout schedule" value={horse.turnout_schedule === "night" ? "Night" : horse.turnout_schedule === "day" ? "Day" : "—"} small />
             <Mini label="Insurance" value={horse.insurance || "—"} small />
             <Mini label="Allergies" value={horse.allergies?.join(', ') || "None"} small />
           </div>

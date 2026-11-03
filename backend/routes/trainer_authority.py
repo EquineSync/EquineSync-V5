@@ -53,4 +53,58 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await _audit("trainer_authority.revoked", user, request, row)
         return row
 
+    # --- C72 slice b: the owner's standing care authority and turnout requests ---------------------
+    from core import turnout_approvals as tap
+
+    def _require_approvals() -> None:
+        if not tap.enabled():
+            raise HTTPException(404, "Not found")
+
+    async def _audit_ids(action: str, user, request: Request, resource_type: str, resource_id: str, **meta) -> None:
+        await audit.record(action=action, user=user, request=request, barn_id=resolve_barn_id(user),
+                           resource_type=resource_type, resource_id=resource_id, outcome="success", status_code=200,
+                           metadata=meta, _db=db)
+
+    @router.get(f"{root}/horses/{{horse_id}}/facility-care")
+    async def facility_care(horse_id: str, user=Depends(get_current_user)):
+        _require_approvals()
+        return await tap.authority_view(db, resolve_barn_id(user), user, horse_id)
+
+    @router.put(f"{root}/horses/{{horse_id}}/facility-care")
+    async def set_facility_care(horse_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _require_approvals()
+        out = await tap.set_authority(db, resolve_barn_id(user), user, horse_id, body)
+        await _audit_ids("turnout.facility_authority_set", user, request, "horse", out["horse_id"], granted=out["granted"])
+        return out
+
+    @router.get(f"{root}/horses/{{horse_id}}/turnout-requests")
+    async def turnout_requests(horse_id: str, user=Depends(get_current_user)):
+        _require_approvals()
+        return {"requests": await tap.list_for_horse(db, resolve_barn_id(user), user, horse_id)}
+
+    @router.post(f"{root}/horses/{{horse_id}}/turnout-requests")
+    async def request_turnout(horse_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _require_approvals()
+        out = await tap.create(db, resolve_barn_id(user), user, horse_id, body)
+        if not out.get("replayed"):
+            await _audit_ids("turnout.request_created", user, request, "turnout_change_request", out["id"],
+                             horse_id=out["horse_id"], field=out["field"])
+        return out
+
+    @router.post(f"{root}/turnout-requests/{{request_id}}/decide")
+    async def decide_turnout(request_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _require_approvals()
+        out = await tap.decide(db, resolve_barn_id(user), user, request_id, body)
+        await _audit_ids(f"turnout.request_{out['state']}", user, request, "turnout_change_request", out["id"],
+                         horse_id=out["horse_id"], field=out["field"])
+        return out
+
+    @router.post(f"{root}/turnout-requests/{{request_id}}/withdraw")
+    async def withdraw_turnout(request_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _require_approvals()
+        out = await tap.withdraw(db, resolve_barn_id(user), user, request_id, body)
+        await _audit_ids("turnout.request_withdrawn", user, request, "turnout_change_request", out["id"],
+                         horse_id=out["horse_id"], field=out["field"])
+        return out
+
     return router

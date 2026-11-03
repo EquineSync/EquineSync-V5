@@ -1950,6 +1950,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         else:
             await db[mod["collection"]].insert_one(doc)
         clean = _clean_doc(doc)
+        from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
+        await turnout_approvals.send_owner_notices(db)
         if module_key == "handoff-reports":
             await _sync_handoff_links(db, new_id=new_id, user=user, record=clean)
         await write_audit(
@@ -2017,6 +2019,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         else:
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
             updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
+        await turnout_approvals.send_owner_notices(db)
         if module_key == automation_access.MODULE and (not updated or not automation_access.visible(user, updated)):
             raise HTTPException(409, "The record changed while this action was being submitted.")
         if module_key == "handoff-reports":
@@ -2069,6 +2073,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
             await tack_loans.undo_archive_if_on_loan(db, existing, fields, module_key)
             archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
+        from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
+        await turnout_approvals.send_owner_notices(db)
         await write_audit(
             action="record_archived",
             user=user,
