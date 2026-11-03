@@ -1616,8 +1616,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # A message with no person addressed, or addressed to a role, reaches
             # every member who may read it, so only barn management posts one
             # (lead, 2 Nov 2026). compose_message checks again after the rules.
+            # The person named must be an active member of this barn, or a made-up
+            # addressee would carry a participants-only notice past this check.
             payload["to_user_id"] = str(payload.get("to_user_id") or "").strip() or None
-            if not barn_scope.is_barn_management(user) and (not payload["to_user_id"] or payload.get("to_role")):
+            if not barn_scope.is_barn_management(user) and (
+                    not payload["to_user_id"] or payload.get("to_role")
+                    or not await pm.member_of_barn(db, payload["to_user_id"], resolve_barn_id(user))):
                 raise HTTPException(403, dict(pm.BARN_NOTICE_MANAGEMENT_ONLY))
             # Preserve existing receipt fingerprints for legacy/general sends.
             for key in ("horse_id", "selected_recipient_ids", "recipient_context_version"):

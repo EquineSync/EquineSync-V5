@@ -50,6 +50,45 @@ NO_ELIGIBLE_RECIPIENT = {"code": "NO_ELIGIBLE_RECIPIENT",
 RECIPIENT_ROLES = {"admin", "barn_manager"}
 # A message with no person addressed reaches every member who may read it;
 # only barn management posts one (lead, 2 Nov 2026).
+_MEMBERSHIPS = "account_memberships"
+
+
+async def _barn_memberships(db, user_id: Optional[str], barn_id: Optional[str]) -> List[Dict[str, Any]]:
+    """This person's active facility memberships in this barn."""
+    if not user_id or not barn_id:
+        return []
+    rows = await db[_MEMBERSHIPS].find({"user_id": user_id, "account_type": "facility", "membership_status": "active",
+                                        "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0}).to_list(20)
+    return [r for r in rows if str(r.get("role_status") or "active").lower() == "active"]
+
+
+async def member_of_barn(db, user_id: Optional[str], barn_id: Optional[str]) -> bool:
+    """An active account whose home barn, or an active membership, is this barn."""
+    from core.communication_commands import require_active
+    row = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "barn_id": 1, "disabled": 1, "status": 1,
+                                                    "account_status": 1}) if user_id and barn_id else None
+    if not row:
+        return False
+    try:
+        require_active(row)
+    except HTTPException:
+        return False
+    return row.get("barn_id") == barn_id or bool(await _barn_memberships(db, user_id, barn_id))
+
+
+async def manages_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:
+    """Barn management in the barn a message is sent in: the active barn's
+    role, or for a message pinned to another barn, the sender's role there."""
+    from core.barn_scope import BARN_MANAGEMENT_ROLES, is_barn_management
+    from core.tenancy import resolve_barn_id
+    if not barn_id or barn_id == resolve_barn_id(user):
+        return is_barn_management(user)
+    home = user.get("home_barn_id") or user.get("barn_id")
+    if home == barn_id and str(user.get("home_role") or user.get("role") or "").strip().lower() in BARN_MANAGEMENT_ROLES:
+        return True
+    return any(str(r.get("role") or "").lower() in BARN_MANAGEMENT_ROLES for r in await _barn_memberships(db, user.get("id"), barn_id))
+
+
 BARN_NOTICE_MANAGEMENT_ONLY = {"code": "BARN_NOTICE_MANAGEMENT_ONLY",
                                "message": "Only barn management can post a message that is not addressed to a person. Choose a horse and the people you want to reach."}
 MAX_SUBJECT, MAX_BODY = 160, 4000
@@ -118,8 +157,7 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
             resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
             metadata=recipient_policy,
         )
-    from core.barn_scope import is_barn_management
-    if not str(doc.get("to_user_id") or "").strip() and not is_barn_management(user):
+    if not str(doc.get("to_user_id") or "").strip() and not await manages_barn(db, user, barn_id):
         # Nobody is addressed once the rules ran (or none was given): stored,
         # it would reach every member as a barn-wide notice.
         raise HTTPException(status_code=403, detail=dict(BARN_NOTICE_MANAGEMENT_ONLY))
