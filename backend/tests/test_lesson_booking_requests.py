@@ -87,6 +87,12 @@ def book(db, lid="l_booked", rider="r_a", trainer="trainer_br", start=None):
                            "start_time": start or f"{DAY3.isoformat()}T10:00:00+00:00"})
 
 
+def test_my_lessons_says_whether_requests_are_on_here(client, db, monkeypatch):
+    assert ok(client.get("/api/my-lessons", headers=h()))["lesson_requests_available"] is True
+    monkeypatch.setenv("TRAINING_FEATURES", "")
+    assert ok(client.get("/api/my-lessons", headers=h()))["lesson_requests_available"] is False
+
+
 def test_a_family_asks_for_an_opening_date_and_nothing_is_booked(client, db, opening):
     req = ok(ask(client, opening))
     assert (req["status"], req["kind"], req["outside_limits"], req["start_time"]) == ("pending", "opening", False, f"{DAY3.isoformat()}T10:00:00+00:00")

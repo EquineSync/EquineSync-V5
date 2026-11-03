@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import LessonPreparation from "../components/LessonPreparation";
+import LessonRequestsPanel from "../components/LessonRequestsPanel";
 import { purchaseExpiry } from "../lib/packageExpiry";
 
 const FAMILY_ROLES = new Set(["parent", "rider", "horse_owner"]);
@@ -18,7 +19,11 @@ export default function MyLessons() {
   return <MyLessonsWorkspace key={JSON.stringify([user.id, activeBarn?.get?.() || user.barn_id, user.role, user.minor_status])} />;
 }
 
+// A minor's own login cannot ask for a lesson: their guardian does (the server refuses it too).
+const MINOR_STATUSES = new Set(["under_13", "minor_13_to_17"]);
+
 function MyLessonsWorkspace() {
+  const { user } = useAuth();
   const [data, setData] = useState(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -44,6 +49,8 @@ function MyLessonsWorkspace() {
       <p className="mt-3 text-equine-inkMuted">Your linked riders, lesson schedule and recorded lesson allowances.</p>
       <button className="btn-secondary mt-4" type="button" onClick={() => setAttempt((value) => value + 1)}>Refresh lessons</button>
     </header>
+    {data?.lesson_requests_available && data.riders.length > 0 && !MINOR_STATUSES.has(user?.minor_status)
+      && <LessonRequestsPanel riders={data.riders} onBooked={() => setAttempt((value) => value + 1)} />}
     {error ? <div role="alert">Your lesson information could not be loaded. Refresh to try again.</div>
       : !data ? <p role="status">Loading your lessons…</p>
         : data.riders.length === 0 ? <p role="status">No rider profile is currently linked to this account. Ask your trainer or barn manager to review the connection.</p>

@@ -33,6 +33,24 @@ test.each(["rider", "parent", "horse_owner"])("%s normal navigation reaches actu
   expect(api.get).toHaveBeenCalledWith("/my-lessons", { _expectedUser: "minor", _expectedBarn: "barn-a" });
 });
 
+test("Find a lesson time shows where the environment offers it, and never for a minor's own login", async () => {
+  mockUser = { id: "adult", barn_id: "barn-a", role: "parent", minor_status: "adult" };
+  api.get.mockResolvedValue({ data: { ...data, lesson_requests_available: true } });
+  const { unmount } = render(view());
+  expect(await screen.findByRole("button", { name: "Find a lesson time" })).toBeInTheDocument();
+  unmount();
+  api.get.mockResolvedValue({ data: { ...data, lesson_requests_available: false } });
+  const off = render(view());
+  await screen.findByRole("heading", { name: "My rider" });
+  expect(screen.queryByRole("button", { name: "Find a lesson time" })).not.toBeInTheDocument();
+  off.unmount();
+  mockUser = { id: "minor", barn_id: "barn-a", role: "rider", minor_status: "minor_13_to_17" };
+  api.get.mockResolvedValue({ data: { ...data, lesson_requests_available: true } });
+  render(view());
+  await screen.findByRole("heading", { name: "My rider" });
+  expect(screen.queryByRole("button", { name: "Find a lesson time" })).not.toBeInTheDocument();
+});
+
 test("account or facility change immediately hides former records and ignores delayed response", async () => {
   const replies = [];
   api.get.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
