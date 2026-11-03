@@ -8,7 +8,9 @@ ends is not limited by it; a lesson already past is not asked. A lease without i
 A lesson names a rider record, not a login. The rider is every login the record names (their student profile's login
 and the record's own user fields), and the record's id, which older records share with the rider's login. Where any of
 those is the lessee, the lessee's answer decides; otherwise the rider goes ahead when any of them is allowed, since all
-of them are the same person.
+of them are the same person. A minor a guardian's lease covers (C80) is answered from that lease by permits
+("lessee_minor") only where they are not allowed as another rider (the guardian's lease only adds), so that answer is
+not given precedence here: an identity of theirs the lease allows lets them in.
 """
 from __future__ import annotations
 

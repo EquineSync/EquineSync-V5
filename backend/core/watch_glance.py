@@ -70,7 +70,11 @@ async def glance(db, user):
     barn_id = resolve_barn_id(actor)
     now = datetime.now(timezone.utc)
     _start, end = local_day_bounds(now, await barn_zone(db, barn_id))
+    from core.horse_scope import fence_clause   # FD-27: nothing for a horse whose owner removed the reader
+    fence = await fence_clause(db, actor, "linked_horse_ids", barn_id)
     query = {**_task_scope(actor, barn_id), "scheduled_at": {"$lt": iso(end)}}
+    if fence:
+        query = {"$and": [query, fence]}
     rows = await db.tasks.find(query, {"_id": 0, "id": 1, "title": 1, "status": 1, "scheduled_at": 1, "priority": 1,
                                        "window_start": 1, "window_end": 1}).sort([("scheduled_at", 1), ("id", 1)]).to_list(1000)
     overdue = due = 0
@@ -90,7 +94,8 @@ async def glance(db, user):
                        "scheduled_at": upcoming.get("scheduled_at")} if upcoming else None,
               "view": "whole_barn" if role_of(actor) in BARN_MANAGEMENT_ROLES else "assigned_tasks"}
     if role_of(actor) in BARN_MANAGEMENT_ROLES:
-        result["alerts_open"] = await db.horse_ledger_alerts.count_documents({"barn_id": barn_id, "status": {"$in": list(OPEN_ALERTS)}})
+        result["alerts_open"] = await db.horse_ledger_alerts.count_documents(
+            {"barn_id": barn_id, "status": {"$in": list(OPEN_ALERTS)}, **await fence_clause(db, actor, "horse_id", barn_id)})
     return result
 
 
@@ -115,11 +120,17 @@ async def acknowledge(db, user, body: AckIn):
     if body.target_kind == "task":
         scope = _task_scope(actor, barn_id)
         scope.pop("status")  # any task this person can see, whatever its state
-        target = await db.tasks.find_one({**scope, "id": body.target_id}, {"_id": 0, "id": 1})
+        from core.horse_scope import fence_clause   # FD-27: never a task of a horse whose owner removed them
+        fence = await fence_clause(db, actor, "linked_horse_ids", barn_id)
+        target = await db.tasks.find_one({"$and": [{**scope, "id": body.target_id}, fence]} if fence else
+                                         {**scope, "id": body.target_id}, {"_id": 0, "id": 1})
     else:
         if role_of(actor) not in BARN_MANAGEMENT_ROLES:
             fail("Only barn management sees horse alerts on the watch.", 403)
-        target = await db.horse_ledger_alerts.find_one({"id": body.target_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
+        from core.horse_scope import fence_clause
+        target = await db.horse_ledger_alerts.find_one({"id": body.target_id, "barn_id": barn_id,
+                                                        **await fence_clause(db, actor, "horse_id", barn_id)},
+                                                       {"_id": 0, "id": 1})
     if not target:
         fail("Not found", 404)
     record = {"id": new_id(), "user_id": actor["id"], "barn_id": barn_id, "request_id": body.request_id,
