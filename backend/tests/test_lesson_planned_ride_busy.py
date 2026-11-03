@@ -65,8 +65,8 @@ def test_a_lesson_already_over_is_a_record_and_only_warns_of_a_ride(client, db):
 
 def test_a_lesson_still_running_is_refused_by_a_ride_still_to_come(client, db):
     now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-    if now.hour >= 20:   # the lesson and ride must fall inside one barn day (UTC) for their overlap to be read
-        pytest.skip("too close to the end of the UTC day")
+    if not 1 <= now.hour < 20:   # the lesson and ride must fall inside one barn day (UTC) for their overlap to be read
+        pytest.skip("too close to the edge of the UTC day")
     _ride(db, start=(now + timedelta(minutes=30)).isoformat())
     refused = client.post("/api/lessons", headers=h("trainer_br"), json={
         "rider_id": "r_a", "horse_id": "h_ride", "start_time": (now - timedelta(minutes=1)).isoformat(),
