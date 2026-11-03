@@ -143,6 +143,8 @@ export const CAPABILITY_ROLES = {
   "incident:escalate": STAFF_ROLES,
   "incident:evidence": STAFF_ROLES,
   "incident:resolve": ["admin", "barn_manager", "trainer"],
+  "care:acknowledge_miss": ["admin", "barn_owner", "barn_manager", "trainer"],
+  "stall_rest:manage": ["admin", "barn_owner", "barn_manager", "trainer"],
 };
 export const can = (user, capability) => Boolean(user && ((CAPABILITY_ROLES[capability] || []).includes(user.role)
   || (Array.isArray(user.delegated_capabilities) && user.delegated_capabilities.includes(capability))));

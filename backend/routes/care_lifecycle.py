@@ -14,7 +14,9 @@ from core.provider_lessee_reads import is_active_lessee
 from core.permissions import require_capability
 from core.tenancy import barn_filter, resolve_barn_id
 
-STAFF = {"admin", "barn_manager", "trainer", "groom", "working_student"}
+# Who reads missed care and stall rest: the barn's staff, and (C75, founder 3 Nov 2026) its owner, who acknowledges
+# misses and manages stall rest.
+STAFF = {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}
 
 
 class AcknowledgeMissIn(BaseModel):

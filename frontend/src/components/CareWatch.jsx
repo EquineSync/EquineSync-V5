@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { AlertOctagon, BedDouble } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate, fmtTime } from "../lib/api";
+import { can } from "../lib/permissions";
 import { useAuth } from "../context/AuthContext";
 import { Card, StatusPill } from "./Primitives";
 import OwnerReadsHint from "./OwnerReadsHint";
@@ -23,7 +24,7 @@ export const restrictionText = (r) => {
 
 export default function CareWatch({ recoveryMissId }) {
   const { user } = useAuth();
-  const canAck = ["admin", "barn_manager", "trainer"].includes(user?.role);
+  const canAck = can(user, "care:acknowledge_miss");
   const [misses, setMisses] = useState([]);
   const [orders, setOrders] = useState([]);
   const [ackFor, setAckFor] = useState(recoveryMissId || null);
