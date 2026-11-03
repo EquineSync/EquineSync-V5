@@ -266,3 +266,20 @@ test("a late outcome never takes focus out of a field being typed in, and a repe
   save.focus(); fireEvent.click(save); expect(screen.getByRole("status")).toHaveFocus();
   expect(screen.getByRole("status")).toHaveTextContent("valid nonnegative quantity");
 });
+test("the confirmation lists each selected item's destination and the exact values that will be saved (FF-05-R008)", async () => {
+  const ticket = { ...unit("Latch", "reviewed", "work_task_repair"), fields: { name: "Latch", category: "", title: "", details: "Sticks when wet", due_date: "2026-11-05", notes: ["Stall 4"] } };
+  const plain = { ...unit("A"), fields: { name: "A", quantity: null, category: "", notes: "Front row only" } };
+  current = workflow({ units: [plain, ticket, unit("B")] }); await open();
+  select("A"); select("Latch"); fireEvent.click(screen.getByText("Review selected items"));
+  const region = screen.getByRole("region", { name: "Confirm selected items" });
+  const items = within(region).getAllByRole("listitem");
+  expect(items).toHaveLength(2); // B was not selected
+  const row = (item, label) => within(item).getByText(label).nextSibling.textContent;
+  expect(items[0]).toHaveTextContent("Saves as: an inventory record in the current facility");
+  expect(row(items[0], "Name")).toBe("A"); expect(row(items[0], "Category")).toBe("uncategorized"); expect(row(items[0], "Notes")).toBe("Front row only"); expect(row(items[0], "Current quantity")).toBe("Unknown"); expect(row(items[0], "Storage")).toBe("Unknown");
+  expect(items[1]).toHaveTextContent("Saves as: a work ticket in the current facility");
+  expect(row(items[1], "Title")).toBe("Latch"); expect(row(items[1], "Type")).toBe("repair"); expect(row(items[1], "Details")).toBe("Sticks when wet");
+  expect(row(items[1], "Priority")).toBe("standard"); expect(row(items[1], "Due date")).toBe("2026-11-05");
+  expect(row(items[1], "Assigned to")).toBe("Unassigned"); expect(row(items[1], "Notes")).toBe("Stall 4");
+  expect(row(items[1], "Status")).toBe("open"); expect(region).toHaveTextContent("If a matching record already exists, nothing new is saved");
+});

@@ -202,3 +202,39 @@ def test_a_reason_is_withheld_when_the_change_also_touched_a_section_never_shown
     assert row["values"]["reason"] is None and row["values"]["reason_withheld"] is True
     text = json.dumps(row)
     assert "bute" not in text and "no work" not in text and "1 lb" in row["values"]["feeding_now"]
+
+
+def test_a_removed_custodian_gets_no_change_to_that_horse(on):
+    # FD-27 (lead, 3 Nov 2026): the owner removed the reader from Juniper (h1); Pip (h2) is not fenced.
+    db, _, client = setup()
+    recent = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    db.horses.rows[0]["removed_custodian_user_ids"] = ["mgr"]
+    db.horses.rows.append({"id": "h2", "barn_id": "barn", "name": "Pip"})
+    db.care_plan_changes.rows.append({"id": "c-pip", "barn_id": "barn", "horse_id": "h2", "created_at": recent,
+                                      "effective_date": recent[:10], "reason": "More hay",
+                                      "sections": {"feeding": {"grain": "4 lb"}}, "previous": {"feeding": {"grain": "3 lb"}}})
+    db.horse_ledger_audit.rows.append({"id": "a-pip", "barn_id": "barn", "horse_id": "h2", "ts": recent, "section": "feeding",
+                                       "action": "updated", "actor_role": "barn_manager", "field_paths": ["feeding.hay"]})
+    db.audit_log.rows.append({"id": "l-pip", "barn_id": "barn", "ts": recent, "action": "horse.feed_schedule.off",
+                              "actor_role": "barn_manager", "resource_id": "h2", "metadata": {"meal": "noon"}})
+    ctx = client.get(ROOT + "/context").json()
+    # The pasture plan e1 names June (Juniper's barn name): left out too, by name, as plans carry no horse id.
+    assert {s["id"] for s in ctx["sources"]} == {"care_plan_change:c-pip", "profile_edit:a-pip", "meal:l-pip"}
+    text = json.dumps(ctx)
+    assert "Juniper" not in text and "June" not in text and ctx["omitted"] == 0
+
+
+
+@pytest.mark.parametrize("typed", ["June, Pip", "Pip\nJune", " june ,pip"])
+def test_a_plan_naming_a_fenced_horse_in_typed_text_is_left_out(on, typed):
+    # The pasture schedule's horse names are free text: split as every other reader splits them.
+    db, _, client = setup()
+    db.horses.rows[0]["removed_custodian_user_ids"] = ["mgr"]
+    db.horses.rows.append({"id": "h2", "barn_id": "barn", "name": "Pip"})
+    for event in db.backlog_audit_events.rows:
+        for side in ("before", "after"):
+            if "horse_names" in ((event.get(side) or {}).get("data") or {}):
+                event[side]["data"]["horse_names"] = typed
+    ctx = client.get(ROOT + "/context").json()
+    assert "turnout_plan:e1" not in {s["id"] for s in ctx["sources"]}   # Pip's plan too: it names June
+    assert "June" not in json.dumps(ctx) and "june" not in json.dumps(ctx)
