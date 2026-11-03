@@ -144,6 +144,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, {"code": "horse_merged",
                                       "message": "This profile was merged into another horse. Edit that horse instead."})
 
+    async def _refuse_unwritten(scope: Dict[str, Any], session=None) -> None:
+        """A write that matched no horse: the real reason, read again (lead, 3 Nov, from #1034)."""
+        now_row = await db.horses.find_one(scope, {"_id": 0, "lifecycle_state": 1}, session=session)
+        if not now_row:
+            raise HTTPException(404, "Horse not found")
+        _refuse_merged(now_row)
+        raise HTTPException(409, {"code": "horse_changed",
+                                  "message": "This horse changed while saving. Reload it and try again."})
+
     async def _record_lifecycle_event(user: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
         event.update({
             "id": new_id(),
@@ -333,6 +342,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         refused = sorted(k for k in updates if k not in allowed)
         if refused:
             raise HTTPException(422, f"These fields cannot be changed here: {', '.join(refused)}")
+        from core import care_rehab_limits  # FF-10-R007: a horse on stall rest keeps the order's status until it ends
+        await care_rehab_limits.guard_status_change(db, existing, updates)
         # Stall and turnout group are stored as checked: trimmed, and blank means not set (turnout_plans compares them so).
         for key in ("stall", "turnout_group"):
             if isinstance(updates.get(key), str):
@@ -349,7 +360,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         write_scope = {**scope, "lifecycle_state": {"$ne": "merged"}}
         if request_id is None:
             if not await horse_profile_writes.legacy_write(db, write_scope, updates):
-                _refuse_merged({"lifecycle_state": "merged"})   # a merge landed first: the edit was not written
+                await _refuse_unwritten(scope)   # nothing was written: say why (merged, gone, or changed)
         else:
             # Once per request id, and only over the values the editor read (no last write wins).
             await horse_profile_writes.guarded_write(db, scope=write_scope, horse_id=horse_id, user=user,
@@ -407,36 +418,68 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         updates = dict(body.updates)
         if not (body.reason or "").strip():
             raise HTTPException(422, "A reason is required for a correction")
-        correction = {
-            "id": new_id(),
-            "horse_id": horse_id,
-            "barn_id": user.get("barn_id") or "primary",
-            "reason": body.reason,
-            "updates": updates,
-            # G1 A13 (V5F-029, founder 20 Sep): the prior value stays in the
-            # horse's history; a correction never erases what was recorded.
-            "previous": {key: horse.get(key) for key in updates},
-            "created_by_name": user.get("full_name"),
-            "evidence_url": body.evidence_url,
-            "status": "applied" if updates else "recorded",
-            "created_at": _iso(_now_utc()),
-            "created_by_user_id": user.get("id"),
-        }
-        await db.horse_corrections.insert_one(correction)
-        if updates:
-            # Never onto a profile a merge marked since the check above (FF-06-R005); FF-06-R002 makes the record and
-            # the update one transaction.
-            written = await care_editor_commands.update_one(
-                db, "horses", horse_read_filter(user, {"id": horse_id, "lifecycle_state": {"$ne": "merged"}}),
-                {"$set": {**updates, "updated_at": correction["created_at"]}})
-            if not getattr(written, "matched_count", 1):
-                await db.horse_corrections.update_one({"id": correction["id"]}, {"$set": {"status": "not_applied_merged"}})
-                _refuse_merged({"lifecycle_state": "merged"})
-        await _record_lifecycle_event(user, {
-            "horse_id": horse_id,
-            "event_type": "horse.correction_applied" if updates else "horse.correction_recorded",
-            "payload": correction,
-        })
+        from core.horse_profile_writes import VERSION_FIELD
+        scope = horse_read_filter(user, {"id": horse_id})
+        stamp = _iso(_now_utc())
+
+        # FF-06-R002: the correction record, the horse's new values and the lifecycle event commit together or not
+        # at all. The prior values come from the horse as the transaction reads it (and as the editor reviewed it),
+        # and the correction carries the profile version it produced, shared with guarded edits (FF-06-R010).
+        async def apply(session):
+            current = await db.horses.find_one(scope, {"_id": 0}, session=session)
+            if not current:
+                raise HTTPException(404, "Horse not found")
+            _refuse_merged(current)
+            care_editor_commands.guarded_source("horses", current)   # unchanged since the editor read it
+            try:   # a version written by older code as something other than a number counts from zero
+                before_version = int(current.get(VERSION_FIELD) or 0)
+            except (TypeError, ValueError):
+                before_version = 0
+            correction = {
+                "id": new_id(),
+                "horse_id": horse_id,
+                "barn_id": user.get("barn_id") or "primary",
+                "reason": body.reason,
+                "updates": updates,
+                # G1 A13 (V5F-029, founder 20 Sep): the prior value stays in the
+                # horse's history; a correction never erases what was recorded.
+                "previous": {key: current.get(key) for key in updates},
+                "created_by_name": user.get("full_name"),
+                "evidence_url": body.evidence_url,
+                "status": "applied" if updates else "recorded",
+                "previous_version": before_version,
+                "version": before_version + 1 if updates else before_version,
+                "created_at": stamp,
+                "created_by_user_id": user.get("id"),
+            }
+            if updates:
+                written = await db.horses.update_one(
+                    {**scope, "lifecycle_state": {"$ne": "merged"}, VERSION_FIELD: current.get(VERSION_FIELD)},
+                    {"$set": {**updates, "updated_at": stamp, VERSION_FIELD: before_version + 1}}, session=session)
+                if not written.matched_count:
+                    await _refuse_unwritten(scope, session)
+            await db.horse_corrections.insert_one(dict(correction), session=session)
+            await db.horse_lifecycle_events.insert_one({
+                "id": new_id(), "barn_id": correction["barn_id"], "horse_id": horse_id,
+                "event_type": "horse.correction_applied" if updates else "horse.correction_recorded",
+                "payload": correction, "actor_user_id": user.get("id"), "created_at": stamp}, session=session)
+            return correction
+
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+        try:
+            async with await db.client.start_session() as session:
+                correction = await session.with_transaction(
+                    apply, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+                    max_commit_time_ms=10000)
+        except PyMongoError as exc:
+            if exc.has_error_label("UnknownTransactionCommitResult"):
+                raise HTTPException(409, {"code": "horse_correction_unknown",
+                                          "message": "The correction may or may not have been saved. Check the "
+                                                     "horse's history before trying again."}) from None
+            raise HTTPException(409, {"code": "horse_correction_retry",
+                                      "message": "The correction was not saved. Check the horse, then try again."}) from None
         return clean(correction)
 
     @router.post(

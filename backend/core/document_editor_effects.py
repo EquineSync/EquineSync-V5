@@ -46,7 +46,8 @@ async def repair(db,collection,row,key):
             {'$set':step['set'],'$addToSet':{'document_projection_proofs':proof}})
         if not changed.matched_count:raise HTTPException(409,'A document dependency changed; keep this action held.')
     for notification in plan.get('notifications',[]):
-        await db.notifications.update_one({'_id':notification['_id']},{'$setOnInsert':notification},upsert=True)
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {'_id':notification['_id']},{'$setOnInsert':notification},upsert=True)
     changed=await db[collection].update_one({'_id':row['_id'],field(key)+'.state':'pending'},
         {'$set':{**plan.get('final',{}),field(key)+'.state':'complete'}})
     if not changed.matched_count:

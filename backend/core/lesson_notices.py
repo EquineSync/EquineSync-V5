@@ -71,7 +71,8 @@ def _delivery_id(lesson_id: str, op: str, ref: str) -> str:
 
 async def _write(db, notice: Dict[str, Any]) -> None:
     """One recipient's notice, keyed on _id: a retry or a racing replay writes it once; readers drop _id, use `id`."""
-    await db.notifications.update_one({"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
 
 
 def entry(op: str, ref: str, by: Optional[str]) -> Dict[str, Any]:

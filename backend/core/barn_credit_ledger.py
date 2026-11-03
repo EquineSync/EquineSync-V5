@@ -385,7 +385,8 @@ async def propose_transfer(db, user: Dict[str, Any], invoice: Dict[str, Any], bo
 
 async def _notify_payer(db, row: Dict[str, Any]) -> None:
     notice_id = f"barncredit-transfer-{row['id']}"
-    await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": {
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": {
         "id": notice_id, "user_id": row["payer_user_id"], "event_id": row["id"],
         "event_type": "billing.barn_credit_transfer_proposed", "category": "billing",
         "title": "Your barn asks to move some of your credit",
@@ -562,7 +563,8 @@ async def _notify_refund(db, row: Dict[str, Any], invoice: Dict[str, Any]) -> No
         if uid == row["requested_by"]:
             continue
         notice_id = f"{row['id']}-requested-{uid}"
-        await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": {
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": {
             "id": notice_id, "user_id": uid, "event_id": invoice["id"],
             "event_type": "billing.barn_credit_refund_approval_requested", "category": "billing",
             "title": "A credit refund needs a second approval",

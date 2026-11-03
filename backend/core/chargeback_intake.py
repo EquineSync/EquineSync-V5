@@ -329,4 +329,5 @@ async def _notify(db, case: Dict[str, Any], payment: Dict[str, Any]) -> None:
                   "task_id": None, "subject_horse_ids": [], "occurred_at": _now(), "read_at": None, "created_at": _now()}
         # A failure raises: the webhook answers 502 and the processor redelivers the event, which
         # finds it already applied and writes the notice then.
-        await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": notice}, upsert=True)

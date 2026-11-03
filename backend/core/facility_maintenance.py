@@ -720,7 +720,8 @@ async def escalate_utility_failure(db, issue: Dict[str, Any], reporter) -> Dict[
             continue
         nid = "fmu_" + _digest([issue["id"], uid])[:32]
         try:
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "_id": nid, "id": nid, "user_id": uid, "event_id": issue["id"],
                 "event_type": "facility_maintenance.utility_failure", "category": "facility_maintenance",
                 "title": f"Utility failure: {issue['utility_kind'].replace('_', ' ')}",
@@ -1013,7 +1014,8 @@ async def _deliver(db, issue: Dict[str, Any], notice: Dict[str, Any]) -> Dict[st
         return out
     ts = _now()
     try:
-        await db.notifications.insert_one({
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, {
             "_id": notice["id"], "id": notice["id"], "user_id": issue["reporter"]["user_id"],
             "event_id": notice["event_id"], "event_type": "facility_maintenance." + notice["kind"],
             "category": "facility_maintenance", "title": _NOTICE_TITLES[notice["kind"]],

@@ -73,7 +73,8 @@ RECORDED_GRACE = timedelta(days=1)
 OPEN, REVIEWED, SUPERSEDED, UNASSIGNED = "open", "reviewed", "superseded", "unassigned"
 # Outcomes that say the care was done; a need for an urgent version blocks only these (C65).
 COMPLETING_OUTCOMES = frozenset({"done", "partial"})
-SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended", "turnout_request")
+SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended", "turnout_request",
+           "stall_rest_restrictions")   # FF-10-R007: a revised stall-rest restriction
 # Descriptive care-profile fields that are not instructions anyone carries out.
 NOT_MATERIAL: Mapping[str, frozenset] = {
     "riding_training": frozenset({"discipline", "current_level", "goals_short_term", "goals_long_term",
@@ -219,7 +220,8 @@ async def _notify(db, *, key: str, event: str, horse: Mapping[str, Any], recipie
         for uid in recipients:
             nid = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{key}|{event}|{uid}").hex
             try:
-                await db.notifications.insert_one({
+                from core import in_app_notices  # C47: the one in-app notice writer (call time)
+                await in_app_notices.insert_one(db, {
                     "_id": nid, "id": nid, "user_id": uid, "event_id": key,
                     "event_type": f"{NOTICE_CATEGORY}.{event}", "category": NOTICE_CATEGORY,
                     "title": title[:200], "summary": summary[:200], "link": "/care/instruction-reviews",

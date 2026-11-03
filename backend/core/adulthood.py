@@ -184,7 +184,8 @@ async def _notify(db, user_id: Optional[str], *, case_id: str, event_type: str, 
                                        {"_id": 1}):
         return
     now = _iso_now()
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": case_id, "event_type": event_type,
         "category": "adulthood_transition", "title": title, "summary": summary, "task_id": None,
         "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,

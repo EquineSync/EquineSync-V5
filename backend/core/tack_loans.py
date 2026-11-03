@@ -682,7 +682,8 @@ async def notify(db, loan: Dict[str, Any], event: str, actor: Optional[Dict[str,
         event_type = f"{NOTICE_CATEGORY}.{event}"
         for uid in recipients:
             notice_id = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{loan['id']}|{event}|{uid}").hex
-            await db.notifications.update_one({"id": notice_id}, {"$setOnInsert": {
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
                 "id": notice_id, "user_id": uid, "event_id": loan["id"], "event_type": event_type,
                 "category": NOTICE_CATEGORY, "title": title, "summary": summary, "task_id": None,
                 "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)

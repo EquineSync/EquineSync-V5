@@ -201,7 +201,8 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
             "handover_on": succession["handover_on"], "note": note, "redactions": redactions,
             "status": PENDING, "expires_at": expires, "grant_id": None, "decided_at": None,
             "created_at": now.isoformat(), "version": 1})
-        await db.notifications.insert_one({
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, {
             "id": str(uuid.uuid4()), "user_id": owner["id"], "event_id": succession["id"],
             "event_type": "provider_succession.requested", "category": "providers",
             "title": f"{user.get('full_name') or 'Your provider'} is handing over",
@@ -347,7 +348,8 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
 async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: str, *,
                   event: str = "provider_succession.accepted") -> None:
     now = _now().isoformat()
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["succession_id"],
         "event_type": event, "category": "providers", "title": title, "summary": summary,
         "link": "/service-provider/horses", "link_label": "Open", "task_id": None,
