@@ -940,6 +940,121 @@ def test_an_invoice_paid_processed_before_the_cancel_still_lifts(monkeypatch):
     assert not db.subscriptions.rows[0].get("dunning_ended_owing")
 
 
+def test_a_personal_plan_that_ends_last_is_not_the_facilitys_debt(monkeypatch):
+    """#960 re-review 1, with the handlers' barn mirror running: the facility's own plan already ended (the
+    barn points at nothing), then a legacy personal plan attached to it goes past due or unpaid and is
+    cancelled. The mirror makes it the barn's last-inactive subscription; that is not holding the barn."""
+    from routes.subscriptions_webhook_handlers import process_event
+
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    for lapse in ("past_due", "unpaid"):
+        db = _event_db()
+        db.subscriptions.rows[0].update(status="canceled", dunning_stage=dunning.STAGE_NONE, dunning_held_barn=False)
+        db.barns.rows[0].update(subscription_id=None, last_inactive_subscription_id="sub_dunning_1",
+                                dunning_stage=dunning.STAGE_NONE, dunning_restricted=False)
+        db.subscriptions.rows.append(_sub_row(id="personal", stripe_subscription_id="personal", status="active",
+                                              plan_tier_code="starter_barn", pending_emails=[]))
+        _invoice(db, "personal", "in_personal")
+        obj = {"id": "personal", "object": "subscription", "customer": "cus_dunning_1", "items": {"data": [{}]}}
+        events = [(f"evt_due_{lapse}", "customer.subscription.updated", {**obj, "status": "past_due"})]
+        if lapse == "unpaid":
+            events.append(("evt_unpaid", "customer.subscription.updated", {**obj, "status": "unpaid"}))
+        events.append((f"evt_end_{lapse}", "customer.subscription.deleted", {**obj, "status": "canceled"}))
+        _process(db, process_event, *events)
+        personal = db.subscriptions.rows[1]
+        assert db.barns.rows[0]["last_inactive_subscription_id"] == "personal", lapse  # the mirror ran
+        assert not personal.get("dunning_ended_owing") and not personal.get("dunning_held_barn"), lapse
+        asyncio.run(dunning.sync_dunning_state(db, subscription_id="personal", status="canceled",
+                                               now=datetime.now(timezone.utc) + timedelta(days=61)))
+        assert db.barns.rows[0]["dunning_restricted"] is False, lapse
+
+
+def test_a_resync_of_a_subscription_cancelled_before_this_change_marks_nothing(monkeypatch):
+    """#960 re-review 2: resyncing a row already cancelled locally before #960 keeps it legacy, so the barn
+    still lifts on re-subscribe."""
+    from routes import subscriptions_webhook_handlers as handlers
+
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _event_db()
+    db.subscriptions.rows[0].update(status="canceled")  # cancelled at day 60 before #960
+    db.barns.rows[0].update(subscription_id=None, last_inactive_subscription_id="sub_dunning_1")
+    _invoice(db, "sub_dunning_1", "in_old")
+    monkeypatch.setattr(handlers, "_retrieve_stripe_subscription", lambda sid: {
+        "id": sid, "object": "subscription", "status": "canceled", "customer": "cus_dunning_1",
+        "items": {"data": [{}]}})
+    asyncio.run(handlers.resync_subscription_from_stripe(db, "sub_dunning_1"))
+    assert not db.subscriptions.rows[0].get("dunning_ended_owing")
+    db.subscriptions.rows.append(_sub_row(id="sub_new", stripe_subscription_id="sub_new", status="active"))
+    db.barns.rows[0]["subscription_id"] = "sub_new"
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_new", status="active"))
+    assert (db.barns.rows[0]["dunning_restricted"], db.barns.rows[0]["dunning_stage"]) == (False, dunning.STAGE_NONE)
+
+
+def test_a_tick_running_while_the_debt_is_settled_does_not_restamp_the_barn(monkeypatch):
+    """#960 re-review 3: the tick read the row before a concurrent settle; its write is filtered on the
+    ended-owing marker, so it neither advances the settled row nor restricts the barn again."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 31)
+    _at(db, 32, "canceled")  # final notice, no fee yet
+    db.barns.rows[0].update(subscription_id=None, last_inactive_subscription_id="sub_dunning_1")
+    stale = dict(db.subscriptions.rows[0])
+    _paid(db, "sub_dunning_1")
+    assert db.subscriptions.rows[0]["dunning_ended_owing"] is False  # settled now
+    real_find_one = db.subscriptions.find_one
+    reads = []
+
+    async def find_one(query, projection=None):
+        if not reads:
+            reads.append(query)
+            return dict(stale)  # what the tick read before the settle
+        return await real_find_one(query, projection)
+
+    monkeypatch.setattr(db.subscriptions, "find_one", find_one)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled",
+                                           now=START + timedelta(days=61)))
+    assert db.subscriptions.rows[0]["dunning_stage"] == dunning.STAGE_NONE
+    assert (db.barns.rows[0]["dunning_restricted"], db.barns.rows[0]["dunning_stage"]) == (False, dunning.STAGE_NONE)
+
+
+def test_the_stripe_refresh_never_undoes_a_newer_paid_or_void(monkeypatch):
+    """#960 re-review 4: a stale "open" read from Stripe does not overwrite a paid or void a webhook wrote."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)
+    _at(db, 62, "canceled")
+    _invoice(db, "sub_dunning_1", "in_voided")
+    for iid, final in (("in_sub_dunning_1_1", "paid"), ("in_voided", "void")):
+        next(r for r in db.subscription_invoices.rows if r["stripe_invoice_id"] == iid)["status"] = final
+    asyncio.run(dunning.run_dunning_tick(db))  # Stripe still says open for both
+    assert [r["status"] for r in db.subscription_invoices.rows] == ["paid", "void"]
+    assert db.barns.rows[0]["dunning_restricted"] is True  # Stripe's own answer decides settlement
+
+
+def test_no_restored_email_while_an_old_debt_keeps_the_barn_restricted(monkeypatch):
+    """#960 re-review 5: the new subscription recovering from its own past due does not say "you're all set"
+    while the old debt keeps the barn restricted."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    fee = _restricted_with_fee(db)
+    _at(db, 62, "canceled")
+    _resubscribe(db)
+    _at(db, 70, sub="sub_new")
+    _at(db, 71, "active", sub="sub_new")
+    assert db.barns.rows[0]["dunning_restricted"] is True
+    assert "dunning_restored" not in (db.subscriptions.rows[1].get("pending_emails") or [])
+    _paid(db, "sub_dunning_1")
+    _paid(db, "sub_new", fee)
+    assert "dunning_restored" in db.subscriptions.rows[1]["pending_emails"]
+
+
 def test_switched_off_a_new_subscription_that_does_not_hold_the_barn_lifts_nothing(monkeypatch):
     monkeypatch.setenv("FINANCE_FEATURES", "")
     _fake_stripe(monkeypatch)

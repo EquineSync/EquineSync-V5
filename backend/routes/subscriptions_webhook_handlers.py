@@ -1450,13 +1450,18 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
     if not obj or obj.get("id") != stripe_subscription_id:
         raise HTTPException(status_code=404, detail="Subscription not found at Stripe.")
     synthetic = {"type": "customer.subscription.updated", "data": {"object": obj}}
+    before = await _resolve_subscription_local(db, stripe_subscription_id) or {}
     try:
         barn_id, summary = await _h_subscription_updated(db, synthetic)
     except _MetadataMissing as ex:
         raise HTTPException(status_code=409, detail=f"Subscription cannot be tied to a barn: {ex.reason}")
-    # #960: an ended subscription resynced (its deleted webhook lost) gets the same invoice-facts check.
-    from core.dunning import record_subscription_ended
-    await record_subscription_ended(db, stripe_subscription_id)
+    # #960: an ended subscription resynced (its deleted webhook lost) gets the same invoice-facts check, but
+    # only a cancel this resync is first to see (or one already marked): forward-only, a row cancelled
+    # locally before #960 stays legacy.
+    if ((before.get("status") or "").strip().lower() not in _ENDED_SUBSCRIPTION_STATUSES
+            or before.get("dunning_ended_owing")):
+        from core.dunning import record_subscription_ended
+        await record_subscription_ended(db, stripe_subscription_id)
     row = await _resolve_subscription_local(db, stripe_subscription_id) or {}
     return {
         "barn_id": barn_id,
