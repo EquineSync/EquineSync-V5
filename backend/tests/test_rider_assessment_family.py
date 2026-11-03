@@ -407,7 +407,7 @@ def _close_report(family, outcome, **extra):
 
 @pytest.mark.parametrize("outcome", ["substantiated", "referred_externally"])
 def test_a_guardian_a_substantiated_or_referred_report_names_stays_withheld(client, family, outcome):
-    """Founder C48, interim in Training until Comms' change: closed but not cleared keeps the guardian out."""
+    """Founder C48: closed but not cleared keeps the guardian out (safeguarding.notice_cases, Comms #962)."""
     _protected_report(family)
     _close_report(family, outcome)
     row = ok(record(client, "fam-c48-1", rider="r_minor", user="manager_ra"))  # a new notice

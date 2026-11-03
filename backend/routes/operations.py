@@ -613,8 +613,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             q = barn_filter(user, {"$or": [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]})
         rows = await list_collection("lessons", q, sort_field="start_time")
         from core import lesson_coverage_safety as coverage
+        from core import lesson_outcome
         for row in rows:
             row["completion_state"] = await coverage.completion_state(db,user,row)
+            row["outcome"] = lesson_outcome.outcome(row, row["completion_state"])  # FF-15-R010 slice 4: derived, no new writes
             condition = await coverage.status(db, user, row)
             if condition:
                 row["completion_review"] = condition
