@@ -598,15 +598,15 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
     cursor = db.horses.find({"archived_at": {"$exists": False}, "lifecycle_state": {"$ne": "merged"}}, fields).sort("_id", 1)
 
     looked = 0
-    deferred: List[Dict[str, Any]] = []  # horses that failed last time: looked at after every other due horse
+    deferred: List[tuple] = []  # (failed_at, horse) for horses that failed last time: after every other due horse
 
     async def failed(key) -> None:
         counts["failed"] += 1
         try:
             await db[C73_NOTICES].update_one({"barn_id": key[0], "horse_id": key[1]}, {"$set": {"failed_at": _now()}},
                                              upsert=True)
-        except Exception:
-            pass
+        except Exception:  # the horse is still retried next sweep, only not moved behind the rest
+            logger.exception("C73 notice: could not mark horse %s as failed", key[1])
 
     async def run(horses: List[Dict[str, Any]], retrying: bool = False) -> bool:
         nonlocal looked
@@ -622,7 +622,7 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
             if str(marker.get("checked_at") or "") > recheck_after:
                 continue  # looked at recently
             if marker.get("failed_at") and not retrying:
-                deferred.append(horse)  # failed last time: after the rest, so failures cannot starve them
+                deferred.append((str(marker["failed_at"]), horse))  # failed last time: after the rest
                 continue
             # The limit bounds the horses looked at (a day's rechecks spread over sweeps), failures included.
             if looked >= limit:
@@ -649,6 +649,8 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
                     "$set": {"told_at": _now(), **({"checked_at": _now()} if whole else {})},
                     **({"$unset": {"failed_at": ""}} if whole else {})}, upsert=True)
                 if not whole:  # a notice not written: that person is tried again next sweep
+                    logger.warning("C73 notice: %d of %d notices not written for horse %s", len(new) - len(reached),
+                                   len(new), key[1])
                     await failed(key)
                 if not reached:
                     continue
@@ -668,7 +670,9 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
             batch = []
     if batch and not await run(batch):
         return counts
-    for i in range(0, len(deferred), 200):
-        if not await run(deferred[i:i + 200], retrying=True):
+    # Oldest failure first: each retry that fails again moves to the back, so retries rotate through them all.
+    retries = [horse for _, horse in sorted(deferred, key=lambda d: d[0])]
+    for i in range(0, len(retries), 200):
+        if not await run(retries[i:i + 200], retrying=True):
             break
     return counts

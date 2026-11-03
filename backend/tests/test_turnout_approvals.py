@@ -686,3 +686,14 @@ def test_c73_failing_horses_cannot_starve_the_rest(client, db, on):
     assert notices(db, "owner_o", "turnout.facility_authority_default") == 2              # Ace and Zed
     assert _sweep(db, limit=2)["failed"] == 2                                           # still retried, last
     assert db.facility_care_authority_notices.count_documents({"failed_at": {"$exists": True}}) == 3
+
+
+def test_c73_retries_rotate_so_a_recovered_horse_is_reached(client, db, on):
+    db.horses.insert_many([{"id": f"h_0bad{i}", "barn_id": BARN, "name": "Bad", "owner_id": {"odd": i}} for i in range(2)]
+                          + [{"id": "h_0fix", "barn_id": BARN, "name": "Fix", "owner_id": {"odd": "x"}}])
+    for _ in range(3):
+        _sweep(db, limit=2)                                                             # all three have failed
+    db.horses.update_one({"id": "h_0fix"}, {"$set": {"owner_id": "owner_o"}})            # this one recovers
+    for _ in range(3):
+        _sweep(db, limit=1)                                                             # one retry slot per sweep
+    assert notices(db, "owner_o", "turnout.facility_authority_default") == 2            # Ace and the recovered horse
