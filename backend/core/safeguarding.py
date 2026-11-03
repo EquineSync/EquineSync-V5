@@ -62,8 +62,12 @@ def withholds_guardian(row: Dict[str, Any]) -> bool:
 def safe_report(row: Dict[str, Any], *, for_reporter: bool = False) -> Dict[str, Any]:
     out = {k: row.get(k) for k in ("id", "barn_id", "status", "created_at", "about_user_id", "about_description", "about_role",
                                   "student_profile_id", "guardian_notice_exception", "closed_at", "outcome", "close_note",
-                                  "closed_by_name", "evidence_urls", "details", "guardian_restored_at")}
-    out["guardian_withheld"] = withholds_guardian(row)
+                                  "closed_by_name", "evidence_urls", "details")}
+    if not for_reporter:
+        # Leads only: the reporter may be the minor or the other parent, and never
+        # learns whether or when a lead lets the guardian back in (C48).
+        out["guardian_withheld"] = withholds_guardian(row)
+        out["guardian_restored_at"] = row.get("guardian_restored_at")
     out["reported_by_name"] = row.get("reported_by_name") if not row.get("anonymous") else None
     out["reported_by_user_id"] = row.get("reported_by_user_id") if (for_reporter or not row.get("anonymous")) else None
     out["anonymous"] = bool(row.get("anonymous"))
@@ -134,7 +138,8 @@ async def list_reports(db, user: Dict[str, Any], *, include_closed: bool = False
         held = await db[REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "status": REPORT_CLOSED, "outcome": {"$in": list(WITHHOLDING_CLOSE_OUTCOMES)},
              "guardian_notice_exception": True, "guardian_restored_at": None}, {"_id": 0}).sort("closed_at", -1).to_list(200)
-        held = [r for r in held if r.get("about_user_id") != uid and withholds_guardian(r)]
+        # Never a lead's own report (a restore by its reporter is refused) or one about them.
+        held = [r for r in held if r.get("about_user_id") != uid and r.get("reported_by_user_id") != uid and withholds_guardian(r)]
         # A lead restoring sees who and for whom, not only the reporter's free text.
         names = {u["id"]: u.get("full_name") or "" for u in await db.users.find(
             {"id": {"$in": sorted({r["about_user_id"] for r in held})}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(held) or 1)}

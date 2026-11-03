@@ -143,3 +143,46 @@ def test_a_restore_that_lost_a_race_is_refused_without_a_second_audit_row(client
     monkeypatch.setattr(safeguarding, "access_update", lost)
     assert client.post(f"/api/safeguarding/reports/{report_id}/restore-guardian", headers=MGR).status_code == 409
     assert db.audit_log.count_documents({"action": "safeguarding.guardian_restored"}) == 0
+
+
+def test_the_reporter_never_learns_whether_or_when_the_guardian_is_restored(client, isolated_app_database):
+    """Lead review: the reporter may be the minor or the other parent; their own
+    view carries neither guardian_withheld nor guardian_restored_at."""
+    db = isolated_app_database
+    report_id = _seed(db, client)
+
+    def mine():
+        rows = [r for r in client.get("/api/safeguarding/reports?include_closed=true", headers=GROOM).json()["mine"] if r["id"] == report_id]
+        assert len(rows) == 1
+        return rows[0]
+    assert "guardian_withheld" not in mine() and "guardian_restored_at" not in mine()
+    _close(client, report_id, "substantiated")
+    assert "guardian_withheld" not in mine() and "guardian_restored_at" not in mine()
+    assert client.post(f"/api/safeguarding/reports/{report_id}/restore-guardian", headers=MGR).status_code == 200
+    seen = mine()
+    assert "guardian_withheld" not in seen and "guardian_restored_at" not in seen and "restored" not in str(seen)
+    opened = client.post("/api/safeguarding/reports", headers=GROOM, json={
+        "details": "Pat Parent grabbed Tina's arm again at the gate after the lesson.", "about_user_id": "c48_pat", "student_profile_id": "stu_c48"})
+    assert "guardian_withheld" not in opened.json() and "guardian_restored_at" not in opened.json()
+
+
+def test_a_lead_does_not_see_their_own_report_in_the_withheld_list(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    by_mgr = client.post("/api/safeguarding/reports", headers=MGR, json={
+        "details": "Pat Parent was seen pulling Tina roughly by the arm at pickup.", "about_user_id": "c48_pat", "student_profile_id": "stu_c48"})
+    _close(client, by_mgr.json()["id"], "substantiated")
+    assert by_mgr.json()["id"] not in [r["id"] for r in client.get("/api/safeguarding/reports", headers=MGR).json()["withholding"]]
+    assert by_mgr.json()["id"] in [r["id"] for r in client.get("/api/safeguarding/reports", headers=ADMIN).json()["withholding"]]
+
+
+def test_after_a_restore_another_open_report_about_the_guardian_still_withholds_them(client, isolated_app_database):
+    db = isolated_app_database
+    report_id = _seed(db, client)
+    _close(client, report_id, "substantiated")
+    assert client.post(f"/api/safeguarding/reports/{report_id}/restore-guardian", headers=MGR).status_code == 200
+    assert _guardians_copied(client, db, 5) == {"c48_pat", "c48_perry"}
+    again = client.post("/api/safeguarding/reports", headers=GROOM, json={
+        "details": "Pat Parent grabbed Tina's arm again at the gate after the lesson.", "about_user_id": "c48_pat", "student_profile_id": "stu_c48"})
+    assert again.status_code == 201, again.text
+    assert _guardians_copied(client, db, 6) == {"c48_perry"}
