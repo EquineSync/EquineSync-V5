@@ -11,6 +11,7 @@ import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.x509.oid import NameOID
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,13 +64,22 @@ def test_only_certificates_whose_private_key_is_on_the_runner_are_candidates():
             return SimpleNamespace(returncode=0, stdout=f'  1) {held_sha} "Apple Development: Created via API (T)"\n'
                                                         "     1 identities found\n")
         return SimpleNamespace(returncode=0, stdout=held_pem + public_pem)
-    assert revoke_mod.keychain_serials(run) == ["ABC123"]
+    assert revoke_mod.keychain_serials(run) == (
+        ["ABC123"], '1 signing identities, 2 "Created via API" certificates, 1 with their private key on this runner')
     assert calls == [["security", "find-identity", "-p", "codesigning"],
                      ["security", "find-certificate", "-a", "-c", "Created via API", "-p"]]
 
-    def no_identities(args, **kwargs):
+    def none_found(args, **kwargs):             # security exits non-zero when nothing matches the label
+        return SimpleNamespace(returncode=0 if args[1] == "find-identity" else 44, stdout="")
+    assert revoke_mod.keychain_serials(none_found)[0] == []
+
+    def identities_unreadable(args, **kwargs):
         return SimpleNamespace(returncode=0 if args[1] == "find-certificate" else 1, stdout=held_pem)
-    assert revoke_mod.keychain_serials(no_identities) == []
+    try:
+        revoke_mod.keychain_serials(identities_unreadable)
+        raise AssertionError("an unreadable identity list must not look like an empty one")
+    except RuntimeError:
+        pass
 
 
 def test_only_one_api_made_development_certificate_with_that_serial_is_picked():
@@ -106,8 +116,15 @@ def test_a_failed_list_or_revoke_is_reported_not_raised():
         "…ABC123: not checked (App Store Connect answered 401); left in place"]
     assert revoke_mod.revoke(["ABC123"], "t", lambda m, u, b: (0, {})) == [
         "…ABC123: not checked (App Store Connect answered 0); left in place"]
-    endless = lambda m, u, b: (200, {"data": [], "links": {"next": "https://api.appstoreconnect.apple.com/next"}})
-    assert revoke_mod.revoke(["ABC123"], "t", endless) == ["…ABC123: not checked (more pages than expected); left in place"]
+    endless = lambda m, u, b: (200, {"data": [], "links": {"next": revoke_mod.API + "?cursor=again"}})
+    assert revoke_mod.revoke(["ABC123"], "t", endless) == ["…ABC123: not checked (unexpected paging); left in place"]
+    elsewhere = []
+
+    def foreign_next(method, url, bearer):
+        elsewhere.append(url)
+        return 200, {"data": [], "links": {"next": "https://example.com/v1/certificates?cursor=2"}}
+    assert revoke_mod.revoke(["ABC123"], "t", foreign_next) == ["…ABC123: not checked (unexpected paging); left in place"]
+    assert len(elsewhere) == 1                   # the token never goes to a host the response names
     refused = lambda m, u, b: (200, {"data": [_row("c1", "ABC123")]}) if m == "GET" else (409, {})
     assert revoke_mod.revoke(["ABC123"], "t", refused) == ["…ABC123: revoke answered 409; left in place"]
 
@@ -121,6 +138,11 @@ def test_the_token_is_a_short_lived_es256_token_signed_by_openssl(tmp_path):
     assert claims == {"iss": "issuer-1", "iat": 1_793_700_000, "exp": 1_793_700_600, "aud": "appstoreconnect-v1"}
 
 
+def test_short_and_sign_padded_signature_halves_become_32_bytes_each():
+    for r, s in ((1, 2), (2 ** 255, 2 ** 256 - 1), (2 ** 248 - 1, 2 ** 255 + 7)):
+        assert revoke_mod._raw_signature(encode_dss_signature(r, s)) == r.to_bytes(32, "big") + s.to_bytes(32, "big")
+
+
 def test_main_signs_with_the_key_file_the_workflow_wrote(tmp_path, monkeypatch, capsys):
     key = _key_file(tmp_path / "asc" / "AuthKey_K1.p8")
     seen = {}
@@ -128,32 +150,52 @@ def test_main_signs_with_the_key_file_the_workflow_wrote(tmp_path, monkeypatch, 
     def fake_revoke(serials, bearer):
         seen["claims"] = jwt.decode(bearer, key.public_key(), algorithms=["ES256"], audience="appstoreconnect-v1")
         return [f"…{s[-6:]}: revoked" for s in serials]
-    monkeypatch.setattr(revoke_mod, "keychain_serials", lambda: ["ABC123"])
+    monkeypatch.setattr(revoke_mod, "keychain_serials", lambda: (["ABC123"], "counts"))
     monkeypatch.setattr(revoke_mod, "revoke", fake_revoke)
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("ASC_KEY_ID", "K1")
     monkeypatch.setenv("ASC_ISSUER_ID", "issuer-1")
     assert revoke_mod.main() == 0
     assert seen["claims"]["iss"] == "issuer-1"
-    assert capsys.readouterr().out == "…ABC123: revoked\n"
+    assert capsys.readouterr().out == "counts\n…ABC123: revoked\n"
 
 
 def test_any_problem_warns_without_a_traceback_or_an_environment_value(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(revoke_mod, "keychain_serials", lambda: ["ABC123"])
+    monkeypatch.setattr(revoke_mod, "keychain_serials", lambda: (["ABC123"], "counts"))
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))                      # no key file there
     monkeypatch.setenv("ASC_KEY_ID", "KEY-ID-VALUE")
     monkeypatch.setenv("ASC_ISSUER_ID", "ISSUER-VALUE")
     assert revoke_mod.main() == 0
     out = capsys.readouterr().out
-    assert out.startswith("stopped before revoking (RuntimeError); left in place\n::warning::")
+    assert out.startswith("counts\nstopped before revoking (RuntimeError); left in place\n::warning::")
     assert "KEY-ID-VALUE" not in out and "ISSUER-VALUE" not in out and str(tmp_path) not in out
 
 
-def test_no_certificate_on_the_runner_means_nothing_is_called(monkeypatch, capsys):
-    monkeypatch.setattr(revoke_mod, "keychain_serials", lambda: [])
+def test_no_certificate_after_a_failed_archive_means_nothing_is_called(monkeypatch, capsys):
+    monkeypatch.setattr(revoke_mod, "keychain_serials", lambda: ([], "counts"))
+    monkeypatch.setenv("ARCHIVE_OUTCOME", "failure")
     monkeypatch.delenv("ASC_KEY_ID", raising=False)
     assert revoke_mod.main() == 0
-    assert capsys.readouterr().out == "no API-made development certificate on this runner; nothing to revoke\n"
+    assert capsys.readouterr().out == "counts\nno API-made development certificate on this runner; nothing to revoke\n"
+
+
+def test_no_certificate_after_a_successful_archive_warns_instead_of_passing_quietly(monkeypatch, capsys):
+    monkeypatch.setattr(revoke_mod, "keychain_serials", lambda: ([], "counts"))
+    monkeypatch.setenv("ARCHIVE_OUTCOME", "success")
+    monkeypatch.delenv("ASC_KEY_ID", raising=False)
+    assert revoke_mod.main() == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "the archive succeeded but no API-made development certificate was found; nothing revoked"
+    assert out[2].startswith("::warning::")
+
+
+def test_an_unreadable_identity_list_warns(monkeypatch, capsys):
+    def fail():
+        raise RuntimeError("security find-identity failed")
+    monkeypatch.setattr(revoke_mod, "keychain_serials", fail)
+    assert revoke_mod.main() == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "stopped before revoking (RuntimeError); left in place" and out[1].startswith("::warning::")
 
 
 def test_the_workflow_revokes_after_the_upload_and_before_the_key_file_is_removed():
@@ -167,6 +209,7 @@ def test_the_workflow_revokes_after_the_upload_and_before_the_key_file_is_remove
     assert revoke_step["continue-on-error"] is True
     assert revoke_step["run"].strip() == "python3 -I .github/scripts/revoke_run_dev_cert.py"   # nothing installed
     assert revoke_step["env"] == {"ASC_KEY_ID": "${{ secrets.ASC_API_KEY_ID }}",
-                                  "ASC_ISSUER_ID": "${{ secrets.ASC_API_ISSUER_ID }}"}
+                                  "ASC_ISSUER_ID": "${{ secrets.ASC_API_ISSUER_ID }}",
+                                  "ARCHIVE_OUTCOME": "${{ steps.archive.outcome }}"}
     writer = next(s for s in steps if 'base64 --decode > "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8"' in s.get("run", ""))
     assert writer["env"]["ASC_KEY_ID"] == revoke_step["env"]["ASC_KEY_ID"]

@@ -178,6 +178,7 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ARCHIVE_OUTCOME: ${{ steps.archive.outcome }}
         run: python3 -I .github/scripts/revoke_run_dev_cert.py
 
       - name: Remove the private files

@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -67,14 +68,19 @@ def certs_in(pem_text: str) -> List[Tuple[str, str]]:
     return out
 
 
-def keychain_serials(run=subprocess.run) -> List[str]:
-    """Serials of the "Created via API" certificates whose private key is in this runner's keychains."""
+def keychain_serials(run=subprocess.run) -> Tuple[List[str], str]:
+    """Serials of the "Created via API" certificates whose private key is in this runner's keychains, and a line of
+    counts (no values) saying what was looked at."""
     identities = run(["security", "find-identity", "-p", "codesigning"], capture_output=True, text=True)
-    held = set(re.findall(r"\b([0-9A-F]{40})\b", identities.stdout)) if identities.returncode == 0 else set()
+    if identities.returncode != 0:
+        raise RuntimeError("security find-identity failed")
+    held = set(re.findall(r"\b([0-9A-F]{40})\b", identities.stdout))
     found = run(["security", "find-certificate", "-a", "-c", MARK, "-p"], capture_output=True, text=True)
-    if found.returncode != 0:
-        return []
-    return [serial for serial, sha1 in certs_in(found.stdout) if sha1 in held]
+    certs = certs_in(found.stdout) if found.returncode == 0 else []
+    serials = [serial for serial, sha1 in certs if sha1 in held]
+    counts = (f"{len(held)} signing identities, {len(certs)} \"{MARK}\" certificates, "
+              f"{len(serials)} with their private key on this runner")
+    return serials, counts
 
 
 def _b64(raw: bytes) -> str:
@@ -129,7 +135,7 @@ def _call(method: str, url: str, bearer: str) -> Tuple[int, dict]:
             return resp.status, (json.loads(body) if body else {})
     except urllib.error.HTTPError as exc:
         return exc.code, {}
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError):
         return 0, {}
 
 
@@ -146,6 +152,8 @@ def development_certificates(bearer: str, call=_call) -> Tuple[int, List[dict]]:
         url = (page.get("links") or {}).get("next")
         if not url:
             return 200, rows
+        if not str(url).startswith(API + "?"):
+            return -1, []               # the token only ever goes to the certificates endpoint
     return -1, []
 
 
@@ -154,7 +162,7 @@ def revoke(serials: Iterable[str], bearer: str, call=_call) -> List[str]:
     serials = list(serials)
     status, rows = development_certificates(bearer, call)
     if status != 200:
-        why = "more pages than expected" if status == -1 else f"App Store Connect answered {status}"
+        why = "unexpected paging" if status == -1 else f"App Store Connect answered {status}"
         return [f"…{s[-6:]}: not checked ({why}); left in place" for s in serials]
     lines = []
     for serial in serials:
@@ -170,13 +178,18 @@ def revoke(serials: Iterable[str], bearer: str, call=_call) -> List[str]:
 
 def main() -> int:
     try:
-        serials = keychain_serials()
+        serials, counts = keychain_serials()
+        print(counts)
         if not serials:
-            print("no API-made development certificate on this runner; nothing to revoke")
-            return 0
-        key_id, issuer = os.environ["ASC_KEY_ID"], os.environ["ASC_ISSUER_ID"]
-        key_path = os.path.join(os.environ["RUNNER_TEMP"], "asc", f"AuthKey_{key_id}.p8")
-        lines = revoke(serials, token(key_path, key_id, issuer))
+            if os.environ.get("ARCHIVE_OUTCOME") != "success":
+                print("no API-made development certificate on this runner; nothing to revoke")
+                return 0
+            # On a fresh runner a successful archive always made one; finding none means an assumption here is wrong.
+            lines = ["the archive succeeded but no API-made development certificate was found; nothing revoked"]
+        else:
+            key_id, issuer = os.environ["ASC_KEY_ID"], os.environ["ASC_ISSUER_ID"]
+            key_path = os.path.join(os.environ["RUNNER_TEMP"], "asc", f"AuthKey_{key_id}.p8")
+            lines = revoke(serials, token(key_path, key_id, issuer))
     except Exception as exc:  # never a traceback, and never any value from the environment
         lines = [f"stopped before revoking ({type(exc).__name__}); left in place"]
     for line in lines:
