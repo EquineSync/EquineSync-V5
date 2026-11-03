@@ -88,7 +88,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.safeguarding import case_report_ids_for_party
         involved = await case_report_ids_for_party(db, user.get("id"), barn_filter(user)["barn_id"])
         if involved:
-            q["$nor"] = [{"action": {"$regex": r"^safeguarding\."}, "resource_id": {"$in": involved}}]
+            from core.safeguarding import case_rows_hidden
+            q.update(case_rows_hidden(involved))
 
         # barn_filter forces barn_id last — caller can never escape their barn.
         scoped = barn_filter(user, q)

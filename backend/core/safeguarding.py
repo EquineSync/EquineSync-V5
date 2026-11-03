@@ -213,7 +213,8 @@ async def notice_cases(db, student_profile_id: Optional[str]):
         return set(), {}
     rows = await db[REPORTS_COLLECTION].find(
         {"student_profile_id": student_profile_id, "guardian_notice_exception": True, "about_user_id": {"$ne": None}},
-        {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(None)
+        {"_id": 0, "id": 1, "about_user_id": 1, "created_at": 1, "status": 1, "outcome": 1, "guardian_restored_at": 1,
+         "guardian_notice_exception": 1}).sort([("created_at", 1), ("id", 1)]).to_list(None)
     cases: Dict[str, str] = {}
     withheld: Set[str] = set()
     for row in rows:
@@ -226,7 +227,9 @@ async def notice_cases(db, student_profile_id: Optional[str]):
 async def case_report_ids_for_party(db, user_id: Optional[str], barn_id: Optional[str] = None) -> List[str]:
     """Every report id in a case this person is party to (the subject or the reporter of any report about the same
     guardian for the same student): the safeguarding.* audit rows filed under them are not served to this person
-    (/audit-logs, the account export). Two bounded queries on the report indexes."""
+    (/audit-logs, the admin portal's audit pages). Two queries: the person's own reports (on the about_user_id and
+    reported_by_user_id indexes, barn-scoped or not), then every report of those cases (on (student_profile_id,
+    status))."""
     if not user_id:
         return []
     scope = {"barn_id": barn_id} if barn_id else {}
@@ -239,6 +242,11 @@ async def case_report_ids_for_party(db, user_id: Optional[str], barn_id: Optiona
             {**scope, "$or": [{"student_profile_id": s, "about_user_id": g} for s, g in sorted(pairs)]},
             {"_id": 0, "id": 1}).to_list(None) if r.get("id")}
     return sorted(ids)
+
+
+def case_rows_hidden(report_ids: List[str]) -> Dict[str, Any]:
+    """The Mongo clause that leaves out safeguarding.* audit rows filed under these reports."""
+    return {"$nor": [{"action": {"$regex": r"^safeguarding\."}, "resource_id": {"$in": list(report_ids)}}]}
 
 
 async def record_case_row(db, action: str, case_id: str, barn_id: Optional[str], metadata: Dict[str, Any]) -> None:

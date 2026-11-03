@@ -185,6 +185,12 @@ def register(router, ctx) -> None:
                 {"actor_email": {"$regex": _re_module.escape(q), "$options": "i"}},
             ]})
 
+        # C48 (lead review): a platform admin who is party to a safeguarding case (subject or reporter of any of its
+        # reports, in any barn) is not served that case's rows here either.
+        from core.safeguarding import case_report_ids_for_party, case_rows_hidden
+        hidden = await case_report_ids_for_party(db, user.get("id"))
+        if hidden:
+            mongo_q = {"$and": [mongo_q, case_rows_hidden(hidden)]}
         total = await db.audit_log.count_documents(mongo_q)
         rows = await db.audit_log.find(
             mongo_q, _AUDIT_SAFE_FIELDS,
@@ -228,6 +234,10 @@ def register(router, ctx) -> None:
             action = row.get("action") or ""
             if not any(action.startswith(p) for p in _BILLING_ADMIN_AUDIT_SCOPE):
                 raise HTTPException(404, "Audit row not found.")
+        if str(row.get("action") or "").startswith("safeguarding."):
+            from core.safeguarding import case_report_ids_for_party
+            if row.get("resource_id") in await case_report_ids_for_party(db, user.get("id")):
+                raise HTTPException(404, "Audit row not found.")   # C48: never a case party's own case
         row["metadata"] = _scrub_metadata(row.get("metadata"))
         res_ref = await _audit_resource_admin_ref(
             row.get("resource_type"), row.get("resource_id"),

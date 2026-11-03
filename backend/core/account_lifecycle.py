@@ -352,14 +352,10 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if uid
         else []
     )
-    # C48 (lead ruling): never the safeguarding rows of a case this person is party to (subject or reporter).
-    from core.safeguarding import case_report_ids_for_party
-    hidden = await case_report_ids_for_party(db, uid) if uid else []
-    about_me: Dict[str, Any] = {"actor_user_id": uid}
-    if hidden:
-        about_me["$nor"] = [{"action": {"$regex": r"^safeguarding\."}, "resource_id": {"$in": hidden}}]
+    # The person's own actor rows. A safeguarding case's notice rows are system rows (no actor), so they are never
+    # here; filtering this further would only drop rows the person wrote themselves (C48 lead review).
     out["audit_log_about_me"] = (
-        await db.audit_log.find(about_me, {"_id": 0}).to_list(2000) if uid else []
+        await db.audit_log.find({"actor_user_id": uid}, {"_id": 0}).to_list(2000) if uid else []
     )
     out["subscription_history"] = await subscription_history_for_user(db, uid)
     if uid:
