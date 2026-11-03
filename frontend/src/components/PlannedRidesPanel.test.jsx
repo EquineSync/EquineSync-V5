@@ -1,0 +1,75 @@
+// FF-07-R002 slice R: the lessee's planned rides panel (founder, 3 Nov 2026).
+import React from "react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
+let mockUser = { id: "lessee-1", role: "horse_owner" };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
+
+import { toast } from "sonner";
+import { api } from "../lib/api";
+import PlannedRidesPanel from "./PlannedRidesPanel";
+
+const inHours = (h) => new Date(Date.now() + h * 3600 * 1000).toISOString();
+const upcoming = { id: "pr_1", rider_user_id: "lessee-1", created_by_user_id: "lessee-1", start_time: inHours(48),
+                   duration_min: 45, status: "planned", short_notice: true, note: "Flat work" };
+const started = { ...upcoming, id: "pr_2", start_time: inHours(-1), short_notice: false, note: null };
+
+function listing(items, canPlan) {
+  api.get.mockResolvedValue({ data: { items, can_plan: canPlan } });
+}
+
+beforeEach(() => { api.get.mockReset(); api.post.mockReset().mockResolvedValue({ data: { ride: {} } }); toast.success.mockReset(); toast.error.mockReset(); });
+
+test("the lessee plans a ride, sent as UTC, and an upcoming short-notice ride is marked", async () => {
+  mockUser = { id: "lessee-1", role: "horse_owner" };
+  listing([upcoming], true);
+  render(<PlannedRidesPanel horseId="h1" />);
+  expect(await screen.findByTestId("planned-ride-pr_1")).toHaveTextContent("short notice");
+  await userEvent.type(screen.getByTestId("planned-ride-when"), "2030-05-06T09:30");
+  await userEvent.click(screen.getByTestId("planned-ride-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  const [url, body] = api.post.mock.calls[0];
+  expect(url).toBe("/horses/h1/planned-rides");
+  expect(body.start_time).toBe(new Date("2030-05-06T09:30").toISOString());
+  expect(body.duration_min).toBe(60);
+  expect(body.request_id).toMatch(/^pr-lessee-1-/);
+});
+
+test("an upcoming ride is cancelled; a started one records whether it was ridden", async () => {
+  mockUser = { id: "lessee-1", role: "horse_owner" };
+  listing([upcoming, started], true);
+  render(<PlannedRidesPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("planned-ride-cancel-pr_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/planned-rides/pr_1/cancel", undefined));
+  expect(screen.queryByTestId("planned-ride-cancel-pr_2")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByText(/Earlier and cancelled rides/));
+  await userEvent.click(screen.getByTestId("planned-ride-not-ridden-pr_2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/planned-rides/pr_2/outcome", { ridden: false }));
+});
+
+test("the owner sees the rides but no booking form or ride actions", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner" };
+  listing([upcoming], false);
+  render(<PlannedRidesPanel horseId="h1" />);
+  await screen.findByTestId("planned-ride-pr_1");
+  expect(screen.queryByTestId("planned-ride-form")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("planned-ride-cancel-pr_1")).not.toBeInTheDocument();
+});
+
+test("a refusal from the server is shown, and the panel hides while the feature is off", async () => {
+  mockUser = { id: "lessee-1", role: "horse_owner" };
+  listing([], true);
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "ride_limit_reached", message: "This lease allows 2 rides in any 7 days." } } } });
+  const { unmount } = render(<PlannedRidesPanel horseId="h1" />);
+  await userEvent.type(await screen.findByTestId("planned-ride-when"), "2030-05-06T09:30");
+  await userEvent.click(screen.getByTestId("planned-ride-submit"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This lease allows 2 rides in any 7 days."));
+  unmount();
+  api.get.mockRejectedValue({ response: { status: 404 } });
+  const { container } = render(<PlannedRidesPanel horseId="h1" />);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  expect(container).toBeEmptyDOMElement();
+});

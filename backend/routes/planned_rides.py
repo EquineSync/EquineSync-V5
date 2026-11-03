@@ -58,7 +58,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await _horse(horse_id, user)
         owner = await grants.acts_as_owner(db, user, horse)
         items = await rides.rides_for(db, actor=user, horse=horse, owner=owner)
-        return {"horse_id": horse_id, "items": items, "count": len(items)}
+        # Who may plan a ride here: the horse's lessee, or barn management on a lessee's behalf.
+        from core.provider_lessee_reads import is_active_lessee
+        from core.tenancy import resolve_barn_id
+        me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or user
+        manages = grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id")
+        return {"horse_id": horse_id, "items": items, "count": len(items),
+                "can_plan": bool(manages or await is_active_lessee(db, me, horse)), "viewer_manages": manages}
 
     @router.post("/horses/{horse_id}/planned-rides")
     async def plan_ride(horse_id: str, body: PlannedRideIn, user=Depends(get_current_user)):

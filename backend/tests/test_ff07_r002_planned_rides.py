@@ -217,3 +217,14 @@ def test_a_ride_overlapping_the_riders_own_lesson_is_refused(_require_mongo):
         busy = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(60)})
         assert busy.status_code == 409 and busy.json()["detail"]["code"] == "rider_busy"
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_list_says_who_may_plan_a_ride(_require_mongo):
+    async def check(db):
+        await _seed(db)
+        assert (await _call(db, LESSEE, "GET", "/horses/h-bella/planned-rides")).json()["can_plan"] is True
+        assert (await _call(db, MANAGER, "GET", "/horses/h-bella/planned-rides")).json()["can_plan"] is True
+        owner = (await _call(db, OWNER, "GET", "/horses/h-bella/planned-rides")).json()
+        assert owner["can_plan"] is False and owner["viewer_manages"] is False
+    run_db(check)
