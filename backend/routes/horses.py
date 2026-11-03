@@ -326,6 +326,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         refused = sorted(k for k in updates if k not in allowed)
         if refused:
             raise HTTPException(422, f"These fields cannot be changed here: {', '.join(refused)}")
+        from core import care_rehab_limits  # FF-10-R007: a horse on stall rest keeps the order's status until it ends
+        await care_rehab_limits.guard_status_change(db, existing, updates)
         # Stall and turnout group are stored as checked: trimmed, and blank means not set (turnout_plans compares them so).
         for key in ("stall", "turnout_group"):
             if isinstance(updates.get(key), str):

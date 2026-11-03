@@ -127,11 +127,15 @@ def clean_limits(limits: Any) -> Optional[Dict[str, Any]]:
 def check_authored_limits(user: Mapping[str, Any], category: Optional[str], payload: Any,
                           previous: Any = None) -> Any:
     """For a task or template write: rehab limits are written only by someone with stall_rest:manage, and only in
-    their shape. Returns the payload with its limits cleaned. Off, or with no limits change, it is returned as is."""
-    if not enabled() or not isinstance(payload, Mapping) or "limits" not in payload:
+    their shape. Returns the payload with its limits cleaned. A payload that leaves out ``limits`` keeps the ones
+    already there. Off, it is returned as is."""
+    if not enabled() or not isinstance(payload, Mapping):
         return payload
+    before = (previous or {}).get("limits") if isinstance(previous, Mapping) else None
+    if "limits" not in payload:
+        return {**payload, "limits": before} if before else payload
     limits = clean_limits(payload.get("limits"))
-    if limits == clean_limits((previous or {}).get("limits") if isinstance(previous, Mapping) else None):
+    if limits == before:
         return {**payload, "limits": limits}   # unchanged: anyone who may edit the task keeps it as it is
     if category != "rehab":
         raise HTTPException(422, "Only a rehab task carries rehab limits.")
@@ -191,8 +195,9 @@ def _over(observed: Mapping[str, Any], own: Optional[Mapping[str, Any]], orders:
 async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str, Any], user: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """Record the observation against the limits in force and the version shown; flag an over-limit or out-of-date
     observation for barn management. Never raises: the completion it describes already stands."""
-    if not enabled() or task.get("category") not in CHECKED_CATEGORIES:
-        return None
+    if not enabled() or task.get("category") not in CHECKED_CATEGORIES or \
+            completion.get("outcome") in ("skipped", "refused"):
+        return None   # a step not done has nothing observed to check
     try:
         actual = completion.get("payload_actual") or {}
         observed = {k: actual.get("observed", {}).get(k) for k in OBSERVED_KEYS} if isinstance(actual.get("observed"), Mapping) else {}
@@ -230,8 +235,12 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
 async def _tell_management(db, flag: Mapping[str, Any]) -> None:
     from core.barn_scope import BARN_MANAGEMENT_ROLES
     from core import care_instruction_reviews as cir
+    from core.horse_scope import REMOVED_FIELD
+    removed = {u for h in await db.horses.find({"id": {"$in": list(flag.get("horse_ids") or [])}},
+                                               {"_id": 0, REMOVED_FIELD: 1}).to_list(20)
+               for u in (h.get(REMOVED_FIELD) or [])}
     managers = [u for u in await cir._role_holders(db, flag["barn_id"], sorted(BARN_MANAGEMENT_ROLES))
-                if u != flag.get("recorded_by_user_id")]
+                if u != flag.get("recorded_by_user_id") and u not in removed]
     stamp = _now()
     for uid in managers:
         nid = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{flag['id']}|{uid}").hex
@@ -258,9 +267,13 @@ def _require_lead(user: Mapping[str, Any]) -> None:
 async def list_flags(db, user: Mapping[str, Any], barn_id: str, horse_id: Optional[str] = None,
                      include_resolved: bool = False) -> Dict[str, Any]:
     _require_lead(user)
+    from core.horse_scope import fenced_horse_ids
     q: Dict[str, Any] = {"barn_id": barn_id}
+    fenced = await fenced_horse_ids(db, user)   # FD-27: never a horse whose owner removed the reader
+    if fenced:
+        q["horse_ids"] = {"$nin": fenced}
     if horse_id:
-        q["horse_ids"] = horse_id
+        q["horse_ids"] = {"$nin": fenced, "$in": [horse_id]} if fenced else horse_id
     if not include_resolved:
         q["status"] = "open"
     rows = await db[FLAGS].find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
@@ -269,16 +282,19 @@ async def list_flags(db, user: Mapping[str, Any], barn_id: str, horse_id: Option
 
 async def resolve_flag(db, user: Mapping[str, Any], barn_id: str, flag_id: str, body: Mapping[str, Any]) -> Dict[str, Any]:
     _require_lead(user)
+    from core.horse_scope import fenced_horse_ids
     note = body.get("note").strip() if isinstance(body.get("note"), str) else ""
     if not note:
         raise HTTPException(422, "Say what was done about it.")
+    fenced = await fenced_horse_ids(db, user)
+    scope: Dict[str, Any] = {"id": flag_id, "barn_id": barn_id, **({"horse_ids": {"$nin": fenced}} if fenced else {})}
     done = await db[FLAGS].find_one_and_update(
-        {"id": flag_id, "barn_id": barn_id, "status": "open"},
+        {**scope, "status": "open"},
         {"$set": {"status": "resolved", "resolved_at": _now(), "resolved_by_user_id": user.get("id"),
                   "resolved_by_name": user.get("full_name"), "resolution_note": note[:1000]}},
         projection={"_id": 0}, return_document=True)
     if done is None:
-        row = await db[FLAGS].find_one({"id": flag_id, "barn_id": barn_id}, {"_id": 0})
+        row = await db[FLAGS].find_one(scope, {"_id": 0})
         if not row:
             raise HTTPException(404, "Review item not found")
         raise HTTPException(409, {"code": "flag_resolved", "message": "This review item is already resolved."})

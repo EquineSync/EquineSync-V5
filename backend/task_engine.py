@@ -889,6 +889,10 @@ class TaskEngine:
         # follow-up auto-scheduling). Side-effect outputs ride along on the event.
         # A partial progress record runs none: they run once, when the task closes.
         side_effects = {} if stays_open else await self._post_complete_hooks(task, body, completion, user, tenant_id)
+        from core import care_rehab_limits  # FF-10-R007: what was observed, against the limits in force
+        limits_check = await care_rehab_limits.after_completion(self.db, task, completion, user)
+        if limits_check is not None:
+            completion["limits_check"] = limits_check
 
         if stays_open:
             event_type = care_task_outcomes.PARTIAL_EVENT
@@ -1046,6 +1050,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                               _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
         doc = body.model_dump()
+        from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
+        doc["payload_defaults"] = care_rehab_limits.check_authored_limits(user, doc.get("category"),
+                                                                          doc.get("payload_defaults"))
         doc.update({
             "id": new_id(),
             "tenant_id": DEFAULT_TENANT_ID,
@@ -1074,6 +1081,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         if "care_instruction_binding_id" in existing:
             raise HTTPException(409, "Care instruction templates require a participating revision writer")
         updates = body.model_dump()
+        from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
+        updates["payload_defaults"] = care_rehab_limits.check_authored_limits(
+            user, updates.get("category"), updates.get("payload_defaults"), existing.get("payload_defaults"))
         updates["updated_at"] = iso(now_utc())
         from core import care_recurrence
         op: Dict[str, Any] = {"$set": updates}
@@ -1171,6 +1181,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             items = [t for t in items if t["status"] == status_]
         from core import recovery_turnout
         items = await recovery_turnout.decorate(db, {**user, "barn_id": barn_id}, items)
+        from core import care_rehab_limits  # FF-10-R007: the limits in force, read now
+        items = await care_rehab_limits.decorate(db, barn_id, items)
         return {"items": items, "total": len(items)}
 
     @router.get("/tasks/{task_id}/completion-receipts/{completion_id}")
@@ -1237,6 +1249,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         ).sort("scheduled_at", 1).to_list(500)
         for t in items + overdue_prior:
             t["status"] = engine._derive_status(t, now)
+        from core import care_rehab_limits  # FF-10-R007: the limits in force, read now
+        await care_rehab_limits.decorate(db, barn_id, items + overdue_prior)
 
         groups = {
             "overdue_critical": [],
@@ -1291,6 +1305,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
         if conflict["state"] == "override_accepted" and not (body.conflict_override_reason or "").strip():
             raise HTTPException(422, "Scheduling over a conflict needs its reason")
+        from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
+        payload = care_rehab_limits.check_authored_limits(user, body.category, body.payload)
         doc = {
             "id": new_id(),
             "tenant_id": DEFAULT_TENANT_ID,
@@ -1313,7 +1329,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "window_minutes_after": body.window_minutes_after,
             "priority": body.priority,
             "status": "scheduled",
-            "payload": body.payload,
+            "payload": payload,
             "notes": body.notes,
             "client_completion_id": None,
             "created_at": iso(now_utc()),
@@ -1389,6 +1405,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         for f in ("title", "assignee_user_id", "assignee_role", "priority", "notes", "payload"):
             if f in data and data[f] is not None:
                 updates[f] = data[f]
+        if "payload" in updates:
+            from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
+            updates["payload"] = care_rehab_limits.check_authored_limits(
+                user, existing.get("category"), updates["payload"], existing.get("payload"))
         op: Dict[str, Any] = {"$set": updates}
         if unset:
             op["$unset"] = unset
