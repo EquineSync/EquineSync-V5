@@ -244,6 +244,9 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
   const [need, setNeed] = useState(row.need || "");
   const [editing, setEditing] = useState(false);
   useEffect(() => { if (!editing) setNeed(row.need || ""); }, [row.need, editing]);
+  const saveNeed = async () => {
+    if (await onSet({ need: need || null })) setEditing(false);   // a failed save keeps what was typed
+  };
   const unreviewed = row.late && !row.review;
   return (
     <li className={`${card} grid gap-2`} data-testid={`group-visit-horse-${row.horse_id}`}>
@@ -271,11 +274,10 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
       </div>
       <div className="flex flex-wrap gap-2 items-center">
         <input className={`${input} sm:max-w-sm`} value={need} disabled={closed}
-          onChange={(e) => { setEditing(true); setNeed(e.target.value); }}
+          onChange={(e) => { setNeed(e.target.value); setEditing(e.target.value !== (row.need || "")); }}
           placeholder="What this horse needs" aria-label={`What ${horseName} needs`} maxLength={500} />
         {!closed && need !== (row.need || "") ? (
-          <button type="button" className={button} disabled={busy}
-            onClick={() => { setEditing(false); onSet({ need: need || null }); }}>Save need</button>
+          <button type="button" className={button} disabled={busy} onClick={saveNeed}>Save need</button>
         ) : null}
         {!closed ? <button type="button" className={button} disabled={busy} onClick={onRemove}>Remove</button> : null}
       </div>
@@ -304,17 +306,20 @@ function GroupVisitPage({ gid }) {
   }, []);
   const names = useMemo(() => Object.fromEntries(horses.map((h) => [h.id, h.name])), [horses]);
   const act = async (fn, done) => {
-    if (busy) return;   // one action at a time: a second click never sends twice
+    if (busy) return false;   // one action at a time: a second click never sends twice
     setBusy(true); setError(null); setMessage(null);
+    let ok = false;
     try {
       const r = await fn();
       if (done) setMessage(done(r.data));
+      ok = true;
     } catch (e) {
       setError(errorText(e, "That did not go through. Reload and try again."));
     } finally {
       setBusy(false);
       reload();
     }
+    return ok;
   };
   const g = state.data;
   if (state.loading) return <p className="max-w-4xl mx-auto px-4 py-8 text-equine-platinum/55">Loading…</p>;

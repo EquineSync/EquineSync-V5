@@ -111,6 +111,18 @@ test("a planned visit closes the roster and names held changes; preparation show
   expect(await screen.findByTestId("group-visit-prep-missing")).toHaveTextContent("No preparation list");
 });
 
+test("a need that fails to save keeps what was typed", async () => {
+  api.get.mockImplementation((url) => (url === "/horses" ? Promise.resolve({ data: [{ id: "h1", name: "Bella" }] })
+    : Promise.resolve({ data: group({ roster: [{ horse_id: "h1", checked: true, need: null }] }) })));
+  api.put.mockRejectedValue({ response: { data: { detail: { message: "The group visit changed meanwhile; reload it." } } } });
+  renderAt("/care/group-visits/cgv_1");
+  const field = await screen.findByLabelText("What Bella needs");
+  fireEvent.change(field, { target: { value: "Coggins" } });
+  fireEvent.click(screen.getByText("Save need"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("changed meanwhile");
+  await waitFor(() => expect(screen.getByLabelText("What Bella needs")).toHaveValue("Coggins"));
+});
+
 test("opening sign-up reports how many people were told", async () => {
   api.get.mockImplementation((url) => (url === "/horses" ? Promise.resolve({ data: [] })
     : Promise.resolve({ data: group({ roster: [{ horse_id: "h1", checked: true }] }) })));
@@ -241,7 +253,8 @@ test("the menu entry appears only where the server has group visits, in the role
   expect(withGroupVisits(sections, false, "barn_manager")).toBe(sections);
   expect(withGroupVisits(sections, true, "barn_manager")[0].items).toEqual([GROUP_VISITS_ITEM]);
   expect(withGroupVisits(sections, true, "horse_owner")[1].items).toEqual([OWNER_GROUP_VISITS_ITEM]);
-  expect(withGroupVisits(sections, true, "groom")).toBe(sections);
+  expect(withGroupVisits(sections, true, "trainer")[1].items).toEqual([OWNER_GROUP_VISITS_ITEM]);   // may own one
+  expect(withGroupVisits(sections, true, "veterinarian")).toBe(sections);
 });
 
 test("the probe keeps a 'not here' answer and asks again after any other failure", async () => {

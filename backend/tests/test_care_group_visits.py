@@ -1195,21 +1195,34 @@ def test_the_notice_table_lists_group_visit_notices_with_the_switch(db):
     assert on_row["channels"] == ["inbox"] and on_row["kind"] == "status_notice"
 
 
-def test_management_chooses_from_the_barns_linked_providers(on, db):
+def test_management_chooses_any_provider_linked_to_the_barns_directory_as_access_links_them(on, db):
+    for uid, role in (("gv-farrier", "farrier"), ("gv-body", "service_provider"), ("gv-mail", "veterinarian"),
+                      ("gv-unlinked", "veterinarian"), ("gv-gone", "farrier")):
+        db.users.insert_one({"id": uid, "role": role, "full_name": uid.title(), "email": uid + "@example.invalid",
+                             "account_status": "active", "role_status": "active"})
+    db.users.update_one({"id": "gv-gone"}, {"$set": {"account_status": "disabled"}})
     db.service_providers.insert_many([
         {"id": "sp-1", "barn_id": BARN, "name": "Valley Vets", "category": "vet", "provider_user_id": VET},
-        {"id": "sp-2", "barn_id": BARN, "name": "No account", "category": "farrier"},
-        {"id": "sp-3", "barn_id": BARN, "name": "Old", "category": "vet", "provider_user_id": "gv-old",
+        {"id": "sp-1b", "barn_id": BARN, "name": "Valley Vets (desk)", "category": "vet", "provider_user_id": VET},
+        {"id": "sp-2", "barn_id": BARN, "name": "Shoe Co", "category": "farrier", "user_id": "gv-farrier"},
+        {"id": "sp-3", "barn_id": BARN, "name": "Body Work", "category": "body_worker", "linked_user_id": "gv-body"},
+        {"id": "sp-4", "barn_id": BARN, "name": "Mail Vet", "category": "vet", "email": "gv-mail@example.invalid"},
+        {"id": "sp-5", "barn_id": BARN, "name": "Link removed", "category": "vet"},   # its account link was taken off
+        {"id": "sp-6", "barn_id": BARN, "name": "Archived", "category": "vet", "provider_user_id": "gv-unlinked",
          "status": "archived"},
-        {"id": "sp-4", "barn_id": BARN2, "name": "Elsewhere", "category": "vet", "provider_user_id": "gv-else"},
-        {"id": "sp-5", "barn_id": BARN, "name": "Valley Vets (farrier desk)", "category": "farrier",
-         "provider_user_id": VET}])
+        {"id": "sp-7", "barn_id": BARN, "name": "Owner, not a provider", "category": "vet", "user_id": OWNER1},
+        {"id": "sp-8", "barn_id": BARN, "name": "Ended account", "category": "farrier", "user_id": "gv-gone"},
+        {"id": "sp-9", "barn_id": BARN2, "name": "Elsewhere", "category": "vet", "provider_user_id": "gv-unlinked"}])
 
     async def steps(as_, mdb):
         r = await as_(MANAGER, "get", "/api/care/group-visits/providers")
-        assert r.status_code == 200 and r.json()["items"] == [
-            {"provider_user_id": VET, "name": "Valley Vets", "category": "vet"}]
+        assert r.status_code == 200, r.text
+        assert {o["provider_user_id"]: o["name"] for o in r.json()["items"]} == {
+            VET: "Valley Vets", "gv-farrier": "Shoe Co", "gv-body": "Body Work", "gv-mail": "Mail Vet"}
         assert (await as_(OWNER1, "get", "/api/care/group-visits/providers")).status_code == 403
+        await mdb.service_providers.update_one({"id": "sp-2"}, {"$unset": {"user_id": ""}})   # link removed
+        again = await as_(MANAGER, "get", "/api/care/group-visits/providers")
+        assert "gv-farrier" not in {o["provider_user_id"] for o in again.json()["items"]}
     run(db, steps)
 
 
@@ -1224,6 +1237,21 @@ def test_the_owner_page_lists_only_the_owners_own_horses_to_sign_up(on, db):
         await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
         sent = (await as_(OWNER1, "get", f"/api/care/group-visits/{gid}")).json()
         assert sent["sign_up_horses"] == [] and sent["request_closed"] is None
+        from core import provider_visit_requests as pvr
+        req = (await mdb.care_group_visits.find_one({"id": gid}))["request_id"]
+        await pvr.decline(mdb, VET_USER, req, reason="Booked")
+        await as_(MANAGER, "get", "/api/care/group-visits")   # management's read learns it
+        declined = (await as_(OWNER1, "get", f"/api/care/group-visits/{gid}")).json()
+        assert declined["request_closed"] == "declined"
+    run(db, steps)
+
+
+def test_a_minor_reads_its_horse_on_an_open_group_but_is_offered_no_sign_up(on, db):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="minorread")
+        view = await as_(KID, "get", f"/api/care/group-visits/{gid}")
+        assert view.status_code == 200 and view.json()["sign_up_horses"] == []   # sign-up is the guardian's
+        assert (await as_(KID, "post", f"/api/care/group-visits/{gid}/sign-up/gv-h5")).status_code == 403
     run(db, steps)
 
 

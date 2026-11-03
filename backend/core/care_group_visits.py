@@ -181,20 +181,35 @@ async def create(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]) -
 
 
 async def provider_options(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
-    """The providers management can choose for a group visit: the barn's own provider directory entries linked to a
-    provider account (``service_providers``, as the horse ledger lists them). Whether that provider can see each
-    horse is shown on the group visit itself (``provider_access``)."""
+    """The providers management can choose for a group visit: every current provider account linked to one of the
+    barn's own provider directory entries (``service_providers``), by the very linkage access uses
+    (``provider_access.provider_service_provider_ids``: provider_user_id, user_id, linked_user_id or email), so who
+    can be picked and who is linked never drift apart (lead, 3 Nov 2026). One option per account. Whether that
+    provider can see each horse is shown on the group visit itself (``provider_access``)."""
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.provider_access import is_provider_user, provider_service_provider_ids
     _require_management(user, barn_id)
-    rows = await db.service_providers.find(
-        {"barn_id": barn_id, "status": {"$ne": "archived"}, "provider_user_id": {"$nin": [None, ""]}},
-        {"_id": 0, "name": 1, "category": 1, "provider_user_id": 1}).sort("name", 1).to_list(500)
-    seen, out = set(), []
-    for r in rows:   # one option per provider account, however many directory entries name it
-        pid = r.get("provider_user_id")
-        if isinstance(pid, str) and pid not in seen:
-            seen.add(pid)
-            out.append({"provider_user_id": pid, "name": r.get("name"), "category": r.get("category")})
-    return out
+    rows = await db.service_providers.find({"barn_id": barn_id, "status": {"$ne": "archived"}},
+                                           {"_id": 0, "id": 1, "name": 1, "category": 1, "provider_user_id": 1,
+                                            "user_id": 1, "linked_user_id": 1, "email": 1}).to_list(500)
+    entries = {r["id"]: r for r in rows if r.get("id")}
+    ids = sorted({r.get(f) for r in rows for f in ("provider_user_id", "user_id", "linked_user_id")
+                  if isinstance(r.get(f), str) and r.get(f)})
+    emails = sorted({r["email"] for r in rows if isinstance(r.get("email"), str) and r.get("email")})
+    if not ids and not emails:
+        return []
+    accounts = await db.users.find({"$or": [{"id": {"$in": ids}}, {"email": {"$in": emails}}]},
+                                   {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "role": 1, "full_name": 1,
+                                    "email": 1}).to_list(500)
+    out = []
+    for account in accounts:
+        if not account.get("id") or not is_provider_user(account) or not principal_is_current(account):
+            continue
+        linked = [entries[i] for i in await provider_service_provider_ids(db, account) if i in entries]
+        if linked:
+            out.append({"provider_user_id": account["id"], "name": linked[0].get("name") or account.get("full_name"),
+                        "category": linked[0].get("category")})
+    return sorted(out, key=lambda o: (str(o.get("name") or "").lower(), o["provider_user_id"]))
 
 
 async def _load(db, barn_id: str, gid: str) -> Dict[str, Any]:
@@ -885,7 +900,9 @@ def owner_view(row: Dict[str, Any], horse_ids: List[str], access: Optional[Dict[
                       "provider_access": (access or {}).get(r.get("horse_id"))}
                      for r in row.get("roster") or [] if r.get("horse_id") in horse_ids]
     closed = row.get("request_closed") or {}
-    # A declined or withdrawn request is said plainly; "on the request" alone would read as still asked for.
+    # A declined or withdrawn request is said plainly; "on the request" alone would read as still asked for. Known
+    # once management has read the group or the list (Care reads the request as the barn's management, never as the
+    # owner side); until then the owner side reads it as still asked for.
     out["request_closed"] = closed.get("status") if closed.get("request_id") == row.get("request_id") else None
     return out
 
@@ -938,8 +955,11 @@ async def get(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict[str, Any
     row = await _load(db, barn_id, gid)
     if _is_management(user, barn_id):
         return await management_view(db, user, row)
+    from core.minor_communication import resolve_minor_recipients
     mine = await _own_on_roster(db, user, barn_id, row)
     own = await _own_horse_ids(db, user, barn_id) if row.get("status") == DRAFT else []
+    # A minor reads its own horses but never signs up (sign_up's _require_owner_side): nothing is offered.
+    minor = bool(own) and bool(await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user.get("id")]))
     if not mine and not own:
         raise HTTPException(404, "Group visit not found")
     out = owner_view(row, mine, await _provider_access(db, row, mine))
@@ -951,7 +971,7 @@ async def get(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict[str, Any
         {"id": {"$in": sorted(set(mine) | set(own))}, "barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1}).to_list(1000)}
     for r in out["roster"]:
         r["horse_name"] = names.get(r["horse_id"])
-    out["sign_up_horses"] = [{"horse_id": h, "name": names.get(h)} for h in own if h not in on_roster]
+    out["sign_up_horses"] = [] if minor else [{"horse_id": h, "name": names.get(h)} for h in own if h not in on_roster]
     return out
 
 

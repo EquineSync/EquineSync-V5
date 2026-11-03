@@ -8,6 +8,11 @@ import { api } from "./api";
 // again next time.
 let pending = null;
 
+// Who uses group visits: barn management organises them; anyone may own a horse (a trainer, a rider, staff), and
+// the server decides who is on a horse's owner side. Shared by the routes and the menu so they never differ.
+export const GROUP_VISIT_MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
+export const GROUP_VISIT_OWNER_SIDE_ROLES = ["horse_owner", "parent", "rider", "trainer", "groom", "working_student"];
+
 export function groupVisitsAvailable() {
   if (!pending) {
     pending = Promise.resolve()

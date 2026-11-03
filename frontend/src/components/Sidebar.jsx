@@ -13,7 +13,7 @@ import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
-import { useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
+import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES, useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
@@ -60,15 +60,13 @@ export function withArrivals(sections, available) {
 
 // FF-10: group provider visits, shown only where the server says they are switched on: management organises them
 // (under Operations), the owner side signs its horses up (under My Horse or Guardian).
-const GROUP_VISIT_MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
-const GROUP_VISIT_OWNER_ROLES = ["horse_owner", "parent"];
 export const GROUP_VISITS_ITEM = { to: "/care/group-visits", label: "Group provider visits", icon: "horse" };
 export const OWNER_GROUP_VISITS_ITEM = { to: "/owner/group-visits", label: "Group provider visits", icon: "horse" };
 
 export function withGroupVisits(sections, available, role) {
   if (!available || !sections.length) return sections;
   const management = GROUP_VISIT_MANAGEMENT_ROLES.includes(role);
-  if (!management && !GROUP_VISIT_OWNER_ROLES.includes(role)) return sections;
+  if (!management && !GROUP_VISIT_OWNER_SIDE_ROLES.includes(role)) return sections;
   const labels = management ? ["Operations"] : ["My Horse", "Guardian"];
   const found = labels.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
   const at = found === undefined ? 0 : found;
@@ -163,7 +161,7 @@ export default function Sidebar({ onNavigate }) {
   const [pendingCount, setPendingCount] = useState(0);
   const arrivals = useArrivalsAvailable(ARRIVAL_ROLES.includes(user?.role));
   const groupVisits = useGroupVisitsAvailable(
-    [...GROUP_VISIT_MANAGEMENT_ROLES, ...GROUP_VISIT_OWNER_ROLES].includes(user?.role));
+    [...GROUP_VISIT_MANAGEMENT_ROLES, ...GROUP_VISIT_OWNER_SIDE_ROLES].includes(user?.role));
   const navSections = getRoleNavigation(user);
   const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
   const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
