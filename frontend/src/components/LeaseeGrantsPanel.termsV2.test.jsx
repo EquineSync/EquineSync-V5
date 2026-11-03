@@ -114,15 +114,29 @@ test("a stale editor sends the version it opened at, and the owner can agree to 
                   lease_terms_v2_version: 2, lease_terms_v2_owner_approved: false };
   listing([draft], "owner");
   render(<LeaseeGrantsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("leasee-grant-terms-v2-open-hag_1"));     // opened at version 2
+  listing([{ ...draft, lease_terms_v2_version: 5 }], "owner");                               // someone saves meanwhile
   await userEvent.click((await screen.findByTestId("leasee-grant-terms-v2-approve-disclosure-hag_1")).querySelector("input"));
-  await userEvent.click(screen.getByTestId("leasee-grant-terms-v2-approve-hag_1"));
+  await userEvent.click(screen.getByTestId("leasee-grant-terms-v2-approve-hag_1"));          // reloads: the row is now v5
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/leasee-grants/hag_1/lease-terms/approve",
     { expected_version: 2, agree_show_disclosure: true }));
-  await userEvent.click(screen.getByTestId("leasee-grant-terms-v2-open-hag_1"));
-  listing([{ ...draft, lease_terms_v2_version: 5 }], "owner");          // someone else saves meanwhile
+  await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(1));
   await userEvent.click(screen.getByTestId("terms-v2-save"));
   await waitFor(() => expect(api.put).toHaveBeenCalled());
   expect(api.put.mock.calls[0][1].expected_version).toBe(2);
+});
+
+test("approving never withdraws a disclosure agreement the owner gave earlier", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner" };
+  listing([{ ...awaiting, lease_terms_v2: { ...TERMS, rights: { ...TERMS.rights, compete_and_haul: true } },
+             lease_terms_v2_version: 4, lease_terms_v2_owner_approved: false,
+             show_disclosure: { agreed_at: "2026-11-03", version: "lease-show-organizer-v1" } }], "owner");
+  render(<LeaseeGrantsPanel horseId="h1" />);
+  const box = (await screen.findByTestId("leasee-grant-terms-v2-approve-disclosure-hag_1")).querySelector("input");
+  expect(box).toBeChecked();
+  await userEvent.click(screen.getByTestId("leasee-grant-terms-v2-approve-hag_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/leasee-grants/hag_1/lease-terms/approve",
+    { expected_version: 4 }));
 });
 
 test("a reader who only reads as owner is not offered approval", async () => {

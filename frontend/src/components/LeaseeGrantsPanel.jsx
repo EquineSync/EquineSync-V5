@@ -251,10 +251,13 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const approveTermsV2 = async (grant) => {
     setSaving(true);
     try {
-      const compete = grant.lease_terms_v2?.rights?.compete_and_haul;
+      // The show-organizer agreement is sent only when the owner changed it here, so approving never withdraws
+      // an agreement the owner gave earlier.
+      const current = Boolean(grant.show_disclosure?.agreed_at);
+      const chosen = approveAgree[grant.id];
+      const changed = grant.lease_terms_v2?.rights?.compete_and_haul && chosen !== undefined && chosen !== current;
       await api.post(`/horses/${horseId}/leasee-grants/${grant.id}/lease-terms/approve`,
-        { expected_version: grant.lease_terms_v2_version,
-          ...(compete ? { agree_show_disclosure: Boolean(approveAgree[grant.id]) } : {}) });
+        { expected_version: grant.lease_terms_v2_version, ...(changed ? { agree_show_disclosure: chosen } : {}) });
       toast.success("Lease terms approved; the agreement can go out for signature.");
       await load();
     } catch (err) {
@@ -313,7 +316,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
                     <>
                       {grant.lease_terms_v2?.rights?.compete_and_haul && (
                         <label className="flex items-start gap-2 mt-1" data-testid={`leasee-grant-terms-v2-approve-disclosure-${grant.id}`}>
-                          <input type="checkbox" checked={Boolean(approveAgree[grant.id])} disabled={saving}
+                          <input type="checkbox" checked={approveAgree[grant.id] ?? Boolean(grant.show_disclosure?.agreed_at)} disabled={saving}
                             onChange={(e) => setApproveAgree((cur) => ({ ...cur, [grant.id]: e.target.checked }))} />
                           <span>I agree: {data.disclosure_wording} (Without this, each show needs my approval.)</span>
                         </label>

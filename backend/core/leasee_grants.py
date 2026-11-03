@@ -618,7 +618,8 @@ async def approve_terms_v2(db, *, grant_row: Dict[str, Any], actor: Dict[str, An
     if not await db[COLLECTION].find_one(guard, {"_id": 0, "id": 1}):
         raise TermsConflict("This lease changed since you opened it. Reload and try again.")
     history = list(grant_row.get("history") or []) + [
-        _history("lease_terms_v2_approved", actor.get("id"), current, version=version)]
+        _history("lease_terms_v2_approved", actor.get("id"), current, version=version,
+                 **({"show_disclosure_agreed": agree_show_disclosure} if agree_show_disclosure is not None else {}))]
     update = {"lease_terms_v2_owner_approved_version": version, "history": history, "updated_at": iso(current)}
     if agree_show_disclosure is True:
         from core import lease_terms
@@ -631,7 +632,9 @@ async def approve_terms_v2(db, *, grant_row: Dict[str, Any], actor: Dict[str, An
         raise TermsConflict("This lease changed since you opened it. Reload and try again.")
     await audit.record(action="leasee_grant.lease_terms_v2_approved", user=actor, request=request,
                        barn_id=grant_row.get("barn_id"), resource_type="horse_access_grant", resource_id=grant_row["id"],
-                       metadata={"horse_id": grant_row.get("horse_id"), "version": version})
+                       metadata={"horse_id": grant_row.get("horse_id"), "version": version,
+                                 **({"show_disclosure_agreed": agree_show_disclosure}
+                                    if agree_show_disclosure is not None else {})})
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
