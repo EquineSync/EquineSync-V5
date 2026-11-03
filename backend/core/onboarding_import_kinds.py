@@ -245,6 +245,10 @@ async def _horses_context(db, user, rows, settings) -> ImportContext:
             if m.get("id") and key:
                 candidates.setdefault(key.lower(), set()).add(m["id"])
     ctx.lookups["owner_candidates"] = candidates
+    # C72 (lead, 3 Nov): a new horse's stall and turnout group are the barn's (or a trainer's off a shared facility).
+    from core import turnout_approvals
+    ctx.lookups["turnout"] = {"sets_location": (not turnout_approvals.enabled())
+                              or await turnout_approvals.sets_location_directly(db, user, ctx.barn_id)}
     return ctx
 
 
@@ -259,6 +263,9 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         wellness_score = None
     if raw_score not in (None, "") and wellness_score is None:
         return RowResult(STATUS_ERROR, ["Wellness score must be a finite numeric value or left blank."])
+    if not ctx.lookups.get("turnout", {}).get("sets_location", True) and any(
+            (row.get(f) or "").strip() for f in ("stall", "turnout_group")):
+        return RowResult(STATUS_ERROR, ["The barn sets a new horse's stall and turnout group. Leave those columns blank."])
     # BSON integer storage limits; this does not define a clinical score range.
     if wellness_score is not None and not -(1 << 63) <= wellness_score < (1 << 63):
         return RowResult(STATUS_ERROR, ["Wellness score cannot be stored as entered. Check the value or leave it blank."])

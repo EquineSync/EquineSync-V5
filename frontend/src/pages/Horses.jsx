@@ -6,6 +6,7 @@ import { Search, Plus } from "lucide-react";
 import { VisibilityTemplateDrawer } from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { newHorseFields, newHorsePayload, useNewHorseTurnout } from "../lib/turnoutLocation";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
 import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
@@ -55,9 +56,10 @@ export default function Horses() {
       .then((r) => setOwnerOptions(Array.isArray(r.data) ? r.data : []))
       .catch(() => setOwnerOptions([]));
   }, []);
-  const addFields = ownerOptions.length
+  const turnoutCaps = useNewHorseTurnout();
+  const addFields = newHorseFields(ownerOptions.length
     ? [ADD_FIELDS[0], { key: "owner_id", label: "Owner", kind: "select", required: true, opts: ownerOptions.map((o) => ({ v: o.id, l: o.label })) }, ...ADD_FIELDS.slice(1)]
-    : ADD_FIELDS;
+    : ADD_FIELDS, turnoutCaps);
 
   const load = useCallback(() => api.get("/horses").then((r) => setHorses(r.data)), []);
   useEffect(() => { load(); }, [load]);
@@ -170,6 +172,7 @@ export default function Horses() {
         title="Add horse"
         eyebrow="Roster"
         fields={addFields}
+        transform={(payload) => newHorsePayload(payload, turnoutCaps)}
         endpoint="/horses"
         submitLabel="Add horse"
         testidPrefix="horses-add"
