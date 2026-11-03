@@ -95,10 +95,6 @@ async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:
     return members
 
 
-async def member_of_barn(db, user_id: Optional[str], barn_id: Optional[str]) -> bool:
-    return bool(user_id) and str(user_id) in await members_of_barn(db, [user_id], barn_id)
-
-
 async def manages_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:
     """Barn management in the barn a message is sent in: the active barn's
     role, or for a message pinned to another barn, the sender's role there

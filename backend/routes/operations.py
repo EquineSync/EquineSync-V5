@@ -1662,8 +1662,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # message to them; naming only yourself names nobody.
             payload["to_user_id"] = str(payload.get("to_user_id") or "").strip() or None
             me = str(user.get("id") or "")
-            others = {str(v).strip() for key in ("participant_user_ids", "guardian_user_ids")
-                      for v in (payload.get(key) or []) if str(v or "").strip()} - {me}
+            for key in ("participant_user_ids", "guardian_user_ids"):
+                # What is stored is what was checked: trimmed, without blanks or repeats.
+                if payload.get(key) is not None:
+                    payload[key] = list(dict.fromkeys(str(v).strip() for v in payload[key] if str(v or "").strip()))
+            others = {v for key in ("participant_user_ids", "guardian_user_ids") for v in (payload.get(key) or [])} - {me}
             named = ({payload["to_user_id"]} | others) - {me, None}
             if not barn_scope.is_barn_management(user) and (not payload["to_user_id"] or payload.get("to_role") or not named):
                 raise HTTPException(403, dict(pm.BARN_NOTICE_MANAGEMENT_ONLY))

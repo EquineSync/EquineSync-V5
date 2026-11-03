@@ -321,3 +321,26 @@ def test_a_pending_manager_membership_does_not_open_the_barn(client, isolated_ap
     headers = {"Authorization": f"Bearer {create_token('bn_hopeful', 'horse_owner', 'barn_home')}", "X-Active-Barn": BARN}
     r = client.get("/api/messages", headers=headers)
     assert r.status_code == 403 and r.json()["detail"] == "You are not a member of that barn", r.text
+
+
+@pytest.mark.parametrize("field", ["participant_user_ids", "guardian_user_ids", "student_profile_ids", "selected_recipient_ids"])
+def test_every_capped_list_refuses_fifty_one_and_takes_fifty(client, isolated_app_database, field):
+    """Review: every capped list is held to 50; at 50 the request is not refused by the cap (the named-person
+    check then refuses made-up people with its own 403, and a horse-care field without a horse its own 422)."""
+    db = isolated_app_database
+    _seed(db)
+    body = {"subject": "Arena closed", "body": "Footing work", "to_user_id": "bn_horse_owner", "visibility": "staff_only"}
+    over = client.post("/api/messages", headers=_headers("bn_groom"), json={**body, field: [f"x-{i}" for i in range(51)]})
+    assert over.status_code == 422 and "50" in over.text, over.text
+    at = client.post("/api/messages", headers=_headers("bn_groom"), json={**body, field: [f"x-{i}" for i in range(50)]})
+    assert at.status_code != 422 or "50" not in at.text, at.text
+
+
+def test_what_is_stored_is_what_was_checked(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    sent = client.post("/api/messages", headers=_headers("bn_groom"), json={
+        "subject": "Lesson", "body": "Arena 2 at 4", "to_user_id": "bn_mgr",
+        "participant_user_ids": [" bn_horse_owner ", "bn_horse_owner", ""], "visibility": "staff_only"})
+    assert sent.status_code == 200, sent.text
+    assert db.messages.find_one({"id": sent.json()["id"]})["participant_user_ids"] == ["bn_horse_owner"]
