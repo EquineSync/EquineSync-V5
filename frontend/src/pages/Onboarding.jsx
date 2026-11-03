@@ -180,7 +180,9 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
     } catch (error) {
       if (!isCurrent(attempt)) return false;
       const status = error?.response?.status, detail = error?.response?.data?.detail;
-      if (status === 409 && detail) { setReadiness(detail); toast.error(detail.message || "Setup still has required blockers."); }
+      // FF-05-R001: a refused review step carries no readiness of its own; read the saved one again.
+      if (status === 409 && detail?.code === "step_not_complete") { await refreshReadiness().catch(() => null); toast.error(detail.message || "Setup still has required blockers."); }
+      else if (status === 409 && detail) { setReadiness(detail); toast.error(detail.message || "Setup still has required blockers."); }
       else if (status === 403) toast.error("Only a facility admin or barn owner can launch setup.");
       else setPageError("Setup completion could not be confirmed. Review the saved setup status before trying again.");
       return false;

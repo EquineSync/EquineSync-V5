@@ -125,3 +125,25 @@ def test_staff_counts_people_who_accepted_and_lists_invitations_still_waiting():
     staff = next(s for s in _client(db, OWNER_A).get("/api/onboarding/readiness").json()["optional_steps"]
                  if s["id"] == "staff")
     assert staff["status"] == "complete"
+
+
+def test_expired_or_non_staff_invitations_neither_count_nor_wait():
+    db = _db()
+    db.invites.rows += [
+        {"id": "inv-old", "barn_id": "barn-a", "email": "old@x.test", "role": "groom", "status": "pending",
+         "expires_at": "2000-01-01T00:00:00+00:00"},
+        {"id": "inv-own", "barn_id": "barn-a", "email": "own@x.test", "role": "horse_owner", "status": "accepted"},
+        {"id": "inv-par", "barn_id": "barn-a", "email": "par@x.test", "role": "parent", "status": "pending"}]
+    ready = _client(db, OWNER_A).get("/api/onboarding/readiness").json()
+    assert next(s for s in ready["optional_steps"] if s["id"] == "staff")["status"] == "pending"
+    assert ready["pending_approvals"] == []
+
+
+def test_a_step_already_saved_complete_can_be_saved_again_and_reads_make_one_record():
+    db = _db()
+    client = _client(db, OWNER_A)
+    for _ in range(3):
+        assert client.get("/api/onboarding/progress").status_code == 200
+    assert len([r for r in db.onboarding_progress.rows if r["user_id"] == "u-setup"]) == 1
+    db.onboarding_progress.rows[0]["steps"]["operations_setup"] = "complete"     # saved by an earlier version
+    assert _patch(db, OWNER_A, {"step_id": "operations_setup", "status": "complete"}).status_code == 200

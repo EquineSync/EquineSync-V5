@@ -7,10 +7,12 @@ and invites modules that also need to reference step ids.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pymongo.errors import DuplicateKeyError, OperationFailure, PyMongoError
 from pydantic import BaseModel, EmailStr, FiniteFloat, StrictInt, field_validator
 
 from core.onboarding_import_kinds import (
@@ -69,6 +71,8 @@ _STEP_BY_ID = {step["id"]: step for step in ONBOARDING_STEPS}
 # (PROGRESS_DERIVED_STEPS), or for review once every other required step is complete.
 PROGRESS_STATUSES = ("pending", "in_progress", "skipped", "complete")
 PROGRESS_DERIVED_STEPS = ("barn", "locations", "owners", "horses", "feed_templates", "riders", "inventory", "staff")
+# Invitations that are not barn staff (an owner, a parent, a rider) do not set up the team.
+NOT_STAFF_ROLES = ("horse_owner", "owner", "parent", "guardian", "rider", "student", "client")
 # RF3 declared the active and deferred import kinds here; G1 WS-D5 moved the
 # declarations to core/onboarding_import_kinds.py and activated the G0 list.
 # The names stay: the RF3 proof and its tests pin them.
@@ -217,6 +221,22 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     async def get_steps():
         return {"steps": ONBOARDING_STEPS}
 
+    index_state = {"done": False}
+
+    async def _ensure_progress_index() -> None:
+        """FF-05-R001: one progress record per person and barn; made once per process, never a failed read."""
+        if index_state["done"]:
+            return
+        try:
+            await db.onboarding_progress.create_index([("user_id", 1), ("barn_id", 1)], unique=True,
+                                                      name="onboarding_progress_user_barn")
+            index_state["done"] = True
+        except OperationFailure:  # existing duplicates or another index's options: logged, reads go on
+            index_state["done"] = True
+            logging.getLogger(__name__).warning("onboarding progress index not created", exc_info=True)
+        except (PyMongoError, AttributeError, TypeError):  # a passing failure, or a store with no indexes
+            return
+
     def _progress_key(user) -> Dict[str, Any]:
         """FF-05-R001: one setup progress per person and barn, so setting up a second
         barn never shows or overwrites the first barn's steps."""
@@ -231,9 +251,12 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 {"user_id": user["id"], "$or": [{"barn_id": None}, {"barn_id": ""}, {"barn_id": {"$exists": False}}]},
                 {"_id": 0, "user_id": 1})
             if legacy:
-                await db.onboarding_progress.update_one(
-                    {"user_id": user["id"], "$or": [{"barn_id": None}, {"barn_id": ""}, {"barn_id": {"$exists": False}}]},
-                    {"$set": {"barn_id": key["barn_id"]}})
+                try:
+                    await db.onboarding_progress.update_one(
+                        {"user_id": user["id"], "$or": [{"barn_id": None}, {"barn_id": ""}, {"barn_id": {"$exists": False}}]},
+                        {"$set": {"barn_id": key["barn_id"]}})
+                except DuplicateKeyError:  # a read alongside this one made the barn's record first
+                    pass
                 doc = await db.onboarding_progress.find_one(key, {"_id": 0})
         if doc:
             step_ids = [s["id"] for s in ONBOARDING_STEPS]
@@ -256,9 +279,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 doc["current_step"] = current_step
                 doc["barn_id"] = doc.get("barn_id") or resolve_barn_id(user)
             return doc
-        doc = {
-            "user_id": user["id"],
-            "barn_id": resolve_barn_id(user),
+        await _ensure_progress_index()
+        fresh = {
             "steps": {s["id"]: "pending" for s in ONBOARDING_STEPS},
             "current_step": ONBOARDING_STEPS[0]["id"],
             "data": {},
@@ -266,9 +288,12 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "created_at": _iso(_now_utc()),
             "updated_at": _iso(_now_utc()),
         }
-        await db.onboarding_progress.insert_one(doc)
-        doc.pop("_id", None)
-        return doc
+        # One record per person and barn even when the page's first reads arrive together.
+        try:
+            await db.onboarding_progress.update_one(key, {"$setOnInsert": fresh}, upsert=True)
+        except DuplicateKeyError:
+            pass
+        return await db.onboarding_progress.find_one(key, {"_id": 0}) or {**key, **fresh}
 
     async def _count_barn_docs(collection_name: str, barn_id: str) -> int:
         collection = getattr(db, collection_name)
@@ -330,11 +355,14 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "inventory": await _count_barn_docs("inventory", barn_id),
             # FF-05-R001: staff counts people who accepted their invitation; an invitation
             # still waiting is a pending approval, never completion.
-            "staff": await db.invites.count_documents({"barn_id": barn_id, "status": "accepted"}),
+            "staff": await db.invites.count_documents({"barn_id": barn_id, "status": "accepted",
+                                                       "role": {"$nin": list(NOT_STAFF_ROLES)}}),
         }
-        pending_invites = await db.invites.find(
-            {"barn_id": barn_id, "status": "pending"},
-            {"_id": 0, "id": 1, "email": 1, "role": 1, "created_at": 1}).to_list(100)
+        now_iso = _iso(_now_utc())
+        pending_invites = [i for i in await db.invites.find(
+            {"barn_id": barn_id, "status": "pending", "role": {"$nin": list(NOT_STAFF_ROLES)}},
+            {"_id": 0, "id": 1, "email": 1, "role": 1, "created_at": 1, "expires_at": 1}).to_list(100)
+            if not i.get("expires_at") or str(i["expires_at"]) > now_iso]   # an expired one waits on nobody
         pending_approvals = [{"kind": "staff_invite", "step_id": "staff", "id": i.get("id"), "email": i.get("email"),
                               "role": i.get("role"), "since": i.get("created_at"),
                               "reason": "Invited; counts once they accept."} for i in pending_invites]
@@ -374,7 +402,10 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         optional_steps = []
         optional_reason = "Optional setup item; does not block setup completion."
         for step_id in BN16B_OPTIONAL_STEP_IDS:
-            status = "complete" if (steps.get(step_id) == "complete" or counts.get(step_id, 0) > 0) else "pending"
+            if step_id == "staff":  # FF-05-R001: staff is done when people accepted, whatever was saved before
+                status = "complete" if counts["staff"] > 0 else "pending"
+            else:
+                status = "complete" if (steps.get(step_id) == "complete" or counts.get(step_id, 0) > 0) else "pending"
             optional_steps.append(_step_payload(step_id, status=status, reason=optional_reason))
 
         deferred_steps = [
@@ -427,9 +458,11 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         """Whether this step is complete from the barn's saved records (never from a client's say-so).
         Review is complete once every other required step is."""
         readiness = await _build_readiness(user)
-        steps = {s["id"]: s["status"] for s in readiness["required_steps"] + readiness["optional_steps"]}
         if step_id == "review":
             return all(s["status"] == "complete" for s in readiness["required_steps"] if s["id"] != "review")
+        if step_id in ("riders", "inventory"):  # from records, not a status saved earlier
+            return await _count_barn_docs(step_id, resolve_barn_id(user)) > 0
+        steps = {s["id"]: s["status"] for s in readiness["required_steps"] + readiness["optional_steps"]}
         return step_id in PROGRESS_DERIVED_STEPS and steps.get(step_id) == "complete"
 
     @router.patch("/onboarding/progress")
@@ -445,7 +478,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 raise HTTPException(422, "step_id must be one of the setup steps")
             if body.status not in PROGRESS_STATUSES:
                 raise HTTPException(422, f"status must be one of {', '.join(PROGRESS_STATUSES)}")
-            if body.status == "complete" and not await _derived_complete(user, body.step_id):
+            already = (doc.get("steps") or {}).get(body.step_id) == "complete"  # saving it again changes nothing
+            if body.status == "complete" and not already and not await _derived_complete(user, body.step_id):
                 raise HTTPException(409, {"code": "step_not_complete", "step_id": body.step_id,
                                           "message": "This step is complete only once its saved records are."})
             update[f"steps.{body.step_id}"] = body.status
