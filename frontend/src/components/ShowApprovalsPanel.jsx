@@ -25,7 +25,8 @@ const detailText = (err, fallback) => {
 // Yesterday on the viewer's calendar: the barn's day may lag the viewer's by up to a day, and the server (on the
 // barn's clock) refuses a revoke once the show is over, so the button stays until the show is surely past.
 const lastPossibleShowDay = () => {
-  const d = new Date(Date.now() - 24 * 3600 * 1000);
+  const d = new Date();
+  d.setDate(d.getDate() - 1);   // a calendar day back, whatever the clock change
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 

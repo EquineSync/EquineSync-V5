@@ -183,7 +183,7 @@ _INDEXED: set = set()
 
 async def _ensure_index(db) -> None:
     """One request per (horse, lessee, request_id), so two retries at once make one row. Made once per database."""
-    from pymongo.errors import PyMongoError
+    from pymongo.errors import DuplicateKeyError, PyMongoError
     key = getattr(db, "name", None)
     if key in _INDEXED:
         return
@@ -191,11 +191,15 @@ async def _ensure_index(db) -> None:
         await db[COLLECTION].create_index(
             [("barn_id", 1), ("horse_id", 1), ("lessee_user_id", 1), ("request_id", 1)], unique=True,
             partialFilterExpression={"request_id": {"$type": "string"}}, name="show_approvals_request_once")
-    except PyMongoError:
+    except DuplicateKeyError:
         # Rows that already repeat a request id keep the index from building; asking still works (the find before
-        # the insert answers a retry), so this is logged rather than failing the request.
+        # the insert answers a retry), so this is logged once rather than failing every request.
         import logging
-        logging.getLogger(__name__).warning("show_approvals request index not built", exc_info=True)
+        logging.getLogger(__name__).warning("show_approvals request index not built: repeated ids", exc_info=True)
+    except PyMongoError:
+        import logging
+        logging.getLogger(__name__).warning("show_approvals request index not built; retried next time", exc_info=True)
+        return   # a passing error (a timeout): try again on the next request
     _INDEXED.add(key)
 
 
