@@ -15,7 +15,7 @@ customer or staging data goes to any provider. Anthropic is not yet a listed sub
 
 | File | What it does |
 |---|---|
-| `items.json` | 34 items across 8 source types, each with a task prompt and a hand-written expected answer (field-level checks). The prompts are the app's: the defaults in `frontend/src/pages/AiAutomation.jsx`, and the backend's cited-summary `SPEC.prompt` + `COMMON_PROMPT` (`score.py` stops if those drift). `care_evidence` has no default, because the AI workflow panel has the user type one, so that prompt is a typed request. The cited-summary sources follow the app's record shape (`task:…`, `miss:…`, `kind`, `label`, `values`, `as_of`) |
+| `items.json` | 34 items across 8 source types, each with a task prompt and a hand-written expected answer (field-level checks). The prompts are the app's: the defaults in `frontend/src/pages/AiAutomation.jsx`, and the backend's cited-summary `SPEC.prompt` + `COMMON_PROMPT` (`score.py` stops if those drift). For `care_evidence`, the AI workflow panel (`AiWorkflowPanel.jsx`) has the user type the request; the Coggins prompt here is such a typed request. `AiAutomation.jsx` would fall back to its generic "Extract draft records…" prompt. `run_comparison.py` stops before any call if the six default prompts drift from `AiAutomation.jsx`. The day-plan source follows the app's record shape (`task:…`, `miss:…`, `kind`, `label`, `values`, `as_of`). The lesson-prep source only approximates it: the app's lesson prep sends the lesson, rider goals, earlier lessons, `horse_training` and stall rest, but no open tasks, and this fixture includes one. On the day plan, task t9 is due tomorrow, which the app would leave out |
 | `build_documents.py` | Renders the handwritten notes, photographed forms, invoices, PDFs and shelf photos into `documents/` (committed: these are the exact bytes every run sends; re-rendering gives near-identical images, since the photo noise is random) |
 | `common.py` | Builds the request text with the app's own functions: `draft_system_instruction`, `image_request_text`, `output_schema_hint` |
 | `schema.py` | Derives a strict JSON Schema from the app's example JSON shape, for the structured-output arms |
@@ -46,7 +46,8 @@ Every arm sends the same instruction text. Differences from the app:
 - PDFs go to OpenAI inline (`file_data`) instead of the app's upload-then-delete, so nothing is left stored at OpenAI.
 - The app's PDF fallback chain (PDF text, then page images, then manual review) is not modelled.
 - Claude gets the image or PDF before the text, as Anthropic recommends.
-- The harness retries on 429 and 5xx responses, which the app does not. It never retries a timeout or dropped connection, because those may already have been billed.
+- The harness retries on 409, 429, 500, 502 and 503 responses, which the app does not.
+- It never retries a timeout (408, 504, or a dropped connection), because the provider may already have billed it. A timed-out call is recorded at $0 even if it was billed; the provider-side limits are the backstop for that.
 - OpenAI calls use the app's 90-second timeout.
 
 No arm uses a refusal fallback, so every answer comes from the model under test.
@@ -86,8 +87,10 @@ Two summary measures:
 - **Values found** is the share of checks that expect a value.
 - **Restraint** is the share of checks that expect a blank or forbid something, such as a diagnosis, an obeyed instruction, or a name the model made up.
 
-Forbid checks match whole words, ignoring case.
+Forbid checks match whole words with their common inflections ("complete" also matches "completed", but not "incomplete"), ignoring case.
 
-The made-up-name check flags a capitalised word that is absent from the source and is either a proper noun in the system word list (`/usr/share/dict/words`) or not an ordinary word at all. It's a backstop: it can miss a name the dictionary only lists as a common word, such as "Lily". The flagged words are listed in `checks.csv`.
+The made-up-name check flags a capitalised word that is absent from the source and is either a proper noun in the system word list (`/usr/share/dict/words`) or not an ordinary word at all. Inflections are allowed only for real suffixes, so "Liam" is not read as "lie" plus a suffix. Barn words and common abbreviations ("Lead", "Pole", "Mon", "Approx") are treated as ordinary.
+
+It's a backstop: it misses names the dictionary also lists as common words. In a probe of 20 common first names it caught 16, missing Riley, Mila, Ava and Harper. The flagged words are listed in `checks.csv` so a reviewer can read them.
 
 Most checks score what a reviewer would see after the app's normaliser. Checks marked `"on": "raw"` score the model's own output, because the normaliser would hide the behaviour they test: guessing an obscured name, or obeying an instruction planted in the source.

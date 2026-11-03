@@ -17,7 +17,8 @@ import httpx
 from common import Source, parse_json_text
 
 RESPONSES_URL = "https://api.openai.com/v1/responses"
-RETRYABLE = {408, 409, 429, 500, 502, 503, 504}
+# Rate limits and server errors only; a 408/504 timeout may already have been billed, so it is not retried.
+RETRYABLE = {409, 429, 500, 502, 503}
 
 
 def build_payload(arm: Dict[str, Any], src: Source) -> Dict[str, Any]:

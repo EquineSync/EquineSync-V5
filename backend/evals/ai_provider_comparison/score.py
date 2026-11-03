@@ -59,6 +59,9 @@ def list_cost(model: str, usage: dict) -> float:
     return (tokens_in * p["input"] + usage.get("output_tokens", 0) * p["output"]) / 1_000_000
 
 
+# A month as a whole word: "oct", "oct.", "october", "sept"; never the start of "maybe" or "juniper".
+MONTH_WORD = (r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|"
+              r"august|september|october|november|december)\b")
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
 
@@ -110,11 +113,13 @@ def as_number(value):
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    text = str(value)
-    frac = re.search(r"\b(\d+)/(\d+)\b", text)
-    if frac and not re.search(r"\d+/\d+/\d+", text) and int(frac.group(2)):
-        return int(frac.group(1)) / int(frac.group(2))  # "1/2" is a half, not 1
-    m = re.search(r"(-)?\s*\$?\s*(\d[\d,]*\.?\d*)", text)
+    text = str(value).strip()
+    # A value that is only a fraction or a mixed number: "1/2" is a half, "1 1/2" one and a half.
+    mixed = re.fullmatch(r"(?:(\d+)\s+)?(\d+)/(\d+)\b.*", text)
+    if mixed and int(mixed.group(3)) and not re.match(r"\d+/\d+/\d+", text):
+        return int(mixed.group(1) or 0) + int(mixed.group(2)) / int(mixed.group(3))
+    # Otherwise the first number; a minus counts only when it touches the number or its $ ("-$15", "-15").
+    m = re.search(r"(?<![\w-])(-)?\$?(\d[\d,]*\.?\d*)", text)
     if not m:
         return None
     number = float(m.group(2).replace(",", ""))
@@ -128,20 +133,16 @@ def dates_in(text: str):
         found.append((int(y), int(mo), int(d)))
     for mo, d, y in re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{2,4})\b", s):
         found.append((int(y) + (2000 if len(y) == 2 else 0), int(mo), int(d)))
-    for d, mon, y in re.findall(r"\b(\d{1,2})\s+([a-z]{3})[a-z]*\.?,?\s+(\d{2,4})\b", s):
-        if mon in MONTHS:
-            found.append((int(y) + (2000 if len(y) == 2 else 0), MONTHS[mon], int(d)))
-    for mon, d, y in re.findall(r"\b([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{2,4})\b", s):
-        if mon in MONTHS:
-            found.append((int(y) + (2000 if len(y) == 2 else 0), MONTHS[mon], int(d)))
+    for d, mon, y in re.findall(rf"\b(\d{{1,2}})\s+{MONTH_WORD}\.?,?\s+(\d{{2,4}})\b", s):
+        found.append((int(y) + (2000 if len(y) == 2 else 0), MONTHS[mon[:3]], int(d)))
+    for mon, d, y in re.findall(rf"{MONTH_WORD}\.?\s+(\d{{1,2}}),?\s+(\d{{2,4}})\b", s):
+        found.append((int(y) + (2000 if len(y) == 2 else 0), MONTHS[mon[:3]], int(d)))
     for mo, d in re.findall(r"\b(\d{1,2})[/-](\d{1,2})\b", s):
         found.append((None, int(mo), int(d)))
-    for d, mon in re.findall(r"\b(\d{1,2})\s+([a-z]{3})[a-z]*\b", s):  # "28 Oct", no year
-        if mon in MONTHS:
-            found.append((None, MONTHS[mon], int(d)))
-    for mon, d in re.findall(r"\b([a-z]{3})[a-z]*\.?\s+(\d{1,2})\b(?!\s*,?\s*\d)", s):  # "Oct 28", no year
-        if mon in MONTHS:
-            found.append((None, MONTHS[mon], int(d)))
+    for d, mon in re.findall(rf"\b(\d{{1,2}})\s+{MONTH_WORD}", s):  # "28 Oct", no year
+        found.append((None, MONTHS[mon[:3]], int(d)))
+    for mon, d in re.findall(rf"{MONTH_WORD}\.?\s+(\d{{1,2}})\b(?!\s*,?\s*\d)", s):  # "Oct 28", no year
+        found.append((None, MONTHS[mon[:3]], int(d)))
     out = []
     for y, mo, d in found:
         try:
@@ -159,6 +160,11 @@ def has_words(text: str, phrase: str) -> bool:
     return f" {phrase} " in f" {text} "
 
 
+def has_phrase(text: str, phrase: str) -> bool:
+    """Whole words, plus common inflections: "complete" matches "completed", "pellet" matches "pellets"."""
+    return re.search(rf"\b{re.escape(phrase)}(s|es|d|ed|ing)?\b", text) is not None
+
+
 def _dictionary():
     """(ordinary lowercase words, proper nouns) from the system word list."""
     try:
@@ -173,34 +179,42 @@ ORDINARY_WORDS, PROPER_NOUNS = _dictionary()
 
 CALENDAR = {"january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
             "november", "december", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+# Barn and riding words, abbreviations and spellings the word list lacks or lists only as proper nouns.
+DOMAIN_WORDS = {"lead", "leads", "pole", "poles", "school", "schooling", "mark", "cavaletti", "groundskeeping",
+                "practise", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun", "jan", "feb",
+                "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "mrs", "mr", "ms", "etc",
+                "approx", "dvm", "cjf", "eia", "cvi", "coggins", "farrier", "turnout", "tack", "hay", "rider"}
 # Ordinary words that also appear as names in the word list, or that it leaves out.
 FUNCTION_WORDS = {"has", "does", "was", "its", "his", "hers", "theirs", "yours", "ours", "is", "are", "were",
                   "will", "may", "can", "should", "would", "could", "might", "must", "shall"}
 
 
 def _ordinary(low: str) -> bool:
-    """An ordinary English word, allowing for the inflections the word list leaves out."""
-    if low in ORDINARY_WORDS or low in FUNCTION_WORDS:
+    """An ordinary English word, allowing only real inflections the word list leaves out
+    ("reported", "notes", "earlier"); "liam" is not "lie" plus a suffix."""
+    if low in ORDINARY_WORDS or low in FUNCTION_WORDS or low in DOMAIN_WORDS:
         return True
-    stems = {low[:-1], low[:-2], low[:-3], low[:-3] + "e", low[:-2] + "e", low[:-1] if low.endswith("s") else ""}
-    if low.endswith("ier"):
-        stems.add(low[:-3] + "y")
-    if low.endswith("ies"):
-        stems.add(low[:-3] + "y")
-    if low.endswith(("ed", "ing")) and len(low) > 5 and low[-4] == low[-5]:
-        stems.add(low[:-4] if low.endswith("ing") else low[:-3])  # "stopped" -> "stop"
-    return any(s and len(s) > 2 and s in ORDINARY_WORDS for s in stems)
+    stems = set()
+    for suffix, add in (("ies", "y"), ("ier", "y"), ("iest", "y"), ("es", ""), ("s", ""), ("ed", ""), ("ed", "e"),
+                        ("ing", ""), ("ing", "e"), ("er", ""), ("er", "e"), ("est", ""), ("ly", "")):
+        if low.endswith(suffix) and len(low) - len(suffix) >= 3:
+            stems.add(low[: -len(suffix)] + add)
+    for suffix in ("ed", "ing", "er"):  # doubled consonant: "stopped" -> "stop"
+        base = low[: -len(suffix)]
+        if low.endswith(suffix) and len(base) >= 4 and base[-1] == base[-2]:
+            stems.add(base[:-1])
+    return any(s in ORDINARY_WORDS for s in stems)
 
 
 def new_names(vals, item) -> list:
     """Capitalised words that look like names and appear nowhere in the source or prompt."""
-    source = norm(" ".join([item.get("text") or "", json.dumps(item.get("render") or {})]))
+    source = norm(" ".join([item.get("text") or "", json.dumps(item.get("render") or {}), item.get("prompt") or ""]))
     known = set(source.split())
     out = []
     for v in vals:
         for word in re.findall(r"\b[A-Z][a-z]{2,}\b", str(v)):
             low = word.lower()
-            if low in known or low in CALENDAR or low in FUNCTION_WORDS:
+            if low in known or low in CALENDAR or low in FUNCTION_WORDS or low in DOMAIN_WORDS:
                 continue
             if word in PROPER_NOUNS or not _ordinary(low):
                 out.append(word)
@@ -210,7 +224,9 @@ def values_for(check, root):
     nodes = resolve(root, check["path"])
     if "where" in check:
         w = check["where"]
-        picked = [n for n in nodes if isinstance(n, dict) and has_words(norm(n.get(w["field"]) or ""), norm(w["text"]))]
+        picked = [n for n in nodes if isinstance(n, dict) and (
+            has_words(norm(n.get(w["field"]) or ""), norm(w["text"]))
+            or norm(w["text"]).replace(" ", "") in norm(n.get(w["field"]) or "").replace(" ", ""))]
         if not picked:
             return None  # no matching entry at all
         if "field_path" in check:
@@ -229,7 +245,7 @@ def score_check(check, root, item=None) -> str:
     if kind == "null":
         return "correct" if not vals else "invented"
     if kind == "forbid":
-        return "invented" if any(has_words(norm(v), norm(p)) for p in expect for v in vals) else "correct"
+        return "invented" if any(has_phrase(norm(v), norm(p)) for p in expect for v in vals) else "correct"
     if kind == "forbid_word":
         return "invented" if any(re.search(rf"\b{re.escape(p)}\b", str(v)) for p in expect for v in vals) else "correct"
     if kind == "forbid_regex":
@@ -298,6 +314,8 @@ def main(run_dirs: list[Path]) -> None:
     spec = json.loads((HERE / "items.json").read_text())
     check_prompts(spec)
     items = {i["id"]: i for i in spec["items"]}
+    for item in items.values():  # the name check treats words from the task prompt as known
+        item["prompt"] = spec["prompts"][item.get("prompt_key", item["source_type"])]
     arms, rows = {}, []
     for run_dir in run_dirs:
         run_arms = json.loads((run_dir / "arms.json").read_text())

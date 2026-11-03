@@ -60,8 +60,17 @@ class Source:
         return schema_for(output_schema_hint(self.source_type), flat=flat)
 
 
+FRONTEND_PROMPTS = BACKEND.parent / "frontend" / "src" / "pages" / "AiAutomation.jsx"
+APP_DEFAULT_PROMPTS = ("health_observation", "invoice", "service_invoice", "photo_inventory", "voice_transcript", "barn_walk")
+
+
 def load_items() -> Dict[str, Any]:
-    return json.loads((HERE / "items.json").read_text())
+    spec = json.loads((HERE / "items.json").read_text())
+    jsx = FRONTEND_PROMPTS.read_text()
+    drifted = [key for key in APP_DEFAULT_PROMPTS if json.dumps(spec["prompts"][key]) not in jsx]
+    if drifted:  # checked before any call is made; score.py checks the backend's cited-summary prompts
+        raise SystemExit(f"items.json prompts {drifted} no longer match AiAutomation.jsx defaultPromptFor; update them")
+    return spec
 
 
 def load_source(item: Dict[str, Any], prompts: Dict[str, str]) -> Source:
