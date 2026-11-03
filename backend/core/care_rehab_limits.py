@@ -182,7 +182,7 @@ async def decorate(db, user: Mapping[str, Any], barn_id: str, tasks: List[Dict[s
     if not enabled():
         return tasks
     from core.horse_scope import fenced_horse_ids
-    fenced = set(await fenced_horse_ids(db, dict(user)))
+    fenced = set(await fenced_horse_ids(db, dict(user), barn_id))   # the barn being read
     horse_ids = sorted({h for t in tasks if t.get("category") in LIMIT_TASK_CATEGORIES
                         for h in (t.get("linked_horse_ids") or []) if isinstance(h, str) and h not in fenced})
     orders: Dict[str, Dict[str, Any]] = {}
