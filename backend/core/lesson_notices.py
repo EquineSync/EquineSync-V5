@@ -223,7 +223,9 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
     zone = await barn_zone(db, barn_id)
     for owed in list(lesson["notice_outbox"]):
         op, ref = owed.get("op"), str(owed.get("ref") or "")
-        if op not in OPS or not ref:
+        if op not in OPS or not ref:  # not an entry this module writes: drop it rather than keep it owed for ever
+            logger.warning("lesson %s: an unreadable notice entry was dropped", lesson_id)
+            await db.lessons.update_one({"id": lesson_id, "barn_id": barn_id}, {"$pull": {"notice_outbox": owed}})
             continue
         audience, cases, uncertain, name = await _audience(db, lesson, op, ref, owed.get("by"))
         when = _when(lesson, zone)
@@ -307,4 +309,64 @@ async def deliver_stop(db, stop_id: str, barn_id: str) -> Dict[str, int]:
             counts["failed"] += 1
     if not counts["failed"]:
         await db.safety_stops.update_one({"id": stop_id, "barn_id": barn_id}, {"$unset": {STOP_OWED: ""}})
+    return counts
+
+
+SWEEP_LIMIT = 50
+TRIED = "notice_tried_at"            # on a lesson the sweep tried that stayed owed: tried rows go to the back
+STOP_TRIED = "management_notice_tried_at"
+
+
+async def sweep(db, limit: int = SWEEP_LIMIT) -> Dict[str, int]:
+    """The background retry (FF-15-R010 slice 5b, lead D6): what lessons and safety stops still owe, a bounded batch
+    each, with the same fixed ids, so nothing a replay or an earlier tick wrote is written again. Nothing while
+    notices are off.
+
+    Never tried first, then the longest since tried, then the oldest owed: a row that stays owed is stamped when
+    tried, so rows that cannot be delivered for now (a safeguarding read that keeps failing) rotate behind newer
+    ones instead of filling every batch. ``failed`` counts a row whose delivery raised or whose write failed;
+    ``owed`` counts entries left owed; ``stuck`` counts rows still owed after an earlier tick tried them, which the
+    job reports as a failure so a notice that never goes out shows in readiness."""
+    counts = {"lessons": 0, "stops": 0, "sent": 0, "failed": 0, "owed": 0, "stuck": 0}
+    if not on():
+        return counts
+    lessons = await db.lessons.find({"notice_outbox.0": {"$exists": True}}, {"_id": 0, "id": 1, "barn_id": 1, TRIED: 1}
+                                    ).sort([(TRIED, 1), ("notice_outbox.0.at", 1)]).limit(limit).to_list(limit)
+    for row in lessons:
+        try:
+            got = await deliver(db, row["id"], row.get("barn_id"))
+        except Exception:
+            logger.exception("lesson notice sweep: a lesson's notices raised; it stays owed")
+            got = {"failed": 1, "owed": 1}
+        counts["lessons"] += 1
+        counts["sent"] += got.get("sent", 0)
+        counts["owed"] += got.get("owed", 0)
+        counts["failed"] += 1 if got.get("failed") else 0
+        try:
+            if got.get("owed") or got.get("failed"):
+                counts["stuck"] += 1 if row.get(TRIED) else 0
+                await db.lessons.update_one({"id": row["id"], "barn_id": row.get("barn_id")}, {"$set": {TRIED: _now()}})
+            elif row.get(TRIED):  # delivered: a later notice starts untried, so a one-off failure is not "stuck"
+                await db.lessons.update_one({"id": row["id"], "barn_id": row.get("barn_id")}, {"$unset": {TRIED: ""}})
+        except Exception:
+            logger.exception("lesson notice sweep: a lesson's retry stamp was not written")
+            counts["failed"] += 1
+    stops = await db.safety_stops.find({STOP_OWED: True}, {"_id": 0, "id": 1, "barn_id": 1, STOP_TRIED: 1}
+                                       ).sort([(STOP_TRIED, 1), ("raised_at", 1)]).limit(limit).to_list(limit)
+    for stop in stops:
+        try:
+            got = await deliver_stop(db, stop["id"], stop.get("barn_id"))
+        except Exception:
+            logger.exception("lesson notice sweep: a stop's management notices raised; they stay owed")
+            got = {"failed": 1}
+        counts["stops"] += 1
+        counts["sent"] += got.get("sent", 0)
+        counts["failed"] += 1 if got.get("failed") else 0
+        if got.get("failed"):
+            counts["stuck"] += 1 if stop.get(STOP_TRIED) else 0
+            try:
+                await db.safety_stops.update_one({"id": stop["id"], "barn_id": stop.get("barn_id")},
+                                                 {"$set": {STOP_TRIED: _now()}})
+            except Exception:
+                logger.exception("lesson notice sweep: a stop's retry stamp was not written")
     return counts
