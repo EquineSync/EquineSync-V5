@@ -684,3 +684,14 @@ def test_a_record_that_adds_nothing_never_opens_an_item(client, db, on, monkeypa
     assert refused.json()["completion"]["limits_check"]["over"] == ["minutes_over_stall_rest_limit"]
     assert db.care_rehab_flags.count_documents({}) == 0 and _notices(db) == 0
 
+
+
+def test_a_revision_names_the_order_it_read(client, db, on):
+    first = start_order(client)
+    assert client.post("/api/horses/h_rest/stall-rest/end", headers=h("mgr_rl"),
+                       json={"reason": "Sound", "outcome": "returned_to_work"}).status_code == 200
+    second = start_order(client)   # a new order, at the same version (1) as the one the form was opened on
+    stale = revise(db, "mgr_rl", {**WALK_15, "expected_version": 1, "order_id": first})
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "restrictions_changed"
+    assert db.stall_rest_orders.find_one({"id": second}).get("restrictions_version") is None
+    assert revise(db, "mgr_rl", {**WALK_15, "expected_version": 1, "order_id": second}).status_code == 200

@@ -25,6 +25,7 @@ import OperationalResources from "../components/OperationalResources";
 import { feedInstructionBinding } from "../hooks/useFeedInstructionReview";
 import DayPlanCard from "../components/DayPlanCard";
 import ShiftChangesCard from "../components/ShiftChangesCard";
+import RehabReviewItems from "../components/RehabReviewItems";
 import { newlyRefused, useInstructionReviewHold, withoutRefused } from "../lib/instructionReviews";
 
 /**
@@ -326,6 +327,7 @@ export default function Today() {
       <SyncConflictsCard />
       {/* G1 WS-E (ES-FEAT-TASKS-013): tasks scheduled over a conflict, with the reason */}
       <ScheduleConflictsCard className="mb-6" />
+      <RehabReviewItems className="mb-6" />
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
       <CareWatch recoveryMissId={new URLSearchParams(window.location.search).get("missId")} />
       <LegacyNotesReview />

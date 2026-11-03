@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import {
   Check, Heart, Clock, CheckCircle2, ChevronRight,
@@ -7,6 +7,9 @@ import { fmtTime } from "../lib/api";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 import { Link } from "react-router-dom";
+import { limitLines, observationPayload } from "../lib/rehabLimits";
+
+const field = "bg-equine-soft border border-equine-hairline rounded-lg px-2.5 py-1.5 text-[12.5px] text-equine-ink outline-none";
 
 /**
  * Rehab — a specialized operational view over the unified Task Engine.
@@ -15,6 +18,15 @@ import { Link } from "react-router-dom";
  */
 const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
   const done = task.status === "completed" || task.status === "skipped";
+  // FF-10-R007 slice 2: the limits in force, read with the task. Where they are shown, logging asks what was
+  // actually done; a session over them is still recorded, and barn management is asked to review it.
+  const limits = limitLines(task.current_limits, horses);
+  const [observing, setObserving] = useState(null);
+  const log = () => (task.current_limits ? setObserving({ minutes: "", surface: "", notes: "" }) : onComplete(task));
+  const record = async () => {
+    const ok = await onComplete(task, { payload_actual: observationPayload(task.current_limits, observing) });
+    if (ok !== false) setObserving(null);
+  };
   const payload = task.payload || {};
   const detail = [
     payload.activity,
@@ -54,7 +66,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
             </button>
             <button
               data-testid={`rehab-complete-${task.id}`}
-              onClick={() => onComplete(task)}
+              onClick={log}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
             >
               <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> Log
@@ -62,6 +74,26 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
           </div>
         )}
       </div>
+      {limits.length > 0 && (
+        <div className="ml-[94px] mt-1 space-y-0.5" data-testid={`rehab-limits-${task.id}`}>
+          {limits.map((l) => (
+            <div key={l.key} className="text-[12px] text-equine-inkMuted">{l.text}{l.notes ? ` · ${l.notes}` : ""}</div>
+          ))}
+        </div>
+      )}
+      {!done && observing && (
+        <div className="ml-[94px] mt-2 flex flex-wrap items-center gap-2" data-testid={`rehab-observe-${task.id}`}>
+          <input autoFocus aria-label="Minutes done" inputMode="numeric" value={observing.minutes} placeholder="Minutes done"
+            onChange={(e) => setObserving({ ...observing, minutes: e.target.value })} data-testid={`rehab-observe-minutes-${task.id}`} className={`${field} w-28`} />
+          <input aria-label="Surface" value={observing.surface} placeholder="Surface"
+            onChange={(e) => setObserving({ ...observing, surface: e.target.value })} data-testid={`rehab-observe-surface-${task.id}`} className={`${field} w-28`} />
+          <input aria-label="Notes" value={observing.notes} placeholder="Notes"
+            onChange={(e) => setObserving({ ...observing, notes: e.target.value })} data-testid={`rehab-observe-notes-${task.id}`} className={`${field} flex-1 min-w-[8rem]`} />
+          <button type="button" onClick={record} data-testid={`rehab-observe-save-${task.id}`}
+            className="px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px]">Record</button>
+          <button type="button" onClick={() => setObserving(null)} className="px-2 py-1.5 text-[12px] text-equine-inkMuted">Cancel</button>
+        </div>
+      )}
       {!done && <div className="ml-[94px]"><InstructionReviewNotices task={task} horses={horses} reviews={reviews} /></div>}
     </div>
   );
