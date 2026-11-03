@@ -175,10 +175,13 @@ ACTIONS: Tuple[Action, ...] = (
            on_note="A material change (a staff-executed care-profile field changed through a care-plan change or "
                    "the care-profile edit, or stall rest started or ended) takes the horse's next version and asks "
                    "each current worker on its open tasks due in the next 7 days, never the author, to review that "
-                   "version. A newer change supersedes open needs; reviewing an older version is refused. A shift "
-                   "handoff, task completion or other acknowledgement never closes a need, and a need never blocks "
-                   "a task. In-app only: an urgent change also tells the barn admin and managers; no SMS (FD-53) "
-                   "and no response time."),
+                   "version, shown every change since they last reviewed. A newer change supersedes open needs; "
+                   "reviewing an older version is refused. A shift handoff, task completion or other acknowledgement "
+                   "never closes a need. Founder C65 (3 Nov): while a worker has an open need for an urgent version, "
+                   "task completion refuses to record that horse's tasks as done or partly done for them "
+                   "(409 instruction_review_required); a routine need never blocks. In-app only: an urgent change "
+                   "also tells barn management; no SMS (FD-53) and no response time. Kept per horse and barn; a "
+                   "removed custodian is never asked or shown."),
     Action("ai_checklist_apply", "FF-08", ("FF-08-R007",), "Apply an AI checklist to the care plan", HELD,
            reason="Held. AI checklist drafts stay private for human review; applying one to a care plan "
                   "is not available.",

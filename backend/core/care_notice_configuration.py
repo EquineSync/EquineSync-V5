@@ -109,10 +109,12 @@ TRIGGERS: Tuple[Trigger, ...] = (
             "Each current staff member on the horse's open tasks due in the next 7 days, never the person who "
             "made the change", ("inbox",),
             "Runs with instruction reviews (CARE_INSTRUCTION_REVIEWS_ENABLED for the environment)",
-            INBOX_QUIET, "The worker reviews that version; a shift handoff or task completion never counts",
+            INBOX_QUIET, "The worker reviews that version; a shift handoff or task completion never counts. Until "
+            "then an urgent version holds that worker's \"done\" on the horse's tasks",
             "Care"),
     Trigger("urgent_instruction_change", REQUIRED_ESCALATION, "Urgent care instruction change",
-            "A change its editor marks urgent", "The barn admin and managers, except the person making it",
+            "A change its editor marks urgent", "The barn's current owner, admin and managers, except the person making "
+            "it",
             ("inbox",), "Runs with instruction reviews (CARE_INSTRUCTION_REVIEWS_ENABLED); SMS is not available "
             "(FD-53 is not active)",
             INBOX_QUIET, "Not tracked: an inbox notice is not proof someone responded", "Care"),
