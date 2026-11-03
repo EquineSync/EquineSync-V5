@@ -50,6 +50,22 @@ export const ROLE_INTAKE_PATHS = {
   staff: "/role-intake/staff",
 };
 
+// FF-01-R010 (slice 4): the role(s) each /role-home/:profile and
+// /role-intake/:profile page serves, matching the intake APIs' own gates.
+// Any other role is sent to its own landing, never shown another role's home.
+export const ROLE_PROFILE_ROLES = {
+  rider: ["rider"],
+  guardian: ["parent"],
+  owner: ["horse_owner"],
+  "barn-owner": ["barn_owner"],
+  trainer: ["trainer"],
+  manager: ["barn_manager"],
+  staff: ["groom", "working_student"],
+};
+
+export const isRoleProfileFor = (user, profile) =>
+  (ROLE_PROFILE_ROLES[profile] || []).includes(String(user?.role || "").toLowerCase());
+
 export const SETUP_READINESS_ROLES = ["admin", "barn_owner", "barn_manager"];
 export const SETUP_ELIGIBLE_ROLES = ["admin", "barn_owner", "barn_manager"];
 export const SERVICE_PROVIDER_ROLES = ["service_provider", "veterinarian", "farrier"];
