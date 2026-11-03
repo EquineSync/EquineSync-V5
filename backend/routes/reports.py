@@ -231,8 +231,8 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 update_scope: Dict[str, Any] = {"user_id": c["user_id"]}
                 if barn_id is not None:
                     update_scope["barn_id"] = barn_id
-                elif c.get("progress_barn_id"):
-                    update_scope["barn_id"] = c["progress_barn_id"]  # FF-05-R001: the row that was nudged
+                else:
+                    update_scope["barn_id"] = c.get("progress_barn_id")  # FF-05-R001: the row that was nudged
                 await db.onboarding_progress.update_one(
                     update_scope,
                     {"$set": {"last_nudged_at": _iso(_now_utc())},

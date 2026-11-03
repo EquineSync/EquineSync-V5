@@ -71,8 +71,7 @@ _STEP_BY_ID = {step["id"]: step for step in ONBOARDING_STEPS}
 # (PROGRESS_DERIVED_STEPS), or for review once every other required step is complete.
 PROGRESS_STATUSES = ("pending", "in_progress", "skipped", "complete")
 PROGRESS_DERIVED_STEPS = ("barn", "locations", "owners", "horses", "feed_templates", "riders", "inventory", "staff")
-# Invitations that are not barn staff (an owner, a parent, a rider) do not set up the team.
-NOT_STAFF_ROLES = ("horse_owner", "owner", "parent", "guardian", "rider", "student", "client")
+
 # RF3 declared the active and deferred import kinds here; G1 WS-D5 moved the
 # declarations to core/onboarding_import_kinds.py and activated the G0 list.
 # The names stay: the RF3 proof and its tests pin them.
@@ -231,9 +230,10 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             await db.onboarding_progress.create_index([("user_id", 1), ("barn_id", 1)], unique=True,
                                                       name="onboarding_progress_user_barn")
             index_state["done"] = True
-        except OperationFailure:  # existing duplicates or another index's options: logged, reads go on
+        except OperationFailure:  # existing duplicate rows or another index's options: reads go on, loudly
             index_state["done"] = True
-            logging.getLogger(__name__).warning("onboarding progress index not created", exc_info=True)
+            logging.getLogger(__name__).error("onboarding progress (user_id, barn_id) unique index not created; "
+                                              "duplicate progress rows need merging", exc_info=True)
         except (PyMongoError, AttributeError, TypeError):  # a passing failure, or a store with no indexes
             return
 
@@ -346,6 +346,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         steps = progress.get("steps") or {}
 
         barn = await find_barn_doc(db, barn_id, {"_id": 0, "id": 1, "name": 1})
+        # Invitations that set up the team: the barn's staff roles (never an owner, parent, rider or provider).
+        from core.barn_scope import BARN_STAFF_ROLES
+        staff_roles = sorted(BARN_STAFF_ROLES)
         counts = {
             "locations": await _count_barn_docs("locations", barn_id),
             "owners": await _count_barn_docs("owners", barn_id),
@@ -356,11 +359,11 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             # FF-05-R001: staff counts people who accepted their invitation; an invitation
             # still waiting is a pending approval, never completion.
             "staff": await db.invites.count_documents({"barn_id": barn_id, "status": "accepted",
-                                                       "role": {"$nin": list(NOT_STAFF_ROLES)}}),
+                                                       "role": {"$in": staff_roles}}),
         }
         now_iso = _iso(_now_utc())
         pending_invites = [i for i in await db.invites.find(
-            {"barn_id": barn_id, "status": "pending", "role": {"$nin": list(NOT_STAFF_ROLES)}},
+            {"barn_id": barn_id, "status": "pending", "role": {"$in": staff_roles}},
             {"_id": 0, "id": 1, "email": 1, "role": 1, "created_at": 1, "expires_at": 1}).to_list(100)
             if not i.get("expires_at") or str(i["expires_at"]) > now_iso]   # an expired one waits on nobody
         pending_approvals = [{"kind": "staff_invite", "step_id": "staff", "id": i.get("id"), "email": i.get("email"),

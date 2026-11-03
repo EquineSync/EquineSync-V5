@@ -147,3 +147,43 @@ def test_a_step_already_saved_complete_can_be_saved_again_and_reads_make_one_rec
     assert len([r for r in db.onboarding_progress.rows if r["user_id"] == "u-setup"]) == 1
     db.onboarding_progress.rows[0]["steps"]["operations_setup"] = "complete"     # saved by an earlier version
     assert _patch(db, OWNER_A, {"step_id": "operations_setup", "status": "complete"}).status_code == 200
+
+
+def _me(db: _RichDB, user_id: str, role: str, barn: str) -> Dict[str, Any]:
+    import asyncio
+    import httpx
+    from routes.auth import build_router as auth_router, create_token
+
+    async def scenario():
+        app = FastAPI()
+        app.include_router(auth_router(db), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://isolated") as c:
+            r = await c.get("/api/auth/me", headers={"Authorization": "Bearer " + create_token(user_id, role, barn)})
+            assert r.status_code == 200, r.text
+            return r.json()
+    return asyncio.run(scenario())
+
+
+def test_me_counts_setup_done_only_for_this_barn_and_never_from_a_joining_members_row():
+    db = _db()
+    db.users.rows += [{"id": "u-setup", "full_name": "Ola", "role": "barn_owner", "barn_id": "barn-a", "email_verified": True},
+                      {"id": "u-new", "full_name": "Ned", "role": "barn_owner", "barn_id": "barn-b", "email_verified": True}]
+    # A trainer who accepted an invitation to barn-b gets a progress row marked completed, never launched.
+    db.onboarding_progress.rows.append({"user_id": "u-trainer", "barn_id": "barn-b", "completed": True, "steps": {}})
+    assert _me(db, "u-new", "barn_owner", "barn-b")["facility_setup_complete"] is False
+    # Barn-a's setup was launched by its owner: complete there, and for anyone else managing barn-a.
+    db.onboarding_progress.rows.append({"user_id": "u-setup", "barn_id": "barn-a", "completed": True,
+                                        "completed_at": "2026-11-01T00:00:00+00:00", "steps": {}})
+    assert _me(db, "u-setup", "barn_owner", "barn-a")["facility_setup_complete"] is True
+    db.users.rows.append({"id": "u-admin", "full_name": "Ada", "role": "admin", "barn_id": "barn-a", "email_verified": True})
+    assert _me(db, "u-admin", "admin", "barn-a")["onboarding_completed"] is True
+    # The same owner working in a second barn that was never set up is sent to its setup.
+    db.users.rows[0]["barn_id"] = "barn-b"
+    assert _me(db, "u-setup", "barn_owner", "barn-b")["facility_setup_complete"] is False
+
+
+def test_me_reads_a_completed_record_from_before_with_no_barn():
+    db = _db()
+    db.users.rows.append({"id": "u-old", "full_name": "Olga", "role": "admin", "barn_id": "barn-a", "email_verified": True})
+    db.onboarding_progress.rows.append({"user_id": "u-old", "completed": True, "steps": {}})
+    assert _me(db, "u-old", "admin", "barn-a")["facility_setup_complete"] is True
