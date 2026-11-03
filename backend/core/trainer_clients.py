@@ -47,6 +47,8 @@ async def ensure_indexes(db) -> None:
     await db[LINKS].create_index([("barn_id", 1), ("trainer_user_id", 1), ("client_user_id", 1)], unique=True,
                                  partialFilterExpression={"live": True}, name="trainer_client_links_live")
     await db[LINKS].create_index([("barn_id", 1), ("client_user_id", 1), ("state", 1)], name="trainer_client_links_client")
+    await db[LINKS].create_index([("barn_id", 1), ("trainer_user_id", 1), ("request_id", 1)], unique=True,
+                                 partialFilterExpression={"request_id": {"$type": "string"}}, name="trainer_client_links_request")
 
 
 async def _member(db, barn_id: str, user_id: Any) -> Optional[Dict[str, Any]]:
@@ -55,14 +57,20 @@ async def _member(db, barn_id: str, user_id: Any) -> Optional[Dict[str, Any]]:
 
 
 async def _is_minor(db, barn_id: str, user_id: str) -> bool:
+    return bool(await _minors(db, barn_id, [user_id]))
+
+
+async def _minors(db, barn_id: str, user_ids: List[str]) -> Set[str]:
+    """Which of these people the recipient rules treat as minors, in one pass."""
     from core.minor_communication import resolve_minor_recipients
-    return bool(await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user_id]))
+    ids = sorted({u for u in user_ids if isinstance(u, str) and u})
+    return {m.get("user_id") for m in await resolve_minor_recipients(db, barn_id=barn_id, user_ids=ids)} if ids else set()
 
 
 async def _notify(db, user_id: str, *, event_id: str, event_type: str, title: str, summary: str) -> None:
     from core import turnout_approvals
     await turnout_approvals._notify(db, [user_id], event_id=event_id, event_type=event_type, title=title,
-                                    summary=summary, link="/trainer-connections")
+                                    summary=summary, link="/trainer-connections", category="trainer_clients")
 
 
 # --- G2: the horses an active link reaches --------------------------------------------------------
@@ -72,22 +80,31 @@ async def client_horse_ids(db, barn_id: str, client_id: str) -> Set[str]:
     by a minor they are the verified guardian of."""
     from core import care_item_instructions as ci
     from core import trainer_authority as ta
-    return set(await ta._owned(db, barn_id, client_id)) | set(await ci.guardian_horse_ids(db, {"id": client_id}, barn_id))
+    guarded = set(await ci.guardian_horse_ids(db, {"id": client_id}, barn_id))
+    if guarded:  # live horses here only, as G1 and G4 read them
+        guarded = {h["id"] for h in await db.horses.find(
+            {"barn_id": barn_id, "id": {"$in": sorted(guarded)}, "archived_at": {"$exists": False}},
+            {"_id": 0, "id": 1}).to_list(None)}
+    return set(await ta._owned(db, barn_id, client_id)) | guarded
 
 
 async def attached_horse_ids(db, barn_id: str, trainer_id: str) -> Set[str]:
     """G2 for trainer_authority.roster: horses of clients with an active link, while both are current members here
     and the client is not a minor's own account."""
-    rows = await db[LINKS].find({"barn_id": barn_id, "trainer_user_id": trainer_id, "state": ACTIVE},
+    rows = await db[LINKS].find({"barn_id": barn_id, "trainer_user_id": trainer_id, "live": True, "state": ACTIVE},
                                 {"_id": 0, "client_user_id": 1}).to_list(500)
     clients = sorted({r["client_user_id"] for r in rows if r.get("client_user_id")})
-    if not clients or not await _member(db, barn_id, trainer_id):
+    if not clients:
+        return set()
+    trainer = await _member(db, barn_id, trainer_id)
+    if not trainer or trainer.get("role") != "trainer":  # a trainer no longer a trainer here holds no clients' horses
         return set()
     from core.facility_maintenance import barn_principals
     current = await barn_principals(db, barn_id, clients)
+    minors = await _minors(db, barn_id, [c for c in clients if c in current])
     out: Set[str] = set()
     for client in clients:
-        if client in current and not await _is_minor(db, barn_id, client):
+        if client in current and client not in minors:
             out |= await client_horse_ids(db, barn_id, client)
     return out
 
@@ -97,20 +114,24 @@ async def attached_horse_ids(db, barn_id: str, trainer_id: str) -> Set[str]:
 async def candidates(db, barn_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     """For a trainer: current members here who may become clients (owners and guardians, never a minor's own
     account), with no live link to this trainer."""
-    if (user or {}).get("role") != "trainer" or not await _member(db, barn_id, user.get("id")):
+    trainer = await _member(db, barn_id, (user or {}).get("id"))
+    if not trainer or trainer.get("role") != "trainer":
         raise HTTPException(403, "Only a trainer at this barn invites clients.")
-    rows = await db.users.find({"barn_id": barn_id, "role": {"$in": list(CLIENT_ROLES)}},
-                               {"_id": 0, "id": 1, "full_name": 1}).to_list(500)
+    from core.facility_maintenance import MEMBERSHIPS, barn_principals
+    ids = {r["id"] for r in await db.users.find({"barn_id": barn_id, "role": {"$in": list(CLIENT_ROLES)}},
+                                                  {"_id": 0, "id": 1}).to_list(500) if r.get("id")}
+    async for m in db[MEMBERSHIPS].find({"membership_status": "active", "account_type": "facility",
+                                         "role": {"$in": list(CLIENT_ROLES)}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
+                                        {"_id": 0, "user_id": 1}).limit(500):
+        if m.get("user_id"):
+            ids.add(m["user_id"])
     live = {r["client_user_id"] for r in await db[LINKS].find(
-        {"barn_id": barn_id, "trainer_user_id": user["id"], "state": {"$in": list(LIVE)}},
-        {"_id": 0, "client_user_id": 1}).to_list(500)}
-    from core.facility_maintenance import barn_principals
-    current = await barn_principals(db, barn_id, [r["id"] for r in rows if r.get("id")])
-    out = []
-    for r in rows:
-        if r.get("id") in current and r["id"] not in live and r["id"] != user["id"] and not await _is_minor(db, barn_id, r["id"]):
-            out.append({"user_id": r["id"], "name": r.get("full_name") or "Member"})
-    return sorted(out, key=lambda c: c["name"].lower())
+        {"barn_id": barn_id, "trainer_user_id": trainer["id"], "live": True}, {"_id": 0, "client_user_id": 1}).to_list(500)}
+    people = await barn_principals(db, barn_id, sorted(ids - live - {trainer["id"]}))
+    eligible = {uid: p for uid, p in people.items() if p.get("role") in CLIENT_ROLES}  # as invite() checks them
+    minors = await _minors(db, barn_id, list(eligible))
+    return sorted(({"user_id": uid, "name": p.get("name") or "Member"} for uid, p in eligible.items() if uid not in minors),
+                  key=lambda c: c["name"].lower())
 
 
 async def list_mine(db, barn_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -152,7 +173,13 @@ async def invite(db, barn_id: str, user: Dict[str, Any], body: Dict[str, Any]) -
     from pymongo.errors import DuplicateKeyError
     try:
         await db[LINKS].insert_one(dict(row))
-    except DuplicateKeyError:
+    except DuplicateKeyError:  # a concurrent retry of the same request id landed first: answer with it
+        seen = await db[LINKS].find_one({"barn_id": barn_id, "trainer_user_id": trainer["id"], "request_id": rid},
+                                        {"_id": 0}) if rid else None
+        if seen and seen.get("client_user_id") == client["id"]:
+            return {**_view(seen, user.get("id")), "replayed": True}
+        if seen:
+            raise HTTPException(409, {"code": "request_id_reused", "message": "That request id was used for another invitation."})
         raise HTTPException(409, {"code": "already_linked", "message": "This person is already invited or your client."})
     await _notify(db, client["id"], event_id=row["id"], event_type="trainer_client.invited",
                   title=f"{trainer.get('name') or 'A trainer'} invites you to be a client",
@@ -185,7 +212,8 @@ async def _move(db, barn_id: str, user: Dict[str, Any], link_id: str, body: Dict
     row = {**row, **changes}
     other = row["client_user_id"] if side == "trainer" else row["trainer_user_id"]
     name = (row.get("client_name") if side == "client" else row.get("trainer_name")) or "Your connection"
-    words = {ACTIVE: "accepted your invitation", DECLINED: "declined your invitation", ENDED: "ended your connection"}
+    words = {ACTIVE: "accepted your invitation", DECLINED: "declined your invitation", ENDED: "ended your connection",
+             WITHDRAWN: "withdrew their invitation"}
     if to in words:
         await _notify(db, other, event_id=f"{row['id']}:{row['version']}", event_type=f"trainer_client.{to}",
                       title=f"{name} {words[to]}", summary="See your trainer connections.")

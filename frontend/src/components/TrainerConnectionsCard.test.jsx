@@ -27,10 +27,23 @@ test("renders nothing when switched off, and on a dashboard nothing for an owner
   expect(container).toBeEmptyDOMElement();
   unmount();
   api.get.mockImplementation(serve());
+  const full = render(<TrainerConnectionsCard />);                     // the same data, not quiet: the card shows
+  expect(await screen.findByText("No trainer connections yet.")).toBeInTheDocument();
+  full.unmount();
   const quiet = render(<TrainerConnectionsCard quiet />);
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer-authority/clients"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(5));      // off: capabilities; then capabilities + clients twice
+  await new Promise((r) => setTimeout(r, 0));
   expect(quiet.container).toBeEmptyDOMElement();
   expect(api.get).not.toHaveBeenCalledWith("/trainer-authority/clients/candidates");
+});
+
+test("a failed list of people to invite leaves the trainer's connections shown", async () => {
+  useAuth.mockReturnValue({ user: { id: "t1", role: "trainer" } });
+  api.get.mockImplementation((url) => url.endsWith("/candidates") ? Promise.reject(new Error("offline"))
+    : serve({ links: [link({ side: "trainer", can_accept: false, can_decline: false, can_withdraw: true })] })(url));
+  render(<TrainerConnectionsCard quiet />);
+  expect(await screen.findByTestId("trainer-connection-tcl_1")).toHaveTextContent("Olive");
+  expect(screen.getByTestId("trainer-connection-withdraw-tcl_1")).toBeInTheDocument();
 });
 
 test("an owner accepts an invitation and sees no trainer tools", async () => {

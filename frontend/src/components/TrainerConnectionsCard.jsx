@@ -38,9 +38,10 @@ export default function TrainerConnectionsCard({ quiet = false }) {
       if (!live.current) return;
       setOn(true);
       setLinks(data.links || []);
-      if (isTrainer) {
-        const c = await api.get("/trainer-authority/clients/candidates");
-        if (live.current) setCandidates(c.data.candidates || []);
+      if (isTrainer) {  // a failed list of people to invite leaves the connections shown
+        api.get("/trainer-authority/clients/candidates")
+          .then((c) => { if (live.current) setCandidates(c.data.candidates || []); })
+          .catch(() => { if (live.current) setCandidates([]); });
       }
     } catch { if (live.current) setOn(false); }
   }, [isTrainer]);

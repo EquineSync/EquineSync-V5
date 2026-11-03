@@ -129,3 +129,42 @@ def test_a_client_who_is_no_longer_a_member_brings_nothing(client, db, on):
     assert roster(db) == {"h_ace"}
     db.users.update_one({"id": "owner_o"}, {"$set": {"account_status": "suspended"}})
     assert roster(db) == set()
+
+
+def test_a_minor_cannot_accept_and_a_guardians_archived_or_lapsed_horses_do_not_count(client, db, on, monkeypatch):
+    link = invite(client, who="owner_q").json()
+    async def resolve(db_, *, barn_id, user_ids):                                   # owner_q now reads as a minor
+        return [{"user_id": "owner_q", "guardian_user_ids": ["parent_p"]}] if "owner_q" in list(user_ids) else []
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
+    assert act(client, "owner_q", link, "accept").status_code == 403
+    from core import care_item_instructions as ci
+    guarded = {"ids": ["h_bo", "h_gone"]}
+
+    async def guardian_horses(db_, user, barn_id):
+        return guarded["ids"] if user.get("id") == "parent_p" else []
+    monkeypatch.setattr(ci, "guardian_horse_ids", guardian_horses)
+    db.horses.insert_one({"id": "h_gone", "barn_id": BARN, "name": "Gone", "owner_id": "owner_q",
+                          "archived_at": "2026-11-01T00:00:00+00:00"})
+    act(client, "parent_p", invite(client, who="parent_p").json(), "accept")
+    assert roster(db) == {"h_bo"}                                                  # the archived horse is not counted
+    guarded["ids"] = []                                                            # the guardian link lapsed
+    assert roster(db) == set()
+
+
+def test_another_barns_member_never_reaches_a_link_and_a_trainer_no_longer_a_trainer_holds_nothing(client, db, on):
+    link = invite(client).json()
+    db.users.insert_one({"id": "owner_x", "email": "owner_x@example.test", "full_name": "Owner X", "role": "horse_owner",
+                         "barn_id": "barn_x", "email_verified": True, "account_status": "active", "role_status": "active"})
+    other = {"Authorization": f"Bearer {create_token('owner_x', 'horse_owner', 'barn_x')}"}
+    assert client.post(f"{ROOT}/{link['id']}/accept", headers=other, json={"version": 1}).status_code == 404
+    act(client, "owner_o", link, "accept")
+    assert roster(db) == {"h_ace"}
+    db.users.update_one({"id": "trainer_t"}, {"$set": {"role": "groom"}})
+    assert roster(db) == set()
+
+
+def test_withdrawing_tells_the_invited_person(client, db, on):
+    link = invite(client).json()
+    act(client, "trainer_t", link, "withdraw")
+    told = db.notifications.find_one({"user_id": "owner_o", "event_type": "trainer_client.withdrawn"})
+    assert told and told["category"] == "trainer_clients"
