@@ -101,6 +101,8 @@ class DocumentRequestCreate(BaseModel):
     platform_countersigner_user_id: Optional[str] = None
     expires_at: Optional[str] = None
     note: Optional[str] = None
+    # FF-07-R002: a lease agreement names the lease (an awaiting lessee grant) its completed envelope starts.
+    leasee_grant_id: Optional[str] = None
 
 
 def _now_iso() -> str:
@@ -456,6 +458,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         if not body.subject_user_id and not body.subject_student_profile_id:
             raise HTTPException(status_code=422, detail="subject_user_id or subject_student_profile_id is required")
         template = await _load_template_or_404(database, user, body.template_id)
+        lease = None
+        if body.leasee_grant_id:  # FF-07-R002: the lease this agreement starts when its envelope completes
+            from core import lease_agreements
+            lease = await lease_agreements.grant_for_signature_request(
+                database, user, body.leasee_grant_id, body.subject_user_id, template["document_type"])
         minor_status = normalize_minor_status(body.minor_status or MINOR_STATUS_UNKNOWN)
         student = None
         if body.subject_student_profile_id:
@@ -517,6 +524,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "guardian_guard_scope_reference": guard_scope,
             "guardian_guard_policy_version": guard_policy,
             "guardian_guard_state_token": gate.get("state_token") if gate else None,
+            **({"leasee_grant_id": lease["id"], "horse_id": lease.get("horse_id")} if lease else {}),
         }
         await database[DOCUMENT_REQUESTS_COLLECTION].insert_one(doc)
         await audit.record(
@@ -706,6 +714,14 @@ def build_webhook_router(*, db=None) -> APIRouter:
         )
         return {"accepted": True, "matched": True, "status": webhook_gate.current_status(doc), "outcome": outcome}
 
+    async def _start_linked_lease(request_id: str) -> None:
+        """FF-07-R002: a completed lease agreement starts its lease. Read after the status (and any guardian
+        settlement) is written, so it sees the request as stored; repeated events change nothing."""
+        stored = await database[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
+        if stored and stored.get("leasee_grant_id"):
+            from core import lease_agreements
+            await lease_agreements.start_from_signed_request(database, stored)
+
     @router.post("/document-signatures/docusign/webhook")
     async def docusign_connect_webhook(request: Request):
         ready, reason = docusign_webhook_ready()
@@ -756,6 +772,7 @@ def build_webhook_router(*, db=None) -> APIRouter:
             result = await _gated_webhook_update(request, doc, match_filter, payload, provider_status, local_status)
             # FF-30-R006: a guardian's copy settles its request (first signature counts, the rest are voided).
             await guardian_envelopes.settle_after_status(database, doc)
+            await _start_linked_lease(doc["id"])
             return result
         if local_status == webhook_gate.ATTENTION and \
                 str(payload.get("event") or "").strip().lower() in webhook_gate.NO_STATUS_EVENTS:
@@ -782,6 +799,7 @@ def build_webhook_router(*, db=None) -> APIRouter:
             database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
         )
         await guardian_envelopes.settle_after_status(database, doc)
+        await _start_linked_lease(doc["id"])
         await audit.record(
             action="document_request.provider_status_updated",
             actor_email="docusign-connect@system",

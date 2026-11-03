@@ -52,7 +52,12 @@ With the switch on, a new lessee grant awaits its agreement:
   - Confirming marks the agreement in effect (`core/leasee_grants.mark_agreement_in_effect`). The lease starts at once if the lessee has an account, otherwise when they join.
   - The write is compare-and-set on the awaiting state: a repeated confirm changes nothing, and a lease revoked meanwhile is never started.
   - The grant records `agreement` (`kind`, `in_effect_at`, the copy's id, who marked it). The owner, the lessee and management read the copy through a 15-minute signed link (`GET …/signed-copy`).
-- **DocuSign.** Activation from a completed envelope is the next slice. It needs a lease document type on the FF-30 send path behind `docusign_send`.
+- **DocuSign.** `lease_agreement` is a DocuSign document type (founder row D1), required of no one by role or workflow.
+  - Barn management creates a signature request from a lease template and names the lease it is for (`leasee_grant_id` on `POST /document-signatures/requests`).
+  - The link is accepted only for a lease in this barn that awaits its agreement, signed by that lease's own lessee (an account is needed to sign).
+  - When the Connect webhook reports the envelope completed, the lease starts (`core/lease_agreements.start_from_signed_request`): `agreement = {kind: "docusign", request_id}`, audited, the lessee notified.
+  - Repeated events change nothing, a lease revoked meanwhile is never started, and other documents never touch a lease.
+  - Sending stays behind `docusign_send`.
 - **Switch off.** Grants start exactly as before.
 
 ## In the app

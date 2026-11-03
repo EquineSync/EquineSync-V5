@@ -118,6 +118,54 @@ async def confirm(db, user: Dict[str, Any], horse: Dict[str, Any], grant_row: Di
     return {"copy": safe_copy(row), "grant": grants.view(started), "started_now": True}
 
 
+LEASE_DOCUMENT_TYPE = "lease_agreement"
+
+
+async def grant_for_signature_request(db, user: Dict[str, Any], grant_id: str, subject_user_id: Optional[str],
+                                      document_type: str) -> Dict[str, Any]:
+    """A lease signature request names the lease it starts: one awaiting its agreement in this barn, sent to its own
+    lessee. Anything else is refused, so a completed envelope can only ever start the lease it was made for."""
+    if document_type != LEASE_DOCUMENT_TYPE:
+        raise HTTPException(422, "Only a lease agreement can be linked to a lease.")
+    row = await db[grants.COLLECTION].find_one({"id": grant_id, "grant_type": grants.GRANT_TYPE,
+                                                "barn_id": resolve_barn_id(user)}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Lease not found in this barn")
+    require_awaiting(row)
+    if not row.get("grantee_user_id") or row["grantee_user_id"] != subject_user_id:
+        raise HTTPException(422, "The lease agreement is signed by the lease's own lessee, once they have an account.")
+    return row
+
+
+async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
+    """FF-07-R002: a completed lease envelope starts the lease it was made for (founder, 31 Oct 2026). Safe to call on
+    every webhook event: anything but a completed, linked lease agreement is ignored, and a lease already started,
+    revoked or past its end is left as it is."""
+    grant_id = request_doc.get("leasee_grant_id")
+    status = request_doc.get("local_status") or request_doc.get("status")
+    if not grant_id or request_doc.get("document_type") != LEASE_DOCUMENT_TYPE or status != "completed":
+        return False
+    row = await db[grants.COLLECTION].find_one({"id": grant_id, "grant_type": grants.GRANT_TYPE,
+                                                "barn_id": request_doc.get("barn_id")}, {"_id": 0})
+    if not row or not row.get("awaiting_agreement") or row.get("grantee_user_id") != request_doc.get("subject_user_id"):
+        return False
+    try:
+        started = await grants.mark_agreement_in_effect(
+            db, grant_row=row, actor=None, agreement={"kind": "docusign", "request_id": request_doc.get("id")})
+    except grants.AgreementConflict:
+        return False
+    if started.get("status") == grants.STATUS_ACTIVE and started.get("grantee_user_id"):
+        horse = await db.horses.find_one({"id": started["horse_id"]}, {"_id": 0}) or {"id": started["horse_id"]}
+        from core import hlc_notices
+        await hlc_notices.notify_grant(
+            db, horse=horse, collection=grants.COLLECTION, user_ids=[started["grantee_user_id"]], result=started,
+            event_type="leasee_grant.agreement_in_effect", category="leasee_access",
+            title=f"Your lease of {horse.get('name') or 'a horse'} has started",
+            summary="The signed lease agreement is in effect. Open your owner portal to see the horse.",
+            resource_id=started["id"], now=datetime.now(timezone.utc))
+    return True
+
+
 def may_read(user: Dict[str, Any], horse: Dict[str, Any], grant_row: Dict[str, Any], *, owner: bool) -> bool:
     return owner or user.get("id") == grant_row.get("grantee_user_id") or (
         grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id"))
