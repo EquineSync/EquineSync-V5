@@ -432,6 +432,11 @@ def test_with_two_agreed_versions_still_to_start_a_change_replacing_both_compare
     cmp = al.compare(agr, 3, today=SET_UP)
     assert cmp["current_number"] == 2 and cmp["supersedes"] == [1, 2]
     assert cmp["changed"] == {"price_cents": {"from": 9500, "to": 9900}}
+    agr = accept(agr, 3)                                         # once accepted, it reads the same on any day
+    for seen_on in (SET_UP, "2026-02-15", "2026-03-15"):
+        after = al.compare(agr, 3, today=seen_on)
+        assert (after["current_number"], after["supersedes"], after["changed"]) == \
+            (2, [1, 2], {"price_cents": {"from": 9500, "to": 9900}}), seen_on
 
 
 def test_a_declined_version_in_between_is_not_what_a_change_compares_with():
@@ -472,6 +477,19 @@ def test_an_accepted_superseding_version_reads_the_same_after_what_it_replaced_w
         assert cmp["current_number"] == 1 and cmp["supersedes"] == [2], seen_on
         assert cmp["changed"] == {"price_cents": {"from": 9000, "to": 9700}}, seen_on
     assert al.governing_version(agr, "2026-03-10")["number"] == 3                 # v2 never governed
+
+
+def test_an_accepted_version_that_replaced_every_earlier_one_still_compares_with_what_it_replaced():
+    agr = accept(fresh(effective_from="2026-03-01"))                            # v1 9000, agreed for March
+    agr = al.propose(PLAN, agr, by=OFFEROR, terms={"service": "Monthly trim", "price_cents": 9500},
+                     effective_from="2026-02-01", supersede=True, today=SET_UP)
+    proposed = al.compare(agr, 2, today=SET_UP)
+    agr = accept(agr, 2, today=SET_UP)
+    assert next(v for v in agr["versions"] if v["number"] == 2)["replaced_versions"] == [1]
+    for seen_on in (SET_UP, "2026-02-10", "2026-04-01"):          # after acceptance, before and after March
+        cmp = al.compare(agr, 2, today=seen_on)
+        assert cmp["current_number"] == 1 and cmp["supersedes"] == [1], seen_on
+        assert cmp["changed"] == proposed["changed"] == {"price_cents": {"from": 9000, "to": 9500}}, seen_on
 
 
 def test_a_first_offer_compares_with_nothing():

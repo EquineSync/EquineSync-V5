@@ -309,15 +309,17 @@ def compare(agreement: Dict[str, Any], number: int, *, today: Optional[str] = No
     that day (a change taking effect on or before the agreed version's own start, which it would replace), it
     compares with the latest agreed version before it, so the other side sees what moves (lead, 2 Nov 2026).
     Only versions numbered before it count, so a version already decided is never compared with a later one
-    agreed since; and an accepted version keeps the versions it replaced (``replaced_versions``), which never
-    count, so it reads the same on any later day."""
+    agreed since; and an accepted version keeps the versions it replaced (``replaced_versions``), which are
+    never taken as governing (they never did), so it reads the same on any later day: as it read while
+    proposed."""
     target = _find(agreement.get("versions"), "number", number, "Version")
     before = (date.fromisoformat(target["effective_from"]) - timedelta(days=1)).isoformat()
     replaced = set(target.get("replaced_versions") or [])
-    others = {**agreement, "versions": [v for v in agreement.get("versions") or []
-                                        if v["number"] < number and v["number"] not in replaced]}
-    current = governing_version(others, max(before, _today(today))) or max(
-        (v for v in others["versions"] if v.get("status") == ACCEPTED), key=lambda v: v["number"], default=None) or {}
+    earlier = [v for v in agreement.get("versions") or [] if v["number"] < number]
+    governing = governing_version({**agreement, "versions": [v for v in earlier if v["number"] not in replaced]},
+                                  max(before, _today(today)))
+    current = governing or max((v for v in earlier if v.get("status") == ACCEPTED), key=lambda v: v["number"],
+                               default=None) or {}
     old, new = current.get("terms") or {}, target.get("terms") or {}
     changed = {k: {"from": old.get(k), "to": new.get(k)} for k in sorted(set(old) | set(new))
                if old.get(k) != new.get(k)}
