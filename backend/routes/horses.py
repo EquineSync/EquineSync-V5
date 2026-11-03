@@ -138,6 +138,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(404, "Horse not found")
         return horse
 
+    def _refuse_merged(horse: Dict[str, Any]) -> None:
+        """FF-06-R005: a profile merged into another keeps its record as it was; nothing edits it afterwards."""
+        if horse.get("lifecycle_state") == "merged":
+            raise HTTPException(409, {"code": "horse_merged",
+                                      "message": "This profile was merged into another horse. Edit that horse instead."})
+
     async def _record_lifecycle_event(user: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
         event.update({
             "id": new_id(),
@@ -317,6 +323,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         is_manager = role in _HORSE_MANAGER_ROLES
         if not (is_manager or role == "trainer" or user.get("id") in (existing.get("owner_id"), existing.get("primary_owner_id"))):
             raise HTTPException(403, "Only barn management, a trainer or the horse's owner can edit this horse")
+        _refuse_merged(existing)
         allowed = _HORSE_EDIT_FIELDS | (_HORSE_MANAGER_FIELDS if is_manager else frozenset())
         # FF-06-R010: request_id and base travel with the edit; they are not fields of the horse.
         from core import horse_profile_writes
@@ -326,6 +333,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         refused = sorted(k for k in updates if k not in allowed)
         if refused:
             raise HTTPException(422, f"These fields cannot be changed here: {', '.join(refused)}")
+        # Stall and turnout group are stored as checked: trimmed, and blank means not set (turnout_plans compares them so).
+        for key in ("stall", "turnout_group"):
+            if isinstance(updates.get(key), str):
+                updates[key] = updates[key].strip() or None
         if "turnout_schedule" in updates:
             if updates["turnout_schedule"] in ("", None):
                 updates["turnout_schedule"] = None
@@ -334,14 +345,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # FF-18-R004 (turnout_plans): turnout group and stall are plan fields (QR-094).
         from core import turnout_plans
         await turnout_plans.check_horse_record(db, user, existing.get("barn_id"), existing, updates)
+        # A merge that lands between the read above and this write leaves the merged profile untouched.
+        write_scope = {**scope, "lifecycle_state": {"$ne": "merged"}}
         if request_id is None:
-            await horse_profile_writes.legacy_write(db, scope, updates)
+            if not await horse_profile_writes.legacy_write(db, write_scope, updates):
+                _refuse_merged({"lifecycle_state": "merged"})   # a merge landed first: the edit was not written
         else:
             # Once per request id, and only over the values the editor read (no last write wins).
-            await horse_profile_writes.guarded_write(db, scope=scope, horse_id=horse_id, user=user, updates=updates,
-                                                     request_id=request_id, base=base)
+            await horse_profile_writes.guarded_write(db, scope=write_scope, horse_id=horse_id, user=user,
+                                                     updates=updates, request_id=request_id, base=base)
         from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
         await turnout_approvals.send_owner_notices(db)
+        from core import care_ledger_turnout  # C72: a changed stall or group clears its "Care Ledger had" note
+        await care_ledger_turnout.horse_record_written(db, horse_id, {**existing, **(base or {})}, updates)
         return await db.horses.find_one(scope, {"_id": 0})
 
     @router.post(
@@ -354,7 +370,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         user=Depends(get_current_user),
         _active=Depends(enforce_active_facility),
     ):
-        await _managed_horse(horse_id, user)
+        _refuse_merged(await _managed_horse(horse_id, user))
         now = _iso(_now_utc())
         passport = {
             **body.model_dump(),
@@ -387,6 +403,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         _active=Depends(enforce_active_facility),
     ):
         horse = await _managed_horse(horse_id, user)
+        _refuse_merged(horse)
         updates = dict(body.updates)
         if not (body.reason or "").strip():
             raise HTTPException(422, "A reason is required for a correction")
@@ -407,7 +424,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         }
         await db.horse_corrections.insert_one(correction)
         if updates:
-            await care_editor_commands.update_one(db, "horses", horse_read_filter(user, {"id": horse_id}), {"$set": {**updates, "updated_at": correction["created_at"]}})
+            # Never onto a profile a merge marked since the check above (FF-06-R005); FF-06-R002 makes the record and
+            # the update one transaction.
+            written = await care_editor_commands.update_one(
+                db, "horses", horse_read_filter(user, {"id": horse_id, "lifecycle_state": {"$ne": "merged"}}),
+                {"$set": {**updates, "updated_at": correction["created_at"]}})
+            if not getattr(written, "matched_count", 1):
+                await db.horse_corrections.update_one({"id": correction["id"]}, {"$set": {"status": "not_applied_merged"}})
+                _refuse_merged({"lifecycle_state": "merged"})
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
             "event_type": "horse.correction_applied" if updates else "horse.correction_recorded",
@@ -451,17 +475,61 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "created_at": now,
             "created_by_user_id": user.get("id"),
         }
-        await db.horse_merges.insert_one(merge)
-        await care_editor_commands.update_one(db, "horses",
-            horse_read_filter(user, {"id": source["id"]}),
-            {"$set": {"lifecycle_state": "merged", "merged_into_horse_id": target["id"], "updated_at": now}},
-        )
-        await _record_lifecycle_event(user, {
-            "horse_id": target["id"],
-            "event_type": "horse.merge_applied",
-            "payload": merge,
-        })
+        event = {"id": new_id(), "barn_id": merge["barn_id"], "horse_id": target["id"],
+                 "event_type": "horse.merge_applied", "payload": merge, "actor_user_id": user.get("id"),
+                 "created_at": now}
+        await _ensure_merge_index()
+
+        # FF-06-R005: the merge row, the source marked merged and the event commit together or not at all, and
+        # both horses are fenced: the target is the one the editor reviewed, the source still a live profile.
+        async def apply(session):
+            current_target = await db.horses.find_one(horse_read_filter(user, {"id": target["id"]}), {"_id": 0},
+                                                      session=session)
+            if not current_target or current_target.get("lifecycle_state") == "merged":
+                raise HTTPException(409, "This profile was itself merged into another horse")
+            care_editor_commands.guarded_source("horses", current_target)   # unchanged since the editor read it
+            # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
+            # it: one commits, the other retries, reads the target merged and is refused.
+            held = await db.horses.update_one(
+                horse_read_filter(user, {"id": target["id"], "lifecycle_state": {"$ne": "merged"}}),
+                {"$set": {"updated_at": now}}, session=session)
+            if not held.matched_count:
+                raise HTTPException(409, "This profile was itself merged into another horse")
+            marked = await db.horses.update_one(
+                horse_read_filter(user, {"id": source["id"], "lifecycle_state": {"$ne": "merged"}}),
+                {"$set": {"lifecycle_state": "merged", "merged_into_horse_id": target["id"], "updated_at": now}},
+                session=session)
+            if not marked.matched_count:
+                raise HTTPException(409, "That horse was already merged")
+            await db.horse_merges.insert_one(dict(merge), session=session)
+            await db.horse_lifecycle_events.insert_one(dict(event), session=session)
+
+        from pymongo.errors import DuplicateKeyError, PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+        try:
+            async with await db.client.start_session() as session:
+                await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except DuplicateKeyError:
+            raise HTTPException(409, "That horse was already merged") from None
+        except PyMongoError as exc:
+            if exc.has_error_label("UnknownTransactionCommitResult"):
+                raise HTTPException(409, {"code": "horse_merge_unknown",
+                                          "message": "The merge may or may not have been saved. Check both horses "
+                                                     "before trying again."}) from None
+            raise HTTPException(409, {"code": "horse_merge_retry",
+                                      "message": "The merge was not saved. Check the horse, then try again."}) from None
         return clean(merge)
+
+    async def _ensure_merge_index() -> None:
+        """One applied merge per source profile, so two merges at once cannot both land."""
+        try:
+            await db.horse_merges.create_index([("source_horse_id", 1)], unique=True, name="horse_merges_source_once",
+                                               partialFilterExpression={"status": "applied"})
+        except Exception:  # noqa: BLE001 - existing duplicate rows keep the index from building; the merge still runs
+            import logging
+            logging.getLogger(__name__).warning("horse_merges source index not built", exc_info=True)
 
     @router.get(
         "/horses/{horse_id}/identity",

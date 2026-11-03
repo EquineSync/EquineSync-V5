@@ -155,7 +155,10 @@ async def authorize(db, user, context):
         return
     if name == "miss":
         require_capability(user, "care:acknowledge_miss")
-        if not await db.care_misses.find_one(barn_filter(user, {"id": subject}), {"id": 1}): deny(status=404)
+        from core.horse_scope import fenced_horse_ids  # FD-27: a removed custodian acknowledges nothing for that horse
+        fenced = await fenced_horse_ids(db, user)
+        if not await db.care_misses.find_one(barn_filter(user, {"id": subject, **({"horse_ids": {"$nin": fenced}} if fenced else {})}),
+                                             {"id": 1}): deny(status=404)
         if record is not None: deny(status=422)
         return
     if name == "emergency":

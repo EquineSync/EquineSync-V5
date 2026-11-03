@@ -37,6 +37,8 @@ export const ROLE_GROUPS = {
   // C72 turnout requests: barn management, trainers and the owner side (a minor owner may hold the rider role);
   // the server decides what each person sees and decides.
   turnoutRequests: ["admin", "barn_owner", "barn_manager", "trainer", ...OWNER_ROLES, "rider"],
+  // C72 slice c: trainers and the people they invite (owners and guardians).
+  trainerConnections: ["trainer", ...OWNER_ROLES],
   reporting: ["admin", "barn_manager", "trainer"],
   integrations: ADMIN_ROLES,
   ownerPortal: ["admin", "barn_manager", "trainer", ...OWNER_ROLES],
@@ -143,6 +145,8 @@ export const CAPABILITY_ROLES = {
   "incident:escalate": STAFF_ROLES,
   "incident:evidence": STAFF_ROLES,
   "incident:resolve": ["admin", "barn_manager", "trainer"],
+  "care:acknowledge_miss": ["admin", "barn_owner", "barn_manager", "trainer"],
+  "stall_rest:manage": ["admin", "barn_owner", "barn_manager", "trainer"],
 };
 export const can = (user, capability) => Boolean(user && ((CAPABILITY_ROLES[capability] || []).includes(user.role)
   || (Array.isArray(user.delegated_capabilities) && user.delegated_capabilities.includes(capability))));

@@ -30,10 +30,12 @@ Subjects = List[Tuple[str, str]]
 
 
 def lesson_subjects(doc: Dict[str, Any]) -> Subjects:
-    """(fence collection, id) for a lesson's rider, horse and trainer. The trainer's fence serialises two bookings
-    for one trainer, so an approval's overlap check cannot be raced."""
-    subjects = [("riders", doc.get("rider_id")), ("horses", doc.get("horse_id")),
-                ("trainers", doc.get("trainer_id") or doc.get("trainer_user_id"))]
+    """(fence collection, id) for the rider, horse and trainer a lesson uses (a substitute in place of the original,
+    as the overlap read takes them). The trainer's fence serialises two bookings for one trainer, so an approval's
+    overlap check cannot be raced."""
+    subjects = [("riders", doc.get("substitute_rider_id") or doc.get("rider_id")),
+                ("horses", doc.get("substitute_horse_id") or doc.get("horse_id")),
+                ("trainers", doc.get("substitute_trainer_id") or doc.get("trainer_id") or doc.get("trainer_user_id"))]
     return [(collection, subject_id) for collection, subject_id in subjects if subject_id]
 
 
@@ -82,7 +84,7 @@ def window(start_time: Any, duration_min: Any, zone) -> Optional[Dict[str, str]]
 async def lesson_overlaps(db, user: Dict[str, Any], doc: Dict[str, Any], session) -> List[Dict[str, Any]]:
     """The booking's recorded trainer, rider and horse overlaps, read inside the caller's transaction:
     ``[{"subject", "state"}]`` for each of the booking's own subjects that is not clear, with ``"with"`` (the kinds
-    of booking it overlaps: "lesson", "training_session") on a recorded conflict. "unknown" (a time or a day that
+    of booking it overlaps: "lesson", "training_session", "planned_ride") on a recorded conflict. "unknown" (a time or a day that
     cannot be read) is never clear. Names no other rider, trainer or note."""
     from core import schedule_participant_availability as participant_availability
     from core.barn_clock import barn_zone

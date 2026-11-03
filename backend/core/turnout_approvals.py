@@ -113,7 +113,7 @@ async def owner_side_recipients(db, barn_id: str, horse: Dict[str, Any]) -> List
 
 
 async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, title: str, summary: str,
-                  link: Optional[str] = None) -> List[str]:
+                  link: Optional[str] = None, category: str = "turnout") -> List[str]:
     """Write each person's notice (once: the id is per event and person). Returns those whose notice is written."""
     ts = _now()
     written: List[str] = []
@@ -122,7 +122,7 @@ async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, ti
         try:
             from core import in_app_notices  # C47: the one in-app notice writer (call time)
             await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
-                "id": nid, "user_id": uid, "event_id": event_id, "event_type": event_type, "category": "turnout",
+                "id": nid, "user_id": uid, "event_id": event_id, "event_type": event_type, "category": category,
                 "title": title, "summary": summary[:200], "link": link, "occurred_at": ts, "read_at": None,
                 "created_at": ts}}, upsert=True)
             written.append(uid)
@@ -347,6 +347,9 @@ async def _apply_horse_field(db, barn_id: str, horse: Dict[str, Any], field: str
     query: Dict[str, Any] = {"id": horse["id"], "barn_id": barn_id}
     query[field] = base if base is not None else None
     done = await db.horses.update_one(query, {"$set": {field: value, "updated_at": _now()}})
+    if done.matched_count:
+        from core import care_ledger_turnout  # Care: a changed stall or group clears its "Care Ledger had" note
+        await care_ledger_turnout.horse_record_written(db, horse["id"], {**horse, field: base}, {field: value})
     return bool(done.matched_count)
 
 

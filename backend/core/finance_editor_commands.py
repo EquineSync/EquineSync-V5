@@ -216,6 +216,13 @@ def _register_action(router, db, get_current_user, adapter, action, route):
                     and await lesson_reschedule_guard.in_scope(router, user, selected['id']):
                 await lesson_reschedule_guard.check(router, user, selected, parsed.payload.start_time,
                                                     parsed.payload.duration_min or selected.get('duration_min'))
+        if adapter == 'lesson_action' and action == 'substitute':
+            # A refused substitution is a rejected command, never one left pending (core/lesson_substitution_guard.py).
+            from core import lesson_substitution_guard
+            selected = next((row for row in expected.get('lessons', []) if row.get('id') == parsed.target_id), None)
+            # Only for a lesson this user may change: another trainer's lesson is the route's 404, never a refusal.
+            if selected and await lesson_substitution_guard.in_scope(router, user, selected['id']):
+                await lesson_substitution_guard.check(router, user, selected, parsed.payload)
         if adapter == 'lesson_completion' and action == 'complete':
             from core import lesson_coverage_safety as coverage
             selected = next((row for row in expected.get('lessons', []) if row.get('id') == parsed.target_id), None)
@@ -259,7 +266,7 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         # Full sensitive responses are displayed only through the normal
         # authorized read path; the private command receipt holds an ack.
         if not isinstance(result, dict): result = {'ok': True}
-        return {'ok': True, **{k: result[k] for k in ('id', 'status', 'state', 'count', 'generated_count', 'held_count', 'conflict_warnings') if k in result}}
+        return {'ok': True, **{k: result[k] for k in ('id', 'status', 'state', 'count', 'generated_count', 'held_count', 'conflict_warnings', 'overlaps') if k in result}}
     async def reconcile(user, context, claim):
         request_id = claim.get('request_id')
         async def completed(result):

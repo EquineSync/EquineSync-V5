@@ -475,7 +475,9 @@ async def barn_staff_ids(db, barn_id: str, roles: Iterable[str]) -> List[str]:
 async def assigned_trainer_id(db, barn_id: str, horse: Dict[str, Any]) -> Optional[str]:
     """The horse's assigned trainer, if that user exists as a trainer in the
     barn. A stale id on the horse row never routes an alert to nobody."""
-    candidate = horse.get("trainer_user_id") or horse.get("trainer_id")
+    # trainer_id is the current trainer: every writer sets it (the horse page, a trainer move); a legacy
+    # trainer_user_id counts only when no trainer_id is recorded (as core/care_lifecycle, C79).
+    candidate = horse.get("trainer_id") or horse.get("trainer_user_id")
     if not candidate:
         return None
     trainer = await db.users.find_one({"id": candidate, "barn_id": barn_id, "role": "trainer"}, {"_id": 0, "id": 1})

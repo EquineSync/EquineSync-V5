@@ -588,6 +588,7 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
         final_result={"id":grant_row["id"],"status":STATUS_REVOKED} if final and not grant_row.get("grantee_user_id") else None,
     )
     await _remove_from_horse(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
+    await _end_lease_rides(db, grant_row.get("id"), current)
     await audit.record(
         action="leasee_grant.revoked", user=actor, request=request, barn_id=grant_row.get("barn_id"),
         resource_type="horse_access_grant", resource_id=grant_row["id"],
@@ -797,6 +798,23 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
     return activated
 
 
+async def _end_lease_rides(db, lease_id: Optional[str], now: datetime) -> None:
+    """FF-07-R002: the lease's planned rides still to come, and its open show requests and approvals, end with it.
+    Never fails the revoke or the expiry it follows: an error is logged, and a later pass (each step is safe to
+    repeat) finishes the job."""
+    import logging
+    try:
+        from core import planned_rides
+        await planned_rides.end_lease_rides(db, lease_id=lease_id, now=now)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("ending the planned rides of lease %s failed", lease_id, exc_info=True)
+    try:
+        from core import show_approvals
+        await show_approvals.end_lease_approvals(db, lease_id=lease_id, now=now)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("ending the show approvals of lease %s failed", lease_id, exc_info=True)
+
+
 async def run_expiry_pass(db, *, barn_id: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
     """Make expiry durable: active grants past ``ends_at`` become expired and
     leave the horse. Reads already treat them as expired."""
@@ -813,6 +831,7 @@ async def run_expiry_pass(db, *, barn_id: Optional[str] = None, now: Optional[da
         await access_update(db, COLLECTION,
             {"id": row["id"]}, {"$set": {"status": STATUS_EXPIRED, "history": history, "updated_at": iso(current)}})
         await _remove_from_horse(db, row["horse_id"], row.get("grantee_user_id"))
+        await _end_lease_rides(db, row.get("id"), current)
         await audit.record(
             action="leasee_grant.expired", actor_role="system", barn_id=row.get("barn_id"),
             resource_type="horse_access_grant", resource_id=row["id"],

@@ -8,13 +8,15 @@ from pydantic import BaseModel
 
 from core import audit
 from core import care_lifecycle as cl
-from core.horse_scope import horse_read_filter
+from core.horse_scope import fenced_horse_ids, horse_read_filter
 from core.leasee_grants import is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.permissions import require_capability
 from core.tenancy import barn_filter, resolve_barn_id
 
-STAFF = {"admin", "barn_manager", "trainer", "groom", "working_student"}
+# Who reads missed care and stall rest: the barn's staff, and (C75, founder 3 Nov 2026) its owner, who acknowledges
+# misses and manages stall rest.
+STAFF = {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}
 
 
 class AcknowledgeMissIn(BaseModel):
@@ -39,6 +41,11 @@ class EndStallRestIn(BaseModel):
 def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
     router = APIRouter(tags=["care-lifecycle"])
 
+    async def _unfenced(field: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        """FD-27: a barn-wide care read leaves out the horses whose owner removed the reader."""
+        fenced = await fenced_horse_ids(db, user)
+        return {field: {"$nin": fenced}} if fenced else {}
+
     async def _horse_for_reader(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         """Staff in the barn, or the horse's own owner; anyone else 404s."""
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
@@ -54,14 +61,15 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
     async def list_missed_care(include_acknowledged: bool = False, user=Depends(get_current_user)):
         if (user.get("role") or "").strip().lower() not in STAFF:
             raise HTTPException(403, "Staff only")
-        return {"misses": await cl.list_misses(db, resolve_barn_id(user), include_acknowledged=include_acknowledged)}
+        return {"misses": await cl.list_misses(db, resolve_barn_id(user), include_acknowledged=include_acknowledged,
+                                               fenced_horse_ids=await fenced_horse_ids(db, user))}
 
     @router.post(
         "/care/missed/{miss_id}/acknowledge",
         dependencies=[Depends(require_capability("care:acknowledge_miss", get_current_user))],
     )
     async def acknowledge_missed_care(miss_id: str, body: AcknowledgeMissIn, request: Request, user=Depends(get_current_user)):
-        miss = await db.care_misses.find_one(barn_filter(user, {"id": miss_id}), {"_id": 0})
+        miss = await db.care_misses.find_one(barn_filter(user, {"id": miss_id, **await _unfenced("horse_ids", user)}), {"_id": 0})
         if not miss:
             raise HTTPException(404, "Missed-care record not found")
         if miss.get("acknowledged_at"):
@@ -75,8 +83,8 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
 
     @router.post("/care/missed/sweep", dependencies=[Depends(require_capability("care:acknowledge_miss", get_current_user))])
     async def run_sweep_now(user=Depends(get_current_user)):
-        """The loop runs this every fifteen minutes; a manager may run it now."""
-        return {"stamped": await cl.sweep_missed_care(db, tenant_id=tenant_id)}
+        """The loop runs this every fifteen minutes for every barn; barn management may run it now for its own."""
+        return {"stamped": await cl.sweep_missed_care(db, tenant_id=tenant_id, barn_id=resolve_barn_id(user))}
 
     async def _instruction_review(horse, user, source, result, order_id, reason):
         """FF-08-R005: starting or ending stall rest changes what the horse's workers do, so it is a material
@@ -92,7 +100,8 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
     async def list_stall_rest(user=Depends(get_current_user)):
         if (user.get("role") or "").strip().lower() not in STAFF:
             raise HTTPException(403, "Staff only")
-        rows = await db.stall_rest_orders.find(barn_filter(user, {"ended_at": None}), {"_id": 0}).sort("started_at", -1).to_list(500)
+        rows = await db.stall_rest_orders.find(barn_filter(user, {"ended_at": None, **await _unfenced("horse_id", user)}),
+                                               {"_id": 0}).sort("started_at", -1).to_list(500)
         return {"orders": rows}
 
     @router.get("/horses/{horse_id}/stall-rest")

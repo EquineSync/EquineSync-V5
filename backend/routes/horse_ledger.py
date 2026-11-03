@@ -368,7 +368,9 @@ def _build_turnout(horse: Dict[str, Any], profile: Optional[Dict[str, Any]],
     # With C72 on the turnout group and time are the horse record's; the ledger shows them, never stores them.
     from core.care_ledger_turnout import project
     structured = project("turnout", (profile or {}).get("turnout"), horse, show_had, (profile or {}).get("barn_id"))
-    legacy_group = horse.get("turnout_group")
+    # With C72 on the structured group is the horse record's own value, so the legacy line would repeat it.
+    from core.care_ledger_turnout import enabled as c72_on
+    legacy_group = None if c72_on() else horse.get("turnout_group")
     envelope = _legacy_envelope(structured, legacy_group)
     if envelope is None:
         return None
@@ -1094,6 +1096,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 out.add(section.replace("_", " "))
         return out
 
+    @router.post("/horse-ledger/{horse_id}/ledger-had/dismiss")
+    async def dismiss_ledger_had(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user)):
+        """C72 (lead, 3 Nov): barn management dismisses a "Care Ledger had" note, where it is shown (C72 on, at the
+        horse's own barn). A note already gone is a no-op. One audit row, field path only."""
+        from core import care_ledger_turnout  # read when used: harnesses stub core modules
+        if not care_ledger_turnout.enabled():
+            raise HTTPException(404, "Not found")
+        horse = await _load_horse_or_404(horse_id, user)
+        if not barn_scope.is_barn_management(user):
+            raise HTTPException(403, "Barn management dismisses a Care Ledger note.")
+        section, field = str((body or {}).get("section") or ""), str((body or {}).get("field") or "")
+        dismissed = await care_ledger_turnout.dismiss_note(db, horse, section, field)
+        if dismissed:
+            await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="ledger_had_dismissed",
+                              field_paths=[f"{section}.{field}"], sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
+        return {"ok": True, "dismissed": dismissed}
+
     @router.post("/horse-ledger/{horse_id}/care-plan-changes")
     async def create_care_plan_change(horse_id: str, body: Dict[str, Any], request: Request,
                                       user=Depends(get_current_user)):
@@ -1263,7 +1282,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         updates, taken = care_ledger_turnout.split_horse_fields(updates)
         changed_paths = [p for p in changed_paths if p not in care_ledger_turnout.HORSE_FIELDS or not taken]
         existing = None
-        if plan_only or cir.enabled() or care_ledger_turnout.enabled():
+        # The ledger as stored: for a plan-only writer, reviews and C72, and for a turnout or stall section whose
+        # "Care Ledger had" note a whole-section save must keep (C72 on or off).
+        if plan_only or cir.enabled() or care_ledger_turnout.enabled() or {"turnout", "stall_bedding"} & set(updates):
             existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
         horse_changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
         if plan_only:
@@ -1271,6 +1292,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # A section is replaced whole by its editor; a plan-only writer sets just the plan fields it sent, so the
         # rest of the section (written by barn management) stays as it was.
         written = _field_sets(updates, existing) if plan_only else updates
+        if not plan_only and existing:   # C72: a section saved whole keeps its "Care Ledger had" note for unsent fields
+            written = care_ledger_turnout.carry_notes(written, existing, horse_changes)
         # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
         await care_ledger_turnout.gate_save(db, user, horse, existing, cir.profile_after(existing, written), horse_changes)
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -2490,6 +2513,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             .sort("last_seen_at", -1).to_list(cap)
         # 3. recent audit (field_paths only — already that shape)
         audit_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": barn_id}
+        if not barn_scope.is_barn_management(user):   # C72: the "Care Ledger had" note, and its dismissal, are management's
+            audit_q["action"] = {"$ne": "ledger_had_dismissed"}
         if ts_q:
             audit_q["ts"] = ts_q
         audits = await db.horse_ledger_audit.find(audit_q, {"_id": 0}) \

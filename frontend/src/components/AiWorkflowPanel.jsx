@@ -2,7 +2,9 @@ import AiExtractionFailure from "./AiExtractionFailure";
 import InventorySourceObservation from "./InventorySourceObservation";
 import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, activeBarn } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { eligibleBarnContexts } from "./BarnSwitcher";
 import { normalizeStaffDirectory, staffNameById } from "../lib/staffDirectory";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
@@ -11,6 +13,20 @@ import BarnWalkCarePanel from "./BarnWalkCarePanel";
 
 const TYPES = [["care_evidence", "Care instructions — photo, CSV or text"], ["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
 const LANES = { inventory_supply: "Inventory", work_task_repair: "Work ticket" };
+// FF-05-R008: what an official save writes, field by field, with the server's own defaults
+// (core/ai_workflows.py confirm), so the confirmation shows exactly the values that will be saved.
+const blankAs = (value, fallback) => value == null || value === "" ? fallback : String(value);
+const notesText = (notes) => (Array.isArray(notes) ? notes : notes ? [notes] : []).filter(Boolean).join("; ") || "None";
+const confirmRows = (lane, f, staff) => lane === "inventory_supply" ? [
+  ["Name", f.name], ["Category", blankAs(f.category, "uncategorized")], ["Current quantity", blankAs(f.quantity, "Unknown")],
+  ["Unit", blankAs(f.unit, "None")], ["Storage", blankAs(f.storage_location, "Unknown")],
+  ["Horse or barn assignment", blankAs(f.horse_or_barn_assignment, "None")], ["Notes", notesText(f.notes)],
+] : [
+  ["Name", f.name], ["Title", blankAs(f.title, f.name)], ["Type", blankAs(f.category, "repair")], ["Details", blankAs(f.details, f.name)],
+  ["Priority", blankAs(f.priority, "standard")], ["Due date", blankAs(f.due_date, "None")], ["Status", "open"],
+  ["Assigned to", f.assigned_user_id ? `${staffNameById(staff, f.assigned_user_id) || "Selected staff member"}${f.assigned_role ? ` (${String(f.assigned_role).replace(/_/g, " ")})` : ""}` : f.assigned_role ? `Role: ${String(f.assigned_role).replace(/_/g, " ")}` : "Unassigned"],
+  ["Notes", notesText(f.notes)],
+];
 const TERMINAL = new Set(["completed", "partial", "rejected", "cancelled"]);
 const human = (value) => String(value || "Unavailable").replace(/_/g, " ");
 const id = () => `workflow_${globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
@@ -39,6 +55,10 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   // Barn walk notes (B2) only while switched on. A walk or a voice transcript is typed or dictated text, never a file,
   // so young riders' names are withheld before anything is kept.
   const types = barnWalk ? [...TYPES, ["barn_walk", "Barn walk notes"]] : TYPES;
+  const user = useAuth()?.user;
+  const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || "";
+  const facility = eligibleBarnContexts(user).find((context) => context.barn_id === barnId)?.name ||
+    (user?.barn_id === barnId ? user?.barn_name : null) || "the current facility";
   const [workflow, setWorkflow] = useState(null);
   const [title, setTitle] = useState("");
   const [sources, setSources] = useState(() => workflowId ? [] : guidedMigration ? [
@@ -49,7 +69,11 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const [selectedUnitIds, setSelected] = useState([]);
   const [attempts, setAttempts] = useState({});
   const [busy, setBusy] = useState({});
-  const [message, setMessage] = useState("");
+  // Each message carries a sequence number, so the same text set again (a retried receipt check,
+  // a repeated validation) still re-announces and moves focus.
+  const [notice, setNotice] = useState({ text: "", seq: 0 });
+  const message = notice.text;
+  const setMessage = (text) => setNotice((old) => ({ text, seq: old.seq + 1 }));
   const [checked, setChecked] = useState(false);
   const [review, setReview] = useState(null);
   const [locked, setLocked] = useState(false);
@@ -61,6 +85,22 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const busyRef = useRef(new Set());
   const serial = useRef(Promise.resolve());
   const files = useRef({});
+  // FF-38-R014: on a phone the outcome line sits far above the control that caused it, and an
+  // opened or closed confirmation would otherwise leave keyboard focus on the page body.
+  const messageRef = useRef(null);
+  const reviewHeadingRef = useRef(null);
+  const reviewButtonRef = useRef(null);
+  const itemsHeadingRef = useRef(null);
+  const lastPressed = useRef(null);
+  useEffect(() => {
+    // Only while focus is still where the action left it: on the button pressed, on the page body
+    // (that button became disabled), or on this line. A late result never pulls focus from a field
+    // or control the person has moved on to, so it can't close a phone's keyboard mid-entry.
+    const active = document.activeElement;
+    if (!message || !(active == null || active === document.body || active === messageRef.current || active === lastPressed.current)) return;
+    messageRef.current?.focus();
+  }, [notice, message]);
+  useEffect(() => { if (review) reviewHeadingRef.current?.focus(); }, [review]);
   const snapshot = useMemo(() => ({ workflowId: workflowId || null, title, sources, edits, selectedUnitIds, attempts }), [workflowId, title, sources, edits, selectedUnitIds, attempts]);
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
   const clearReview = () => { setReview(null); setChecked(false); };
@@ -270,13 +310,14 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const prepareConfirm = () => {
     const selected = units.filter((unit) => selectedUnitIds.includes(unit.id));
     if (!selected.length || selected.length > 25 || selected.some((unit) => !unit.capabilities?.can_confirm || changed(unit) || !LANES[unit.lane] || !assignmentReady(unit)) || pendingConfirmation || selected.some(unitPending)) return;
-    setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id) }));
+    setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id),
+      facility, rows: selected.map((unit) => ({ lane: unit.lane, values: confirmRows(unit.lane, unit.fields || {}, staff) })) }));
   };
   if (locked) return <p role="status">This private workflow is locked. Sign in and reopen it in the authorized facility.</p>;
-  return <div className="mt-4 space-y-4" aria-label="Workflow editor">
+  return <div className="mt-4 space-y-4" aria-label="Workflow editor" onClickCapture={(event) => { lastPressed.current = event.target.closest?.("button") || null; }}>
     <RecoveryStatus recovery={recovery} />
     <div className="flex gap-2 flex-wrap"><button className={button} onClick={() => recovery.guardLeave(onBack)}>Back to workflows</button>{workflowId && <button className={button} onClick={load}>Refresh workflow</button>}</div>
-    {message && <p role="status">{message}</p>}
+    <p ref={messageRef} role="status" tabIndex={-1} className={message ? undefined : "sr-only"}><span key={notice.seq}>{message}</span></p>
     {Object.entries(attempts).map(([slot, entry]) => <section key={slot} className="border rounded p-3" aria-label={`Pending ${human(entry.action)} request`}>
       <p>{human(entry.action)} request retained. Check its recorded outcome before any replacement.</p>
       <button className={button} disabled={busy[`check:${slot}`]} onClick={() => check(slot, entry)}>Check {human(entry.action)} receipt</button>
@@ -325,7 +366,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         {source.source_type === "barn_walk" && source.job?.id && ["draft_ready", "draft_needs_manual_review"].includes(source.job.status) && <BarnWalkCarePanel jobId={source.job.id} />}
         {source.job && <details><summary>Private source result</summary><pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(source.job.draft_result || {}, null, 2)}</pre></details>}
       </section>; })}
-      <h4 className="font-semibold">Review individual items</h4>
+      <h4 ref={itemsHeadingRef} tabIndex={-1} className="font-semibold">Review individual items</h4>
       {!units.length && <p>No candidate items are available yet. Source failures remain visible above.</p>}
       {units.map((unit) => { const fields = fieldsFor(unit); const permitted = Boolean(LANES[unit.lane]); const editable = unit.capabilities?.can_review && permitted && !unitPending(unit); const receiptId = unit.receipt?.saved_record?.id || unit.receipt?.existing_record_id; return <section key={unit.id} aria-label={`Item ${unit.fields?.name || unit.id}`} className="border rounded p-3 space-y-2">
         <h5 className="font-semibold">{unit.fields?.name || unit.receipt?.saved_record?.name || (unit.source_removed ? "Removed source" : "Unnamed candidate")}</h5><p>{LANES[unit.lane] || "Unsupported destination — manual review required"} · {human(unit.state)}</p>
@@ -364,13 +405,18 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         {unit.receipt && <div><p>{unit.state === "duplicate_skipped" ? "Existing record retained; no new record created." : "Saved outcome recorded."}</p>{receiptId && <a href={`#ai-official-record-${encodeURIComponent(receiptId)}`}>View recorded {unit.fields?.name || "item"}</a>}</div>}
         {unit.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || Boolean(attempts[`cancel_unit:${unit.id}`])} onClick={() => command("cancel", { sources: [], units: [{ unit_id: unit.id, expected_unit_version: unit.version }] }, `cancel_unit:${unit.id}`)}>Cancel remaining {unit.fields?.name || "item"}</button>}
       </section>; })}
-      <button className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review selected items</button>
+      <button ref={reviewButtonRef} className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review selected items</button>
       {review && <section role="region" aria-label="Confirm selected items" className="border rounded p-4">
-        <h4>Save only these reviewed items</h4><ul>{review.names.map((name, index) => <li key={review.items[index].unit_id}>{name}</li>)}</ul>
+        <h4 ref={reviewHeadingRef} tabIndex={-1}>Save only these reviewed items</h4><ul className="space-y-3">{review.names.map((name, index) => <li key={review.items[index].unit_id} className="border-t pt-2">
+          <p className="font-semibold">{name}</p>
+          <p>Saves as: {review.rows[index].lane === "inventory_supply" ? "an inventory record" : "a work ticket"} in {review.facility}</p>
+          <dl className="grid grid-cols-1 sm:grid-cols-[auto,minmax(0,1fr)] gap-x-3 text-sm">{review.rows[index].values.map(([label, value]) => <React.Fragment key={label}><dt className="font-medium">{label}</dt><dd className="mb-1 sm:mb-0 [overflow-wrap:anywhere]">{value}</dd></React.Fragment>)}</dl>
+        </li>)}</ul>
+        <p>If a matching record already exists, nothing new is saved for that item and its outcome names the existing record.</p>
         <p>Items are applied independently. If one fails, earlier completed records remain; later items are not automatically retried.</p>
         <label><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} /> I reviewed these exact items and their destinations in the current facility.</label>
         <button className="btn-primary" disabled={!checked || pendingConfirmation || !recovery.ready} onClick={() => command("confirm", { items: review.items }, "confirm")}>Confirm selected official saves</button>
-        <button className={button} onClick={clearReview}>Keep reviewing</button>
+        <button className={button} onClick={() => { clearReview(); (reviewButtonRef.current?.disabled ? itemsHeadingRef : reviewButtonRef).current?.focus(); }}>Keep reviewing</button>
       </section>}
     </>}
   </div>;

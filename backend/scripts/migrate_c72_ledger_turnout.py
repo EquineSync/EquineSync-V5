@@ -43,25 +43,63 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(ROOT / ".env")
 
 STAGING_DB = "equinesync_gate_d_app_development"   # the staging API's database (scripts/apg_staging_operator_verify)
-# The production API's database. Not pinned yet: production is refused until it is, from the production service's
-# DB_NAME, in the PR that schedules the production run (the founder approves that run).
-PRODUCTION_DB: Optional[str] = None
+# The production API's database (lead, 3 Nov 2026). The production run itself waits for the founder's approval.
+PRODUCTION_DB = "equinesync_production"
+
+
+SRV = "srv:"   # a DNS seed list's host, judged by its name alone (never looked up here)
+# The production cluster's host prefix: the same check the read-only production scripts make (for a seed list, the
+# seed list's name). Any other host with the production database name is a copy, never the production run's target.
+PRODUCTION_HOST_PREFIX = "esproduction."
+
+
+def _loopback_address(text: str) -> bool:
+    import ipaddress
+    if "%" in text:   # a zone id names an interface on this machine (fe80::1%lo0)
+        return True
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified or address.is_link_local or \
+        bool(getattr(address, "ipv4_mapped", None) and (address.ipv4_mapped.is_loopback or address.ipv4_mapped.is_unspecified))
 
 
 def _loopback(host: str) -> bool:
-    import ipaddress
-    if host.lower() in ("localhost", "localhost.localdomain") or host.lower().endswith(".localhost"):
+    """A host on this machine: a socket path, a localhost name, a loopback or unspecified address, or (not for a
+    seed list) a name that resolves to one. A local restore of a production backup keeps its database name, so the
+    name alone never decides."""
+    srv = host.startswith(SRV)
+    name = host[len(SRV):] if srv else host
+    name = name.strip().strip("[]").rstrip(".").lower()
+    if not name or name.startswith("/") or name.endswith(".sock"):
         return True
-    try:
-        address = ipaddress.ip_address(host.strip("[]"))
-    except ValueError:
+    if name in ("localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback") or name.endswith(".localhost"):
+        return True
+    if _loopback_address(name):
+        return True
+    if srv:
         return False
-    return address.is_loopback or address.is_unspecified
+    import socket
+    try:
+        resolved = socket.getaddrinfo(name, None)
+    except (OSError, UnicodeError):
+        return False   # unresolvable here: it cannot be reached either, and the run stops at its connection
+    return any(_loopback_address(info[4][0]) for info in resolved)
+
+
+def _production_cluster(host: str) -> bool:
+    name = host[len(SRV):] if host.startswith(SRV) else host
+    name = name.strip().strip("[]").rstrip(".").lower()
+    return name.startswith(PRODUCTION_HOST_PREFIX) and len(name) > len(PRODUCTION_HOST_PREFIX)
 
 
 def _hosts(url: str) -> Optional[set]:
-    if url.startswith("mongodb+srv://"):   # a DNS seed list: never a loopback MongoDB, and not looked up here
-        return {"(srv)"}
+    if url.startswith("mongodb+srv://"):
+        rest = url[len("mongodb+srv://"):]
+        host = rest.split("/", 1)[0].split("?", 1)[0].rsplit("@", 1)[-1]
+        host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host   # a port, which a seed list never has
+        return {SRV + host} if host else None
     from pymongo.uri_parser import parse_uri
     try:
         return {h for h, _ in parse_uri(url)["nodelist"]}
@@ -85,11 +123,10 @@ def refusal(environment: str, database: str, env: Mapping[str, str]) -> Optional
         return f"{environment} runs never use a loopback MongoDB"
     if environment == "staging" and connected != STAGING_DB:
         return "DB_NAME is not the staging database"
-    if environment == "production":
-        if not PRODUCTION_DB:
-            return "the production database is not pinned in this script yet"
-        if connected != PRODUCTION_DB:
-            return "DB_NAME is not the production database"
+    if environment == "production" and connected != PRODUCTION_DB:
+        return "DB_NAME is not the production database"
+    if environment == "production" and not all(_production_cluster(h) for h in hosts):
+        return "production runs only on the production cluster"
     return None
 
 
