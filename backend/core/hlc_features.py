@@ -21,6 +21,8 @@ TRANSFER_GRANT_REVIEW = "transfer_grant_review"
 PASSPORT_PROJECTION = "passport_projection"
 # FF-07-R002: a lease starts when its agreement is signed (core/leasee_grants.py), not when it is granted.
 LEASE_AGREEMENT_ACTIVATION = "lease_agreement_activation"
+# FF-07-R002 slice R: a lessee's planned rides on a leased horse (core/planned_rides.py).
+PLANNED_RIDES = "planned_rides"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

@@ -36,9 +36,11 @@ SUBJECTS = ("trainer", "horse", "rider")
 ROW_LIMIT = 500
 _ISO_DAY = r"^\d{4}-\d{2}-\d{2}"
 # Collection -> the field holding its recorded time.
-TIME_FIELD = {"lessons": "start_time", "training": "date"}
+TIME_FIELD = {"lessons": "start_time", "training": "date", "planned_rides": "start_time"}
 # Collection -> the kind of booking it is, named in an explained conflict ("with"; core/schedule_fences.py).
-KIND = {"lessons": "lesson", "training": "training_session"}
+KIND = {"lessons": "lesson", "training": "training_session", "planned_rides": "planned_ride"}
+# Bookings with a start and a length, read as an exact window (a lessee's planned ride, FF-07-R002 slice R, is one).
+WINDOWED = ("lessons", "planned_rides")
 _ROW_FIELDS = ("id", "start_time", "date", "duration_min", "status", "cancelled", "completed", "updated_at",
                "trainer_id", "trainer_user_id", "horse_id", "rider_id",
                "substitute_trainer_id", "substitute_horse_id", "substitute_rider_id")
@@ -88,7 +90,7 @@ def _row_time(collection: str, row: Dict[str, Any], zone: ZoneInfo) -> Dict[str,
     start = _aware(value)
     if start is not None:
         local_day = start.astimezone(zone).date()
-        if collection != "lessons":
+        if collection not in WINDOWED:
             return {"day": local_day, "day_exact": True}
         minutes = row.get("duration_min", 60)
         if type(minutes) is not int or not 1 <= minutes <= 480:

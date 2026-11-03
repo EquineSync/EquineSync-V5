@@ -79,6 +79,7 @@ from routes.onboarding import build_router as build_onboarding_router, ONBOARDIN
 from routes.care import build_router as build_care_router
 from routes.horses import build_router as build_horses_router
 from routes.leasee_grants import build_router as build_leasee_grants_router
+from routes.planned_rides import build_router as build_planned_rides_router
 from routes.horse_ledger_grants import build_router as build_horse_ledger_grants_router
 from routes.operations import build_router as build_operations_router
 from routes.sync_conflicts import build_router as build_sync_conflicts_router
@@ -773,6 +774,11 @@ api_router.include_router(build_care_capabilities_router(
 # owner, the assigned trainer, or a barn admin/manager grants; the owner keeps
 # oversight and may revoke any grant; every write carries audit history.
 api_router.include_router(build_leasee_grants_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+# FF-07-R002 slice R: a lessee's planned rides (dormant: HLC_FEATURES=planned_rides).
+api_router.include_router(build_planned_rides_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
