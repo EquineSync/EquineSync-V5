@@ -52,8 +52,35 @@ With the switch on, a new lessee grant awaits its agreement:
   - Confirming marks the agreement in effect (`core/leasee_grants.mark_agreement_in_effect`). The lease starts at once if the lessee has an account, otherwise when they join.
   - The write is compare-and-set on the awaiting state: a repeated confirm changes nothing, and a lease revoked meanwhile is never started.
   - The grant records `agreement` (`kind`, `in_effect_at`, the copy's id, who marked it). The owner, the lessee and management read the copy through a 15-minute signed link (`GET …/signed-copy`).
-- **DocuSign.** Activation from a completed envelope is the next slice. It needs a lease document type on the FF-30 send path behind `docusign_send`.
+- **DocuSign.** `lease_agreement` is a DocuSign document type (founder row D1), required of no one by role or workflow.
+  - Barn management creates a signature request from a lease template and names the lease it is for (`leasee_grant_id` on `POST /document-signatures/requests`).
+  - The link is accepted only for a lease in this barn that awaits its agreement, signed by that lease's own lessee (an account is needed to sign).
+  - When the Connect webhook reports the envelope completed, the lease starts (`core/lease_agreements.start_from_signed_request`): `agreement = {kind: "docusign", request_id}`, audited, the lessee notified.
+  - Repeated events change nothing, a lease revoked meanwhile is never started, and other documents never touch a lease.
+  - Sending stays behind `docusign_send`.
 - **Switch off.** Grants start exactly as before.
+
+## Each lease's own terms (FF-07-R002 slice B, founder 3 Nov 2026)
+
+Every lease is different. The owner, or whoever may revoke the grant, sets the lease's own terms (`core/lease_terms.py`, `PUT /horses/{id}/leasee-grants/{gid}/lease-terms`) while the lease awaits its signed agreement. They are checked field by field and versioned. The lessee accepts them by signing the agreement: the version signed is recorded on `agreement`, and from then on the terms are fixed (a change is a new lease and a new agreement).
+
+- **Rights.**
+  - Riding: none, unlimited, or a number of rides in any 7 days.
+  - Lessons; compete-and-haul; visiting at will; no sub-leasing.
+  - Who else may ride while the lease runs: the owner, the barn's trainer, lesson students, or named people.
+- **Requirements.**
+  - Costs the lessee pays, by category (board, care, training), or full care (all of them).
+  - A lease fee to the owner; a minimum training level, with the option that the trainer confirms sessions to the owner.
+  - Ride notice in hours; rider restrictions; an exercise minimum; incident reporting in hours; off-property rules.
+  - Deposit; equipment; ending terms; whether the lessee may bring their own trainer, vet or farrier; the owner's custom items; a note.
+  - Money is recorded only. Who is invoiced and how waits for Finance's review.
+- **Owner notices.**
+  - Care decisions and issues always reach the owner.
+  - A show organizer receives the owner's name and contact only with the owner's own recorded agreement (`show_disclosure`). Without it, competing needs the owner's approval for each show.
+- **`permits(db, horse_id, person_user_id, use)`.** This is the read other features ask (use: ride, lesson, training_ride, compete, visit).
+  - A lessee is answered from their own lease's rights.
+  - Anyone else who would ride must be allowed by every lease in effect.
+  - A horse with no such lease in effect is not restricted.
 
 ## In the app
 

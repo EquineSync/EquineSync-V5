@@ -16,7 +16,7 @@ Founder rows:
 
 * D1: boarding agreements, lease agreements, liability waivers and releases,
   and training and lesson contracts go to DocuSign; anything else stays an
-  in-app acknowledgement (``SEND_TYPES``; lease has no document type yet).
+  in-app acknowledgement (``SEND_TYPES``; the lease is ``lease_agreement``, FF-07-R002).
 * D3: for a minor, any one verified guardian signs and the minor never does.
   The guardian must hold a current guardian link, checked at send through the
   same guardian guard as every other document action; an account link never
@@ -62,6 +62,7 @@ SEND_TYPES = frozenset({
     "minor_participant_liability_waiver",
     "lesson_program_agreement",
     "trainer_service_provider_agreement",
+    "lease_agreement",
 })
 FACILITY_COUNTERSIGNER_ROLES = frozenset({"admin", "barn_manager", "barn_owner"})
 

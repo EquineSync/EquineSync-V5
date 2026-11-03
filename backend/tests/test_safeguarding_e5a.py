@@ -345,19 +345,43 @@ def test_a_made_up_name_and_a_withheld_guardian_leave_the_same_claim_receipt_ret
         body = {"subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_kid", "student_profile_id": "stu_kid",
                 "participant_user_ids": ["e5_kid", "e5_parent"] + ([extra] if extra else []), "guardian_user_ids": ["e5_parent"],
                 "visibility": "owner_visible", "request_id": request_id}
-        before = db.audit_log.count_documents({"action": "minor_communication.no_eligible_recipient"})
         first = client.post("/api/messages", headers=admin, json=body)
         retry = client.post("/api/messages", headers=admin, json=body)
         receipt = client.get(f"/api/messages/send-receipts/{request_id}", headers=admin)
-        rows = list(db.audit_log.find({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0, "metadata": 1}))[before:]
-        return (first.status_code, first.content, retry.status_code, retry.content, receipt.status_code, receipt.content,
-                [r["metadata"] for r in rows])
+        return (first.status_code, first.content, retry.status_code, retry.content, receipt.status_code, receipt.content)
     made_up = attempt("send-made-up-0001", "made-up-id")
     _open_report_about_pat(client, "stu_kid")
     withheld = attempt("send-withheld-0001")
     assert made_up[0] == 422
     assert made_up == withheld, (made_up, withheld)
-    assert made_up[-1] == [{"submitted_to_user_id": "e5_kid", "student_profile_ids": ["stu_kid"]}]   # one row, same metadata
+    # Every refusal row, read once after both sends (a count taken between sends can miss a late audit write):
+    # exactly one per cause, identical, and no second one from either retry.
+    rows = [r["metadata"] for r in db.audit_log.find({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0, "metadata": 1})]
+    assert rows == [{"submitted_to_user_id": "e5_kid", "student_profile_ids": ["stu_kid"]}] * 2, rows
+
+
+def test_a_kid_named_only_as_a_recipient_gives_identical_refusal_rows_for_a_made_up_and_a_withheld_name(client, isolated_app_database):
+    """Lead review (#971 follow-up): with no student_profile_id in the message, the refusal row must not gain the
+    minor the rules resolved (stu_kid) for one cause and not the other; a made-up id and a withheld guardian write the
+    same row and give the same answer."""
+    db = isolated_app_database
+    _seed(db); _kid_with_one_guardian(db, client)
+    admin = _headers("e5_admin", "admin")
+
+    def refused(extra=None):
+        return client.post("/api/messages", headers=admin, json={
+            "subject": "Pickup", "body": "Collect at 5", "to_user_id": "e5_kid",
+            "participant_user_ids": ["e5_kid", "e5_parent"] + ([extra] if extra else []), "guardian_user_ids": ["e5_parent"],
+            "visibility": "owner_visible"})
+    made_up = refused("made-up-id")
+    _open_report_about_pat(client, "stu_kid")
+    withheld = refused()
+    assert made_up.status_code == withheld.status_code == 422 and made_up.content == withheld.content
+    rows = [{k: v for k, v in row.items() if k in ("resource_type", "resource_id", "outcome", "status_code", "metadata")}
+            for row in db.audit_log.find({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0})]
+    expected = {"resource_type": "student_profile", "resource_id": None, "outcome": "denied", "status_code": 422,
+                "metadata": {"submitted_to_user_id": "e5_kid", "student_profile_ids": []}}
+    assert rows == [expected, expected], rows      # one row per refusal, identical whatever the cause
 
 
 @pytest.fixture(autouse=True)

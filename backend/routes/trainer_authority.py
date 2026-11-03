@@ -30,7 +30,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get(f"{root}/capabilities")
     async def capabilities(user=Depends(get_current_user)):
         on = ta.enabled()
-        return {"enabled": on, "kinds": [{"kind": k, "label": v} for k, v in ta.KINDS.items()] if on else []}
+        from core import turnout_approvals
+        return {"enabled": on, "kinds": [{"kind": k, "label": v} for k, v in ta.KINDS.items()] if on else [],
+                "turnout_requests": turnout_approvals.enabled()}
 
     @router.get(f"{root}/horses/{{horse_id}}/grants")
     async def list_grants(horse_id: str, user=Depends(get_current_user)):
@@ -81,6 +83,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def turnout_requests(horse_id: str, user=Depends(get_current_user)):
         _require_approvals()
         return {"requests": await tap.list_for_horse(db, resolve_barn_id(user), user, horse_id)}
+
+    @router.get(f"{root}/horses/{{horse_id}}/turnout")
+    async def horse_turnout(horse_id: str, user=Depends(get_current_user)):
+        _require_approvals()
+        return await tap.horse_panel(db, resolve_barn_id(user), user, horse_id)
+
+    @router.get(f"{root}/turnout-requests")
+    async def turnout_inbox(user=Depends(get_current_user)):
+        _require_approvals()
+        return await tap.inbox(db, resolve_barn_id(user), user)
 
     @router.post(f"{root}/horses/{{horse_id}}/turnout-requests")
     async def request_turnout(horse_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
