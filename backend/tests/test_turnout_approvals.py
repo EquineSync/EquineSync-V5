@@ -676,3 +676,13 @@ def test_c73_the_limit_bounds_horses_looked_at(client, db, on):
     db.horses.insert_many([{"id": f"h_n{i}", "barn_id": BARN, "name": f"N{i}"} for i in range(3)])  # no one to tell
     out = _sweep(db, limit=2)
     assert out["told"] + out["no_owner"] == 2
+
+
+def test_c73_failing_horses_cannot_starve_the_rest(client, db, on):
+    db.horses.insert_many([{"id": f"h_0bad{i}", "barn_id": BARN, "name": "Bad", "owner_id": {"odd": i}} for i in range(3)]
+                          + [{"id": "h_zed", "barn_id": BARN, "name": "Zed", "owner_id": "owner_o"}])
+    for _ in range(3):                                                                  # each bad horse costs one look,
+        _sweep(db, limit=2)                                                             # then waits behind the rest
+    assert notices(db, "owner_o", "turnout.facility_authority_default") == 2              # Ace and Zed
+    assert _sweep(db, limit=2)["failed"] == 2                                           # still retried, last
+    assert db.facility_care_authority_notices.count_documents({"failed_at": {"$exists": True}}) == 3

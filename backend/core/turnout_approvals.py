@@ -582,7 +582,7 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
     told too; those already told are not. Each horse is looked at again C73_RECHECK_HOURS after it was last looked
     at (who speaks for a horse can change through its owner records, account links and guardians, not only its own
     fields), so the hourly sweep stays light and a new person is told within a day. A notice that could not be
-    written is retried next sweep. Never told: a horse whose owner side has chosen (a recorded choice), an
+    written is retried next sweep, after every other due horse (so failing horses cannot starve the rest). Never told: a horse whose owner side has chosen (a recorded choice), an
     archived or merged horse. A horse with no one to tell is simply passed over until someone is linked. The marker
     records who was told; the notice's id is per person, so a retry or a second worker never repeats it. One bad
     horse record is counted as failed and the sweep goes on. No-op unless the switches are on and the default is
@@ -598,13 +598,22 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
     cursor = db.horses.find({"archived_at": {"$exists": False}, "lifecycle_state": {"$ne": "merged"}}, fields).sort("_id", 1)
 
     looked = 0
+    deferred: List[Dict[str, Any]] = []  # horses that failed last time: looked at after every other due horse
 
-    async def run(horses: List[Dict[str, Any]]) -> bool:
+    async def failed(key) -> None:
+        counts["failed"] += 1
+        try:
+            await db[C73_NOTICES].update_one({"barn_id": key[0], "horse_id": key[1]}, {"$set": {"failed_at": _now()}},
+                                             upsert=True)
+        except Exception:
+            pass
+
+    async def run(horses: List[Dict[str, Any]], retrying: bool = False) -> bool:
         nonlocal looked
         keys = [{"barn_id": h.get("barn_id"), "horse_id": h.get("id")} for h in horses]
         chosen = {(r["barn_id"], r["horse_id"]) async for r in db[AUTHORITY].find({"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1})}
         told = {(r["barn_id"], r["horse_id"]): r async for r in db[C73_NOTICES].find(
-            {"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1, "told_user_ids": 1, "checked_at": 1})}
+            {"$or": keys}, {"_id": 0, "barn_id": 1, "horse_id": 1, "told_user_ids": 1, "checked_at": 1, "failed_at": 1})}
         for horse in horses:
             key = (horse.get("barn_id"), horse.get("id"))
             if not all(key) or key in chosen:
@@ -612,9 +621,13 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
             marker = told.get(key) or {}
             if str(marker.get("checked_at") or "") > recheck_after:
                 continue  # looked at recently
-            looked += 1  # every horse looked at counts toward the limit, so a day's rechecks spread over sweeps
-            if looked > limit:
+            if marker.get("failed_at") and not retrying:
+                deferred.append(horse)  # failed last time: after the rest, so failures cannot starve them
+                continue
+            # The limit bounds the horses looked at (a day's rechecks spread over sweeps), failures included.
+            if looked >= limit:
                 return False
+            looked += 1
             try:
                 people = await owner_side_recipients(db, key[0], horse)
                 new = [p for p in people if p not in set(marker.get("told_user_ids") or [])]
@@ -622,7 +635,7 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
                     counts["no_owner"] += 1
                 if not new:  # no one to tell yet, or all told: look again after C73_RECHECK_HOURS
                     await db[C73_NOTICES].update_one({"barn_id": key[0], "horse_id": key[1]},
-                                                     {"$set": {"checked_at": _now()}}, upsert=True)
+                                                     {"$set": {"checked_at": _now()}, "$unset": {"failed_at": ""}}, upsert=True)
                     continue
                 name = horse.get("name") or "your horse"
                 reached = await _notify(db, new, event_id=f"c73:{key[1]}", event_type="turnout.facility_authority_default",
@@ -630,17 +643,18 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
                                         summary=("Until you choose, the barn can change this horse's turnout time (day or "
                                                  "night) without asking you first, and tells you each time. You can change "
                                                  "this on the horse's page."))
-                if len(reached) < len(new):  # a notice not written: that person is tried again next sweep
-                    counts["failed"] += 1
+                whole = len(reached) == len(new)
                 await db[C73_NOTICES].update_one({"barn_id": key[0], "horse_id": key[1]}, {
                     "$addToSet": {"told_user_ids": {"$each": reached}},
-                    "$set": {"told_at": _now(), **({"checked_at": _now()} if len(reached) == len(new) else {})}},
-                    upsert=True)
+                    "$set": {"told_at": _now(), **({"checked_at": _now()} if whole else {})},
+                    **({"$unset": {"failed_at": ""}} if whole else {})}, upsert=True)
+                if not whole:  # a notice not written: that person is tried again next sweep
+                    await failed(key)
                 if not reached:
                     continue
             except Exception:  # one bad record must not stop every later horse, every hour
                 logger.exception("C73 notice failed for horse %s", key[1])
-                counts["failed"] += 1
+                await failed(key)
                 continue
             counts["told"] += 1
         return True
@@ -652,6 +666,9 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
             if not await run(batch):
                 return counts
             batch = []
-    if batch:
-        await run(batch)
+    if batch and not await run(batch):
+        return counts
+    for i in range(0, len(deferred), 200):
+        if not await run(deferred[i:i + 200], retrying=True):
+            break
     return counts
