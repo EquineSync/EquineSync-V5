@@ -31,7 +31,8 @@ def _run(event):
     return asyncio.run(go())
 
 
-@pytest.mark.parametrize("missing", [{}, {"barn_id": None, "tenant_id": ""}], ids=["absent", "blank"])
+@pytest.mark.parametrize("missing", [{}, {"barn_id": None, "tenant_id": ""}, {"barn_id": None, "tenant_id": "default"}],
+                         ids=["absent", "blank", "default_tenant"])
 def test_no_barn_or_tenant_tells_nobody_and_is_counted(missing, caplog):
     before = notifications._no_barn_events
     with caplog.at_level(logging.WARNING, logger="notifications"):

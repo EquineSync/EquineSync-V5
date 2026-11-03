@@ -662,7 +662,9 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
       the hold gets no pending send.
     """
     actor = event.get("actor_user_id")
-    barn_id = event.get("barn_id") or event.get("tenant_id")
+    # task_engine.DEFAULT_TENANT_ID ("default") is stamped on every writer's events; it isn't a barn.
+    tenant = event.get("tenant_id")
+    barn_id = event.get("barn_id") or (tenant if tenant != "default" else None)
     from core import owner_update_email as oue
     if event.get("event_type") == oue.EVENT_TYPE:
         # FF-29-R009: an owner update names its audience (who reads it in the
