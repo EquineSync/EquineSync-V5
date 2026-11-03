@@ -1,6 +1,6 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { GroupVisitsList, GroupVisitDetail, OwnerGroupVisit, timingText } from "./CareGroupVisits";
 import { withGroupVisits, GROUP_VISITS_ITEM, OWNER_GROUP_VISITS_ITEM } from "../components/Sidebar";
 import { groupVisitsAvailable, resetGroupVisitsAvailable } from "../lib/groupVisitsCapability";
@@ -29,7 +29,7 @@ const renderAt = (entry) => render(
   <MemoryRouter initialEntries={[entry]}>
     <Routes>
       <Route path="/care/group-visits" element={<><GroupVisitsList /><Where /></>} />
-      <Route path="/care/group-visits/:gid" element={<><GroupVisitDetail /><Where /></>} />
+      <Route path="/care/group-visits/:gid" element={<><GroupVisitDetail /><Where /><Link to="/care/group-visits/cgv_2">next</Link></>} />
       <Route path="/owner/group-visits" element={<><GroupVisitsList /><Where /></>} />
       <Route path="/owner/group-visits/:gid" element={<><OwnerGroupVisit /><Where /></>} />
     </Routes>
@@ -82,9 +82,10 @@ test("the roster shows what the server says about each horse, and sending report
   api.put.mockResolvedValue({ data: { group_visit: group({ roster }) } });
   renderAt("/care/group-visits/cgv_1");
   expect(await screen.findByTestId("group-visit-noaccess-h4")).toHaveTextContent("no access");
-  expect(screen.getByTestId("group-visit-late-h2")).toHaveTextContent("review");
+  expect(screen.getByTestId("group-visit-late-h2")).toHaveTextContent("include or decline");
   fireEvent.click(screen.getByTestId("group-visit-check-h2"));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/care/group-visits/cgv_1/roster/h2", { checked: true }));
+  await waitFor(() => expect(screen.getByTestId("group-visit-send")).not.toBeDisabled());   // one action at a time
   fireEvent.click(screen.getByTestId("group-visit-send"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/care/group-visits/cgv_1/send",
     expect.objectContaining({ respond_by: expect.stringMatching(/Z$/) })));
@@ -120,21 +121,109 @@ test("opening sign-up reports how many people were told", async () => {
   expect(api.post).toHaveBeenCalledWith("/care/group-visits/cgv_1/open-sign-up");
 });
 
-test("the owner sees only their rows and signs up a horse not yet on the visit", async () => {
+test("the owner sees only their rows and signs up a horse the server says is theirs to sign up", async () => {
   mockUser = { id: "owner-1", role: "horse_owner", barn_id: "barn-b" };
   api.get.mockImplementation((url) => (url === "/horses"
-    ? Promise.resolve({ data: [{ id: "h1", name: "Bella" }, { id: "h7", name: "Pip" }] })
-    : Promise.resolve({ data: group({ roster: [{ horse_id: "h1", checked: true, need: null, late: false,
-      review: null, on_request: false, provider_access: false }] }) })));
+    ? Promise.resolve({ data: [{ id: "h-other", name: "Someone else's", member_view: true }] })   // never used
+    : Promise.resolve({ data: group({ sign_up_horses: [{ horse_id: "h7", name: "Pip" }],
+      roster: [{ horse_id: "h1", horse_name: "Bella", checked: true, need: null, late: false,
+        review: null, on_request: false, provider_access: false }] }) })));
   api.post.mockResolvedValue({ data: { group_visit: group(), late: true } });
   renderAt("/owner/group-visits/cgv_1");
   expect(await screen.findByTestId("owner-group-visit-noaccess-h1")).toBeInTheDocument();
+  expect(screen.getByTestId("owner-group-visit-horse-h1")).toHaveTextContent("Bella");
   const choose = screen.getByTestId("owner-group-visit-choose");
-  expect(screen.queryByRole("option", { name: "Bella" })).toBeNull();   // already on the visit
+  expect(screen.queryByRole("option", { name: "Someone else's" })).toBeNull();
+  expect(api.get).not.toHaveBeenCalledWith("/horses");
   fireEvent.change(choose, { target: { value: "h7" } });
   fireEvent.click(screen.getByTestId("owner-group-visit-sign-up"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/care/group-visits/cgv_1/sign-up/h7", { need: null }));
   expect(await screen.findByRole("status")).toHaveTextContent("after the deadline");
+});
+
+test("management following an owner link reads the group on its own page", async () => {
+  api.get.mockImplementation((url) => (url === "/horses" ? Promise.resolve({ data: [] }) : Promise.resolve({ data: group() })));
+  renderAt("/owner/group-visits/cgv_1");
+  await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/care/group-visits/cgv_1"));
+  expect(await screen.findByTestId("group-visit-page")).toBeInTheDocument();
+});
+
+test("owner lines say what reached the provider, and a declined request is said plainly", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner", barn_id: "barn-b" };
+  api.get.mockResolvedValue({ data: group({ status: "sent", request_closed: "declined", roster: [
+    { horse_id: "h1", horse_name: "Bella", checked: true, on_request: true },
+    { horse_id: "h2", horse_name: "Comet", checked: true, on_request: false }] }) });
+  renderAt("/owner/group-visits/cgv_1");
+  expect(await screen.findByTestId("owner-group-visit-line-h1")).toHaveTextContent("declined");
+  expect(screen.getByTestId("owner-group-visit-line-h2")).toHaveTextContent("not sent to the provider yet");
+  expect(screen.queryByTestId("owner-group-visit-choose")).toBeNull();
+});
+
+test("a late sign-up is declined in one step, and a double click sends once", async () => {
+  let resolveSend;
+  api.get.mockImplementation((url) => (url === "/horses" ? Promise.resolve({ data: [{ id: "h2", name: "Comet" }] })
+    : Promise.resolve({ data: group({ roster: [{ horse_id: "h2", checked: false, late: true, review: null }] }) })));
+  api.put.mockResolvedValue({ data: {} });
+  api.post.mockImplementation(() => new Promise((res) => { resolveSend = res; }));
+  renderAt("/care/group-visits/cgv_1");
+  fireEvent.click(await screen.findByTestId("group-visit-decline-h2"));
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/care/group-visits/cgv_1/roster/h2", { checked: false }));
+  await waitFor(() => expect(screen.getByTestId("group-visit-send")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("group-visit-send"));
+  fireEvent.click(screen.getByTestId("group-visit-send"));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  resolveSend({ data: { not_sent: [] } });
+  expect(await screen.findByRole("status")).toHaveTextContent("Sent to the provider");
+});
+
+test("cancelling asks once more before it withdraws the request", async () => {
+  api.get.mockImplementation((url) => (url === "/horses" ? Promise.resolve({ data: [] })
+    : Promise.resolve({ data: group({ status: "sent", request: { id: "pvr_1", status: "open" } }) })));
+  api.post.mockResolvedValue({ data: {} });
+  renderAt("/care/group-visits/cgv_1");
+  fireEvent.click(await screen.findByTestId("group-visit-cancel"));
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("group-visit-cancel-confirm"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/care/group-visits/cgv_1/cancel", { reason: null }));
+});
+
+test("moving to another group starts afresh: the first group's preparation is not shown as the second's", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/horses") return Promise.resolve({ data: [] });
+    if (url.endsWith("/prep")) return Promise.resolve({ data: { day: "2026-11-20", prep_available: true,
+      horses: [{ horse_id: "h1", horse_name: "Bella", lists: [], missing: [{ kind: "no_list" }] }] } });
+    return Promise.resolve({ data: group({ id: url.split("/").pop(), service: url.endsWith("cgv_2") ? "Teeth" : "Shots" }) });
+  });
+  renderAt("/care/group-visits/cgv_1");
+  fireEvent.click(await screen.findByTestId("group-visit-prep-load"));
+  await screen.findByTestId("group-visit-prep");
+  fireEvent.click(screen.getByText("next"));
+  await screen.findByText("Teeth");
+  expect(screen.queryByTestId("group-visit-prep")).toBeNull();
+  expect(screen.getByTestId("group-visit-prep-load")).toBeInTheDocument();
+});
+
+test("the window and exact timing shapes are sent as Providers reads them", async () => {
+  api.get.mockImplementation((url) => (url === "/care/group-visits/providers"
+    ? Promise.resolve({ data: { items: [{ provider_user_id: "vet-1", name: "Valley Vets" }] } })
+    : Promise.resolve({ data: { items: [] } })));
+  api.post.mockResolvedValue({ data: { group_visit: group() } });
+  renderAt("/care/group-visits");
+  fireEvent.click(await screen.findByTestId("group-visit-new"));
+  await screen.findByRole("option", { name: "Valley Vets" });
+  fireEvent.change(screen.getByTestId("group-visit-provider"), { target: { value: "vet-1" } });
+  fireEvent.change(screen.getByTestId("group-visit-service"), { target: { value: "Shots" } });
+  fireEvent.change(screen.getByTestId("group-visit-mode"), { target: { value: "window" } });
+  fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-20T09:00" } });
+  fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-20T12:00" } });
+  fireEvent.click(screen.getByTestId("group-visit-create-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  const timing = api.post.mock.calls[0][1].timing;
+  expect(timing.mode).toBe("window");
+  expect(timing.window_start).toBe(new Date("2026-11-20T09:00").toISOString());
+  expect(timing.window_end).toBe(new Date("2026-11-20T12:00").toISOString());
+  expect(timingText({ mode: "exact", at: "2026-11-20T10:00:00Z" })).toBe("2026-11-20T10:00:00Z");
+  expect(timingText({ mode: "window", window_start: "a", window_end: "b" })).toBe("a to b");
 });
 
 test("the owner's list opens the owner page", async () => {

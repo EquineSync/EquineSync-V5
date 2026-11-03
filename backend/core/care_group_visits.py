@@ -188,8 +188,13 @@ async def provider_options(db, user: Dict[str, Any], barn_id: str) -> List[Dict[
     rows = await db.service_providers.find(
         {"barn_id": barn_id, "status": {"$ne": "archived"}, "provider_user_id": {"$nin": [None, ""]}},
         {"_id": 0, "name": 1, "category": 1, "provider_user_id": 1}).sort("name", 1).to_list(500)
-    return [{"provider_user_id": r["provider_user_id"], "name": r.get("name"), "category": r.get("category")}
-            for r in rows if isinstance(r.get("provider_user_id"), str)]
+    seen, out = set(), []
+    for r in rows:   # one option per provider account, however many directory entries name it
+        pid = r.get("provider_user_id")
+        if isinstance(pid, str) and pid not in seen:
+            seen.add(pid)
+            out.append({"provider_user_id": pid, "name": r.get("name"), "category": r.get("category")})
+    return out
 
 
 async def _load(db, barn_id: str, gid: str) -> Dict[str, Any]:
@@ -879,6 +884,9 @@ def owner_view(row: Dict[str, Any], horse_ids: List[str], access: Optional[Dict[
                       "on_request": r.get("horse_id") in sent,
                       "provider_access": (access or {}).get(r.get("horse_id"))}
                      for r in row.get("roster") or [] if r.get("horse_id") in horse_ids]
+    closed = row.get("request_closed") or {}
+    # A declined or withdrawn request is said plainly; "on the request" alone would read as still asked for.
+    out["request_closed"] = closed.get("status") if closed.get("request_id") == row.get("request_id") else None
     return out
 
 
@@ -931,10 +939,19 @@ async def get(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict[str, Any
     if _is_management(user, barn_id):
         return await management_view(db, user, row)
     mine = await _own_on_roster(db, user, barn_id, row)
-    if not mine and (row.get("status") != DRAFT or not await _own_horse_ids(db, user, barn_id)):
+    own = await _own_horse_ids(db, user, barn_id) if row.get("status") == DRAFT else []
+    if not mine and not own:
         raise HTTPException(404, "Group visit not found")
     out = owner_view(row, mine, await _provider_access(db, row, mine))
     out["visit"] = await _visit_for_owner(db, row, mine)
+    # Names for the owner side's own horses, and the horses it may still sign up (its own, not yet on the roster):
+    # the page never lists anyone else's horse.
+    on_roster = {r["horse_id"] for r in row.get("roster") or []}
+    names = {h["id"]: h.get("name") for h in await db.horses.find(
+        {"id": {"$in": sorted(set(mine) | set(own))}, "barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1}).to_list(1000)}
+    for r in out["roster"]:
+        r["horse_name"] = names.get(r["horse_id"])
+    out["sign_up_horses"] = [{"horse_id": h, "name": names.get(h)} for h in own if h not in on_roster]
     return out
 
 

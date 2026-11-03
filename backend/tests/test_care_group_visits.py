@@ -204,7 +204,7 @@ def test_a_horse_the_provider_cannot_see_is_shown_and_not_sent(on, db):
         assert r.json()["group_visit"]["resend_needed"] is False
         mine = (await as_(OWNER2, "get", f"/api/care/group-visits/{gid}")).json()
         assert mine["roster"] == [{"horse_id": "gv-h4", "checked": True, "need": None, "late": False, "review": None,
-                                   "on_request": False, "provider_access": False}]
+                                   "on_request": False, "provider_access": False, "horse_name": "Nogrant"}]
     run(db, steps)
 
 
@@ -1201,13 +1201,29 @@ def test_management_chooses_from_the_barns_linked_providers(on, db):
         {"id": "sp-2", "barn_id": BARN, "name": "No account", "category": "farrier"},
         {"id": "sp-3", "barn_id": BARN, "name": "Old", "category": "vet", "provider_user_id": "gv-old",
          "status": "archived"},
-        {"id": "sp-4", "barn_id": BARN2, "name": "Elsewhere", "category": "vet", "provider_user_id": "gv-else"}])
+        {"id": "sp-4", "barn_id": BARN2, "name": "Elsewhere", "category": "vet", "provider_user_id": "gv-else"},
+        {"id": "sp-5", "barn_id": BARN, "name": "Valley Vets (farrier desk)", "category": "farrier",
+         "provider_user_id": VET}])
 
     async def steps(as_, mdb):
         r = await as_(MANAGER, "get", "/api/care/group-visits/providers")
         assert r.status_code == 200 and r.json()["items"] == [
             {"provider_user_id": VET, "name": "Valley Vets", "category": "vet"}]
         assert (await as_(OWNER1, "get", "/api/care/group-visits/providers")).status_code == 403
+    run(db, steps)
+
+
+def test_the_owner_page_lists_only_the_owners_own_horses_to_sign_up(on, db):
+    async def steps(as_, mdb):
+        gid = await _group(as_, "gv-h1", key="ownlist")
+        mine = (await as_(OWNER2, "get", f"/api/care/group-visits/{gid}")).json()
+        assert sorted(h["horse_id"] for h in mine["sign_up_horses"]) == ["gv-h2", "gv-h4"]   # theirs, not on it
+        assert {h["name"] for h in mine["sign_up_horses"]} == {"Comet", "Nogrant"}
+        theirs = (await as_(OWNER1, "get", f"/api/care/group-visits/{gid}")).json()
+        assert theirs["sign_up_horses"] == [] and theirs["roster"][0]["horse_name"] == "Bella"   # already on it
+        await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        sent = (await as_(OWNER1, "get", f"/api/care/group-visits/{gid}")).json()
+        assert sent["sign_up_horses"] == [] and sent["request_closed"] is None
     run(db, steps)
 
 

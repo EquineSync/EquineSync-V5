@@ -232,7 +232,9 @@ const permit = (element, roles) => <RoleProtected roles={roles}>{element}</RoleP
 const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner"];
 // FF-10 group provider visits: management organises; the owner side signs its own horses up. The server decides.
 const GROUP_VISIT_MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
-const GROUP_VISIT_OWNER_ROLES = ["horse_owner", "parent", "admin", "barn_owner", "barn_manager"];
+// Anyone may own a horse (a trainer, a rider, staff): the server decides who is on a horse's owner side.
+const GROUP_VISIT_OWNER_ROLES = ["horse_owner", "parent", "rider", "trainer", "groom", "working_student",
+  "admin", "barn_owner", "barn_manager"];
 // FF-17 training events: staff manage; owners and guardians see their own riders' entries.
 const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent", "rider"];
 
