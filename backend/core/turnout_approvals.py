@@ -346,6 +346,9 @@ async def _apply_horse_field(db, barn_id: str, horse: Dict[str, Any], field: str
     query: Dict[str, Any] = {"id": horse["id"], "barn_id": barn_id}
     query[field] = base if base is not None else None
     done = await db.horses.update_one(query, {"$set": {field: value, "updated_at": _now()}})
+    if done.matched_count:
+        from core import care_ledger_turnout  # Care: a changed stall or group clears its "Care Ledger had" note
+        await care_ledger_turnout.horse_record_written(db, horse["id"], {**horse, field: base}, {field: value})
     return bool(done.matched_count)
 
 

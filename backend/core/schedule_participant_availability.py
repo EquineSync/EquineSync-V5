@@ -68,8 +68,10 @@ def effective_participants(record: Dict[str, Any]) -> Dict[str, Optional[str]]:
 
 
 def _inactive(row: Dict[str, Any]) -> bool:
+    # A planned ride recorded not_ridden frees the horse for the rest of its window, like cancelled and completed
+    # (lead, 3 Nov, from Training's #1022).
     status = row.get("status")
-    return (isinstance(status, str) and status in {"cancelled", "completed"}) or row.get("cancelled") is True or row.get("completed") is True
+    return (isinstance(status, str) and status in {"cancelled", "completed", "not_ridden"}) or row.get("cancelled") is True or row.get("completed") is True
 
 
 def _aware(value: Any) -> Optional[datetime]:

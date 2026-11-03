@@ -216,6 +216,14 @@ def _lessee_allowed(terms: Dict[str, Any], grant: Dict[str, Any], use: str) -> D
     return {"allowed": False, "reason": "not_a_lessee_use"}
 
 
+def lease_answer(lease: Dict[str, Any], use: str) -> Dict[str, Any]:
+    """What one lease allows its lessee (and the minors it covers): the answer from that lease alone."""
+    terms = lease.get("lease_terms_v2")
+    if not terms:
+        return {"restricted": False, "allowed": True, "lease_id": lease.get("id")}
+    return {"restricted": True, **_lessee_allowed(terms, lease, use), "lease_id": lease.get("id")}
+
+
 def _other_allowed(terms: Dict[str, Any], *, use: str, person_user_id: str, is_owner: bool, is_trainer: bool) -> bool:
     others = (terms.get("rights") or {}).get("other_riders") or {}
     if person_user_id in (others.get("named_user_ids") or []):
@@ -229,6 +237,24 @@ def _other_allowed(terms: Dict[str, Any], *, use: str, person_user_id: str, is_o
     return False
 
 
+async def covering_guardian_leases(db, *, barn_id: Optional[str], person_user_id: str,
+                                   leases: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Founder C80 (3 Nov): a guardian's lease covers the minors they are a verified guardian of. Of ``leases``, the
+    ones held by a guardian whose own link to this minor stands (the check HLC notices use:
+    ``care_item_instructions.guardian_stands_for_minor``). Empty for an adult or a person with no standing guardian."""
+    if not leases:
+        return []
+    from core.care_item_instructions import guardian_stands_for_minor
+    from core.minor_communication import resolve_minor_recipients
+    holders = {r.get("grantee_user_id") for r in leases} - {None}
+    covered: List[Dict[str, Any]] = []
+    for minor in await resolve_minor_recipients(db, barn_id=barn_id or "", user_ids=[person_user_id]):
+        for guardian in minor.get("guardian_user_ids") or []:
+            if guardian in holders and await guardian_stands_for_minor(db, guardian, minor):
+                covered.extend(r for r in leases if r.get("grantee_user_id") == guardian and r not in covered)
+    return covered
+
+
 async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None, on_date: Optional[str] = None,
                   event_id: Optional[str] = None) -> Dict[str, Any]:
     """Whether a person may use a leased horse in this way under the leases in effect on it.
@@ -238,8 +264,10 @@ async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None,
     ``core.show_approvals``), with ``show_approval_id`` in the answer.
 
     ``restricted`` is False when no lease in effect carries these terms (nothing here limits anyone). A lessee is
-    answered from their own lease's rights. Anyone else who would ride (``ride``, ``lesson``, ``training_ride``) must
-    be allowed by every lease in effect (founder, 3 Nov: the lease decides who else may ride)."""
+    answered from their own lease's rights, and so is a minor their lease covers (founder C80: a guardian's lease
+    covers the minors they are a verified guardian of, for every use it grants; role ``lessee_minor``, with
+    ``lessee_user_id``). Anyone else who would ride (``ride``, ``lesson``, ``training_ride``) must be allowed by every
+    lease in effect (founder, 3 Nov: the lease decides who else may ride)."""
     from core import leasee_grants as grants
     if use not in USES:
         raise ValueError(f"unknown use: {use}")
@@ -266,6 +294,40 @@ async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None,
                         "show_approval_id": approval["id"]}
         return {"restricted": True, "role": "lessee", **best}
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}
+    other = await _other_answer(db, horse=horse, leases=leases, person_user_id=person_user_id, use=use)
+    guardians = await covering_guardian_leases(db, barn_id=horse.get("barn_id"), person_user_id=person_user_id,
+                                               leases=in_effect)
+    if not guardians:
+        return other
+    if any(not r.get("lease_terms_v2") for r in guardians):
+        # As for its lessee: a guardian's lease without its own terms limits nothing the minors it covers do.
+        return {"restricted": False, "allowed": True, "role": "lessee_minor"}
+    answers = [{**_lessee_allowed(r["lease_terms_v2"], r, use), "lease_id": r["id"],
+                "lessee_user_id": r.get("grantee_user_id")} for r in guardians]
+    best = next((a for a in answers if a["allowed"]), answers[0])
+    if use == "compete" and not best["allowed"] and (on_date or event_id):
+        # A show the guardian's lease needs approved for: the owner's approval of the guardian's request for that show
+        # covers the minors the lease covers (C80 with slice S).
+        from core import show_approvals
+        for answer in answers:
+            if answer.get("reason") not in show_approvals.NEEDS_APPROVAL:
+                continue
+            approval = await show_approvals.approval_covering(
+                db, lease_ids=[answer["lease_id"]], person_user_id=answer["lessee_user_id"], on_date=on_date,
+                event_id=event_id)
+            if approval:
+                return {"restricted": True, "role": "lessee_minor", "allowed": True, "lease_id": answer["lease_id"],
+                        "lessee_user_id": answer["lessee_user_id"], "show_approval_id": approval["id"]}
+    if not best["allowed"] and (other.get("allowed") or not other.get("restricted")):
+        # The guardian's lease only adds: what the minor may do as an owner or a named rider stands (C71, C80).
+        return other
+    return {"restricted": True, "role": "lessee_minor", **best}
+
+
+async def _other_answer(db, *, horse: Dict[str, Any], leases: List[Dict[str, Any]], person_user_id: str,
+                        use: str) -> Dict[str, Any]:
+    """The answer for someone who holds no lease in effect on the horse: the owner, or another rider."""
+    from core import leasee_grants as grants
     from core.helpers import USER_SECRET_FIELDS
     person = await db.users.find_one({"id": person_user_id}, {"_id": 0, **{f: 0 for f in USER_SECRET_FIELDS}}) \
         or {"id": person_user_id}
