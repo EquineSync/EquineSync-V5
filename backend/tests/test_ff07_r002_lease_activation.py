@@ -154,3 +154,34 @@ def test_an_agreement_signed_before_the_lessee_joins_starts_the_lease_at_signup(
     db.users.rows.append(dict(joiner))
     assert asyncio.run(lg.activate_pending_grants(db, joiner)) == 1
     assert fd08t._grant_row(db, gid)["status"] == "active" and "lessee-later" in _lessees(db)
+
+
+def test_turning_the_switch_on_is_forward_only(monkeypatch, storage):
+    """Leases granted before the switch keep their state: an active one stays active and in access, and one to an
+    email (pending, no agreement awaited) still starts at signup exactly as before."""
+    monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
+    db = fd08t._db()
+    active = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    by_email = fd08t._grant(db, OWNER, email="before@x.test").json()["grant"]["id"]
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.LEASE_AGREEMENT_ACTIVATION)
+    listing = fd08t._client(db, OWNER).get("/api/horses/h-bella/leasee-grants").json()["items"]
+    states = {g["id"]: (g["status"], g["awaiting_agreement"]) for g in listing}
+    assert states[active] == ("active", False) and states[by_email] == ("pending", False)
+    assert "lessee-1" in _lessees(db)
+    assert _signed_copy(db, MANAGER, active).status_code == 409      # nothing awaits on an earlier lease
+    joiner = {"id": "lessee-before", "role": "horse_owner", "barn_id": "barn-1", "email": "before@x.test"}
+    db.users.rows.append(dict(joiner))
+    assert asyncio.run(lg.activate_pending_grants(db, joiner)) == 1
+    assert fd08t._grant_row(db, by_email)["status"] == "active"
+
+
+def test_the_paper_fallback_is_management_only_and_audited(agreement_on, storage, _quiet_audit):
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    for outsider in (OWNER, fd08t.TRAINER, LESSEE, GROOM):
+        assert _signed_copy(db, outsider, gid).status_code == 403
+    assert not [a for a in _quiet_audit if a["action"] == "leasee_grant.agreement_in_effect"]
+    assert _signed_copy(db, MANAGER, gid).status_code == 200
+    entry = next(a for a in _quiet_audit if a["action"] == "leasee_grant.agreement_in_effect")
+    assert entry["user"]["id"] == "mgr-1" and entry["resource_id"] == gid
+    assert entry["metadata"]["kind"] == "signed_copy" and entry["metadata"]["started"] is True
