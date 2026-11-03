@@ -46,7 +46,7 @@ def _value(doc: Dict[str, Any], key: str) -> Any:
     return actual
 
 
-_OPERATOR_KEYS = {"$in", "$exists", "$ne"}
+_OPERATOR_KEYS = {"$in", "$nin", "$exists", "$ne"}
 
 
 def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
@@ -60,6 +60,8 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
             # Evaluate every operator present, not just the first one
             # matched — a query can combine $exists and $ne on one field.
             if "$in" in expected and actual not in expected["$in"]:
+                return False
+            if "$nin" in expected and actual in expected["$nin"]:
                 return False
             if "$exists" in expected:
                 present = key in doc and doc[key] is not None

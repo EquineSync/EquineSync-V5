@@ -552,8 +552,7 @@ def test_paying_off_one_old_debt_does_not_lift_a_barn_still_owing_another(monkey
     fee = _restricted_with_fee(db)
     _at(db, 62, "canceled")
     db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_older", status="canceled",
-                                          dunning_stage=dunning.STAGE_WARNING, dunning_ended_owing=True,
-                                          dunning_held_barn=True))
+                                          dunning_stage=dunning.STAGE_WARNING, dunning_ended_owing=True))
     _invoice(db, "sub_older", "in_older")  # an earlier plan, ended still owing
     _resubscribe(db)
     _paid(db, "sub_new", fee)
@@ -719,8 +718,7 @@ def test_the_tick_checks_a_bounded_number_least_recently_checked_first(monkeypat
     db = _held()
     for n in range(3):
         db.subscriptions.rows.append(_sub_row(stripe_subscription_id=f"sub_old{n}", status="canceled",
-                                              dunning_stage=dunning.STAGE_WARNING, dunning_ended_owing=True,
-                                              dunning_held_barn=True))
+                                              dunning_stage=dunning.STAGE_WARNING, dunning_ended_owing=True))
         _invoice(db, f"sub_old{n}", f"in_old{n}")
     asyncio.run(dunning.run_dunning_tick(db))
     checked = [r.get("dunning_checked_at") for r in db.subscriptions.rows[1:]]
@@ -756,13 +754,22 @@ def test_with_no_live_holder_one_settled_debt_does_not_lift_a_barn_owing_another
     _at(db, 62, "canceled")
     db.barns.rows[0].update(subscription_id=None, last_inactive_subscription_id="sub_dunning_1")
     db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_older", status="canceled",
-                                          dunning_stage=dunning.STAGE_WARNING, dunning_ended_owing=True,
-                                          dunning_held_barn=True))
+                                          dunning_stage=dunning.STAGE_WARNING, dunning_ended_owing=True))
     _invoice(db, "sub_older", "in_older")
     _paid(db, "sub_dunning_1")
     assert db.barns.rows[0]["dunning_restricted"] is True
     _paid(db, "sub_older")
     assert db.barns.rows[0]["dunning_restricted"] is False
+
+
+def _personal_plan(db, **row):
+    """A legacy personal plan attached to the facility: bought by a rider who does not manage it, so its
+    billing barn is the rider's own workspace (billing_workspace.billing_barn_for)."""
+    from tests.test_dunning_engine import _Collection
+    db.users.rows.append({"id": "rider-9", "role": "rider", "barn_id": "barn-dunning-1"})
+    if not hasattr(db, "account_memberships"):
+        db.account_memberships = _Collection([])
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="personal", owner_user_id="rider-9", **row))
 
 
 def test_a_personal_plan_never_restricts_the_facility(monkeypatch):
@@ -774,7 +781,7 @@ def test_a_personal_plan_never_restricts_the_facility(monkeypatch):
         db = _held()
         _at(db, 0)
         _at(db, 61)
-        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="personal", status="active"))
+        _personal_plan(db, status="active")
         _at(db, 62, sub="personal")
         if status != "past_due":
             _at(db, 63, status, sub="personal")
@@ -905,10 +912,11 @@ def _event_db():
     from tests.test_stripe_test_mode_activation_proof import _FakeDB as _EventDB
 
     db = _EventDB()
+    db.users.rows.append({"id": "owner-1", "role": "barn_owner", "barn_id": "barn-dunning-1"})
     db.barns.rows[:] = [{"id": "barn-dunning-1", "status": "active", "subscription_id": "sub_dunning_1",
                          "dunning_stage": dunning.STAGE_RESTRICTED, "dunning_restricted": True}]
     db.subscriptions.rows.append(_sub_row(id="sub_dunning_1", plan_tier_code="starter_barn", pending_emails=[],
-                                          dunning_stage=dunning.STAGE_RESTRICTED, dunning_held_barn=True,
+                                          dunning_stage=dunning.STAGE_RESTRICTED,
                                           dunning_started_at=START.isoformat()))
     return db
 
@@ -940,34 +948,132 @@ def test_an_invoice_paid_processed_before_the_cancel_still_lifts(monkeypatch):
     assert not db.subscriptions.rows[0].get("dunning_ended_owing")
 
 
-def test_a_personal_plan_that_ends_last_is_not_the_facilitys_debt(monkeypatch):
-    """#960 re-review 1, with the handlers' barn mirror running: the facility's own plan already ended (the
-    barn points at nothing), then a legacy personal plan attached to it goes past due or unpaid and is
-    cancelled. The mirror makes it the barn's last-inactive subscription; that is not holding the barn."""
+def _sub_event(sub_id, status):
+    return {"id": sub_id, "object": "subscription", "status": status, "customer": "cus_dunning_1",
+            "items": {"data": [{}]}}
+
+
+def test_the_barns_own_plan_ending_owing_is_marked_through_the_webhooks(monkeypatch):
+    """#960 re-review round 4, through process_event with the real barn mirror and no flags seeded: the
+    barn's own plan is marked ended-owing when it is cancelled from past due, and when it was already
+    unpaid at deploy (the mirror had cleared the pointer then). A re-subscribe then lifts nothing."""
     from routes.subscriptions_webhook_handlers import process_event
 
     monkeypatch.setenv("FINANCE_FEATURES", "")
     _fake_stripe(monkeypatch)
-    for lapse in ("past_due", "unpaid"):
+    for shape in ("past_due", "unpaid_at_deploy"):
         db = _event_db()
-        db.subscriptions.rows[0].update(status="canceled", dunning_stage=dunning.STAGE_NONE, dunning_held_barn=False)
-        db.barns.rows[0].update(subscription_id=None, last_inactive_subscription_id="sub_dunning_1",
-                                dunning_stage=dunning.STAGE_NONE, dunning_restricted=False)
-        db.subscriptions.rows.append(_sub_row(id="personal", stripe_subscription_id="personal", status="active",
-                                              plan_tier_code="starter_barn", pending_emails=[]))
-        _invoice(db, "personal", "in_personal")
-        obj = {"id": "personal", "object": "subscription", "customer": "cus_dunning_1", "items": {"data": [{}]}}
-        events = [(f"evt_due_{lapse}", "customer.subscription.updated", {**obj, "status": "past_due"})]
-        if lapse == "unpaid":
-            events.append(("evt_unpaid", "customer.subscription.updated", {**obj, "status": "unpaid"}))
-        events.append((f"evt_end_{lapse}", "customer.subscription.deleted", {**obj, "status": "canceled"}))
-        _process(db, process_event, *events)
-        personal = db.subscriptions.rows[1]
-        assert db.barns.rows[0]["last_inactive_subscription_id"] == "personal", lapse  # the mirror ran
-        assert not personal.get("dunning_ended_owing") and not personal.get("dunning_held_barn"), lapse
-        asyncio.run(dunning.sync_dunning_state(db, subscription_id="personal", status="canceled",
-                                               now=datetime.now(timezone.utc) + timedelta(days=61)))
-        assert db.barns.rows[0]["dunning_restricted"] is False, lapse
+        _invoice(db, "sub_dunning_1", "in_old")
+        if shape == "unpaid_at_deploy":
+            db.subscriptions.rows[0]["status"] = "unpaid"
+            db.barns.rows[0].update(subscription_id=None, last_inactive_subscription_id="sub_dunning_1")
+        _process(db, process_event, (f"evt_end_{shape}", "customer.subscription.deleted",
+                                     _sub_event("sub_dunning_1", "canceled")))
+        assert db.subscriptions.rows[0]["dunning_ended_owing"] is True, shape
+        assert "dunning_held_barn" not in db.subscriptions.rows[0], shape
+        db.subscriptions.rows.append(_sub_row(id="sub_new", stripe_subscription_id="sub_new", status="active"))
+        db.barns.rows[0]["subscription_id"] = "sub_new"
+        asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_new", status="active"))
+        assert db.barns.rows[0]["dunning_restricted"] is True, shape
+
+
+def test_a_personal_plan_never_stamps_or_owes_through_the_webhooks(monkeypatch):
+    """#960 re-review round 4, through process_event with the real barn mirror: the facility's own plan
+    already ended; a personal plan attached to it goes past due, unpaid (the mirror makes it the barn's
+    last-inactive subscription), gets a late past_due update, and is cancelled. The facility is never
+    stamped, at day 61 either, and the personal plan is never marked."""
+    from routes.subscriptions_webhook_handlers import process_event
+
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _event_db()
+    db.subscriptions.rows[0].update(status="canceled", dunning_stage=dunning.STAGE_NONE)
+    db.barns.rows[0].update(subscription_id=None, last_inactive_subscription_id="sub_dunning_1",
+                            dunning_stage=dunning.STAGE_NONE, dunning_restricted=False)
+    _personal_plan(db, id="personal", status="active", plan_tier_code="starter_barn", pending_emails=[])
+    _invoice(db, "personal", "in_personal")
+    _process(db, process_event,
+             ("evt_due", "customer.subscription.updated", _sub_event("personal", "past_due")),
+             ("evt_unpaid", "customer.subscription.updated", _sub_event("personal", "unpaid")),
+             ("evt_late_due", "customer.subscription.updated", _sub_event("personal", "past_due")))
+    assert db.barns.rows[0]["last_inactive_subscription_id"] == "personal"  # the mirror ran
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="personal", status="past_due",
+                                           now=datetime.now(timezone.utc) + timedelta(days=61)))
+    barn = db.barns.rows[0]
+    assert (barn["dunning_restricted"], barn["dunning_stage"]) == (False, dunning.STAGE_NONE)
+    _process(db, process_event, ("evt_end", "customer.subscription.deleted", _sub_event("personal", "canceled")))
+    assert not db.subscriptions.rows[1].get("dunning_ended_owing")
+    assert db.barns.rows[0]["dunning_restricted"] is False
+
+
+def test_a_personal_plan_that_recovers_says_so(monkeypatch):
+    """#960 re-review round 4, 3: a personal plan's own recovery still queues "you're all set", and neither
+    stamps nor clears the facility, which its own plan has restricted."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)  # the facility's own plan restricts it
+    db.subscriptions.rows[0].update(status="canceled")  # and ended before #960: not a debt it counts
+    _personal_plan(db, status="active")
+    _at(db, 62, sub="personal")
+    _at(db, 63, "active", sub="personal")
+    assert "dunning_restored" in db.subscriptions.rows[1]["pending_emails"]
+    barn = db.barns.rows[0]
+    assert (barn["dunning_restricted"], barn["dunning_stage"]) == (True, dunning.STAGE_RESTRICTED)
+
+
+def test_a_settle_between_the_ticks_write_and_its_stamp_is_not_overwritten(monkeypatch):
+    """#960 re-review round 4, 4a: the settle lands after the tick claimed the row and before it stamped
+    the barn; the tick re-reads and lifts again."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 31)
+    _at(db, 32, "canceled")
+    db.barns.rows[0].update(subscription_id=None, last_inactive_subscription_id="sub_dunning_1")
+    real_update = db.subscriptions.update_one
+
+    async def update_one(query, update, upsert=False):
+        result = await real_update(query, update, upsert)
+        if query.get("dunning_ended_owing") is True and "dunning_stage" in (update.get("$set") or {}):
+            row = dict(next(r for r in db.subscriptions.rows if r["stripe_subscription_id"] == "sub_dunning_1"))
+            await dunning._settle(db, row, START.isoformat())  # the concurrent settle
+        return result
+
+    monkeypatch.setattr(db.subscriptions, "update_one", update_one)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled",
+                                           now=START + timedelta(days=61)))
+    assert (db.barns.rows[0]["dunning_restricted"], db.barns.rows[0]["dunning_stage"]) == (False, dunning.STAGE_NONE)
+
+
+def test_a_tick_that_loses_to_a_settle_bills_no_fee(monkeypatch):
+    """#960 re-review round 4, 4b: the fee is assessed only after the tick claimed the row."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    calls = []
+    _fake_stripe(monkeypatch, calls)
+    db = _held()
+    _at(db, 0)
+    _at(db, 31)
+    _at(db, 32, "canceled")
+    stale = dict(db.subscriptions.rows[0])
+    _paid(db, "sub_dunning_1")
+    assert db.subscriptions.rows[0]["dunning_ended_owing"] is False
+    real_find_one = db.subscriptions.find_one
+    reads = []
+
+    async def find_one(query, projection=None):
+        if not reads:
+            reads.append(query)
+            return dict(stale)
+        return await real_find_one(query, projection)
+
+    monkeypatch.setattr(db.subscriptions, "find_one", find_one)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled",
+                                           now=START + timedelta(days=46)))
+    assert not [c for c in calls if c["kind"] == "invoice_item"]
+    assert "dunning_fee_cents" not in db.subscriptions.rows[0]
 
 
 def test_a_resync_of_a_subscription_cancelled_before_this_change_marks_nothing(monkeypatch):
@@ -1061,7 +1167,7 @@ def test_switched_off_a_new_subscription_that_does_not_hold_the_barn_lifts_nothi
     db = _held()
     _at(db, 0)
     _at(db, 61)
-    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="personal", status="active"))
+    _personal_plan(db, status="active")
     _at(db, 62, "active", sub="personal")  # a personal plan: the barn still points at its own subscription
     assert (db.barns.rows[0]["dunning_restricted"], db.barns.rows[0]["dunning_stage"]) == (True, dunning.STAGE_RESTRICTED)
 
