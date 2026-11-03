@@ -73,7 +73,7 @@ from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_c
 from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES, can, require_permission
 from core.tenancy import barn_filter, resolve_barn_id
 
-# Distinct from the collections of the removed dormant FAC-I1 modules (facility_maintenance_*).
+# Distinct from the facility_maintenance_* collections of the removed dormant facility_report_sources.py.
 ISSUES = "maintenance_issues"
 TEAMS = "maintenance_teams"
 RESPONSIBILITIES = "maintenance_routes"
