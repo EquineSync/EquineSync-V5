@@ -338,3 +338,26 @@ test("another action closes the open question quietly, and a pending intake canc
   expect(within(screen.getByRole("region", { name: "Source Old list" })).getByText(/Request (another )?extraction/).closest("fieldset")).not.toBeDisabled();
   expect(within(screen.getByRole("region", { name: "Item A" })).getByText("Cancel remaining A")).toBeDisabled();
 });
+test("if the intake changed since the question, nothing is sent and it asks again with the new counts", async () => {
+  await open();
+  const box = screen.getByRole("region", { name: "Cancel this intake" });
+  fireEvent.click(within(box).getByText("Cancel this intake")); expect(within(box).getByText(/1 source in this intake/)).toBeInTheDocument();
+  current = workflow({ revision: 2, sources: [source(), source({ id: "source2", client_id: "client2", label: "Old list", state: "running" })] }); // re-extracted meanwhile
+  fireEvent.click(within(box).getByText("Yes, cancel this intake"));
+  await waitFor(() => expect(within(box).getByText(/2 sources in this intake/)).toBeInTheDocument());
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByRole("status")).toHaveTextContent("changed since you were asked");
+  expect(within(box).getByText(/2 sources in this intake/)).toHaveFocus();
+});
+test("a failed re-read cancels nothing, and the buttons wait while it is in flight", async () => {
+  await open();
+  const box = screen.getByRole("region", { name: "Cancel this intake" });
+  fireEvent.click(within(box).getByText("Cancel this intake"));
+  const read = deferred(); api.get.mockReturnValueOnce(read.promise);
+  fireEvent.click(within(box).getByText("Yes, cancel this intake"));
+  expect(within(box).getByText("Cancel this intake")).toBeDisabled();
+  await act(async () => { read.reject(new Error("offline")); });
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByRole("status")).toHaveTextContent("could not be refreshed, so nothing was cancelled");
+  expect(within(box).getByText("Cancel this intake")).not.toBeDisabled();
+});

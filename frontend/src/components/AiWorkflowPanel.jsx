@@ -76,6 +76,9 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const setMessage = (text) => setNotice((old) => ({ text, seq: old.seq + 1 }));
   const [checked, setChecked] = useState(false);
   const [cancelAsk, setCancelAsk] = useState(false);
+  const [intakeReading, setIntakeReading] = useState(false);
+  const askedTargets = useRef("");
+  const latest = useRef(null);
   const cancelAskRef = useRef(null);
   const cancelIntakeRef = useRef(null);
   const asked = useRef(false);
@@ -124,13 +127,14 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       setStaff([]); setAssignmentChoices({}); setQuantityAcknowledged({}); clearReview(); setMessage("Private input restored. Review again; check any pending receipts before another action.");
     },
     onLock: () => {
-      generation.current += 1; setQuantityAcknowledged({}); setLocked(true); setStaff([]); setAssignmentChoices({}); setWorkflow(null); setTitle(""); setSources([]); setEdits({}); setSelected([]);
+      generation.current += 1; latest.current = null; setQuantityAcknowledged({}); setLocked(true); setStaff([]); setAssignmentChoices({}); setWorkflow(null); setTitle(""); setSources([]); setEdits({}); setSelected([]);
       attemptsRef.current = {}; setAttempts({}); files.current = {}; clearReview(); setMessage("");
     },
   });
   const apply = (next) => {
     if (!next?.id || (workflowId && next.id !== workflowId) || !Array.isArray(next.sources) || !Array.isArray(next.units)) throw new Error("Unverified workflow");
     setWorkflow((old) => !old || Number(next.revision) >= Number(old.revision) ? next : old);
+    if (!latest.current || Number(next.revision) >= Number(latest.current.revision)) latest.current = next;
     return next;
   };
   const load = async () => {
@@ -274,7 +278,9 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
     const targetSources = list(w?.sources).filter((source) => source.capabilities?.can_cancel);
     return { targetSources, targetUnits: list(w?.units).filter((unit) => unit.capabilities?.can_cancel && !targetSources.some((source) => source.id === unit.source_slot_id)) };
   };
+  const targetsKey = ({ targetSources, targetUnits }) => JSON.stringify([targetSources.map((source) => source.id).sort(), targetUnits.map((unit) => unit.id).sort()]);
   const { targetSources: intakeSources, targetUnits: intakeUnits } = intakeTargets(workflow);
+  const askCancelIntake = () => { setReview(null); setChecked(false); askedTargets.current = targetsKey(intakeTargets(workflow)); setCancelAsk(true); };
   const intakeTooLarge = intakeSources.length > 16 || intakeUnits.length > 25;
   // A pending intake cancel locks only what it named, so a lost response doesn't freeze other sources.
   const intakePayload = attempts.cancel_intake?.body?.payload;
@@ -283,13 +289,24 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const cancelIntake = async () => {
     // Re-read first: an extraction started from this page has moved its source's version and attempt on the
     // server, and the cancel must name the current ones or it is refused.
+    if (busyRef.current.has("cancel_intake:read")) return;
     const epoch = generation.current; clearReview();
+    busyRef.current.add("cancel_intake:read"); setIntakeReading(true);
     let current;
-    try { const { data } = await api.get(`/ai/workflows/${encodeURIComponent(workflowId)}`); if (epoch !== generation.current) return; current = apply(data?.workflow); }
-    catch (_) { if (epoch === generation.current) setMessage("The intake could not be refreshed, so nothing was cancelled. Try again."); return; }
-    const { targetSources, targetUnits } = intakeTargets(current);
+    try {
+      const { data } = await api.get(`/ai/workflows/${encodeURIComponent(workflowId)}`); if (epoch !== generation.current) return;
+      apply(data?.workflow); current = latest.current;
+    } catch (_) { if (epoch === generation.current) setMessage("The intake could not be refreshed, so nothing was cancelled. Try again."); return; }
+    finally { busyRef.current.delete("cancel_intake:read"); if (epoch === generation.current) setIntakeReading(false); }
+    const targets = intakeTargets(current);
+    const { targetSources, targetUnits } = targets;
     if (!targetSources.length && !targetUnits.length) { setMessage("Nothing in this intake is left to cancel."); return; }
     if (targetSources.length > 16 || targetUnits.length > 25) { setMessage("This intake has more open items than one cancellation can cover. Nothing was cancelled."); return; }
+    // The person agreed to the sources and items they were shown; if that set changed, ask again.
+    if (targetsKey(targets) !== askedTargets.current) {
+      setMessage("This intake changed since you were asked, so nothing was cancelled. Check the new counts and confirm again.");
+      askedTargets.current = targetsKey(targets); setCancelAsk(true); return;
+    }
     command("cancel", {
       sources: targetSources.map((source) => ({ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) })),
       units: targetUnits.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version })),
@@ -347,7 +364,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const prepareConfirm = () => {
     const selected = units.filter((unit) => selectedUnitIds.includes(unit.id));
     if (!selected.length || selected.length > 25 || selected.some((unit) => !unit.capabilities?.can_confirm || changed(unit) || !LANES[unit.lane] || !assignmentReady(unit)) || pendingConfirmation || selected.some(unitPending)) return;
-    setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id),
+    asked.current = false; setCancelAsk(false); setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id),
       facility, rows: selected.map((unit) => ({ lane: unit.lane, values: confirmRows(unit.lane, unit.fields || {}, staff) })) }));
   };
   if (locked) return <p role="status">This private workflow is locked. Sign in and reopen it in the authorized facility.</p>;
@@ -374,11 +391,11 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       <p>Workflow: {human(workflow.state)}. {units.filter((unit) => unit.state === "completed").length} saved; {units.filter((unit) => unit.state === "duplicate_skipped").length} duplicates skipped; {units.filter((unit) => !["completed", "duplicate_skipped", "cancelled"].includes(unit.state)).length} still need review or reconciliation.</p>
       {(intakeSources.length > 0 || intakeUnits.length > 0) && <section aria-label="Cancel this intake" className="border rounded p-3 space-y-2">
         {!cancelAsk ? <>
-          <button ref={cancelIntakeRef} className={button} disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeTooLarge} onClick={() => setCancelAsk(true)}>Cancel this intake</button>
+          <button ref={cancelIntakeRef} className={button} disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeReading || intakeTooLarge} onClick={askCancelIntake}>Cancel this intake</button>
           {intakeTooLarge && <p className="text-sm">This intake has more open items than one cancellation can cover. Cancel its sources or items one at a time below.</p>}
         </> : <>
           <p ref={cancelAskRef} tabIndex={-1}>Cancel the remaining work for {intakeSources.length === 1 ? "1 source" : `${intakeSources.length} sources`}{intakeUnits.length ? ` and ${intakeUnits.length === 1 ? "1 item" : `${intakeUnits.length} items`}` : ""} in this intake? Extraction stops, unsaved items are cancelled and provider file cleanup is queued. Records already saved stay. This can't be undone.</p>
-          <div className="flex gap-2 flex-wrap"><button className="btn-primary" disabled={!recovery.ready || Boolean(attempts.cancel_intake)} onClick={cancelIntake}>Yes, cancel this intake</button><button className={button} onClick={() => setCancelAsk(false)}>Keep working</button></div>
+          <div className="flex gap-2 flex-wrap"><button className="btn-primary" disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeReading} onClick={cancelIntake}>Yes, cancel this intake</button><button className={button} onClick={() => setCancelAsk(false)}>Keep working</button></div>
         </>}
       </section>}
       {list(workflow.sources).map((source) => { const local = sourceInput(source); const uploading = busy[`upload:${source.id}`]; const generating = inIntake(source.id) || attempts[`generate:${source.id}`] || attempts[`cancel_source:${source.id}`] || attempts[`source_failed:${source.id}`]; return <section key={source.id} aria-label={`Source ${source.label}`} className="border rounded p-3 space-y-2">
