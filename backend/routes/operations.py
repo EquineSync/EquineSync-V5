@@ -823,12 +823,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(409, {"code": f"{busy[0]['subject']}_busy", "overlaps": overlaps,
                                       "message": f"{_busy_wording(busy[0])} Choose another time or decline."})
         # Lead ruling 3 Nov: a lessee's planned ride holds the horse even against the trainer's own booking, which only
-        # warns of its other overlaps. The ride's rider, time and note are never given. A lesson already past is a
-        # record of what happened (as for the lease check and a move to a past time), so it only warns.
+        # warns of its other overlaps. The ride's rider, time and note are never given. A lesson already over is a
+        # record of what happened, so it only warns; one still running could overlap a ride still to come.
         ridden = [entry for entry in busy if entry["subject"] == "horse" and "planned_ride" in entry.get("with", [])]
         from core import lesson_leases
         at = await lesson_leases.start_at(db, doc.get("start_time"), doc.get("barn_id")) if ridden else None
-        if ridden and (at is None or at > datetime.now(timezone.utc)):
+        over = at is not None and at + timedelta(minutes=doc.get("duration_min") or 60) <= datetime.now(timezone.utc)
+        if ridden and not over:
             raise HTTPException(409, {"code": "horse_busy", "with": ["planned_ride"],
                                       "message": "The horse has a planned ride at this time. Choose another time or horse."})
         await insert_quick_record(db,"lessons",doc,session=session)

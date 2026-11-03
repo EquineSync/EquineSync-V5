@@ -55,12 +55,23 @@ def test_a_ride_that_does_not_hold_the_horse_at_that_time_refuses_nothing(client
     assert lesson["overlaps"] == []
 
 
-def test_a_lesson_already_past_is_a_record_and_only_warns_of_a_ride(client, db):
+def test_a_lesson_already_over_is_a_record_and_only_warns_of_a_ride(client, db):
     """A lesson entered after the fact is not refused by a ride still marked planned at that time."""
-    past = (datetime.now(timezone.utc) - timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
+    past = (datetime.now(timezone.utc) - timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0)
     _ride(db, start=past.isoformat())
     lesson = ok(_book(client, start=(past + timedelta(minutes=30)).isoformat()))
     assert {"subject": "horse", "state": "recorded_conflict", "with": ["planned_ride"]} in lesson["overlaps"]
+
+
+def test_a_lesson_still_running_is_refused_by_a_ride_still_to_come(client, db):
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    if now.hour >= 20:   # the lesson and ride must fall inside one barn day (UTC) for their overlap to be read
+        pytest.skip("too close to the end of the UTC day")
+    _ride(db, start=(now + timedelta(minutes=30)).isoformat())
+    refused = client.post("/api/lessons", headers=h("trainer_br"), json={
+        "rider_id": "r_a", "horse_id": "h_ride", "start_time": (now - timedelta(minutes=1)).isoformat(),
+        "duration_min": 120, "trainer_id": "trainer_br"})
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_busy", refused.text
 
 
 def test_the_trainers_own_lesson_on_the_horse_still_only_warns(client, db):
