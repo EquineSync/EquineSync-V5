@@ -113,7 +113,7 @@ async def owner_side_recipients(db, barn_id: str, horse: Dict[str, Any]) -> List
 
 
 async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, title: str, summary: str,
-                  link: Optional[str] = None) -> List[str]:
+                  link: Optional[str] = None, category: str = "turnout") -> List[str]:
     """Write each person's notice (once: the id is per event and person). Returns those whose notice is written."""
     ts = _now()
     written: List[str] = []
@@ -121,7 +121,7 @@ async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, ti
         nid = f"{event_type}:{event_id}:{uid}"
         try:
             await db.notifications.update_one({"_id": nid}, {"$setOnInsert": {
-                "id": nid, "user_id": uid, "event_id": event_id, "event_type": event_type, "category": "turnout",
+                "id": nid, "user_id": uid, "event_id": event_id, "event_type": event_type, "category": category,
                 "title": title, "summary": summary[:200], "link": link, "occurred_at": ts, "read_at": None,
                 "created_at": ts}}, upsert=True)
             written.append(uid)

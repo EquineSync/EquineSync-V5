@@ -65,6 +65,7 @@ import ArenaSchedule from "./pages/ArenaSchedule";
 import Waitlist from "./pages/Waitlist";
 import PastureSchedule from "./pages/PastureSchedule";
 import TurnoutRequests from "./pages/TurnoutRequests";
+import TrainerConnections from "./pages/TrainerConnections";
 import Equipment from "./pages/Equipment";
 import HealthReminders from "./pages/HealthReminders";
 import HealthDocuments from "./pages/HealthDocuments";
@@ -423,6 +424,8 @@ function App() {
               <Route path="/pasture-schedule" element={permit(<PastureSchedule />, ROLE_GROUPS.operations)} />
               {/* C72: turnout requests; the server decides what each person sees and decides. */}
               <Route path="/turnout-requests" element={permit(<TurnoutRequests />, ROLE_GROUPS.turnoutRequests)} />
+              {/* C72 slice c: a trainer's clients; the server decides who sees what. */}
+              <Route path="/trainer-connections" element={permit(<TrainerConnections />, ROLE_GROUPS.trainerConnections)} />
               <Route path="/feed" element={permit(<Feed />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/inventory" element={permit(<Inventory />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/supply-inventory" element={<Navigate to="/inventory" replace />} />
