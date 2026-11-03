@@ -453,16 +453,18 @@ def test_a_legacy_manager_with_no_barn_id_manages_the_primary_barn(client, db):
     import os
     from motor.motor_asyncio import AsyncIOMotorClient
     from core import turnout_approvals
-    db.users.insert_one({"id": "mgr_legacy", "email": "legacy@example.test", "role": "barn_manager",
-                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    base = {"role": "barn_manager", "email_verified": True, "account_status": "active", "role_status": "active"}
+    db.users.insert_many([{"id": "mgr_missing", **base}, {"id": "mgr_empty", "barn_id": "", **base},
+                          {"id": "mgr_null", "barn_id": None, **base}, {"id": "mgr_elsewhere", "barn_id": "barn_x", **base}])
 
     async def run():
         motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
         try:
-            return await turnout_approvals.shared_facility(motor[db.name], "primary", "trainer_t")
+            return await turnout_approvals.management_ids(motor[db.name], "primary")
         finally:
             motor.close()
-    assert asyncio.run(run()) is True
+    ids = asyncio.run(run())
+    assert {"mgr_missing", "mgr_empty", "mgr_null"} <= set(ids) and "mgr_elsewhere" not in ids
 
 
 def test_the_inbox_asks_each_horse_its_own_owner(client, db, on):
@@ -485,3 +487,41 @@ def test_a_target_declares_its_location_fields():
     with pytest.raises(ValueError):
         turnout_approvals.register_target("bad", fields=("a",), location_fields=("b",), clean=None, read=None, apply=None)
     assert turnout_approvals.is_location("horse", "stall") and not turnout_approvals.is_location("horse", "turnout_schedule")
+
+
+
+def test_another_target_s_location_follows_its_own_declaration(client, db, on, monkeypatch):
+    """A target whose location field is not named like the horse's: decisions follow its declaration, not names."""
+    from core import turnout_approvals as tap
+
+    async def read(db_, barn_id, horse, field):
+        return (horse.get("ledger") or {}).get(field)
+
+    async def apply(db_, barn_id, horse, field, base, value):
+        done = await db_.horses.update_one({"id": horse["id"], f"ledger.{field}": base}, {"$set": {f"ledger.{field}": value}})
+        return bool(done.matched_count)
+    monkeypatch.setattr(tap, "TARGETS", dict(tap.TARGETS))
+    tap.register_target("ledger_test", fields=("paddock", "grazing"), location_fields=("paddock",),
+                        clean=lambda f, v: v, read=read, apply=apply)
+    want = lambda user, field, value: client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=h(user),
+                                                  json={"target": "ledger_test", "field": field, "value": value})
+    assert want("owner_o", "paddock", "Hill").json()["detail"]["code"] == "turnout_location_is_the_barns"
+    assert want("mgr_m", "paddock", "Hill").json()["detail"]["code"] == "turnout_change_directly"
+    grant_trainer(client)
+    loc = want("trainer_t", "paddock", "Hill").json()
+    assert notices(db, "owner_o", "turnout.request") == 0 and notices(db, "mgr_m", "turnout.request") == 1
+    assert decide(client, loc).status_code == 403                                       # the owner: never location
+    assert decide(client, loc, user="mgr_m").json()["state"] == "approved"
+    told = db.notifications.find_one({"user_id": "owner_o", "event_type": "turnout.changed_by_facility"})
+    assert "care authority" not in told["summary"]
+    assert db.horses.find_one({"id": "h_ace"})["ledger"]["paddock"] == "Hill"
+    time_ = want("trainer_t", "grazing", "4h").json()                                   # not location: the owner decides
+    assert decide(client, time_).json()["state"] == "approved"
+
+
+def test_a_request_for_an_unregistered_target_is_decided_by_no_one(client, db, on):
+    grant_trainer(client)
+    req = ask(client).json()
+    db.turnout_change_requests.update_one({"id": req["id"]}, {"$set": {"target": "gone"}})
+    assert decide(client, req).status_code == 403
+    assert client.get(f"{ROOT}/turnout-requests", headers=h("owner_o")).json()["to_decide"] == []

@@ -349,6 +349,8 @@ async def _may_decide(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, A
         return memo[key]
     if user.get("id") == row["requested_by_user_id"]:
         return ""  # nobody decides their own request
+    if row.get("target") not in TARGETS:
+        return ""  # a target not registered in this process cannot be classified, so nobody decides it here
     if is_location(row["target"], row["field"]):  # location is the barn's decision, never the owner side's (11:33Z)
         return "facility" if _role(user) in OPERATORS else ""
     if not row.get("owner_side_request") and await once(("owner", horse["id"]),

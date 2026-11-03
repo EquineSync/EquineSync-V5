@@ -253,7 +253,7 @@ async def check_horse_record(db, user: Dict[str, Any], barn_id: str, horse: Dict
     if turnout_approvals.enabled():  # C72: the owner decides, or the barn under the owner's standing authority
         changed = [k for k in ("turnout_group", "stall", "turnout_schedule") if k in updates and updates[k] != horse.get(k)]
         await turnout_approvals.gate(db, user, barn_id, {horse["id"]}, names_given=True,
-                                     time_change="turnout_schedule" in changed,
+                                     time_change=any(not turnout_approvals.is_location("horse", k) for k in changed),
                                      what=" and ".join(k.replace("_", " ") for k in changed))
         return
     auth = await authority(db, barn_id, user)
