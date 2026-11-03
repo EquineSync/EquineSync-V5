@@ -198,11 +198,13 @@ def _sort_key(pair) -> Tuple[str, str, str]:
     return collection, str(row.get("id")), hashlib.sha256(body.encode()).hexdigest()
 
 
-async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: Dict[str, Any]) -> Dict[str, Any]:
+async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: Dict[str, Any], *,
+                 session=None) -> Dict[str, Any]:
     """Read recorded lessons and sessions for the lesson's participants.
 
     Returns ``{"view": ..., "version_material": ...}``. Any failure makes
-    every subject unknown; it never reports a clear schedule.
+    every subject unknown; it never reports a clear schedule. ``session``: read
+    inside the caller's transaction (a lesson booking, FF-15-R010).
     """
     participants = effective_participants(lesson)
     try:
@@ -222,7 +224,7 @@ async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: 
             if not ors:
                 continue
             for bound in ({field: {"$gte": low, "$lt": high}}, {field: {"$not": {"$regex": _ISO_DAY}}}):
-                found = await db[collection].find(barn_filter(actor, {"$or": ors, **bound}), PROJECTION
+                found = await db[collection].find(barn_filter(actor, {"$or": ors, **bound}), PROJECTION, session=session
                                                   ).sort("id", 1).limit(ROW_LIMIT + 2).to_list(ROW_LIMIT + 2)
                 if collection == "lessons":
                     found = [row for row in found if row.get("id") != lesson.get("id")]
@@ -230,7 +232,10 @@ async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: 
                 rows.extend((collection, row) for row in found[:ROW_LIMIT])
         view, deciding = classify(proposed, day, participants, rows, zone, truncated=truncated,
                                   malformed=frozenset(malformed_participants(lesson)))
-    except Exception:  # noqa: BLE001 - any failure (PyMongoError, BSON decode, bad zone) is "unknown", never clear
+    except Exception as error:  # noqa: BLE001 - any failure (PyMongoError, BSON decode, bad zone) is "unknown", never clear
+        from pymongo.errors import PyMongoError
+        if session is not None and isinstance(error, PyMongoError):
+            raise  # inside a booking's transaction: it retries or is not confirmed, never booked on "unknown"
         return _unknown()
     material = {"participants": participants, "truncated": truncated, "rows": sorted(deciding, key=_sort_key)}
     return {"view": view, "version_material": material}
