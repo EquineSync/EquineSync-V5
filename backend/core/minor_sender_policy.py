@@ -87,6 +87,12 @@ async def runs_training_program(db, barn_id: str, user_id: str) -> bool:
 async def may_message_minors(db, barn_id: Optional[str], user: Dict[str, Any]) -> bool:
     if not in_effect():
         return True                       # the rule is off: every sender may, as before C47
+    return await eligible_to_message_minors(db, barn_id, user)
+
+
+async def eligible_to_message_minors(db, barn_id: Optional[str], user: Dict[str, Any]) -> bool:
+    """The rule's answer whether or not it is in effect, for a record that must hold once it is
+    (an owner update's ``author_may_reach_minors``, stamped at publish: C47 row 13)."""
     role = await role_here(db, barn_id, user)
     if role == "trainer":
         return True

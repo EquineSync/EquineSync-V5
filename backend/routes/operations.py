@@ -852,6 +852,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return await _lesson_transaction(user, schedule_fences.lesson_subjects(doc), apply,
                                          unconfirmed="Lesson not confirmed. Refresh the lessons list before booking it again.")
 
+    async def _fenced_stop_check(user, subjects, subject_ids, session):
+        """Inside a booking's transaction: bump its subjects' fences, then refuse an active safety stop on these riders
+        or horses (a stop bumps the same fences, so one raised after the checks before the transaction is seen)."""
+        from core import schedule_fences
+        await schedule_fences.bump_subject_fences(db, user, subjects, session)
+        if subject_ids and await db.safety_stops.find_one(
+                barn_filter(user, {"subject_id": {"$in": subject_ids}, "status": {"$in": SAFETY_STOP_ACTIVE}}),
+                {"_id": 0, "id": 1}, session=session):
+            raise HTTPException(409, "Safety Stop blocks lesson/training participation")
+
     async def _lesson_transaction(user, subjects, apply, *, unconfirmed):
         """``apply(session)`` in one snapshot transaction on these subjects' fences (core/schedule_fences), seeded here
         and bumped by ``apply``. A transaction that cannot be confirmed is 503 ``unconfirmed``."""
@@ -859,7 +869,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
         try:
-            for name in ("lessons", "safety_stops"):  # none can be created in the txn
+            for name in ("lessons", "training", "safety_stops"):  # none can be created in the txn
                 try:
                     await db.create_collection(name, check_exists=False)
                 except CollectionInvalid:
@@ -1545,9 +1555,29 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # applied AI proposal comes here without that check.
         from core import lesson_leases
         await lesson_leases.check_lesson(db, existing, start_time=start_time)
-        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
-        if changed.matched_count != 1:
-            raise HTTPException(409, "This session changed. Review the current record before another action.")
+        from core import schedule_fences
+        subjects = schedule_fences.lesson_subjects(existing)
+        moved = {**existing, **updates}
+        at = await lesson_leases.start_at(db, start_time, existing.get("barn_id"))
+        ahead = at is None or at > datetime.now(timezone.utc)
+
+        async def apply(session):
+            # As a booking: the lesson's fences, then (for a time still to come; a move to a past time is a correction)
+            # its trainer, rider and horse re-read at the new time and the write in one snapshot transaction, so a
+            # booking made after the checks above cannot be raced. A recorded conflict refuses, as /reschedule does.
+            await schedule_fences.bump_subject_fences(db, user, subjects, session)
+            if ahead:
+                overlaps = await schedule_fences.lesson_overlaps(db, user, moved, session)
+                if any(entry["state"] == "recorded_conflict" for entry in overlaps):
+                    raise HTTPException(409, {"code": "lesson_conflict_review_required",
+                                              "message": "This time has a conflict. Resolve it or choose another time; it cannot be overridden.",
+                                              "blockers": ["participant_conflict_review_required"]})
+            changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}), session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+
+        await _lesson_transaction(user, subjects, apply,
+                                  unconfirmed="Move not confirmed. Refresh the lesson before trying again.")
         await _record_lesson_training_event(
             "lessons", lesson_id, "lesson.rescheduled", user,
             {"from": existing.get("start_time"), "to": start_time, "reason": entry["reason"],
@@ -1720,7 +1750,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if doc.get("owner_visible"):
             doc["owner_shared_at"] = doc["created_at"]
             doc["owner_shared_by_user_id"] = user["id"]
-        await db.training.insert_one(doc)
+        from core import schedule_fences
+        subjects = schedule_fences.lesson_subjects(doc)
+
+        async def apply(session):
+            # As a lesson booking: the horse's and trainer's fences, then the stop check and the insert in one snapshot
+            # transaction, so a lesson booked, substituted or moved, or a stop raised, on them meanwhile is serialised.
+            await _fenced_stop_check(user, subjects, [doc["horse_id"]], session)
+            await db.training.insert_one(doc, session=session)
+
+        await _lesson_transaction(user, subjects, apply,
+                                  unconfirmed="Training session not confirmed. Refresh before adding it again.")
         if doc.get("owner_visible"):
             await _record_lesson_training_event(
                 "training", doc["id"], "training.shared_with_owner", user, {"owner_visible": True},
@@ -1826,9 +1866,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if substitute_horse:
             updates["substitute_horse_id"] = substitute_horse["id"]
             updates["substitute_horse_name"] = substitute_horse.get("name")
-        changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
-        if changed.matched_count != 1:
-            raise HTTPException(409, "This session changed. Review the current record before another action.")
+        from core import schedule_fences
+        effective = {**existing, **updates}
+        subjects = schedule_fences.lesson_subjects(effective)
+        horse_id = effective.get("substitute_horse_id") or effective.get("horse_id")
+
+        async def apply(session):
+            # The horse and trainer it now has, fenced as a booking is, with the stop rechecked inside.
+            await _fenced_stop_check(user, subjects, [horse_id] if horse_id else [], session)
+            changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}), session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+
+        await _lesson_transaction(user, subjects, apply,
+                                  unconfirmed="Substitution not confirmed. Refresh the session before trying again.")
         await _record_lesson_training_event(
             "training",
             training_id,
