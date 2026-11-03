@@ -169,6 +169,10 @@ async def write_horse_fields(db, horse: Mapping[str, Any], changes: Mapping[str,
     if paths:
         notes = [f"{p.partition('.')[0]}.{LEDGER_HAD}.{p.partition('.')[2]}" for p in paths]
         await db.horse_care_profiles.update_one({"horse_id": horse["id"]}, {"$unset": {p: "" for p in paths + notes}})
+        for section in {p.partition(".")[0] for p in paths}:   # a note left with only its barn stamp goes too
+            await db.horse_care_profiles.update_one(
+                {"horse_id": horse["id"], f"{section}.{LEDGER_HAD}": {"$eq": {NOTE_BARN: horse["barn_id"]}}},
+                {"$unset": {f"{section}.{LEDGER_HAD}": ""}})
 
 
 def carry_notes(written: Dict[str, Any], existing: Optional[Mapping[str, Any]], taken: Mapping[str, Any]) -> Dict[str, Any]:

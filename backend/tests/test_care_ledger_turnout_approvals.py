@@ -300,6 +300,7 @@ def test_a_moved_horses_copy_is_never_taken_but_kept_as_a_note_for_barn_manageme
     assert horse(db).get("stall") is None and horse(db)["turnout_group"] == "mares" and notices(db) == []
     assert note(db, "stall_bedding") == {"stall_number": "A1"}
     assert note(db, "turnout") == {"turnout_group": "geldings"}
+    assert ledger(db)["stall_bedding"]["ledger_had"][clt.NOTE_BARN] == BARN   # a moved horse's note: this barn's
     shown = view(client)
     assert shown["stall_bedding"]["structured"]["ledger_had"] == {"stall_number": "A1"}   # for management to decide
     assert "stall_number" not in shown["stall_bedding"]["structured"]
@@ -670,23 +671,19 @@ def test_with_c72_off_a_section_save_keeps_the_note_for_when_c72_is_on(client, d
     assert view(client)["turnout"]["structured"]["ledger_had"] == {"turnout_group": "geldings"}
 
 
-def test_a_note_equal_to_the_horse_record_or_made_at_another_barn_is_not_shown():
-    import os
-    os.environ["FACILITY_FEATURES"] = "turnout_plans,trainer_authority"
-    try:
-        note = {"turnout_group": "geldings", clt.NOTE_BARN: "barn_a"}
-        here = {"id": "h", "barn_id": "barn_a", "turnout_group": "mares"}
-        shown = clt.project("turnout", {"ledger_had": note}, here, show_had=True, ledger_barn_id="barn_a")
-        assert shown["ledger_had"] == {"turnout_group": "geldings"}   # the barn stamp is never shown
-        same = clt.project("turnout", {"ledger_had": note}, {**here, "turnout_group": "geldings"}, show_had=True,
-                           ledger_barn_id="barn_a")
-        assert "ledger_had" not in same   # the horse page set the same value: nothing to say
-        # Moved to barn_b, whose save stamped the ledger with barn_b: barn_a's note stays out of sight.
-        moved = clt.project("turnout", {"ledger_had": note}, {**here, "barn_id": "barn_b", "turnout_group": None},
-                            show_had=True, ledger_barn_id="barn_b")
-        assert not (moved or {}).get("ledger_had")
-        unstamped = clt.project("turnout", {"ledger_had": {"turnout_group": "geldings"}}, here, show_had=True,
-                                ledger_barn_id="barn_a")
-        assert "ledger_had" not in unstamped
-    finally:
-        os.environ.pop("FACILITY_FEATURES", None)
+def test_a_note_equal_to_the_horse_record_or_made_at_another_barn_is_not_shown(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans,trainer_authority")
+    note = {"turnout_group": "geldings", clt.NOTE_BARN: "barn_a"}
+    here = {"id": "h", "barn_id": "barn_a", "turnout_group": "mares"}
+    shown = clt.project("turnout", {"ledger_had": note}, here, show_had=True, ledger_barn_id="barn_a")
+    assert shown["ledger_had"] == {"turnout_group": "geldings"}   # the barn stamp is never shown
+    same = clt.project("turnout", {"ledger_had": note}, {**here, "turnout_group": "geldings"}, show_had=True,
+                       ledger_barn_id="barn_a")
+    assert "ledger_had" not in same   # the horse page set the same value: nothing to say
+    # Moved to barn_b, whose save stamped the ledger with barn_b: barn_a's note stays out of sight.
+    moved = clt.project("turnout", {"ledger_had": note}, {**here, "barn_id": "barn_b", "turnout_group": None},
+                        show_had=True, ledger_barn_id="barn_b")
+    assert not (moved or {}).get("ledger_had")
+    unstamped = clt.project("turnout", {"ledger_had": {"turnout_group": "geldings"}}, here, show_had=True,
+                            ledger_barn_id="barn_a")
+    assert "ledger_had" not in unstamped
