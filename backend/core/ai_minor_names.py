@@ -225,39 +225,72 @@ async def barn_minor_names(db, reader, max_riders=None):
 
 
 # Every other record that names a rider (lead, 3 Nov 2026): the student profile, the rider's own account and its
-# rider profile, and the name a guardian typed on their minor-rider intake. A guardian's typed name is withheld for
-# each of that guardian's riders here, since the intake does not say which one it means.
+# rider profile, and the name a guardian typed on their minor-rider intake. Some of these are typed by riders and
+# guardians rather than staff, so only name-shaped words are taken from them (a capital, two or more letters, no
+# digits, not an ordinary word such as "the", "kid" or "age"), and never one of the barn's horse names: "Emma (age
+# 13)" adds "Emma", "the kid" adds nothing, a nickname "Biscuit" is left alone when a horse is called Biscuit.
 _NAME_FIELDS = ("display_name", "full_name", "preferred_name", "name", "first_name", "nickname")
+_ACCOUNT_LINKS = ("linked_user_id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")
+_NOT_NAMES = frozenset("""the a an and or of to in on at for with by from my our his her their your its this that
+age aged yrs years year old kid kids child children son daughter boy girl junior senior rider riders student horse
+pony beginner novice intermediate advanced level lesson lessons group class team mr mrs ms miss dr sir madam
+mum mom dad mother father parent guardian family""".split())
+_WORD = re.compile(r"[^\W\d_]+(?:['’.-][^\W\d_]+)*")
+
+
+def _name_words(value):
+    """The name-shaped words of a typed name."""
+    if not isinstance(value, str):
+        return set()
+    words = set()
+    for word in _WORD.findall(value):
+        cased = word[0].isupper() or word[0].islower()
+        if cased and (not word[0].isupper() or len(word) < 2):
+            continue  # a lower-case or one-letter word is not taken as a name
+        if plain(word).lower() in _NOT_NAMES:
+            continue
+        words.add(word)
+    return words
 
 
 def _names_in(row, fields=_NAME_FIELDS):
-    return {row[f].strip() for f in fields if isinstance(row.get(f), str) and row[f].strip()}
+    return {w for f in fields for w in _name_words(row.get(f))}
 
 
 async def _other_names(db, reader, minors):
-    """{student profile id: names} for the young riders' linked records. Nothing is read when no rider links one."""
+    """{student profile id: name words} for the young riders' linked records, all read through this barn's student
+    profiles. Nothing is read when no rider links one."""
     from core.tenancy import barn_filter
-    sids = sorted({r["student_profile_id"] for r in minors if r.get("student_profile_id")})
+    wanted = sorted({r["student_profile_id"] for r in minors if r.get("student_profile_id")})
+    if not wanted:
+        return {}
+    students = await db.student_profiles.find(
+        barn_filter(reader, {"id": {"$in": wanted}}),
+        {"_id": 0, "id": 1, **{f: 1 for f in (*_NAME_FIELDS, *_ACCOUNT_LINKS)}}).to_list(None)
+    names = {s["id"]: _names_in(s) for s in students}
+    sids = sorted(names)
     if not sids:
         return {}
-    names = {sid: set() for sid in sids}
-    fields = {"_id": 0, "id": 1, "linked_user_id": 1, **{f: 1 for f in _NAME_FIELDS}}
-    accounts = {}
-    for student in await db.student_profiles.find(barn_filter(reader, {"id": {"$in": sids}}), fields).to_list(None):
-        names[student["id"]] |= _names_in(student)
-        if student.get("linked_user_id"):
-            accounts.setdefault(student["linked_user_id"], set()).add(student["id"])
+    accounts = {}  # account id -> the student profiles it is
+    for student in students:
+        for link in _ACCOUNT_LINKS:
+            if isinstance(student.get(link), str) and student[link]:
+                accounts.setdefault(student[link], set()).add(student["id"])
+    user_fields = {"_id": 0, "id": 1, "student_profile_id": 1, **{f: 1 for f in _NAME_FIELDS}}
+    for user in await db.users.find({"student_profile_id": {"$in": sids}}, user_fields).to_list(None):
+        accounts.setdefault(user["id"], set()).add(user["student_profile_id"])  # the account's own link back
     if accounts:
-        for user in await db.users.find({"id": {"$in": sorted(accounts)}}, fields).to_list(None):
+        for user in await db.users.find({"id": {"$in": sorted(accounts)}}, user_fields).to_list(None):
             for sid in accounts[user["id"]]:
                 names[sid] |= _names_in(user)
         for profile in await db.rider_profiles.find({"user_id": {"$in": sorted(accounts)}},
-                                                    {"_id": 0, "user_id": 1, "preferred_name": 1}).to_list(None):
+                                                    {"_id": 0, "user_id": 1, "preferred_name": 1, "full_name": 1}).to_list(None):
             for sid in accounts[profile["user_id"]]:
-                names[sid] |= _names_in(profile, ("preferred_name",))
+                names[sid] |= _names_in(profile, ("preferred_name", "full_name"))
     guardians = {}
-    for link in await db.guardian_links.find({"student_profile_id": {"$in": sids}},
-                                             {"_id": 0, "guardian_user_id": 1, "student_profile_id": 1}).to_list(None):
+    links = await db.guardian_links.find(barn_filter(reader, {"student_profile_id": {"$in": sids}, "status": {"$ne": "revoked"}}),
+                                         {"_id": 0, "guardian_user_id": 1, "student_profile_id": 1}).to_list(None)
+    for link in links:
         if link.get("guardian_user_id"):
             guardians.setdefault(link["guardian_user_id"], set()).add(link["student_profile_id"])
     if guardians:
@@ -266,6 +299,12 @@ async def _other_names(db, reader, minors):
                                                                    "minor_display_name": 1}).to_list(None):
             for sid in guardians[intake["guardian_user_id"]]:
                 names[sid] |= _names_in(intake, ("minor_display_name",))
+    if any(names.values()):
+        horses = await db.horses.find(barn_filter(reader, {}), {"_id": 0, "name": 1, "barn_name": 1}).to_list(None)
+        horse_words = {plain(w).lower() for h in horses for f in ("name", "barn_name")
+                       for w in _WORD.findall(h.get(f) or "")}
+        for sid in names:
+            names[sid] = {w for w in names[sid] if plain(w).lower() not in horse_words}
     return names
 
 

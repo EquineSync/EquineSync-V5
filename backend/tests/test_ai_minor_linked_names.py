@@ -1,5 +1,6 @@
 """core/ai_minor_names.barn_minor_names: a young rider's name is withheld under every name their records carry,
-not only the rider record's own (lead, 3 Nov 2026, after the AI provider comparison showed a nickname leaking)."""
+not only the rider record's own (lead, 3 Nov 2026, after the AI provider comparison showed a nickname leaking).
+Names typed by riders and guardians add only name-shaped words, never a barn's horse name."""
 import asyncio
 
 import pytest
@@ -9,11 +10,17 @@ import core.training_event_guardians as guardians_module
 from core.ai_minor_names import THE_RIDER, barn_minor_names, redactor
 from services.ai_draft_extractor import draft_system_instruction
 
+COLLECTIONS = ("riders", "student_profiles", "users", "rider_profiles", "guardian_links",
+               "guardian_minor_rider_profiles", "horses")
+
 
 def _match(row, query):
     for key, want in query.items():
         if isinstance(want, dict) and "$in" in want:
             if row.get(key) not in want["$in"]:
+                return False
+        elif isinstance(want, dict) and "$ne" in want:
+            if row.get(key) == want["$ne"]:
                 return False
         elif row.get(key) != want:
             return False
@@ -29,8 +36,8 @@ class _Cursor:
 
 
 class _Coll:
-    def __init__(self, rows, reads):
-        self.rows, self.reads = rows, reads
+    def __init__(self, rows):
+        self.rows, self.reads = list(rows), []
 
     def find(self, query, projection=None):
         self.reads.append(query)
@@ -44,10 +51,8 @@ class _Coll:
 
 class _DB:
     def __init__(self, **collections):
-        self.reads = {}
-        for name, rows in collections.items():
-            self.reads[name] = []
-            setattr(self, name, _Coll(rows, self.reads[name]))
+        for name in COLLECTIONS:
+            setattr(self, name, _Coll(collections.get(name, [])))
 
 
 @pytest.fixture(autouse=True)
@@ -70,43 +75,95 @@ def linked_barn():
                           {"id": "s2", "barn_id": "b1", "display_name": "Dee", "linked_user_id": "u-adult"}],
         users=[{"id": "u-young", "full_name": "Pippa Grant"}, {"id": "u-adult", "full_name": "Dana Adult"}],
         rider_profiles=[{"user_id": "u-young", "preferred_name": "Pip"}, {"user_id": "u-adult", "preferred_name": "Dee Dee"}],
-        guardian_links=[{"guardian_user_id": "g1", "student_profile_id": "s1"}],
+        guardian_links=[{"guardian_user_id": "g1", "student_profile_id": "s1", "barn_id": "b1", "status": "active"}],
         guardian_minor_rider_profiles=[{"guardian_user_id": "g1", "minor_display_name": "Flip"}],
+        horses=[{"id": "h1", "barn_id": "b1", "name": "Sundance"}],
     )
+
+
+def other_names(db):
+    return {m["id"]: m["other_names"] for m in asyncio.run(barn_minor_names(db, READER))}
 
 
 def test_every_name_on_a_young_riders_linked_records_is_withheld():
     db = linked_barn()
     minors = asyncio.run(barn_minor_names(db, READER))
     assert [m["id"] for m in minors] == ["r-young"]
-    assert minors[0]["other_names"] == ["Flip", "Philippa G.", "Pip", "Pippa Grant"]
+    # A lone initial ("G.") is not taken as a name: it would withhold the letter everywhere.
+    assert minors[0]["other_names"] == ["Flip", "Grant", "Philippa", "Pip", "Pippa"]
     clean = redactor(minors)
     said = "Pip rode; Pippa Grant and Flip watched; Philippa G. signed; Dee and Dana Adult stayed."
-    assert clean(said) == (f"{THE_RIDER} rode; {THE_RIDER} and {THE_RIDER} watched; {THE_RIDER} signed; "
-                           "Dee and Dana Adult stayed.")
+    assert clean(said) == (f"{THE_RIDER} rode; {THE_RIDER} {THE_RIDER} and {THE_RIDER} watched; "
+                           f"{THE_RIDER} G. signed; Dee and Dana Adult stayed.")
 
 
 def test_an_adult_riders_linked_names_are_not_withheld():
-    minors = asyncio.run(barn_minor_names(linked_barn(), READER))
-    names = {n for m in minors for n in [m.get("full_name"), *m["other_names"]]}
-    assert not names & {"Dana Adult", "Dee", "Dee Dee"}
+    names = {n for ns in other_names(linked_barn()).values() for n in ns}
+    assert not names & {"Dana", "Adult", "Dee"}
+
+
+@pytest.mark.parametrize("typed,kept", [
+    ("Emma (age 13)", ["Emma"]),
+    ("Emma - beginner", ["Emma"]),
+    ("the kid", []),
+    ("our daughter Ava", ["Ava"]),
+    ("O'Brien-Smith Jr", ["Jr", "O'Brien-Smith"]),
+    ("花子", ["花子"]),  # a script without capitals still counts
+])
+def test_a_typed_name_adds_only_name_shaped_words(typed, kept):
+    db = linked_barn()
+    db.guardian_minor_rider_profiles.rows[0]["minor_display_name"] = typed
+    db.rider_profiles.rows[0]["preferred_name"] = ""
+    names = other_names(db)["r-young"]
+    assert sorted(set(names) - {"Grant", "Philippa", "Pippa"}) == kept
+
+
+def test_ordinary_words_numbers_and_a_horse_named_like_the_nickname_are_left_alone():
+    db = linked_barn()
+    db.guardian_minor_rider_profiles.rows[0]["minor_display_name"] = "the kid (age 13), beginner"
+    db.rider_profiles.rows[0]["preferred_name"] = "Sundance"
+    minors = asyncio.run(barn_minor_names(db, READER))
+    said = "The farrier may come 13 Nov; the beginner horse Sundance was lame, said the kid."
+    assert redactor(minors)(said) == said
 
 
 def test_a_guardian_name_is_withheld_for_each_of_that_guardians_riders():
     db = linked_barn()
     db.riders.rows.append({"id": "r-sib", "barn_id": "b1", "full_name": "Sam Grant", "student_profile_id": "s3"})
     db.student_profiles.rows.append({"id": "s3", "barn_id": "b1", "display_name": "Sammy"})
-    db.guardian_links.rows.append({"guardian_user_id": "g1", "student_profile_id": "s3"})
-    by_id = {m["id"]: m["other_names"] for m in asyncio.run(barn_minor_names(db, READER))}
-    assert "Flip" in by_id["r-young"] and "Flip" in by_id["r-sib"]
-    assert by_id["r-sib"] == ["Flip", "Sammy"]
+    db.guardian_links.rows.append({"guardian_user_id": "g1", "student_profile_id": "s3", "barn_id": "b1", "status": "active"})
+    names = other_names(db)
+    assert "Flip" in names["r-young"] and names["r-sib"] == ["Flip", "Sammy"]
+
+
+def test_another_barns_profile_and_a_revoked_link_add_nothing():
+    db = linked_barn()
+    db.riders.rows.append({"id": "r-stray", "barn_id": "b1", "full_name": "Kit Lane", "student_profile_id": "s-other"})
+    db.student_profiles.rows.append({"id": "s-other", "barn_id": "b2", "display_name": "Foreign Name"})
+    db.guardian_links.rows.append({"guardian_user_id": "g2", "student_profile_id": "s-other", "barn_id": "b2", "status": "active"})
+    db.guardian_links.rows[0]["status"] = "revoked"
+    names = other_names(db)
+    assert names["r-stray"] == []
+    assert "Flip" not in names["r-young"]
+
+
+def test_an_account_linked_from_its_own_side_or_an_older_field_is_read_too():
+    db = linked_barn()
+    db.student_profiles.rows[0].pop("linked_user_id")
+    db.users.rows[0]["student_profile_id"] = "s1"          # the account's own link back
+    db.student_profiles.rows[1]["minor_user_id"] = "u-old"  # an older link field (adult, so unused)
+    db.riders.rows.append({"id": "r-legacy", "barn_id": "b1", "full_name": "Lee Park", "student_profile_id": "s4"})
+    db.student_profiles.rows.append({"id": "s4", "barn_id": "b1", "display_name": "Lee", "student_user_id": "u-legacy"})
+    db.users.rows.append({"id": "u-legacy", "full_name": "Leeann Park"})
+    names = other_names(db)
+    assert {"Pippa", "Pip"} <= set(names["r-young"])
+    assert "Leeann" in names["r-legacy"]
 
 
 def test_no_linked_record_means_nothing_else_is_read():
     db = _DB(riders=[{"id": "r-young", "barn_id": "b1", "full_name": "Mia Lowe"}])
-    minors = asyncio.run(barn_minor_names(db, READER))
-    assert minors[0]["other_names"] == []
-    assert set(db.reads) == {"riders"}  # student profiles, accounts and guardian intakes are never touched
+    assert other_names(db) == {"r-young": []}
+    assert [name for name in COLLECTIONS if getattr(db, name).reads] == ["riders"]
 
 
 def test_the_draft_instruction_tells_the_model_never_to_fill_in_or_repeat_a_withheld_riders_name():
