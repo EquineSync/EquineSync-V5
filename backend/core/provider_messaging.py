@@ -41,6 +41,12 @@ from core.tenancy import stamp_barn
 
 logger = logging.getLogger(__name__)
 CAPABILITY = "messaging"
+# HLF-115: one answer, word for word, whatever leaves nobody the sender chose
+# able to receive a message (a guardian withheld by a protected report, a
+# guardian whose account ended, a child with no standing guardian), so the
+# answer never tells the sender which.
+NO_ELIGIBLE_RECIPIENT = {"code": "NO_ELIGIBLE_RECIPIENT",
+                         "message": "No one you chose can receive this message. Choose another recipient."}
 RECIPIENT_ROLES = {"admin", "barn_manager"}
 MAX_SUBJECT, MAX_BODY = 160, 4000
 
@@ -81,7 +87,27 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
             db, actor_user=user, internal_reason=v11_gate.get("internal_reason_code"),
             student_profile_ids=v11_gate.get("student_profile_ids") or [])
         raise HTTPException(status_code=403, detail=detail)
+    message_submitted_to = str(doc.get("to_user_id") or "") or None
     doc, recipient_policy = await apply_message_minor_recipient_rules(db=db, actor_user=actor, message=doc, request=request)
+    if recipient_policy and not doc.get("to_user_id"):
+        # HLF-115: the rules left nobody the sender chose to receive it (a withheld
+        # guardian, or a child whose only guardian is withheld or no longer
+        # current), or a message naming a minor came with no addressee at all.
+        # Refused with the same words for every cause, since a report behind it
+        # is protected, and never stored unaddressed, which would reach the
+        # barn (a withheld guardian included). Safeguarding leads see the
+        # refused attempt (ids only).
+        policy = doc.get("minor_recipient_policy") or {}
+        await audit.record(
+            action="minor_communication.no_eligible_recipient", user=user, request=request,
+            resource_type="student_profile", resource_id=(doc.get("student_profile_id") or None),
+            outcome="denied", status_code=422,
+            metadata={"submitted_to_user_id": policy.get("submitted_to_user_id") or message_submitted_to,
+                      "student_profile_ids": sorted({str(a.get("student_profile_id")) for a in policy.get("applied") or []
+                                                     if a.get("student_profile_id")}
+                                                    | {str(x) for x in [doc.get("student_profile_id"), *(doc.get("student_profile_ids") or [])] if x})},
+        )
+        raise HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
     if recipient_policy:
         await audit.record(
             action="minor_communication.recipients_adjusted", user=user, request=request,

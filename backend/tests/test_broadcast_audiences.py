@@ -294,6 +294,23 @@ def test_a_teen_with_no_current_guardian_is_held_not_reached_alone(on_mongo):
     on_mongo(scenario)
 
 
+def test_a_guardian_withheld_by_a_protected_report_is_dropped_even_when_named(on_mongo, monkeypatch):
+    """HLF-115 (lead review): a named audience of the teen and aunt-1, who is
+    withheld for the teen by an open protected report, reached aunt-1."""
+    second = {"id": "gl-3", "barn_id": BARN, "student_profile_id": "sp-teen", "guardian_user_id": "mom-1",
+              "status": "active", "authority_scopes": ["COMMUNICATION"], "version": 1}
+
+    async def withheld(db, student_profile_id):
+        return {"aunt-1"} if student_profile_id == "sp-teen" else set()
+    monkeypatch.setattr("core.safeguarding.guardian_notice_exceptions", withheld)
+
+    async def scenario(db, as_):
+        body = (await review(as_("mgr"), {"kind": "named", "user_ids": ["teen-1", "aunt-1", "owner-1"]})).json()
+        assert ids(body) == ["mom-1", "owner-1", "teen-1"], body
+        assert "aunt-1" not in ids((await review(as_("mgr"), {"kind": "facility_clients"})).json())
+    on_mongo(scenario, extra={"guardian_links": [second]})
+
+
 def test_a_barn_wide_stop_contact_request_holds_the_minor_but_their_guardian_is_still_a_client(on_mongo):
     restriction = {"id": "rx-2", "student_profile_id": "sp-teen", "guardian_user_id": "aunt-1", "scope": "organization",
                    "barn_id": BARN, "status": "active"}
