@@ -261,8 +261,7 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
         from core.care_task_outcomes import PROGRESS_FIELD
         partials = await db.task_completions.find(
             {"task_id": task.get("id"), "barn_id": task.get("barn_id"), PROGRESS_FIELD: True,
-             "voided": {"$ne": True}, "id": {"$ne": completion["id"]}},
-            {"_id": 0, "payload_actual": 1, "limits_check": 1, "completed_by_user_id": 1}).to_list(50)
+             "voided": {"$ne": True}, "id": {"$ne": completion["id"]}}, {"_id": 0, "payload_actual": 1}).to_list(50)
         parts = [_minutes(observed.get("minutes"))] + [
             _minutes(_observed(p.get("payload_actual") or {}).get("minutes")) for p in partials]
         total = sum(m for m in parts if m is not None) if any(m is not None for m in parts) else None
@@ -297,20 +296,17 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
                      "$set": {"check": check, "updated_at": stamp}},
                     projection={"_id": 0}, return_document=True)
             flag = await join_open()
-            # A record that adds nothing opens an item only for an earlier partial whose own check was lost, and
-            # the item names that partial's recorder: never for limits tightened since, never naming this record's.
-            unchecked = [p for p in partials if not isinstance(p.get("limits_check"), Mapping)]
-            recorder = user
+            # A record that adds nothing never opens an item: whatever it would show, the partials before it showed
+            # when they were recorded (a partial whose own check failed is logged there), and the limits may have
+            # changed since, so it names nobody.
             if flag is None and not adds:
-                recorder = {"id": unchecked[0].get("completed_by_user_id"), "full_name": None} if unchecked else None
-            if flag is None and recorder is None:
-                pass   # nothing new this record shows: no item, no notice
+                pass
             elif flag is None:
                 flag = {"id": "crf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"rehab|{completion['id']}").hex,
                         "barn_id": task.get("barn_id"), "horse_ids": horse_ids,
                         "task_id": task.get("id"), "task_title": task.get("title"), "completion_id": completion["id"],
                         "completion_ids": [completion["id"]],
-                        "recorded_by_user_id": recorder.get("id"), "recorded_by_name": recorder.get("full_name"),
+                        "recorded_by_user_id": user.get("id"), "recorded_by_name": user.get("full_name"),
                         "reasons": check["over"], "check": check, "status": "open", "created_at": stamp,
                         "updated_at": stamp, "resolved_at": None, "resolved_by_user_id": None,
                         "resolution_note": None}

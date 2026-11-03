@@ -672,14 +672,15 @@ def test_limits_tightened_after_a_partial_never_flag_a_later_record_that_added_n
     assert db.care_rehab_flags.count_documents({}) == 0 and _notices(db) == 0   # ...but nobody is blamed
 
 
-def test_a_partial_whose_check_was_lost_is_still_flagged_naming_its_recorder(client, db, on, monkeypatch):
+def test_a_record_that_adds_nothing_never_opens_an_item(client, db, on, monkeypatch):
+    """Limits added after a partial, or a partial whose own check failed: a later skip or refusal still records the
+    total against the limits now in force, but opens no item and tells nobody."""
     from core import care_task_outcomes
     monkeypatch.setenv(care_task_outcomes.ENV, "1")
-    start_order(client, minutes=60)
-    rehab_task(db, "rl_safety", own={"minutes": 20})
-    complete(client, "rl_safety", observed={"minutes": 45}, version=1, outcome="partial", notes="Pulled up")
-    db.care_rehab_flags.delete_many({})   # as if the partial's own check had failed
-    db.task_completions.update_many({"task_id": "rl_safety"}, {"$unset": {"limits_check": ""}})
-    complete(client, "rl_safety", outcome="refused", key="0002", user="mgr_rl", notes="Would not walk on")
-    item = db.care_rehab_flags.find_one({"task_id": "rl_safety"})
-    assert item and item["recorded_by_user_id"] == "groom_rl"   # the partial's recorder, not the refuser
+    rehab_task(db, "rl_late", own=None)
+    complete(client, "rl_late", observed={"minutes": 45}, outcome="partial", notes="Long walk")   # no limits yet
+    start_order(client, minutes=30)
+    refused = complete(client, "rl_late", outcome="refused", key="0002", user="mgr_rl", notes="Would not walk on")
+    assert refused.json()["completion"]["limits_check"]["over"] == ["minutes_over_stall_rest_limit"]
+    assert db.care_rehab_flags.count_documents({}) == 0 and _notices(db) == 0
+
