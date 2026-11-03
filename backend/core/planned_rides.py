@@ -13,7 +13,18 @@ planned ride in its own PR (lead, 3 Nov).
 
 Who: the lessee of an active lease on the horse books for themselves; barn management may book on a lessee's behalf.
 What the lease allows comes from ``core.lease_terms.permits(use="ride")``. The owner is told of every booking and
-cancellation. Per-ride charging is not here (founder C74, Finance).
+cancellation. The rolling limit counts the lessee's rides on the horse across a renewal of the lease (founder C76:
+the same arrangement continuing does not restart the count).
+
+Per-ride charging is Finance's to build (founder C74: a per-ride lease is charged when the ride is marked ridden; a
+cancellation inside the lease's notice window may be charged, the owner deciding each time). The facts it charges from
+are recorded here: ``status`` ridden with ``outcome_at``; ``cancelled_at`` with ``cancelled_inside_notice`` against the
+``notice_hours_required`` the ride was booked under. Two notes for Finance: a ride cancelled after its start is
+inside the window (a no-show is late); a ride recorded ``not_ridden`` (only possible after its start) is always inside
+it; a ride booked at short notice and cancelled is inside it too, the owner deciding each time.
+
+When a lease ends (revoked or expired), its future planned rides are cancelled as ``lease_ended``: they free the horse,
+stop counting toward a later lease's limit, and are never a late cancellation by the lessee.
 """
 from __future__ import annotations
 
@@ -56,7 +67,8 @@ def _parse_start(value: Any) -> datetime:
 def view(ride: Dict[str, Any]) -> Dict[str, Any]:
     return {k: ride.get(k) for k in ("id", "horse_id", "lease_id", "rider_user_id", "start_time", "duration_min", "note",
                                      "status", "short_notice", "notice_hours_required", "created_by_user_id",
-                                     "created_at", "updated_at", "cancelled_at", "outcome_at")}
+                                     "created_at", "updated_at", "cancelled_at", "cancelled_inside_notice",
+                                     "outcome_at")}
 
 
 def over_rolling_limit(starts: List[datetime], new_start: datetime, limit: int) -> bool:
@@ -127,6 +139,10 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
     current = now_utc()
     if start <= current:
         raise HTTPException(422, "A planned ride is in the future.")
+    lease_end = grants.parse_iso(lease.get("ends_at"))
+    if lease_end and start >= lease_end:
+        raise HTTPException(409, {"code": "after_lease_ends",
+                                  "message": "That time is after the lease ends; a renewal makes later rides possible."})
     minutes = 60 if duration_min is None else duration_min
     if type(minutes) is not int or not 15 <= minutes <= 480:
         raise HTTPException(422, "duration_min is a whole number of minutes from 15 to 480")
@@ -169,7 +185,8 @@ async def book(db, *, actor: Dict[str, Any], horse: Dict[str, Any], rider_user_i
                 # Read inside the transaction, after the horse fence is bumped: two bookings at once serialise on the
                 # fence, and the retried one counts the other (a rolling 7-day limit, founder 3 Nov).
                 nearby = await db[COLLECTION].find(
-                    {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "lease_id": lease["id"],
+                    # Founder C76: the lessee's rides on this horse, across a renewal of the lease.
+                    {"horse_id": horse["id"], "barn_id": horse.get("barn_id"),
                      "rider_user_id": rider_id, "status": {"$in": list(COUNTED)}},
                     {"_id": 0, "start_time": 1}, session=session).to_list(500)
                 starts = [s for s in (_safe_start(r.get("start_time")) for r in nearby) if s and abs(s - start) < WEEK]
@@ -220,6 +237,26 @@ def _safe_start(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else None
 
 
+async def end_lease_rides(db, *, lease_id: Optional[str], now: Optional[datetime] = None) -> int:
+    """A lease that ended cancels its rides still to come (``lease_ended``). Safe to repeat. Returns how many."""
+    if not lease_id:
+        return 0
+    current = now or now_utc()
+    stamp = current.isoformat()
+    rows = await db[COLLECTION].find({"lease_id": lease_id, "status": STATUS_PLANNED},
+                                     {"_id": 0, "id": 1, "start_time": 1}).to_list(500)
+    ended = 0
+    for row in rows:
+        start = _safe_start(row.get("start_time"))
+        if start is not None and start <= current:
+            continue   # one that has started keeps its own outcome
+        await db[COLLECTION].update_one({"id": row["id"], "status": STATUS_PLANNED}, {"$set": {
+            "status": STATUS_CANCELLED, "cancelled": True, "cancelled_at": stamp, "cancelled_reason": "lease_ended",
+            "cancelled_inside_notice": False, "updated_at": stamp}})
+        ended += 1
+    return ended
+
+
 def _may_change(actor: Dict[str, Any], horse: Dict[str, Any], ride: Dict[str, Any]) -> bool:
     return actor.get("id") in (ride.get("rider_user_id"), ride.get("created_by_user_id")) or (
         grants.has_oversight(actor) and resolve_barn_id(actor) == horse.get("barn_id"))
@@ -230,11 +267,16 @@ async def cancel(db, *, actor: Dict[str, Any], horse: Dict[str, Any], ride: Dict
         raise HTTPException(403, "Only the lessee, or barn management, cancels this ride.")
     if ride.get("status") == STATUS_CANCELLED:
         return view(ride)
-    stamp = now_utc().isoformat()
+    current = now_utc()
+    stamp = current.isoformat()
+    # Founder C74: whether this cancellation fell inside the lease's notice window (a fact Finance may charge from,
+    # the owner deciding each time); a ride booked under no notice requirement is never inside one.
+    start, hours = _safe_start(ride.get("start_time")), ride.get("notice_hours_required")
+    inside = bool(hours) and start is not None and start - current < timedelta(hours=hours)
     # cancelled/True as well as the status, so the participant check (_inactive) skips it.
     result = await db[COLLECTION].update_one({"id": ride["id"], "status": STATUS_PLANNED}, {"$set": {
         "status": STATUS_CANCELLED, "cancelled": True, "cancelled_at": stamp, "cancelled_by_user_id": actor.get("id"),
-        "updated_at": stamp}})
+        "cancelled_inside_notice": inside, "updated_at": stamp}})
     if not getattr(result, "matched_count", 1):
         raise HTTPException(409, "Only a planned ride can be cancelled.")
     await _owner_notice(db, horse, event="cancelled", ride_id=ride["id"],

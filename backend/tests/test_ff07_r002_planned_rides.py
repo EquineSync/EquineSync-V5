@@ -217,3 +217,103 @@ def test_a_ride_overlapping_the_riders_own_lesson_is_refused(_require_mongo):
         busy = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(60)})
         assert busy.status_code == 409 and busy.json()["detail"]["code"] == "rider_busy"
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_c76_the_limit_counts_rides_across_a_renewal_of_the_lease(_require_mongo):
+    """Founder C76 (3 Nov): the same arrangement continuing does not restart the rolling 7-day count."""
+    async def check(db):
+        old = await _seed(db)
+        for hours in (30, 54):
+            assert (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(hours)})).status_code == 200
+        await db[lg.COLLECTION].update_one({"id": old}, {"$set": {"status": "expired"}})       # the old lease ends
+        renewal = lg.new_grant(horse=HORSE, grantor=OWNER, grantor_kind="owner", grantee_user_id="lessee-1",
+                               grantee_email=LESSEE["email"], ends_at=None, note=None, now=lg.now_utc())
+        renewal["lease_terms_v2"] = TERMS
+        await db[lg.COLLECTION].insert_one(renewal)
+        third = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(100)})
+        assert third.status_code == 409 and third.json()["detail"]["code"] == "ride_limit_reached"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_c74_a_cancellation_records_whether_it_fell_inside_the_notice_window(_require_mongo):
+    """Founder C74: Finance charges a per-ride lease from these facts (ridden; a late cancel at the owner's choice)."""
+    async def check(db):
+        await _seed(db)
+        soon = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(10)})).json()["ride"]
+        later = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(60)})).json()["ride"]
+        late = (await _call(db, LESSEE, "POST", f"/horses/h-bella/planned-rides/{soon['id']}/cancel")).json()["ride"]
+        early = (await _call(db, LESSEE, "POST", f"/horses/h-bella/planned-rides/{later['id']}/cancel")).json()["ride"]
+        assert late["cancelled_inside_notice"] is True and late["cancelled_at"]
+        assert early["cancelled_inside_notice"] is False
+        assert later["notice_hours_required"] == 24
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_lease_that_ends_cancels_its_rides_still_to_come_and_never_as_a_late_cancel(_require_mongo):
+    async def check(db):
+        lease = await _seed(db)
+        ride = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(10)})).json()["ride"]
+        row = await db[lg.COLLECTION].find_one({"id": lease}, {"_id": 0})
+        await lg.revoke(db, grant_row=row, actor=OWNER, reason="lease ended early")
+        ended = await db[planned_rides.COLLECTION].find_one({"id": ride["id"]})
+        assert (ended["status"], ended["cancelled_reason"], ended["cancelled_inside_notice"]) == ("cancelled", "lease_ended", False)
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_another_lessees_rides_never_count_and_the_window_edges(_require_mongo):
+    async def check(db):
+        await _seed(db)
+        other = {"id": "lessee-2", "role": "horse_owner", "barn_id": BARN, "email": "l2@example.com"}
+        await db.users.insert_one(dict(other))
+        await db.horses.update_one({"id": "h-bella"}, {"$push": {"lessee_user_ids": "lessee-2"}})
+        second = lg.new_grant(horse=HORSE, grantor=OWNER, grantor_kind="owner", grantee_user_id="lessee-2",
+                              grantee_email=other["email"], ends_at=None, note=None, now=lg.now_utc())
+        second["lease_terms_v2"] = lease_terms.clean({"rights": {"riding": {"mode": "unlimited"}}})
+        await db[lg.COLLECTION].insert_one(second)
+        for hours in (30, 54, 78):
+            assert (await _call(db, other, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(hours)})).status_code == 200
+        for hours in (102, 126):          # the first lessee's own limit of 2 is untouched by the other's rides
+            assert (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(hours)})).status_code == 200
+        free = (await _call(db, other, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(150)})).json()["ride"]
+        assert (await _call(db, other, "POST", f"/horses/h-bella/planned-rides/{free['id']}/cancel")).json()["ride"]["cancelled_inside_notice"] is False
+        passed = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(300)})).json()["ride"]
+        await db[planned_rides.COLLECTION].update_one({"id": passed["id"]}, {"$set": {"start_time": _at(-1)}})
+        assert (await _call(db, LESSEE, "POST", f"/horses/h-bella/planned-rides/{passed['id']}/cancel")).json()["ride"]["cancelled_inside_notice"] is True
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_expiry_ends_rides_still_to_come_keeps_a_started_ride_and_no_ride_is_booked_past_the_lease(_require_mongo):
+    async def check(db):
+        lease = await _seed(db)
+        ends = _at(30)
+        await db[lg.COLLECTION].update_one({"id": lease}, {"$set": {"ends_at": ends}})
+        after = await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(40)})
+        assert after.status_code == 409 and after.json()["detail"]["code"] == "after_lease_ends"
+        future = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(20)})).json()["ride"]
+        started = (await _call(db, LESSEE, "POST", "/horses/h-bella/planned-rides", {"start_time": _at(10)})).json()["ride"]
+        await db[planned_rides.COLLECTION].update_one({"id": started["id"]}, {"$set": {"start_time": _at(-1)}})
+        result = await lg.run_expiry_pass(db, barn_id=BARN, now=datetime.now(timezone.utc) + timedelta(hours=31))
+        assert result["expired"] == 1
+        assert (await db[planned_rides.COLLECTION].find_one({"id": future["id"]}))["status"] == "planned"   # pass ran at +31h
+        await db[planned_rides.COLLECTION].update_one({"id": future["id"]}, {"$set": {"start_time": _at(5)}})
+        assert await planned_rides.end_lease_rides(db, lease_id=lease) == 1
+        assert (await db[planned_rides.COLLECTION].find_one({"id": future["id"]}))["cancelled_reason"] == "lease_ended"
+        assert (await db[planned_rides.COLLECTION].find_one({"id": started["id"]}))["status"] == "planned"   # started: kept
+    run_db(check)
+
+
+def test_a_failure_ending_rides_never_fails_the_revoke(monkeypatch):
+    import asyncio
+    import test_leasee_grants as fd08t
+    async def boom(*args, **kwargs):
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr(planned_rides, "end_lease_rides", boom)
+    db = fd08t._db()
+    gid = fd08t._grant(db, fd08t.OWNER, user_id="lessee-1").json()["grant"]["id"]
+    row = fd08t._grant_row(db, gid)
+    assert asyncio.run(lg.revoke(db, grant_row=row, actor=fd08t.OWNER, reason="ended"))["status"] == "revoked"
