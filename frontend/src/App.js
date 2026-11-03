@@ -138,6 +138,7 @@ import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
 import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
+import { GroupVisitsList, GroupVisitDetail, OwnerGroupVisit } from "./pages/CareGroupVisits";
 import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
 import NativeGmailReturn from "./components/NativeGmailReturn";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
@@ -229,6 +230,9 @@ const AnalyticsRouteTracker = () => {
 const permit = (element, roles) => <RoleProtected roles={roles}>{element}</RoleProtected>;
 // FF-12 arrivals: the server decides each person's projection.
 const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner"];
+// FF-10 group provider visits: management organises; the owner side signs its own horses up. The server decides.
+const GROUP_VISIT_MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
+const GROUP_VISIT_OWNER_ROLES = ["horse_owner", "parent", "admin", "barn_owner", "barn_manager"];
 // FF-17 training events: staff manage; owners and guardians see their own riders' entries.
 const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent", "rider"];
 
@@ -490,6 +494,10 @@ function App() {
               <Route path="/horse-moves" element={permit(<HorseMoves />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"])} />
               <Route path="/horse-stays" element={permit(<HorseStaysList />, HORSE_STAY_ROLES)} />
               <Route path="/horse-stays/:stayId" element={permit(<HorseStayDetail />, HORSE_STAY_ROLES)} />
+              <Route path="/care/group-visits" element={permit(<GroupVisitsList />, GROUP_VISIT_MANAGEMENT_ROLES)} />
+              <Route path="/care/group-visits/:gid" element={permit(<GroupVisitDetail />, GROUP_VISIT_MANAGEMENT_ROLES)} />
+              <Route path="/owner/group-visits" element={permit(<GroupVisitsList />, GROUP_VISIT_OWNER_ROLES)} />
+              <Route path="/owner/group-visits/:gid" element={permit(<OwnerGroupVisit />, GROUP_VISIT_OWNER_ROLES)} />
               <Route path="/training-events" element={permit(<TrainingEventsList />, TRAINING_EVENT_ROLES)} />
               <Route path="/training-events/:eventId" element={permit(<TrainingEventDetail />, TRAINING_EVENT_ROLES)} />
               <Route path="/add-people" element={permit(<AddPeople />, ["admin", "barn_owner", "barn_manager", "trainer"])} />

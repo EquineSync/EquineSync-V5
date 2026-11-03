@@ -1195,6 +1195,22 @@ def test_the_notice_table_lists_group_visit_notices_with_the_switch(db):
     assert on_row["channels"] == ["inbox"] and on_row["kind"] == "status_notice"
 
 
+def test_management_chooses_from_the_barns_linked_providers(on, db):
+    db.service_providers.insert_many([
+        {"id": "sp-1", "barn_id": BARN, "name": "Valley Vets", "category": "vet", "provider_user_id": VET},
+        {"id": "sp-2", "barn_id": BARN, "name": "No account", "category": "farrier"},
+        {"id": "sp-3", "barn_id": BARN, "name": "Old", "category": "vet", "provider_user_id": "gv-old",
+         "status": "archived"},
+        {"id": "sp-4", "barn_id": BARN2, "name": "Elsewhere", "category": "vet", "provider_user_id": "gv-else"}])
+
+    async def steps(as_, mdb):
+        r = await as_(MANAGER, "get", "/api/care/group-visits/providers")
+        assert r.status_code == 200 and r.json()["items"] == [
+            {"provider_user_id": VET, "name": "Valley Vets", "category": "vet"}]
+        assert (await as_(OWNER1, "get", "/api/care/group-visits/providers")).status_code == 403
+    run(db, steps)
+
+
 def test_care_writes_no_providers_collection():
     """Care writes only care_group_visits; Providers' rows change only through their own functions."""
     source = (BACKEND / "core" / "care_group_visits.py").read_text() + (BACKEND / "routes" / "care_group_visits.py").read_text()

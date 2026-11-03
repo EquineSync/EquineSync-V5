@@ -180,6 +180,18 @@ async def create(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any]) -
     return {"group_visit": row, "replayed": False}
 
 
+async def provider_options(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
+    """The providers management can choose for a group visit: the barn's own provider directory entries linked to a
+    provider account (``service_providers``, as the horse ledger lists them). Whether that provider can see each
+    horse is shown on the group visit itself (``provider_access``)."""
+    _require_management(user, barn_id)
+    rows = await db.service_providers.find(
+        {"barn_id": barn_id, "status": {"$ne": "archived"}, "provider_user_id": {"$nin": [None, ""]}},
+        {"_id": 0, "name": 1, "category": 1, "provider_user_id": 1}).sort("name", 1).to_list(500)
+    return [{"provider_user_id": r["provider_user_id"], "name": r.get("name"), "category": r.get("category")}
+            for r in rows if isinstance(r.get("provider_user_id"), str)]
+
+
 async def _load(db, barn_id: str, gid: str) -> Dict[str, Any]:
     row = await db[COLLECTION].find_one({"id": gid, "barn_id": barn_id}, {"_id": 0}) if isinstance(gid, str) else None
     if not row:
