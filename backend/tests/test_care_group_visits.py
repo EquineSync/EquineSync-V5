@@ -714,6 +714,36 @@ def test_a_late_create_the_provider_planned_before_its_withdraw_is_kept(on, db, 
     run(db, steps)
 
 
+def test_a_planned_late_create_withdraws_the_request_a_faster_send_recorded(on, db, monkeypatch):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="fasterb")
+        real, fired = pvr.create, []
+
+        async def create(db_, user_, body_):
+            if body_["operation_id"].endswith("-v1") and not fired:   # A in flight; B takes over and records v2
+                fired.append(True)
+                await db_.care_group_visits.update_one({"id": gid},
+                                                       {"$set": {"pending_send.reserved_at": earlier(minutes=5)}})
+                await gv.send(db_, OTHER, BARN, gid, {"respond_by": later(days=3)})
+                made = await real(db_, user_, body_)
+                await pvr.accept(db_, VET_USER, made["id"])   # A's request is planned the moment it lands
+                return made
+            return await real(db_, user_, body_)
+        monkeypatch.setattr(pvr, "create", create)
+        with pytest.raises(Exception) as a:
+            await gv.send(mdb, MGR, BARN, gid, {"respond_by": later(days=3)})
+        assert a.value.detail["code"] == "group_visit_planned"
+        a_req = await mdb.provider_visit_requests.find_one({"operation_id": f"cgv-{gid}-v1"})
+        b_req = await mdb.provider_visit_requests.find_one({"operation_id": f"cgv-{gid}-v2"})
+        row = await mdb.care_group_visits.find_one({"id": gid})
+        assert b_req["status"] == "withdrawn"   # never left open behind the planned visit
+        assert row["request_id"] == a_req["id"] and row["visit_id"] == a_req["visit_id"]
+        assert next(r for r in row["requests"] if r["request_id"] == b_req["id"]).get("withdrawn_at")
+        assert await mdb.provider_visit_requests.count_documents({"source.id": gid, "status": "open"}) == 0
+    run(db, steps)
+
+
 def test_two_planned_requests_for_one_group_keep_the_first_and_name_the_second(on, db):
     async def steps(as_, mdb):
         from core import provider_visit_requests as pvr
@@ -749,6 +779,20 @@ def test_the_owner_sees_the_planned_visit_with_no_management_read(on, db):
         mine = (await as_(OWNER1, "get", f"/api/care/group-visits/{gid}")).json()
         visit_id = (await mdb.provider_visit_requests.find_one({"id": sent.json()["request"]["id"]}))["visit_id"]
         assert mine["visit"] and mine["visit"]["id"] == visit_id and "request_id" not in mine["visit"]
+    run(db, steps)
+
+
+def test_a_visit_planned_from_a_request_outside_the_group_is_not_the_groups(on, db):
+    async def steps(as_, mdb):
+        from core import provider_visit_requests as pvr
+        gid = await _group(as_, "gv-h1", key="outside")
+        await as_(MANAGER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
+        own = await pvr.create(mdb, {"id": OWNER1, "role": "horse_owner", "barn_id": BARN, "full_name": "Owner"}, {
+            "horse_ids": ["gv-h1"], "category": "vet", "service": "Lameness check",
+            "preferred_timing": BODY["timing"], "provider_user_id": VET, "respond_by": later(days=3)})
+        await pvr.accept(mdb, VET_USER, own["id"])   # the owner's own request, planned; the group's still open
+        mine = (await as_(OWNER1, "get", f"/api/care/group-visits/{gid}")).json()
+        assert mine["visit"] is None
     run(db, steps)
 
 
