@@ -204,6 +204,9 @@ export default function Today() {
     const chosen=GROUP_ORDER.flatMap(key=>data.groups[key]||[]).filter(task=>ids.includes(task.id));
     if(chosen.some(task=>!feedReady(task))){toast.error("Review the current feed instructions for each selected feeding task first.");return;}
     if(chosen.some(task=>instructionReviews.isHeld(task))){toast.error(instructionReviews.message(chosen.filter(task=>instructionReviews.isHeld(task)), horses));return;}
+    // FF-10-R007 slice 2: a rehab session with limits in force records what was done, so it is logged on its own.
+    const observed=chosen.filter(task=>task.category==="rehab"&&task.current_limits);
+    if(observed.length){toast.error(`Log ${observed.map(task=>{const names=(task.linked_horse_ids||[]).map(id=>horses[id]?.name).filter(Boolean);return `${task.title||"the rehab session"}${names.length?` (${names.join(", ")})`:""}`;}).join(", ")} ${observed.length===1?"on its own":"one at a time"}, so what was done is recorded.`);return;}
     ids.forEach(id => submissions.current.add(id)); const current = scope.capture();
     try {
       const turnoutRows = GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category));
