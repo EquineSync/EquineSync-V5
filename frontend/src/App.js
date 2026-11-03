@@ -233,8 +233,6 @@ const AnalyticsRouteTracker = () => {
 
 const permit = (element, roles) => <RoleProtected roles={roles}>{element}</RoleProtected>;
 // FF-12 arrivals: the server decides each person's projection.
-// C72 turnout requests: barn management, trainers, and the owner side (owners and guardians).
-const TURNOUT_REQUEST_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "parent"];
 const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner"];
 // FF-10 group provider visits: management organises; the owner side signs its own horses up. The server decides.
 const GROUP_VISIT_OWNER_ROLES = [...GROUP_VISIT_OWNER_SIDE_ROLES, ...GROUP_VISIT_MANAGEMENT_ROLES];
@@ -424,7 +422,7 @@ function App() {
               <Route path="/waitlist" element={permit(<Waitlist />, ROLE_GROUPS.operations)} />
               <Route path="/pasture-schedule" element={permit(<PastureSchedule />, ROLE_GROUPS.operations)} />
               {/* C72: turnout requests; the server decides what each person sees and decides. */}
-              <Route path="/turnout-requests" element={permit(<TurnoutRequests />, TURNOUT_REQUEST_ROLES)} />
+              <Route path="/turnout-requests" element={permit(<TurnoutRequests />, ROLE_GROUPS.turnoutRequests)} />
               <Route path="/feed" element={permit(<Feed />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/inventory" element={permit(<Inventory />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/supply-inventory" element={<Navigate to="/inventory" replace />} />

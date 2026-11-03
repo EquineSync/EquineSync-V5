@@ -40,7 +40,8 @@ export default function TurnoutRequests() {
       {box && !box.off && <>
         {section("Waiting on you", box.to_decide, "Nothing is waiting on you.", "turnout-requests-to-decide")}
         {section("Your requests", box.mine, "You have no requests waiting.", "turnout-requests-mine")}
-        {box.truncated && <div className="text-[12px] text-equine-platinum/60">Showing the oldest waiting requests first; decide these to see more.</div>}
+        {box.truncated && <div className="text-[12px] text-equine-platinum/60" data-testid="turnout-requests-truncated">
+          This barn has many waiting requests; only the oldest were checked for ones waiting on you.</div>}
       </>}
     </div>
   );

@@ -213,7 +213,8 @@ async def check(db, user: Dict[str, Any], barn_id: str, module_key: str, data: D
         field = "horse_names" if module_key == "pasture-schedule" else "horse_name"
         names = _names((data or {}).get(field)) + _names((previous or {}).get(field))
         ids = await _known_horse_ids(db, barn_id, names)
-        await turnout_approvals.gate(db, user, barn_id, ids, names_given=bool(names),
+        await turnout_approvals.gate(db, user, barn_id, ids, names_given=bool(names),  # location (founder 11:33Z)
+                                     all_known=await _horse_ids_for(db, barn_id, names) is not None,
                                      what="a turnout plan" if module_key == "pasture-schedule" else "a stall assignment")
         return
     auth = await authority(db, barn_id, user)
@@ -252,6 +253,7 @@ async def check_horse_record(db, user: Dict[str, Any], barn_id: str, horse: Dict
     if turnout_approvals.enabled():  # C72: the owner decides, or the barn under the owner's standing authority
         changed = [k for k in ("turnout_group", "stall", "turnout_schedule") if k in updates and updates[k] != horse.get(k)]
         await turnout_approvals.gate(db, user, barn_id, {horse["id"]}, names_given=True,
+                                     time_change="turnout_schedule" in changed,
                                      what=" and ".join(k.replace("_", " ") for k in changed))
         return
     auth = await authority(db, barn_id, user)

@@ -5,7 +5,9 @@ import { MemoryRouter } from "react-router-dom";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn(), post: jest.fn() } }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 import { api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
 import { toast } from "sonner";
 import TurnoutRequestsPanel from "./TurnoutRequestsPanel";
 
@@ -20,7 +22,10 @@ const serve = (panel, on = true) => (url) => Promise.resolve({ data: url.endsWit
   ? { enabled: on, turnout_requests: on } : { ...PANEL, ...panel } });
 const show = () => render(<MemoryRouter><TurnoutRequestsPanel horseId="h1" /></MemoryRouter>);
 
-beforeEach(() => { jest.resetAllMocks(); });
+beforeEach(() => {
+  jest.resetAllMocks();
+  useAuth.mockReturnValue({ user: { id: "o1", role: "horse_owner" } });
+});
 
 test("renders nothing with the switches off, or for someone with no part in the horse's turnout", async () => {
   api.get.mockImplementation(serve({}, false));
@@ -34,6 +39,28 @@ test("renders nothing with the switches off, or for someone with no part in the 
   const second = show();
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer-authority/horses/h1/turnout"));
   expect(second.container).toBeEmptyDOMElement();
+});
+
+test("a failed read says so and retries, instead of vanishing", async () => {
+  let fail = true;
+  api.get.mockImplementation((url) => url.endsWith("/capabilities") ? Promise.resolve({ data: { turnout_requests: true } })
+    : fail ? Promise.reject(new Error("offline")) : Promise.resolve({ data: PANEL }));
+  show();
+  const alert = await screen.findByTestId("turnout-requests-failed");
+  fail = false;
+  fireEvent.click(alert.querySelector("button"));
+  expect(await screen.findByTestId("turnout-requests-panel")).toBeInTheDocument();
+});
+
+test("the inbox link shows only to roles the inbox page admits", async () => {
+  api.get.mockImplementation(serve({}));
+  const { unmount } = show();
+  expect(await screen.findByTestId("turnout-requests-inbox-link")).toBeInTheDocument();
+  unmount();
+  useAuth.mockReturnValue({ user: { id: "g1", role: "groom" } });
+  show();
+  await screen.findByTestId("turnout-requests-panel");
+  expect(screen.queryByTestId("turnout-requests-inbox-link")).toBeNull();
 });
 
 test("an owner asks for a turnout time only, and the choices leave out the current time", async () => {
@@ -75,7 +102,9 @@ test("the owner sets the barn's standing authority; barn management only reads i
   api.get.mockImplementation(serve({ can_set_authority: true, authority: { granted: true, by_default: true, version: 0 } }));
   api.put.mockResolvedValue({ data: {} });
   const { unmount } = show();
-  expect(await screen.findByTestId("turnout-authority")).toHaveTextContent("without asking first");
+  const authority = await screen.findByTestId("turnout-authority");
+  expect(authority).toHaveTextContent("turnout time without asking first");
+  expect(authority).toHaveTextContent("Turnout location is the barn's decision.");
   fireEvent.click(screen.getByTestId("turnout-authority-toggle"));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/trainer-authority/horses/h1/facility-care", { granted: false, version: 0 }));
   unmount();
@@ -86,7 +115,41 @@ test("the owner sets the barn's standing authority; barn management only reads i
   expect(screen.queryByTestId("turnout-request-new")).toBeNull();
 });
 
-test("the decider approves, or declines with a reason; the requester withdraws", async () => {
+test("the decider approves, and the buttons stay off until the list is re-read", async () => {
+  let release;
+  const reread = new Promise((r) => { release = r; });
+  let reads = 0;
+  api.get.mockImplementation((url) => url.endsWith("/capabilities") ? Promise.resolve({ data: { turnout_requests: true } })
+    : (reads++ === 0 ? Promise.resolve({ data: { ...PANEL, requests: [row({ can_decide: true })] } })
+      : reread.then(() => ({ data: { ...PANEL, requests: [row({ state: "approved" })] } }))));
+  api.post.mockResolvedValue({ data: {} });
+  show();
+  fireEvent.click(await screen.findByTestId("turnout-request-approve-tcr_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer-authority/turnout-requests/tcr_1/decide",
+    { decision: "approve", version: 1 }));
+  expect(screen.getByTestId("turnout-request-approve-tcr_1")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("turnout-request-approve-tcr_1"));
+  release();
+  await waitFor(() => expect(screen.queryByTestId("turnout-request-approve-tcr_1")).toBeNull());
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("an edited request after a failed send is a new request", async () => {
+  api.get.mockImplementation(serve({ may_ask: ALL }));
+  api.post.mockRejectedValueOnce({ response: { data: { detail: "Try again" } } }).mockResolvedValue({ data: {} });
+  show();
+  fireEvent.click(await screen.findByTestId("turnout-request-new"));
+  fireEvent.change(screen.getByTestId("turnout-request-value"), { target: { value: "Mares" } });
+  fireEvent.click(screen.getByTestId("turnout-request-send"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Try again"));
+  fireEvent.change(screen.getByTestId("turnout-request-value"), { target: { value: "Geldings 2" } });
+  fireEvent.click(screen.getByTestId("turnout-request-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const [first, second] = api.post.mock.calls.map((c) => c[1]);
+  expect(second.request_id).not.toEqual(first.request_id);
+});
+
+test("the decider declines with a reason; the requester withdraws", async () => {
   api.get.mockImplementation(serve({ requests: [row({ can_decide: true }), row({ id: "tcr_2", can_withdraw: true })] }));
   api.post.mockResolvedValue({ data: {} });
   show();

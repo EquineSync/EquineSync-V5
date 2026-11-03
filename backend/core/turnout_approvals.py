@@ -18,6 +18,10 @@ request store is general (target, field, value, base) so Care's ledger fields ca
   the write. Everyone else sends a request.
 * Founder, 3 Nov ~10:03Z: "owner's can send requests for changes in turnout times, but cannot change turnout
   location". The owner side asks for a turnout_schedule change only, and barn management decides it.
+* Founder via the lead, 11:33Z: "Turnout is the barn or trainer's decision." Location (turnout group, stall, pasture
+  blocks, stall assignments) is never the owner side's: barn management changes it directly (the owner side is
+  told) and decides a trainer's location request; a trainer with grounds changes it directly where the barn has no
+  management besides them. Standing care authority governs turnout time only.
 * Requests: one horse, one field. pending -> approved (applied, if the field still has the value the request saw) |
   declined (with a reason) | withdrawn (by its requester) | lapsed (the requester's grounds ended). A trainer's or
   the barn's request: the owner side decides, or barn management where the horse has standing authority. Nobody
@@ -41,6 +45,10 @@ OPERATORS = frozenset({"admin", "barn_owner", "barn_manager"})
 PENDING, APPROVED, DECLINED, WITHDRAWN, LAPSED = "pending", "approved", "declined", "withdrawn", "lapsed"
 SCHEDULES = ("day", "night")
 OWNER_REQUEST_FIELDS = ("turnout_schedule",)  # founder ~10:03Z: owners ask about turnout times, never location
+# Founder via the lead, 11:33Z: "Turnout is the barn or trainer's decision." Location is never the owner side's: barn
+# management changes it directly and decides a trainer's location request; a trainer with grounds changes it directly
+# where there is no barn management besides them (not a shared facility). Turnout time stays as above.
+LOCATION_FIELDS = ("turnout_group", "stall")
 _NOTICES: ContextVar = ContextVar("turnout_owner_notices", default=None)
 
 
@@ -170,18 +178,44 @@ async def set_authority(db, barn_id: str, user: Dict[str, Any], horse_id: str, b
     return await authority_view(db, barn_id, user, horse["id"])
 
 
+async def management_ids(db, barn_id: str) -> List[str]:
+    """Current barn management here (admin, barn owner, barn manager), second-barn members included."""
+    from core.facility_maintenance import MEMBERSHIPS, barn_principals
+    ids = {u["id"] for u in await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(OPERATORS)}},
+                                               {"_id": 0, "id": 1}).to_list(500) if u.get("id")}
+    async for m in db[MEMBERSHIPS].find({"membership_status": "active", "account_type": "facility",
+                                         "role": {"$in": sorted(OPERATORS)}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
+                                        {"_id": 0, "user_id": 1}).limit(500):
+        if m.get("user_id"):
+            ids.add(m["user_id"])
+    people = await barn_principals(db, barn_id, sorted(ids))
+    return sorted(uid for uid, p in people.items() if _role(p) in OPERATORS)
+
+
+async def shared_facility(db, barn_id: str, user_id: Optional[str]) -> bool:
+    """A facility this trainer shares with barn management: someone else manages the barn."""
+    return any(m != user_id for m in await management_ids(db, barn_id))
+
+
+async def _trainer_grounds(db, user: Dict[str, Any], barn_id: str, horse_ids: Set[str]) -> bool:
+    from core import community_help as ch
+    return bool(horse_ids) and horse_ids <= set(await ch.trainer_roster_horse_ids(db, barn_id, user.get("id")))
+
+
 # --- direct changes (turnout_plans.check / check_horse_record) ---------------------------------
 
-def _stash_notice(barn_id: str, horse_ids: Set[str], user: Dict[str, Any], what: str) -> None:
+def _stash_notice(barn_id: str, horse_ids: Set[str], user: Dict[str, Any], what: str, under_authority: bool) -> None:
     pending = list(_NOTICES.get() or [])
-    item = {"barn_id": barn_id, "horse_ids": sorted(horse_ids), "by": user.get("full_name") or "Barn management", "what": what}
+    item = {"barn_id": barn_id, "horse_ids": sorted(horse_ids), "by": user.get("full_name") or "Barn management", "what": what,
+            "under_authority": under_authority}
     if item not in pending:  # a preflight and its write both check the same change
         pending.append(item)
     _NOTICES.set(pending)
 
 
 async def send_owner_notices(db) -> None:
-    """After a direct change by barn management under standing authority was written: tell each horse's owner side.
+    """After a direct turnout change was written (barn management, or a trainer off a shared facility): tell each
+    horse's owner side.
     Called by the write's own route after a successful write; nothing is sent for a write that failed."""
     pending = _NOTICES.get() or []
     _NOTICES.set(None)
@@ -194,21 +228,29 @@ async def send_owner_notices(db) -> None:
                           event_id=f"{horse_id}:{uuid.uuid4().hex[:12]}", event_type="turnout.changed_by_facility",
                           link=f"/horses/{horse_id}",
                           title=f"{horse.get('name') or 'Your horse'}'s turnout was changed",
-                          summary=f"{item['by']} changed {item['what']} under the care authority you gave the barn.")
+                          summary=f"{item['by']} changed {item['what']}"
+                                  + (" under the care authority you gave the barn." if item.get("under_authority") else "."))
 
 
 async def gate(db, user: Dict[str, Any], barn_id: str, horse_ids: Set[str], *, what: str,
-               names_given: bool) -> None:
-    """Refuse a direct turnout change this person may not make; stash an owner notice for one they may."""
+               names_given: bool, time_change: bool = False, all_known: bool = True) -> None:
+    """Refuse a direct turnout change this person may not make; stash an owner notice for one they may.
+    time_change: the change touches turnout time (the owner's say); otherwise it is location only (founder 11:33Z).
+    all_known: every horse name in it matched a horse on record."""
     role = _role(user)
     if role in OPERATORS:
         if not names_given or not horse_ids:
             return  # names matching no horse on record (free text, a renamed horse) touch no owner's horse
-        missing = sorted([h for h in horse_ids if not await has_authority(db, barn_id, h)])
-        if missing:
-            raise HTTPException(403, {"code": "owner_approval_required", "horse_ids": missing,
-                                      "message": "These horses' owners decide their turnout. Send each owner a turnout request."})
-        _stash_notice(barn_id, horse_ids, user, what)
+        if time_change:
+            missing = sorted([h for h in horse_ids if not await has_authority(db, barn_id, h)])
+            if missing:
+                raise HTTPException(403, {"code": "owner_approval_required", "horse_ids": missing,
+                                          "message": "These horses' owners decide their turnout time. Send each owner a turnout request."})
+        _stash_notice(barn_id, horse_ids, user, what, time_change)
+        return
+    if (role == "trainer" and not time_change and all_known and await _trainer_grounds(db, user, barn_id, horse_ids)
+            and not await shared_facility(db, barn_id, user.get("id"))):
+        _stash_notice(barn_id, horse_ids, user, what, False)  # a trainer's own facility: location is theirs (11:33Z)
         return
     raise HTTPException(403, {"code": "turnout_request_required",  # owners too (founder ~10:03Z)
                               "message": "Turnout changes go through a turnout request, which applies once approved."})
@@ -270,12 +312,32 @@ def _kind_may_ask(kind: str, field: str) -> bool:
     return bool(kind) and (kind != "owner" or field in OWNER_REQUEST_FIELDS)
 
 
-async def _may_decide(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any], row: Dict[str, Any]) -> str:
+async def _asks_for(db, kind: str, user: Dict[str, Any], barn_id: str, field: str) -> bool:
+    """May ask for this field: a trainer off a shared facility changes location directly instead (nobody else
+    would decide it)."""
+    if not _kind_may_ask(kind, field):
+        return False
+    return not (kind == "trainer" and field in LOCATION_FIELDS and not await shared_facility(db, barn_id, user.get("id")))
+
+
+async def _may_decide(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any], row: Dict[str, Any],
+                      memo: Optional[Dict[Any, bool]] = None) -> str:
+    """memo: per-horse answers reused across many rows (the inbox)."""
+    memo = {} if memo is None else memo
+
+    async def once(key, fn):
+        if key not in memo:
+            memo[key] = await fn()
+        return memo[key]
     if user.get("id") == row["requested_by_user_id"]:
         return ""  # nobody decides their own request
-    if not row.get("owner_side_request") and await _acting_owner_side(db, user, horse, barn_id):
+    if row["field"] in LOCATION_FIELDS:  # location is the barn's decision, never the owner side's (11:33Z)
+        return "facility" if _role(user) in OPERATORS else ""
+    if not row.get("owner_side_request") and await once(("owner", horse["id"]),
+                                                        lambda: _acting_owner_side(db, user, horse, barn_id)):
         return "owner"
-    if _role(user) in OPERATORS and (row.get("owner_side_request") or await has_authority(db, barn_id, horse["id"])):
+    if _role(user) in OPERATORS and (row.get("owner_side_request") or await once(
+            ("authority", horse["id"]), lambda: has_authority(db, barn_id, horse["id"]))):
         return "facility"  # the owner's own request is the barn's to decide (founder ~10:03Z)
     return ""
 
@@ -299,6 +361,9 @@ async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Di
                                   "message": "Owners can ask for a turnout time change; the barn sets turnout location."})
     if not _kind_may_ask(kind, field):
         raise HTTPException(403, "Only this horse's owner, trainer or barn management asks for a turnout change.")
+    if not await _asks_for(db, kind, user, barn_id, field):
+        raise HTTPException(409, {"code": "turnout_change_directly",
+                                  "message": "No one manages this barn besides you: change the horse's turnout location directly."})
     # Asked by someone on the owner side (an owner, or a trainer who owns the horse): barn management decides.
     owner_side_request = kind == "owner" or await _speaks(db, user, horse, barn_id)
     value = spec["clean"](field, body.get("value"))
@@ -331,13 +396,12 @@ async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Di
     except DuplicateKeyError:
         seen = await db[REQUESTS].find_one({"barn_id": barn_id, "request_id": rid}, {"_id": 0})
         return {**_view(seen), "replayed": True}
-    from core.horse_documents import manager_user_ids
-    if owner_side_request:
-        approvers = await manager_user_ids(db, barn_id)
+    if owner_side_request or field in LOCATION_FIELDS:
+        approvers = await management_ids(db, barn_id)
     else:
         approvers = await owner_side_recipients(db, barn_id, horse)
         if await has_authority(db, barn_id, horse["id"]):
-            approvers = sorted(set(approvers) | set(await manager_user_ids(db, barn_id)))
+            approvers = sorted(set(approvers) | set(await management_ids(db, barn_id)))
     await _notify(db, [a for a in approvers if a != user["id"]], event_id=row["id"], event_type="turnout.request",
                   link="/turnout-requests",
                   title=f"Turnout change requested for {horse.get('name') or 'a horse'}",
@@ -408,10 +472,11 @@ async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: 
     await _notify(db, [row["requested_by_user_id"]], event_id=row["id"], event_type="turnout.request_approved",
                   link=f"/horses/{horse['id']}",
                   title=f"Turnout request for {title_horse} approved", summary=f"{row['field'].replace('_', ' ')} changed.")
-    if as_whom == "facility" and not row.get("owner_side_request"):  # under the owner's standing authority (Q5)
+    if as_whom == "facility" and not row.get("owner_side_request"):  # the owner side is told (Q5; location: 11:33Z)
+        authority = "" if row["field"] in LOCATION_FIELDS else " under the care authority you gave it"
         await _notify(db, await owner_side_recipients(db, barn_id, horse), event_id=row["id"], link=f"/horses/{horse['id']}",
                       event_type="turnout.changed_by_facility", title=f"{title_horse}'s turnout was changed",
-                      summary=f"The barn approved a change to {row['field'].replace('_', ' ')} under the care authority you gave it.")
+                      summary=f"The barn approved a change to {row['field'].replace('_', ' ')}{authority}.")
     return _view(out)
 
 
@@ -433,10 +498,11 @@ async def withdraw(db, barn_id: str, user: Dict[str, Any], request_id: str, body
 FIELD_LABELS = {"turnout_group": "Turnout group", "stall": "Stall", "turnout_schedule": "Turnout time"}
 
 
-async def _row_for(db, barn_id: str, user: Dict[str, Any], row: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+async def _row_for(db, barn_id: str, user: Dict[str, Any], row: Dict[str, Any], horse: Optional[Dict[str, Any]],
+                  memo: Optional[Dict[Any, bool]] = None) -> Dict[str, Any]:
     pending = row["state"] == PENDING
     return {**_view(row), "field_label": FIELD_LABELS.get(row["field"], row["field"]),
-            "can_decide": bool(pending and horse and await _may_decide(db, user, barn_id, horse, row)),
+            "can_decide": bool(pending and horse and await _may_decide(db, user, barn_id, horse, row, memo)),
             "can_withdraw": pending and row["requested_by_user_id"] == user.get("id")}
 
 
@@ -450,7 +516,7 @@ async def horse_panel(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> 
     management = barn_scope.is_barn_management(user)
     if not (kind or speaks or management):
         raise HTTPException(403, "Only the horse's owner, its trainer or barn management sees its turnout requests.")
-    fields = [f for f in TARGETS["horse"]["fields"] if _kind_may_ask(kind, f)]
+    fields = [f for f in TARGETS["horse"]["fields"] if await _asks_for(db, kind, user, barn_id, f)]
     rows = [await _row_for(db, barn_id, user, r, horse) for r in await list_for_horse(db, barn_id, user, horse["id"])]
     authority = await authority_view(db, barn_id, user, horse["id"]) if (speaks or management) else None
     return {"horse_id": horse["id"], "horse_name": horse.get("name"),
@@ -461,17 +527,16 @@ async def horse_panel(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> 
 
 
 async def inbox(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
-    """Pending requests this person may decide, and their own still pending."""
-    rows = await db[REQUESTS].find({"barn_id": barn_id, "state": PENDING}, {"_id": 0}).sort(
-        [("requested_at", 1), ("id", 1)]).to_list(500)
+    """Pending requests this person may decide (the barn's oldest 500 checked), and their own still pending."""
+    own = await db[REQUESTS].find({"barn_id": barn_id, "state": PENDING, "requested_by_user_id": user.get("id")},
+                                  {"_id": 0}).sort([("requested_at", 1), ("id", 1)]).to_list(200)
+    rows = await db[REQUESTS].find({"barn_id": barn_id, "state": PENDING, "requested_by_user_id": {"$ne": user.get("id")}},
+                                   {"_id": 0}).sort([("requested_at", 1), ("id", 1)]).to_list(500)
     horses = {h["id"]: h for h in await db.horses.find(
-        {"barn_id": barn_id, "id": {"$in": sorted({r["horse_id"] for r in rows})}, "archived_at": {"$exists": False}},
+        {"barn_id": barn_id, "id": {"$in": sorted({r["horse_id"] for r in rows + own})}, "archived_at": {"$exists": False}},
         {"_id": 0}).to_list(None)}
-    to_decide, mine = [], []
-    for row in rows:
-        out = await _row_for(db, barn_id, user, row, horses.get(row["horse_id"]))
-        if out["can_decide"]:
-            to_decide.append(out)
-        elif out["can_withdraw"]:
-            mine.append(out)
+    memo: Dict[Any, bool] = {}
+    to_decide = [out for row in rows
+                 if (out := await _row_for(db, barn_id, user, row, horses.get(row["horse_id"]), memo))["can_decide"]]
+    mine = [await _row_for(db, barn_id, user, row, horses.get(row["horse_id"]), memo) for row in own]
     return {"to_decide": to_decide, "mine": mine, "truncated": len(rows) == 500}

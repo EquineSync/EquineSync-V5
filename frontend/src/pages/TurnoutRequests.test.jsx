@@ -35,6 +35,13 @@ test("lists what waits on the person, with the horse, and approving reloads the 
   expect(await screen.findByText("Nothing is waiting on you.")).toBeInTheDocument();
 });
 
+test("a long barn-wide list says only the oldest were checked", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { turnout_requests: true }
+    : { to_decide: [], mine: [], truncated: true } }));
+  show();
+  expect(await screen.findByTestId("turnout-requests-truncated")).toHaveTextContent("only the oldest were checked");
+});
+
 test("a failed read says so and offers a retry", async () => {
   api.get.mockRejectedValue(new Error("offline"));
   show();
