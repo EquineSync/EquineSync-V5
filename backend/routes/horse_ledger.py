@@ -1105,7 +1105,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The turnout schedule is the horse record's (C72): checked by the horse page's rule, written there.
         updates, schedule = care_ledger_turnout.split_schedule(updates)
         changed_paths = [p for p in changed_paths if p != "turnout.turnout_schedule"]
-        schedule_changes = await care_ledger_turnout.check_schedule(db, user, horse, schedule)
+        schedule_changes = await care_ledger_turnout.check_schedule(db, user, horse, schedule, plan_only)
         existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
         if plan_only:
             if (body or {}).get("notify_owner"):  # an owner update is published by barn management
@@ -1130,7 +1130,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         change = {
             "id": f"cpc_{_uuid.uuid4().hex[:24]}",
             "horse_id": horse_id, "barn_id": horse["barn_id"],
-            "sections": updates, "previous": previous, "changed_paths": changed_paths,
+            "sections": {s: dict(b) for s, b in updates.items()}, "previous": previous, "changed_paths": changed_paths,
             "reason": reason[:1000],
             "effective_date": (body or {}).get("effective_date") or now_iso[:10],
             "notify_owner": bool((body or {}).get("notify_owner")),
@@ -1138,6 +1138,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         }
         if schedule_changes:
             await care_ledger_turnout.write_schedule(db, horse, schedule)
+            await _emit_audit(horse_id, horse["barn_id"], user, section="turnout", action="care_plan_changed",
+                              field_paths=["turnout.turnout_schedule"],
+                              sensitivity=_SECTION_SENSITIVITY.get("turnout", "staff_only"))
             change["sections"].setdefault("turnout", {})["turnout_schedule"] = schedule
             change["previous"].setdefault("turnout", {})["turnout_schedule"] = horse.get("turnout_schedule")
             change["changed_paths"] = sorted(set(change["changed_paths"]) | {"turnout.turnout_schedule"})
@@ -1251,7 +1254,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The turnout schedule is the horse record's (C72): checked by the horse page's rule, written there.
         updates, schedule = care_ledger_turnout.split_schedule(updates)
         changed_paths = [p for p in changed_paths if p != "turnout.turnout_schedule"]
-        schedule_changes = await care_ledger_turnout.check_schedule(db, user, horse, schedule)
+        schedule_changes = await care_ledger_turnout.check_schedule(db, user, horse, schedule, plan_only)
         existing = None
         if plan_only or cir.enabled() or care_ledger_turnout.enabled():
             existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
@@ -3046,24 +3049,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # FF-08-R002: a plan editor's draft is checked here, before its command is claimed, so a refusal is a
         # rejection the editor can show and release rather than a claimed command left pending.
         horse = await db.horses.find_one({"id": context.get("subject_id")}, {"_id": 0})
+        # The same write the handler makes: the schedule split out first (it is the horse record's), the rest checked.
         from core import care_ledger_turnout  # C72: refused before its command is claimed
+        plan_change = context["adapter"] == "care_editor_plan_change"
+        draft, schedule = care_ledger_turnout.split_schedule((body.get("sections") if plan_change else body) or {})
+        plan_only = bool(horse) and await _plan_editor(user, horse)
         if horse:
-            draft = (body.get("sections") if context["adapter"] == "care_editor_plan_change" else body) or {}
-            await care_ledger_turnout.check_schedule(db, user, horse, care_ledger_turnout.split_schedule(draft)[1])
+            await care_ledger_turnout.check_schedule(db, user, horse, schedule, plan_only)
         if horse and care_ledger_turnout.enabled():
             from core import care_instruction_reviews as cir
             existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
-            sections = (body.get("sections") if context["adapter"] == "care_editor_plan_change" else body) or {}
-            sets = _field_sets(sections, existing) if context["adapter"] == "care_editor_plan_change" else sections
+            sets = _field_sets(draft, existing) if plan_change else draft
             await care_ledger_turnout.gate_write(db, user, horse, existing, cir.profile_after(existing, sets))
-        if horse and await _plan_editor(user, horse):
-            plan_change = context["adapter"] == "care_editor_plan_change"
+        if horse and plan_only:
             if plan_change and body.get("notify_owner"):
                 raise HTTPException(403, {"code": "plan_fields_only",
                                           "message": "Ask a barn manager to tell the owner about this change."})
             from core import care_plan_authority
             existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
-            care_plan_authority.plan_write((body.get("sections") if plan_change else body) or {}, existing)
+            if draft:
+                care_plan_authority.plan_write(draft, existing)
     async def validate_policy_editor(body, user, context):
         _validate_policy_sections(body.get("sections"))
     editors.bind(router, db, get_current_user, "plan_change", "save", create_care_plan_change, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor)

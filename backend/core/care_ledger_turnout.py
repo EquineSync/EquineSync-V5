@@ -113,24 +113,45 @@ async def _read(db, barn_id: str, horse: Mapping[str, Any], field: str) -> Any:
     return _value_at(profile, FIELDS[field])
 
 
+_SENSITIVITY = {"turnout": "operational", "stall_bedding": "staff_only"}
+
+
 async def _apply(db, barn_id: str, horse: Mapping[str, Any], field: str, base: Any, value: Any) -> bool:
-    """Write the value only if the ledger still holds what the request saw. A horse with no ledger yet gets one."""
+    """Write the value only if the ledger still holds what the request saw. A horse with no ledger yet gets one; a
+    section stored as something other than an object (no field path can reach into it) is replaced by one."""
+    import uuid
+    from pymongo.errors import DuplicateKeyError
     path = FIELDS[field]
+    section, _, key = path.partition(".")
     now = datetime.now(timezone.utc).isoformat()
-    done = await db.horse_care_profiles.update_one(
-        {"horse_id": horse["id"], path: base}, {"$set": {path: value, "updated_at": now, "barn_id": barn_id}})
-    if not done.matched_count:
-        if base is not None or await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 1}):
+    profile = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0, section: 1})
+    if profile is None:
+        if base is not None:
             return False
-        import uuid
-        from pymongo.errors import DuplicateKeyError
-        section, _, key = path.partition(".")
         try:
             await db.horse_care_profiles.insert_one({"id": f"hcp_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"],
                                                      "barn_id": barn_id, section: {key: value},
                                                      "created_at": now, "updated_at": now})
         except DuplicateKeyError:
             return False   # another writer made the ledger first: ask again
+    elif section in profile and not isinstance(profile[section], Mapping):
+        if base is not None:
+            return False
+        done = await db.horse_care_profiles.update_one(
+            {"horse_id": horse["id"], section: profile[section]},
+            {"$set": {section: {key: value}, "updated_at": now, "barn_id": barn_id}})
+        if not done.matched_count:
+            return False
+    else:
+        done = await db.horse_care_profiles.update_one(
+            {"horse_id": horse["id"], path: base}, {"$set": {path: value, "updated_at": now, "barn_id": barn_id}})
+        if not done.matched_count:
+            return False
+    # The ledger's own audit row (field path only, as horse_ledger._emit_audit writes): an approved request.
+    await db.horse_ledger_audit.insert_one({
+        "id": f"hla_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "barn_id": barn_id, "ts": now,
+        "actor_user_id": None, "actor_role": "turnout_request", "section": section, "action": "turnout_request_applied",
+        "field_paths": [path], "sensitivity": _SENSITIVITY.get(section, "staff_only"), "owner_visible_eligible": False})
     from core import care_instruction_reviews as cir   # FF-08-R005: a changed location is a material change
     await cir.after_write(db, horse=dict(horse), actor={}, source="turnout_request", source_id=None,
                           paths=[path], reason=f"Approved turnout request: {LABELS[path]}")
@@ -169,20 +190,27 @@ def schedule_given(value: Any) -> bool:
     return value is not _MISSING
 
 
-async def check_schedule(db, user: Mapping[str, Any], horse: Mapping[str, Any], value: Any) -> bool:
-    """Before the write: refuse a schedule change this person may not make (the horse page's rule). True when the
-    write will change the horse's schedule."""
+async def check_schedule(db, user: Mapping[str, Any], horse: Mapping[str, Any], value: Any,
+                         plan_only: bool = False) -> bool:
+    """Before the write: refuse a schedule change this person may not make (the horse page's rule; a plan-only
+    writer changes turnout group and location, not the schedule). True when the write will change the horse's
+    schedule."""
     if not schedule_given(value) or value == horse.get(SCHEDULE_KEY):
         return False
+    if plan_only:
+        raise HTTPException(403, {"code": "plan_fields_only",
+                                  "message": "Ask a barn manager to change this horse's turnout schedule."})
     from core import turnout_plans
     await turnout_plans.check_horse_record(db, dict(user), horse["barn_id"], dict(horse), {SCHEDULE_KEY: value})
     return True
 
 
 async def write_schedule(db, horse: Mapping[str, Any], value: Any) -> None:
-    """After the ledger write: set the horse record's schedule (the one source of truth)."""
-    await db.horses.update_one({"id": horse["id"], "barn_id": horse["barn_id"]},
-                               {"$set": {SCHEDULE_KEY: value, "updated_at": datetime.now(timezone.utc).isoformat()}})
+    """After the ledger write: set the horse record's schedule (the one source of truth), as the horse page does
+    (its profile version moves too)."""
+    from core import horse_profile_writes
+    await horse_profile_writes.legacy_write(db, {"id": horse["id"], "barn_id": horse["barn_id"]},
+                                            {SCHEDULE_KEY: value, "updated_at": datetime.now(timezone.utc).isoformat()})
 
 
 def with_schedule(turnout: Optional[Mapping[str, Any]], horse: Mapping[str, Any]) -> Optional[Dict[str, Any]]:

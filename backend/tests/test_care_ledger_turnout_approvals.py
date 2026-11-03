@@ -224,3 +224,41 @@ def test_under_standing_authority_a_slot_paddock_change_is_made_and_the_owner_is
     assert r.status_code == 200, r.text
     assert owner_told(db) == 1
     assert "turnout paddock" in db.notifications.find_one({"user_id": "owner_o", "event_type": "turnout.changed_by_facility"})["summary"]
+
+
+def _approve_trainer_request(client, field, value):
+    assert client.post(f"{ROOT}/horses/h_ace/grants", headers=h("owner_o"),
+                       json={"trainer_user_id": "trainer_t", "kind": "care_changes"}).status_code == 200
+    req = client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=h("trainer_t"),
+                      json={"target": "care_ledger", "field": field, "value": value})
+    assert req.status_code == 200, req.text
+    req = req.json()
+    return client.post(f"{ROOT}/turnout-requests/{req['id']}/decide", headers=h("mgr_m"),
+                       json={"decision": "approve", "version": req["version"]})
+
+
+def test_an_approved_ledger_request_makes_a_ledger_when_the_horse_has_none_and_is_audited(client, db, on):
+    db.horse_care_profiles.delete_many({"horse_id": "h_ace"})
+    r = _approve_trainer_request(client, "stall_number", "F3")
+    assert r.status_code == 200, r.text
+    assert ledger(db)["stall_bedding"] == {"stall_number": "F3"}
+    row = db.horse_ledger_audit.find_one({"horse_id": "h_ace", "action": "turnout_request_applied"})
+    assert row["field_paths"] == ["stall_bedding.stall_number"] and row["actor_role"] == "turnout_request"
+
+
+def test_an_approved_ledger_request_replaces_a_section_stored_as_something_else(client, db, on):
+    db.horse_care_profiles.update_one({"horse_id": "h_ace"}, {"$set": {"stall_bedding": None}})
+    r = _approve_trainer_request(client, "stall_number", "G1")
+    assert r.status_code == 200, r.text
+    assert ledger(db)["stall_bedding"] == {"stall_number": "G1"}
+
+
+def test_a_plan_only_writer_never_changes_the_schedule_through_the_ledger():
+    import asyncio
+    from fastapi import HTTPException
+    from core import care_ledger_turnout as clt
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(clt.check_schedule(None, {"id": "x"}, {"id": "h", "barn_id": "b", "turnout_schedule": "day"}, "night", True))
+    assert refused.value.status_code == 403 and refused.value.detail["code"] == "plan_fields_only"
+    # No change, nothing to refuse.
+    assert asyncio.run(clt.check_schedule(None, {"id": "x"}, {"id": "h", "barn_id": "b", "turnout_schedule": "day"}, "day", True)) is False
