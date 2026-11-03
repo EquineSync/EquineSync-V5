@@ -422,6 +422,8 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     if barn_scope.role_of(user) == "trainer":
         horse_update.update({"trainer_id": user.get("id"), "trainer_name": _name(user)})
     await te.update_one(db, "horses", {"id": horse["id"], **({"barn_id": source, "move_in_progress_id": row["id"]} if te.CURRENT.get() else {})}, {"$set": horse_update, "$unset": {"move_in_progress_id": ""}})
+    from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
+    await care_ledger_turnout.horse_moved(db, horse["id"])
     schedule_release = await _release_schedule(db, horse["id"], source, now)
     await db.horse_passports.update_many({"horse_id": horse["id"], "barn_id": source}, {"$set": {"barn_id": destination}})
     await db.horse_equipment.update_many({"horse_id": horse["id"], "barn_id": source, "status": {"$ne": "retired"}},

@@ -776,3 +776,53 @@ def test_a_note_on_a_ledger_written_at_another_barn_is_not_dismissed(client, db,
     assert r.status_code == 200 and r.json()["dismissed"] is False
     assert note(db, "turnout") == {"turnout_group": "geldings"}
     assert ledger(db)["turnout"]["ledger_had"][clt.NOTE_HORSE] == {"turnout_group": "mares"}
+
+
+# --- notes follow the horse record outside the ledger (lead, 3 Nov: a production switch-on blocker) ----------
+
+def run_app(client, fn):
+    from core.db import db as app_db
+
+    async def run():
+        return await fn(app_db)
+    return client.portal.call(run)
+
+
+def test_a_horse_page_change_clears_the_note_for_good_and_a_resent_value_keeps_it(client, db, on):
+    migrate(client)   # horse "mares", note "geldings"
+    r = client.patch("/api/horses/h_ace", headers=h("mgr_m"), json={"turnout_group": "mares"})
+    assert r.status_code == 200, r.text
+    assert view(client)["turnout"]["structured"]["ledger_had"] == {"turnout_group": "geldings"}   # unchanged: kept
+    assert client.patch("/api/horses/h_ace", headers=h("mgr_m"), json={"turnout_group": "pairs"}).status_code == 200
+    assert not note(db, "turnout")
+    # Set back to the value the note was made against: the note does not come back.
+    assert client.patch("/api/horses/h_ace", headers=h("mgr_m"), json={"turnout_group": "mares"}).status_code == 200
+    assert "ledger_had" not in view(client)["turnout"]["structured"] and not note(db, "turnout")
+
+
+def test_an_approved_turnout_request_on_the_horse_clears_the_note(client, db, on):
+    migrate(client)
+    grant_trainer(client)
+    asked = client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=h("trainer_t"),
+                        json={"target": "horse", "field": "turnout_group", "value": "pairs"})
+    assert asked.status_code == 200, asked.text
+    done = decide(client, asked.json())
+    assert done.status_code == 200, done.text
+    assert horse(db)["turnout_group"] == "pairs" and not note(db, "turnout")
+
+
+def test_a_move_leaves_every_note_behind(client, db, on):
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"stall": "B2"}})
+    migrate(client)   # both fields noted
+    assert note(db, "turnout") and note(db, "stall_bedding")
+    run_app(client, lambda app_db: clt.horse_moved(app_db, "h_ace"))
+    assert "ledger_had" not in ledger(db)["turnout"] and "ledger_had" not in ledger(db)["stall_bedding"]
+    assert ledger(db)["turnout"]["buddies"] == "Juno" and ledger(db)["stall_bedding"]["bedding_type"] == "shavings"
+    run_app(client, lambda app_db: clt.horse_moved(app_db, "h_ace"))   # nothing left: a no-op
+
+
+def test_the_passport_transfer_summary_reads_the_group_from_the_horse_record(client, db, on):
+    from routes.horse_ledger import build_owner_safe_transfer_care_summary
+    summary = run_app(client, lambda app_db: build_owner_safe_transfer_care_summary(app_db, horse(db)))
+    assert summary["turnout"]["structured"]["turnout_group"] == "mares"   # the horse record, not the ledger's "geldings"
+    assert "ledger_had" not in str(summary) and "geldings" not in str(summary)

@@ -198,6 +198,28 @@ def _norm(value: Any) -> Any:
     return None if _blank(value) else value
 
 
+async def horse_record_written(db, horse_id: str, before: Mapping[str, Any], updates: Mapping[str, Any]) -> None:
+    """After a write to the horse record outside the Care Ledger (the horse page, an approved turnout request): the
+    "Care Ledger had" note of a stall or turnout group whose value changed is cleared for good, so the value coming
+    back later never shows it again (lead, 3 Nov). A value written unchanged keeps its note, as in the ledger. On or
+    off C72: a note is never shown off, and one cleared stays cleared."""
+    changed = [f for f in ("turnout_group", "stall") if f in updates and _norm(updates[f]) != _norm(before.get(f))]
+    if changed:
+        await _clear_notes(db, {"id": horse_id, "barn_id": before.get("barn_id")}, _copy_paths(changed))
+
+
+async def horse_moved(db, horse_id: str) -> None:
+    """A horse that moves leaves its "Care Ledger had" notes behind: they describe the barn it left, and a move clears
+    its stall and turnout group on arrival (lead, 3 Nov; a move back never brings them back)."""
+    sections = sorted({p.partition(".")[0] for p in _copy_paths(HORSE_FIELDS.values())})
+    profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0, **{s: 1 for s in sections}}) or {}
+    for section in sections:
+        body = profile.get(section)
+        if isinstance(body, Mapping) and LEDGER_HAD in body:   # guarded on the section as read: a save meanwhile stands
+            await db.horse_care_profiles.update_one({"horse_id": horse_id, section: body},
+                                                    {"$set": {section: {k: v for k, v in body.items() if k != LEDGER_HAD}}})
+
+
 def _note_shown(note: Any, key: str, field: str, horse: Mapping[str, Any], ledger_barn_id: Any) -> bool:
     """A note on this field is shown (and so can be dismissed) only: at the barn it was made at, on a ledger written
     there, while the horse record still holds the value it held when the note was made, and while the note says

@@ -151,6 +151,18 @@ def test_the_passport_and_a_cleaned_care_history_follow_the_horse_and_the_old_ba
         assert [r["barn_id"] for r in db[name].rows] == ["barn-a"], name
 
 
+def test_a_move_leaves_the_old_barns_care_ledger_had_notes_behind():
+    # C72 (lead, 3 Nov 2026): a note says what this barn's ledger held before the horse record held the field; a move
+    # clears those fields on arrival, so the notes stay behind too (and a move back never brings them back).
+    db = _db()
+    db.horse_care_profiles.rows[0]["turnout"] = {"buddies": "Juno", "ledger_had": {"turnout_group": "geldings", "_barn_id": "barn-a"}}
+    db.horse_care_profiles.rows[0]["stall_bedding"] = {"bedding_type": "straw", "ledger_had": {"stall_number": "A1", "_barn_id": "barn-a"}}
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    assert _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve").json()["status"] == "completed"
+    profile = db.horse_care_profiles.rows[0]
+    assert profile["turnout"] == {"buddies": "Juno"} and profile["stall_bedding"] == {"bedding_type": "straw"}
+
+
 def test_the_owners_account_follows_the_horse_unless_another_horse_stays():
     db = _db()
     mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
