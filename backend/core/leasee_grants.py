@@ -799,14 +799,20 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
 
 
 async def _end_lease_rides(db, lease_id: Optional[str], now: datetime) -> None:
-    """FF-07-R002: the lease's planned rides still to come end with it. Never fails the revoke or the expiry it
-    follows: an error is logged, and a later pass (it is safe to repeat) finishes the job."""
+    """FF-07-R002: the lease's planned rides still to come, and its open show requests and approvals, end with it.
+    Never fails the revoke or the expiry it follows: an error is logged, and a later pass (each step is safe to
+    repeat) finishes the job."""
+    import logging
     try:
         from core import planned_rides
         await planned_rides.end_lease_rides(db, lease_id=lease_id, now=now)
     except Exception:  # noqa: BLE001
-        import logging
         logging.getLogger(__name__).warning("ending the planned rides of lease %s failed", lease_id, exc_info=True)
+    try:
+        from core import show_approvals
+        await show_approvals.end_lease_approvals(db, lease_id=lease_id, now=now)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("ending the show approvals of lease %s failed", lease_id, exc_info=True)
 
 
 async def run_expiry_pass(db, *, barn_id: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:

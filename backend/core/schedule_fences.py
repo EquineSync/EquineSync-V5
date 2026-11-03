@@ -82,7 +82,7 @@ def window(start_time: Any, duration_min: Any, zone) -> Optional[Dict[str, str]]
 async def lesson_overlaps(db, user: Dict[str, Any], doc: Dict[str, Any], session) -> List[Dict[str, Any]]:
     """The booking's recorded trainer, rider and horse overlaps, read inside the caller's transaction:
     ``[{"subject", "state"}]`` for each of the booking's own subjects that is not clear, with ``"with"`` (the kinds
-    of booking it overlaps: "lesson", "training_session") on a recorded conflict. "unknown" (a time or a day that
+    of booking it overlaps: "lesson", "training_session", "planned_ride") on a recorded conflict. "unknown" (a time or a day that
     cannot be read) is never clear. Names no other rider, trainer or note."""
     from core import schedule_participant_availability as participant_availability
     from core.barn_clock import barn_zone

@@ -15,6 +15,7 @@ import CuratedTimeline from "../components/CuratedTimeline";
 import HorseOwnerUpdates from "../components/HorseOwnerUpdates";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
 import PlannedRidesPanel from "../components/PlannedRidesPanel";
+import ShowApprovalsPanel from "../components/ShowApprovalsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import StallRestPanel from "../components/StallRestPanel";
@@ -195,7 +196,8 @@ function HorseProfileBody({id,user}) {
       {tab === "Identity" && canManageIdentity && <HorseIdentityPanel key={id} horseId={id} onChanged={reloadHorse} />}
       {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
-        <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" /></Card>}
+        <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
+        <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
       {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} /></Card>}
       {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} /></Card>}
     </div>

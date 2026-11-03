@@ -255,8 +255,13 @@ async def covering_guardian_leases(db, *, barn_id: Optional[str], person_user_id
     return covered
 
 
-async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None) -> Dict[str, Any]:
+async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None, on_date: Optional[str] = None,
+                  event_id: Optional[str] = None) -> Dict[str, Any]:
     """Whether a person may use a leased horse in this way under the leases in effect on it.
+
+    For ``compete``, name the show (``event_id`` for a Training event, or ``on_date`` for an outside show): a lessee
+    whose lease needs the owner's approval for each show is allowed while an approval covers it (FF-07-R002 slice S,
+    ``core.show_approvals``), with ``show_approval_id`` in the answer.
 
     ``restricted`` is False when no lease in effect carries these terms (nothing here limits anyone). A lessee is
     answered from their own lease's rights, and so is a minor their lease covers (founder C80: a guardian's lease
@@ -279,6 +284,14 @@ async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None)
     if own:
         answers = [{**_lessee_allowed(r["lease_terms_v2"], r, use), "lease_id": r["id"]} for r in own]
         best = next((a for a in answers if a["allowed"]), answers[0])
+        if use == "compete" and not best["allowed"] and (on_date or event_id):
+            from core import show_approvals
+            approval = await show_approvals.approval_covering(
+                db, lease_ids=[a["lease_id"] for a in answers if a.get("reason") in show_approvals.NEEDS_APPROVAL],
+                person_user_id=person_user_id, on_date=on_date, event_id=event_id)
+            if approval:
+                return {"restricted": True, "role": "lessee", "allowed": True, "lease_id": approval["lease_id"],
+                        "show_approval_id": approval["id"]}
         return {"restricted": True, "role": "lessee", **best}
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0}) or {}
     other = await _other_answer(db, horse=horse, leases=leases, person_user_id=person_user_id, use=use)
