@@ -804,6 +804,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         source_indexes = list(range(len(rows)))
         if body.retry_batch_id:
             previous = await csv_receipts.completed_view(db, user, kind, body.retry_batch_id, spec.collection)
+            if previous.get("cancelled_at"):
+                raise HTTPException(409, "That import was cancelled. Start a new import for the rows you still need.")
             if len(rows) != previous["source_count"]:
                 raise HTTPException(409, "Keep the original row order and count when correcting an import; only failed or untouched rows will be retried.")
             retry_indexes = [row["index"] for row in previous["rows"] if row["state"] in {"error", "not_started"}]
@@ -866,6 +868,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         return {
             "batch_id": result["batch_id"],
             "pending": result["pending"], "not_started": result["not_started"],
+            "cancelled": result.get("cancelled", 0), **({"cancelled_at": result["cancelled_at"]} if result.get("cancelled_at") else {}),
             "created": created,
             "skipped": skipped,
             "held": held,
@@ -881,6 +884,23 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         await commands.require_action(db, user, "csv-" + kind)
         response.headers["Cache-Control"] = "no-store"
         return await csv_receipts.view(db, user, kind, batch_id, _import_spec(kind).collection)
+
+    @router.post("/onboarding/csv-results/{kind}/{batch_id}/cancel")
+    async def csv_cancel(kind: str, batch_id: str, request: Request, response: Response, user=Depends(get_current_user)):
+        """FF-05-R012: cancel the rest of this import. Untouched rows are never started; saved rows keep receipts."""
+        kind = normalize_import_kind(kind)
+        spec = _import_spec(kind)
+        if spec.setup_role_required:
+            require_setup_role(user)
+        await commands.require_action(db, user, "csv-" + kind)
+        response.headers["Cache-Control"] = "no-store"
+        result = await csv_receipts.cancel(db, user, kind, batch_id, spec.collection)
+        await audit.record(
+            action="onboarding.csv_import_cancelled", user=user, request=request,
+            resource_type="csv_import", resource_id=kind,
+            metadata={"kind": kind, "cancelled": result.get("cancelled", 0), "created": result.get("created", 0)},
+        )
+        return result
 
     @router.get("/onboarding/csv-command-results/{kind}/{request_id}")
     async def csv_command_results(kind: str, request_id: str, response: Response, user=Depends(get_current_user)):
@@ -973,6 +993,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             if spec.setup_role_required: require_setup_role(user)
             if body.retry_batch_id and not await csv_receipts.acknowledgement_ready(db, user, expected_kind, body.retry_batch_id):
                 raise HTTPException(409, "The original import is still being recorded. Check its receipt before retrying any rows.")
+            # Refused before the command claims a receipt, so a cancelled import never leaves a request held.
+            if body.retry_batch_id and await csv_receipts.is_cancelled(db, user, expected_kind, body.retry_batch_id):
+                raise HTTPException(409, "That import was cancelled. Start a new import for the rows you still need.")
             indexes = csv_receipts.selected_rows(body.rows, body.selected_indexes)
             if indexes is not None:
                 batch_id = csv_receipts.batch_identity(user, expected_kind, body.rows, body.retry_batch_id, body.retry_indexes, indexes)

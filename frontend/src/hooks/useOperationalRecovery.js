@@ -126,8 +126,11 @@ export default function useOperationalRecovery({ adapter, subjectId, action, for
     }
     finally { if (current()) { gate.current = false; setBusy(false); } }
   };
-  const startNewImport = async () => {
-    if (!csv || gate.current || scope.locked || pendingCreate || !lastResult || ["held", "errors", "pending", "not_started"].some(key => lastResult[key] > 0)) return false;
+  // FF-05-R012: a cancelled import is finished (its untouched rows were cancelled), so it may be closed even though
+  // the acknowledgement still counts them; the caller passes the cancel it read from the row results.
+  const startNewImport = async ({ cancelled = false } = {}) => {
+    const unfinished = ["held", "errors", "pending", "not_started"].some(key => lastResult?.[key] > 0);
+    if (!csv || gate.current || scope.locked || pendingCreate || !lastResult || (unfinished && !cancelled)) return false;
     gate.current = true; setBusy(true); const current = scope.capture();
     try {
       if (!await recovery.complete() || !current()) return false;
