@@ -521,8 +521,8 @@ def _holds_age(row: Optional[Dict[str, Any]]) -> bool:
 
 async def no_age_on_file(db: Any, *, user_id: str) -> bool:
     """Founder C77: whether no record anywhere holds an age for this account, so it is unknown only because
-    nothing was ever recorded. The account, the profile it links, every student profile and rider row naming it:
-    none may hold a birthdate, an age or a status other than unknown. The resolver folds a recorded 13-17 profile
+    nothing was ever recorded. The account, the profile it links, every student profile and rider row naming it,
+    and the profile each such rider row links: none may hold a birthdate, an age or a status other than unknown. The resolver folds a recorded 13-17 profile
     and an unknown account into unknown (the protective direction); this tells the two apart. Any read failure
     answers False: an age may be on file."""
     try:
@@ -538,9 +538,14 @@ async def no_age_on_file(db: Any, *, user_id: str) -> bool:
                                    (getattr(db, "riders", None), _RIDER_USER_FIELDS)):
             if collection is None:
                 continue
-            rows = await collection.find({"$or": [{f: user_id} for f in fields]}, {"_id": 0}).to_list(100)
+            rows = await collection.find({"$or": [{f: user_id} for f in fields]}, {"_id": 0}).to_list(None)
             if any(_holds_age(row) for row in rows):
                 return False
+            # A rider row's age may live on the profile it links (any barn: stricter than the resolver's read).
+            for row in rows:
+                if row.get("student_profile_id") and _holds_age(await _find_one(
+                        db[STUDENT_PROFILE_COLLECTION], {"id": str(row["student_profile_id"])}, {"_id": 0})):
+                    return False
         return True
     except Exception:  # noqa: BLE001 - fail closed: the notice is held
         logger.warning("C77 age check failed; treating the age as possibly on file", exc_info=True)

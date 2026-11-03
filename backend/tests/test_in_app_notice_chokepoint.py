@@ -472,7 +472,8 @@ def test_a_known_minor_with_no_guardian_never_gets_a_billing_notice(world, statu
     assert world.notifications.rows == [] and notices.outcome(result) == notices.HELD
 
 
-@pytest.mark.parametrize("where", ["profile_status", "profile_birthdate", "linked_profile", "rider_age", "account_birthdate"])
+@pytest.mark.parametrize("where", ["profile_status", "profile_birthdate", "linked_profile", "rider_age", "rider_linked_profile",
+                                   "account_birthdate"])
 def test_unknown_only_by_folding_is_not_no_age_on_file(world, where):
     """Review: the resolver folds a recorded 13-17 profile and an unknown account into unknown (the protective
     direction). C77 lets a billing notice through only when no record anywhere holds an age."""
@@ -486,6 +487,9 @@ def test_unknown_only_by_folding_is_not_no_age_on_file(world, where):
         world.student_profiles.rows.append({"id": "sp-own", "minor_status": "minor_13_to_17"})
     elif where == "rider_age":
         world.riders.rows.append({"id": "r1", "user_id": "noage", "age": 15})
+    elif where == "rider_linked_profile":     # re-check: the age sits only on the profile a rider row links
+        world.riders.rows.append({"id": "r1", "user_id": "noage", "student_profile_id": "sp-r"})
+        world.student_profiles.rows.append({"id": "sp-r", "minor_status": "minor_13_to_17"})
     else:
         world.users.extra["noage"]["birthdate"] = "2012-01-01"
     RESOLVED["noage"] = _NOAGE
@@ -530,8 +534,8 @@ def test_c77_through_an_upsert_audits_once_and_through_insert_many(world):
 
 @pytest.mark.requires_mongo
 def test_the_real_resolver_holds_a_recorded_teen_folded_to_unknown(monkeypatch, _require_mongo):
-    """Review, on real Mongo: an account holding unknown with a linked 13-17 profile (no birthdate on either) gets no
-    billing notice alone; a rider with no age anywhere does (C77)."""
+    """Review, on real Mongo: an account holding unknown with a 13-17 profile that names it, or one its rider row links
+    (no birthdate anywhere), gets no billing notice alone; a rider with no age anywhere does (C77)."""
     from motor.motor_asyncio import AsyncIOMotorClient
     from core.mongo import mongo_client_kwargs
     monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
@@ -545,10 +549,14 @@ def test_the_real_resolver_holds_a_recorded_teen_folded_to_unknown(monkeypatch, 
             await db.users.insert_many([
                 {"id": "folded", "full_name": "Fo Ld", "role": "rider", "barn_id": "b", "account_status": "active",
                  "minor_status": "unknown"},
+                {"id": "viarider", "full_name": "Vi A", "role": "rider", "barn_id": "b", "account_status": "active",
+                 "minor_status": "unknown"},
                 {"id": "noage", "full_name": "No Age", "role": "rider", "barn_id": "b", "account_status": "active"}])
-            await db.student_profiles.insert_one({"id": "sp-f", "barn_id": "b", "linked_user_id": "folded",
-                                                  "minor_status": "minor_13_to_17"})
-            for uid in ("folded", "noage"):
+            await db.student_profiles.insert_many([
+                {"id": "sp-f", "barn_id": "b", "linked_user_id": "folded", "minor_status": "minor_13_to_17"},
+                {"id": "sp-r", "barn_id": "b", "minor_status": "minor_13_to_17"}])
+            await db.riders.insert_one({"id": "r-1", "barn_id": "b", "user_id": "viarider", "student_profile_id": "sp-r"})
+            for uid in ("folded", "viarider", "noage"):
                 await notices.insert_one(db, {**_doc(uid, f"n-{uid}"), "barn_id": "b", "category": "billing"})
             return sorted(r["user_id"] for r in await db.notifications.find({}, {"_id": 0}).to_list(20))
         finally:
