@@ -1,0 +1,298 @@
+"""Stall rest and rehab steps use the current authored limits and actual observations (FF-10-R007, slice 2).
+
+With ``CARE_REHAB_LIMITS_ENABLED`` on (lead rulings of 3 Nov 2026):
+
+* A stall-rest order's restrictions are versioned. ``revise_restrictions`` writes a new version (a compare-and-set on
+  the version read; who, when and why kept in its history; the horse's copy follows) and is a material instruction
+  change, so the horse's workers are asked to review it where reviews are on (FF-08-R005).
+* A rehab task may carry limits ``payload.limits`` = {activity, minutes, surface, notes}, authored only by someone with
+  ``stall_rest:manage`` (on the task or its template).
+* Reading a rehab or turnout task on a horse on stall rest shows the order's current restrictions and version, read
+  at that moment, never a copy kept on the task (``decorate``).
+* Completing a rehab task records what was observed (``payload_actual.observed``) beside the limits in force and the
+  version the worker was shown (``payload_actual.limits_version``). An observation over the limits, or one made against
+  an older version, is flagged, never refused (it records what already happened): a review item for barn management
+  (``care_rehab_flags``), told in the app. Nothing here clears a restriction or certifies fitness.
+* While an order is in place, the horse's status is the order's: the general horse edit refuses to change it
+  (409 ``stall_rest_active``) and points to the end-stall-rest route, which needs stall_rest:manage and records who
+  ended it.
+
+Off, nothing here runs: tasks, the horse edit and completions behave as before.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterable, List, Mapping, Optional
+
+from fastapi import HTTPException
+
+ENV = "CARE_REHAB_LIMITS_ENABLED"
+FLAGS = "care_rehab_flags"
+NOTICE_CATEGORY = "care_rehab_flag"
+LIMIT_TASK_CATEGORIES = ("rehab", "turnout_out", "turnout_in")   # shown the order's restrictions
+CHECKED_CATEGORIES = ("rehab",)                                   # observations checked against the limits
+LIMIT_KEYS = ("activity", "minutes", "surface", "notes")
+OBSERVED_KEYS = ("minutes", "surface", "notes")
+_log = logging.getLogger(__name__)
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = (env if env is not None else os.environ).get(ENV) or ""
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def version_of(order: Optional[Mapping[str, Any]]) -> int:
+    """An order made before versions existed is version 1."""
+    return int((order or {}).get("restrictions_version") or 1)
+
+
+# ---------------- the order's restrictions, versioned ----------------
+
+async def revise_restrictions(db, horse: Mapping[str, Any], user: Mapping[str, Any], body: Mapping[str, Any]) -> Dict[str, Any]:
+    from core import care_lifecycle as cl
+    order = await cl.current_stall_rest(db, horse["id"])
+    if not order:
+        raise HTTPException(409, {"code": "stall_rest_not_active", "message": "This horse is not on stall rest."})
+    reason = body.get("reason").strip() if isinstance(body.get("reason"), str) else ""
+    if not reason:
+        raise HTTPException(422, "Say why the restrictions change.")
+    turnout = body.get("turnout")
+    if turnout not in cl.STALL_REST_TURNOUT:
+        raise HTTPException(422, "Turnout under stall rest is none, hand_walk or small_paddock.")
+    minutes = body.get("hand_walk_minutes")
+    if turnout == "hand_walk" and not (isinstance(minutes, int) and not isinstance(minutes, bool) and minutes > 0):
+        raise HTTPException(422, "Hand walking needs the minutes per day.")
+    if turnout != "hand_walk":
+        minutes = None
+    notes = body.get("notes") if isinstance(body.get("notes"), str) else ""
+    expected = body.get("expected_version")
+    current = version_of(order)
+    if expected != current:
+        raise HTTPException(409, {"code": "restrictions_changed", "current_version": current,
+                                  "message": "These restrictions changed since you read them. Reload them."})
+    restrictions = {"turnout": turnout, "hand_walk_minutes": minutes, "notes": notes[:1000]}
+    if restrictions == order.get("restrictions"):
+        raise HTTPException(422, "Those are the restrictions already in place.")
+    at, version = _now(), current + 1
+    entry = {"version": current, "restrictions": order.get("restrictions"), "replaced_at": at,
+             "replaced_by_user_id": user.get("id"), "replaced_by_name": user.get("full_name"), "reason": reason[:500]}
+    version_query = {"restrictions_version": current} if order.get("restrictions_version") else {
+        "restrictions_version": {"$exists": False}}
+    done = await db.stall_rest_orders.update_one(
+        {"id": order["id"], "ended_at": None, **version_query},
+        {"$set": {"restrictions": restrictions, "restrictions_version": version, "restrictions_updated_at": at},
+         "$push": {"restrictions_history": entry}})
+    if not done.matched_count:
+        raise HTTPException(409, {"code": "restrictions_changed", "message": "These restrictions changed since you read them. Reload them."})
+    await db.horses.update_one({"id": horse["id"], "barn_id": horse["barn_id"], "stall_rest.order_id": order["id"]},
+                               {"$set": {"stall_rest.restrictions": restrictions, "stall_rest.restrictions_version": version}})
+    from core import care_instruction_reviews as cir   # FF-08-R005: a revised restriction is a material change
+    review = await cir.after_write(db, horse=dict(horse), actor=dict(user), source="stall_rest_restrictions",
+                                   source_id=order["id"], paths=["stall_rest.restrictions"], reason=reason)
+    out = {**order, "restrictions": restrictions, "restrictions_version": version}
+    out.pop("restrictions_history", None)
+    return {"order": out, "instruction_review": review}
+
+
+# ---------------- rehab limits on tasks and templates ----------------
+
+def clean_limits(limits: Any) -> Optional[Dict[str, Any]]:
+    if limits in (None, {}):
+        return None
+    if not isinstance(limits, Mapping) or set(limits) - set(LIMIT_KEYS):
+        raise HTTPException(422, f"Rehab limits are {', '.join(LIMIT_KEYS)}.")
+    out: Dict[str, Any] = {}
+    minutes = limits.get("minutes")
+    if minutes is not None:
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or not 0 < minutes <= 600:
+            raise HTTPException(422, "Rehab limit minutes are a whole number from 1 to 600.")
+        out["minutes"] = minutes
+    for key in ("activity", "surface", "notes"):
+        value = limits.get(key)
+        if value is not None:
+            if not isinstance(value, str) or len(value) > 500:
+                raise HTTPException(422, f"Rehab limit {key} is a short text.")
+            if value.strip():
+                out[key] = value.strip()
+    return out or None
+
+
+def check_authored_limits(user: Mapping[str, Any], category: Optional[str], payload: Any,
+                          previous: Any = None) -> Any:
+    """For a task or template write: rehab limits are written only by someone with stall_rest:manage, and only in
+    their shape. Returns the payload with its limits cleaned. Off, or with no limits change, it is returned as is."""
+    if not enabled() or not isinstance(payload, Mapping) or "limits" not in payload:
+        return payload
+    limits = clean_limits(payload.get("limits"))
+    if limits == clean_limits((previous or {}).get("limits") if isinstance(previous, Mapping) else None):
+        return {**payload, "limits": limits}   # unchanged: anyone who may edit the task keeps it as it is
+    if category != "rehab":
+        raise HTTPException(422, "Only a rehab task carries rehab limits.")
+    from core.permissions import has_capability
+    if not has_capability(dict(user), "stall_rest:manage"):
+        raise HTTPException(403, {"code": "rehab_limits_authority",
+                                  "message": "Rehab limits are set by whoever manages stall rest for the barn."})
+    return {**payload, "limits": limits}
+
+
+# ---------------- what a task shows: the current limits, read now ----------------
+
+async def decorate(db, barn_id: str, tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Attach ``current_limits`` to each rehab or turnout task: the horse's current stall-rest restrictions and their
+    version (read now), and a rehab task's own limits."""
+    if not enabled():
+        return tasks
+    horse_ids = sorted({h for t in tasks if t.get("category") in LIMIT_TASK_CATEGORIES
+                        for h in (t.get("linked_horse_ids") or []) if isinstance(h, str)})
+    orders: Dict[str, Dict[str, Any]] = {}
+    if horse_ids:
+        async for o in db.stall_rest_orders.find({"horse_id": {"$in": horse_ids}, "barn_id": barn_id, "ended_at": None},
+                                                 {"_id": 0, "id": 1, "horse_id": 1, "restrictions": 1,
+                                                  "restrictions_version": 1}):
+            orders[o["horse_id"]] = o
+    for t in tasks:
+        if t.get("category") not in LIMIT_TASK_CATEGORIES:
+            continue
+        stall_rest = [{"horse_id": h, "order_id": orders[h]["id"], "version": version_of(orders[h]),
+                       "restrictions": orders[h].get("restrictions")}
+                      for h in (t.get("linked_horse_ids") or []) if h in orders]
+        own = (t.get("payload") or {}).get("limits") if t.get("category") == "rehab" else None
+        if stall_rest or own:
+            t["current_limits"] = {"stall_rest": stall_rest, "task": own or None}
+    return tasks
+
+
+# ---------------- what a completion records: the observation against the limits ----------------
+
+def _over(observed: Mapping[str, Any], own: Optional[Mapping[str, Any]], orders: List[Mapping[str, Any]]) -> List[str]:
+    reasons: List[str] = []
+    minutes = observed.get("minutes")
+    if isinstance(minutes, (int, float)) and not isinstance(minutes, bool):
+        if own and isinstance(own.get("minutes"), int) and minutes > own["minutes"]:
+            reasons.append("minutes_over_task_limit")
+        for o in orders:
+            r = o.get("restrictions") or {}
+            if r.get("turnout") == "hand_walk" and isinstance(r.get("hand_walk_minutes"), int) and minutes > r["hand_walk_minutes"]:
+                reasons.append("minutes_over_stall_rest_limit")
+    surface = observed.get("surface")
+    if own and own.get("surface") and isinstance(surface, str) and surface.strip() and \
+            surface.strip().lower() != own["surface"].lower():
+        reasons.append("surface_differs")
+    return sorted(set(reasons))
+
+
+async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str, Any], user: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Record the observation against the limits in force and the version shown; flag an over-limit or out-of-date
+    observation for barn management. Never raises: the completion it describes already stands."""
+    if not enabled() or task.get("category") not in CHECKED_CATEGORIES:
+        return None
+    try:
+        actual = completion.get("payload_actual") or {}
+        observed = {k: actual.get("observed", {}).get(k) for k in OBSERVED_KEYS} if isinstance(actual.get("observed"), Mapping) else {}
+        observed = {k: v for k, v in observed.items() if v not in (None, "")}
+        own = (task.get("payload") or {}).get("limits")
+        horse_ids = [h for h in (task.get("linked_horse_ids") or []) if isinstance(h, str)]
+        orders = await db.stall_rest_orders.find({"horse_id": {"$in": horse_ids}, "barn_id": task.get("barn_id"),
+                                                  "ended_at": None}, {"_id": 0}).to_list(20)
+        if not own and not orders:
+            return None
+        shown = actual.get("limits_version")
+        reasons = _over(observed, own, orders)
+        stale = [o["id"] for o in orders if isinstance(shown, int) and shown < version_of(o)]
+        if stale:
+            reasons.append("limits_changed_since_shown")
+        check = {"limits": own or None, "stall_rest": [{"order_id": o["id"], "version": version_of(o),
+                                                        "restrictions": o.get("restrictions")} for o in orders],
+                 "shown_version": shown if isinstance(shown, int) else None, "observed": observed,
+                 "over": sorted(set(reasons))}
+        await db.task_completions.update_one({"id": completion["id"]}, {"$set": {"limits_check": check}})
+        if check["over"]:
+            flag = {"id": f"crf_{uuid.uuid4().hex}", "barn_id": task.get("barn_id"), "horse_ids": horse_ids,
+                    "task_id": task.get("id"), "task_title": task.get("title"), "completion_id": completion["id"],
+                    "recorded_by_user_id": user.get("id"), "recorded_by_name": user.get("full_name"),
+                    "reasons": check["over"], "check": check, "status": "open", "created_at": _now(),
+                    "resolved_at": None, "resolved_by_user_id": None, "resolution_note": None}
+            await db[FLAGS].insert_one(dict(flag))
+            await _tell_management(db, flag)
+        return check
+    except Exception:  # noqa: BLE001 - the completion stands; the missing check is logged
+        _log.exception("Rehab limits check for task %s failed", task.get("id"))
+        return None
+
+
+async def _tell_management(db, flag: Mapping[str, Any]) -> None:
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    from core import care_instruction_reviews as cir
+    managers = [u for u in await cir._role_holders(db, flag["barn_id"], sorted(BARN_MANAGEMENT_ROLES))
+                if u != flag.get("recorded_by_user_id")]
+    stamp = _now()
+    for uid in managers:
+        nid = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{flag['id']}|{uid}").hex
+        try:
+            await db.notifications.insert_one({
+                "_id": nid, "id": nid, "user_id": uid, "event_id": flag["id"],
+                "event_type": f"{NOTICE_CATEGORY}.opened", "category": NOTICE_CATEGORY,
+                "title": f"Rehab step over its limits: {flag.get('task_title') or 'a rehab task'}"[:200],
+                "summary": f"{flag.get('recorded_by_name') or 'Staff'} recorded more than the limits allow. Review it."[:200],
+                "link": "/today", "link_label": "Review it", "task_id": flag.get("task_id"),
+                "subject_horse_ids": list(flag.get("horse_ids") or []), "occurred_at": stamp, "read_at": None,
+                "created_at": stamp})
+        except Exception:  # noqa: BLE001 - one notice failing never blocks the others
+            continue
+
+
+# ---------------- the review items ----------------
+
+def _require_lead(user: Mapping[str, Any]) -> None:
+    from core import barn_scope
+    barn_scope.require_barn_lead(dict(user))
+
+
+async def list_flags(db, user: Mapping[str, Any], barn_id: str, horse_id: Optional[str] = None,
+                     include_resolved: bool = False) -> Dict[str, Any]:
+    _require_lead(user)
+    q: Dict[str, Any] = {"barn_id": barn_id}
+    if horse_id:
+        q["horse_ids"] = horse_id
+    if not include_resolved:
+        q["status"] = "open"
+    rows = await db[FLAGS].find(q, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return {"items": rows}
+
+
+async def resolve_flag(db, user: Mapping[str, Any], barn_id: str, flag_id: str, body: Mapping[str, Any]) -> Dict[str, Any]:
+    _require_lead(user)
+    note = body.get("note").strip() if isinstance(body.get("note"), str) else ""
+    if not note:
+        raise HTTPException(422, "Say what was done about it.")
+    done = await db[FLAGS].find_one_and_update(
+        {"id": flag_id, "barn_id": barn_id, "status": "open"},
+        {"$set": {"status": "resolved", "resolved_at": _now(), "resolved_by_user_id": user.get("id"),
+                  "resolved_by_name": user.get("full_name"), "resolution_note": note[:1000]}},
+        projection={"_id": 0}, return_document=True)
+    if done is None:
+        row = await db[FLAGS].find_one({"id": flag_id, "barn_id": barn_id}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Review item not found")
+        raise HTTPException(409, {"code": "flag_resolved", "message": "This review item is already resolved."})
+    return done
+
+
+# ---------------- the horse's status while an order is in place ----------------
+
+async def guard_status_change(db, horse: Mapping[str, Any], updates: Mapping[str, Any]) -> None:
+    """The general horse edit never changes the status of a horse on stall rest: ending stall rest is its own act."""
+    if not enabled() or "status" not in updates or updates.get("status") == horse.get("status"):
+        return
+    from core import care_lifecycle as cl
+    if await cl.current_stall_rest(db, horse["id"]):
+        raise HTTPException(409, {"code": "stall_rest_active", "end_route": f"/api/horses/{horse['id']}/stall-rest/end",
+                                  "message": "This horse is on stall rest. End stall rest from its stall-rest panel "
+                                             "(barn management or a trainer who manages stall rest) to change its status."})
