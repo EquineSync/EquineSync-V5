@@ -1055,6 +1055,9 @@ async def _h_subscription_deleted(db, event):
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
     # FF-35-R006: an ended subscription no longer holds its barn read-only.
     await sync_dunning_state(db, subscription_id=stripe_subscription_id, status="canceled")
+    # #960: a past-due subscription that ends still owes unless its invoices and fee are already settled.
+    from core.dunning import record_subscription_ended
+    await record_subscription_ended(db, stripe_subscription_id)
     if barn_id:
         await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:deleted", account_id=barn_id,
                             source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED,
