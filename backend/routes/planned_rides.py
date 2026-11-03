@@ -57,11 +57,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _on()
         horse = await _horse(horse_id, user)
         owner = await grants.acts_as_owner(db, user, horse)
-        from core.provider_lessee_reads import is_active_lessee
         from core.tenancy import resolve_barn_id
-        me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or user
         manages = grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id")
-        lessee = await is_active_lessee(db, me, horse)
+        # The lessee, or a minor a guardian's lease covers (C80): the same test booking uses.
+        lessee = await rides.may_plan(db, horse, user)
         items = await rides.rides_for(db, actor=user, horse=horse, owner=owner)
         # Only the owner, barn management, the lessee, or someone with rides of their own reads the rides; anyone
         # else would see an empty list that looks complete.
