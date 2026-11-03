@@ -368,18 +368,33 @@ export default function Landing() {
             below that the headline and paragraph span nearly the full width,
             with no open side to give back, so it stays a near-even 0.76 veil.
             `lg` and not `md` because at 768px the paragraph still reaches 93%
-            of the width and the falloff left it at 3.92:1. The 80% stop is
-            deliberate too - at 1024px the text reaches 78%, where a 62% stop
-            measured 3.63:1.
+            of the width and the falloff left it at 3.92:1.
+
+            The clear point is scoped per breakpoint because the copy sits in a
+            centred `max-w-7xl` container, so its position AS A FRACTION of the
+            viewport moves as the window grows. The body paragraph is the
+            binding constraint at every width, and it is unforgiving: measured
+            on the built page, a single 55% stop gives body 2.80:1 at 1024,
+            3.66:1 at 1280 and only clears AA by 1920. 1024 tolerates no
+            earlier than 72% (4.81:1), which is why `lg` holds 76% and the
+            opening waits for `xl`.
+
             Measured in the browser over the real glyph rectangles, worst case
-            per breakpoint (375 / 1024 / 1440): eyebrow 5.02/6.32/6.13,
-            headline 8.87/9.33/9.74, accent phrase 4.22/4.93/4.88, body
-            5.20/6.27/6.26 - all clearing AA, where the single flat veil this
-            replaces left the body paragraph at 4.22:1 on desktop and 3.16:1 on
-            a phone. Photo transmission near the right edge rises from 14%
-            everywhere to 57-84% at 1440. */}
-        <div className="absolute inset-0 bg-gradient-to-b from-equine-navyDeep/[0.35] via-equine-navyDeep/[0.05] to-equine-navyDeep/[0.53]" />
-        <div className="absolute inset-0 bg-gradient-to-r from-equine-navyDeep/[0.93] via-equine-navyDeep/[0.76] lg:via-equine-navyDeep/[0.80] via-[62%] lg:via-[80%] to-equine-navyDeep/[0.76] lg:to-transparent" />
+            per breakpoint (390 / 768 / 1024 / 1280 / 1440 / 1920):
+            eyebrow 4.59/5.41/6.07/5.95/5.69/5.74,
+            headline 8.26/7.72/8.72/6.04/9.21/9.20,
+            accent 3.93/4.16/4.72/4.53/4.56/4.57,
+            body 4.98/5.15/5.99/5.42/5.62/5.96.
+            All clear AA: the eyebrow is 11px so it needs 4.5, the body needs
+            4.5, and the headline and accent are display sizes needing 3.0.
+
+            Photo transmission across the whole band, which is what the veil
+            costs the photograph: 14.0% -> 16.2% below `lg`, 16.9% -> 21.1% at
+            1024, and 17.0% -> 25.3% from 1280 up. Most of that comes from
+            thinning the vertical layer, which used to dim the open right half
+            where no text ever goes. */}
+        <div className="absolute inset-0 bg-gradient-to-b from-equine-navyDeep/[0.18] via-equine-navyDeep/[0.02] to-equine-navyDeep/[0.30]" />
+        <div className="absolute inset-0 bg-gradient-to-r from-equine-navyDeep/[0.93] via-equine-navyDeep/[0.76] lg:via-equine-navyDeep/[0.80] via-[62%] lg:via-[76%] xl:via-[66%] to-equine-navyDeep/[0.76] lg:to-transparent" />
         <div className="relative max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-28">
           <div className="max-w-3xl">
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-6">
