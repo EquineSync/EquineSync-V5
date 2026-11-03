@@ -14,6 +14,7 @@ import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES, useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
+import { INSTRUCTION_REVIEW_STAFF_ROLES, useInstructionReviewsAvailable } from "../lib/instructionReviews";
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
@@ -73,6 +74,17 @@ export function withGroupVisits(sections, available, role) {
   const at = found === undefined ? 0 : found;
   const item = management ? GROUP_VISITS_ITEM : OWNER_GROUP_VISITS_ITEM;
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, item] } : section));
+}
+
+// FF-08-R005: changed care instructions to review, shown to barn staff only where the server says reviews are on.
+export const INSTRUCTION_REVIEWS_ITEM = { to: "/care/instruction-reviews", label: "Changed instructions", icon: "clipboard" };
+
+export function withInstructionReviews(sections, available, role) {
+  if (!available || !sections.length || !INSTRUCTION_REVIEW_STAFF_ROLES.includes(role)) return sections;
+  const found = ["Daily Work", "Operations", "Trainer"].map((label) => sections.findIndex((section) => section.label === label))
+    .find((i) => i >= 0);
+  const at = found === undefined ? 0 : found;
+  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, INSTRUCTION_REVIEWS_ITEM] } : section));
 }
 
 // FF-17: training events, shown only where the server says they are switched on.
@@ -167,9 +179,10 @@ export default function Sidebar({ onNavigate }) {
   const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
   const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
   const riderAssessments = useRiderAssessmentsAvailable(navSections.some(hasTrainingLog));
-  const shownSections = withGroupVisits(withRiderAssessments(
+  const instructionReviews = useInstructionReviewsAvailable(INSTRUCTION_REVIEW_STAFF_ROLES.includes(user?.role));
+  const shownSections = withInstructionReviews(withGroupVisits(withRiderAssessments(
     withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments),
-    groupVisits, user?.role);
+    groupVisits, user?.role), instructionReviews, user?.role);
   const { pathname } = useLocation();
   // Prefer the most specific destination; aliases of one destination share
   // its first canonical entry rather than claiming several current pages.

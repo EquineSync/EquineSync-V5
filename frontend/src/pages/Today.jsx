@@ -25,6 +25,7 @@ import OperationalResources from "../components/OperationalResources";
 import { feedInstructionBinding } from "../hooks/useFeedInstructionReview";
 import DayPlanCard from "../components/DayPlanCard";
 import ShiftChangesCard from "../components/ShiftChangesCard";
+import { useMyInstructionReviews, urgentHeldHorses } from "../lib/instructionReviews";
 
 /**
  * Today — the unified operational hub. State + composition only; visual
@@ -55,6 +56,10 @@ export default function Today() {
   const scope = useOperationalContext(() => { setData(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
+  // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
+  const instructionReviews = useMyInstructionReviews();
+  const heldByReview = (task, outcome = "done") =>
+    ["done", "partial"].includes(outcome) && urgentHeldHorses(task, instructionReviews.byHorse).length > 0;
   const reportFeedReview = useCallback((id,state)=>{
     const previous=feedReviews.current.get(id);
     if(previous?.binding===state.binding&&previous?.ready===state.ready)return;
@@ -147,6 +152,7 @@ export default function Today() {
   const onComplete = async (task, options = {}) => {
     if (scope.locked || submissions.current.has(task.id)) return false;
     if(!feedReady(task)){toast.error("Review the current feed instructions before recording completion.");return false;}
+    if(heldByReview(task, options.outcome || "done")){toast.error("This horse's care instructions changed urgently. Review the change before marking this task done.");return false;}
     submissions.current.add(task.id); const current = scope.capture();
     try {
       if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
@@ -186,6 +192,7 @@ export default function Today() {
     const ids = Array.from(selected); if (ids.some(id => submissions.current.has(id))) return;
     const chosen=GROUP_ORDER.flatMap(key=>data.groups[key]||[]).filter(task=>ids.includes(task.id));
     if(chosen.some(task=>!feedReady(task))){toast.error("Review the current feed instructions for each selected feeding task first.");return;}
+    if(chosen.some(task=>heldByReview(task))){toast.error("A selected horse's care instructions changed urgently. Review the change before marking its tasks done.");return;}
     ids.forEach(id => submissions.current.add(id)); const current = scope.capture();
     try {
       const turnoutRows = GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category));
@@ -333,6 +340,7 @@ export default function Today() {
               syncStateForTask={syncStateForTask}
               onSelectGroup={selectGroup}
               onFeedReviewChange={reportFeedReview}
+              instructionReviews={instructionReviews.byHorse}
             />
           ))}
           {!totalActionable && (

@@ -24,9 +24,22 @@ function InstructionsLink({ horseId, label }) {
   return routed ? <Link to={to} {...props}>View current instructions{label}</Link> : <a href={to} {...props}>View current instructions{label}</a>;
 }
 
+// FF-08-R005: a horse on this task has changed instructions the worker has not reviewed. An urgent change holds
+// "done" on its tasks until they do (C65; the server decides); a routine one is only flagged.
+function InstructionReviewNotice({ horseId, review, label }) {
+  const routed = useInRouterContext();
+  const to = "/care/instruction-reviews";
+  const text = review.urgent
+    ? `Urgent: instructions changed${label}. Review before marking done`
+    : `Instructions changed${label}. Review version ${review.version}`;
+  const props = { className: `min-h-[44px] inline-flex items-center text-[12.5px] underline mr-3 ${review.urgent ? "text-equine-clay" : ""}`,
+                  "data-testid": `task-instruction-review-${horseId}` };
+  return routed ? <Link to={to} {...props}>{text}</Link> : <a href={to} {...props}>{text}</a>;
+}
+
 const TaskCard = ({
   task, horses, onComplete, onSkip, onSelectToggle,
-  selected, bulkMode, syncStateForTask, onFeedReviewChange,
+  selected, bulkMode, syncStateForTask, onFeedReviewChange, instructionReviews,
 }) => {
   const meta = CATEGORY_META[task.category] || CATEGORY_META.custom;
   const Icon = meta.icon;
@@ -218,6 +231,10 @@ const TaskCard = ({
           </div>
         </div>
         <FeedTaskInstructions task={task} horses={horses} onReviewChange={reportFeedReview}/>
+        {!completed && (task.linked_horse_ids || []).filter((id) => instructionReviews?.[id]).slice(0, 3).map((id) => (
+          <InstructionReviewNotice key={`review-${id}`} horseId={id} review={instructionReviews[id]}
+                                   label={(task.linked_horse_ids || []).length > 1 ? ` for ${horses[id]?.name || instructionReviews[id].horseName || "this horse"}` : ""} />
+        ))}
         {/* FF-08-R009: the horse's current care plan, one tap from the task. */}
         {(task.linked_horse_ids || []).filter((id) => horses[id]).slice(0, 3).map((id) => (
           <InstructionsLink key={id} horseId={id}
