@@ -83,6 +83,13 @@ async def _refuse_stale(spec: Spec, db, actor, job: Dict[str, Any]) -> None:
         fail("This summary is out of date. Ask for a new one.")
 
 
+async def current_summary_reader(db, user, job: Dict[str, Any]) -> None:
+    """The reader may still ask for this stored summary's kind and it is not stale for them (the original-source
+    route reaches the stored text without ``Summaries.load``)."""
+    spec, actor = await current_summary_actor(db, user, (job.get(CONTEXT_KEY) or {}).get("kind"))
+    await _refuse_stale(spec, db, actor, job)
+
+
 def spec_for(kind: Optional[str]) -> Spec:
     if kind not in KINDS:
         fail("This summary is not available.", 404)

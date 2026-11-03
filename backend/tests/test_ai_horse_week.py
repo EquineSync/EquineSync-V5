@@ -271,6 +271,21 @@ def test_a_summary_built_before_the_filter_is_stale_for_a_minor_and_the_next_ask
     assert [j["id"] for j in client.get(ROOT + "/jobs?subject=h1").json()["jobs"]] == [new]
 
 
+def test_the_original_source_route_does_not_serve_a_stale_summary(on, minor_later):
+    db, _extractor, client = setup()
+    db.owner_updates.rows[0].update({"author_user_id": "mgr", "author_may_reach_minors": False})
+    old = _prepare(client, "week-request-old")
+    url = f"/api/ai/draft-jobs/{old}/original-source"
+    assert "June was a star" in client.get(url).text                  # its own reader, before the filter
+    minor_later()
+    refused = client.get(url)
+    assert refused.status_code == 409 and "June was a star" not in refused.text
+    assert refused.headers.get("cache-control", "").startswith("private")
+    new = _prepare(client, "week-request-new")                         # rebuilt under the filter: served, without it
+    fresh = client.get(f"/api/ai/draft-jobs/{new}/original-source")
+    assert fresh.status_code == 200 and "June was a star" not in fresh.text
+
+
 def test_a_replayed_request_does_not_bring_a_stale_summary_back(on, minor_later):
     _db, _extractor, client = setup()
     ctx = client.get(ROOT + "/context?subject=h1").json()
