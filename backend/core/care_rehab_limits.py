@@ -241,15 +241,17 @@ def _stale(shown: Any, orders: List[Mapping[str, Any]]) -> bool:
 
 async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str, Any], user: Mapping[str, Any],
                            *, closing: bool = True) -> Optional[Dict[str, Any]]:
-    """Record the observation against the limits in force and the version shown; flag an over-limit or out-of-date
-    observation for barn management. A partial record is checked with the record that closes the step, its minutes
-    added to the total. Never raises: the completion it describes already stands."""
-    if not enabled() or not closing or task.get("category") not in CHECKED_CATEGORIES or \
-            completion.get("outcome") in ("skipped", "refused"):
-        return None   # a step not done, or not yet closed, is not checked
+    """Record each rehab record's observation against the limits in force and the version shown, its minutes added to
+    the step's earlier partial records (a partial is checked when recorded, so a step left open, or closed as skipped,
+    refused or by a correction, is still judged). An over-limit or out-of-date record is flagged for barn management:
+    one open review item per step, each later record's reasons added to it. Never raises: the completion stands."""
+    if not enabled() or task.get("category") not in CHECKED_CATEGORIES:
+        return None
+    flag, created, check = None, False, None
     try:
         actual = completion.get("payload_actual") if isinstance(completion.get("payload_actual"), Mapping) else {}
-        observed = _observed(actual)
+        not_done = completion.get("outcome") in ("skipped", "refused")
+        observed = {} if not_done else _observed(actual)   # a step not done observed nothing itself
         own = authored_limits(task)
         horse_ids = [h for h in (task.get("linked_horse_ids") or []) if isinstance(h, str)]
         orders = await db.stall_rest_orders.find({"horse_id": {"$in": horse_ids}, "barn_id": task.get("barn_id"),
@@ -263,7 +265,9 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
         parts = [_minutes(observed.get("minutes"))] + [
             _minutes(_observed(p.get("payload_actual") or {}).get("minutes")) for p in partials]
         total = sum(m for m in parts if m is not None) if any(m is not None for m in parts) else None
-        shown = actual.get("limits_version")
+        if not_done and total is None:
+            return None   # skipped or refused with nothing recorded before: nothing to check
+        shown = None if not_done else actual.get("limits_version")
         reasons = _over({**observed, "minutes": total}, own, orders)
         if _stale(shown, orders):
             reasons.append("limits_changed_since_shown")
@@ -271,22 +275,31 @@ async def after_completion(db, task: Mapping[str, Any], completion: Mapping[str,
                                                 "restrictions": o.get("restrictions")} for o in orders],
                  "shown_version": shown if isinstance(shown, (int, Mapping)) and not isinstance(shown, bool) else None,
                  "observed": observed, "total_minutes": total, "partial_records": len(partials),
-                 "over": sorted(set(reasons))}
-        flag = None
+                 "closing": closing, "over": sorted(set(reasons))}
         if check["over"]:
-            # The review item first, one per completion: a check that says "over" always has its item.
-            flag = {"id": "crf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"rehab|{completion['id']}").hex,
-                    "barn_id": task.get("barn_id"), "horse_ids": horse_ids,
-                    "task_id": task.get("id"), "task_title": task.get("title"), "completion_id": completion["id"],
-                    "recorded_by_user_id": user.get("id"), "recorded_by_name": user.get("full_name"),
-                    "reasons": check["over"], "check": check, "status": "open", "created_at": _now(),
-                    "resolved_at": None, "resolved_by_user_id": None, "resolution_note": None}
-            await db[FLAGS].update_one({"id": flag["id"]}, {"$setOnInsert": dict(flag)}, upsert=True)
+            # The review item first: a check that says "over" always has its item. One open item per step.
+            stamp = _now()
+            flag = await db[FLAGS].find_one_and_update(
+                {"task_id": task.get("id"), "barn_id": task.get("barn_id"), "status": "open"},
+                {"$addToSet": {"reasons": {"$each": check["over"]}, "completion_ids": completion["id"]},
+                 "$set": {"check": check, "updated_at": stamp}},
+                projection={"_id": 0}, return_document=True)
+            if flag is None:
+                flag = {"id": "crf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"rehab|{completion['id']}").hex,
+                        "barn_id": task.get("barn_id"), "horse_ids": horse_ids,
+                        "task_id": task.get("id"), "task_title": task.get("title"), "completion_id": completion["id"],
+                        "completion_ids": [completion["id"]],
+                        "recorded_by_user_id": user.get("id"), "recorded_by_name": user.get("full_name"),
+                        "reasons": check["over"], "check": check, "status": "open", "created_at": stamp,
+                        "updated_at": stamp, "resolved_at": None, "resolved_by_user_id": None,
+                        "resolution_note": None}
+                done = await db[FLAGS].update_one({"id": flag["id"]}, {"$setOnInsert": dict(flag)}, upsert=True)
+                created = bool(done.upserted_id)
         await db.task_completions.update_one({"id": completion["id"]}, {"$set": {"limits_check": check}})
     except Exception:  # noqa: BLE001 - the completion stands; the missing check is logged
         _log.exception("Rehab limits check for task %s failed", task.get("id"))
-        return None
-    if flag:
+        check = None
+    if created:   # told once per review item, even if writing the check onto the completion failed
         try:
             await _tell_management(db, flag)
         except Exception:  # noqa: BLE001 - the item stands for management to find; the notice is logged

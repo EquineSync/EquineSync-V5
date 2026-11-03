@@ -450,7 +450,7 @@ def test_a_revision_lost_between_read_and_write_is_refused(client, db, on, monke
     assert horse["restrictions_version"] == 2 and horse["restrictions"]["hand_walk_minutes"] == 15
 
 
-def test_partial_records_are_checked_together_when_the_step_closes(client, db, on, monkeypatch):
+def test_partial_records_are_checked_on_a_running_total(client, db, on, monkeypatch):
     from core import care_task_outcomes
     monkeypatch.setenv(care_task_outcomes.ENV, "1")
     start_order(client, minutes=60)
@@ -458,16 +458,64 @@ def test_partial_records_are_checked_together_when_the_step_closes(client, db, o
     first = complete(client, "rl_parts", observed={"minutes": 8}, version=1, outcome="partial", key="0001",
                      notes="Pulled up; walk again later")
     assert first.status_code == 200, first.text
-    assert "limits_check" not in first.json()["completion"]   # not closed yet: not checked
+    check = first.json()["completion"]["limits_check"]
+    assert check["over"] == [] and check["total_minutes"] == 8 and check["closing"] is False
     second = complete(client, "rl_parts", observed={"minutes": 8}, version=1, outcome="partial", key="0002",
                       notes="Second short walk")
-    assert "limits_check" not in second.json()["completion"]
+    check = second.json()["completion"]["limits_check"]
+    assert check["total_minutes"] == 16 and check["partial_records"] == 1 and check["over"] == ["minutes_over_task_limit"]
     closed = complete(client, "rl_parts", observed={"minutes": 0}, version=1, key="0003")
     assert closed.status_code == 200, closed.text
     check = closed.json()["completion"]["limits_check"]
-    assert check["total_minutes"] == 16 and check["partial_records"] == 2
-    assert check["over"] == ["minutes_over_task_limit"]
-    assert db.care_rehab_flags.count_documents({"task_id": "rl_parts"}) == 1
+    assert check["total_minutes"] == 16 and check["partial_records"] == 2 and check["closing"] is True
+    # One open review item for the step, told once, carrying both over-limit records.
+    flags = list(db.care_rehab_flags.find({"task_id": "rl_parts"}, {"_id": 0}))
+    assert len(flags) == 1 and flags[0]["reasons"] == ["minutes_over_task_limit"]
+    assert len(flags[0]["completion_ids"]) == 2
+    assert db.notifications.count_documents({"category": limits.NOTICE_CATEGORY, "event_id": flags[0]["id"]}) == 2
+
+
+def test_an_over_limit_partial_is_flagged_however_the_step_ends(client, db, on, monkeypatch):
+    from core import care_task_outcomes
+    monkeypatch.setenv(care_task_outcomes.ENV, "1")
+    start_order(client, minutes=60)
+    rehab_task(db, "rl_left", own={"minutes": 20})        # a partial left open
+    rehab_task(db, "rl_refused", own={"minutes": 20})     # a partial, then refused
+    for tid in ("rl_left", "rl_refused"):
+        r = complete(client, tid, observed={"minutes": 45}, version=1, outcome="partial", notes="Pulled up")
+        assert r.status_code == 200, r.text
+        assert r.json()["completion"]["limits_check"]["over"] == ["minutes_over_task_limit"]
+    refused = complete(client, "rl_refused", outcome="refused", key="0002", notes="Would not walk on")
+    assert refused.status_code == 200, refused.text
+    assert refused.json()["completion"]["limits_check"]["total_minutes"] == 45
+    assert {f["task_id"] for f in db.care_rehab_flags.find({})} == {"rl_left", "rl_refused"}
+    assert db.care_rehab_flags.count_documents({"task_id": "rl_refused"}) == 1
+
+
+def test_the_horses_copy_never_goes_back_a_version(client, db, on):
+    start_order(client)
+    # A later revision already wrote version 3 onto the horse's copy; this slower one writes version 2.
+    db.horses.update_one({"id": "h_rest"}, {"$set": {"stall_rest.restrictions_version": 3,
+                                                     "stall_rest.restrictions": {"turnout": "none"}}})
+    assert revise(db, "mgr_rl", {**WALK_15, "expected_version": 1}).status_code == 200
+    copy = db.horses.find_one({"id": "h_rest"})["stall_rest"]
+    assert copy["restrictions_version"] == 3 and copy["restrictions"] == {"turnout": "none"}
+
+
+def test_decorate_itself_leaves_out_a_fenced_horse(client, db, on):
+    start_order(client)
+    tasks = [{"id": "t1", "category": "rehab", "linked_horse_ids": ["h_rest"], "payload": {}},
+             {"id": "t2", "category": "turnout_out", "linked_horse_ids": ["h_rest", "h_free"], "payload": {}}]
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            reader = {"id": "mgr_gone", "role": "barn_manager", "barn_id": BARN}
+            return await limits.decorate(mongo[db.name], reader, BARN, [dict(t) for t in tasks])
+        finally:
+            mongo.close()
+    out = asyncio.run(go())
+    assert all("current_limits" not in t for t in out)   # Rest's order is never read for this reader
 
 
 def test_a_multi_horse_step_is_judged_stale_per_order(client, db, on):
