@@ -140,10 +140,32 @@ const renderFeedingStructured = (s) => (
   </>
 );
 
-const renderTurnoutStructured = (s) => (
+// C72: a turnout group or stall the Care Ledger held before the horse record became their one source, kept by the
+// switch-on migration where it differed (or for a moved horse). The server sends it to barn management only, at the
+// horse's own barn, with C72 on; saving the field clears it.
+export const LedgerHadNote = ({ field, value }) => (value == null || value === "" ? null : (
+  <div className="pb-1.5 pl-[152px] text-[12px] text-equine-platinum/70" data-testid={`ledger-had-${field}`}>
+    Care Ledger had: <span className="text-equine-silver">{String(value)}</span>
+    <span className="block text-equine-platinum/55">The horse record holds this now. Saving this field clears the note.</span>
+  </div>
+));
+
+export const renderTurnoutStructured = (s) => (
   <>
     {s.pasture_paddock_assignment && <KV label="Paddock" value={s.pasture_paddock_assignment} />}
     {s.turnout_group && <KV label="Group" value={s.turnout_group} />}
+    {s.ledger_had?.turnout_group != null && !s.turnout_group && <KV label="Group" value={null} />}
+    <LedgerHadNote field="turnout_group" value={s.ledger_had?.turnout_group} />
+  </>
+);
+
+export const renderStallStructured = (s) => (
+  <>
+    <KV label="Stall" value={s.stall_number} />
+    <LedgerHadNote field="stall_number" value={s.ledger_had?.stall_number} />
+    <KV label="Bedding type" value={s.bedding_type} />
+    <KV label="Depth" value={s.bedding_depth_preference} />
+    <KV label="Banked" value={s.banked_bedding_required ? "Required" : "—"} />
   </>
 );
 
@@ -543,14 +565,7 @@ export default function CareLedgerTab({ horseId }) {
       <SectionShell id="stall_bedding" title={SECTION_LABELS.stall_bedding}
                     canEdit={(canEdit && !isOwner) || planEdits("stall_bedding")}
                     onEdit={() => openDrawer("stall_bedding")}>
-        {data.stall_bedding?.structured ? (
-          <>
-            <KV label="Stall" value={data.stall_bedding.structured.stall_number} />
-            <KV label="Bedding type" value={data.stall_bedding.structured.bedding_type} />
-            <KV label="Depth" value={data.stall_bedding.structured.bedding_depth_preference} />
-            <KV label="Banked" value={data.stall_bedding.structured.banked_bedding_required ? "Required" : "—"} />
-          </>
-        ) : (
+        {data.stall_bedding?.structured ? renderStallStructured(data.stall_bedding.structured) : (
           <KV label="Status" value="No structured bedding profile yet." />
         )}
       </SectionShell>
