@@ -1006,7 +1006,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # #960: what an ended plan still owes, for whoever may pay it. Nothing is added when nothing is owed.
         from core.dunning import barn_debt
         extra = {}
-        debt = await barn_debt(db, barn["id"])
+        debt = await barn_debt(db, barn["id"], fresh_links=True)
         if debt and await billing_workspace.may_bill_barn(db, user, barn.get("id")):
             extra["debt"] = {"fee_cents": debt["fee_cents"], "fee_next_cents": debt["fee_next_cents"],
                              "balance_cents": debt["balance_cents"], "invoice_urls": debt["invoice_urls"],

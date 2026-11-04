@@ -3199,3 +3199,116 @@ def test_fee_paid_never_feeds_the_referral_trigger(monkeypatch):
     assert asyncio.run(ledger.retained_payment(db, account_id="barn-dunning-1")) == before
     db.subscription_payment_ledger.rows[:] = [r for r in db.subscription_payment_ledger.rows if r["kind"] == "fee_paid"]
     assert asyncio.run(ledger.retained_payment(db, account_id="barn-dunning-1"))["settled_since"] is None
+
+
+def _old_invoices(db, count=1):
+    """Open invoices whose stored links are as old as the webhook that wrote them."""
+    db.subscription_invoices.rows[:] = []
+    for n in range(count):
+        _invoice(db, "sub_dunning_1", f"in_old_{n}")
+        db.subscription_invoices.rows[-1].update(amount_cents=1000, hosted_invoice_url=f"https://invoice.invalid/stored_{n}")
+        _stripe().invoice_facts[f"in_old_{n}"]["hosted_invoice_url"] = f"https://invoice.invalid/fresh_{n}"
+
+
+def _me_debt(monkeypatch, db):
+    return _on_the_routes(monkeypatch, db).get("/api/subscriptions/me").json()["debt"]
+
+
+def test_the_page_links_an_old_invoice_as_stripe_gives_it_today(monkeypatch):
+    """#960 round 11: a stored link dies 30 days past the due date, and the page is read at day 60. What Stripe
+    returns now is good for at least 10 days. The webhook's value stays as it came."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _old_invoices(db)
+    assert _me_debt(monkeypatch, db)["invoice_urls"] == ["https://invoice.invalid/fresh_0"]
+    assert db.subscription_invoices.rows[0]["hosted_invoice_url"] == "https://invoice.invalid/stored_0"
+
+
+def test_a_failed_link_read_keeps_the_stored_link_and_logs_no_link(monkeypatch, caplog):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _old_invoices(db)
+    client = _on_the_routes(monkeypatch, db)
+    _stripe().unreadable = True
+    with caplog.at_level("WARNING"):
+        response = client.get("/api/subscriptions/me")
+    assert response.status_code == 200
+    assert response.json()["debt"]["invoice_urls"] == ["https://invoice.invalid/stored_0"]
+    assert "could not be refreshed" in caplog.text and "invoice.invalid" not in caplog.text
+
+
+def test_one_failed_link_read_keeps_the_others_fresh(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _old_invoices(db, 2)
+    del _stripe().invoice_facts["in_old_1"]
+    assert _me_debt(monkeypatch, db)["invoice_urls"] == ["https://invoice.invalid/fresh_0", "https://invoice.invalid/stored_1"]
+
+
+def test_an_invoice_with_no_link_at_stripe_keeps_the_stored_one(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _old_invoices(db)
+    del _stripe().invoice_facts["in_old_0"]["hosted_invoice_url"]
+    assert _me_debt(monkeypatch, db)["invoice_urls"] == ["https://invoice.invalid/stored_0"]
+
+
+def test_link_reads_are_capped_and_the_rest_keep_their_stored_links(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _old_invoices(db, dunning.DEBT_STRIPE_READS + 2)
+    read = []
+    retrieve = _stripe().invoices.retrieve
+    _stripe().invoices.retrieve = lambda invoice_id: read.append(invoice_id) or retrieve(invoice_id)
+    urls = _me_debt(monkeypatch, db)["invoice_urls"]
+    assert len(read) == dunning.DEBT_STRIPE_READS and len(urls) == dunning.DEBT_STRIPE_READS + 2
+    assert urls[-1] == f"https://invoice.invalid/stored_{dunning.DEBT_STRIPE_READS + 1}"
+    assert urls[0] == "https://invoice.invalid/fresh_0"
+
+
+def test_a_slow_stripe_cant_hang_the_page(monkeypatch):
+    """The barn that most needs this page gets it, with what's on record, while Stripe is slow on every read."""
+    import time
+
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _old_invoices(db)
+    monkeypatch.setattr(dunning, "DEBT_STRIPE_TIMEOUT_SECONDS", 0.05)
+    retrieve, item = _stripe().invoices.retrieve, _stripe().invoice_items.retrieve
+
+    def slow(reader):
+        def read(object_id):
+            time.sleep(0.6)
+            return reader(object_id)
+        return read
+
+    _stripe().invoices.retrieve, _stripe().invoice_items.retrieve = slow(retrieve), slow(item)
+
+    async def timed():  # inside the loop: closing it after a request waits for the sleeping threads
+        started = time.monotonic()
+        answer = await dunning.barn_debt(db, "barn-dunning-1", fresh_links=True)
+        return answer, time.monotonic() - started
+
+    debt, took = asyncio.run(timed())
+    assert took < 0.5
+    assert debt["invoice_urls"] == ["https://invoice.invalid/stored_0"]
+    assert debt["fee_cents"] == dunning.REINSTATEMENT_FEE_CENTS
+
+
+def test_fee_reads_are_capped_and_the_rest_show_the_amount_on_record(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    for n in range(dunning.DEBT_STRIPE_READS + 1):
+        item = _stripe().invoice_items.create({"customer": "cus_dunning_1", "amount": 5000})["id"]
+        db.subscriptions.rows.append(_sub_row(stripe_subscription_id=f"sub_more_{n}", status="canceled", dunning_ended_owing=True,
+                                              dunning_fee_invoice_item_id=item))
+    read = []
+    retrieve = _stripe().invoice_items.retrieve
+    _stripe().invoice_items.retrieve = lambda item_id: read.append(item_id) or retrieve(item_id)
+    debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))
+    assert len(read) == dunning.DEBT_STRIPE_READS
+    assert debt["fee_cents"] == dunning.REINSTATEMENT_FEE_CENTS * (dunning.DEBT_STRIPE_READS + 2)
+
+
+def test_the_refusal_asks_stripe_for_no_links(monkeypatch):
+    """Only the page shows them; a refusal needs the amount."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _old_invoices(db)
+    read = []
+    retrieve = _stripe().invoices.retrieve
+    _stripe().invoices.retrieve = lambda invoice_id: read.append(invoice_id) or retrieve(invoice_id)
+    assert asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))["invoice_urls"] == ["https://invoice.invalid/stored_0"]
+    assert read == []

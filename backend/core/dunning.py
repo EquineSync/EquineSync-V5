@@ -82,6 +82,10 @@ FEE_DESCRIPTION = "EquineSync reinstatement fee"
 FEE_PRODUCT_METADATA = {"equinesync_fee": "reinstatement_fee"}
 # A Checkout carrying the fee expires after this long unpaid (Stripe's minimum is 30 minutes).
 FEE_CHECKOUT_EXPIRES_AFTER = timedelta(hours=1)
+# What reading a barn's debt may ask of Stripe in one request, so a slow Stripe can't hang the billing page of the
+# barn that most needs it. Past either limit the amounts and links on record stand.
+DEBT_STRIPE_READS = 5
+DEBT_STRIPE_TIMEOUT_SECONDS = 4.0
 # A claim on the fee with no session attached after this long was abandoned (#960 review): recovered.
 FEE_CLAIM_ABANDONED_AFTER = timedelta(minutes=15)
 # Ended-owing subscriptions re-checked against Stripe per dunning tick (#960 review).
@@ -545,28 +549,58 @@ def _read_fee_standing(client, row: Dict[str, Any]) -> Dict[str, Any]:
     return {"left": 0, "invoice": _as_dict(client.v1.invoices.retrieve(invoice_id))}
 
 
-async def _fee_standing(row: Dict[str, Any]) -> Dict[str, Any]:
+async def _fee_standing(row: Dict[str, Any], *, read: bool = True) -> Dict[str, Any]:
     """What a Checkout would charge for a row's fee, so what the page shows is what is charged: a claim holds what
     it was to charge, a completed session has taken its part, webhook or not, and a billed item is nothing here
-    because its invoice carries it (``invoice``, to be paid there). If Stripe can't say, the amount on record
-    stands: the claim, not this, decides what is charged."""
+    because its invoice carries it (``invoice``, to be paid there). If Stripe can't say, in time or at all, or
+    the request has used its reads, the amount on record stands: the claim, not this, decides what is charged."""
     session_id = row.get("dunning_fee_checkout_session_id")
     if session_id and session_id.startswith(_FEE_CLAIMING):
         return {"left": row.get("dunning_fee_claim_owed") or _fee_owed(row), "invoice": None}
+    if not read:
+        return {"left": _fee_owed(row), "invoice": None}
     try:
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        return await asyncio.to_thread(_read_fee_standing, client, row)
+        return await asyncio.wait_for(asyncio.to_thread(_read_fee_standing, client, row), DEBT_STRIPE_TIMEOUT_SECONDS)
     except Exception as error:
         logger.warning("dunning: the fee of subscription %s could not be read (%s)",
                        row.get("stripe_subscription_id"), type(error).__name__)
         return {"left": _fee_owed(row), "invoice": None}
 
 
-async def barn_debt(db, barn_id: Optional[str]) -> Optional[Dict[str, Any]]:
+async def _fresh_invoice_links(invoices: list) -> Dict[str, str]:
+    """Today's pay links for a debt's invoices. A stored link dies 30 days past the due date, so at day 60 it's
+    probably dead, and a link read now is good for at least 10 days (Stripe's hosted invoice page docs). What
+    can't be read in time keeps its stored link. These are never stored or logged: a link is a bearer of the
+    invoice, and the webhook's value stays as it came."""
+    ids = [invoice["stripe_invoice_id"] for invoice in invoices if invoice.get("stripe_invoice_id")][:DEBT_STRIPE_READS]
+    if not ids:
+        return {}
+    try:
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        found = await asyncio.wait_for(
+            asyncio.gather(*[asyncio.to_thread(client.v1.invoices.retrieve, invoice_id) for invoice_id in ids],
+                           return_exceptions=True), DEBT_STRIPE_TIMEOUT_SECONDS)
+    except Exception as error:
+        logger.warning("dunning: invoice links could not be refreshed (%s); the stored ones stand", type(error).__name__)
+        return {}
+    links = {}
+    for invoice in found:
+        if isinstance(invoice, Exception):
+            logger.warning("dunning: an invoice link could not be refreshed (%s); the stored one stands", type(invoice).__name__)
+            continue
+        invoice = _as_dict(invoice)
+        if invoice.get("hosted_invoice_url"):
+            links[invoice.get("id")] = invoice["hosted_invoice_url"]
+    return links
+
+
+async def barn_debt(db, barn_id: Optional[str], *, fresh_links: bool = False) -> Optional[Dict[str, Any]]:
     """What the barn still owes on its own ended plans, for the billing page and the checkout refusal; None when
-    nothing is ended owing. Balances come from our invoice rows, and Stripe is read only for a fee already on a
-    session. ``live_plan`` says the barn pays this without buying a plan. The claim stays the authority on the
-    fee: this can show a fee that a claim then finds billed elsewhere."""
+    nothing is ended owing. Balances come from our invoice rows, and Stripe is read for what a fee has become
+    and, with ``fresh_links``, for today's pay links, within ``DEBT_STRIPE_READS`` and
+    ``DEBT_STRIPE_TIMEOUT_SECONDS``. ``live_plan`` says the barn pays this without buying a plan. The claim stays
+    the authority on the fee: this can show a fee that a claim then finds billed elsewhere."""
     if not barn_id:
         return None
     rows = await db.subscriptions.find({"barn_id": barn_id, "dunning_ended_owing": True}, {"_id": 0}).to_list(length=20)
@@ -577,10 +611,14 @@ async def barn_debt(db, barn_id: Optional[str]) -> Optional[Dict[str, Any]]:
         {"subscription_id": {"$in": sorted(row["stripe_subscription_id"] for row in rows)},
          "status": {"$in": sorted(_OWED_INVOICE_STATUSES)}},
         {"_id": 0, "stripe_invoice_id": 1, "amount_cents": 1, "hosted_invoice_url": 1}).to_list(length=50)
-    standings = [await _fee_standing(row) for row in rows if not row.get("dunning_fee_paid_at")
-                 and (row.get("dunning_fee_invoice_item_id") or row.get("dunning_fee_checkout_session_id"))]
+    fee_rows = [row for row in rows if not row.get("dunning_fee_paid_at")
+                and (row.get("dunning_fee_invoice_item_id") or row.get("dunning_fee_checkout_session_id"))]
+    standings = await asyncio.gather(*[_fee_standing(row, read=index < DEBT_STRIPE_READS)
+                                       for index, row in enumerate(fee_rows)])
     balance = sum(invoice.get("amount_cents") or 0 for invoice in invoices)
-    urls = [invoice["hosted_invoice_url"] for invoice in invoices if invoice.get("hosted_invoice_url")]
+    links = await _fresh_invoice_links(invoices) if fresh_links else {}
+    urls = [url for url in (links.get(invoice.get("stripe_invoice_id")) or invoice.get("hosted_invoice_url")
+                            for invoice in invoices) if url]
     # A fee billed on an invoice is owed on that invoice, once: it may be the ended plan's, already counted, or
     # the live plan's renewal, which nothing above sees and which the barn needs a way to pay.
     seen = {invoice.get("stripe_invoice_id") for invoice in invoices}
