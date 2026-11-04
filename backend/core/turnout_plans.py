@@ -35,8 +35,8 @@ PLAN_FIELDS = ("pasture", "group_name", "horse_names", "start_time", "end_time",
 REFUSAL = ("Only barn managers, barn owners, trainers or someone they designate decide turnout groups and "
            "living locations. You can carry out the plan by updating its status.")
 # QR-094 limits plan authority to the trainer's "current ... program authority". A lesson
-# makes its horse current for this many days either side of it. The founder has not given
-# a number, so it is kept strict (founder question).
+# makes its horse current for this many days either side of it; a training-log entry does
+# not count (founder C101, 4 Nov 2026).
 CURRENT_LESSON_WINDOW_DAYS = 7
 
 
