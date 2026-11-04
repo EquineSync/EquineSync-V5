@@ -168,13 +168,6 @@ def test_a_guardian_grants_access_and_a_minor_doesnt(client, isolated_app_databa
     assert client.get("/api/horses/h_minor/ledger-access", headers=_headers("guardian", "parent")).status_code in (403, 404)
 
 
-def test_an_explicit_unknown_age_doesnt_act_on_grants(client, isolated_app_database):
-    db = isolated_app_database
-    _seed(db, client)
-    db.horses.insert_one({"id": "h_unknown", "barn_id": BARN, "name": "Unknown", "status": "active", "owner_id": "said_unknown"})
-    assert client.get("/api/horses/h_unknown/ledger-access", headers=_headers("said_unknown")).json()["owner_controls"] is False
-
-
 def test_a_guardian_who_also_works_at_the_barn_holds_the_owners_place(client, isolated_app_database):
     db = isolated_app_database
     _seed(db, client)

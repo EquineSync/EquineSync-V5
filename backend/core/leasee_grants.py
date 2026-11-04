@@ -239,7 +239,7 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
         # minor co-owner's guardian, who acts only through the named scope.
         if not await cii.guardian_of_minor_owner(db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE, known_only=True):
             return False, True
-    if await known_minor(db, uid, barn_id):
+    if await _known_minor(db, uid, barn_id):
         return False, True  # a minor owner reads; their guardian acts
     return True, True
 
