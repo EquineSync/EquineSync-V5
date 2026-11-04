@@ -8,6 +8,8 @@ import CitedSummary from "./CitedSummary";
 const KIND = "practice-checklist";
 const TEXT_LIMIT = 1000;
 const newId = () => `practice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+// The server read the draft and refused before saving, whatever the status: nothing was added.
+const DRAFT_UNREADABLE = new Set(["summary_unavailable", "ai_original_source_unavailable"]);
 const refusalText = (err) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || "This item could not be saved. Try again.";
@@ -15,7 +17,7 @@ const refusalText = (err) => {
 
 function Review({ draft, onDone, onDiscard }) {
   // One request id per row, so a retry after a lost answer can't add the item twice, even if its text was edited since.
-  const [rows, setRows] = useState(draft.points.map((p) => ({ requestId: newId(), text: p.text, keep: true, from: p.sources.map((s) => s.label).join("; ") })));
+  const [rows, setRows] = useState(draft.points.map((p, point) => ({ requestId: newId(), point, text: p.text, keep: true, from: p.sources.map((s) => s.label).join("; ") })));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const counts = useRef({ added: 0, unedited: 0 });
@@ -32,7 +34,7 @@ function Review({ draft, onDone, onDiscard }) {
       for (const row of chosen) {
         try {
           await api.post(`/riders/${encodeURIComponent(draft.riderId)}/practice-items`,
-            { request_id: row.requestId, text: row.text.trim(), ai_draft: { job_id: draft.jobId } });
+            { request_id: row.requestId, text: row.text.trim(), ai_draft: { job_id: draft.jobId, point: row.point } });
         } catch (err) {
           // Added before an answer was lost, and edited since: the first text stands.
           if (err?.response?.data?.detail?.code !== "request_id_reused") throw err;
@@ -45,7 +47,7 @@ function Review({ draft, onDone, onDiscard }) {
     } catch (err) {
       setRows(left);
       const { added, unedited } = counts.current;
-      const lost = !err?.response || err.response.status >= 500;
+      const lost = (!err?.response || err.response.status >= 500) && !DRAFT_UNREADABLE.has(err?.response?.data?.detail?.code);
       setMessage(`${added ? `${added} added. ` : ""}${unedited ? `${unedited} had already been added, so the later edit was not saved. ` : ""}${lost ? "An item may have been added. Confirm again to check; it won't be added twice." : refusalText(err)}`);
     } finally {
       setBusy(false);

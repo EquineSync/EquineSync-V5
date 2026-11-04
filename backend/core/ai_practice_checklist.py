@@ -21,15 +21,16 @@ Up to eight items, each citing what it came from. An item that makes a safety, s
 judgement is left out and counted (``judges``; the prompt is the first line, this is the check behind it). Nothing
 reaches a rider here: the trainer
 edits and confirms each item, which saves it through core/practice_assignments.add_item (who may author, contact
-restrictions, once-only) with a reference to this draft, checked by ``draft_reference``. Riders see only the
+restrictions, once-only) with a reference to the draft and the item in it, checked by ``draft_reference``. The saved
+item keeps that item's citations, so it can be traced later (lead, 4 Nov 2026); staff see them. Riders see only the
 confirmed text and a small note that it was drafted with AI and confirmed by their trainer.
 """
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from core.ai_cited_summaries import CONTEXT_KEY, SOURCE_TYPE, Spec, current_summary_actor, fail
+from core.ai_cited_summaries import CONTEXT_KEY, SOURCE_TYPE, Spec, Summaries, current_summary_actor, fail
 from core.ai_features import ASSISTANT_PRACTICE_CHECKLIST
 from core.ai_minor_names import THE_RIDER, barn_minor_names, redactor, scrub
 from core.barn_scope import role_of
@@ -136,9 +137,19 @@ async def sources(db, reader, lesson_id):
     return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": 0}
 
 
+async def _cited(db, reader, job_id: str, point: Any) -> List[Dict[str, Any]]:
+    """The records one draft item cites, as the review step showed them: same filter, same cap, same order."""
+    points = (await Summaries(db).read(reader, KIND, job_id))["summary"]["points"]
+    if type(point) is not int or not 0 <= point < len(points):
+        fail("That item is not in this draft.", 422)
+    return points[point]["sources"]
+
+
 async def draft_reference(db, user, rider_id: str, reference: Any) -> Dict[str, Any]:
     """What a confirmed item records about the draft it came from, after checking the lane is on and the draft is
-    this trainer's and for this rider, on a lesson they still teach. Saving without a draft is the plain trainer path."""
+    this trainer's and for this rider, on a lesson they still teach. The citations are the server's own, read from the
+    draft by the item's position in the list the trainer was shown; a client never supplies them. Saving without a
+    draft is the plain trainer path."""
     _spec, reader = await current_summary_actor(db, user, KIND)
     job_id = reference.get("job_id") if isinstance(reference, dict) else None
     job = await db.ai_draft_jobs.find_one(
@@ -148,7 +159,7 @@ async def draft_reference(db, user, rider_id: str, reference: Any) -> Dict[str, 
         fail("This draft is not available.", 404)
     if _rider_id(await _lesson(db, reader, (job.get(CONTEXT_KEY) or {}).get("subject"))) != rider_id:
         fail("This draft is for another rider.")
-    return {"ai_drafted": True, "ai_draft_job_id": job["id"]}
+    return {"ai_drafted": True, "ai_draft_job_id": job["id"], "ai_sources": await _cited(db, reader, job["id"], reference.get("point"))}
 
 
 SPEC = Spec(
