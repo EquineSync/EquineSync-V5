@@ -31,7 +31,7 @@ function server(){
   if(path==='/messages/inbox')return {data:{state:'loaded',scope:'ordinary_addressed',items:[dto()],next_cursor:null}};
   if(path==='/messages/conversation')return {data:dto()};
   if(path==='/recovery-drafts'){const rows=[...S.rows.values()];const checks=config?.params?.device_check===true;if(S.pages)return S.pages.shift();
-   return {data:{...(S.discard&&checks?{stuck_drafts:rows.filter(r=>!r.completed&&r.v!==S.version).map(r=>({draft_id:r.id,revision:r.revision,on_server:Boolean(r.snapshot||r.revision)}))}:{}),drafts:rows.filter(r=>r.v===S.version||r.completed).map(r=>({draft_id:r.id,subject_id:'root',record_id:r.record,source_version:r.v,...(r.completed?{completed_reply:true}:{})})),has_more:false,next_after:null,
+   return {data:{...(S.discard&&checks?{stuck_drafts:rows.filter(r=>!r.completed&&r.v!==S.version).map(r=>({draft_id:r.id,revision:r.revision,on_server:Boolean(r.snapshot||r.revision)})),other_hold:Boolean(S.otherHold)}:{}),drafts:rows.filter(r=>r.v===S.version||r.completed).map(r=>({draft_id:r.id,subject_id:'root',record_id:r.record,source_version:r.v,...(r.completed?{completed_reply:true}:{})})),has_more:false,next_after:null,
      held_drafts:rows.some(r=>!r.completed&&r.v!==S.version&&(!checks||r.snapshot||r.revision)),unconfirmed_draft_ids:checks?rows.filter(r=>!r.completed&&r.v!==S.version&&!r.snapshot&&!r.revision).map(r=>r.id):[]}};}
   if(/\/branches$/.test(path))return {data:{items:clone(S.branches),truncated:false,all_devices_accounted:false}};
   if(path.startsWith('/recovery-drafts/')){const row=rowOf(path);if(row.v!==S.version&&!row.completed)throw conflict();return response(row);}
@@ -195,6 +195,8 @@ test('with the words still on an open page it says to copy them, and the box the
  await screen.findByRole('button',{name:'Discard this copy'},WAIT);
  ask();
  expect(screen.getByText(/Copy anything you want to keep/)).toBeInTheDocument();
+ const held=screen.getByRole('textbox',{name:'Your reply'});
+ expect(held).toHaveValue('Words nobody can open');expect(held).not.toBeDisabled();expect(held).toHaveAttribute('readonly');
  confirm();
  await waitFor(()=>expect(S.opens).toEqual([V,V2]),WAIT);
  const input=await opened();
@@ -231,8 +233,10 @@ test('a copy that changed meanwhile says so, and offers the current one',async()
  row.revision+=1;
  ask();confirm();
  expect(await screen.findByText(/This saved reply changed/,{},WAIT)).toBeInTheDocument();
- await waitFor(()=>expect(screen.getByRole('button',{name:'Yes, discard this copy'})).toBeEnabled(),WAIT);
- confirm();
+ // A copy that changed is a new question: nothing carries the earlier yes over to it.
+ expect(await screen.findByRole('button',{name:'Discard this copy'},WAIT)).toBeEnabled();
+ expect(screen.queryByRole('button',{name:'Yes, discard this copy'})).toBeNull();
+ ask();confirm();
  await opened();
  expect(S.deletes).toHaveLength(2);
 });
@@ -271,6 +275,23 @@ test('a copy this device knows nothing about is not offered here, whatever else 
  ask();confirm();
  await waitFor(()=>expect(S.deletes).toHaveLength(1),WAIT);
  expect(S.deletes[0]).not.toMatch(/laptop/);
+});
+
+test('if this device cannot read its copies, the hold stands and only what the server knows is offered',async()=>{
+ const S=server();S.discard=true;const view=render(tree());await opened();
+ S.version=V2;view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
+ Object.defineProperty(globalThis,'indexedDB',{value:undefined,configurable:true});
+ render(tree());
+ expect((await screen.findByRole('alert',{},WAIT)).textContent).toMatch(/A new reply is held/);
+ expect(screen.queryByRole('button',{name:/Discard/})).toBeNull();
+});
+
+test('when something else holds the box too, discarding would not free it, so it is not offered',async()=>{
+ const S=server();await hold(S);
+ S.otherHold=true;
+ await read();
+ await screen.findByRole('alert',{},WAIT);
+ expect(screen.queryByRole('button',{name:/Discard/})).toBeNull();
 });
 
 test('when replies are closed anyway there is nothing to clear the hold for, so it is not offered',async()=>{

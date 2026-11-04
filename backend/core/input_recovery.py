@@ -790,7 +790,7 @@ class RecoveryStore:
         held_drafts = False
         unconfirmed = []
         stuck = []
-        send_unresolved = False
+        other_hold = False        # a hold discarding can't lift: then it isn't offered at all, on any page
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
@@ -811,7 +811,7 @@ class RecoveryStore:
                         # This author can't open it any more, so it's theirs to discard (founder, 4 Nov). The device
                         # decides for a row only it can speak for, so a copy on another device isn't offered here.
                         if (row.get("lifecycle") or {}).get("unresolved_command"):
-                            send_unresolved = True
+                            other_hold = True
                         stuck.append({"draft_id": row["draft_id"], "revision": row["revision"], "on_server": holds})
                     continue
                 raise
@@ -834,6 +834,7 @@ class RecoveryStore:
                         if exc.status_code not in {403, 404, 409}: raise
                 if item.get("completed_reply") is not True and subject_id is not None:
                     held_drafts = True
+                    other_hold = True
             drafts.append(item)
         if adapter == "participant_reply":
             # No private key/plaintext is projected, and a changed stored
@@ -852,7 +853,7 @@ class RecoveryStore:
                     fail(409, "recovery_context_changed", "The conversation changed. Refresh its current context.")
         return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None,
                 **({"held_drafts": held_drafts, "unconfirmed_draft_ids": unconfirmed} if adapter == "participant_reply" else {}),
-                **({"stuck_drafts": [] if send_unresolved else stuck} if device_check and comms_features.enabled(comms_features.SAVED_REPLY_DISCARD) else {})}
+                **({"stuck_drafts": stuck, "other_hold": other_hold} if device_check and comms_features.enabled(comms_features.SAVED_REPLY_DISCARD) else {})}
 
     async def get(self, draft_id, user):
         _, keys, _ = configuration()

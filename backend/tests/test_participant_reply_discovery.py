@@ -281,7 +281,7 @@ def test_a_saved_reply_that_cant_be_opened_is_named_to_its_author_and_a_screen_t
     db,private=stale(client,isolated_app_database,monkeypatch,words=UNSENT)
     found=discover(client,subject_id='incoming-owner',device_check='true').json()
     assert found['held_drafts'] is True
-    assert found['stuck_drafts']==[{'draft_id':private['draft_id'],'revision':1,'on_server':True}]
+    assert found['stuck_drafts']==[{'draft_id':private['draft_id'],'revision':1,'on_server':True}] and found['other_hold'] is False
     assert 'stuck_drafts' not in discover(client,subject_id='incoming-owner').json()
 
 def test_one_that_can_still_be_opened_is_not_listed(client,isolated_app_database,monkeypatch):
@@ -302,7 +302,7 @@ def test_discarding_it_clears_the_hold_and_a_new_reply_goes_out(client,isolated_
 
 def test_a_send_not_yet_confirmed_cant_be_discarded(client,isolated_app_database,monkeypatch):
     db,private=stale(client,isolated_app_database,monkeypatch,words={'form':{'body':'Words','attachment_ids':[]},'pendingCreate':{'request_id':'pending-1'}})
-    assert discover(client,subject_id='incoming-owner',device_check='true').json()['stuck_drafts']==[]
+    assert discover(client,subject_id='incoming-owner',device_check='true').json()['other_hold'] is True
     row=db.private_input_recovery.find_one({'draft_id':private['draft_id']})
     refused=client.delete('/api/recovery-drafts/'+private['draft_id'],headers=headers(),params={'expected_revision':row['revision']})
     assert refused.status_code==409 and refused.json()['detail']['code']=='recovery_submission_unresolved'
@@ -325,4 +325,4 @@ def test_nothing_is_offered_while_a_send_is_unresolved(client,isolated_app_datab
     db,private=stale(client,isolated_app_database,monkeypatch,words=UNSENT)
     db.private_input_recovery.update_one({'draft_id':private['draft_id']},{'$set':{'lifecycle':{'unresolved_command':True}}})
     found=discover(client,subject_id='incoming-owner',device_check='true').json()
-    assert found['stuck_drafts']==[] and found['held_drafts'] is True
+    assert found['other_hold'] is True and found['held_drafts'] is True
