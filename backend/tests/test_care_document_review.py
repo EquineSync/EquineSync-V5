@@ -482,6 +482,18 @@ def test_a_lost_receipt_finishes_from_the_row_and_a_replay_repeats_nothing(clien
     assert db.audit_log.count_documents({"action": "horse.document.reviewed", "resource_id": doc["id"]}) == 1
 
 
+def test_an_accept_leaves_nothing_pending_to_hold_the_document(client, world, on):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    mgr = actor_of(db, world, "mgr")
+
+    async def steps(as_, _db):
+        assert (await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc))).status_code == 200
+    run(db, steps)
+    effects = db.horse_documents.find_one({"id": doc["id"]})["document_editor_effects"]
+    assert [plan["state"] for plan in effects.values()] == ["complete"]
+
+
 def test_a_losing_accept_closes_its_receipt_through_the_route(client, world, on, monkeypatch):
     """Another reviewer accepts after this command's check: the receipt completes, no audit row, nothing is held."""
     db, hid, owner = world["db"], world["hid"], world["owner"]

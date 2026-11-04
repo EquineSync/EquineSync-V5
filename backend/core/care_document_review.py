@@ -176,11 +176,11 @@ async def accept(db, user, horse, viewer, body, request_id) -> Dict[str, Any]:
     key = effects.effect_id(user, "accept", request_id)
     review = {"state": ACCEPTED, "reviewed_by_user_id": user.get("id"), "reviewed_by_name": user.get("full_name"),
               "reviewed_at": docs._now_iso(), "version": {"uploaded_at": row.get("uploaded_at"), "sha256": row.get("sha256")}}
-    plan = {"actor_id": user.get("id"), "state": "pending", "steps": [], "notifications": [],
+    # Complete as written: there are no steps to finish, and a plan left pending would hold the document for good once
+    # the client has dropped the request id that could repair it.
+    plan = {"actor_id": user.get("id"), "state": "complete", "steps": [], "notifications": [],
             "result": {"id": row["id"], "review": ACCEPTED}}
     changed = await db[docs.COLLECTION].update_one(effects.source_filter(row), {"$set": {FIELD: review, effects.field(key): plan}})
     if not changed.matched_count:
         return {**closed, "review": await _settled(db, horse["id"], row["id"])}   # the same, in the moment of the write
-    row[FIELD] = review
-    row.setdefault("document_editor_effects", {})[key] = plan
-    return {**await effects.repair(db, docs.COLLECTION, row, key), "written": True}
+    return {**plan["result"], "written": True}

@@ -77,7 +77,7 @@ test.each([["refused", () => Promise.reject(refusal)], ["slow, then refused", ()
   expect(reviews()).toHaveLength(0);                                            // one tap keeps no draft
 });
 
-test.each([["changed", "error", "This document changed. Check it again."], ["already_accepted", null, "Another reviewer already accepted this document."]])("an accept that wrote nothing (%s) says so and reads the list again", async (review, kind, message) => {
+test.each([["changed", "error", "This document changed. Check it again."], ["already_accepted", null, "This document was already accepted."]])("an accept that wrote nothing (%s) says so and reads the list again", async (review, kind, message) => {
   const { toast } = require("sonner");
   api.get.mockResolvedValue(reviewer([row()]));
   api.post.mockResolvedValue({ data: { state: "completed", result: { id: "d1", review } } });

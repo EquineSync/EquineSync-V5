@@ -1,6 +1,7 @@
 // FF-10-R007 slice 3: review state on the document list, accepting, and the upload dates. The API says what shows.
 import React from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() }, fmtDate: (s) => s }));
 jest.mock("../lib/uploads", () => ({ sha256Hex: jest.fn(), putToIntent: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -61,6 +62,47 @@ test("a reviewer accepts the version they read; an accepted document offers no a
   fireEvent.click(screen.getByTestId("horse-documents-accept-d3"));   // from before the lane: accepted from its row
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/document_editor_review/accept", expect.objectContaining({
     data: expect.objectContaining({ document_id: "d3", sha256: null }) }), expect.anything()));
+});
+
+test("each attempt is its own request", async () => {
+  api.get.mockResolvedValue(flagged({ items: [row()] }));
+  api.post.mockImplementation(async (path, body) => ({ data: { state: "completed", request_id: body.request_id, result: { id: "d1", review: "changed" } } }));
+  render(<HorseDocumentsSection horseId="h1" />);
+  for (const attempt of [1, 2]) {
+    const accept = await screen.findByTestId("horse-documents-accept-d1");
+    await waitFor(() => expect(accept).not.toBeDisabled());
+    fireEvent.click(accept);
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(attempt));
+  }
+  const [first, second] = api.post.mock.calls.map(([, body]) => body.request_id);
+  expect(first).not.toEqual(second);
+});
+
+test("an answer it cannot read says so, and does not say the document changed", async () => {
+  api.get.mockResolvedValue(flagged({ items: [row()] }));
+  api.post.mockResolvedValue({ data: { state: "pending" } });
+  render(<HorseDocumentsSection horseId="h1" />);
+  const accept = await screen.findByTestId("horse-documents-accept-d1");
+  await waitFor(() => expect(accept).not.toBeDisabled());
+  fireEvent.click(accept);
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This could not be confirmed. Check the document below."));
+});
+
+test("a reply that arrives after the section has gone says nothing and reads nothing", async () => {
+  api.get.mockResolvedValue(flagged({ items: [row()] }));
+  let reply;
+  api.post.mockImplementation(() => new Promise((resolve) => { reply = resolve; }));
+  const { unmount } = render(<HorseDocumentsSection horseId="h1" />);
+  const accept = await screen.findByTestId("horse-documents-accept-d1");
+  await waitFor(() => expect(accept).not.toBeDisabled());
+  fireEvent.click(accept);
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  unmount();
+  const reads = api.get.mock.calls.length;
+  toast.success.mockClear();
+  await act(async () => { reply({ data: { state: "completed", result: { id: "d1", review: "accepted" } } }); });
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(api.get.mock.calls.length).toBe(reads);
 });
 
 test("with review on, an upload needs its dates and can say the expiry is unknown", async () => {

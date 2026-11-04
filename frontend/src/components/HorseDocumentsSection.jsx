@@ -131,12 +131,13 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
         context:{subject_id:horseId,source_version:"everyday-editor:v1"},data:{document_id:d.id,uploaded_at:d.uploaded_at,sha256:d.sha256??null}},scope.requestConfig);
       if(!current())return;
       const review=r.data?.result?.review;
-      if(review==="accepted")toast.success("Document accepted as reviewed.");
-      else if(review==="already_accepted")toast("Another reviewer already accepted this document.");
+      if(r.data?.state!=="completed")toast.error("This could not be confirmed. Check the document below.");
+      else if(review==="accepted")toast.success("Document accepted as reviewed.");
+      else if(review==="already_accepted")toast("This document was already accepted.");
       else toast.error("This document changed. Check it again.");
     }catch(err){
       const detail=err?.response?.data?.detail;
-      if(current())toast.error(detail?.message||(typeof detail==="string"?detail:"The document could not be accepted. Check it again."));
+      if(current())toast.error(detail?.message||(typeof detail==="string"?detail:"This could not be confirmed. Check the document below."));
     }finally{if(current()){setAccepting(null);load();}}
   };
   const ask=async e=>{e.preventDefault();const result=await requestEditor.execute("request",{kind:askKind,note:askNote,due_date:askDue});if(result)toast.success("Document request recorded.");};
