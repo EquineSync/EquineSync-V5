@@ -40,11 +40,18 @@ def _fields(updates: Any) -> str:
     return ", ".join(names)
 
 
+def _changed_by(payload: Dict[str, Any]) -> str:
+    """Founder C83: who changed it is part of the record, and the barn acting for no owner on file says so."""
+    if payload.get("source") != "identity_edit":
+        return "Identity corrected"
+    return "Changed by the barn, no owner on file" if payload.get("acting") == "management_for_no_owner" else "Changed by the owner"
+
+
 def _lifecycle_item(row: Dict[str, Any], horse_id: str, staff: bool) -> Optional[Dict[str, Any]]:
     kind, payload = row.get("event_type"), row.get("payload") or {}
     if kind == "horse.correction_applied":
         fields = _fields(payload.get("updates"))
-        title = f"Identity corrected: {fields}" if fields else "Identity corrected"
+        title = f"{_changed_by(payload)}: {fields}" if fields else _changed_by(payload)
     elif kind == "horse.correction_recorded":
         title = "Identity note recorded"
     elif kind == "horse.passport_recorded":

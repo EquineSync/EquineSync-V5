@@ -134,6 +134,9 @@ async def _life_status(db, horse: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _field(horse: Dict[str, Any], field: str) -> Any:
+    span = horse.get("age_range") if field == "date_of_birth" else None
+    if isinstance(span, dict):   # founder C83: stated as an age, with the day it was stated
+        return f"{span.get('low')} to {span.get('high')} years, as of {span.get('as_of')}"
     for name in FIELD_ALIASES.get(field, (field,)):
         if not _blank(horse.get(name)):
             return horse.get(name)

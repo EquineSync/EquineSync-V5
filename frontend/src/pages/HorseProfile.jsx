@@ -21,6 +21,7 @@ import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import StallRestPanel from "../components/StallRestPanel";
 import HorseFeedPanel from "../components/HorseFeedPanel";
 import HorseIdentityPanel from "../components/HorseIdentityPanel";
+import HorseIdentityEdit from "../components/HorseIdentityEdit";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
 import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
@@ -42,9 +43,9 @@ function HorseProfileBody({id,user}) {
   const scope = useOperationalContext(() => setHorse(null));
   const {capture,requestConfig}=scope;
   const canManage = ["admin", "barn_manager", "trainer"].includes(user?.role);
-  // G1 A13: identity records (passport, corrections, reconciliation) are managed by admins and barn managers.
-  const canManageIdentity = ["admin", "barn_manager"].includes(user?.role);
-  const TABS = canManage ? [...BASE_TABS, ...(canManageIdentity ? ["Identity"] : []), "Updates", "Leasee access", "Ledger access", "Relationships"] : BASE_TABS;
+  // G1 A13: identity records (passport, corrections, reconciliation) are managed by barn management (barn:manage).
+  const canManageIdentity = ["admin", "barn_owner", "barn_manager"].includes(user?.role);
+  const TABS = [...BASE_TABS, ...(canManageIdentity ? ["Identity"] : []), ...(canManage ? ["Updates", "Leasee access", "Ledger access", "Relationships"] : [])];
   const [horse, setHorse] = useState(null);
   const [unavailable, setUnavailable] = useState(false);  // the horse itself is refused (403/404): say so safely
   const [loadFailed, setLoadFailed] = useState(false);  // any other failure: say so, offer to try again
@@ -193,7 +194,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-platinum/60">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p></Card>}
-      {tab === "Identity" && canManageIdentity && <HorseIdentityPanel key={id} horseId={id} onChanged={reloadHorse} />}
+      {tab === "Identity" && canManageIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} onChanged={reloadHorse} /><HorseIdentityPanel key={id} horseId={id} onChanged={reloadHorse} /></>}
       {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
