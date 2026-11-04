@@ -86,7 +86,6 @@ function ReviewGrant({ grant, checking, attempt, onSent }) {
   return (
     <div className="space-y-2 pt-1">
       <RecoveryStatus recovery={editor.recovery} />
-      {/* eslint-disable-next-line jsx-a11y/no-autofocus -- the Review button that opened this has gone */}
       <textarea autoFocus value={summary} onChange={(e) => setSummary(e.target.value)} rows={3} maxLength={REVIEW_MAX} aria-label={`What was looked at at ${grant.barn_name || grant.barn_id}, and why it was needed`} placeholder="What was looked at and why it was needed" className="w-full border border-slate-300 rounded-lg px-3 py-2 text-[13px]" data-testid="emergency-review-summary" />
       <button type="button" disabled={checking || editor.locked} onClick={submit} className="rounded-lg bg-slate-900 text-white px-4 py-2 text-[13px] disabled:opacity-50" data-testid="emergency-review-submit">Record review</button>
     </div>
