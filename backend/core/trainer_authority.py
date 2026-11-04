@@ -226,14 +226,25 @@ async def _review_link(db, barn_id: str, user: Dict[str, Any], horse: Dict[str, 
     return link
 
 
+async def _retire_review(db, row: Dict[str, Any]) -> None:
+    """On the row and on the dict passed in, as ``_standing`` does."""
+    ended = {**_ended_fields(), "lapsed": REVIEW_LAPSED}
+    await db[GRANTS].update_one({"id": row["id"], "active": True}, {"$set": ended})
+    row.update(ended)
+
+
 async def _review_stands(db, horse: Dict[str, Any], row: Dict[str, Any]) -> bool:
     """A direct review authorization counts while the very link it was given under is active, so ending the link ends it
     and a new link brings nothing back; while nothing has moved the horse or changed hands since, undone or not; and
     while its giver can still give it. Membership isn't read: a suspended owner's keeps running, and ``_standing`` has
-    already seen to an ended one."""
+    already seen to an ended one. A row whose link has gone is retired here: ``end_review_for_link`` may not have reached
+    it, and a live row holds the horse back from a merge."""
     from core import care_health_review_grant as health
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION
-    if not await _active_link(db, id=row.get("client_link_id")) or health.changed_since(horse, row.get("granted_at")):
+    if not await _active_link(db, id=row.get("client_link_id")):
+        await _retire_review(db, row)
+        return False
+    if health.changed_since(horse, row.get("granted_at")):
         return False
     granter = await db.users.find_one({"id": row.get("granted_by_user_id")}, PRINCIPAL_STATUS_PROJECTION)
     return bool(granter) and await health._acts(db, granter, horse)
@@ -300,7 +311,7 @@ async def grant(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dic
     await ensure_indexes(db)
     live = await _live_grant(db, barn_id, horse, trainer["id"], kind)
     if live and link and not await _review_stands(db, horse, live):  # given under an earlier link: a replay would count for nothing
-        await db[GRANTS].update_one({"id": live["id"], "active": True}, {"$set": {**_ended_fields(), "lapsed": REVIEW_LAPSED}})
+        await _retire_review(db, live)
         live = None
     if live:
         return {**_view(live), "replayed": True}

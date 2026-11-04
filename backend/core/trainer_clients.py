@@ -13,6 +13,7 @@ guardian stands in for the owner everywhere, and a minor's own account never act
 """
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from fastapi import HTTPException
 
+logger = logging.getLogger(__name__)
 LINKS = "trainer_client_links"
 INVITED, ACTIVE, DECLINED, WITHDRAWN, ENDED = "invited", "active", "declined", "withdrawn", "ended"
 LIVE = (INVITED, ACTIVE)
@@ -209,9 +211,12 @@ async def _move(db, barn_id: str, user: Dict[str, Any], link_id: str, body: Dict
     done = await db[LINKS].update_one({"id": link_id, "state": allowed_from, "version": row["version"]}, {"$set": changes})
     if not done.matched_count:
         raise HTTPException(409, {"code": "connection_changed", "message": "This connection changed. Reload it."})
-    if to == ENDED:
+    if to == ENDED:  # the link has ended: nothing here may undo that, and the next read retires what this misses
         from core import trainer_authority
-        await trainer_authority.end_review_for_link(db, link_id)
+        try:
+            await trainer_authority.end_review_for_link(db, link_id)
+        except Exception:
+            logger.exception("trainer_client_link %s ended; its review grant was not ended here", link_id)
     row = {**row, **changes}
     other = row["client_user_id"] if side == "trainer" else row["trainer_user_id"]
     name = (row.get("client_name") if side == "client" else row.get("trainer_name")) or "Your connection"

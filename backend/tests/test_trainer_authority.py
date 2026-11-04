@@ -410,12 +410,27 @@ def test_ending_the_link_ends_review_and_a_new_link_brings_nothing_back(client, 
     assert [(g["active"], g["in_force"]) for g in listed] == [(False, False)]
 
 
-def test_a_link_ended_while_a_row_stayed_live_still_counts_for_nothing(client, db, on):
+def test_a_link_ended_by_another_writer_retires_review_at_the_next_read(client, db, on):
     link, _ = given(client, db)
-    db.trainer_client_links.update_one({"id": link["id"]}, {"$set": {"state": "ended", "live": False}})  # another writer
-    assert reviews(db) is False
+    db.trainer_client_links.update_one({"id": link["id"]}, {"$set": {"state": "ended", "live": False}})
     listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("mgr_m")).json()["grants"]
-    assert [(g["active"], g["in_force"]) for g in listed] == [(True, False)]
+    assert [(g["active"], g["in_force"], g["lapsed"]) for g in listed] == [(False, False, "review_no_longer_stands")]
+    assert reviews(db) is False
+
+
+def test_ending_a_link_finishes_even_if_ending_its_review_fails(client, db, on, monkeypatch):
+    from core import trainer_authority
+
+    async def fails(db_, link_id):
+        raise RuntimeError("primary stepped down")
+    link, _ = given(client, db)
+    monkeypatch.setattr(trainer_authority, "end_review_for_link", fails)
+    end_link(client, link)                                                  # asserts the 200
+    assert db.trainer_client_links.find_one({"id": link["id"]})["state"] == "ended"
+    assert db.notifications.count_documents({"category": "trainer_clients", "user_id": "trainer_t"}) >= 1  # the other side told
+    assert rows(db)[0]["active"] is True                                    # missed here
+    assert reviews(db) is False
+    assert (rows(db)[0]["active"], rows(db)[0]["lapsed"]) == (False, "review_no_longer_stands")  # and caught by the read
 
 
 def test_giving_review_again_under_a_new_link_counts(client, db, on):
