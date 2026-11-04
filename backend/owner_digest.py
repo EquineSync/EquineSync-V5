@@ -19,7 +19,7 @@ import inspect
 import os
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Set
 
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from routes.owner import _friendly_title  # DRY: shared owner-facing title humanizer (added in 7D-2)
@@ -573,6 +573,30 @@ async def already_sent_today(db, owner_user_id: str, for_date: str) -> bool:
     return bool(rec)
 
 
+async def _record_owners(db, known: Set[str]) -> List[dict]:
+    """Adults a horse's record names as owner whose account holds another role (founder, 4 Nov 2026: they get the full
+    digest and recap). Selected by the person, not the horse: a minor, or anyone whose age isn't known, is never added,
+    so a rider's login that owns a horse isn't newly emailed here."""
+    from core.barn_members import PERSON_PROJECTION, person_is_current
+    from core.horse_documents import owner_user_ids
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, known_minor
+    from core.minor_communication import resolve_minor_recipients
+    fields = {field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}
+    horses = await db.horses.find({}, {"_id": 0, "barn_id": 1, **fields}).to_list(None)
+    barns = {uid: h.get("barn_id") or "" for h in horses for uid in owner_user_ids(h)}
+    wanted = sorted(set(barns) - known)
+    if not wanted:
+        return []
+    people = await db.users.find({"id": {"$in": wanted}}, PERSON_PROJECTION).to_list(len(wanted))
+    adults = []
+    for person in people:
+        uid, barn = person["id"], barns[person["id"]]
+        if person_is_current(person) and not await known_minor(db, uid, barn) \
+                and not await resolve_minor_recipients(db, barn_id=barn, user_ids=[uid]):
+            adults.append(person)
+    return adults
+
+
 async def run_daily_digest_pass(db, mailer) -> dict:
     """Run a pass: send to any owner who has digest_enabled=true and hasn't
     received today's digest yet. Idempotent — safe to call multiple times.
@@ -581,6 +605,7 @@ async def run_daily_digest_pass(db, mailer) -> dict:
     # FF-04-R009: a recurring send goes only to current principals.
     owners = [o for o in await db.users.find({"role": "horse_owner"}, PRINCIPAL_STATUS_PROJECTION).to_list(500)
               if principal_is_current(o)]
+    owners += await _record_owners(db, {o["id"] for o in owners})
     # FF-29-R009 (COMMS_FEATURES=owner_update_email): an owner by barn membership
     # whose account role is something else reads owner updates too; they get
     # the owner-updates part of the digest only.
@@ -869,6 +894,7 @@ async def run_weekly_recap_pass(db, mailer, now: Optional[datetime] = None) -> d
     # FF-04-R009: a recurring send goes only to current principals.
     owners = [o for o in await db.users.find({"role": "horse_owner"}, PRINCIPAL_STATUS_PROJECTION).to_list(500)
               if principal_is_current(o)]
+    owners += await _record_owners(db, {o["id"] for o in owners})
     sent = 0
     skipped = 0
     for o in owners:
