@@ -211,6 +211,35 @@ def test_care_passes_only_to_a_current_custodian_of_the_barn(successor_change):
             "/api/horses/h-bella/ledger-access").json()["custodian_candidates"]["successors"]}
 
 
+def _guest_manager(db, *, role="barn_manager", status="active"):
+    db.users.rows.append({"id": "guest-1", "email": "guest@example.test", "full_name": "Gale", "role": "groom", "barn_id": "barn-9",
+                          "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.account_memberships.rows.append({"id": "am-guest", "user_id": "guest-1", "account_type": "facility", "barn_id": fd27._horse(db)["barn_id"],
+                                        "membership_status": status, "role": role, "role_status": "active"})
+
+
+def test_c89_a_manager_here_by_an_active_membership_can_take_over():
+    db = fd27._db()
+    _guest_manager(db)
+    row = _requested(db)
+    assert "guest-1" in {c["id"] for c in fd27._client(db, fd27.OWNER).get(
+        "/api/horses/h-bella/ledger-access").json()["custodian_candidates"]["successors"]}
+    approved = _approve(db, row["id"], successor_user_id="guest-1")
+    assert approved.status_code == 200, approved.text
+    done = next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])
+    assert done["successor_user_id"] == "guest-1" and done["successor_role"] == "barn_manager"
+
+
+@pytest.mark.parametrize("change", [{"role": "groom"}, {"status": "ended"}])
+def test_c89_only_a_managers_active_membership_counts(change):
+    db = fd27._db()
+    _guest_manager(db, **change)
+    row = _requested(db)
+    assert _approve(db, row["id"], successor_user_id="guest-1").status_code == 422
+    assert "guest-1" not in {c["id"] for c in fd27._client(db, fd27.OWNER).get(
+        "/api/horses/h-bella/ledger-access").json()["custodian_candidates"]["successors"]}
+
+
 def test_an_initiator_who_lost_their_place_cannot_read_the_impact():
     db = fd27._db()
     row = _requested(db, target="trainer-1", by=fd27.MANAGER)

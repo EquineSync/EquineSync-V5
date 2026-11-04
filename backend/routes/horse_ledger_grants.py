@@ -416,16 +416,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, f"No account matches the {what} user id")
         return who
 
-    async def _require_eligible_successor(horse: Dict[str, Any], successor: Dict[str, Any], target_id: str) -> None:
+    async def _require_eligible_successor(horse: Dict[str, Any], successor: Dict[str, Any], target_id: str) -> Dict[str, Any]:
         """FF-07-R006: care passes only to a current trainer, barn owner or
-        manager account of this horse's barn, never one removed from it."""
+        manager account of this horse's barn, never one removed from it. Founder
+        C89: or a manager here by an active membership, recorded by the role
+        held here. Returns the successor as this barn knows them."""
         from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
         status = await db.users.find_one({"id": successor["id"]}, PRINCIPAL_STATUS_PROJECTION)
-        if (successor.get("role") or "").strip().lower() not in hlg.CUSTODIAN_ROLES or successor["id"] == target_id \
-                or successor.get("barn_id") != horse.get("barn_id") or hlg.is_removed_custodian(successor, horse) \
+        here = horse.get("barn_id")
+        home = (successor.get("role") or "").strip().lower() in hlg.CUSTODIAN_ROLES and successor.get("barn_id") == here
+        guest = not home and successor.get("barn_id") != here and successor["id"] in await hlg.managers_by_membership(db, here)
+        if not (home or guest) or successor["id"] == target_id or hlg.is_removed_custodian(successor, horse) \
                 or not principal_is_current(status):
             raise HTTPException(422, "The new authorized party must be a current trainer, barn owner, or manager "
                                      "account of this horse's barn, other than the custodian being removed.")
+        return {**successor, "role": "barn_manager"} if guest else successor
 
     @router.post("/horses/{horse_id}/custodian-removals")
     async def request_custodian_removal(horse_id: str, body: RemovalIn, request: Request,
@@ -455,7 +460,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         successor = None
         if body.successor_user_id:
             successor = await _custodian_user(horse, body.successor_user_id, "successor")
-            await _require_eligible_successor(horse, successor, target["id"])
+            successor = await _require_eligible_successor(horse, successor, target["id"])
         doc = await hlg.request_removal(db, horse=horse, initiator=user, initiator_role=initiator_role,
                                         target=target, target_role=target_role, reason=body.reason,
                                         successor=successor, request=request)
@@ -485,7 +490,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, f"This request is {row.get('status')}.")
         else:
             successor = await _custodian_user(horse, body.successor_user_id, "successor")
-            await _require_eligible_successor(horse, successor, row.get("target_user_id"))
+            successor = await _require_eligible_successor(horse, successor, row.get("target_user_id"))
         try:
             updated = await hlg.approve_removal(db, row=row, owner=user, horse=horse, successor=successor,
                                                 end_grant_ids=body.end_issued_grant_ids, request=request)

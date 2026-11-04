@@ -915,11 +915,18 @@ class RemovalConflict(Exception):
     """The request changed (approved, cancelled, held) since it was read."""
 
 
+async def managers_by_membership(db, barn_id: Any) -> List[str]:
+    """Founder C89: the barn's managers, by core/barn_members, which reads a home role and an active membership alike."""
+    from core import barn_members
+    return await barn_members.member_ids(db, barn_id, ("barn_manager",))
+
+
 async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     """FF-07-R006: who may be named instead of typing an id. ``targets``: the
     people who hold custody of this horse now (its assigned trainer, the
     barn's owners and managers), never one already removed. ``successors``:
-    the barn's trainer, owner and manager accounts."""
+    the barn's trainer, owner and manager accounts, and a manager here by an
+    active membership (founder C89)."""
     removed = set(horse.get(REMOVED_FIELD) or [])
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     projection = {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1, "barn_id": 1}
@@ -935,6 +942,11 @@ async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict
         return {"id": p.get("id"), "full_name": p.get("full_name"), "role": p.get("role")}
     targets = [entry(p) for p in people if p.get("id") not in removed and custodian_role_of(p, horse)]
     successors = [entry(p) for p in people if p.get("id") not in removed and p.get("barn_id") == horse.get("barn_id")]
+    home = {e["id"] for e in successors}
+    guests = [g for g in await managers_by_membership(db, horse.get("barn_id")) if g not in home and g not in removed]
+    if guests:
+        rows = await db.users.find({"id": {"$in": guests}}, projection).to_list(len(guests))
+        successors += [entry({**p, "role": "barn_manager"}) for p in rows if principal_is_current(p)]
     key = lambda e: (str(e.get("full_name") or ""), str(e.get("id")))
     return {"targets": sorted(targets, key=key), "successors": sorted(successors, key=key)}
 
