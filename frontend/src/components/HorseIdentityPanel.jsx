@@ -208,7 +208,7 @@ function MergeRunStatus({ horseId, run, onDone }) {
 }
 
 // Founder C81: what a merge would do, before it does. Only while the server offers it (merge_moves_records).
-function MergePreview({ horseId, sourceId, read, onRefused }) {
+function MergePreview({ horseId, sourceId, read, onRefused, readAgain }) {
   const [preview, setPreview] = useState(null);
   useEffect(() => {
     let live = true;
@@ -218,7 +218,7 @@ function MergePreview({ horseId, sourceId, read, onRefused }) {
       .then((r) => { if (live) { setPreview(r.data); onRefused((r.data?.refused || []).length > 0, r.data?.version); } })
       .catch(() => { if (live) setPreview(null); });
     return () => { live = false; };
-  }, [horseId, sourceId, read, onRefused]);
+  }, [horseId, sourceId, read, onRefused, readAgain]);
   if (!preview) return null;
   const moved = Object.entries(preview.moves || {}).map(([group, count]) => `${count} ${group}`).join(", ");
   return (
@@ -245,11 +245,12 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
   const [refused, setRefused] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(undefined);
   const previewed = useCallback((no, version) => { setRefused(no); setPreviewVersion(version); }, []);
+  const [readAgain, setReadAgain] = useState(0);   // a refused merge may mean the preview changed
   const canSubmit = sourceId && reason.trim().length > 0 && !busy && !editor.disabled && !refused;
   const submit = async (e) => {
     e.preventDefault(); if (!canSubmit) return; setBusy(true);
-    try { if (!await editor.execute("merge", { source_horse_id: sourceId, reason: reason.trim(), ...(previewVersion ? { preview_version: previewVersion } : {}) })) return; toast.success("Duplicate reconciled into this profile"); setSourceId(""); setReason(""); onSaved(); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Could not reconcile"); }
+    try { if (!await editor.execute("merge", { source_horse_id: sourceId, reason: reason.trim(), ...(previewVersion ? { preview_version: previewVersion } : {}) })) { setReadAgain((n) => n + 1); return; } toast.success("Duplicate reconciled into this profile"); setSourceId(""); setReason(""); onSaved(); }
+    catch (err) { setReadAgain((n) => n + 1); toast.error(err?.response?.data?.detail?.message || err?.response?.data?.detail || "Could not reconcile"); }
     finally { setBusy(false); }
   };
   return (
@@ -276,7 +277,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
           </label>
           <label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="horse-reconcile-reason" className={input} /></label>
           <div className="flex items-end"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
-          <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={previewed} /></div>
+          <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={previewed} readAgain={readAgain} /></div>
         </form>
       )}
       {mergedFrom.length > 0 && (

@@ -22,8 +22,11 @@ def _seed(db):
     db.barns.insert_one({"id": BARN, "name": "C81 Run", "status": "active", "timezone": "America/Denver"})
     db.users.insert_many([{"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN, "email_verified": True,
                            "account_status": "active", "role_status": "active", "minor_status": "adult"}
-                          for uid, role in (("c81r_admin", "admin"), ("c81r_owner", "horse_owner"), ("c81r_lessee", "rider"))])
-    db.horses.insert_many([{"id": "h_main", "barn_id": BARN, "name": "Comet", "status": "active", "owner_id": "c81r_owner", "lessee_user_ids": ["c81r_lessee"]},
+                          for uid, role in (("c81r_admin", "admin"), ("c81r_owner", "horse_owner"), ("c81r_lessee", "rider"), ("c81r_lapsed", "rider"))])
+    db.horse_access_grants.insert_many([
+        {"id": "g_now", "horse_id": "h_main", "barn_id": BARN, "grant_type": "lessee", "status": "active", "grantee_user_id": "c81r_lessee"},
+        {"id": "g_lapsed", "horse_id": "h_main", "barn_id": BARN, "grant_type": "lessee", "status": "active", "grantee_user_id": "c81r_lapsed", "ends_at": "2020-01-01T00:00:00+00:00"}])
+    db.horses.insert_many([{"id": "h_main", "barn_id": BARN, "name": "Comet", "status": "active", "owner_id": "c81r_owner", "lessee_user_ids": ["c81r_lessee", "c81r_lapsed"]},
                            {"id": "h_dup", "barn_id": BARN, "name": "comet", "status": "active", "owner_id": "c81r_owner"}])
 
 
@@ -74,8 +77,8 @@ def test_records_move_evidence_stays_and_each_move_is_journalled(client, isolate
     assert db.recurring_charges.find_one({"id": "rc"})["horse_id"] == "h_dup"
     assert db.medications.find_one({"id": "else"})["horse_id"] == "h_dup"
 
-    entry = db.horse_merge_move_items.find_one({"collection": "tasks", "changes.linked_horse_ids.before": ["h_dup", "h_main"]})
-    assert entry["changes"]["linked_horse_ids"]["after"] == ["h_main"]
+    entry = db.horse_merge_move_items.find_one({"collection": "tasks", "changes.before": ["h_dup", "h_main"]})
+    assert entry["changes"] == [{"path": "linked_horse_ids", "before": ["h_dup", "h_main"], "after": ["h_main"]}]
     assert db.horse_merge_move_items.count_documents({"state": "moved"}) == 6
 
 
@@ -84,7 +87,7 @@ def test_the_owner_side_and_a_lessee_are_told(client, isolated_app_database):
     _seed(db)
     _finish(client, _merge(client).json()["run"]["id"])
     told = {n["user_id"] for n in db.notifications.find({"event_type": "horse_merge.completed"})}
-    assert told == {"c81r_owner", "c81r_lessee"}
+    assert told == {"c81r_owner", "c81r_lessee"}   # a lease that lapsed is still on the horse's list until a pass clears it; that person isn't told
     assert db.horse_lifecycle_events.count_documents({"horse_id": "h_main", "event_type": "horse.merge_records_moved"}) == 1
 
 
@@ -245,7 +248,9 @@ def test_an_edit_since_the_pass_selected_the_row_survives_and_a_second_worker_fi
 def test_rewrite_keeps_every_path_under_one_field():
     row = {"roster": [{"horse_id": "s", "spare_id": "s"}]}
     changes = run_module.rewrite_row(row, ("roster[].horse_id", "roster[].spare_id"), "s", "t")
-    assert changes["roster"][1] == [{"horse_id": "t", "spare_id": "t"}] and changes["roster"][0] == row["roster"]
+    assert changes == [{"path": "roster.0.horse_id", "before": "s", "after": "t"}, {"path": "roster.0.spare_id", "before": "s", "after": "t"}]
+    odd = {"linked": [["a"], {"b": 1}, "s"]}   # an entry the id can't be hashed from is no reason to stop
+    assert run_module.rewrite_row(odd, ("linked",), "s", "t")[0]["after"] == [["a"], {"b": 1}, "t"]
 
 
 def test_a_stale_preview_through_the_editor_leaves_the_form_free(client, isolated_app_database):
@@ -298,3 +303,166 @@ def test_a_staff_note_moves_by_its_reference_and_its_text_is_never_read(client, 
     assert note["horse_id"] == "h_main" and note["body"] == "c81-private-text"   # the text itself is untouched
     assert seen and all(set(row) == {"_id", "horse_id"} for row in seen)
     assert "c81-private-text" not in str(list(db.horse_merge_move_items.find({})))
+
+
+def test_a_roster_keeps_everything_beside_the_reference_and_its_needs_are_never_read(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    db.care_group_visits.insert_one({"id": "v", "barn_id": BARN, "roster": [{"horse_id": "h_other", "need": "c81-need-other"}, {"horse_id": "h_dup", "need": "c81-need-mine", "order": 2}]})
+    seen, real = [], run_module.rewrite_row
+
+    def spy(row, *args):
+        seen.append(row)
+        return real(row, *args)
+
+    monkeypatch.setattr(run_module, "rewrite_row", spy)
+    _finish(client, _merge(client).json()["run"]["id"])
+    assert db.care_group_visits.find_one({"id": "v"})["roster"] == [{"horse_id": "h_other", "need": "c81-need-other"}, {"horse_id": "h_main", "need": "c81-need-mine", "order": 2}]
+    entry = db.horse_merge_move_items.find_one({"collection": "care_group_visits"})
+    assert entry["changes"] == [{"path": "roster.1.horse_id", "before": "h_dup", "after": "h_main"}]   # undo puts back this one place
+    assert seen == [{"_id": seen[0]["_id"], "roster": [{"horse_id": "h_other"}, {"horse_id": "h_dup"}]}]
+
+
+def test_a_list_already_naming_the_kept_horse_stays_for_a_person(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.care_group_visits.insert_one({"id": "v", "barn_id": BARN, "roster": [{"horse_id": "h_main", "need": "a"}, {"horse_id": "h_dup", "need": "b"}]})
+    run = _finish(client, _merge(client).json()["run"]["id"])
+    assert run["state"] == "completed_with_items_left" and db.care_group_visits.find_one({"id": "v"})["roster"][1]["horse_id"] == "h_dup"
+    assert db.horse_merge_move_items.find_one({"state": "left"})["reason"] == "the kept horse is already on it"
+
+
+def test_a_moved_lesson_takes_the_kept_horses_fence_like_any_booking(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.lessons.insert_one(_lesson("clear", "h_dup"))
+    _finish(client, _merge(client).json()["run"]["id"])
+    assert db.lesson_subject_fences.find_one({"_id": f"{BARN}:horses:h_main"})["revision"] == 1
+
+
+def test_a_lesson_never_lands_on_a_horse_under_a_safety_stop(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.safety_stops.insert_one({"id": "s", "barn_id": BARN, "subject_id": "h_main", "status": "active"})
+    db.lessons.insert_one(_lesson("clear", "h_dup"))
+    run = _finish(client, _merge(client).json()["run"]["id"])
+    assert run["left"] == 1 and db.lessons.find_one({"id": "clear"})["horse_id"] == "h_dup"
+    assert db.horse_merge_move_items.find_one({"state": "left"})["reason"] == "a safety stop is active on the kept horse"
+
+
+def test_the_clash_is_read_on_the_horse_the_lesson_will_really_use(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.lessons.insert_many([_lesson("kept", "h_main"),
+                            _lesson("standing_in", "h_other", rider="rider_b", substitute_horse_id="h_dup"),    # becomes the kept horse: a clash
+                            _lesson("busy", "h_other", rider="rider_d"),
+                            _lesson("replaced", "h_dup", rider="rider_c", substitute_horse_id="h_other")])      # books nothing on the kept horse: none
+    _finish(client, _merge(client).json()["run"]["id"])
+    assert db.lessons.find_one({"id": "standing_in"})["substitute_horse_id"] == "h_dup"
+    assert db.lessons.find_one({"id": "replaced"})["horse_id"] == "h_main"
+
+
+def test_a_time_that_cant_be_read_says_so(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.lessons.insert_one(_lesson("odd", "h_dup", start_time="soon"))
+    _finish(client, _merge(client).json()["run"]["id"])
+    assert db.horse_merge_move_items.find_one({"state": "left"})["reason"] == "couldn't confirm the kept horse is free"
+
+
+def test_one_bad_row_is_listed_and_the_rest_still_move(client, isolated_app_database, monkeypatch):
+    from pymongo.errors import OperationFailure
+    db = isolated_app_database
+    _seed(db)
+    db.lessons.insert_many([_lesson("bad", "h_dup"), _lesson("fine", "h_dup", start_time="2030-06-03T18:00:00Z")])
+    real = run_module._booking_clash
+
+    async def refuses_one(db_, run, after, user, session):
+        if after["id"] == "bad":
+            raise OperationFailure("refused", 121)
+        return await real(db_, run, after, user, session)
+
+    monkeypatch.setattr(run_module, "_booking_clash", refuses_one)
+    run = _finish(client, _merge(client).json()["run"]["id"])
+    assert run["state"] == "completed_with_items_left" and db.lessons.find_one({"id": "fine"})["horse_id"] == "h_main"
+    assert db.horse_merge_move_items.find_one({"state": "left"})["reason"] == "the move couldn't be completed on this record"
+
+
+def test_a_notice_that_failed_is_sent_later_and_only_once(client, isolated_app_database, monkeypatch):
+    import asyncio
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import horse_identity_requests as requests
+    db = isolated_app_database
+    _seed(db)
+    real = requests.tell
+
+    async def fails(*args, **kwargs):
+        raise RuntimeError("notices are down")
+
+    monkeypatch.setattr(requests, "tell", fails)
+    run = _merge(client).json()["run"]
+    done = _finish(client, run["id"]) if run["state"] == "running" else run
+    assert done["state"] == "completed" and db.horse_merge_runs.find_one({"id": run["id"]})["told_at"] is None
+    assert db.horse_lifecycle_events.count_documents({"event_type": "horse.merge_records_moved"}) == 1   # the history doesn't wait for the notice
+    monkeypatch.setattr(requests, "tell", real)
+
+    async def sweep_twice():
+        motor = AsyncIOMotorClient(db.client.address[0], db.client.address[1], directConnection=True)
+        try:
+            await run_module.sweep(motor[db.name])
+            await run_module.sweep(motor[db.name])
+        finally:
+            motor.close()
+
+    asyncio.run(sweep_twice())
+    assert db.horse_merge_runs.find_one({"id": run["id"]})["told_at"]
+    assert db.notifications.count_documents({"event_type": "horse_merge.completed"}) == 2
+
+
+def test_the_finish_and_its_history_commit_together(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horse_lifecycle_events.insert_one({"id": "old", "event_type": "horse.merge_records_moved", "horse_id": "h_main"})
+    db.horse_lifecycle_events.create_index([("horse_id", 1), ("event_type", 1)], unique=True, name="c81_once",
+                                           partialFilterExpression={"event_type": "horse.merge_records_moved"})
+    try:
+        run = _merge(client).json()["run"]
+        assert db.horse_merge_runs.find_one({"id": run["id"]})["state"] == "running"   # not finished with no history to show for it
+    finally:
+        db.horse_lifecycle_events.drop_index("c81_once")
+    db.horse_lifecycle_events.delete_one({"id": "old"})
+    db.horse_merge_runs.update_one({"id": run["id"]}, {"$set": {"claim_until": None}})
+    assert _finish(client, run["id"])["state"] == "completed"
+
+
+def test_a_finish_that_doesnt_commit_leaves_no_history_behind(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    real = run_module._commit
+
+    async def lost(db_, apply):
+        async def then_dies(session):
+            await apply(session)
+            raise RuntimeError("commit lost")
+        await real(db_, then_dies)
+
+    monkeypatch.setattr(run_module, "_commit", lost)
+    run = _merge(client).json()["run"]
+    assert run["state"] == "running"
+    assert db.horse_lifecycle_events.count_documents({"event_type": "horse.merge_records_moved"}) == 0
+
+
+def test_a_pass_that_lost_its_claim_stops_at_the_next_row(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    db.medications.insert_many([{"id": f"m{n}", "barn_id": BARN, "horse_id": "h_dup"} for n in range(3)])
+    real = run_module._move_row
+
+    async def taken_over(db_, run, *args):
+        outcome = await real(db_, run, *args)
+        db.horse_merge_runs.update_one({"id": run["id"]}, {"$set": {"claim_token": "another worker"}})
+        return outcome
+
+    monkeypatch.setattr(run_module, "_move_row", taken_over)
+    _merge(client)
+    assert db.horse_merge_move_items.count_documents({"state": "moved"}) == 1

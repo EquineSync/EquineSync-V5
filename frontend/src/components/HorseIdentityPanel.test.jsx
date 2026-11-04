@@ -89,6 +89,24 @@ test("C81: the merge sends the version the person previewed", async () => {
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("merge", { source_horse_id: "h2", reason: "Twice", preview_version: "v7" }));
 });
 
+test("C81: a refused merge reads the preview again, so the next try carries what changed", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  let version = "v1";
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: { care: 2 }, refused: [], version } }) : real(url)));
+  mockCareExecute.mockResolvedValueOnce(null);
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  await screen.findByTestId("merge-preview");
+  await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
+  version = "v2";
+  await userEvent.click(screen.getByTestId("horse-reconcile-submit"));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url.includes("merge-preview"))).toHaveLength(2));
+  await screen.findByTestId("merge-preview");
+  await userEvent.click(screen.getByTestId("horse-reconcile-submit"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenLastCalledWith("merge", { source_horse_id: "h2", reason: "Twice", preview_version: "v2" }));
+});
+
 test("C81: while a run is moving records the panel drives it, and a finished one says what was left", async () => {
   mockLoads(identity({ merge_run: { id: "r1", state: "running", moved: 200, left: 0 } }));
   api.post.mockResolvedValueOnce({ data: { id: "r1", state: "completed_with_items_left", moved: 240, left: 2 } });
