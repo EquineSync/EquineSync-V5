@@ -16,7 +16,7 @@ const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p
 test.each(TONES)("%s reads at 4.5:1 or better, whatever is behind it", tone => {
   render(<StatusPill tone={tone}>Planned</StatusPill>);
   const { className } = screen.getByText("Planned");
-  // A solid token and no opacity: an unknown token or modifier emits no CSS and fails silently, which left five tones with no fill.
+  // A solid token and no opacity: an unknown token or modifier emits no CSS and fails silently, which left six tones with no fill.
   const fill = className.match(/\bbg-equine-([A-Za-z]+)(\S*)/);
   const text = className.match(/\btext-equine-([A-Za-z]+)(\S*)/);
   expect([fill[2], text[2]]).toEqual(["", ""]);
