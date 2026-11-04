@@ -242,6 +242,16 @@ def test_same_barn_transfer_without_critical_care_closes_at_acceptance(monkeypat
     _run(check, monkeypatch, medication=False)
 
 
+# Every owner field names only the new owner: anyone left in one is exempt from the fence (FD-27).
+OLD_OWNER_FIELDS = {"primary_owner_id": "seller", "owner_user_id": "seller", "secondary_owner_ids": ["co-seller"],
+                    "owner_user_ids": ["seller", "co-seller"]}
+
+
+def _names_only(horse, uid):
+    return (horse["owner_id"], horse["primary_owner_id"], horse["owner_user_id"], horse["secondary_owner_ids"],
+            horse["owner_user_ids"]) == (uid, uid, uid, [], [uid])
+
+
 def test_someone_the_owner_removed_who_receives_the_horse_comes_off_the_list(monkeypatch):
     async def check(as_user, db):
         await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": ["sam", "mgr-a"]}})
@@ -257,10 +267,11 @@ def test_with_the_switch_off_too_a_removed_person_who_receives_the_horse_comes_o
     async def check(as_user, db):
         await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": ["nina", "mgr-a"]}})
         tid = await _proposed(as_user)
+        await db.horses.update_one({"id": "h-1"}, {"$set": OLD_OWNER_FIELDS})
         accepted = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={})
         assert accepted.status_code == 200, accepted.text
         horse = await db.horses.find_one({"id": "h-1"})
-        assert horse["owner_id"] == "nina" and horse["removed_custodian_user_ids"] == ["mgr-a"]
+        assert _names_only(horse, "nina") and horse["removed_custodian_user_ids"] == ["mgr-a"]
     _run(check, monkeypatch, staged=False)
 
 
@@ -392,7 +403,7 @@ def test_the_completed_transfer_note_takes_the_new_owner_off_the_list(monkeypatc
     from routes import horses as horse_routes
 
     async def check(as_user, db):
-        await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": listed}})
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": listed, **OLD_OWNER_FIELDS}})
 
         async def current():
             return dict(USERS["mgr-a"])
@@ -405,7 +416,7 @@ def test_the_completed_transfer_note_takes_the_new_owner_off_the_list(monkeypatc
                                                                   "transfer_status": "completed"})
             assert done.status_code == 200, done.text
         horse = await db.horses.find_one({"id": "h-1"})
-        assert horse["owner_id"] == "sam" and horse["removed_custodian_user_ids"] == left
+        assert _names_only(horse, "sam") and horse["removed_custodian_user_ids"] == left
     _run(check, monkeypatch, staged=False)
 
 

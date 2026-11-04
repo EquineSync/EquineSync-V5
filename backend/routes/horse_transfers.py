@@ -587,7 +587,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         horse_updates = {
             "owner_id": transfer.get("to_owner_user_id"),
             "primary_owner_id": transfer.get("to_owner_user_id"),
+            "owner_user_id": transfer.get("to_owner_user_id"),
             "secondary_owner_ids": [],
+            "owner_user_ids": [transfer.get("to_owner_user_id")],
             "ownership_transfer_last_id": transfer_id,
             "ownership_transfer_last_at": now,
         }

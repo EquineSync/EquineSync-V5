@@ -979,7 +979,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await db.horse_transfers.insert_one(transfer)
         horse_updates = {"transfer_state": status, "pending_owner_id": to_owner_id, "updated_at": now}
         if status == "completed":
-            horse_updates.update({"owner_id": to_owner_id, "pending_owner_id": None})
+            # All five owner fields, as the other ownership writers: the fence exempts anyone named in one (FD-27).
+            horse_updates.update({"owner_id": to_owner_id, "primary_owner_id": to_owner_id, "owner_user_id": to_owner_id,
+                                  "secondary_owner_ids": [], "owner_user_ids": [to_owner_id], "pending_owner_id": None})
         await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), {"$set": horse_updates})
         if status == "completed":
             from core.horse_scope import take_off_the_list
