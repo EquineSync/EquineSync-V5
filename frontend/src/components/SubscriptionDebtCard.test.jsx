@@ -15,7 +15,7 @@ jest.mock("./BusinessReadinessPanel", () => () => null);
 jest.mock("../lib/nativeShell", () => ({
   isNativeShell: () => mockNative,
   storeManagedNote: () => "Store managed",
-  NATIVE_BALANCE_NOTE: "Your account has a balance to settle. It is settled from your web account.",
+  NATIVE_BALANCE_NOTE: "Your account has a balance to settle.",
 }));
 jest.mock("../native/storeBilling", () => ({ STORE_PROVIDERS: new Set(["apple"]), storeBillingAvailable: () => false,
   presentStorePaywall: jest.fn(), restoreStorePurchases: jest.fn(), openStoreCustomerCenter: jest.fn(), waitForStoreSubscription: jest.fn() }));
@@ -128,9 +128,15 @@ test("inside the native shell it is one line of text, with no link, price or but
   answer({ fee_cents: 5000, fee_next_cents: 5000, balance_cents: 12000, invoice_urls: ["https://invoice.invalid/1"], fee_only: true });
   view();
   const card = await screen.findByTestId("subscription-debt-card");
-  expect(card).toHaveTextContent("Your account has a balance to settle. It is settled from your web account.");
+  expect(card).toHaveTextContent("Your account has a balance to settle.");
   expect(card.textContent).not.toMatch(/\$/);
   expect(card.querySelector("a, button")).toBeNull();
+});
+
+test("the shell's note names no route to paying: store rules bar pointing at another payment method", () => {
+  const { NATIVE_BALANCE_NOTE } = jest.requireActual("../lib/nativeShell");
+  expect(NATIVE_BALANCE_NOTE).toBe("Your account has a balance to settle.");
+  expect(NATIVE_BALANCE_NOTE).not.toMatch(/web|online|site|portal|browser|email|pay|link|\$/i);
 });
 
 test("inside the native shell a barn that owes nothing sees no card", async () => {
