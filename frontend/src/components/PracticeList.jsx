@@ -27,47 +27,51 @@ function Report({ report }) {
   </li>;
 }
 
-function ReportForm({ item, zone, requestConfig, attempts, onDone, onChanged, onRefused, onLost }) {
+function ReportForm({ item, zone, requestConfig, attempts, saving, setSaving, onDone, onChanged, onRefused, onLost }) {
   const today = barnToday(zone);
   const [day, setDay] = useState(today);
   const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
   const send = async (event) => {
     event.preventDefault();
-    if (busy) return;
+    if (saving) return;
     const text = note.trim();
-    const key = JSON.stringify([item.text_version, day, text]);
-    // Kept above the form: the same report sent again after a lost answer keeps its request id, even if the form closed.
-    if (attempts.current[item.id]?.key !== key) attempts.current[item.id] = { key, id: newId() };
-    setBusy(true);
+    // Kept above the form. After a lost answer the same report goes again exactly as first sent, with its request id and
+    // item version, even if the item has changed since: the server replays it, and only a refusal proves nothing was kept.
+    const prior = attempts.current[item.id];
+    const attempt = prior?.day === day && prior?.text === text ? prior : { id: newId(), day, text, version: item.text_version };
+    attempts.current[item.id] = attempt;
+    setSaving(true);
     setMessage("");
     try {
       await api.post(`/practice-items/${encodeURIComponent(item.id)}/reports`,
-        { request_id: attempts.current[item.id].id, item_version: item.text_version, practiced_on: day, note: text || null }, requestConfig);
+        { request_id: attempt.id, item_version: attempt.version, practiced_on: day, note: text || null }, requestConfig);
+      delete attempts.current[item.id]; // saved: the next report is a new one, even with the same words
       onDone();
     } catch (error) {
       const code = error?.response?.data?.detail?.code;
       const status = error?.response?.status;
+      const lost = !error?.response || status >= 500;
+      if (!lost) delete attempts.current[item.id];
       if (code === "item_changed" || code === "item_archived") { onChanged(refusal(error, "This item changed. Check it and report again.")); return; }
-      if ([401, 403, 404].includes(status)) { onRefused(status); return; }
-      if (!error?.response || status >= 500) { setMessage("We couldn't confirm this was saved. Check the list before saving again."); onLost(); return; }
+      if ([401, 403, 404].includes(status)) { onRefused(status, refusal(error, "This report could not be saved.")); return; }
+      if (lost) { setMessage("We couldn't confirm this was saved. Check the list before saving again."); onLost(); return; }
       setMessage(refusal(error, "This report could not be saved."));
     } finally {
-      setBusy(false);
+      setSaving(false);
     }
   };
 
   return <form className="mt-2 space-y-2" onSubmit={send} data-testid={`practice-form-${item.id}`}>
     <label className="block text-sm">Date practised
-      <input type="date" className="input-field mt-1" value={day} max={today} required disabled={busy} onChange={(e) => setDay(e.target.value)} />
+      <input type="date" className="input-field mt-1" value={day} max={today} required disabled={saving} onChange={(e) => setDay(e.target.value)} />
     </label>
     <label className="block text-sm">Note (optional)
-      <textarea className="input-field mt-1 w-full" rows={2} maxLength={NOTE_LIMIT} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
+      <textarea className="input-field mt-1 w-full" rows={2} maxLength={NOTE_LIMIT} value={note} disabled={saving} onChange={(e) => setNote(e.target.value)} />
     </label>
     {message && <p role="alert" className="text-sm">{message}</p>}
-    <button type="submit" className="btn-secondary" disabled={busy || !day}>{busy ? "Saving…" : "Save report"}</button>
+    <button type="submit" className="btn-secondary" disabled={saving || !day}>{saving ? "Saving…" : "Save report"}</button>
   </form>;
 }
 
@@ -75,6 +79,7 @@ export default function PracticeList({ riderId, zone }) {
   const [view, setView] = useState(null);
   const [logging, setLogging] = useState(null);
   const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false); // the list holds still until a save answers, so its answer always lands
   const epoch = useRef(0);
   const opened = useRef(false);
   const attempts = useRef({});
@@ -101,7 +106,7 @@ export default function PracticeList({ riderId, zone }) {
       const status = error?.response?.status;
       if (status === 401 || status === 404) { lock(); return; }
       // A minor's own login: the server says who keeps the list, and nothing already shown stays.
-      if (status === 403) { setLogging(null); setView({ error: refusal(error, "This practice list is not available to you.") }); return; }
+      if (status === 403) { setLogging(null); setMessage(""); setView({ error: refusal(error, "This practice list is not available to you.") }); return; }
       const failed = "The practice list could not be loaded. You can try again.";
       setView((now) => (now?.result ? { ...now, error: failed } : { error: failed }));
     }
@@ -116,8 +121,8 @@ export default function PracticeList({ riderId, zone }) {
   return <section aria-label="Practice list" className="mt-6" data-testid={`practice-list-${riderId}`}>
     <h3 className="font-semibold mb-3">Practice list</h3>
     <div className="flex gap-3">
-      <button type="button" className="btn-secondary" disabled={view?.loading} onClick={read}>{view ? "Refresh practice list" : "Open practice list"}</button>
-      {view && <button type="button" className="underline" onClick={close}>Close practice list</button>}
+      <button type="button" className="btn-secondary" disabled={view?.loading || saving} onClick={read}>{view ? "Refresh practice list" : "Open practice list"}</button>
+      {view && <button type="button" className="underline" disabled={saving} onClick={close}>Close practice list</button>}
     </div>
     {view?.loading && <p role="status">Reading the practice list…</p>}
     {view?.error && <p role="alert" className="mt-2">{view.error}</p>}
@@ -127,14 +132,14 @@ export default function PracticeList({ riderId, zone }) {
         {result.items.map((item) => <li key={item.id} className="border border-equine-cloud rounded-xl p-4" data-testid={`practice-item-${item.id}`}>
           <p className="font-medium">{item.text}</p>
           {item.ai_note && <p className="text-[12px] text-equine-inkMuted" data-testid={`practice-ai-note-${item.id}`}>{item.ai_note}</p>}
-          <button type="button" className="underline text-sm mt-1" aria-expanded={logging === item.id}
+          <button type="button" className="underline text-sm mt-1" aria-expanded={logging === item.id} disabled={saving}
             onClick={() => { setLogging((now) => (now === item.id ? null : item.id)); setMessage(""); }}>
             {logging === item.id ? "Cancel" : "Log practice"}
           </button>
-          {logging === item.id && <ReportForm item={item} zone={zone} requestConfig={requestConfig} attempts={attempts}
-            onDone={() => { setLogging((now) => (now === item.id ? null : now)); setMessage("Practice logged."); again(); }}
+          {logging === item.id && <ReportForm item={item} zone={zone} requestConfig={requestConfig} attempts={attempts} saving={saving} setSaving={setSaving}
+            onDone={() => { setLogging(null); setMessage("Practice logged."); again(); }}
             onChanged={(text) => { setMessage(text); again(); }} onLost={again}
-            onRefused={(status) => { if (status === 403) again(); else lock(); }} />}
+            onRefused={(status, text) => { if (status !== 403) { lock(); return; } setMessage(text); again(); }} />}
           <ul>{result.self_reports.filter((report) => report.item_id === item.id).map((report) => <Report key={report.id} report={report} />)}</ul>
         </li>)}
       </ul>}

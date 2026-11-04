@@ -132,18 +132,70 @@ test("a save refused with 404 locks the list away", async () => {
   expect(screen.queryByText("Two-point")).toBeNull();
 });
 
-test("a slow answer for one item doesn't close another item's form, and doesn't reopen a closed list", async () => {
+test("the list holds still while a save is out, so its answer always has somewhere to land", async () => {
   await open();
   logFirst();
   let answer;
-  api.post.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  api.post.mockReturnValueOnce(new Promise((_, reject) => { answer = reject; }));
   save();
-  fireEvent.click(within(screen.getByTestId("practice-item-i2")).getByRole("button", { name: "Log practice" }));
-  fireEvent.change(await screen.findByLabelText("Note (optional)"), { target: { value: "Typing" } });
-  fireEvent.click(screen.getByRole("button", { name: "Close practice list" }));
-  await act(async () => { answer({ data: {} }); });
-  expect(screen.getByRole("button", { name: "Open practice list" })).toBeInTheDocument();
-  expect(api.get).toHaveBeenCalledTimes(1);
+  const stuck = () => [screen.getByRole("button", { name: "Refresh practice list" }), screen.getByRole("button", { name: "Close practice list" }),
+    within(screen.getByTestId("practice-item-i1")).getByRole("button", { name: "Cancel" }),
+    within(screen.getByTestId("practice-item-i2")).getByRole("button", { name: "Log practice" })];
+  expect(await screen.findByRole("button", { name: "Saving…" })).toBeDisabled();
+  stuck().forEach((button) => expect(button).toBeDisabled());
+  await act(async () => { answer({ response: { status: 422, data: { detail: "Refused." } } }); });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Refused.");
+  stuck().forEach((button) => expect(button).toBeEnabled());
+});
+
+test("a report saved, then the same words again, are two reports", async () => {
+  await open();
+  logFirst();
+  save();
+  await screen.findByText("Practice logged.");
+  logFirst();
+  save();
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const [first, second] = api.post.mock.calls.map(([, body]) => body.request_id);
+  expect(first).not.toBe(second);
+});
+
+test("after a lost answer an unchanged report goes again as first sent, even if the item changed meanwhile", async () => {
+  await open();
+  logFirst();
+  api.post.mockRejectedValueOnce({ message: "Network Error" });
+  api.get.mockResolvedValueOnce({ data: { ...practice, items: [{ ...practice.items[0], text_version: 3 }, practice.items[1]] } });
+  save();
+  await screen.findByRole("alert");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save report" })).toBeEnabled());
+  save();
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const [first, second] = api.post.mock.calls.map(([, body]) => body);
+  expect(second.request_id).toBe(first.request_id);
+  expect(second.item_version).toBe(2);
+});
+
+test("a 403 the read doesn't share, like a read-only barn, still shows the server's sentence and keeps the note", async () => {
+  await open();
+  logFirst();
+  fireEvent.change(screen.getByLabelText("Note (optional)"), { target: { value: "Keep me" } });
+  api.post.mockRejectedValueOnce({ response: { status: 403, data: { detail: "This barn is read-only." } } });
+  save();
+  expect(await screen.findByText("This barn is read-only.")).toBeInTheDocument();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.getByLabelText("Note (optional)")).toHaveValue("Keep me");
+  expect(screen.getByText("This barn is read-only.")).toBeInTheDocument();
+});
+
+test("no earlier message stays beside the sentence that replaces the list", async () => {
+  await open();
+  logFirst();
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "item_changed", message: "This item changed." } } } });
+  api.get.mockRejectedValueOnce({ response: { status: 403, data: { detail: "A guardian keeps the practice list." } } });
+  save();
+  expect(await screen.findByRole("alert")).toHaveTextContent("A guardian keeps the practice list");
+  expect(screen.queryByText("This item changed.")).toBeNull();
 });
 
 test("a failed refresh keeps the list and the form on screen", async () => {
