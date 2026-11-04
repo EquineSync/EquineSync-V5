@@ -2,6 +2,7 @@
 // program at any time, not only during setup. An invited account belongs to
 // the inviting barn from the moment it accepts (FD-2026-10-05-47).
 import React, { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { Send, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
@@ -9,6 +10,7 @@ import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
 import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import { ADMIN_ROLES } from "../lib/permissions";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 const CLIENT_ROLES = [
@@ -62,6 +64,12 @@ export default function AddPeople() {
         subtitle={isTrainer
           ? "Invite the owners, parents and riders you work with. They join this barn under your program as soon as they accept."
           : "Invite owners, parents, riders and staff at any time. Each person joins this barn as soon as they accept; nobody has to sign up separately."} />
+
+      {ADMIN_ROLES.includes(user?.role) && (
+        <p className="text-sm text-equine-inkMuted mb-4" data-testid="add-people-staff-link">
+          Already on your staff? Manage them on <Link to="/staff" className="underline">Staff</Link>.
+        </p>
+      )}
 
       <Card data-testid="add-people-form-card">
         <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><UserPlus className="w-5 h-5 text-equine-lilac" /> Send an invitation</h3>
