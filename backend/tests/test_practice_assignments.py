@@ -347,3 +347,12 @@ def test_an_account_linked_rider_whose_profile_has_no_age_fails_closed_and_says_
         assert refused.status_code == 403 and "check the rider's student profile" in refused.text
     else:
         assert refused.status_code == 404  # #684: a profile without an age is not adult, so the link does not admit
+
+
+def test_a_completed_lesson_stored_without_an_offset_reads_on_the_barns_clock(client, db):
+    # Schedule on the same page shows the barn's wall clock: the practice list must agree in any browser's zone.
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Denver"}})
+    db.lessons.insert_one({"id": "l_wall", "barn_id": BARN, "rider_id": "r_adult", "trainer_id": "trainer_pa", "start_time": "2026-10-20T16:00:00", "completed": True})
+    view = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
+    assert view["observed_lessons"][0]["start_time"] == "2026-10-20T16:00:00-06:00"
+

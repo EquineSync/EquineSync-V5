@@ -298,11 +298,11 @@ async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]
     except ValueError:
         practiced_on = None
     if practiced_on is None:
-        raise HTTPException(422, "practiced_on must be the date you practised (YYYY-MM-DD).")
+        raise HTTPException(422, "Give the date you practised.")
     if practiced_on.isoformat() > await _barn_today(db, row["barn_id"]):
-        raise HTTPException(422, "practiced_on cannot be in the future.")
+        raise HTTPException(422, "The date you practised can't be in the future.")
     if practiced_on.isoformat() < await _barn_day(db, row["barn_id"], row.get("created_at")):
-        raise HTTPException(422, "practiced_on cannot be before this item was added.")
+        raise HTTPException(422, "The date you practised can't be before this item was added.")
     note = te._text(body.get("note"), "note", TEXT_LIMIT)
     if body.get("evidence") is not None:
         raise HTTPException(422, "Photos and files cannot be attached yet; describe the practice in the note.")
@@ -378,6 +378,8 @@ async def _respond_view(db, user, row):
 # ---------------------------------------------------------------- reads
 
 async def _timeline(db, rider: Dict[str, Any], *, staff: bool) -> Dict[str, Any]:
+    from core import barn_clock
+    from core.own_lessons import with_offset
     every = await db[ITEMS].find({"barn_id": rider["barn_id"], "rider_id": rider["id"]}, {"_id": 0}
                                  ).sort([("order", 1), ("id", 1)]).to_list(1000)
     by_id = {i["id"]: i for i in every}  # reports compare against the item's current version, archived or not
@@ -389,15 +391,16 @@ async def _timeline(db, rider: Dict[str, Any], *, staff: bool) -> Dict[str, Any]
                                     ).sort([("start_time", -1), ("id", 1)]).to_list(100)
     # Only lessons this rider actually rode: a substitute rider takes the rider's place.
     lessons = [l for l in lessons if (l.get("substitute_rider_id") or l.get("rider_id")) == rider["id"]]
+    zone = await barn_clock.barn_zone(db, rider["barn_id"])  # a start with no offset is the barn's wall clock
     return {"rider_id": rider["id"],
             "items": [_item_view(i, staff=staff) for i in items],
             "self_reports": [_report_view(r, by_id, staff=staff) for r in reports],
             # Observed evidence: lessons the trainer recorded as completed, kept apart from self-reports.
-            "observed_lessons": [{"id": l.get("id"), "start_time": l.get("start_time"),
+            "observed_lessons": [{"id": l.get("id"), "start_time": with_offset(l.get("start_time"), zone),
                                   "trainer_name": l.get("substitute_trainer_name") or l.get("trainer_name"),
                                   "kind": "lesson_completed_by_trainer"} for l in lessons],
             "formal_assessment": None,
-            "note": "Self-reports are the rider's own account. Completed lessons are the trainer's record. There is no score here."}
+            "note": "Self-reports come from the rider or their guardian. Completed lessons are the trainer's record. There is no score here."}
 
 
 async def staff_view(db, user, rider_id: str) -> Dict[str, Any]:

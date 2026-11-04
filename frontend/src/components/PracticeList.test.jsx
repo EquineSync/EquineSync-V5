@@ -1,6 +1,6 @@
 // FF-16-R002/R005/R006: the family's practice list on My Lessons.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 let mockUser = { id: "u1", barn_id: "barn-a", role: "parent" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => null } }));
@@ -13,7 +13,7 @@ const report = { id: "rep1", item_id: "i1", item_version: 1, item_changed_since:
 const practice = { rider_id: "r1", items: [{ id: "i1", text: "Two-point", text_version: 2, ai_note: NOTE }, { id: "i2", text: "Sitting trot", text_version: 1 }],
   self_reports: [report, { ...report, id: "rep2", item_id: "gone", response: null, item_changed_since: false, note: null }],
   observed_lessons: [{ id: "l1", start_time: "2026-10-20T16:00:00+00:00", trainer_name: "Dana", kind: "lesson_completed_by_trainer" }],
-  note: "Self-reports are the rider's own account." };
+  note: "Self-reports come from the rider or their guardian." };
 
 beforeEach(() => { jest.resetAllMocks(); api.get.mockResolvedValue({ data: practice }); api.post.mockResolvedValue({ data: {} }); });
 const open = async () => {
@@ -37,9 +37,9 @@ test("items, the AI note only where the server sent one, reports, replies and co
   expect(first.getByText("Trainer's reply: Shorter reins next time")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Reports on items no longer on the list" })).toBeInTheDocument();
   expect(screen.getByTestId("practice-report-rep2")).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Lessons your trainer recorded as completed" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Lessons the trainer recorded as completed" })).toBeInTheDocument();
   expect(screen.getByText(/with Dana/)).toBeInTheDocument();
-  expect(screen.getByText("Self-reports are the rider's own account.")).toBeInTheDocument();
+  expect(screen.getByText("Self-reports come from the rider or their guardian.")).toBeInTheDocument();
 });
 
 test("a report names the item version and date, then the list is read again", async () => {
@@ -70,8 +70,12 @@ test("a lost answer keeps the request id on retry, and a changed report gets a n
   logFirst();
   api.post.mockRejectedValueOnce({ message: "Network Error" });
   save();
-  expect(await screen.findByRole("alert")).toHaveTextContent("it won't be counted twice");
+  expect(await screen.findByRole("alert")).toHaveTextContent("We couldn't confirm this was saved");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2)); // a saved report would now show on the list
   api.post.mockRejectedValueOnce({ message: "Network Error" });
+  // Cancelling and reopening the form doesn't lose the attempt.
+  fireEvent.click(within(screen.getByTestId("practice-item-i1")).getByRole("button", { name: "Cancel" }));
+  logFirst();
   save();
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.getByRole("button", { name: "Save report" })).toBeEnabled());
@@ -83,22 +87,85 @@ test("a lost answer keeps the request id on retry, and a changed report gets a n
   expect(ids[2]).not.toBe(ids[0]);
 });
 
-test.each([["item_changed", "This item changed."], ["item_archived", "No longer on the list."]])("%s closes the form, says why and reads the list again", async (code, text) => {
+test("a changed item keeps the typed note, and the next save names the new version", async () => {
   await open();
   logFirst();
-  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code, message: text } } } });
+  fireEvent.change(screen.getByLabelText("Note (optional)"), { target: { value: "Keep me" } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "item_changed", message: "This item changed." } } } });
+  api.get.mockResolvedValueOnce({ data: { ...practice, items: [{ ...practice.items[0], text: "Two-point, longer", text_version: 3 }, practice.items[1]] } });
   save();
-  expect(await screen.findByText(text)).toBeInTheDocument();
+  expect(await screen.findByText("This item changed.")).toBeInTheDocument();
+  expect(await screen.findByText("Two-point, longer")).toBeInTheDocument();
+  expect(screen.getByLabelText("Note (optional)")).toHaveValue("Keep me");
+  save();
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/practice-items/i1/reports", expect.objectContaining({ item_version: 3, note: "Keep me" }), expect.anything()));
+});
+
+test("an archived item leaves the list, with the reason", async () => {
+  await open();
+  logFirst();
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "item_archived", message: "No longer on the list." } } } });
+  api.get.mockResolvedValueOnce({ data: { ...practice, items: [practice.items[1]] } });
+  save();
+  expect(await screen.findByText("No longer on the list.")).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByTestId("practice-item-i1")).toBeNull());
   expect(screen.queryByTestId("practice-form-i1")).toBeNull();
-  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+});
+
+test("a save refused with 403 replaces the list with the server's sentence", async () => {
+  await open();
+  logFirst();
+  api.post.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Refused." } } });
+  api.get.mockRejectedValueOnce({ response: { status: 403, data: { detail: "A guardian keeps the practice list." } } });
+  save();
+  expect(await screen.findByRole("alert")).toHaveTextContent("A guardian keeps the practice list");
+  expect(screen.queryByText("Two-point")).toBeNull();
+  expect(screen.queryByTestId("practice-form-i1")).toBeNull();
+});
+
+test("a save refused with 404 locks the list away", async () => {
+  await open();
+  logFirst();
+  api.post.mockRejectedValueOnce({ response: { status: 404, data: { detail: "Rider not found" } } });
+  save();
+  expect(await screen.findByText(/The practice list is unavailable/)).toBeInTheDocument();
+  expect(screen.queryByText("Two-point")).toBeNull();
+});
+
+test("a slow answer for one item doesn't close another item's form, and doesn't reopen a closed list", async () => {
+  await open();
+  logFirst();
+  let answer;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  save();
+  fireEvent.click(within(screen.getByTestId("practice-item-i2")).getByRole("button", { name: "Log practice" }));
+  fireEvent.change(await screen.findByLabelText("Note (optional)"), { target: { value: "Typing" } });
+  fireEvent.click(screen.getByRole("button", { name: "Close practice list" }));
+  await act(async () => { answer({ data: {} }); });
+  expect(screen.getByRole("button", { name: "Open practice list" })).toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledTimes(1);
+});
+
+test("a failed refresh keeps the list and the form on screen", async () => {
+  await open();
+  logFirst();
+  fireEvent.change(screen.getByLabelText("Note (optional)"), { target: { value: "Keep me" } });
+  api.get.mockRejectedValueOnce({ response: { status: 500 } });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh practice list" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
+  expect(screen.getByLabelText("Note (optional)")).toHaveValue("Keep me");
+});
+
+test("a zone the browser doesn't know falls back to its own clock", () => {
+  expect(barnToday("Not/AZone", new Date("2026-11-03T12:00:00Z"))).toMatch(/^2026-11-0\d$/);
 });
 
 test("a refused date shows the server's reason and keeps the form", async () => {
   await open();
   logFirst();
-  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: "practiced_on cannot be before this item was added." } } });
+  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: "The date you practised can't be before this item was added." } } });
   save();
-  expect(await screen.findByRole("alert")).toHaveTextContent("cannot be before this item was added");
+  expect(await screen.findByRole("alert")).toHaveTextContent("can't be before this item was added");
   expect(screen.getByTestId("practice-form-i1")).toBeInTheDocument();
 });
 
@@ -110,11 +177,11 @@ test("a minor's own login sees who keeps the list, and nothing else", async () =
   expect(screen.queryByText("Two-point")).toBeNull();
 });
 
-test("no items says so, a stale answer for another rider is not shown", async () => {
+test("an empty list says so without claiming nothing was ever added, and a stale answer for another rider is not shown", async () => {
   api.get.mockResolvedValueOnce({ data: { ...practice, items: [], self_reports: [], observed_lessons: [] } });
   render(<PracticeList riderId="r1" zone="UTC" />);
   fireEvent.click(screen.getByRole("button", { name: "Open practice list" }));
-  expect(await screen.findByText("Your trainer has not added practice items yet.")).toBeInTheDocument();
+  expect(await screen.findByText("No practice items are on the list right now.")).toBeInTheDocument();
   api.get.mockResolvedValueOnce({ data: { ...practice, rider_id: "other" } });
   fireEvent.click(screen.getByRole("button", { name: "Refresh practice list" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");

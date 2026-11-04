@@ -5,10 +5,13 @@ import { barnTime, LESSON_TIME } from "../lib/barnTime";
 
 // FF-16-R002/R005/R006: a rider's practice list on My Lessons, for the rider and for a guardian. Shown only where the
 // server says practice is on. The server decides who may read it: a minor's own login is refused, and their guardian
-// keeps the list. Reports are the rider's own account; lessons the trainer completed stay a separate list.
+// keeps the list. Reports are the family's own account; lessons the trainer completed stay a separate list.
 const NOTE_LIMIT = 1000;
 const newId = () => `report-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-export const barnToday = (zone, now = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: zone || undefined }).format(now);
+export const barnToday = (zone, now = new Date()) => {
+  const format = (timeZone) => new Intl.DateTimeFormat("en-CA", { timeZone }).format(now);
+  try { return format(zone || undefined); } catch { return format(undefined); } // a zone this browser doesn't know
+};
 const dayText = (day) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 const refusal = (error, fallback) => {
   const detail = error?.response?.data?.detail;
@@ -24,31 +27,33 @@ function Report({ report }) {
   </li>;
 }
 
-function ReportForm({ item, zone, requestConfig, onDone, onChanged }) {
+function ReportForm({ item, zone, requestConfig, attempts, onDone, onChanged, onRefused, onLost }) {
   const today = barnToday(zone);
   const [day, setDay] = useState(today);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  // The same report sent again after a lost answer keeps its request id, so it can't be counted twice.
-  const attempt = useRef({ key: "", id: "" });
 
   const send = async (event) => {
     event.preventDefault();
     if (busy) return;
     const text = note.trim();
     const key = JSON.stringify([item.text_version, day, text]);
-    if (attempt.current.key !== key) attempt.current = { key, id: newId() };
+    // Kept above the form: the same report sent again after a lost answer keeps its request id, even if the form closed.
+    if (attempts.current[item.id]?.key !== key) attempts.current[item.id] = { key, id: newId() };
     setBusy(true);
     setMessage("");
     try {
       await api.post(`/practice-items/${encodeURIComponent(item.id)}/reports`,
-        { request_id: attempt.current.id, item_version: item.text_version, practiced_on: day, note: text || null }, requestConfig);
+        { request_id: attempts.current[item.id].id, item_version: item.text_version, practiced_on: day, note: text || null }, requestConfig);
       onDone();
     } catch (error) {
       const code = error?.response?.data?.detail?.code;
+      const status = error?.response?.status;
       if (code === "item_changed" || code === "item_archived") { onChanged(refusal(error, "This item changed. Check it and report again.")); return; }
-      setMessage(error?.response ? refusal(error, "This report could not be saved.") : "This report could not be saved. You can try again; it won't be counted twice.");
+      if ([401, 403, 404].includes(status)) { onRefused(status); return; }
+      if (!error?.response || status >= 500) { setMessage("We couldn't confirm this was saved. Check the list before saving again."); onLost(); return; }
+      setMessage(refusal(error, "This report could not be saved."));
     } finally {
       setBusy(false);
     }
@@ -71,32 +76,38 @@ export default function PracticeList({ riderId, zone }) {
   const [logging, setLogging] = useState(null);
   const [message, setMessage] = useState("");
   const epoch = useRef(0);
-  const { capture, requestConfig, locked, lock } = useOperationalContext(() => { epoch.current += 1; setView(null); setLogging(null); });
+  const opened = useRef(false);
+  const attempts = useRef({});
+  const { capture, requestConfig, locked, lock } = useOperationalContext(() => { epoch.current += 1; opened.current = false; setView(null); setLogging(null); });
   useEffect(() => {
-    epoch.current += 1; setView(null); setLogging(null); setMessage("");
-    return () => { epoch.current += 1; };
+    epoch.current += 1; opened.current = false; attempts.current = {}; setView(null); setLogging(null); setMessage("");
+    return () => { epoch.current += 1; opened.current = false; };
   }, [riderId]);
 
   const read = async () => {
     if (locked) return;
     const generation = ++epoch.current;
     const context = capture();
-    const current = () => context() && epoch.current === generation;
+    const stillOurs = () => context() && epoch.current === generation;
+    opened.current = true;
     setView((now) => (now?.result ? now : { loading: true }));
     try {
       const { data } = await api.get(`/my-practice/${encodeURIComponent(riderId)}`, requestConfig);
-      if (!current()) return;
+      if (!stillOurs()) return;
       if (data?.rider_id !== riderId || !Array.isArray(data?.items) || !Array.isArray(data?.self_reports) || !Array.isArray(data?.observed_lessons)) throw new Error("Unavailable");
       setView({ result: data });
     } catch (error) {
-      if (!current()) return;
+      if (!stillOurs()) return;
       const status = error?.response?.status;
       if (status === 401 || status === 404) { lock(); return; }
-      // A minor's own login: the server says who keeps the list.
-      setView({ error: status === 403 ? refusal(error, "This practice list is not available to you.") : "The practice list could not be loaded. You can try again." });
+      // A minor's own login: the server says who keeps the list, and nothing already shown stays.
+      if (status === 403) { setLogging(null); setView({ error: refusal(error, "This practice list is not available to you.") }); return; }
+      const failed = "The practice list could not be loaded. You can try again.";
+      setView((now) => (now?.result ? { ...now, error: failed } : { error: failed }));
     }
   };
-  const close = () => { epoch.current += 1; setView(null); setLogging(null); setMessage(""); };
+  const close = () => { epoch.current += 1; opened.current = false; setView(null); setLogging(null); setMessage(""); };
+  const again = () => { if (opened.current) read(); }; // an answer that lands after Close doesn't reopen the list
 
   if (locked) return <p role="status" className="mt-5">The practice list is unavailable. Reopen your lesson workspace to check your current access.</p>;
   const result = view?.result;
@@ -112,7 +123,7 @@ export default function PracticeList({ riderId, zone }) {
     {view?.error && <p role="alert" className="mt-2">{view.error}</p>}
     {message && <p role="status" className="mt-2">{message}</p>}
     {result && <div className="mt-3">
-      {result.items.length === 0 ? <p>Your trainer has not added practice items yet.</p> : <ul className="space-y-3">
+      {result.items.length === 0 ? <p>No practice items are on the list right now.</p> : <ul className="space-y-3">
         {result.items.map((item) => <li key={item.id} className="border border-equine-cloud rounded-xl p-4" data-testid={`practice-item-${item.id}`}>
           <p className="font-medium">{item.text}</p>
           {item.ai_note && <p className="text-[12px] text-equine-inkMuted" data-testid={`practice-ai-note-${item.id}`}>{item.ai_note}</p>}
@@ -120,9 +131,10 @@ export default function PracticeList({ riderId, zone }) {
             onClick={() => { setLogging((now) => (now === item.id ? null : item.id)); setMessage(""); }}>
             {logging === item.id ? "Cancel" : "Log practice"}
           </button>
-          {logging === item.id && <ReportForm key={item.text_version} item={item} zone={zone} requestConfig={requestConfig}
-            onDone={() => { setLogging(null); setMessage("Practice logged."); read(); }}
-            onChanged={(text) => { setLogging(null); setMessage(text); read(); }} />}
+          {logging === item.id && <ReportForm item={item} zone={zone} requestConfig={requestConfig} attempts={attempts}
+            onDone={() => { setLogging((now) => (now === item.id ? null : now)); setMessage("Practice logged."); again(); }}
+            onChanged={(text) => { setMessage(text); again(); }} onLost={again}
+            onRefused={(status) => { if (status === 403) again(); else lock(); }} />}
           <ul>{result.self_reports.filter((report) => report.item_id === item.id).map((report) => <Report key={report.id} report={report} />)}</ul>
         </li>)}
       </ul>}
@@ -131,7 +143,7 @@ export default function PracticeList({ riderId, zone }) {
         <ul>{earlier.map((report) => <Report key={report.id} report={report} />)}</ul>
       </>}
       {result.observed_lessons.length > 0 && <>
-        <h4 className="font-semibold mt-4">Lessons your trainer recorded as completed</h4>
+        <h4 className="font-semibold mt-4">Lessons the trainer recorded as completed</h4>
         <ul className="list-disc pl-5">{result.observed_lessons.map((lesson) => <li key={lesson.id}>
           {barnTime(lesson.start_time, zone, LESSON_TIME, "Not recorded")}{lesson.trainer_name ? ` with ${lesson.trainer_name}` : ""}
         </li>)}</ul>
