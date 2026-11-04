@@ -153,10 +153,11 @@ async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
     return row
 
 
-async def _settled(db, document_id: str) -> str:
-    """What is true of a document this accept did not write: another reviewer's acceptance, or some other change."""
+async def _settled(db, horse_id: str, document_id: str) -> str:
+    """What is true of a document this accept did not write: another reviewer's acceptance, or some other change.
+    On this horse only: a document elsewhere reads as changed, and says nothing of itself."""
     from core import horse_documents as docs
-    row = await db[docs.COLLECTION].find_one({"id": document_id}, {"_id": 0, FIELD: 1}) or {}
+    row = await db[docs.COLLECTION].find_one({"id": document_id, "horse_id": horse_id}, {"_id": 0, FIELD: 1}) or {}
     return ALREADY_ACCEPTED if (row.get(FIELD) or {}).get("state") == ACCEPTED else CHANGED
 
 
@@ -171,7 +172,7 @@ async def accept(db, user, horse, viewer, body, request_id) -> Dict[str, Any]:
             raise
         # It changed after the command's check and before this write. Nothing is written, so the receipt closes here:
         # a receipt left unconfirmed could never be proved either way.
-        return {**closed, "review": await _settled(db, body.document_id)}
+        return {**closed, "review": await _settled(db, horse["id"], body.document_id)}
     key = effects.effect_id(user, "accept", request_id)
     review = {"state": ACCEPTED, "reviewed_by_user_id": user.get("id"), "reviewed_by_name": user.get("full_name"),
               "reviewed_at": docs._now_iso(), "version": {"uploaded_at": row.get("uploaded_at"), "sha256": row.get("sha256")}}
@@ -179,7 +180,7 @@ async def accept(db, user, horse, viewer, body, request_id) -> Dict[str, Any]:
             "result": {"id": row["id"], "review": ACCEPTED}}
     changed = await db[docs.COLLECTION].update_one(effects.source_filter(row), {"$set": {FIELD: review, effects.field(key): plan}})
     if not changed.matched_count:
-        return {**closed, "review": await _settled(db, row["id"])}   # the same, in the moment of the write
+        return {**closed, "review": await _settled(db, horse["id"], row["id"])}   # the same, in the moment of the write
     row[FIELD] = review
     row.setdefault("document_editor_effects", {})[key] = plan
     return {**await effects.repair(db, docs.COLLECTION, row, key), "written": True}

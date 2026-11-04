@@ -509,6 +509,21 @@ def test_a_losing_accept_closes_its_receipt_through_the_route(client, world, on,
     assert db.horse_documents.find_one({"id": doc["id"]})["review"]["reviewed_by_name"] == "Other"
 
 
+def test_a_closed_accept_says_nothing_of_a_document_on_another_horse(client, world, on):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    db.horse_documents.insert_one({"id": "hdoc_elsewhere", "horse_id": "h_elsewhere", "barn_id": "barn_other", "status": "uploaded",
+                                   "uploaded_at": doc["uploaded_at"], "review": {"state": "accepted"}})
+    from routes.care_document_review import Accept
+    body = Accept(document_id="hdoc_elsewhere", uploaded_at=doc["uploaded_at"], sha256=doc.get("sha256"))
+    mgr = actor_of(db, world, "mgr")
+
+    async def steps(as_, _db):
+        horse = await _db.horses.find_one({"id": hid}, {"_id": 0})
+        return await review.accept(_db, mgr, horse, "facility", body, "else-0001")
+    assert run(db, steps) == {"id": "hdoc_elsewhere", "written": False, "review": "changed"}
+
+
 def test_a_refusal_for_who_you_are_is_never_closed_as_a_race(client, world, on):
     db, hid, owner = world["db"], world["hid"], world["owner"]
     doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
