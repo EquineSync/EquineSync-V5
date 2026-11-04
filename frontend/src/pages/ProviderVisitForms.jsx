@@ -137,6 +137,11 @@ const resultForm = (latest) => ({
   outcome: latest?.outcome || "completed", performed_on: latest?.performed_on || "", service_performed: latest?.service_performed || "",
   notes: latest?.notes || "", remaining_work: latest?.remaining_work || "", follow_up_due: latest?.follow_up_due || "",
 });
+const words = (value) => value.trim() || null;
+const resultFacts = (form) => ({
+  outcome: form.outcome, performed_on: form.performed_on || null, follow_up_due: form.follow_up_due || null,
+  service_performed: words(form.service_performed), notes: words(form.notes), remaining_work: words(form.remaining_work),
+});
 
 // One horse's result on a visit, or a correction to it. A correction is a new version that names the one it
 // corrects; the earlier one is kept (core.provider_visits.record_result).
@@ -146,18 +151,13 @@ export function ResultForm({ visit, horseId, horseName, latest, busy, saving, on
   const set = (key) => (event) => setForm((before) => ({ ...before, [key]: event.target.value }));
   const unresolved = form.outcome !== "completed";
   const problem = dateProblem(form.performed_on) || dateProblem(form.follow_up_due);
-  const changed = !latest || JSON.stringify(form) !== JSON.stringify(resultForm(latest));
+  const changed = !latest || JSON.stringify(resultFacts(form)) !== JSON.stringify(resultFacts(resultForm(latest)));   // a stray space is not a correction
   const ready = changed && !problem && (!unresolved || form.remaining_work.trim());
 
   const submit = async (event) => {
     event.preventDefault();
     if (!ready) return;
-    const words = (value) => value.trim() || null;
-    const body = {
-      horse_id: horseId, outcome: form.outcome, performed_on: form.performed_on || null, follow_up_due: form.follow_up_due || null,
-      service_performed: words(form.service_performed), notes: words(form.notes), remaining_work: words(form.remaining_work),
-      corrects_version: latest ? latest.version : null,
-    };
+    const body = { horse_id: horseId, ...resultFacts(form), corrects_version: latest ? latest.version : null };
     const key = JSON.stringify(body);
     if (attempt.current?.key !== key) attempt.current = { key, id: newOperationId() };
     if (await onSave({ ...body, operation_id: attempt.current.id, expected_revision: visit.revision })) onClose();
@@ -186,7 +186,13 @@ export function ResultForm({ visit, horseId, horseName, latest, busy, saving, on
       <label className={LABEL}>Follow up by (optional)
         <input type="date" className={FIELD} value={form.follow_up_due} onChange={set("follow_up_due")} data-testid="result-follow-up" />
       </label>
-      <p className="text-[12.5px] text-equine-inkMuted">The horse's owner and any active leasee can read what you write here. Barn staff can't, unless the owner shares it.</p>
+      <div className="space-y-1 text-[12.5px] text-equine-inkMuted" data-testid="result-who-reads">
+        <p>The horse's owner can read what was done, what's still to do and your notes. So can an active leasee, for a visit at the horse's current barn. Barn staff see the outcome and dates, but not those words unless the owner shares them.</p>
+        {latest && <p>The earlier result is kept, and the owner can still read it.</p>}
+        {!visit.results?.length && <p>Once a result is saved, this visit's time can't be changed and it can't be cancelled.</p>}
+        {form.outcome === "completed" && <p>A completed result can go into the horse's care history, with its date and follow-up.</p>}
+        {latest?.outcome === "completed" && form.outcome !== "completed" && <p>Changing this from Completed takes it out of the horse's care history.</p>}
+      </div>
       {problem && <p className="text-[12.5px] text-equine-clay" role="status">{problem}</p>}
       <div className="flex gap-2 flex-wrap">
         <button type="submit" className="btn-secondary" disabled={busy || !ready} data-testid="result-save">{saving ? "Saving..." : "Save the result"}</button>

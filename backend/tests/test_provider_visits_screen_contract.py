@@ -231,16 +231,26 @@ def test_a_result_is_what_the_form_sends_and_a_correction_names_what_it_corrects
 def test_what_the_form_says_about_who_reads_a_result_is_true(world):
     client, _ = world
     visit = plan(client, "Exam", {"mode": "day", "day": later(days=-1)[:10]})
+    worked, due = later(days=-1)[:10], later(days=30)[:10]
     saved = client.post(f"/api/service-provider/visits/{visit['id']}/results", headers=h(VET), json={
         "horse_id": "pvs-h1", "outcome": "partial", "notes": "Typed note", "service_performed": "Typed service", "remaining_work": "Typed remainder",
-        "expected_revision": visit["revision"]})
+        "performed_on": worked, "follow_up_due": due, "expected_revision": visit["revision"]})
     assert saved.status_code == 200, saved.text
+    corrected = client.post(f"/api/service-provider/visits/{visit['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h1", "outcome": "partial", "notes": "Better note", "remaining_work": "Typed remainder", "performed_on": worked,
+        "follow_up_due": due, "corrects_version": 1, "expected_revision": saved.json()["revision"]})
+    assert corrected.status_code == 200, corrected.text
     words = ("Typed note", "Typed service", "Typed remainder")
-    owner = client.get("/api/horses/pvs-h1/provider-visits", headers=h(OWNER)).text
-    assert all(word in owner for word in words)
+
+    owner = client.get("/api/horses/pvs-h1/provider-visits", headers=h(OWNER))
+    assert all(word in owner.text for word in words)   # "the earlier result is kept, and the owner can still read it"
+    assert "Better note" in owner.text
+
     staff = client.get("/api/horses/pvs-h1/provider-visits", headers=h(MANAGER))
     assert staff.status_code == 200, staff.text
-    assert visit["id"] in staff.text and not any(word in staff.text for word in words)
+    assert not any(word in staff.text for word in (*words, "Better note"))
+    seen = next(row for row in staff.json()["items"] if row["id"] == visit["id"])["result"]   # "barn staff see the outcome and dates"
+    assert (seen["outcome"], seen["performed_on"], seen["follow_up_due"]) == ("partial", worked, due)
 
 
 def test_a_lost_horse_blocks_moving_a_visit_but_not_cancelling_it(world):

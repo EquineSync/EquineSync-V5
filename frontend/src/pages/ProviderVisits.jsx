@@ -118,12 +118,12 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
   );
 }
 
-function HorseResult({ visit, horseId, name, canRecord, showAction, busy, onOpen }) {
+function HorseResult({ visit, horseId, name, namesKnown, canRecord, showAction, busy, onOpen }) {
   const latest = (visit.results || []).find((row) => row.horse_id === horseId);
   return (
     <li className="text-[13px] text-equine-ink" data-testid={`visit-result-${visit.id}-${horseId}`}>
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <span className="min-w-0 break-words">{name || "A horse no longer shared with you"}: {latest ? OUTCOME_LABEL[latest.outcome] || latest.outcome : "No result yet"}{latest?.version > 1 ? " (corrected)" : ""}</span>
+        <span className="min-w-0 break-words">{name || (namesKnown ? "A horse no longer shared with you" : "A horse")}: {latest ? OUTCOME_LABEL[latest.outcome] || latest.outcome : "No result yet"}{latest?.version > 1 ? " (corrected)" : ""}</span>
         {canRecord && showAction && <button type="button" className="underline text-[12.5px] text-equine-inkMuted" disabled={busy} onClick={() => onOpen(horseId)} data-testid={`visit-result-open-${visit.id}-${horseId}`}>{latest ? "Correct" : "Record the result"}</button>}
       </div>
       {latest?.performed_on && <div className="text-[12.5px] text-equine-inkMuted mt-0.5">Done {dayLabel(latest.performed_on)}</div>}
@@ -142,13 +142,14 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
   // As the server decides: results lock a visit. Moving it needs every horse's grant; cancelling it needs none.
   const open = visit.status === "planned" && !(visit.results || []).length;
   const canMove = open && !(namesKnown && (visit.horse_ids || []).some((id) => !names[id]));
-  // Each save moves the visit's revision, so one form at a time: a second would start over under the person typing.
+  // One form at a time: a saved result locks the time and the visit, so the others could be out of date at once.
   const recording = opened?.horse;
   const mayRecord = (id) => Boolean(names[id]) || !namesKnown;   // the server needs a grant on the horse, for a correction too
-  const gone = (opened === "time" && !canMove) || (recording && !mayRecord(recording));
+  const gone = (opened === "time" && !canMove) || (opened === "cancel" && !open) || (recording && !mayRecord(recording));
   const changing = gone ? null : opened;
   useEffect(() => { if (gone) setOpened(null); }, [gone]);   // access went: the form goes for good
   const close = () => { setOpened(null); onClear(); };
+  const latestFor = (id) => (visit.results || []).find((row) => row.horse_id === id);
   return (
     <li className="border-t border-equine-graphite/40 pt-4 first:border-t-0 first:pt-0" data-testid={`provider-visit-${visit.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -167,7 +168,7 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
       {visit.status !== "cancelled" && (
         <ul className="mt-3 space-y-2">
           {(visit.horse_ids || []).map((id) => (
-            <HorseResult key={id} visit={visit} horseId={id} name={names[id]} canRecord={mayRecord(id)} showAction={!changing} busy={busy} onOpen={(horse) => setOpened({ horse })} />
+            <HorseResult key={id} visit={visit} horseId={id} name={names[id]} namesKnown={namesKnown} canRecord={mayRecord(id)} showAction={!changing} busy={busy} onOpen={(horse) => setOpened({ horse })} />
           ))}
         </ul>
       )}
@@ -179,12 +180,13 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
         </div>
       )}
       {/* Keyed by revision: if the visit changes under an open form, the form starts again from what is true now,
-          so a change only ever applies to the visit it was opened on. */}
+          so a change only ever applies to the visit it was opened on. A result is keyed by that horse's own version:
+          another horse's result moves the revision too, and that is no reason to lose what was typed here. */}
       {open && changing === "time" && <RescheduleForm key={visit.revision} visit={visit} busy={busy} saving={saving} onSave={(body) => onReschedule(visit, body)} onClose={close} />}
       {open && changing === "cancel" && <CancelVisitForm key={visit.revision} visit={visit} busy={busy} saving={saving} onCancel={(body) => onCancel(visit, body)} onClose={close} />}
       {changing?.horse && visit.status !== "cancelled" && (
-        <ResultForm key={visit.revision} visit={visit} horseId={changing.horse} horseName={names[changing.horse] || "this horse"}
-          latest={(visit.results || []).find((row) => row.horse_id === changing.horse)} busy={busy} saving={saving} onSave={(body) => onResult(visit, body)} onClose={close} />
+        <ResultForm key={latestFor(changing.horse)?.version || 0} visit={visit} horseId={changing.horse} horseName={names[changing.horse] || "this horse"}
+          latest={latestFor(changing.horse)} busy={busy} saving={saving} onSave={(body) => onResult(visit, body)} onClose={close} />
       )}
     </li>
   );
