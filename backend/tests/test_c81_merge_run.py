@@ -410,11 +410,11 @@ def test_a_notice_that_failed_is_sent_later_and_only_once(client, isolated_app_d
         motor = AsyncIOMotorClient(db.client.address[0], db.client.address[1], directConnection=True)
         try:
             await run_module.sweep(motor[db.name])
-            await run_module.sweep(motor[db.name])
+            return await run_module.sweep(motor[db.name])
         finally:
             motor.close()
 
-    asyncio.run(sweep_twice())
+    assert asyncio.run(sweep_twice()) == {"runs": 0, "failed": 0}
     assert db.horse_merge_runs.find_one({"id": run["id"]})["told_at"]
     assert db.notifications.count_documents({"event_type": "horse_merge.completed"}) == 2
 
@@ -450,6 +450,61 @@ def test_a_finish_that_doesnt_commit_leaves_no_history_behind(client, isolated_a
     run = _merge(client).json()["run"]
     assert run["state"] == "running"
     assert db.horse_lifecycle_events.count_documents({"event_type": "horse.merge_records_moved"}) == 0
+
+
+def test_a_list_item_that_shifts_a_position_writes_nothing_in_the_wrong_place(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    roster = ["an old note", {"horse_id": "h_other", "need": "a"}, {"horse_id": "h_dup", "need": "b"}]
+    db.care_group_visits.insert_one({"id": "v", "barn_id": BARN, "roster": roster})
+    run = _finish(client, _merge(client).json()["run"]["id"])
+    assert db.care_group_visits.find_one({"id": "v"})["roster"] == roster and run["left"] == 1
+    assert db.horse_merge_move_items.find_one({"state": "left"})["reason"] == "its reference to the horse couldn't be read"
+
+
+@pytest.mark.parametrize("details", [{"errorLabels": ["TransientTransactionError"]}, {"errorLabels": ["UnknownTransactionCommitResult"]}, None])
+def test_a_bad_moment_for_the_database_is_tried_again_not_left_for_a_person(client, isolated_app_database, monkeypatch, details):
+    from pymongo.errors import OperationFailure
+    db = isolated_app_database
+    _seed(db)
+    db.medications.insert_one({"id": "m", "barn_id": BARN, "horse_id": "h_dup"})
+    real, calls = run_module._commit, []
+
+    async def once(db_, apply):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OperationFailure("timed out", 50 if details is None else 112, details)
+        await real(db_, apply)
+
+    monkeypatch.setattr(run_module, "_commit", once)
+    run = _merge(client).json()["run"]
+    assert run["state"] == "running" and db.horse_merge_move_items.count_documents({}) == 0
+    assert _finish(client, run["id"])["state"] == "completed" and db.medications.find_one({"id": "m"})["horse_id"] == "h_main"
+
+
+def test_the_sweep_reports_a_run_or_a_notice_that_failed(isolated_app_database, monkeypatch):
+    import asyncio
+    from motor.motor_asyncio import AsyncIOMotorClient
+    db = isolated_app_database
+    db.horse_merge_runs.insert_many([{"id": "stuck", "state": "running", "claim_until": None}, {"id": "quiet", "state": "completed", "told_at": None, "target_horse_id": "gone", "barn_id": BARN}])
+
+    async def stops(*args):
+        raise RuntimeError("worker lost")
+
+    async def untold(db_, run):
+        return run
+
+    monkeypatch.setattr(run_module, "advance", stops)
+    monkeypatch.setattr(run_module, "_tell_people", untold)
+
+    async def sweep():
+        motor = AsyncIOMotorClient(db.client.address[0], db.client.address[1], directConnection=True)
+        try:
+            return await run_module.sweep(motor[db.name])
+        finally:
+            motor.close()
+
+    assert asyncio.run(sweep()) == {"runs": 1, "failed": 2}
 
 
 def test_a_pass_that_lost_its_claim_stops_at_the_next_row(client, isolated_app_database, monkeypatch):

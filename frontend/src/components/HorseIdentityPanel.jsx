@@ -213,10 +213,10 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain }) {
   useEffect(() => {
     let live = true;
     setPreview(null);
-    onRefused(false, undefined);
+    onRefused(Boolean(sourceId), undefined);   // no merge until the preview has answered
     if (sourceId) read(`/horses/${horseId}/merge-preview?source_horse_id=${encodeURIComponent(sourceId)}`)
       .then((r) => { if (live) { setPreview(r.data); onRefused((r.data?.refused || []).length > 0, r.data?.version); } })
-      .catch(() => { if (live) setPreview(null); });
+      .catch(() => { if (live) { setPreview(null); onRefused(false, undefined); } });
     return () => { live = false; };
   }, [horseId, sourceId, read, onRefused, readAgain]);
   if (!preview) return null;

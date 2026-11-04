@@ -89,6 +89,19 @@ test("C81: the merge sends the version the person previewed", async () => {
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("merge", { source_horse_id: "h2", reason: "Twice", preview_version: "v7" }));
 });
 
+test("C81: the merge waits for the preview, and goes ahead if the server offers none", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  let answer;
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? new Promise((resolve, reject) => { answer = { resolve, reject }; }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
+  expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
+  answer.reject({ response: { status: 404 } });
+  await waitFor(() => expect(screen.getByTestId("horse-reconcile-submit")).toBeEnabled());
+});
+
 test("C81: a refused merge reads the preview again, so the next try carries what changed", async () => {
   mockLoads(identity());
   const real = api.get.getMockImplementation();

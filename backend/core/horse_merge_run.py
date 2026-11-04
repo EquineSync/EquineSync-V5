@@ -127,6 +127,12 @@ async def _booking_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: D
     return None
 
 
+def _passing(error: Exception) -> bool:
+    """The database having a bad moment, not this row: the pass stops, and the row is tried again next time."""
+    return isinstance(error, OperationFailure) and (
+        error.code == 50 or error.has_error_label("TransientTransactionError") or error.has_error_label("UnknownTransactionCommitResult"))
+
+
 async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query: Dict[str, Any], fields: Tuple[str, ...],
                     user: Dict[str, Any]) -> Optional[bool]:
     """One row and its journal entry, together. False: it stays, and the journal says why. None: it no longer qualifies.
@@ -150,7 +156,11 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
             clash = await _booking_clash(db, run, {**row, **{c["path"]: c["after"] for c in changes}}, user, session)
             if clash:
                 raise _Stays(clash)
-        await db[collection].update_one({"_id": row_id}, {"$set": {c["path"]: c["after"] for c in changes}}, session=session)
+        # A place must still hold what was read: a list item that isn't an object shifts a projected position.
+        written = await db[collection].update_one({"_id": row_id, **{c["path"]: c["before"] for c in changes}},
+                                                  {"$set": {c["path"]: c["after"] for c in changes}}, session=session)
+        if written.matched_count != 1:
+            raise _Stays("its reference to the horse couldn't be read")
         await db[ITEMS].insert_one({**entry, "id": uuid.uuid4().hex, "state": "moved", "at": _now().isoformat(), "changes": changes}, session=session)
         moved[0] = True
 
@@ -164,7 +174,9 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         reason = stays.reason
     except DuplicateKeyError:
         reason = "a record like it already exists on the kept horse"
-    except (OperationFailure, TypeError, ValueError):   # this row, not the database: a lost connection stops the pass to be tried again
+    except (OperationFailure, TypeError, ValueError) as error:
+        if _passing(error):
+            raise
         logger.exception("horse merge run %s could not move a row of %s", run["id"], collection)
         reason = "the move couldn't be completed on this record"
     try:
@@ -299,15 +311,19 @@ async def _reclaim(db, run_id: str, token: str) -> bool:
     return result.matched_count == 1
 
 
-async def sweep(db) -> int:
+async def sweep(db) -> Dict[str, int]:
     """Runs left running with no live claim, so a move finishes with nobody watching, and notices that didn't go."""
-    rows = await db[COLLECTION].find({"state": RUNNING, "$or": [{"claim_until": None}, {"claim_until": {"$lte": _now().isoformat()}}]}, {"_id": 0, "id": 1}).to_list(20)
+    failed = 0
+    rows = await db[COLLECTION].find({"state": RUNNING, "$or": [{"claim_until": None}, {"claim_until": {"$lte": _now().isoformat()}}]},
+                                     {"_id": 0, "id": 1}).sort("updated_at", 1).to_list(20)   # longest waiting first, so a stuck one can't hold the rest back
     for row in rows:
         try:
             await advance(db, row["id"])
         except Exception:  # noqa: BLE001 - it stays running and is tried again
             logger.exception("horse merge run %s stopped", row["id"])
+            failed += 1
     untold = await db[COLLECTION].find({"state": {"$in": [COMPLETED, ITEMS_LEFT]}, "told_at": None}, {"_id": 0}).to_list(20)
     for run in untold:
-        await _tell_people(db, run)
-    return len(rows)
+        if not (await _tell_people(db, run)).get("told_at"):
+            failed += 1
+    return {"runs": len(rows), "failed": failed}

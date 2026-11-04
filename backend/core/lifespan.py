@@ -641,7 +641,9 @@ def register_lifecycle(app, *, send_nudges):
                 try:
                     from core import horse_merge_preview, horse_merge_run
                     if horse_merge_preview.enabled():
-                        await horse_merge_run.sweep(db)
+                        merge_counts = await horse_merge_run.sweep(db)
+                        if merge_counts["failed"]:  # a run or a notice that raised; the rest went on
+                            runtime_state.mark_job_failure("horse_merge_sweep")
                 except Exception:
                     logger.exception("Horse merge sweep failed")
                     runtime_state.mark_job_failure("horse_merge_sweep")
