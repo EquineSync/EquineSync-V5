@@ -26,17 +26,18 @@ import OwnerPortal from "./OwnerPortal";
 beforeEach(() => {
   api.get.mockImplementation((url) => {
     if (url.startsWith("/editor-sources/")) return Promise.resolve({ data: { source_version: "v" } });
-    if (url === "/owner-portal/horses") return Promise.resolve({ data: [{ id: "h1", name: "Comet" }] });
+    if (url === "/owner-portal/horses") return Promise.resolve({ data: [{ id: "h1", name: "Comet", owned: true }, { id: "h2", name: "Ward" },
+      { id: "h3", name: "Merged", owned: true, lifecycle_state: "merged" }] });
     if (url === "/arena-schedule-share") return Promise.reject({ response: { status: 403 } });
     return Promise.resolve({ data: [] });
   });
 });
 
-test("a guardian has their tack and recurring orders here, with the horses they can choose", async () => {
+test("a guardian has their tack and recurring orders here, naming only live horses they own: the server refuses any other", async () => {
   mockUser = { id: "p1", barn_id: "barn", role: "parent", full_name: "Pat" };
   render(<MemoryRouter><OwnerPortal /></MemoryRouter>);
   expect(await screen.findByTestId("tack-list")).toBeInTheDocument();
-  await waitFor(() => expect(screen.getByTestId("orders-list")).toHaveTextContent("Comet"));
+  await waitFor(() => expect(screen.getByTestId("orders-list").textContent).toBe("Comet"));
 });
 
 test("an owner keeps them on My Horses, so the portal doesn't show them twice", async () => {
