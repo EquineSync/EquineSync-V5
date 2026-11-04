@@ -12,7 +12,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import barn_members, facility_maintenance as fm
 from core.tenancy import PRIMARY_BARN_ID
-from test_community_help import BARN, MANAGER, RIDER, _capture_audit, _client, _seeded_db
+from test_community_help import BARN, MANAGER, RIDER, _capture_audit, _client, _enable_facility, _opt_in, _seeded_db
 
 P = "/api/community-help/programs"
 OLD, NEW = "barn_old", "barn_new"
@@ -33,7 +33,7 @@ def person(uid, barn_id="barn_home", role="horse_owner", **extra):
 
 def run(seed):
     async def go():
-        client = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=3000)
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=10000)
         db = client["es_read_rule_" + uuid.uuid4().hex[:10]]
         try:
             return await seed(db)
@@ -135,6 +135,15 @@ def test_members_among_named_people_reads_only_them():
     assert run(seed) == ({"a": "rider", "c": "rider"}, {})
 
 
+@pytest.mark.usefixtures("_require_mongo")
+def test_the_first_row_is_the_oldest_and_an_empty_barn_id_reads_the_account_id():
+    async def seed(db):
+        await db.account_memberships.insert_many([row("two", OLD, "groom", _id=2), row("two", OLD, "rider", _id=1),
+                                                  row("blank", "", "rider", account_id=OLD)])
+        return await barn_members.first_rows(db, OLD)
+    assert run(seed) == {"two": {"role": "rider"}, "blank": {"role": "rider"}}
+
+
 class TestPrograms:
     """The program member list and admission: the route's own fake database, as test_community_help_programs."""
 
@@ -143,11 +152,21 @@ class TestPrograms:
         monkeypatch.setenv("FACILITY_FEATURES", "help_programs")
         _capture_audit(monkeypatch)
         db = _seeded_db()
-        listed = _client(MANAGER, db).get(P).json().get("programs", [])
-        current = next(p for p in listed if p["scope"] == "facility")
-        assert _client(MANAGER, db).put(f"{P}/rules", json={
-            "scope": "facility", "trainer_user_id": None, "version": current["version"], "join_mode": "invitation"}).status_code == 200
+        self.join_by(db, "invitation")
         return db
+
+    @staticmethod
+    def program(db):
+        return next(p for p in _client(MANAGER, db).get(P).json()["programs"] if p["scope"] == "facility")
+
+    @classmethod
+    def join_by(cls, db, mode):
+        assert _client(MANAGER, db).put(f"{P}/rules", json={
+            "scope": "facility", "trainer_user_id": None, "version": cls.program(db)["version"], "join_mode": mode}).status_code == 200
+
+    @staticmethod
+    def suspend(db, uid):
+        next(u for u in db.users.rows if u["id"] == uid)["account_status"] = "suspended"
 
     @staticmethod
     def admit(db, actor, user_id, action):
@@ -188,7 +207,30 @@ class TestPrograms:
     def test_someone_not_current_is_not_listed_but_can_still_be_taken_out(self, db):
         assert self.admit(db, MANAGER, RIDER["id"], "invite").status_code == 200
         assert self.admit(db, RIDER, RIDER["id"], "accept").status_code == 200
-        next(u for u in db.users.rows if u["id"] == RIDER["id"])["account_status"] = "suspended"
+        self.suspend(db, RIDER["id"])
         assert RIDER["id"] not in self.listed(db)
+        name = next(u for u in db.users.rows if u["id"] == RIDER["id"])["full_name"]
+        assert [(a["user_id"], a["name"]) for a in self.program(db)["admissions"]] == [(RIDER["id"], name)]
         assert self.admit(db, MANAGER, RIDER["id"], "revoke").status_code == 200
         assert self.admit(db, MANAGER, RIDER["id"], "invite").status_code == 422        # and not invited back
+
+    def test_a_request_can_still_be_declined_once_the_person_is_not_current(self, db):
+        _enable_facility(db)
+        self.join_by(db, "request")
+        _opt_in(db, RIDER)
+        assert self.admit(db, RIDER, RIDER["id"], "request").status_code == 200
+        self.suspend(db, RIDER["id"])
+        assert self.admit(db, MANAGER, RIDER["id"], "decline").status_code == 200
+
+    def test_with_no_admission_nobody_outside_the_barn_is_revoked_even_in_an_open_program(self, db):
+        self.join_by(db, "open")
+        assert self.admit(db, MANAGER, "someone-elsewhere", "revoke").status_code == 422
+        assert self.admit(db, MANAGER, "someone-elsewhere", "decline").status_code == 422
+        assert db["community_help_admissions"].rows == []
+
+    def test_revoking_someone_not_current_with_community_help_v2_on(self, db, monkeypatch):
+        monkeypatch.setenv("FACILITY_FEATURES", "help_programs,community_help_v2")
+        assert self.admit(db, MANAGER, RIDER["id"], "invite").status_code == 200
+        assert self.admit(db, RIDER, RIDER["id"], "accept").status_code == 200
+        self.suspend(db, RIDER["id"])
+        assert self.admit(db, MANAGER, RIDER["id"], "revoke").json()["state"] == "revoked"

@@ -285,8 +285,13 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             # Who an operator can invite or admit: the barn's rider, owner and guardian accounts.
             from core import barn_members  # call time: harnesses stub core modules
             here = await barn_members.members(db, barn_id, ch.MEMBER_ROLES)
-            rows = await db.users.find({"id": {"$in": sorted(here)}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(None)
-            members = [{"id": r["id"], "name": r.get("full_name") or "Member", "role": here[r["id"]]} for r in rows]
+            admitted = [a for row in out for a in row.get("admissions", [])]
+            rows = await db.users.find({"id": {"$in": sorted({*here, *(a["user_id"] for a in admitted)})}},
+                                       {"_id": 0, "id": 1, "full_name": 1}).to_list(None)
+            names = {r["id"]: r.get("full_name") or "Member" for r in rows}
+            members = [{"id": r["id"], "name": names[r["id"]], "role": here[r["id"]]} for r in rows if r["id"] in here]
+            for a in admitted:  # someone no longer a member keeps their name here, so the operator sees who they remove
+                a["name"] = names.get(a["user_id"], "Member")
         return {"programs": out, "members": members, "join_modes": list(programs.JOIN_MODES),
                 "starter_labels": list(programs.STARTER_LABELS), "unavailable": dict(programs.UNAVAILABLE)}
 
@@ -374,7 +379,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         elif action in ("invite", "approve", "decline", "revoke"):
             if not programs.may_operate(user, key):
                 _deny(user, "program.admission", "Only the program's operator can do that", request)
-            # Someone already in the program can still be taken out once they are no longer a current member.
+            # Someone with an admission here can still be taken out once they are no longer a current member; without
+            # one, even in an open program, the target must be a current member (an id from another barn has no row).
             if not (state is not None and action in ("decline", "revoke")) and not await _barn_member(barn_id, target):
                 raise HTTPException(422, "Choose a rider, owner or guardian of this barn.")
             if action == "invite" and (rules["join_mode"] != "invitation" or state not in closed):
