@@ -106,12 +106,12 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
 
   const name = preview?.person?.name;
   const finished = result && ["ended", "ended_previously", "not_staff_here"].includes(result.outcome);
-  // Someone whose access ended with their trainer connections still open has left the list, so they're offered here.
+  // Someone left part way has dropped off the list, so they're offered here.
   const finishRun = async (row) => {
     setBusy(true);
     try {
       const { data } = await api.post("/staff-offboarding/finish", { request_id: row.request_id });
-      if (["ended", "ended_previously"].includes(data?.outcome)) toast.success(`${row.name}'s trainer connections have ended.`);
+      if (["ended", "ended_previously"].includes(data?.outcome)) toast.success(`Offboarding ${row.name} has finished.`);
       else toast.error(`That didn't finish for ${row.name}. Try again.`);
     } catch (err) {
       toast.error(refusal(err, "That didn't finish. You can try again."));
@@ -124,7 +124,7 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
     <div className="label-eyebrow mb-1">Offboard a staff member</div>
     <p className="text-sm text-equine-inkMuted mb-3">Review what someone holds and has open, hand it over, and end their staff access at this barn.</p>
     {unfinished.map((row) => <div key={row.request_id} role="alert" className="text-sm mb-3" data-testid={`staff-offboarding-unfinished-${row.id}`}>
-      Offboarding {row.name} didn't finish, and their trainer connections are still open.{" "}
+      Offboarding {row.name} didn't finish.{" "}
       <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => finishRun(row)} data-testid={`staff-offboarding-finish-${row.id}`}>Try again</button>
     </div>)}
     {people === undefined ? <p role="status" className="text-sm">Loading staff…</p>
