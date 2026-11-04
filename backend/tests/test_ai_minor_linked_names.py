@@ -54,6 +54,9 @@ class _DB:
         for name in COLLECTIONS:
             setattr(self, name, _Coll(collections.get(name, [])))
 
+    def __getitem__(self, name):
+        return getattr(self, name)
+
 
 @pytest.fixture(autouse=True)
 def one_barn(monkeypatch):
