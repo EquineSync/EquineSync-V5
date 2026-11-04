@@ -54,7 +54,7 @@ test("the review shows what they hold, have open and have scheduled, and asks be
   expect(api.post).toHaveBeenCalledWith("/staff-offboarding/preview", { staff_user_id: "g1" });
   expect(screen.getByTestId("staff-offboarding-received")).toHaveTextContent("invoice authority");
   expect(screen.getByTestId("staff-offboarding-work")).toHaveTextContent("Clean stalls");
-  expect(screen.getByTestId("staff-offboarding-scheduled")).toHaveTextContent("shift, 2026-11-05");
+  expect(screen.getByTestId("staff-offboarding-scheduled")).toHaveTextContent(/shift, 2026-11-05$/);
   expect(screen.getByTestId("staff-offboarding-continue")).toBeDisabled();           // a reason comes first
   confirmed();
   expect(screen.getByTestId("staff-offboarding-confirm")).toHaveTextContent("It can't be undone");
@@ -114,6 +114,9 @@ test("refused work stops before the end; ending anyway carries a fresh review, t
   expect(refused).toHaveTextContent("Clean stalls: Still assigned to this person. Move it by hand, then try again.");
   expect(refused).not.toHaveTextContent("request id");
   await waitFor(() => expect(reviews).toBe(2));                                       // the work moved, so the review did too
+  expect(screen.getByTestId("staff-offboarding-reason")).toBeDisabled();              // a result stands for what was confirmed
+  expect(screen.getByTestId("staff-offboarding-replacement")).toBeDisabled();
+  expect(screen.queryByTestId("staff-offboarding-continue")).toBeNull();
   await waitFor(() => expect(screen.getByTestId("staff-offboarding-anyway")).toBeEnabled());
   fireEvent.click(screen.getByTestId("staff-offboarding-anyway"));
   await waitFor(() => expect(screen.getByTestId("staff-offboarding-outcome")).toHaveTextContent("has ended"));

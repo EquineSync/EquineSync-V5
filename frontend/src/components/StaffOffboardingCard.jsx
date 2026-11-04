@@ -124,13 +124,13 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       {preview.truncated?.length > 0 && <p className="text-sm mt-2" data-testid="staff-offboarding-truncated">This shows the newest {preview.limit_per_kind} of each kind. There's more than that.</p>}
       {caps.can_apply ? <div className="mt-4 space-y-3">
         <label className="block"><div className="label-eyebrow mb-1.5">Who takes over their work</div>
-          <select value={replacement} disabled={busy} onChange={(e) => { setReplacement(e.target.value); setConfirming(false); }} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2" data-testid="staff-offboarding-replacement">
+          <select value={replacement} disabled={busy || Boolean(result)} onChange={(e) => { setReplacement(e.target.value); setConfirming(false); }} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2" data-testid="staff-offboarding-replacement">
             <option value="">Nobody</option>
             {(preview.replacement_candidates || []).map((p) => <option key={p.id} value={p.id}>{p.name} ({words(p.role)})</option>)}
           </select></label>
         <label className="block"><div className="label-eyebrow mb-1.5">Reason</div>
-          <textarea value={reason} maxLength={500} disabled={busy} onChange={(e) => { setReason(e.target.value); setConfirming(false); }} rows={2} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2" data-testid="staff-offboarding-reason" /></label>
-        {!confirming ? <button type="button" className="btn-secondary min-h-[44px]" disabled={busy || !reason.trim()} onClick={() => setConfirming(true)} data-testid="staff-offboarding-continue">Continue</button>
+          <textarea value={reason} maxLength={500} disabled={busy || Boolean(result)} onChange={(e) => { setReason(e.target.value); setConfirming(false); }} rows={2} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2" data-testid="staff-offboarding-reason" /></label>
+        {result ? null : !confirming ? <button type="button" className="btn-secondary min-h-[44px]" disabled={busy || !reason.trim()} onClick={() => setConfirming(true)} data-testid="staff-offboarding-continue">Continue</button>
           : <div role="alert" className="rounded-lg border border-equine-clay/40 p-3" data-testid="staff-offboarding-confirm">
             <p className="text-sm mb-2">This ends {name}'s staff access at this barn now and moves their work. It can't be undone here.</p>
             <div className="flex gap-2 flex-wrap">
