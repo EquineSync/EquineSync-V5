@@ -590,8 +590,7 @@ async def _fresh_invoice_links(invoices: list) -> Dict[str, str]:
             logger.warning("dunning: an invoice link could not be refreshed (%s); the stored one stands", type(invoice).__name__)
             continue
         invoice = _as_dict(invoice)
-        if invoice.get("hosted_invoice_url"):
-            links[invoice.get("id")] = invoice["hosted_invoice_url"]
+        links[invoice.get("id")] = invoice.get("hosted_invoice_url")
     return links
 
 

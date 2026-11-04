@@ -2866,6 +2866,7 @@ def test_a_personal_plan_marked_owing_is_no_debt_of_the_barn(monkeypatch):
 def test_a_fee_never_billed_is_not_shown(monkeypatch):
     db, fee = _owing_with_pending_fee(monkeypatch)
     db.subscriptions.rows[0]["dunning_fee_invoice_item_id"] = None
+    _stripe().unreadable = True  # asking would fall back to the amount on record: a fee that was never billed
     assert asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))["fee_cents"] == 0
 
 
@@ -3312,3 +3313,25 @@ def test_the_refusal_asks_stripe_for_no_links(monkeypatch):
     _stripe().invoices.retrieve = lambda invoice_id: read.append(invoice_id) or retrieve(invoice_id)
     assert asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))["invoice_urls"] == ["https://invoice.invalid/stored_0"]
     assert read == []
+
+
+def test_no_failure_of_the_link_reads_logs_a_link(monkeypatch, caplog):
+    """The outer failure too: the reads never started, or ran out of time, with every stored link in hand."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _old_invoices(db)
+
+    def no_client(api_key=None):
+        raise ConnectionError("Stripe unreachable")
+
+    monkeypatch.setattr(dunning, "stripe_client", no_client)
+    with caplog.at_level("WARNING"):
+        debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1", fresh_links=True))
+    assert debt["invoice_urls"] == ["https://invoice.invalid/stored_0"]
+    assert "could not be refreshed" in caplog.text and "invoice.invalid" not in caplog.text
+
+
+def test_a_free_session_is_no_payment(monkeypatch):
+    """A $0 session moved no money, so there is nothing for the ledger to hold, or a reversal to reverse."""
+    db, process_event = _fee_event_db(monkeypatch)
+    _process(db, process_event, ("evt_free", "checkout.session.completed", {**FEE_SESSION, "amount_total": 0}))
+    assert db.subscription_payment_ledger.rows == []
