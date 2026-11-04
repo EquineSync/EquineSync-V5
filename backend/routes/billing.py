@@ -55,6 +55,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from core.tenancy import barn_filter, find_barn_doc, stamp_barn
+from core.horse_scope import NOT_MERGED
 from core.minor_communication import resolve_delivery_recipients
 from core import invoice_email_delivery
 from mailer import send as mailer_send
@@ -1463,7 +1464,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         owners = [p["id"] for p in payers if not p.get("payer_assignment_id")]
         assigned = [p["horse_id"] for p in payers if p.get("horse_id")]
         horses = await db.horses.find(barn_filter(user, {"$or": [{"owner_id": {"$in": owners}}, {"id": {"$in": assigned}}],
-            "status": {"$nin": ["deleted", "inactive", "archived"]}, "deleted_at": None}),
+            "status": {"$nin": ["deleted", "inactive", "archived"]}, "deleted_at": None, **NOT_MERGED}),
             {"_id": 0, "id": 1, "name": 1, "owner_id": 1}).to_list(length=500)
         items = await _catalog_rows(user, include_inactive=False)
         items = [{k: v for k, v in row.items() if k in {"id", "description", "unit_amount", "billing_kind", "category", "active"}} for row in items]

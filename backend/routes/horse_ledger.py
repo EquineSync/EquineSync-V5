@@ -57,6 +57,7 @@ from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
 from core import leasee_grants as fd08  # FF-07-R004: lessee reads go through the lease
+from core.horse_scope import NOT_MERGED
 from core.provider_lessee_reads import is_active_lessee
 from routes.admin_portal._helpers import _redact_stripe_in_string
 
@@ -2666,6 +2667,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {
                 "barn_id": resolve_barn_id(user),
                 "$or": clauses,
+                **NOT_MERGED,
             },
             {"_id": 0},
         ).sort("name", 1).to_list(200)

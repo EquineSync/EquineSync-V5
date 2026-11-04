@@ -29,6 +29,7 @@ from core import audit
 from core import community_help as ch
 from core import community_help_programs as programs
 from core import community_help_v2 as v2
+from core.horse_scope import NOT_MERGED
 from core.permissions import require, require_capability
 from core.tenancy import resolve_barn_id
 from task_engine import CompleteBody, TaskEngine
@@ -439,7 +440,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         # before admission narrows it; tasks above still need admission.
         alert_scope = await ch.resolve_alert_scope(db, barn_id, user)
         if ch.scope_is_active(alert_scope):
-            q: Dict[str, Any] = {"barn_id": barn_id}
+            q: Dict[str, Any] = {"barn_id": barn_id, **NOT_MERGED}
             if alert_scope.get("horse_ids") is not None:
                 q["id"] = {"$in": list(alert_scope["horse_ids"])}
             scope_horses = await db.horses.find(q, {"_id": 0, "id": 1, "name": 1}).sort("name", 1).to_list(500)
