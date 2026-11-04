@@ -12,8 +12,8 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from fastapi import HTTPException
 
-from core import (barn_members, community_help_v2, facility_maintenance as fm, staff_offboarding, tack_loans,
-                  tack_setups)
+from core import (barn_members, barn_staff_end, community_help_v2, facility_maintenance as fm, staff_offboarding,
+                  tack_loans, tack_setups)
 from core.tenancy import PRIMARY_BARN_ID
 from test_community_help import BARN, MANAGER, RIDER, _capture_audit, _client, _enable_facility, _opt_in, _seeded_db
 
@@ -249,7 +249,7 @@ class TestHelpReporter:
         assert "no longer a member" in run(seed)
 
     def test_a_person_with_two_rows_acts_by_the_first(self):
-        assert self.reporter([row("two", OLD, "groom", _id=1), row("two", OLD, "rider", _id=2)], person("two")) == (OLD, "groom")
+        assert self.reporter([row("two", OLD, "rider", _id=2), row("two", OLD, "groom", _id=1)], person("two")) == (OLD, "groom")
         passed_over = [row("two", OLD, "groom", role_status="pending_review", _id=1), row("two", OLD, "rider", _id=2)]
         assert self.reporter(passed_over, person("two")) == (OLD, "rider")
 
@@ -266,7 +266,7 @@ class TestHelpReporter:
 
 @pytest.mark.usefixtures("_require_mongo")
 class TestOffboardingPerson:
-    """staff_offboarding._person, as apply reads the same person (core/barn_staff_end.py): every staff row placed here."""
+    """staff_offboarding._person: every staff row placed here, because apply ends them all (core/barn_staff_end.py)."""
 
     @staticmethod
     def found(rows, who, barn=OLD):
@@ -281,16 +281,28 @@ class TestOffboardingPerson:
             return got["role"], got["membership_here"], got["current"]
         return run(seed)
 
+    @staticmethod
+    def apply_reads(rows, who, barn=OLD):
+        async def seed(db):
+            if rows:
+                await db.account_memberships.insert_many(rows)
+            return await barn_staff_end.membership_here(db, who, barn)
+        return run(seed)
+
     def test_a_corrected_row_belongs_to_its_barn_id_not_the_stale_account_id(self):
         assert self.found([corrected("moved", "groom")], person("moved")) == 404
+        assert self.apply_reads([corrected("moved", "groom")], person("moved")) is None
         assert self.found([corrected("moved", "groom")], person("moved"), NEW) == ("groom", "second_barn", True)
+        assert self.apply_reads([corrected("moved", "groom")], person("moved"), NEW) == "second_barn"
 
     def test_an_empty_barn_id_reads_the_account_id(self):
+        # The preview only: barn_staff_end._in_barn places a row with no barn_id by None, which misses "".
         assert self.found([row("blank", "", "groom", account_id=OLD)], person("blank")) == ("groom", "second_barn", True)
 
     def test_a_person_with_two_rows_is_shown_by_the_staff_row_apply_would_end_even_behind_another_role(self):
         behind = [row("two", OLD, "rider", _id=1), row("two", OLD, "groom", _id=2)]
         assert self.found(behind, person("two")) == ("groom", "second_barn", True)
+        assert self.apply_reads(behind, person("two")) == "second_barn"
 
     def test_an_active_row_wins_over_an_ended_one_and_an_ended_row_alone_is_reported_as_it_stands(self):
         either = [row("two", OLD, "groom", membership_status="ended", _id=1), row("two", OLD, "barn_manager", _id=2)]
@@ -300,6 +312,7 @@ class TestOffboardingPerson:
     def test_a_mirror_row_is_not_staff_here_and_the_primary_barn_counts_a_blank_home(self):
         assert self.found([row("mirror", OLD, "groom", source="users_mirror")], person("mirror")) == 404
         assert self.found([], person("old", None, "groom"), PRIMARY_BARN_ID) == ("groom", "home_barn", True)
+        assert self.apply_reads([], person("old", None, "groom"), PRIMARY_BARN_ID) == "home_barn"
 
 
 class TestPrograms:
