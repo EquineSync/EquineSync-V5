@@ -332,3 +332,138 @@ def test_a_co_owner_grants_afresh_after_an_ended_granter(client, db, on):
     made = grant(client, user="buyer_b")
     assert made.status_code == 200 and made.json()["replayed"] is False and _run(db, _turnout) is True
     assert db.trainer_horse_grants.count_documents({"horse_id": "h_ace", "active": True}) == 1
+
+
+# --- C90: the owner's direct path, health_review ------------------------------------------------
+
+def client_of(client, owner="owner_o"):
+    made = client.post(f"{ROOT}/clients", headers=h("trainer_t"), json={"client_user_id": owner}).json()
+    return client.post(f"{ROOT}/clients/{made['id']}/accept", headers=h(owner), json={"version": made["version"]}).json()
+
+
+def end_link(client, link, who="owner_o"):
+    assert client.post(f"{ROOT}/clients/{link['id']}/end", headers=h(who), json={"version": link["version"]}).status_code == 200
+
+
+def reviews(db):
+    from core import trainer_authority
+    horse = db.horses.find_one({"id": "h_ace"}, {"_id": 0})
+    return _run(db, lambda mdb: trainer_authority.may_review_directly(mdb, horse, "trainer_t"))
+
+
+def review(client, user="owner_o"):
+    return grant(client, kind="health_review", user=user)
+
+
+def test_only_a_client_gives_the_trainer_review_and_may_review_reads_it(client, db, on):
+    from core import care_document_review
+    assert review(client).status_code == 422
+    assert reviews(db) is False
+    client_of(client)
+    made = review(client)
+    assert made.status_code == 200 and made.json()["kind_label"] == "May review this horse's health documents"
+    assert reviews(db) is True
+    horse = db.horses.find_one({"id": "h_ace"}, {"_id": 0})
+    assert _run(db, lambda mdb: care_document_review.may_review(mdb, TRAINER, horse)) is True
+
+
+def test_review_needs_no_barn_owner_grant_and_a_second_trainer_gets_nothing(client, db, on):
+    from core import trainer_authority
+    client_of(client)
+    review(client)
+    assert db.horse_health_review_grants.count_documents({}) == 0
+    horse = db.horses.find_one({"id": "h_ace"}, {"_id": 0})
+    assert _run(db, lambda mdb: trainer_authority.may_review_directly(mdb, horse, "trainer_u")) is False
+
+
+def test_review_gives_no_authority_over_the_horse(client, db, on):
+    from core import trainer_authority
+    client_of(client)
+    review(client)
+    for kinds in ((trainer_authority.CARE_CHANGES,), (trainer_authority.CARE_CHANGES, trainer_authority.RECOMMEND)):
+        assert _run(db, lambda mdb: trainer_authority._granted(mdb, BARN, "trainer_t", kinds)) == set()
+
+
+def test_ending_the_link_ends_review_and_a_new_link_brings_nothing_back(client, db, on):
+    link = client_of(client)
+    review(client)
+    end_link(client, link)
+    assert reviews(db) is False
+    client_of(client)
+    assert reviews(db) is False                                             # the same two people, a different link
+    listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("owner_o")).json()["grants"]
+    assert [(g["active"], g["in_force"]) for g in listed] == [(True, False)]
+
+
+def test_giving_review_again_under_a_new_link_counts(client, db, on):
+    link = client_of(client)
+    first = review(client).json()
+    end_link(client, link)
+    client_of(client)
+    again = review(client)
+    assert again.status_code == 200 and again.json()["replayed"] is False and again.json()["id"] != first["id"]
+    assert reviews(db) is True
+    old = db.trainer_horse_grants.find_one({"id": first["id"]}, {"_id": 0})
+    assert (old["active"], old["lapsed"]) == (False, "review_no_longer_stands")
+
+
+def test_giving_review_twice_under_the_same_link_is_a_replay(client, db, on):
+    client_of(client)
+    first = review(client).json()
+    again = review(client)
+    assert again.json()["replayed"] is True and again.json()["id"] == first["id"] and reviews(db) is True
+
+
+def test_a_co_owner_who_is_not_the_client_cannot_give_review(client, db, on):
+    client_of(client)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"secondary_owner_ids": ["buyer_b"]}})
+    assert review(client, user="buyer_b").status_code == 422
+
+
+@pytest.mark.parametrize("stamp", ["moved_at", "ownership_transfer_last_at"])
+def test_a_move_or_sale_ends_review_even_once_it_is_undone(client, db, on, stamp):
+    client_of(client)
+    review(client)
+    later = (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat()
+    db.horses.update_one({"id": "h_ace"}, {"$set": {stamp: later}})          # the horse is back: only the stamp remains
+    assert reviews(db) is False
+
+
+def test_a_suspended_owners_review_keeps_running(client, db, on):
+    client_of(client)
+    review(client)
+    db.users.update_one({"id": "owner_o"}, {"$set": {"account_status": "suspended"}})
+    assert reviews(db) is True
+    listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("mgr_m")).json()["grants"]
+    assert [(g["active"], g["in_force"]) for g in listed] == [(True, True)]
+
+
+def test_an_ended_owners_review_ends_for_good(client, db, on):
+    client_of(client)
+    review(client)
+    db.users.update_one({"id": "owner_o"}, {"$set": {"disabled": True}})
+    assert reviews(db) is False
+    db.users.update_one({"id": "owner_o"}, {"$set": {"disabled": False}})
+    assert reviews(db) is False
+    assert rows(db)[0]["lapsed"] == "account_ended"
+
+
+def test_a_sold_horse_stops_review_with_its_owner(client, db, on):
+    client_of(client)
+    review(client)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "buyer_b"}})
+    assert reviews(db) is False
+
+
+def test_review_is_revoked_like_any_grant(client, db, on):
+    client_of(client)
+    made = review(client).json()
+    assert client.post(f"{ROOT}/grants/{made['id']}/revoke", headers=h("owner_o")).status_code == 200
+    assert reviews(db) is False
+
+
+def test_review_counts_for_nothing_with_the_switch_off(client, db, on, monkeypatch):
+    client_of(client)
+    review(client)
+    monkeypatch.delenv("FACILITY_FEATURES")
+    assert reviews(db) is False

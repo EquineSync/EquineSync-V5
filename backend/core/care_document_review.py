@@ -104,7 +104,8 @@ async def may_review(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> b
         return False
     if await grants._own_right(db, user, horse) or await grants._acts(db, user, horse):
         return False
-    if role in BY_ENROLMENT and await trainer_authority.is_enrolled(db, barn_id, user.get("id"), horse.get("id")):
+    if role in BY_ENROLMENT and (await trainer_authority.is_enrolled(db, barn_id, user.get("id"), horse.get("id"))
+                                 or await trainer_authority.may_review_directly(db, horse, user.get("id"))):
         return True
     if role in BY_DELEGATION and not await delegation.stands(db, barn_id, user.get("id")):
         return False

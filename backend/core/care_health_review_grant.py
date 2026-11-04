@@ -92,17 +92,25 @@ async def end_for_account(db, user_id: str) -> None:
                                       "$push": {"history": {"ended": GRANTER_ENDED, "at": stamp}}})
 
 
+def changed_since(horse: Mapping[str, Any], set_at: Any) -> Optional[str]:
+    """A move or an ownership change at or after ``set_at``. Stamped on the horse by every move and every ownership
+    write, and still there after either is undone."""
+    when = _when(set_at)
+    for field, reason in (("moved_at", MOVED), ("ownership_transfer_last_at", OWNER_CHANGED)):
+        changed = _when(horse.get(field))
+        if changed and (when is None or changed >= when):
+            return reason
+    return None
+
+
 async def _lapse(db, horse: Mapping[str, Any], row: Mapping[str, Any]) -> Optional[str]:
     """Why a standing grant no longer counts, or None."""
     from core.account_memberships import MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user
     if row.get("ended"):
         return row["ended"].get("reason")
-    set_at = _when(row.get("set_at"))
-    # Stamped on the horse by every move and every ownership write, and still there after either is undone.
-    for field, reason in (("moved_at", MOVED), ("ownership_transfer_last_at", OWNER_CHANGED)):
-        changed = _when(horse.get(field))
-        if changed and (set_at is None or changed >= set_at):
-            return reason
+    changed = changed_since(horse, row.get("set_at"))
+    if changed:
+        return changed
     granter = await db.users.find_one({"id": row.get("set_by_user_id")}, PRINCIPAL_STATUS_PROJECTION)
     if not granter or membership_status_for_user(granter) == MEMBERSHIP_STATUS_ENDED:
         await _record_end(db, row)
