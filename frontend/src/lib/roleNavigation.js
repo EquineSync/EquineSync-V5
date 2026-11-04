@@ -159,6 +159,7 @@ export const BARN_OWNER_NAVIGATION = [
       item("/inventory", "Inventory", "clipboard"),
       item("/equipment", "Equipment", "facility"),
       item("/reports", "Reports", "reports"),
+      item("/forms-signatures", "Documents", "documents"),
       item("/messaging", "Messages", "messages"),
       item("/community-help", "Community Help", "clipboard"),
       item("/ai-automation", "AI Drafts", "sparkles"),

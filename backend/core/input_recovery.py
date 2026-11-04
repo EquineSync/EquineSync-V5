@@ -133,7 +133,7 @@ _MODULES = {'arena-schedule': {'fields': ['arena_name',
                                 'notes'],
                      'write_permission': 'health:write'},
  'forms-signatures': {'fields': ['form_name', 'recipient_name', 'status', 'signature_provider', 'signed_at'],
-                      'write_permission': 'communication:write'},
+                      'write_permission': 'document_forms:write'},
  'handoff-reports': {'fields': ['shift_date',
                                 'outgoing_staff',
                                 'incoming_staff',
@@ -527,7 +527,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
     elif adapter in {"quick_add_lesson", "quick_add_training"}:
         require_permission(user, "training:write")
     elif adapter in {"quick_add_document_template", "quick_add_document_request"}:
-        if role not in {"admin", "barn_manager"}:
+        if role not in barn_scope.BARN_MANAGEMENT_ROLES:   # routes.document_signatures.DOCUMENT_MANAGER_ROLES
             fail(403, "recovery_denied", "This recovery context is unavailable.")
     elif adapter == "quick_add_owner":
         barn_scope.require_barn_management(user)
