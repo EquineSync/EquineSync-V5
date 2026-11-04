@@ -576,14 +576,16 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
         elif opened is not None:
             opened["broken"] = True   # a weather hold or replanning: whether they came in is not recorded
             opened["seen"] = at
+            if ids is not None:
+                opened["later_ids"].append(ids)   # a hold can name a horse that joined while out
     if opened is not None:
         current = record.get("data") or {}
         every = (opened["ids"], *opened["later_ids"])
 
         def with_block(groups):
-            """Moves with no horses on them: the block may still say who, and the gap stays on record."""
+            """The block's own list can name horses its moves don't, and a gap in the moves stays on record."""
             on_block = _turnout_ids(record.get("horse_ids"))
-            return (*groups, on_block) if on_block is not None and any(ids is None for ids in groups) else groups
+            return groups if on_block is None else (*groups, on_block)
         if record.get("archived_at"):
             # Archiving writes no move: the block ended with nothing saying they came in.
             ended = _parse_instant(record.get("archived_at"), timezone.utc)
@@ -598,7 +600,7 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
                 if now_ids:
                     emit("unknown", opened["latest"], None, now_ids, True)
                 others = [None if ids is None else sorted(set(ids) - set(now_ids or [])) for ids in every]
-                emit_unknown(opened["latest"], None, *others, open_=True, seen=opened["seen"])
+                emit_unknown(opened["latest"], None, *others, *([] if now_ids is not None else [None]), open_=True, seen=opened["seen"])
             else:
                 both = sorted(set(out_ids) & set(now_ids))
                 if both:
