@@ -798,7 +798,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await db.horse_transfers.insert_one(transfer)
         horse_updates = {"transfer_state": status, "pending_owner_id": to_owner_id, "updated_at": now}
         if status == "completed":
-            horse_updates.update({"owner_id": to_owner_id, "pending_owner_id": None})
+            horse_updates.update({"owner_id": to_owner_id, "pending_owner_id": None, "ownership_transfer_last_id": transfer["id"],
+                                  "ownership_transfer_last_at": now})
         await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), {"$set": horse_updates})
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,

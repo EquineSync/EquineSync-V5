@@ -83,7 +83,7 @@ test("a grant refused as out of date shows its message and reloads", async () =>
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
 });
 
-test.each([["moved", "the horse moved"], ["owner_changed", "owner changed"], ["granter_ended", "account"]])("a grant that ended reads as ended: %s", async (lapsed, words) => {
+test.each([["moved", "the horse moved"], ["owner_changed", "owner changed"], ["granter_ended", "account"], ["granter_cannot_act", "no longer act"]])("a grant that ended reads as ended: %s", async (lapsed, words) => {
   api.get.mockResolvedValue({ data: { ...OFF, lapsed, version: 3 } });
   render(<HealthReviewGrantToggle horseId="h1" />);
   expect(await screen.findByTestId("health-review-grant-ended")).toHaveTextContent(words);

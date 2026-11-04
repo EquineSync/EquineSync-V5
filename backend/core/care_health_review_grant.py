@@ -4,13 +4,14 @@ Behind ``CARE_DOCUMENT_REVIEW_ENABLED`` with the review lane. One row per barn a
 closed by default: no row means not granted. No existing grant fits: the turnout authority is open by default, the trainer
 grants name one trainer, and a ledger grant shows the whole ledger and can be issued by staff.
 
-* Only the horse's owner side sets it, never a minor's own account (their guardian acts) and never a paying-account link
-  (founder C27, "Owners only"). Every change keeps who and when in its history and is audited. It names no person: who it
+* Only the horse's owner side sets it, never a known minor (their guardian acts; founder C26, "Known minors only") and
+  never a paying-account link (founder C27, "Owners only"). Every change keeps who and when in its history and is audited. It names no person: who it
   reaches is decided when it is read.
 * A grant counts only while the horse is in the barn it was given in and has not moved or changed hands since it was
   given. Either ends it for good: a horse that comes back, or a sale that is undone, needs a new grant. It also stops
-  counting when its granter no longer speaks for the horse, and when their account ends; a suspended account's grant keeps
-  running (founder, 25 Oct 2026, owner horse grants). The check is made on every read, so nothing has to be cleaned up.
+  counting when its granter could no longer give it, and when their account ends; a suspended owner's grant keeps running
+  (founder, 25 Oct 2026, owner horse grants). A guardian acts only through a link that stands, and a suspended guardian's
+  does not, so theirs stops until they are reinstated. The check is made on every read, so nothing has to be cleaned up.
 * Withdrawing is never refused as out of date and takes effect at once. For someone with the barn_owner role it is the
   owner's only control: FD-27 removal does not reach that role.
 
@@ -25,7 +26,7 @@ from typing import Any, Dict, Mapping, Optional
 from fastapi import HTTPException
 
 COLLECTION = "horse_health_review_grants"
-MOVED, OWNER_CHANGED, GRANTER_ENDED = "moved", "owner_changed", "granter_ended"
+MOVED, OWNER_CHANGED, GRANTER_ENDED, GRANTER_CANNOT_ACT = "moved", "owner_changed", "granter_ended", "granter_cannot_act"
 INDEX = "health_review_grant_horse"
 
 
@@ -46,7 +47,7 @@ async def _row(db, horse: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 async def _stands(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> bool:
-    """Speaks for the horse, and not only through a paying-account link on an adult's owner record."""
+    """On the owner side in their own right or as a guardian: not only through a paying-account link on an adult's record."""
     from core import care_item_instructions as ci
     from core import leasee_grants
     who, record = dict(user), dict(horse)
@@ -54,6 +55,12 @@ async def _stands(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id
     if basis == ci.OWNER_SIDE_RECORD:
         return await leasee_grants._on_owner_record(db, who.get("id"), record) or await ci.guardian_of_minor_owner(db, who, record, barn_id)
     return basis is not None
+
+
+async def _may_act(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> bool:
+    """The rule for giving or withdrawing a grant, and for a grant to go on counting. An adult whose age is not recorded acts."""
+    from core import leasee_grants
+    return await _stands(db, user, horse, barn_id) and not await leasee_grants._known_minor(db, user.get("id"), barn_id)
 
 
 async def _lapse(db, horse: Mapping[str, Any], row: Mapping[str, Any]) -> Optional[str]:
@@ -68,8 +75,8 @@ async def _lapse(db, horse: Mapping[str, Any], row: Mapping[str, Any]) -> Option
     granter = await db.users.find_one({"id": row.get("set_by_user_id")}, PRINCIPAL_STATUS_PROJECTION)
     if not granter or membership_status_for_user(granter) == MEMBERSHIP_STATUS_ENDED:
         return GRANTER_ENDED
-    if not await _stands(db, granter, horse, horse.get("barn_id")):
-        return OWNER_CHANGED
+    if not await _may_act(db, granter, horse, horse.get("barn_id")):
+        return GRANTER_CANNOT_ACT
     return None
 
 
@@ -86,50 +93,35 @@ async def _horse(db, barn_id: str, horse_id: str) -> Dict[str, Any]:
     return horse
 
 
-async def _owner_side_or_fenced(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> bool:
-    """Whether this person speaks for the horse. Someone the owner removed gets the answer of any other horse (FD-27)."""
-    from core import care_item_instructions as ci
+async def _refuse_the_removed(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> None:
+    """Someone the owner removed gets the answer of any other horse (FD-27). A paying-account link is no exemption."""
     from core.horse_scope import REMOVED_FIELD
-    speaks = await ci.speaks_for_horse(db, dict(user), dict(horse), barn_id)
-    if not speaks and user.get("id") in (horse.get(REMOVED_FIELD) or []):
+    if user.get("id") in (horse.get(REMOVED_FIELD) or []) and not await _stands(db, user, horse, barn_id):
         raise HTTPException(404, "Horse not found")
-    return speaks
-
-
-async def _require_setter(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> None:
-    from core import trainer_authority
-    await trainer_authority._acting_owner_side(db, dict(user), dict(horse), barn_id)
-    if not await _stands(db, user, horse, barn_id):
-        raise HTTPException(403, "Only the horse's owner or guardian can do this.")
-
-
-async def _may_set(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> bool:
-    try:
-        await _require_setter(db, user, horse, barn_id)
-    except HTTPException:
-        return False
-    return True
 
 
 async def view(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:
     """For the horse's owner side and barn management."""
     from core import barn_scope
+    from core import care_item_instructions as ci
     horse = await _horse(db, barn_id, horse_id)
-    if not await _owner_side_or_fenced(db, user, horse, barn_id) and not barn_scope.is_barn_management(dict(user)):
+    await _refuse_the_removed(db, user, horse, barn_id)
+    if not (await ci.speaks_for_horse(db, dict(user), horse, barn_id) or barn_scope.is_barn_management(dict(user))):
         raise HTTPException(403, "Only the horse's owner or barn management sees this.")
     row = await _row(db, horse) or {}
     standing = row.get("granted") is True
     lapsed = await _lapse(db, horse, row) if standing else None
     return {"horse_id": horse["id"], "granted": standing and lapsed is None, "lapsed": lapsed, "version": row.get("version", 0),
-            "set_at": row.get("set_at"), "can_set": await _may_set(db, user, horse, barn_id)}
+            "set_at": row.get("set_at"), "can_set": await _may_act(db, user, horse, barn_id)}
 
 
 async def set_grant(db, user: Mapping[str, Any], barn_id: str, horse_id: str, body: Mapping[str, Any]) -> Dict[str, Any]:
     from pymongo import ReturnDocument
     from pymongo.errors import DuplicateKeyError
     horse = await _horse(db, barn_id, horse_id)
-    await _owner_side_or_fenced(db, user, horse, barn_id)
-    await _require_setter(db, user, horse, barn_id)
+    await _refuse_the_removed(db, user, horse, barn_id)
+    if not await _may_act(db, user, horse, barn_id):
+        raise HTTPException(403, "Only the horse's owner or guardian can do this.")
     granted = body.get("granted")
     if not isinstance(granted, bool):
         raise HTTPException(422, "granted is true or false.")

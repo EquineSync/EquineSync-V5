@@ -352,6 +352,25 @@ def test_care_added_during_acceptance_is_not_left_out(monkeypatch):
     _run(check, monkeypatch)
 
 
+def test_the_completed_transfer_note_stamps_the_change_of_hands(monkeypatch):
+    from routes import horses as horse_routes
+
+    async def check(as_user, db):
+        async def current():
+            return dict(USERS["mgr-a"])
+        app = FastAPI()
+        app.include_router(horse_routes.build_router(db=db, get_current_user=current, list_collection=None,
+                                                     clean=lambda row: {k: v for k, v in row.items() if k != "_id"},
+                                                     new_id=lambda: uuid4().hex), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            done = await c.post("/api/horses/h-1/transfer", json={"to_owner_id": "sam", "reason": "Sold",
+                                                                  "transfer_status": "completed"})
+            assert done.status_code == 200, done.text
+        horse = await db.horses.find_one({"id": "h-1"})
+        assert horse["owner_id"] == "sam" and horse["ownership_transfer_last_at"]
+    _run(check, monkeypatch, staged=False)
+
+
 def test_management_cannot_complete_ownership_around_the_stages(monkeypatch):
     """The live POST /horses/{id}/transfer note may not change the owner while
     staged transfers are on, and capabilities says which way it is."""

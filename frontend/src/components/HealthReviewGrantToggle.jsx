@@ -11,6 +11,7 @@ const ENDED = {
   moved: "This ended when the horse moved. Turn it on to allow it here.",
   owner_changed: "This ended when the horse's owner changed. Turn it on to allow it.",
   granter_ended: "This ended when the account that gave it closed. Turn it on to allow it.",
+  granter_cannot_act: "This stopped because the person who gave it can no longer act for this horse. Turn it on to allow it.",
 };
 const message = (e, fallback) => {
   const detail = e?.response?.data?.detail;

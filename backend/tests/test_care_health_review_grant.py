@@ -111,11 +111,51 @@ def test_someone_on_the_owner_record_sets_it(db):
     assert in_force(db) is True
 
 
-def test_a_minors_own_account_never_sets_it(db, monkeypatch):
-    from core import minor_communication
-    async def is_minor(*_a, **_k):
-        return [{"user_id": "o1"}]
-    monkeypatch.setattr(minor_communication, "resolve_minor_recipients", is_minor)
+def test_a_paying_link_who_is_also_a_minors_guardian_acts_as_the_guardian(db, monkeypatch):
+    from core import care_item_instructions as ci
+    db.owners.insert_one({"id": "rec1", "barn_id": BARN, "user_id": "adult", "account_user_id": "o2"})
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec1"}})
+
+    async def guardian(_db, user, *_a, **_k):
+        return user.get("id") == "o2"
+    monkeypatch.setattr(ci, "guardian_of_minor_owner", guardian)
+    assert give(db, OTHER).status_code == 200
+
+
+def test_a_paying_link_is_no_way_past_the_fence(db):
+    db.owners.insert_one({"id": "rec1", "barn_id": BARN, "user_id": "adult", "account_user_id": "o2"})
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec1", "removed_custodian_user_ids": ["m2", "o2"]}})
+
+    async def steps(as_, _db):
+        return (await as_(OTHER, "get")).status_code
+    assert run(db, steps) == 404
+    assert give(db, OTHER).status_code == 404
+
+
+def test_an_adult_whose_age_is_not_recorded_acts_and_can_always_withdraw(db):
+    give(db)
+    db.riders.insert_one({"id": "r1", "barn_id": BARN, "user_id": "o1"})   # an owner who takes lessons
+    assert in_force(db) is True
+
+    async def steps(as_, _db):
+        return (await as_(OWNER, "get")).json()
+    assert run(db, steps)["can_set"] is True
+    assert give(db, version=1, granted=False).status_code == 200
+    assert in_force(db) is False
+
+
+def test_a_grant_stops_counting_when_its_granter_is_recorded_as_a_minor(db):
+    give(db)
+    db.users.update_one({"id": "o1"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    assert in_force(db) is False
+
+    async def steps(as_, _db):
+        return (await as_(MANAGER, "get")).json()
+    assert run(db, steps)["lapsed"] == "granter_cannot_act"
+
+
+def test_a_minors_own_account_never_sets_it(db):
+    db.users.update_one({"id": "o1"}, {"$set": {"minor_status": "minor_13_to_17"}})
     assert give(db).status_code == 403
     assert db.horse_health_review_grants.count_documents({}) == 0
 
@@ -227,7 +267,7 @@ def test_a_sale_ends_it_and_the_new_owner_decides(db):
     async def steps(as_, _db):
         return (await as_(OTHER, "get")).json()
     seen = run(db, steps)
-    assert seen["lapsed"] == "owner_changed" and seen["can_set"] is True
+    assert seen["lapsed"] == "granter_cannot_act" and seen["can_set"] is True   # the seller, with no stamp on the horse
     assert give(db, OWNER, version=1).status_code == 403   # the seller no longer decides
     assert give(db, OTHER, version=1).status_code == 200
     assert in_force(db) is True
