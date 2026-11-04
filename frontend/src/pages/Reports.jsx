@@ -5,6 +5,7 @@ import { BrandLoader } from "../components/BrandLoader";
 import { Sparkles, Send, Clock, TrendingUp, CheckCircle2, Mail, AlertTriangle, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import ReportFamilyDownloads from "../components/ReportFamilyDownloads";
+import BarnMetrics from "../components/BarnMetrics";
 
 export default function Reports() {
   const [health, setHealth] = useState(null);
@@ -61,6 +62,7 @@ export default function Reports() {
       />
 
       <ReportFamilyDownloads />
+      <BarnMetrics />
       {loading && !health ? (
         <BrandLoader label="Loading metrics…" />
       ) : !health ? null : (

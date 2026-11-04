@@ -193,6 +193,20 @@ def describe(contract: MetricContract) -> Dict[str, Any]:
     }
 
 
+def _keyed(cells: Dict[str, Any]) -> list:
+    """The ids a series is keyed by. An empty scope is one cell, not a map."""
+    return [] if "value" in cells else sorted(cells)
+
+
+async def _names(db, collection: str, field: str, ids: list, scope: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """Names for the screen, beside the series and never in them. An id with no row is left out, so the reader is told
+    it can't be named rather than shown an id."""
+    if not ids:
+        return {}
+    rows = await db[collection].find({"id": {"$in": ids}, **(scope or {})}, {"_id": 0, "id": 1, field: 1}).to_list(len(ids))
+    return {row["id"]: row.get(field) or "" for row in rows}
+
+
 # ---------------------------------------------------------------- metrics
 
 STEP_STATUSES = ("complete", "in_progress", "skipped", "pending")
@@ -257,7 +271,8 @@ async def barn_setup_progress(db, barn_id: str, step_ids, *, as_of: Optional[dat
 async def _serve_barn_setup_progress(db, user):
     from core.tenancy import resolve_barn_id
     from routes.onboarding import ONBOARDING_STEPS
-    return await barn_setup_progress(db, resolve_barn_id(user), [s["id"] for s in ONBOARDING_STEPS])
+    result = await barn_setup_progress(db, resolve_barn_id(user), [s["id"] for s in ONBOARDING_STEPS])
+    return {**result, "step_labels": {s["id"]: s["label"] for s in ONBOARDING_STEPS}}
 
 
 SETUP_PROGRESS = register(MetricContract(
@@ -419,7 +434,8 @@ async def trainer_coaching_time(db, barn_id: str, *, as_of: Optional[datetime] =
 
 async def _serve_trainer_coaching_time(db, user):
     from core.tenancy import resolve_barn_id
-    return await trainer_coaching_time(db, resolve_barn_id(user))
+    result = await trainer_coaching_time(db, resolve_barn_id(user))
+    return {**result, "names": await _names(db, "users", "full_name", _keyed(result["booked_lesson_minutes"]))}
 
 
 def _report_metrics_on() -> bool:
@@ -653,7 +669,9 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
 
 async def _serve_turnout_intervals(db, user):
     from core.tenancy import resolve_barn_id
-    return await turnout_intervals(db, resolve_barn_id(user))
+    barn_id = resolve_barn_id(user)
+    result = await turnout_intervals(db, barn_id)
+    return {**result, "names": await _names(db, "horses", "name", _keyed(result["turnout_minutes"]), {"barn_id": barn_id})}
 
 
 def _turnout_metric_on() -> bool:
