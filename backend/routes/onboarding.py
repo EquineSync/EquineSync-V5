@@ -989,6 +989,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 if legacy.get(field) not in (None, "", [], {}): combined[field] = legacy[field]
         data = {"id": barn_id, **_BARN_PROFILE_DEFAULTS}
         data.update({field: combined[field] for field in BARN_PROFILE_FIELDS if field in combined})
+        data["timezone_stored"] = bool(combined.get("timezone"))  # the form may suggest a zone only when none was ever saved
         return current, data
 
     async def barn_source(user):

@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Field, Select } from "./FormPrimitives";
 import useOperationalRecovery from "../../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
+import { browserZone, zoneOptions } from "../../lib/barnZones";
 
 const FACILITY_TYPES = [
   { v: "private",  l: "Private" },
@@ -34,7 +35,9 @@ const BarnStep = ({ onAnyChange }) => {
     try {
       const { data } = await api.get("/onboarding/sources/barn", requestConfig);
       if (!current()) return;
-      baseline.current = rawProfile(data.data); setBarn(baseline.current); setBaseVersion(data.source_version);
+      baseline.current = rawProfile(data.data); setBaseVersion(data.source_version);
+      // Only a barn the server says has no zone is preselected: a stored New York may be a real choice, and whoever opens this may be travelling.
+      setBarn(data.data.timezone_stored === false ? { ...baseline.current, timezone: browserZone() || baseline.current.timezone } : baseline.current);
     } catch { if (current()) editor.setError("The facility profile could not be loaded. Reopen this form to try again."); }
   // The captured request identity is stable for this mounted editor.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -60,7 +63,7 @@ const BarnStep = ({ onAnyChange }) => {
         <Field label="Barn name" value={barn.name} onChange={(v) => update({ name: v })} placeholder="Barn name" testid="barn-name" />
         <Select label="Facility type" value={barn.facility_type} onChange={(v) => update({ facility_type: v })} options={FACILITY_TYPES} testid="barn-type" />
         <Field label="Address" value={barn.address} onChange={(v) => update({ address: v })} placeholder="Barn address" testid="barn-address" />
-        <Field label="Timezone" value={barn.timezone} onChange={(v) => update({ timezone: v })} placeholder="America/New_York" testid="barn-tz" />
+        <Select label="Timezone" value={barn.timezone} onChange={(v) => update({ timezone: v })} options={zoneOptions(barn.timezone).map((z) => ({ v: z, l: z }))} testid="barn-tz" />
         <Field label="Contact email" type="email" value={barn.contact_email} onChange={(v) => update({ contact_email: v })} placeholder="contact@your-domain.com" testid="barn-email" />
         <Field label="Contact phone" value={barn.contact_phone} onChange={(v) => update({ contact_phone: v })} placeholder="Phone number" testid="barn-phone" />
         <Field label="Logo URL" value={barn.logo_url} onChange={(v) => update({ logo_url: v })} placeholder="https://…" testid="barn-logo" />

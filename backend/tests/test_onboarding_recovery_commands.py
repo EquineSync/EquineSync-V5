@@ -148,6 +148,20 @@ def test_barn_and_share_cas_preserve_unrelated_fields_and_reject_stale_source(_r
 
 
 @pytest.mark.requires_mongo
+def test_the_source_says_whether_a_zone_was_ever_saved(_require_mongo, monkeypatch):
+    async def check(db):
+        user = actor(); app = setup_app(db, user)
+        await db.barns.insert_one({"id": user["barn_id"], "profile_in_barns": True, "name": "Original"})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            bare = (await client.get("/onboarding/sources/barn")).json()["data"]
+            assert (bare["timezone"], bare["timezone_stored"]) == ("America/New_York", False)     # the default, which is not a choice
+            await db.barns.update_one({"id": user["barn_id"]}, {"$set": {"timezone": "America/New_York"}})
+            saved = (await client.get("/onboarding/sources/barn")).json()["data"]
+            assert (saved["timezone"], saved["timezone_stored"]) == ("America/New_York", True)
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
 def test_source_changed_after_preflight_is_held_without_overwrite(_require_mongo, monkeypatch):
     async def check(db):
         user = actor(); app = setup_app(db, user)
