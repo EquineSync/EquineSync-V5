@@ -287,7 +287,9 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
             writers.append(path.relative_to(BACKEND).as_posix())
     assert sorted(writers) == ["core/care_capability_matrix.py", "core/care_instruction_reviews.py",
                                "core/care_ledger_turnout.py", "core/care_notice_configuration.py",
-                               "core/care_rehab_limits.py", "routes/care.py",
+                               "core/care_rehab_limits.py",
+                               "core/horse_merge_registry.py",   # a name in a list of collections writes nothing
+                               "routes/care.py",
                                "routes/care_instruction_reviews.py", "routes/care_lifecycle.py",
                                "routes/horse_ledger.py", "task_engine.py"]
     for path in ("routes/care.py", "task_engine.py"):   # completion only asks; it never writes a need
