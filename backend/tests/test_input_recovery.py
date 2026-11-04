@@ -597,3 +597,15 @@ def test_an_owner_can_discard_their_private_copy_after_the_output_was_removed():
     assert c.get(route).status_code == 404
     discarded = c.delete(route, params={"expected_revision": 0})
     assert discarded.status_code == 200 and discarded.json()["discarded"], discarded.text
+
+
+@pytest.mark.parametrize("field,value", [("primary_owner_id", "owner"), ("owner_user_id", "owner"),
+                                         ("secondary_owner_ids", ["owner"]), ("owner_user_ids", ["owner"])])
+def test_a_co_owner_recovers_their_owner_request_draft(field, value):
+    c, db, _ = client(user={"id": "owner", "barn_id": "barn", "role": "horse_owner"})
+    db.horses.rows.append({"id": "horse", "barn_id": "barn", "owner_id": "someone-else", field: value})
+    opened = open_draft(c, "owner_request", subject_id="horse")
+    assert put(c, opened, encrypted(opened, {"request_type": "question", "preferred_contact": "app", "message": "Private"})).status_code == 200
+    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 200
+    db.horses.rows[0].pop(field)
+    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 404

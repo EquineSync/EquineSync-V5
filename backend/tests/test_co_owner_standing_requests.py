@@ -1,0 +1,138 @@
+"""Co-owners hold the owner's standing on the ledger and on owner requests (founder C91, C97), and a minor still does not
+write alone (C103). Reads use ``is_owner_of``; a write goes through ``may_write_as_owner``. What a co-owner must not get is
+tested beside what they must: another horse's requests, a lessee's, and anything through a trainer or rider field.
+
+Real app and MongoDB.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core.ai_horse_week import _owned
+from core.auth import create_token
+
+BARN = "barn_csr"
+FIELDS = ("owner_id", "primary_owner_id", "owner_user_id", "secondary_owner_ids", "owner_user_ids")
+LIST_FIELDS = ("secondary_owner_ids", "owner_user_ids")
+ROLES = {"first": "horse_owner", "member": "horse_owner", "outsider": "horse_owner", "tenant": "horse_owner",
+         "teen": "rider", "mum": "parent", "mgr": "barn_manager"}
+LINK = {"student_profile_id": "sp_csr", "barn_id": BARN, "status": "active", "authority_scopes": ["COMMUNICATION"]}
+
+
+def h(uid):
+    return {"Authorization": f"Bearer {create_token(uid, ROLES[uid], BARN)}"}
+
+
+def named(field, uid):
+    return {field: [uid] if field in LIST_FIELDS else uid}
+
+
+def horse(hid, field="secondary_owner_ids", uid="member", **extra):
+    first = {} if field == "owner_id" else {"owner_id": "first"}
+    return {"id": hid, "barn_id": BARN, "name": hid.title(), "status": "active", **first, **named(field, uid), **extra}
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    d = isolated_app_database
+    d.barns.insert_one({"id": BARN, "name": "Requests", "status": "active"})
+    for uid, role in ROLES.items():
+        d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": role, "barn_id": BARN,
+                            "email_verified": True, "account_status": "active", "role_status": "active",
+                            **({"minor_status": "minor_13_to_17", "student_profile_id": "sp_csr"} if uid == "teen"
+                               else {"minor_status": "adult"})})
+    d.student_profiles.insert_one({"id": "sp_csr", "barn_id": BARN, "minor_status": "minor_13_to_17", "linked_user_id": "teen"})
+    d.guardian_links.insert_one({"id": "gl_csr", "guardian_user_id": "mum", **LINK})
+    return d
+
+
+def lease(db, hid, uid="tenant"):
+    ends = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    db.horse_access_grants.insert_one({"id": f"lease_{hid}", "barn_id": BARN, "horse_id": hid, "grant_type": "lessee",
+                                       "grantee_user_id": uid, "status": "active", "scope": ["read", "request"], "ends_at": ends})
+    db.horses.update_one({"id": hid}, {"$set": {"lessee_user_ids": [uid]}})
+
+
+def ask(client, hid, uid, message="Could the vet look at this"):
+    return client.post(f"/api/horse-ledger/{hid}/owner-service-requests", headers=h(uid),
+                       json={"request_type": "question", "message": message})
+
+
+def requests_seen(client, hid, uid):
+    r = client.get(f"/api/horse-ledger/{hid}/owner-service-requests", headers=h(uid))
+    assert r.status_code == 200, r.text
+    return sorted(row["message"] for row in r.json()["items"])
+
+
+@pytest.mark.parametrize("field", FIELDS)
+def test_the_owner_named_in_each_field_reads_the_ledger_and_its_requests(client, db, field):
+    db.horses.insert_one(horse("h_each", field))
+    assert client.get("/api/horse-ledger/h_each", headers=h("member")).status_code == 200
+    assert client.get("/api/horse-ledger/h_each/care-plan-changes", headers=h("member")).status_code == 200
+    assert client.get("/api/horse-ledger/h_each/owner-summary", headers=h("member")).status_code == 200
+    assert requests_seen(client, "h_each", "member") == []
+
+
+@pytest.mark.parametrize("field", ("trainer_id", "trainer_user_id", "rider_id", "guardian_user_id"))
+def test_a_name_on_another_field_opens_nothing(client, db, field):
+    db.horses.insert_one(horse("h_other", "owner_id", "first", **{field: "outsider"}))
+    for path in ("", "/care-plan-changes", "/owner-summary", "/owner-service-requests"):
+        assert client.get(f"/api/horse-ledger/h_other{path}", headers=h("outsider")).status_code == 404, path
+    assert ask(client, "h_other", "outsider").status_code == 404
+
+
+@pytest.mark.parametrize("field", FIELDS[1:])
+def test_co_owners_see_each_others_requests_and_only_on_this_horse(client, db, field):
+    db.horses.insert_many([horse("h_shared", field), horse("h_elsewhere", "owner_id", "first")])
+    assert ask(client, "h_shared", "first", "From the first owner").status_code == 200
+    assert ask(client, "h_shared", "member", "From the co-owner").status_code == 200
+    assert ask(client, "h_elsewhere", "first", "About another horse").status_code == 200
+    both = ["From the co-owner", "From the first owner"]
+    assert requests_seen(client, "h_shared", "member") == both and requests_seen(client, "h_shared", "first") == both
+    summary = client.get("/api/horse-ledger/h_shared/owner-summary", headers=h("member")).json()
+    assert sorted(r["message"] for r in summary["recent_owner_requests"]) == both
+    assert summary["care_status"] == "follow_up_available"
+
+
+def test_a_co_owner_sees_the_request_of_whoever_asked_with_their_id(client, db):
+    db.horses.insert_one(horse("h_who"))
+    ask(client, "h_who", "first", "Named")
+    row = client.get("/api/horse-ledger/h_who/owner-service-requests", headers=h("member")).json()["items"][0]
+    assert row["owner_user_id"] == "first"
+
+
+def test_a_lessee_sees_their_own_requests_and_owners_do_not_gain_theirs(client, db):
+    db.horses.insert_one(horse("h_leased"))
+    lease(db, "h_leased")
+    assert ask(client, "h_leased", "tenant", "From the lessee").status_code == 200
+    assert ask(client, "h_leased", "first", "From the owner").status_code == 200
+    assert requests_seen(client, "h_leased", "tenant") == ["From the lessee"]
+    assert requests_seen(client, "h_leased", "member") == ["From the owner"]
+
+
+def test_a_minor_co_owner_reads_and_does_not_write_alone(client, db):
+    db.horses.insert_one(horse("h_teen", "owner_user_ids", "teen"))
+    assert ask(client, "h_teen", "first", "From the adult").status_code == 200
+    assert client.get("/api/horse-ledger/h_teen", headers=h("teen")).status_code == 200
+    assert requests_seen(client, "h_teen", "teen") == ["From the adult"]
+    r = ask(client, "h_teen", "teen", "On my own")
+    assert r.status_code == 403, r.text
+    assert requests_seen(client, "h_teen", "first") == ["From the adult"]
+
+
+def test_a_verified_guardian_asks_for_a_minor_co_owner_and_the_owners_see_it(client, db):
+    db.horses.insert_one(horse("h_ward", "secondary_owner_ids", "teen"))
+    assert ask(client, "h_ward", "mum", "For my daughter").status_code == 200
+    assert requests_seen(client, "h_ward", "first") == ["For my daughter"]
+    assert ask(client, "h_ward", "first", "From the adult").status_code == 200
+    assert requests_seen(client, "h_ward", "mum") == ["For my daughter", "From the adult"]
+
+
+@pytest.mark.parametrize("field", FIELDS)
+def test_the_horse_week_reads_for_the_owner_named_in_each_field(db, field):
+    db.horses.insert_one(horse("h_week", field))
+    reader = {"id": "member", "role": "horse_owner", "barn_id": BARN}
+    assert db.horses.count_documents(_owned(reader, "h_week")) == 1
+    assert db.horses.count_documents(_owned({**reader, "id": "outsider"}, "h_week")) == 0

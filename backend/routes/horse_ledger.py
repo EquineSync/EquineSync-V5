@@ -613,11 +613,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # provider reads through /horses/{id}/ledger-view and its grant.
         owner_view = False
         if not barn_scope.is_barn_staff(user):
-            primary = horse.get("primary_owner_id") or horse.get("owner_id")
-            secondary = horse.get("secondary_owner_ids") or []
-            uid = user.get("id")
             if not _rider_owner(user, horse) and ((user.get("role") or "").strip().lower() not in ("horse_owner", "parent")
-                                                  or (uid != primary and uid not in secondary)):
+                                                  or not fd08.is_owner_of(user, horse)):
                 raise HTTPException(404, "Horse not found")
             owner_view = True
 
@@ -985,14 +982,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     def _owner_of(user, horse) -> bool:
         """FD-2026-09-09-28: the horse's owner reads everything about the
         horse, including history, daily checks, and alerts."""
-        uid = user.get("id")
         if _rider_owner(user, horse):
             return True
-        if not uid or (user.get("role") or "").strip().lower() != "horse_owner":
-            return False
-        if horse.get("primary_owner_id") == uid or horse.get("owner_id") == uid:
-            return True
-        return uid in (horse.get("secondary_owner_ids") or [])
+        return (user.get("role") or "").strip().lower() == "horse_owner" and fd08.is_owner_of(user, horse)
 
     async def _owner_side_reader(user, horse) -> Optional[str]:
         """Founder, 31 Oct 2026 15:21Z: the owner side reads every care item on the horse.
@@ -2591,29 +2583,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """A rider who owns this horse stands as its owner; riding or leasing it doesn't make them one."""
         return (user.get("role") or "").strip().lower() == "rider" and fd08.is_owner_of(user, horse)
 
-    def _is_horse_owner_for(user, horse) -> bool:
-        """Owner if `user.id` matches `horses.primary_owner_id` (the
-        locked Care Ledger field name from 1-A), `horses.owner_id`
-        (legacy alias still in use across older docs), or appears in
-        `horses.secondary_owner_ids`. Round-1 fix: 1-E originally
-        only checked `owner_id` which caused 404s for every horse
-        whose owner is recorded under `primary_owner_id`."""
-        uid = user.get("id")
-        if not uid:
-            return False
-        if horse.get("primary_owner_id") == uid:
-            return True
-        if horse.get("owner_id") == uid:
-            return True
-        sec = horse.get("secondary_owner_ids") or []
-        return isinstance(sec, list) and uid in sec
-
     async def _is_horse_guardian_for(user, horse) -> bool:
         """A verified guardian of a minor who owns the horse, through a guardian link that stands
         (core.care_item_instructions.guardian_of_minor_owner). Being named on the horse record
         (guardian_user_id / guardian_user_ids) is not enough (founder B7-5; lead, 1 Nov 2026)."""
         from core import care_item_instructions as cii  # read when used: harnesses stub core modules
         return await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
+
+    async def _request_owner_ids(user, horse) -> List[str]:
+        """Whose owner requests this reader sees: every owner's on the horse (founder C97), and a guardian's filed for a
+        minor owner. A lessee, who stands by the lease, sees their own."""
+        from core.horse_documents import owner_user_ids
+        owners = owner_user_ids(horse)
+        people = {*owners, *await fd08.owner_guardians(db, owners, horse.get("barn_id"))}
+        role = (user.get("role") or "").strip().lower()
+        if role not in {"horse_owner", "parent"} and not _rider_owner(user, horse):
+            return sorted(people)   # the staff preview
+        if user.get("id") in people:
+            return sorted(people)
+        return [user["id"]] if await is_active_lessee(db, user, horse) else sorted({*people, user["id"]})
 
     async def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()
@@ -2624,7 +2612,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if role == "rider":
             return _rider_owner(user, horse)
         if role == "horse_owner":
-            return _is_horse_owner_for(user, horse)
+            return fd08.is_owner_of(user, horse)
         if role == "parent":
             return await _is_horse_guardian_for(user, horse)
         return False
@@ -2787,8 +2775,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The active-alert lookup returns only "is there any?" — zero
         # detail crosses the boundary.
         role = (user.get("role") or "").strip().lower()
-        owner_uid = (user.get("id") if role in {"horse_owner", "parent"} or _rider_owner(user, horse)
-                     else (horse.get("primary_owner_id") or horse.get("owner_id") or ""))
+        request_owners = await _request_owner_ids(user, horse)
         care_status = "all_clear"
         active_alert = await db.horse_ledger_alerts.find_one(
             {"horse_id": horse_id, "barn_id": horse["barn_id"],
@@ -2797,11 +2784,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         if active_alert:
             care_status = "barn_reviewing"
-        elif owner_uid:
+        elif request_owners:
             open_req = await db.service_requests.find_one(
                 {"horse_id": horse_id, "barn_id": horse["barn_id"],
                  "source": "owner_care_ledger",
-                 "owner_user_id": owner_uid,
+                 "owner_user_id": {"$in": request_owners},
                  "status": {"$in": ["new", "in_progress"]}},
                 {"_id": 0, "id": 1},
             )
@@ -2860,12 +2847,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             _card("equipment",       "Equipment",        visible_sections["equipment"]),
             _card("health",          "Health",           visible_sections["health"]),
         ]
-        # Owner's recent requests (own only — even when called by staff preview).
+        # The recent requests of everyone who stands as owner (founder C97), a lessee's own, or the staff preview's.
         recent_requests: List[Dict[str, Any]] = []
-        if owner_uid:
+        if request_owners:
             rows = await db.service_requests.find(
                 {"horse_id": horse_id, "barn_id": horse["barn_id"],
-                 "source": "owner_care_ledger", "owner_user_id": owner_uid},
+                 "source": "owner_care_ledger", "owner_user_id": {"$in": request_owners}},
                 {"_id": 0},
             ).sort("created_at", -1).to_list(10)
             recent_requests = [_owner_request_projection(r) for r in rows]
@@ -3033,7 +3020,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if role in {"horse_owner", "parent"} or _rider_owner(user, horse):
             if not await _can_use_owner_request_contract(user, horse):
                 raise HTTPException(404, "Not found.")
-            q["owner_user_id"] = user["id"]
+            q["owner_user_id"] = {"$in": await _request_owner_ids(user, horse)}
             owner_response = True
         elif role in {"admin", "barn_manager"}:
             pass  # full barn-scoped view

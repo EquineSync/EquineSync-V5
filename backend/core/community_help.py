@@ -287,7 +287,9 @@ async def trainer_roster_horse_ids(db, barn_id: str, trainer_user_id: str, purpo
 async def member_horse_ids(db, barn_id: str, user: Dict[str, Any]) -> Set[str]:
     """Horses a member is personally connected to: owned, ridden (directly
     or through their rider record), or, for a guardian, ridden by a rider
-    they are linked to."""
+    they are linked to or owned by a minor they stand for. This decides what
+    a member may report and raise, so an owner's horse counts through
+    ``may_write_as_owner``: never a minor alone (founder C103)."""
     user_id = user.get("id")
     ids: Set[str] = set()
     rider_ids: Set[str] = {user_id}
@@ -306,11 +308,18 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any]) -> Set[str]:
                 for key in ("linked_user_id", "rider_id"):
                     if s.get(key):
                         rider_ids.add(s[key])
+    from core.care_item_instructions import guardian_horse_ids
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, may_write_as_owner, owner_clause
     horses = await db.horses.find(
-        {"barn_id": barn_id, "$or": [{"owner_id": user_id}, {"rider_id": {"$in": sorted(rider_ids)}}]},
-        {"_id": 0, "id": 1},
+        {"barn_id": barn_id, "$or": [*owner_clause(user_id)["$or"], {"rider_id": {"$in": sorted(rider_ids)}}]},
+        {"_id": 0, "id": 1, "barn_id": 1, "rider_id": 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}},
     ).to_list(1000)
-    ids.update(h.get("id") for h in horses if h.get("id"))
+    for horse in horses:
+        if horse.get("rider_id") in rider_ids or await may_write_as_owner(db, user, horse):
+            ids.add(horse.get("id"))
+    if _role(user) == "parent":
+        ids.update(await guardian_horse_ids(db, user, barn_id))
+    ids.discard(None)
     return ids
 
 
