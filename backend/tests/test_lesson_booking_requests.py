@@ -5,6 +5,7 @@ Real app and MongoDB. Dates are derived from today so the suite never goes stale
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -120,6 +121,16 @@ def test_my_lessons_gives_the_barns_clock(client, db):
     assert zone() == "America/Chicago"
     db.barns.update_one({"id": BARN}, {"$unset": {"timezone": ""}})
     assert zone() == "America/New_York"                                 # the default, which the screen names rather than hides
+
+
+def test_a_start_stored_with_no_offset_reaches_a_family_as_the_barns_wall_clock(client, db):
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Chicago"}})
+    book(db, "l_naive", start=f"{DAY3.isoformat()}T17:00:00")
+    book(db, "l_offset", start=f"{DAY3.isoformat()}T17:00:00+00:00")
+    book(db, "l_unreadable", start="not a time")
+    shown = {row["id"]: row["start_time"] for row in ok(client.get("/api/my-lessons", headers=h()))["lessons"]}
+    assert shown["l_naive"] == datetime.fromisoformat(f"{DAY3.isoformat()}T17:00:00").replace(tzinfo=ZoneInfo("America/Chicago")).isoformat()
+    assert shown["l_offset"] == f"{DAY3.isoformat()}T17:00:00+00:00" and shown["l_unreadable"] == "not a time"
 
 
 def test_find_a_lesson_time_offers_only_the_riders_this_person_may_ask_for(client, db, opening):

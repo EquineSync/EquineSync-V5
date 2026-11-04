@@ -1,6 +1,7 @@
-import { barnTime } from "./barnTime";
+import { barnTime, LESSON_TIME } from "./barnTime";
 
 const instant = "2026-11-09T17:00:00+00:00";
+const viewers = (timeZoneName) => new Date(instant).toLocaleString([], { ...LESSON_TIME, timeZoneName });
 
 afterEach(() => jest.restoreAllMocks());
 
@@ -14,11 +15,11 @@ test("the date is the barn's, not the viewer's, when the two differ", () => {
 });
 
 test("with no zone the viewer's clock is used, and still named", () => {
-  expect(barnTime(instant, null)).toMatch(/10:00\sAM MT$/);                   // the test run's TZ is America/Denver
+  expect(barnTime(instant, null)).toBe(viewers("shortGeneric"));
 });
 
 test("a zone the browser cannot read falls back to the viewer's clock, still named", () => {
-  expect(barnTime(instant, "Not/AZone")).toMatch(/10:00\sAM MST$/);
+  expect(barnTime(instant, "Not/AZone")).toBe(viewers("short"));
 });
 
 test("a browser without shortGeneric keeps the barn's clock and names the zone another way", () => {

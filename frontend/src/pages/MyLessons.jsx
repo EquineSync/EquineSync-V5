@@ -18,6 +18,7 @@ export default function MyLessons() {
 
 function MyLessonsWorkspace() {
   const [data, setData] = useState(null);
+  const expiry = (row) => purchaseExpiry(row, undefined, data?.barn_timezone); // it is a cutoff against lesson times
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const { capture, requestConfig, locked } = useOperationalContext(() => setData(null));
@@ -67,7 +68,7 @@ function MyLessonsWorkspace() {
                 {allowances.map((row) => <li key={row.id} className="border border-equine-cloud rounded-xl p-4">
                   <p className="font-medium">{row.label}</p>
                   {row.kind === "package_credits" ? <><p>Package credits: {row.remaining} remaining of {row.total}.</p>
-                    {purchaseExpiry(row) && <p className={purchaseExpiry(row).expired ? "text-sm text-equine-amber" : "text-sm text-equine-inkMuted"} data-testid={`my-lessons-expiry-${row.id}`}>{purchaseExpiry(row).text}</p>}</>
+                    {expiry(row) && <p className={expiry(row).expired ? "text-sm text-equine-amber" : "text-sm text-equine-inkMuted"} data-testid={`my-lessons-expiry-${row.id}`}>{expiry(row).text}</p>}</>
                     : <><p>Contract allowance: {row.count} {row.unit} {row.period === "weekly" ? "per week" : row.period === "monthly" ? "per month" : "for the contract term"}.</p>
                       <p className="text-sm text-equine-inkMuted">This is the included contract allowance. A remaining balance is not calculated here.</p></>}
                 </li>)}

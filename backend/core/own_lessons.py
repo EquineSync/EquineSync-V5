@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 
-from core import billing_responsibility as br, lesson_arena, lesson_outcome, package_terms, rider_access
+from core import barn_clock, billing_responsibility as br, lesson_arena, lesson_outcome, package_terms, rider_access
 from core.billing_projection import project_package_purchase
 from core.minor_safety import (
     AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY,
@@ -86,13 +86,23 @@ def family_status(row) -> str:
     return 'cancelled' if row.get('cancelled') or row.get('status') == 'cancelled' else 'completed' if row.get('completed') else 'scheduled'
 
 
+def _with_offset(value, zone):
+    """A start stored with no offset is the barn's wall clock, so a family's screen is told which instant that is."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return value
+    return value if moment.tzinfo else moment.replace(tzinfo=zone).isoformat()
+
+
 async def family_lessons(db, user, rows):
     rows = [row for row in rows if not row.get('deleted_at')]
+    zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
     # An arena move changes the Facilities booking, not the lesson (FF-15-R007).
     arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), rows)
     return [{k: row.get(k) for k in FAMILY_LESSON_FIELDS}
             | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
-            | {'status': family_status(row), 'completed': bool(row.get('completed')),
+            | {'start_time': _with_offset(row.get('start_time'), zone), 'status': family_status(row), 'completed': bool(row.get('completed')),
                # FF-15-R010 slice 4 (lead, 3 Nov): the booking state (a stop shows "stopped", never why) and attendance.
                'outcome': lesson_outcome.family_outcome(row)}
             for row in rows]

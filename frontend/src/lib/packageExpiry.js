@@ -1,3 +1,5 @@
+import { barnTime } from "./barnTime";
+
 // FF-14-R006 (founder, 31 Oct 2026): a trainer decides whether a package's lesson
 // credits expire, and what happens at expiry: forfeit (the default) or a refund as
 // account credit or cash, which waits for the trainer's confirmation. The API stores
@@ -35,13 +37,13 @@ function instant(value) {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-export function shownInstant(date) {
-  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+export function shownInstant(date, zone) {
+  return zone ? barnTime(date, zone) : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 // A purchase's expiry in words, from the snapshotted terms and credit_expires_at,
 // or a My lessons allowance row's expires_at / expired. Null when nothing expires.
-export function purchaseExpiry(row, now = new Date()) {
+export function purchaseExpiry(row, now = new Date(), zone) {
   if (!row || CLOSED.has(row.status)) return null;
   const terms = row.credit_expiry;
   if (terms && !terms.expires) return null;
@@ -57,8 +59,8 @@ export function purchaseExpiry(row, now = new Date()) {
   if (!at) return REVIEW;
   const expired = typeof row.expired === "boolean" ? row.expired : at.getTime() <= now.getTime();
   return expired
-    ? { expired: true, text: `Expired ${shownInstant(at)}. These credits cover only lessons that started before then.` }
-    : { expired: false, text: `These credits cover lessons that start before ${shownInstant(at)}.` };
+    ? { expired: true, text: `Expired ${shownInstant(at, zone)}. These credits cover only lessons that started before then.` }
+    : { expired: false, text: `These credits cover lessons that start before ${shownInstant(at, zone)}.` };
 }
 
 // The expiry terms the package form sends: { terms }, { error }, or null for none.

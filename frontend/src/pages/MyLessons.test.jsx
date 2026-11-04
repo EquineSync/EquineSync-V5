@@ -52,6 +52,14 @@ test.each([["America/Chicago", /5:00\sPM CT/], ["America/New_York", /6:00\sPM ET
   expect(await screen.findByText(hour)).toBeInTheDocument();
 });
 
+test("a package's expiry reads on the barn's clock, zone named, because it is a cutoff against lesson times", async () => {
+  mockUser.role = "parent";
+  api.get.mockResolvedValue({ data: { ...data, barn_timezone: "America/New_York", allowances: [
+    { id: "package:soon", rider_id: "rider", kind: "package_credits", label: "Ten lessons", total: 10, remaining: 7, expires_at: "2099-01-01T17:00:00+00:00", expired: false }] } });
+  render(view());
+  expect(await screen.findByTestId("my-lessons-expiry-package:soon")).toHaveTextContent(/12:00\sPM ET\.$/);
+});
+
 test("a lesson and its preparation show the same barn time", async () => {
   api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/preparation") ? { preparation: { lesson_id: "lesson", method: "recorded_lesson_checklist", available: true, read_only: true, source: {}, checklist: [], questions: [], message: "",
     facts: { rider_name: "Riley", start_time: data.lessons[0].start_time, duration_min: 45 } } } : { ...data, barn_timezone: "America/New_York" } }));
