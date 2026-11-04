@@ -588,6 +588,8 @@ async def anonymize_and_deactivate_user(
     )
     # A deleted guardian keeps no horse-care standing either.
     await db.horses.update_many({"guardian_user_ids": uid}, {"$pull": {"guardian_user_ids": uid}})
+    from core.care_health_review_grant import end_for_account
+    await end_for_account(db, uid)
     await db.horses.update_many({"guardian_user_id": uid}, {"$set": {"guardian_user_id": None}})
     await db.horse_provider_assignments.update_many(
         {"provider_user_id": uid, "status": "active"},

@@ -59,8 +59,9 @@ export function useAttemptId(key) {
 
 const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-platinum/70 hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
 
-export default function TransferContinuity({ transfer, onChanged }) {
-  const continuity = transfer.continuity;
+export default function TransferContinuity({ transfer, onChanged, readOnly = false }) {
+  const continuity = readOnly   // founder C103: a minor sees where it stands and acts on nothing
+    ? { ...transfer.continuity, can_start_move: false, can_retry_successor_access: false, can_reconcile: false } : transfer.continuity;
   const [working, setWorking] = useState(false);
   const [error, setError] = useState(null);
   const [checked, setChecked] = useState([]);

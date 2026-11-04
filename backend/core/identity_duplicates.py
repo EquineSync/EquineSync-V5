@@ -86,6 +86,10 @@ CONFLICT_FIELDS = (
 IMPACT_SCOPE = "partial"
 IMPACT_REFERENCES = (
     ("horses", "owner_id", "horses they own"),
+    ("horses", "primary_owner_id", "horses they own as primary owner"),
+    ("horses", "owner_user_id", "horses they own by account link"),
+    ("horses", "secondary_owner_ids", "horses they co-own"),
+    ("horses", "owner_user_ids", "horses they co-own by account link"),
     ("account_memberships", "user_id", "memberships"),
     ("horse_access_grants", "grantee_user_id", "horse access granted to them"),
     ("horse_access_grants", "granted_by_user_id", "horse access they granted"),

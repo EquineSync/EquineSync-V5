@@ -25,6 +25,7 @@ import ShowApprovalsPanel from "../components/ShowApprovalsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import { ArrivalEntryLink } from "./HorseStays";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
+import HealthReviewGrantToggle from "../components/HealthReviewGrantToggle";
 import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizationCard";
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
@@ -278,13 +279,14 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <p className="text-sm text-equine-inkMuted">Recorded health information and the existing documents available for this horse.</p>
         <OwnerCareSection name="health" sections={data.visible_sections} />
         <HorseDocumentsSection horseId={horseId} testid="owner-horse-documents" />
+        <HealthReviewGrantToggle horseId={horseId} />
         <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />
       </section>}
       {purpose?.key === "requests" && <RecentOwnerRequests requests={data.recent_owner_requests} showEmpty />}
       {purpose && <Link className="inline-flex min-h-11 items-center underline" to={`/owner/horses/${encodeURIComponent(horseId)}?from=${purpose.key}`}>View full horse care</Link>}
       <button type="button" onClick={refetch} disabled={refreshing} className="btn-secondary">{refreshing ? "Refreshing…" : purpose ? `Refresh ${purpose.title.toLowerCase()}` : "Refresh care"}</button>
 
-      {(!purpose || purpose.key === "requests") && <button
+      {(!purpose || purpose.key === "requests") && !data.owner_writes_closed && <button
         type="button"
         onClick={() => setDrawerOpen(true)}
         data-testid="owner-request-ask-button"
@@ -297,6 +299,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <PassportTransferPanel
         horseId={horseId}
         onOpenTransfer={() => setTransferOpen(true)}
+        canStart={!data.owner_writes_closed}
       />
 
       {/* FF-06-R004: the passport as one projection (hidden unless HLC_FEATURES=passport_projection) */}
@@ -333,6 +336,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
 
       {/* G1 A9 (D-V11): the horse's certificates, the owner's documents */}
       <HorseDocumentsSection horseId={horseId} testid="owner-horse-documents" />
+      {/* FF-10-R007 slice 3: the owner's grant of document review (hidden unless the review lane is on) */}
+      <HealthReviewGrantToggle horseId={horseId} />
 
       {/* G1 WS-E (HLF-116): the owner's standing emergency vet authorization */}
       <EmergencyVetAuthorizationCard horseId={horseId} />
@@ -357,7 +362,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   );
 }
 
-function PassportTransferPanel({ horseId, onOpenTransfer }) {
+function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
   return (
     <section
       data-testid="horse-passport-transfer-panel"
@@ -378,14 +383,14 @@ function PassportTransferPanel({ horseId, onOpenTransfer }) {
           >
             Pending
           </Link>
-          <button
+          {canStart && <button
             type="button"
             onClick={onOpenTransfer}
             data-testid="horse-passport-transfer-start"
             className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded"
           >
             Start Transfer
-          </button>
+          </button>}
         </div>
       </div>
     </section>

@@ -973,8 +973,9 @@ async def request_entry(db, user, event_id: str, body: Dict[str, Any]) -> Dict[s
         # A family names only a horse it owns; staff pair any other horse. One
         # message for "no such horse" and "not yours", so ids cannot be probed.
         from core.horse_scope import horse_read_filter
+        from core.leasee_grants import owner_clause
         if not isinstance(horse_id, str) or not await db.horses.find_one(
-                horse_read_filter(user, {"id": horse_id, "owner_id": user.get("id")}), {"_id": 0, "id": 1}):
+                horse_read_filter(user, {"id": horse_id, **owner_clause(user.get("id"))}), {"_id": 0, "id": 1}):
             raise _bad("Choose one of your own horses, or leave the horse for the trainer to choose.")
     await _pair(db, user, rider_id, horse_id)
     rider = await _rider(db, user, rider_id)

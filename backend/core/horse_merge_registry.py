@@ -4,6 +4,8 @@ Every collection that names a horse is listed here once, and a source scan (test
 code adds one that isn't, so a new record can't quietly be left behind on a merged profile.
 
 - ``MOVES``: live care, documents, open and future work, equipment. Only the horse reference changes.
+  A move re-points the horse reference and nothing else: it reads only these fields, so a staff note's text is never read,
+  journalled or shown, and the preview gives counts.
 - ``ONE_PER_HORSE``: moves only when the kept horse has none. Where both have one, each stays where it is, with no
   field-by-field blending.
 - ``HOLDS``: authority or an open process. On the duplicate it refuses the merge, because authority never moves by merge.
@@ -69,6 +71,8 @@ HOLDS: Dict[str, Dict] = {
     "horse_move_requests": {"message": "This profile has an open move", "barn": "source_barn_id", "open": {"status": {"$nin": ["completed", "declined", "cancelled"]}}},
     "horse_stays": {"message": "This profile has an open arrival or departure", "open": {"status": "open"}},
     "trainer_horse_grants": {"message": "A trainer holds a grant on this profile", "open": {"active": True}},
+    "horse_health_review_grants": {"message": "The owner has granted health records review on this profile",
+                                   "open": {"granted": True, "ended": {"$exists": False}}},
     "horse_provider_assignments": {"message": "A provider holds a grant on this profile", "open": {"status": "active"}},
     "custodian_removal_requests": {"message": "A custodian's removal is open on this profile", "open": {"status": {"$in": ["pending_owner_approval", "blocked_account_standing", "approving"]}}},
     "safety_stops": {"message": "A safety stop is active on this profile", "field": "subject_id", "open": {"status": {"$in": ["active", "hard_stop"]}}},

@@ -13,6 +13,8 @@ import { isBillingPayer } from "../lib/billingAccess";
 import TrainerPackagesShop from "../components/TrainerPackagesShop";
 import OwnerProviderInvoicesCard from "../components/OwnerProviderInvoicesCard";
 import OwnerClientRequestsCard from "../components/OwnerClientRequestsCard";
+import OwnerTackCard from "../components/OwnerTackCard";
+import { RecurringOrdersCard } from "../components/RecurringSuppliesCard";
 import OwnerCareRemindersCard from "../components/OwnerCareRemindersCard";
 import OwnerUpcomingCard from "../components/OwnerUpcomingCard";
 import { MyLeaseeAccessCard } from "../components/LeaseeGrantsPanel";
@@ -158,6 +160,9 @@ function OwnerPortalWorkspace() {
       {/* ───── Leasee access (FD-2026-09-09-08): horses followed as a lessee ─ */}
       {usesOwnerSafeHorseList && <MyLeaseeAccessCard className="equine-card p-6 mb-8" />}
       {usesOwnerSafeHorseList && <MyLedgerAccessCard className="equine-card p-6 mb-8" />}
+
+      {/* ───── B7-5: a guardian's tack and recurring orders, for themselves and a minor (/my-horses refuses parent) ─ */}
+      {user?.role === "parent" && <div className="mb-8 space-y-5"><OwnerTackCard className="" /><RecurringOrdersCard horses={horses.filter((h) => h.owned && !isMergedHorse(h))} /></div>}
 
       {/* ───── Arena schedule preview (owner only) ──────────────────────── */}
       {isOwner && arenaBoard && (

@@ -8,6 +8,7 @@ jest.mock("../components/LeaseeGrantsPanel", () => () => null);
 jest.mock("../components/HorseLedgerAccessPanel", () => () => null);
 jest.mock("../components/HorseDocumentsSection", () => () => <section>Existing horse documents</section>);
 jest.mock("../components/EmergencyVetAuthorizationCard", () => () => null);
+jest.mock("../components/HealthReviewGrantToggle", () => () => null);
 jest.mock("../components/StallRestPanel", () => () => null);
 jest.mock("../components/CarePlanChangesPanel", () => () => null);
 jest.mock("../components/ProviderDocumentsList", () => () => <section>Existing provider documents</section>);

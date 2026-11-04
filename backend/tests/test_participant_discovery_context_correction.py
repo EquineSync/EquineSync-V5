@@ -22,9 +22,12 @@ def test_controlled_159_historical_method_reproduces_late_descriptor_release(cli
     path=Path(__file__).parent/'fixtures/participant_discovery_159.py.txt';raw=path.read_bytes();assert hashlib.sha256(raw).hexdigest()==SNAPSHOT_SHA
     namespace=dict(vars(recovery));namespace['authorize']=late;exec(compile(raw,str(path),'exec'),namespace)
     current_method=recovery.RecoveryStore.discover
+    async def historical(store,*args,device_check=False,**kwargs):
+        # The route passes a flag the pinned method predates.
+        return await namespace['discover'](store,*args,**kwargs)
     try:
         with monkeypatch.context() as scoped:
-            scoped.setattr(recovery.RecoveryStore,'discover',namespace['discover'])
+            scoped.setattr(recovery.RecoveryStore,'discover',historical)
             response=client.get('/api/recovery-drafts',headers=headers(),params={'adapter':'participant_reply'})
             assert hit and response.status_code==200,response.text
             assert response.json()['drafts']==[{k:private[k] for k in ('draft_id','subject_id','record_id','source_version')}]

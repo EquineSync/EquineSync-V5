@@ -435,3 +435,95 @@ def test_open_pending_claims_are_capped(client, isolated_app_database, enabled, 
     for i in range(pc.MAX_PENDING_CLAIMS):
         assert claim(client, {**CLAIM, "license_number": f"N-{i}"}).status_code == 200
     assert claim(client, {**CLAIM, "license_number": "N-over"}).status_code == 409
+
+
+def test_the_review_queue_reads_these_fields_from_the_real_routes(client, isolated_app_database, enabled, step_ups):
+    """frontend/src/pages/admin/AdminCredentials.jsx: what it reads, and the section it sits in."""
+    from routes.admin_portal._helpers import SECTION_CAPABILITIES
+
+    seed(isolated_app_database)
+    assert set(SECTION_CAPABILITIES["credentials"]) == set(pc.REVIEWER_ROLES)     # who sees it is who may decide
+    made = claim(client).json()
+    listed = client.get("/api/admin/provider-credentials", headers=ADMIN_H(), params={"status": "pending_review"})
+    assert listed.status_code == 200, listed.text
+    [row] = listed.json()["items"]
+    assert {"id", "kind", "credential_label", "effective_status", "created_at"} <= set(row)
+    assert {"full_name", "email"} <= set(row["provider"])
+    one = client.get(f"/api/admin/provider-credentials/{made['id']}", headers=ADMIN_H()).json()
+    assert {"issuer", "jurisdiction", "license_number", "claimed_expires_at", "expires_at", "restrictions", "status",
+            "revision", "related"} <= set(one)
+    body = {"action": "verify", "expected_revision": one["revision"], "source": "https://board.example.invalid/lookup",
+            "authority_status_seen": "Active", "identity_match": True, "evidence_note": None,
+            "no_expiry_confirmed": True, "restrictions": []}                  # as the page's decisionBody sends it
+    done = client.post(f"/api/admin/provider-credentials/{made['id']}/decision", headers=ADMIN_H(), json=body)
+    assert done.status_code == 200 and done.json()["status"] == pc.VERIFIED, done.text
+
+
+def test_a_decision_tells_the_provider_where_to_look_and_names_no_reviewer(client, isolated_app_database, enabled,
+                                                                           step_ups):
+    from pathlib import Path
+
+    db = seed(isolated_app_database)
+    made = claim(client).json()
+    assert decide(client, made["id"], "reject", made["revision"], reason="No such license").status_code == 200
+    [note] = list(db.notifications.find({"event_id": made["id"]}, {"_id": 0}))
+    assert note["user_id"] == VET and note["event_type"] == "provider_credential.reject"
+    assert note["link"] == pc.NOTICE_LINK and "Veterinary licence" in note["summary"]
+    assert ADMIN not in str(note) and "No such license" not in str(note)
+    app = (Path(__file__).resolve().parents[2] / "frontend/src/App.js").read_text()
+    assert f'path="{pc.NOTICE_LINK}"' in app                                    # the link is a real route
+
+
+def test_a_refused_decision_tells_no_one(client, isolated_app_database, enabled, step_ups):
+    db = seed(isolated_app_database)
+    made = claim(client).json()
+    assert decide(client, made["id"], "suspend", made["revision"], reason="Too early").status_code == 409
+    assert decide(client, made["id"], "reject", made["revision"] + 1, reason="Stale").status_code == 409
+    assert db.notifications.count_documents({"event_id": made["id"]}) == 0
+
+
+def test_a_lost_notice_never_fails_a_saved_decision(client, isolated_app_database, enabled, step_ups, monkeypatch):
+    from core import in_app_notices
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("bell down")
+
+    db = seed(isolated_app_database)
+    monkeypatch.setattr(in_app_notices, "insert_one", broken)
+    made = claim(client).json()
+    assert decide(client, made["id"], "reject", made["revision"], reason="No such license").status_code == 200
+    assert db[pc.COLLECTION].find_one({"id": made["id"]})["status"] == pc.REJECTED
+
+
+def test_the_providers_card_reads_these_fields_from_the_real_routes(client, isolated_app_database, enabled, step_ups):
+    """frontend/src/features/dashboards/ProviderCredentialsCard.jsx: what it sends and what it reads."""
+    import re
+    from pathlib import Path
+
+    seed(isolated_app_database)
+    sent = {"kind": "farrier_certification", "credential_label": "Journeyman farrier", "issuer": "Synthetic Board",
+            "jurisdiction": "KY", "license_number": "F-100", "claimed_expires_at": None}
+    made = client.post("/api/service-provider/credentials", headers=VET_H(), json=sent)
+    assert made.status_code == 200, made.text
+    body = client.get("/api/service-provider/credentials", headers=VET_H()).json()
+    [row] = body["items"]
+    assert {"id", "kind", "credential_label", "issuer", "jurisdiction", "status", "effective_status", "expires_at",
+            "restrictions"} <= set(row)
+    assert row["status"] == pc.PENDING_REVIEW and row["effective_status"] == pc.EFFECTIVE_PENDING
+    verified = decide(client, row["id"], "verify", row["revision"], source="https://board.example.invalid/lookup",
+                      identity_match=True, authority_status_seen="Active", expires_at=future(),
+                      restrictions=["Equine only"])
+    assert verified.status_code == 200, verified.text
+    [row] = client.get("/api/service-provider/credentials", headers=VET_H()).json()["items"]
+    assert row["effective_status"] == pc.EFFECTIVE_RESTRICTED and row["restrictions"] == ["Equine only"]
+    assert row["expires_at"]
+    card = (Path(__file__).resolve().parents[2] / "frontend/src/features/dashboards/ProviderCredentialsCard.jsx") \
+        .read_text()
+    for shown in ("pending", "verified", "verified_restricted", "expired", "suspended", "revoked", "rejected",
+                  "withdrawn"):                              # every status a stored row can show (unknown means no row)
+        assert re.search(rf"\b{shown}:\s*\[", card), shown
+    for kind in pc.KINDS:
+        assert re.search(rf"\[\s*\"{kind}\"\s*,", card), kind   # and every kind the route takes can be chosen
+    for field in sent:
+        assert re.search(rf"\b{field}\b", card), field       # the fields sent above are the ones the card sends
+

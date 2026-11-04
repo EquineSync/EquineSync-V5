@@ -112,6 +112,7 @@ export const ADMIN_SECTION_CAPS = {
   facilities:    ["super_admin", "platform_admin", "support_admin"],
   horses:        ["super_admin", "platform_admin", "support_admin"],
   approvals:     ["super_admin", "platform_admin"],
+  credentials:   ["super_admin", "platform_admin", "support_admin"],
   subscriptions: ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
   billing:       ["super_admin", "platform_admin", "billing_admin", "read_only_auditor"],
   permissions:   ["super_admin", "platform_admin"],
