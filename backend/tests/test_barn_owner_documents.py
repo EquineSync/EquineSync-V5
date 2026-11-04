@@ -49,7 +49,9 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
 
 
 def test_there_is_one_list_of_who_manages_documents():
+    from core import docusign_envelopes
     from routes import agreement_texts, docusign_sending, document_signatures, paperwork_review
+    assert docusign_envelopes.FACILITY_COUNTERSIGNER_ROLES is barn_scope.BARN_MANAGEMENT_ROLES
     assert document_signatures.DOCUMENT_MANAGER_ROLES is barn_scope.BARN_MANAGEMENT_ROLES
     assert docusign_sending.DOCUMENT_MANAGER_ROLES is barn_scope.BARN_MANAGEMENT_ROLES
     assert agreement_texts.DOCUMENT_MANAGER_ROLES is barn_scope.BARN_MANAGEMENT_ROLES
