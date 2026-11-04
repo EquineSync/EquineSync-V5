@@ -39,7 +39,7 @@ def validate_payload(adapter,payload,context=None):
     if payload.get('pendingCreate') is not None:
         import re
         pending=payload['pendingCreate'];_object(pending,{'request_id','action','state'})
-        actions={'admin_facility_editor':{'edit'},'admin_facility_status_editor':{'disable','reenable'},'admin_support_editor':{'notes','assign','status'},'admin_user_action_editor':{'approve','reject','request-info','suspend','reactivate'},'admin_assist_editor':set()}[adapter]
+        actions={'admin_facility_editor':{'edit'},'admin_facility_status_editor':{'disable','reenable'},'admin_support_editor':{'notes','assign','status'},'admin_user_action_editor':{'approve','reject','request-info','suspend','reactivate'},'admin_assist_editor':set(),'admin_emergency_access_editor':set()}[adapter]
         if pending.get('action') not in actions or pending.get('state') not in {'sending','unknown','pending'} or not re.fullmatch(r'[A-Za-z0-9_-]{6,128}',pending.get('request_id','')):raise HTTPException(422,'Invalid administration command reference.')
         if context:
             record=context.get('record_id')

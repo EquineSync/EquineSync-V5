@@ -1,8 +1,8 @@
-import React, { useState } from "react";
-import { NavLink, Link } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { NavLink, Link, useLocation } from "react-router-dom";
 import { ShieldAlert, Activity, ArrowLeftRight, BadgeCheck, BarChart3, Bell, Building2, CreditCard, Heart, KeyRound, LayoutDashboard, LifeBuoy, Menu, Plug, Receipt, ScrollText, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
 import { canSeeAdminSection, getPlatformRole } from "../../lib/permissions";
-import { activeBarn } from "../../lib/api";
+import { activeBarn, api } from "../../lib/api";
 
 // 13 Oct 2026: leaving the portal means working in a barn. Without a chosen
 // barn the landing resolver hands a platform admin straight back here, so the
@@ -48,9 +48,28 @@ const ROLE_LABEL = {
   read_only_auditor: "Read-only Auditor",
 };
 
+// FF-42-R006: an overdue emergency access review shows wherever a super admin is in the portal, not only on the bell.
+export const overdueReviews = (grants, now = new Date()) =>
+  (grants || []).filter((g) => g.review_status === "pending" && new Date(g.review_due_at) < now).length;
+
+function useOverdueReviews(user) {
+  const { pathname } = useLocation();
+  const [overdue, setOverdue] = useState(0);
+  const allowed = canSeeAdminSection(user, "emergency_access");
+  useEffect(() => {
+    if (!allowed) return undefined;
+    let live = true;
+    api.get("/admin/break-glass/grants").then((r) => { if (live) setOverdue(overdueReviews(r.data.items)); })
+      .catch(() => { if (live) setOverdue(0); });   // switched off here, or not readable: nothing to show
+    return () => { live = false; };
+  }, [allowed, pathname]);
+  return overdue;
+}
+
 export default function AdminSidebar({ user }) {
   const [open, setOpen] = useState(false);
   const platformRole = getPlatformRole(user);
+  const overdue = useOverdueReviews(user);
 
   const items = NAV.filter((n) => canSeeAdminSection(user, n.key));
 
@@ -109,6 +128,10 @@ export default function AdminSidebar({ user }) {
             >
               <Icon className="w-4 h-4 flex-shrink-0" strokeWidth={1.6} />
               <span>{label}</span>
+              {key === "emergency_access" && overdue > 0 && (
+                <span className="ml-auto rounded-full bg-amber-300 text-slate-900 px-2 py-0.5 text-[11px] font-medium" data-testid="admin-nav-emergency-overdue"
+                  aria-label={`${overdue} overdue ${overdue === 1 ? "review" : "reviews"}`}>{overdue}</span>
+              )}
             </NavLink>
           ))}
         </nav>

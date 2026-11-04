@@ -325,6 +325,8 @@ def test_closing_early_and_the_review_rules(on, audit_rows):
     run_db(check)
 
 
+from core.notification_links import link_for  # noqa: E402
+
 OVERDUE_LINK = "/admin/portal/emergency-access"
 
 
@@ -338,7 +340,7 @@ def test_an_overdue_review_is_flagged_to_super_admins_once(on):
         assert (await bg.sweep(db))["overdue"] == 1
         assert (await bg.sweep(db))["overdue"] == 0
         flagged = await db.notifications.find({"event_type": "break_glass_review_overdue"}, {"_id": 0}).to_list(10)
-        assert flagged and all(n["link"] == OVERDUE_LINK for n in flagged)   # the notice opens the screen
+        assert flagged and all(link_for(n, SA)[0] == OVERDUE_LINK for n in flagged)   # the notice opens the screen
         assert [n["user_id"] for n in flagged] == ["sa-1"]
         listed = (await _call(db, SA, "GET", "/api/admin/break-glass/grants")).json()
         assert listed["count"] == 1 and "sid" not in listed["items"][0]
@@ -494,5 +496,5 @@ def test_a_second_open_is_refused_even_without_the_unique_index(on, monkeypatch)
 def test_the_overdue_notices_link_is_a_route_the_portal_has():
     from pathlib import Path
     app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
-    assert OVERDUE_LINK.startswith("/admin/portal/")
-    assert f'<Route path="{OVERDUE_LINK.rsplit("/", 1)[1]}" element={{<AdminEmergencyAccess />}} />' in app
+    portal = app[app.index('<Route path="/admin/portal" element={<AdminLayout />}>'):app.index('<Route path="/admin/portal/login"')]
+    assert f'<Route path="{OVERDUE_LINK.rsplit("/", 1)[1]}" element={{<AdminEmergencyAccess />}} />' in portal

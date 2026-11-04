@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import AdminEmergencyAccess from "./AdminEmergencyAccess";
 import useProtectedDraft from "../../hooks/useProtectedDraft";
@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { canSeeAdminSection } from "../../lib/permissions";
 
 let mockUser;
+const drafts = {};
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../../lib/api", () => ({ activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn() } }));
 jest.mock("../../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
@@ -34,7 +35,7 @@ const fill = (barn, reason) => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockUser = { id: "me", platform_role: "super_admin" };
-  useProtectedDraft.mockImplementation(() => draft);
+  useProtectedDraft.mockImplementation((options) => { drafts[options.subjectId] = options; return draft; });
   serve([]);
 });
 
@@ -49,7 +50,8 @@ test("a super admin opens access for one barn with a reason, and the list refres
   const [url, body] = api.post.mock.calls[0];
   expect(url).toBe(BASE);
   expect(body).toEqual({ barn_id: "b1", reason: "Colic at night" });
-  expect(screen.getByTestId("emergency-access-reason")).toHaveValue("");
+  await waitFor(() => expect(screen.getByTestId("emergency-access-reason")).toHaveValue(""));
+  expect(draft.complete).toHaveBeenCalledTimes(1);   // the finished text doesn't come back on the next visit
 });
 
 test("a step-up refusal keeps what was typed, says what to do, and sends nothing again", async () => {
@@ -62,6 +64,37 @@ test("a step-up refusal keeps what was typed, says what to do, and sends nothing
   expect(screen.getByTestId("emergency-access-reason")).toHaveValue("Colic at night");
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(toast.error).not.toHaveBeenCalled();
+  expect(draft.complete).not.toHaveBeenCalled();
+});
+
+test.each([["no answer", new Error("Network Error")], ["a 502", { response: { status: 502, data: {} } }]])(
+  "with %s the outcome isn't called a failure, and nothing is cleared or sent again", async (_name, failure) => {
+    api.post.mockRejectedValue(failure);
+    show();
+    await screen.findByTestId("emergency-access-submit");
+    fill("b1", "Colic at night");
+    const reads = api.get.mock.calls.filter(([url]) => url === BASE).length;
+    fireEvent.click(screen.getByTestId("emergency-access-submit"));
+    expect(await screen.findByTestId("emergency-access-notice")).toHaveTextContent("couldn't confirm");
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === BASE).length).toBe(reads + 1));   // read again first
+    expect(screen.getByTestId("emergency-access-reason")).toHaveValue("Colic at night");
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(draft.complete).not.toHaveBeenCalled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+test("the action stays off until the list has been read again", async () => {
+  let finish;
+  show();
+  await screen.findByTestId("emergency-access-submit");
+  api.get.mockImplementation((url) => (url === BASE ? new Promise((r) => { finish = r; }) : Promise.resolve({ data: {} })));
+  api.post.mockRejectedValue(new Error("Network Error"));
+  fill("b1", "Colic at night");
+  fireEvent.click(screen.getByTestId("emergency-access-submit"));
+  await screen.findByTestId("emergency-access-notice");
+  expect(screen.getByTestId("emergency-access-submit")).toBeDisabled();
+  await act(async () => finish({ data: { items: [] } }));
+  expect(screen.getByTestId("emergency-access-submit")).not.toBeDisabled();
 });
 
 test("a refusal from the server shows its words and keeps what was typed", async () => {
@@ -97,6 +130,7 @@ test("a closed grant is reviewed with a summary, and a short one isn't sent", as
   api.post.mockResolvedValue({ data: {} });
   show();
   fireEvent.click(await screen.findByTestId("emergency-review-g-closed"));
+  expect(screen.getByTestId("emergency-review-summary")).toHaveFocus();
   fireEvent.change(screen.getByTestId("emergency-review-summary"), { target: { value: "short" } });
   fireEvent.click(screen.getByTestId("emergency-review-submit"));
   await waitFor(() => expect(toast.error).toHaveBeenCalled());
@@ -106,6 +140,56 @@ test("a closed grant is reviewed with a summary, and a short one isn't sent", as
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][0]).toBe(`${BASE}/g-closed/review`);
   expect(api.post.mock.calls[0][1]).toEqual({ summary: "Read the colic notes for the vet" });
+  await waitFor(() => expect(draft.complete).toHaveBeenCalledTimes(1));
+});
+
+test("a summary stays with its own grant: it never moves to another, in the page or from a draft", async () => {
+  const other = { ...closed, id: "g-other", barn_name: "Oak" };
+  serve([closed, other]);
+  api.post.mockResolvedValue({ data: {} });
+  show();
+  fireEvent.click(await screen.findByTestId("emergency-review-g-closed"));
+  fireEvent.change(screen.getByTestId("emergency-review-summary"), { target: { value: "About Willow only, nothing else" } });
+  fireEvent.click(screen.getByTestId("emergency-review-g-other"));
+  expect(screen.getByTestId("emergency-review-summary")).toHaveValue("");   // one form at a time, and the text didn't follow
+  expect(drafts["g-closed"]).toBeTruthy();
+  expect(drafts["g-other"]).toBeTruthy();
+  expect(drafts["g-closed"].subjectId).not.toBe(drafts["g-other"].subjectId);
+  act(() => drafts["g-other"].onRestore({ form: { summary: "Recovered for Oak" }, baseVersion: "new" }));
+  expect(screen.getByTestId("emergency-review-summary")).toHaveValue("Recovered for Oak");
+  fireEvent.click(screen.getByTestId("emergency-review-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][0]).toBe(`${BASE}/g-other/review`);
+});
+
+test("a form that can no longer be reviewed goes away once the list says so", async () => {
+  serve([closed]);
+  api.post.mockRejectedValue(new Error("Network Error"));
+  show();
+  fireEvent.click(await screen.findByTestId("emergency-review-g-closed"));
+  fireEvent.change(screen.getByTestId("emergency-review-summary"), { target: { value: "Read the colic notes for the vet" } });
+  serve([{ ...closed, review_status: "reviewed" }]);
+  fireEvent.click(screen.getByTestId("emergency-review-submit"));
+  await screen.findByTestId("emergency-access-notice");
+  await waitFor(() => expect(screen.queryByTestId("emergency-review-summary")).toBeNull());
+});
+
+test("a failed load can be tried again", async () => {
+  serve([], { response: { status: 500 } });
+  show();
+  await screen.findByTestId("emergency-access-error");
+  serve([]);
+  fireEvent.click(screen.getByTestId("emergency-access-retry"));
+  expect(await screen.findByTestId("emergency-access-submit")).toBeInTheDocument();
+});
+
+test("another account signing in starts clean", async () => {
+  const view = show();
+  await screen.findByTestId("emergency-access-submit");
+  fill("b1", "Colic at night");
+  mockUser = { id: "someone-else", platform_role: "super_admin" };
+  view.rerender(<MemoryRouter><AdminEmergencyAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("emergency-access-reason")).toHaveValue("");
 });
 
 test("an open grant and a reviewed one offer no review, and an overdue one says so", async () => {

@@ -300,7 +300,6 @@ async def flag_overdue_reviews(db) -> int:
                 "id": str(uuid.uuid4()), "user_id": admin["id"], "event_id": row["id"],
                 "event_type": "break_glass_review_overdue", "category": "break_glass",
                 "title": "An emergency access review is overdue",
-                "link": "/admin/portal/emergency-access", "link_label": "Review it",
                 "summary": f"Review the emergency access to {row.get('barn_name') or row['barn_id']} opened on "
                            f"{(row.get('opened_at') or '')[:10]}.",
                 "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
