@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { api, fmtDate, activeBarn } from "../lib/api";
 import { isMergedHorse, withMergedHorses } from "../lib/ownerNeeded";
 import HorseIdentityEdit from "../components/HorseIdentityEdit";
@@ -224,6 +224,12 @@ function OwnerPortalWorkspace() {
               </div>
             </div>
           </div>
+          {user?.role === "parent" && activeHorse && !isMergedHorse(activeHorse) && (
+            <Link to={`/owner/horses/${encodeURIComponent(activeHorse.id)}`} data-testid="guardian-horse-open"
+              className="inline-flex min-h-11 items-center text-[12.5px] underline text-equine-ink">
+              Documents and details for {activeHorse.name}
+            </Link>
+          )}
           {horses.length > 1 && (
             <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-luxe">
               {horses.map((h) => (

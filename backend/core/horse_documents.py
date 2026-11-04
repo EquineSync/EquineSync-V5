@@ -173,11 +173,17 @@ async def _is_minor(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
 async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str) -> Tuple[Dict[str, Any], str]:
     """The horse and the viewer class, or 404. A provider's access is grant-scoped. FD-27: barn staff the owner
     removed from the horse read it as if it were not there; the fence never applies to its owner or a provider.
-    Founder C103: a minor is never an owner independently. One named on the horse reads as ``VIEWER_MINOR_OWNER``."""
+    Founder C103: a minor is never an owner independently. One named on the horse reads as ``VIEWER_MINOR_OWNER``.
+    Founder C104: a horse's actions are controlled by the minor's guardian, so a verified guardian of a known minor owner
+    reads as the owner, whatever their role here, unless the owner side removed them or they are a minor themselves."""
+    from core.leasee_grants import may_write_as_owner
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    if horse and not is_owner_of(user, horse) and user.get("id") not in (horse.get(REMOVED_FIELD) or []) \
+            and await may_write_as_owner(db, user, horse) and not await _is_minor(db, user, horse):
+        return horse, VIEWER_OWNER
     if is_provider_user(user):
         horse = await require_provider_horse_access(db, user, horse_id)
         return horse, VIEWER_PROVIDER
-    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
     if not horse:
         raise HTTPException(404, "Horse not found")
     if is_owner_of(user, horse):

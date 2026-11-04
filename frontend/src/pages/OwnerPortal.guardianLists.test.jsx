@@ -40,6 +40,13 @@ test("a guardian has their tack and recurring orders here, naming only live hors
   await waitFor(() => expect(screen.getByTestId("orders-list").textContent).toBe("Comet"));
 });
 
+test("a guardian opens the horse's documents and details from here: it is their only way to that page", async () => {
+  mockUser = { id: "p1", barn_id: "barn", role: "parent", full_name: "Pat" };
+  render(<MemoryRouter><OwnerPortal /></MemoryRouter>);
+  const link = await screen.findByTestId("guardian-horse-open");
+  expect(link).toHaveAttribute("href", "/owner/horses/h1");
+});
+
 test("an owner keeps them on My Horses, so the portal doesn't show them twice", async () => {
   mockUser = { id: "o1", barn_id: "barn", role: "horse_owner", full_name: "Olive" };
   render(<MemoryRouter><OwnerPortal /></MemoryRouter>);
@@ -47,4 +54,5 @@ test("an owner keeps them on My Horses, so the portal doesn't show them twice", 
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/owner-portal/horses", expect.anything()));
   expect(screen.queryByTestId("tack-list")).toBeNull();
   expect(screen.queryByTestId("orders-list")).toBeNull();
+  expect(screen.queryByTestId("guardian-horse-open")).toBeNull();
 });

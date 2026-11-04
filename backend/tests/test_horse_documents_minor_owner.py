@@ -126,14 +126,83 @@ def test_the_editor_commands_refuse_a_minor_too(client, world):
     assert asyncio.run(go()) == [403, 403, 403]
 
 
-def test_a_guardian_has_no_path_of_their_own_here_yet(client, world):
-    """Founder C103 names one; it needs a ruling on a co-owned horse and a screen first."""
+def guardian(client, world, role="parent", status="active"):
+    """Someone with this role and a real guardian link to the horse's minor owner."""
     db, bid = world["db"], world["bid"]
     account = _signup(client)
-    _place(db, account["user"]["id"], bid, "parent")
+    _place(db, account["user"]["id"], bid, role)
     db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "s_minor"}})
     db.student_profiles.insert_one({"id": "s_minor", "barn_id": bid, "minor_status": "minor_13_to_17", "user_id": world["owner_id"]})
     db.guardian_links.insert_one({"id": "gl_minor", "barn_id": bid, "guardian_user_id": account["user"]["id"],
-                                  "student_profile_id": "s_minor", "status": "active", "authority_scopes": ["CARE"]})
-    headers = {"Authorization": f"Bearer {account['token']}"}
+                                  "student_profile_id": "s_minor", "status": status, "authority_scopes": ["CARE"]})
+    return {"Authorization": f"Bearer {account['token']}"}, account["user"]["id"]
+
+
+def test_the_guardian_acts_as_the_owner(client, world, monkeypatch):
+    hid = world["hid"]
+    doc = _upload(client, world["owner"], hid)
+    headers, _ = guardian(client, world)
+    listed = client.get(f"/api/horses/{hid}/documents", headers=headers).json()
+    assert listed["viewer"] == "owner" and all(listed[k] for k in WRITES)
+    made = _upload(client, headers, hid, kind="cvi")
+    assert made["uploaded_by_role"] == "owner"
+    assert client.get(f"/api/horses/{hid}/documents/{doc['id']}/download", headers=headers).status_code == 200
+    assert client.post(f"/api/horses/{hid}/documents/{doc['id']}/share", headers=headers).status_code == 200
+    assert client.post(f"/api/horses/{hid}/documents/{doc['id']}/revoke", json={"reason": "No longer valid"},
+                       headers=headers).status_code == 200
+    assert client.delete(f"/api/horses/{hid}/documents/{made['id']}", headers=headers).status_code == 200
+    monkeypatch.setattr("core.media_export.enabled", lambda: True)
+    assert client.get(f"/api/horses/{hid}/documents/export-manifest", headers=headers).status_code == 200
+    assert client.put(f"/api/horses/{hid}/emergency-authorization", json={"authorized": True, "max_amount": 100},
+                      headers=headers).status_code == 200
+
+
+def test_the_minor_stays_read_only_beside_their_guardian(client, world):
+    hid = world["hid"]
+    guardian(client, world)
+    assert intent(client, world["owner"], hid).status_code == 403
+    assert client.get(f"/api/horses/{hid}/documents", headers=world["owner"]).json()["viewer"] == "minor_owner"
+
+
+@pytest.mark.parametrize("role", ["barn_manager", "trainer", "groom"])
+def test_a_guardian_who_is_barn_staff_still_acts_as_the_owner(client, world, role):
+    headers, _ = guardian(client, world, role=role)
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).json()["viewer"] == "owner"
+    assert intent(client, headers, world["hid"]).status_code == 201
+
+
+def test_a_guardian_who_is_a_provider_still_acts_as_the_owner(client, world):
+    headers, _ = guardian(client, world, role="veterinarian")
+    assert intent(client, headers, world["hid"]).status_code == 201
+
+
+@pytest.mark.parametrize("status", ["revoked", "suspended"])
+def test_a_guardian_link_that_no_longer_stands_opens_nothing(client, world, status):
+    headers, _ = guardian(client, world, status=status)
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
+
+
+def test_a_guardian_the_owner_side_removed_gets_the_answer_of_any_other_horse(client, world):
+    headers, uid = guardian(client, world)
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"removed_custodian_user_ids": [uid]}})
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
+
+
+def test_a_guardian_of_someone_who_owns_nothing_here_opens_nothing(client, world):
+    headers, _ = guardian(client, world)
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"owner_id": "another-owner"}})
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
+
+
+def test_a_guardian_of_someone_of_unknown_age_does_not_act_for_them(client, world):
+    headers, _ = guardian(client, world)
+    db = world["db"]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "unknown"}})
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "unknown"}})
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
+
+
+def test_a_guardian_who_is_a_minor_does_not_act(client, world):
+    headers, uid = guardian(client, world)
+    world["db"].users.update_one({"id": uid}, {"$set": {"minor_status": "minor_13_to_17"}})
     assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
