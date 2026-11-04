@@ -413,8 +413,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # silently refused on every payment path, because an unknown age fails
         # closed. The age or date of birth is required at creation.
         status = rider_access.minor_status_for_rider_fields(body.age, body.birthdate)
-        if status == "unknown":
-            raise HTTPException(422, "Enter the rider's age or date of birth. It decides whether a guardian is needed before any payment.")
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():  # a pure check of the form's own fields
+            if status == "unknown":
+                raise HTTPException(422, "Enter the rider's age or date of birth. It decides whether a guardian is needed before any payment.")
         doc = body.model_dump()
         doc["minor_status"] = status
         doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by": user.get("id")})

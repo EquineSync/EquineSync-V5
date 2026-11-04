@@ -361,3 +361,13 @@ test("a failed re-read cancels nothing, and the buttons wait while it is in flig
   expect(screen.getByRole("status")).toHaveTextContent("could not be refreshed, so nothing was cancelled");
   expect(within(box).getByText("Cancel this intake")).not.toBeDisabled();
 });
+test("the confirmation shows the server's preview of what it will save, not the panel's own guess", async () => {
+  const ticket = { ...unit("Latch", "reviewed", "work_task_repair"), fields: { name: "Latch", category: "", details: "" },
+    official_preview: { name: "Latch", title: "Latch", type: "maintenance", details: "Server detail", priority: "critical", due_date: null, assigned_user_id: null, assigned_role: null, status: "queued", notes: ["From server"] } };
+  current = workflow({ units: [ticket] }); await open();
+  select("Latch"); fireEvent.click(screen.getByText("Review selected items"));
+  const item = within(screen.getByRole("region", { name: "Confirm selected items" })).getAllByRole("listitem")[0];
+  const row = (label) => within(item).getByText(label).nextSibling.textContent;
+  expect(row("Type")).toBe("maintenance"); expect(row("Details")).toBe("Server detail"); expect(row("Priority")).toBe("critical");
+  expect(row("Status")).toBe("queued"); expect(row("Notes")).toBe("From server");
+});

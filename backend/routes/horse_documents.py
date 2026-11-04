@@ -221,7 +221,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """The barn's documents expiring within `days` or already expired, for staff."""
         if hdocs.is_provider_user(user) or not hdocs.has_capability(user, hdocs.HEALTH_READ):
             raise hdocs.HTTPException(403, "Staff only")
-        return {"days": days, "documents": await hdocs.list_expiring_for_barn(db, hdocs.resolve_barn_id(user), days=max(1, min(days, 365)))}
+        barn_id = hdocs.resolve_barn_id(user)
+        from core.horse_scope import fenced_horse_ids
+        return {"days": days, "documents": await hdocs.list_expiring_for_barn(
+            db, barn_id, days=max(1, min(days, 365)), fenced_horse_ids=await fenced_horse_ids(db, user, barn_id))}
 
     @router.post("/documents/expiring/sweep")
     async def run_expiry_sweep(user=Depends(get_current_user)):

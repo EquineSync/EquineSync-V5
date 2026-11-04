@@ -264,7 +264,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                            _turnout=Depends(_new_horse_turnout)):
         # FD-02 limited-trial enforcement: one horse while the window is open,
         # no owner writes after it closes until a plan is active.
-        await limited_trial.require_horse_capacity(db, user)
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():  # it only reads
+            await limited_trial.require_horse_capacity(db, user)
         doc = body.model_dump()
         choice = doc.pop("facility_care_authority", None)  # recorded below, never on the horse
         # FD-2026-10-02-43 item 1: barn management, a trainer or an owner adds

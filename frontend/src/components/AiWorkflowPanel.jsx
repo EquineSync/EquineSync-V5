@@ -13,8 +13,9 @@ import BarnWalkCarePanel from "./BarnWalkCarePanel";
 
 const TYPES = [["care_evidence", "Care instructions — photo, CSV or text"], ["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
 const LANES = { inventory_supply: "Inventory", work_task_repair: "Work ticket" };
-// FF-05-R008: what an official save writes, field by field, with the server's own defaults
-// (core/ai_workflows.py confirm), so the confirmation shows exactly the values that will be saved.
+// FF-05-R008: what an official save writes, field by field. The server sends it as official_preview
+// (core/ai_workflows.py official_values, the same function the save uses); the defaults restated below
+// only cover a server that predates it.
 const blankAs = (value, fallback) => value == null || value === "" ? fallback : String(value);
 const notesText = (notes) => (Array.isArray(notes) ? notes : notes ? [notes] : []).filter(Boolean).join("; ") || "None";
 const confirmRows = (lane, f, staff) => lane === "inventory_supply" ? [
@@ -23,10 +24,15 @@ const confirmRows = (lane, f, staff) => lane === "inventory_supply" ? [
   ["Horse or barn assignment", blankAs(f.horse_or_barn_assignment, "None")], ["Notes", notesText(f.notes)],
 ] : [
   ["Name", f.name], ["Title", blankAs(f.title, f.name)], ["Type", blankAs(f.category, "repair")], ["Details", blankAs(f.details, f.name)],
-  ["Priority", blankAs(f.priority, "standard")], ["Due date", blankAs(f.due_date, "None")], ["Status", "open"],
+  ["Priority", blankAs(f.priority, "standard")], ["Due date", blankAs(f.due_date, "None")], ["Status", blankAs(f.status, "open")],
   ["Assigned to", f.assigned_user_id ? `${staffNameById(staff, f.assigned_user_id) || "Selected staff member"}${f.assigned_role ? ` (${String(f.assigned_role).replace(/_/g, " ")})` : ""}` : f.assigned_role ? `Role: ${String(f.assigned_role).replace(/_/g, " ")}` : "Unassigned"],
   ["Notes", notesText(f.notes)],
 ];
+const savedValues = (unit) => {
+  const preview = unit.official_preview;
+  if (!preview || typeof preview !== "object") return unit.fields || {};
+  return unit.lane === "inventory_supply" ? preview : { ...preview, category: preview.type };
+};
 const TERMINAL = new Set(["completed", "partial", "rejected", "cancelled"]);
 const human = (value) => String(value || "Unavailable").replace(/_/g, " ");
 const id = () => `workflow_${globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
@@ -365,7 +371,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
     const selected = units.filter((unit) => selectedUnitIds.includes(unit.id));
     if (!selected.length || selected.length > 25 || selected.some((unit) => !unit.capabilities?.can_confirm || changed(unit) || !LANES[unit.lane] || !assignmentReady(unit)) || pendingConfirmation || selected.some(unitPending)) return;
     asked.current = false; setCancelAsk(false); setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id),
-      facility, rows: selected.map((unit) => ({ lane: unit.lane, values: confirmRows(unit.lane, unit.fields || {}, staff) })) }));
+      facility, rows: selected.map((unit) => ({ lane: unit.lane, values: confirmRows(unit.lane, savedValues(unit), staff) })) }));
   };
   if (locked) return <p role="status">This private workflow is locked. Sign in and reopen it in the authorized facility.</p>;
   return <div className="mt-4 space-y-4" aria-label="Workflow editor" onClickCapture={(event) => { lastPressed.current = event.target.closest?.("button") || null; }}>

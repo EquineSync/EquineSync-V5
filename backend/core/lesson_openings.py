@@ -440,6 +440,8 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
     window_end = now + timedelta(days=days)
     today = now.astimezone(zone).date().isoformat()
     mine = {r["id"] for r in riders}
+    from core.lesson_booking_requests import riders_they_may_ask_for
+    may_ask = await riders_they_may_ask_for(db, user, sorted(mine))
     openings = await db[OPENINGS].find({"barn_id": barn_id, "status": "active"}, {"_id": 0}).sort([("weekday", 1), ("start", 1), ("id", 1)]).to_list(500)
     openings = [o for o in openings if any(_includes(o.get("audience") or {}, rid) for rid in mine)]
     trainer_ids = sorted({o["trainer_user_id"] for o in openings})
@@ -478,7 +480,7 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
     for opening in openings:
         earliest = now + timedelta(hours=opening.get("notice_hours") or 0)
         latest = min(now + timedelta(days=opening.get("horizon_days") or 1), window_end)
-        audience = [rid for rid in sorted(mine) if _includes(opening["audience"], rid)]
+        audience = [rid for rid in may_ask if _includes(opening["audience"], rid)]
         hh, mm = (int(x) for x in opening["start"].split(":"))
         day = now.astimezone(zone).date()
         day += timedelta(days=(opening["weekday"] - day.weekday()) % 7)  # the first matching weekday, then weekly
@@ -497,7 +499,7 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
                 if own:
                     if now <= start <= window_end:  # their own held time: notice and horizon never hide it
                         times.append({**entry, "standing_for_rider_id": own[0], "for_rider_ids": own})
-                elif (earliest <= start <= latest and not holders and (opening["trainer_user_id"], iso) not in blocked
+                elif (audience and earliest <= start <= latest and not holders and (opening["trainer_user_id"], iso) not in blocked
                       and not any(s < end and start < e for key in {iso, last_iso}
                                   for s, e in busy.get((opening["trainer_user_id"], key), []))):
                     times.append({**entry, "standing_for_rider_id": None, "for_rider_ids": audience})
