@@ -316,3 +316,27 @@ def test_the_owner_list_says_which_horses_are_owned(client, isolated_app_databas
     db.horses.insert_one({"id": "h_own", "barn_id": BARN, "name": "Mine", "status": "active", "owner_id": RIDER})
     items = client.get("/api/owner/horses", headers=_headers(RIDER, "rider")).json()["items"]
     assert {row["id"]: row.get("owned") for row in items} == {"h_ridden": None, "h_own": True}
+
+
+def test_a_rider_who_owns_the_horse_reads_its_owner_page_and_one_who_doesnt_never_does(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.insert_many([
+        {"id": "h_own", "barn_id": BARN, "name": "Mine", "status": "active", "owner_id": RIDER},
+        {"id": "h_ridden", "barn_id": BARN, "name": "Dot", "status": "active", "rider_user_id": RIDER, "owner_id": OWNER},
+    ])
+    rider = _headers(RIDER, "rider")
+    assert client.get("/api/horse-ledger/h_own/owner-summary", headers=rider).status_code == 200
+    assert client.get("/api/horse-ledger/h_ridden/owner-summary", headers=rider).status_code == 404
+    assert client.get("/api/horse-ledger/h_comet/owner-summary", headers=rider).status_code == 404
+    assert client.get("/api/horse-ledger/h_own/owner-service-requests", headers=rider).status_code == 200
+    assert client.get("/api/horse-ledger/h_ridden/owner-service-requests", headers=rider).status_code == 404
+
+
+def test_an_active_lessee_who_rides_keeps_the_answer_they_had(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"lessee_user_ids": [RIDER]}})
+    db.horse_access_grants.insert_one({"id": "g1", "horse_id": "h_comet", "barn_id": BARN, "grant_type": "lessee",
+                                       "grantee_user_id": RIDER, "status": "active"})
+    assert client.get("/api/horse-ledger/h_comet/owner-summary", headers=_headers(RIDER, "rider")).status_code == 404

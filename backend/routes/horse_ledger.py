@@ -2613,7 +2613,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # the lease decides, so an expired one stops at its end, not at the expiry pass.
         if role in {"horse_owner", "parent", "rider"} and await is_active_lessee(db, user, horse):
             return True
-        if role == "horse_owner":
+        if role in {"horse_owner", "rider"}:   # a rider who owns the horse stands as its owner
             return _is_horse_owner_for(user, horse)
         if role == "parent":
             return await _is_horse_guardian_for(user, horse)
@@ -2687,7 +2687,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
             raise HTTPException(404, "Not found.")
         role = (user.get("role") or "").strip().lower()
-        if role in {"horse_owner", "parent"}:
+        if role in {"horse_owner", "parent"} or (role == "rider" and _is_horse_owner_for(user, horse)):
             if horse.get("barn_id") != user.get("barn_id"):
                 raise HTTPException(404, "Not found.")
             if not await _can_use_owner_request_contract(user, horse):
@@ -2904,9 +2904,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
 
     async def _owner_request_actor(horse_id, user):
-        if (user.get("role") or "").strip().lower() not in {"horse_owner", "parent"}:
+        if (user.get("role") or "").strip().lower() not in {"horse_owner", "parent", "rider"}:
             raise HTTPException(403, "Owner/guardian-only.")
-        horse = await _load_horse_for_owner_or_404(horse_id, user)
+        horse = await _load_horse_for_owner_or_404(horse_id, user)   # a rider only for a horse they own
         if user["id"] in (horse.get("removed_custodian_user_ids") or []):
             raise HTTPException(404, "Not found.")
         return horse
@@ -3011,7 +3011,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "source": "owner_care_ledger",
         }
         owner_response = False
-        if role in {"horse_owner", "parent"}:
+        if role in {"horse_owner", "parent", "rider"}:
             if not await _can_use_owner_request_contract(user, horse):
                 raise HTTPException(404, "Not found.")
             q["owner_user_id"] = user["id"]

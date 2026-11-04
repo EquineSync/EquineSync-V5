@@ -5,12 +5,13 @@ import TackLoansCard from "../components/TackLoansCard";
 import OwnerTackCard from "../components/OwnerTackCard";
 import { MyTackRecommendations } from "../components/TackRecommendationsCard";
 import { RecurringOrdersCard } from "../components/RecurringSuppliesCard";
-import { Link } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn } from "../lib/api";
 import useCareRead from "../hooks/useCareRead";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
+import { resolveDashboardPath } from "../lib/roleLanding";
 
 export default function OwnerHorses({ care = false, purpose = null }) {
   const { user } = useAuth();
@@ -41,6 +42,8 @@ function OwnerHorseList({ care, purpose }) {
     window.addEventListener("focus", resume); document.addEventListener("visibilitychange", resume);
     return () => { readEpoch.current += 1; window.removeEventListener("focus", resume); document.removeEventListener("visibilitychange", resume); };
   }, [refresh]);
+  // A rider who owns nothing sees no change: the list is only for a rider with a horse of their own.
+  if (user?.role === "rider" && items && !items.length) return <Navigate to={resolveDashboardPath(user)} replace />;
   return <div className="max-w-4xl mx-auto space-y-5" data-testid="owner-horse-list">
     <header><h1 className="font-display text-4xl text-equine-ink"><FeatureHomeTitle>{purpose?.title || (care ? "Daily Care" : "My Horses")}</FeatureHomeTitle></h1>
       <p className="mt-2 text-equine-inkMuted">{purpose?.description || "Choose a horse to view its current care instructions, health information, training updates and requests."}</p></header>
