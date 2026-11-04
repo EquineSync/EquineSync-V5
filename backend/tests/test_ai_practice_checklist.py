@@ -182,13 +182,20 @@ def test_a_minors_goals_stay_out_and_their_name_is_withheld(on):
     assert "Sam" not in extractor.calls[0]["text"] and "Rivera" not in extractor.calls[0]["text"]
 
 
-def test_a_lesson_a_substitute_rode_is_not_this_riders(on):
+def test_a_substituted_lessons_focus_and_notes_go_to_nobody(on):
+    # They were written at booking for the booked rider: the substitute didn't get them, and that rider didn't ride it.
     db, _, client = setup(rider_age=34)
     db.lessons.rows[1]["substitute_rider_id"] = "r2"
     db.lessons.rows.append({"id": "swap", "barn_id": "barn", "rider_id": "r2", "substitute_rider_id": "r1", "trainer_id": "trainer-a",
-                            "start_time": "2026-10-25T16:00:00+00:00", "notes": "They stood in and did well."})
+                            "start_time": "2026-10-25T16:00:00+00:00", "focus": "Booked for someone else", "notes": "About the booked rider."})
+    db.lessons.rows.append({"id": "same", "barn_id": "barn", "rider_id": "r1", "substitute_rider_id": "r1", "trainer_id": "trainer-a",
+                            "start_time": "2026-10-24T16:00:00+00:00", "notes": "The form re-saved the same rider."})
     ids = {c["id"] for c in picked(client)["choices"]}
-    assert EARLIER not in ids and "lesson_notes:swap" in ids
+    assert EARLIER not in ids and "lesson_notes:swap" not in ids and "lesson_notes:same" in ids
+    ctx = picked(client, "lesson_notes:swap", subject="swap")
+    assert [s["id"] for s in ctx["sources"]] == ["lesson:swap"] and ctx["sources"][0]["values"]["focus"] is None
+    assert "lesson_notes:swap" not in {c["id"] for c in ctx["choices"]}
+    assert "Booked for someone else" not in json.dumps(ctx) and "About the booked rider" not in json.dumps(ctx)
 
 
 def test_a_stale_adult_label_with_a_typed_minor_age_still_withholds_the_name(on):
@@ -200,6 +207,23 @@ def test_a_stale_adult_label_with_a_typed_minor_age_still_withholds_the_name(on)
     assert "Sam" not in json.dumps(ctx["sources"]) and "Sam" not in json.dumps(ctx["scope"])
     prepare(client, "chk-request-7", NOTES)
     assert "Sam" not in extractor.calls[0]["text"] and "r1" not in json.dumps(ctx["scope"])
+
+
+def test_a_barn_mate_with_a_stale_adult_label_is_not_named_either(on):
+    db, _, client = setup(rider_age=34)
+    db.riders.rows.append({"id": "r9", "barn_id": "barn", "full_name": "Mia Chen", "minor_status": "adult", "age": 15})
+    db.lessons.rows[0]["notes"] = "Rode alongside Mia Chen."
+    assert "Mia" not in json.dumps(picked(client, NOTES)["sources"])
+
+
+def test_a_resend_with_a_pick_that_has_since_gone_returns_the_same_draft(on):
+    db, extractor, client = setup(rider_age=34, points=[{"source_ids": ["lesson:l1"], "text": "Practise two-point at the walk."}])
+    ctx = picked(client, NOTES)
+    first = {"request_id": "chk-request-9", "source_version": ctx["source_version"], "subject": "l1", "selected": [NOTES]}
+    assert client.post(ROOT + "/prepare", json=first).status_code == 201
+    db.lessons.rows[0]["notes"] = ""
+    assert client.post(ROOT + "/prepare", json=first).json()["replayed"] is True
+    assert len(extractor.calls) == 1
 
 
 def test_a_request_id_replayed_with_another_pick_is_refused(on):
@@ -248,14 +272,20 @@ def test_at_most_eight_cited_items_and_uncited_or_judging_points_are_left_out(on
     "You are fit enough.", "Watch your workload.", "You should not jump yet.", "She was cleared to ride.", "That's too advanced.",
     "You shouldn't canter yet.", "You mustn\u2019t jump this week.", "This is too difficult for you.", "This course is beyond your ability.",
     "you're not prepared for canter", "Not appropriate at your level.", "That fence is hazardous.", "Don't push the horse, he is tired.",
-    "Rest him; he is sore.", "You can't handle this horse yet.", "Too fast for your level.", "Make sure he does not get exhausted."])
+    "Rest him; he is sore.", "You can't handle this horse yet.", "Too fast for your level.", "Make sure he does not get exhausted.",
+    "You are unable to handle this horse yet.", "You could not manage the course.", "You can not jump yet.", "You may not canter yet.",
+    "You are not able to ride this.", "This horse is unsuited to you.", "Ride unsafely", "Watch your work-load.", "Your capability is limited.",
+    "That is too big for you.", "Too high for you.", "Too strong for you.", "He is too old.", "You are too green.", "You are strong enough to jump.",
+    "He is injured.", "He has pain on the left."])
 def test_judgements_are_recognised(text):
     assert apc.judges(text)
 
 
 @pytest.mark.parametrize("text", [
     "Practise two-point for one lap.", "Count canter strides.", "Keep a clear line to the first fence.", "Already steady: keep the rhythm.",
-    "Stretch your heels down in the warm-up.", "Ride a sound, even rhythm.", "Don't look down at the fence.", "Keep your hands level."])
+    "Stretch your heels down in the warm-up.", "Ride a sound, even rhythm.", "Don't look down at the fence.", "Keep your hands level.",
+    "Look beyond the fence, not down at it.", "Practise a prepared halt at X.", "Keep the horse from going too fast down the long side.",
+    "Hold your position, don't let your leg go too early.", "Don't let your hands get too high.", "Hold it long enough to count three."])
 def test_ordinary_items_pass(text):
     assert not apc.judges(text)
 

@@ -88,6 +88,15 @@ test("an edit after a lost answer keeps the request id, and the trainer is told 
   expect(saves()[0][1].request_id).toBe(saves()[1][1].request_id);
 });
 
+test("a refusal after a reused request id still says the later edit was not saved", async () => {
+  await open();
+  await draftItems();
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "request_id_reused", message: "Used." } } } });
+  api.post.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Restricted." } } });
+  fireEvent.click(screen.getByTestId("practice-draft-confirm"));
+  expect(await screen.findByRole("status")).toHaveTextContent("1 added. 1 had already been added, so the later edit was not saved. Restricted.");
+});
+
 test("two items with the same text are two items", async () => {
   await open();
   await draftItems();

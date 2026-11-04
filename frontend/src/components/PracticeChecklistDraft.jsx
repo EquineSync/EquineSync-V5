@@ -44,9 +44,9 @@ function Review({ draft, onDone, onDiscard }) {
       onDone(counts.current);
     } catch (err) {
       setRows(left);
-      const { added } = counts.current;
+      const { added, unedited } = counts.current;
       const lost = !err?.response || err.response.status >= 500;
-      setMessage(`${added ? `${added} added. ` : ""}${lost ? "An item may have been added. Confirm again to check; it won't be added twice." : refusalText(err)}`);
+      setMessage(`${added ? `${added} added. ` : ""}${unedited ? `${unedited} had already been added, so the later edit was not saved. ` : ""}${lost ? "An item may have been added. Confirm again to check; it won't be added twice." : refusalText(err)}`);
     } finally {
       setBusy(false);
     }

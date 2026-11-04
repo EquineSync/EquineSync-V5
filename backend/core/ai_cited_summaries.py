@@ -20,7 +20,7 @@ import hashlib
 import importlib
 import json
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Annotated, Any, Awaitable, Callable, Dict, List, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -159,7 +159,7 @@ class Prepare(BaseModel):
     request_id: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
     source_version: str = Field(pattern=r"^[a-f0-9]{64}$")
     subject: Optional[str] = Field(default=None, pattern=SUBJECT)
-    selected: Optional[List[str]] = Field(default=None, max_length=30)
+    selected: Optional[List[Annotated[str, Field(max_length=200)]]] = Field(default=None, max_length=30)
 
 
 def _private_projection(job: dict) -> dict:
@@ -200,8 +200,7 @@ class Summaries:
         metadata = {"kind": kind, "subject": current["subject"], "source_version": body.source_version,
                     "request_id": body.request_id, "schema": SCHEMA}
         if spec.selectable:
-            chosen = set(body.selected or [])
-            metadata["selected"] = [row["id"] for row in current["choices"] if row["id"] in chosen]
+            metadata["selected"] = sorted(set(body.selected or []))
         if await _filtered(spec, self.db, actor):
             metadata[FILTERED] = True
         response = await self.create_job(DraftJobCreateIn(
