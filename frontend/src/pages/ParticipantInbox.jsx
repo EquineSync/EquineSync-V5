@@ -76,7 +76,7 @@ async function heldOnThisDevice(draftIds) {
 async function contextualDrafts(root, request) {
   let after, found = [], held = false, cursors = new Set(), unconfirmed = [];
   for (let page = 0; page < 20; page += 1) {
-    const { data } = await api.get("/recovery-drafts", { ...request, params: { adapter: "participant_reply", subject_id: root, ...(after ? { after } : {}) } });
+    const { data } = await api.get("/recovery-drafts", { ...request, params: { adapter: "participant_reply", subject_id: root, device_check: true, ...(after ? { after } : {}) } });
     found.push(...replyDrafts(data, root)); held = held || data.held_drafts === true;
     unconfirmed.push(...(data.unconfirmed_draft_ids || []));
     if (!data.has_more) return { drafts: found, held: held || await heldOnThisDevice(unconfirmed) };
@@ -119,7 +119,9 @@ function AcknowledgeCorrection({ message, request, onAcknowledged, onRefused }) 
 function Conversation({ root, barn, request }) {
   const [view, setView] = useState({ phase: "loading", data: null, error: "" });
   const [reviewed, setReviewed] = useState([]);
-  const markReviewed = useCallback(identity => setReviewed(old => old.includes(identity) ? old : [...old, identity]), []);
+  // Every read clears `reviewed`. This remembers what was reviewed on this page, so a read can't undo it.
+  const reviewedHere = useRef(new Set());
+  const markReviewed = useCallback(identity => { reviewedHere.current.add(identity); setReviewed(old => old.includes(identity) ? old : [...old, identity]); }, []);
   const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
   const [ackNotice, setAckNotice] = useState("");
   const requestEpoch = useRef(0), heading = useRef(null), keepAckNotice = useRef(false);
@@ -188,7 +190,7 @@ function Conversation({ root, barn, request }) {
       {!binding && !drafts.length && !dto.capabilities.reply && <p>Replies are not available for this conversation. Reading it does not acknowledge or approve anything.</p>}
     </>}
     {binding && <ReplyEditor key={`${binding.record_id}:${binding.source_version}:${epoch}`} root={root} binding={binding} readCurrent={current} onEmptyAndStale={rebind}
-      stale={current && !draftError && drafts.every(row => row.completed_reply === true || (row.record_id === latestMessage && row.source_version === latestVersion))
+      stale={current && !draftError && drafts.every(row => (row.completed_reply === true && reviewedHere.current.has(savedIdentity(row))) || (row.record_id === latestMessage && row.source_version === latestVersion))
         && dto.capabilities.reply === true && dto.context_version !== binding.source_version}
       canReply={current && !draftError && dto.capabilities.reply === true && dto.context_version === binding.source_version && dto.messages[dto.messages.length - 1].id === binding.record_id} onCompleted={completed} onReviewed={markReviewed} onChooseOther={drafts.length > 1 ? () => setBinding(null) : null} completedReply={binding.completed_reply === true} onNextReply={allCompletedReviewed && current && !draftError && dto.capabilities.reply ? () => { setBinding({ subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version }); setEpoch(n => n + 1); } : null} />}
   </Card>;

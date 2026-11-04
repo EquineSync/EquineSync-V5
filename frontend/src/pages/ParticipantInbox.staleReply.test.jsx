@@ -126,6 +126,16 @@ test("another saved reply waiting for review keeps the box where it is", async (
   expect(mockRecoveryOptions.sourceVersion).toBe(V);
 });
 
+test("a completed reply this page hasn't reviewed keeps the box where it is: review comes first", async () => {
+  mount();
+  await screen.findByText("Authorized private content");
+  drafts = { ...drafts, drafts: [{ draft_id: "done-elsewhere", subject_id: "root", record_id: "root", source_version: V, completed_reply: true }] };
+  thread = { ...dto(), context_version: V2 };
+  await read();
+  await screen.findByText("Authorized private content");
+  expect(mockRecoveryOptions.sourceVersion).toBe(V);
+});
+
 test("if replies aren't available the box isn't moved", async () => {
   mount();
   await screen.findByText("Authorized private content");

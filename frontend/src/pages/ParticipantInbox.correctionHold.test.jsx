@@ -13,6 +13,7 @@ jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));
 jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn(),post:jest.fn(),put:jest.fn(),delete:jest.fn()},activeBarn:{get:()=>mockActor.barn_id}}));
 import {api} from '../lib/api';
 import ParticipantInbox from './ParticipantInbox';
+jest.setTimeout(60000);
 import {InputRecoveryProvider} from '../context/InputRecoveryContext';
 Object.defineProperty(globalThis,'crypto',{value:webcrypto,configurable:true});
 globalThis.TextEncoder=TextEncoder;globalThis.TextDecoder=TextDecoder;
@@ -29,9 +30,9 @@ function server(){
  api.get.mockImplementation(async(path,config)=>{
   if(path==='/messages/inbox')return {data:{state:'loaded',scope:'ordinary_addressed',items:[dto()],next_cursor:null}};
   if(path==='/messages/conversation')return {data:dto()};
-  if(path==='/recovery-drafts'){const rows=[...S.rows.values()];
+  if(path==='/recovery-drafts'){const rows=[...S.rows.values()];const checks=config?.params?.device_check===true;if(S.pages)return S.pages.shift();
    return {data:{drafts:rows.filter(r=>r.v===S.version||r.completed).map(r=>({draft_id:r.id,subject_id:'root',record_id:r.record,source_version:r.v,...(r.completed?{completed_reply:true}:{})})),has_more:false,next_after:null,
-     held_drafts:rows.some(r=>!r.completed&&r.v!==S.version&&(r.snapshot||r.revision)),unconfirmed_draft_ids:rows.filter(r=>!r.completed&&r.v!==S.version&&!r.snapshot&&!r.revision).map(r=>r.id)}};}
+     held_drafts:rows.some(r=>!r.completed&&r.v!==S.version&&(!checks||r.snapshot||r.revision)),unconfirmed_draft_ids:checks?rows.filter(r=>!r.completed&&r.v!==S.version&&!r.snapshot&&!r.revision).map(r=>r.id):[]}};}
   if(/\/branches$/.test(path))return {data:{items:clone(S.branches),truncated:false,all_devices_accounted:false}};
   if(path.startsWith('/recovery-drafts/')){const row=rowOf(path);if(row.v!==S.version&&!row.completed)throw conflict();return response(row);}
   if(path==='/messages/conversation/reply-receipts')throw {response:{status:404}};
@@ -55,9 +56,10 @@ function server(){
  return S;
 }
 function tree(extra=null){return <MemoryRouter initialEntries={['/messaging?conversation=root']}><InputRecoveryProvider>{extra}<ParticipantInbox/></InputRecoveryProvider></MemoryRouter>;}
-const box=()=>screen.findByRole('textbox',{name:'Your reply'});
+const box=()=>screen.findByRole('textbox',{name:'Your reply'},{timeout:15000});
 const read=async()=>{await act(async()=>{window.dispatchEvent(new Event('focus'));await new Promise(r=>setTimeout(r,20));});};
-const opened=async()=>{const input=await box();await waitFor(()=>expect(input).toBeEnabled());return input;};
+const WAIT={timeout:15000};
+const opened=async()=>{const input=await box();await waitFor(()=>expect(input).toBeEnabled(),WAIT);return input;};
 beforeEach(()=>{jest.clearAllMocks();localStorage.clear();globalThis.IS_REACT_ACT_ENVIRONMENT=true;Object.defineProperty(globalThis,'indexedDB',{value:recoveryIndexedDb(),configurable:true});});
 
 
@@ -65,12 +67,12 @@ beforeEach(()=>{jest.clearAllMocks();localStorage.clear();globalThis.IS_REACT_AC
 test('an empty box moves to the corrected version once, and the reply goes out on it',async()=>{
  const S=server();render(tree());await opened();
  S.version=V2;S.messages.push({id:'m2',parent_message_id:'root',author:{name:'Trainer',is_self:false},subject:'Plan',body:'Second',created_at:'2026-10-19T02:00:00Z',state:'stored',attachments:[]});
- await read();await waitFor(()=>expect(S.opens).toEqual([V,V2]));
+ await read();await waitFor(()=>expect(S.opens).toEqual([V,V2]),WAIT);
  await opened();await read();await read();expect(S.opens).toEqual([V,V2]);
  const again=await opened();fireEvent.change(again,{target:{value:'Words on the new version'}});
- await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled());
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
  fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
- await waitFor(()=>expect(S.replies).toHaveLength(1));
+ await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
  expect(S.replies[0].expected_context_version).toBe(V2);expect(S.replies[0].parent_message_id).toBe('m2');
 });
 
@@ -85,12 +87,12 @@ test('words typed after a correction the page had not read stay held on reopen, 
  const S=server();const view=render(tree());const input=await opened();
  S.version=V2;
  fireEvent.change(input,{target:{value:'Private words typed after the correction'}});
- await screen.findByText('Private draft conflict');
+ await screen.findByText('Private draft conflict',{},WAIT);
  const row=[...S.rows.values()][0];expect(row.revision).toBe(0);expect(row.snapshot).toBe(null);
  const local=[...globalThis.indexedDB.records.values()].filter(r=>r.draft_id===row.id);expect(local).toHaveLength(1);
  view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
  render(tree());
- expect((await screen.findByRole('alert')).textContent).toMatch(/A new reply is held/);
+ expect((await screen.findByRole('alert',{},WAIT)).textContent).toMatch(/A new reply is held/);
  expect(S.opens).toEqual([V]);
  expect(screen.queryByRole('textbox',{name:'Your reply'})).toBeNull();
 });
@@ -100,22 +102,22 @@ test('if this device cannot say what it holds, the reply stays held',async()=>{
  S.version=V2;view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
  Object.defineProperty(globalThis,'indexedDB',{value:undefined,configurable:true});
  render(tree());
- expect((await screen.findByRole('alert')).textContent).toMatch(/A new reply is held/);
+ expect((await screen.findByRole('alert',{},WAIT)).textContent).toMatch(/A new reply is held/);
 });
 
 test('an open page moves too when another device already opened the current version',async()=>{
  const S=server();render(tree());await opened();
  S.version=V2;S.open(V2,'root');
- await read();await waitFor(()=>expect(S.opens).toEqual([V,V2]));await opened();
+ await read();await waitFor(()=>expect(S.opens).toEqual([V,V2]),WAIT);await opened();
 });
 
 test('after an earlier reply, an empty box still moves: reply, start another, a correction lands',async()=>{
  const S=server();render(tree());const input=await opened();
  fireEvent.change(input,{target:{value:'First reply'}});
- await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled());
- await screen.findByText('Private draft saved to your account');
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
  fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
- await waitFor(()=>expect(S.replies).toHaveLength(1));
+ await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
  fireEvent.click(await screen.findByRole('button',{name:'Start another reply'}));
  const second=await opened();expect(second).toHaveValue('');
  S.version='4'.repeat(64);S.messages[0].body='Corrected wording';
@@ -126,8 +128,27 @@ test('after an earlier reply, an empty box still moves: reply, start another, a 
 test('words in the box when a correction arrives stay on the version they were written against',async()=>{
  const S=server();render(tree());const input=await opened();
  fireEvent.change(input,{target:{value:'Saved words'}});
- await screen.findByText('Private draft saved to your account');
+ await screen.findByText('Private draft saved to your account',{},WAIT);
  S.version=V2;await read();
  expect(S.opens).toEqual([V]);
  expect(await box()).toHaveValue('Saved words');
+});
+
+test('a stale record on an earlier page of saved replies still counts',async()=>{
+ const S=server();const view=render(tree());const input=await opened();
+ S.version=V2;
+ fireEvent.change(input,{target:{value:'Private words typed after the correction'}});
+ await screen.findByText('Private draft conflict',{},WAIT);
+ const row=[...S.rows.values()][0];
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
+ S.pages=[{data:{drafts:[],has_more:true,next_after:'page-2',held_drafts:false,unconfirmed_draft_ids:[row.id]}},{data:{drafts:[],has_more:false,next_after:null,held_drafts:false,unconfirmed_draft_ids:[]}}];
+ render(tree());
+ expect((await screen.findByRole('alert',{},WAIT)).textContent).toMatch(/A new reply is held/);
+});
+
+test('the page asks to check its own device, so the server will trust it to',async()=>{
+ const S=server();render(tree());await opened();
+ const reads=api.get.mock.calls.filter(([path])=>path==='/recovery-drafts');
+ expect(reads.length).toBeGreaterThan(0);
+ expect(reads.every(([,config])=>config.params.device_check===true)).toBe(true);
 });

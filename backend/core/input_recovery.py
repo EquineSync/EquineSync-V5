@@ -754,7 +754,7 @@ class RecoveryStore:
         return (await self.db[COLLECTION].find_one(scope, {"_id": 1}) is not None
                 or await self.db.private_recovery_branches.find_one(scope, {"_id": 1}) is not None)
 
-    async def discover(self, user, adapter, after=None, subject_id=None):
+    async def discover(self, user, adapter, after=None, subject_id=None, device_check=False):
         # Metadata only. Every candidate receives current authorization;
         # plaintext input, wrapped keys and key material are never listed.
         configuration()
@@ -796,9 +796,10 @@ class RecoveryStore:
                     # exact requested root was positively current-readable.
                     # With nothing on the server it may still hold words on a
                     # device, which only that device can tell: it's named back
-                    # to its own author, never called empty.
+                    # to its own author, never called empty. A client that
+                    # doesn't look (an older bundle, a native shell) stays held.
                     if adapter == "participant_reply" and subject_id is not None and exc.status_code == 409:
-                        if await self._holds_input(row):
+                        if not device_check or await self._holds_input(row):
                             held_drafts = True
                         else:
                             unconfirmed.append(row["draft_id"])
