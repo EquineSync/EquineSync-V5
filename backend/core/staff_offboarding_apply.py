@@ -289,6 +289,14 @@ async def finish(db, user, barn_id: str, body: Dict[str, Any], request=None) -> 
     run = await db[RUNS].find_one({"_id": f"{barn_id}:{request_id}", "state": "running"}) if isinstance(request_id, str) else None
     if not run or not await _left_with_connections_open(db, barn_id, run.get("staff_user_id")):
         raise HTTPException(404, "Nothing is waiting to finish for that run.")
+    try:
+        checked = await bse.check_barn_staff_end(db, person={"id": run.get("staff_user_id")}, barn_id=barn_id, actor=user,
+                                                 reason=run.get("reason"))
+    except (bse.BarnStaffEndDisabled, PermissionError, LookupError, ValueError) as error:
+        raise _identity_error(error) from None
+    if checked["resuming"]:  # Identity's end never finished: apply's resume path does that, then step 5
+        return await apply(db, user, barn_id, {k: run.get(k) for k in ("staff_user_id", "replacement_user_id", "reason", "request_id")},
+                           request=request)
     return await _finish_connections(db, run, barn_id, user, request)
 
 

@@ -335,6 +335,27 @@ def test_a_failed_finish_is_saved_on_the_run(client, db, on, monkeypatch):
     assert db.staff_offboarding_runs.find_one({"staff_user_id": "trainer_t"})["result"]["outcome"] == "connections_open"
 
 
+def test_finish_completes_identitys_end_before_it_closes_the_run(client, db, on, monkeypatch):
+    from core import barn_staff_end
+    grant(db)
+    db.barn_privilege_grants.insert_one({"id": "bg1", "barn_id": BARN, "kind": "invoice_draft_preparation", "grantee_user_id": "trainer_t",
+                                         "grantor_user_id": "mgr_m", "status": "active"})
+    version = preview(client)["preview_version"]
+    real = barn_staff_end._finish
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(barn_staff_end, "_finish", stops)
+    assert ok(send(client, version))["outcome"] == "work_moved_not_ended"           # the home move landed, the end didn't
+    assert db.users.find_one({"id": "trainer_t"})["barn_id"] != BARN
+    monkeypatch.setattr(barn_staff_end, "_finish", real)
+    assert listed(client) == ["trainer_t"]
+    assert ok(finish(client))["outcome"] == "ended"
+    assert db.barn_privilege_grants.find_one({"id": "bg1"})["status"] != "active"   # Identity's end finished
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is False
+    assert db.staff_offboarding_runs.find_one({"staff_user_id": "trainer_t"})["state"] == "completed"
+
+
 def test_an_old_open_run_with_nothing_left_is_not_offered(client, db, on):
     offboard(client)
     db.staff_offboarding_runs.insert_one({"_id": f"{BARN}:old", "barn_id": BARN, "request_id": "old", "staff_user_id": "trainer_t", "state": "running"})
