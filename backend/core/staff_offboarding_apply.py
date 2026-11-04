@@ -13,11 +13,18 @@ work over and gives a reason. In this order, so that a refusal moves nothing:
 3. turnout designations they hold or gave end (Facilities' own; Identity does not cover them);
 4. Identity ends their staff membership here (core/barn_staff_end.end_barn_staff_membership), which also ends
    their staff grants, billing-program grants and delegations here and, for home-barn staff, moves the account
-   to a private workspace (founder, 31 Oct 2026). Rider or parent roles here stay (founder, 31 Oct 13:19Z).
+   to a private workspace (founder, 31 Oct 2026). Rider or parent roles here stay (founder, 31 Oct 13:19Z);
+5. once that end has landed, a trainer's horse grants and client links here end and their community help program
+   turns off. Identity leaves owner horse grants alone; this is the exception (founder, Facilities session, 4 Nov 2026,
+   received before 19:52:01Z: "Yes, add it"). The 25 Oct rule is about a granter ending; this is the holder leaving, so
+   only what they hold ends: what they gave as an owner stays. It runs after the end because a barn can't give an
+   owner's grant back if the end then fails, and on every path that finds the end landed, so a run stopped between the
+   two finishes it. Without this a re-invite would bring it all back, and program members would keep their scope.
 
 What has no governed path is left where it is and listed for a person to finish, never rewritten here:
 staff tasks and shifts (edited on their module pages), handoffs (a record of what the person reported), an
-open time entry, and care-provider assignments (revoked separately). Unresolved work stays actionable.
+open time entry, care-provider assignments (revoked separately) and training enrollments (management ends or
+moves each one; ending touches neither billing nor the owner). Unresolved work stays actionable.
 
 A run is keyed by its request id: a finished run replays its result; one that stopped part way resumes, since
 every step above is safe to repeat. If a governed path refuses an item, the run stops before step 4 (outcome
@@ -47,6 +54,7 @@ LEFT_HOW = {
     "shift": "Edit or remove the shift on Staff Scheduling.",
     "open_time_entry": "Close the open time entry on the Time Clock.",
     "provider_assignment": "Revoke the care-provider assignment on the horse's record.",
+    "training_enrollment": "This stays in place until you end or move it.",
 }
 
 
@@ -189,6 +197,26 @@ async def _end_designations(db, barn_id, uid, run_id, actor) -> Dict[str, int]:
     return ended
 
 
+async def _end_trainer_connections(db, barn_id, uid, run_id, actor, request) -> Dict[str, int]:
+    """Step 5: only after Identity's end has landed. Safe to repeat."""
+    from core import community_help as ch
+    from core import trainer_authority, trainer_clients
+    from core.tenancy import find_barn_doc
+    barn_name = ((await find_barn_doc(db, barn_id, {"_id": 0, "name": 1})) or {}).get("name") or "this barn"
+    grants = await trainer_authority.end_held_here(db, barn_id, uid, barn_name)
+    links = await trainer_clients.end_for_trainer_here(db, barn_id, uid, actor.get("id"), barn_name)
+    programs = 0
+    if (await ch.trainer_settings(db, barn_id, uid)).get("enabled"):
+        await ch.set_program_enabled(db, barn_id=barn_id, scope="trainer", enabled=False, actor=actor, trainer_user_id=uid,
+                                     request=request)
+        programs = 1
+    ended = {"grants": grants, "links": links, "programs": programs}
+    if any(ended.values()):
+        await audit.record(action="staff_offboarding.trainer_connections_ended", user=actor, request=request, barn_id=barn_id,
+                           resource_type="user", resource_id=uid, _db=db, metadata={**ended, "staff_offboarding_run": run_id})
+    return ended
+
+
 async def _end(db, bse, staff_id, barn_id, actor, reason, request) -> Dict[str, Any]:
     try:
         return await bse.end_barn_staff_membership(db, person={"id": staff_id}, barn_id=barn_id, actor=actor,
@@ -231,11 +259,14 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
         designations = await _end_designations(db, barn_id, staff_id, request_id, user)
         ended = await _end(db, bse, staff_id, barn_id, user, reason, request)
         outcome = "ended" if ended.get("outcome") in ("ended", "not_a_member") else "work_moved_not_ended"
+        connections: Dict[str, int] = {}
         if outcome != "work_moved_not_ended":
             from core import staff_reviews  # their "review shared with you" notices end with their access here
             await staff_reviews.clear_notices(db, barn_id, user_id=staff_id)
+            connections = await _end_trainer_connections(db, barn_id, staff_id, request_id, user, request)
         result = {"outcome": outcome, "identity": ended, "moved": [], "refused": [], "left": [],
-                  "turnout_designations_ended": designations, "truncated": [], "request_id": request_id,
+                  "turnout_designations_ended": designations, "trainer_connections_ended": connections,
+                  "truncated": [], "request_id": request_id,
                   "note": "The person is no longer this barn's home staff, so their work here was not re-read."}
         await db[RUNS].update_one(
             {"_id": run_key},
@@ -252,7 +283,9 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
         return result
     if checked["membership_here"] is None:
         if run:  # Identity's end landed on an earlier call that did not record it
-            result = {**(run.get("result") or {}), "outcome": "ended_previously", "request_id": request_id}
+            connections = await _end_trainer_connections(db, barn_id, staff_id, request_id, user, request)
+            result = {**(run.get("result") or {}), "outcome": "ended_previously", "request_id": request_id,
+                      "trainer_connections_ended": connections}
             await db[RUNS].update_one({"_id": run_key},
                                       {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
             return result
@@ -294,6 +327,7 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
     cut = set()
     work = await so._work(db, barn_id, staff_id, cut)
     scheduled = await so._schedule(db, barn_id, staff_id, cut)
+    enrollments = await so._enrollments(db, barn_id, staff_id, cut)
     access = await so._access(db, barn_id, staff_id, cut)
     left = list({(i["kind"], i["id"]): i for i in left}.values())  # a switched-off module's items, once
     moved = list({(i["kind"], i["id"]): i for i in moved}.values())  # a pass may replay an item
@@ -309,14 +343,15 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
     if cut & MOVABLE_COLLECTIONS and not refused and replacement:
         refused.append({"kind": "more", "id": None, "label": "More work than one run reads", "code": "more_than_limit",
                         "message": "Run again with the same request id to move the rest."})
-    left.extend({**w, "how": LEFT_HOW[w["kind"]]} for w in work + scheduled if w["kind"] in LEFT_HOW)
+    left.extend({**w, "how": LEFT_HOW[w["kind"]]} for w in work + scheduled + enrollments if w["kind"] in LEFT_HOW)
     left.extend({**g, "how": LEFT_HOW["provider_assignment"]} for g in access["received"]
                 if g["kind"] == "provider_assignment")
     if refused and not body.get("end_even_if_refused"):
         # Work a governed path refused would stay with someone who can no longer act on it: stop before the
         # end, so management fixes it and runs again (same request id), or confirms ending anyway.
         result = {"outcome": "work_refused", "identity": None, "moved": moved, "refused": refused, "left": left,
-                  "turnout_designations_ended": {}, "truncated": sorted(cut), "request_id": request_id}
+                  "turnout_designations_ended": {}, "trainer_connections_ended": {}, "truncated": sorted(cut),
+                  "request_id": request_id}
         await audit.record(action="staff_offboarding.applied", user=user, request=request, barn_id=barn_id,
                            resource_type="user", resource_id=staff_id, _db=db, outcome="partial",
                            metadata={"outcome": "work_refused", "moved": len(moved), "refused": len(refused),
@@ -325,11 +360,14 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
     designations = await _end_designations(db, barn_id, staff_id, request_id, user)
     ended = await _end(db, bse, staff_id, barn_id, user, reason, request)
     outcome = {"ended": "ended", "not_a_member": "ended_previously"}.get(ended.get("outcome"), "work_moved_not_ended")
+    connections = {}
     if outcome != "work_moved_not_ended":
         from core import staff_reviews  # their "review shared with you" notices end with their access here
         await staff_reviews.clear_notices(db, barn_id, user_id=staff_id)
+        connections = await _end_trainer_connections(db, barn_id, staff_id, request_id, user, request)
     result = {"outcome": outcome, "identity": ended, "moved": moved, "refused": refused, "left": left,
-              "turnout_designations_ended": designations, "truncated": sorted(cut), "request_id": request_id}
+              "turnout_designations_ended": designations, "trainer_connections_ended": connections,
+              "truncated": sorted(cut), "request_id": request_id}
     if outcome != "work_moved_not_ended":
         await db[RUNS].update_one({"_id": run_key}, {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
     await audit.record(action="staff_offboarding.applied", user=user, request=request, barn_id=barn_id,

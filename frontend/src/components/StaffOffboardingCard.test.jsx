@@ -64,6 +64,26 @@ test("the review shows what they hold, have open and have scheduled, and asks be
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
+test("open training enrollments are listed under their own heading and say they stay", async () => {
+  serve();
+  api.post.mockResolvedValue({ data: preview({ enrollments: [{ kind: "training_enrollment", id: "e1", label: "Spring Jumpers: Ace" }] }) });
+  render(<StaffOffboardingCard />);
+  await reviewed();
+  const list = screen.getByTestId("staff-offboarding-enrollments");
+  expect(list).toHaveTextContent("Training enrollments still open (1)");
+  expect(list).toHaveTextContent("These stay in place until you end or move them.");
+  expect(list).toHaveTextContent("Spring Jumpers: Ace");
+});
+
+test("someone with only an open enrollment isn't described as having nothing assigned", async () => {
+  serve();
+  api.post.mockResolvedValue({ data: preview({ counts: { received: 0, given: 0, open_work: 0, scheduled: 0 }, access: { received: [], given: [] }, open_work: [], scheduled: [],
+    enrollments: [{ kind: "training_enrollment", id: "e1", label: "Spring Jumpers: Ace" }] }) });
+  render(<StaffOffboardingCard />);
+  await reviewed();
+  expect(screen.queryByTestId("staff-offboarding-clear")).not.toBeInTheDocument();
+});
+
 test("a person with nothing assigned says so", async () => {
   serve();
   api.post.mockResolvedValue({ data: preview({ counts: { received: 0, given: 0, open_work: 0, scheduled: 0 }, access: { received: [], given: [] }, open_work: [], scheduled: [] }) });

@@ -1,0 +1,278 @@
+"""FF-22-R008 with C72. Ending a trainer's staff membership here ends what they hold here, on the row, so a re-invite brings
+nothing back: the horse grants owners gave them (founder, Facilities session, 4 Nov 2026: "Yes, add it", an exception to
+Identity leaving owner horse grants alone), their client links and their community help program. It runs only once the end
+has landed. What they gave as an owner stays, and training enrollments are listed for management and never ended (Training,
+4 Nov). Separately, someone who isn't a current trainer here has no horses here, however they stopped being one, and an
+account closing ends its client links. Real app and MongoDB."""
+from __future__ import annotations
+
+import asyncio
+import os
+
+import pytest
+
+from core.auth import create_token
+
+BARN = "barn_otc"
+ROOT = "/api/staff-offboarding"
+USERS = {"mgr_m": "barn_manager", "owner_b": "barn_owner", "trainer_t": "trainer", "trainer_u": "trainer", "groom_g": "groom",
+         "owner_o": "horse_owner", "owner_q": "horse_owner"}
+
+
+def h(user):
+    return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}", "Content-Type": "application/json"}
+
+
+def ok(response):
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_many([{"id": BARN, "name": "Willow Barn", "status": "active", "owner_user_id": "owner_b", "created_by": "owner_b"},
+                          {"id": "barn_else", "name": "Other Barn", "status": "active"}])
+    for uid, role in USERS.items():
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.replace("_", " ").title(), "role": role,
+                             "barn_id": "barn_else" if uid == "owner_q" else BARN, "email_verified": True,
+                             "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": "am_q", "user_id": "owner_q", "barn_id": BARN, "account_id": BARN, "role": "horse_owner",
+                                       "account_type": "facility", "membership_status": "active", "role_status": "active", "source": "invite"})
+    db.horses.insert_many([{"id": "h_ace", "barn_id": BARN, "name": "Ace", "owner_id": "owner_o"},
+                           {"id": "h_bo", "barn_id": BARN, "name": "Bo", "owner_id": "owner_q"},
+                           {"id": "h_cy", "barn_id": BARN, "name": "Cy", "owner_id": "groom_g"}])
+    return db
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "offboarding,trainer_authority")
+    monkeypatch.setenv("IDENTITY_FEATURES", "barn_staff_end")
+
+
+def grant(db, horse="h_ace", by="owner_o", trainer="trainer_t", kind="care_changes", gid=None):
+    db.trainer_horse_grants.insert_one({"id": gid or f"tag_{horse}_{trainer}_{kind}", "barn_id": BARN, "horse_id": horse,
+                                        "trainer_user_id": trainer, "trainer_name": trainer.replace("_", " ").title(), "kind": kind,
+                                        "active": True, "granted_at": "2026-10-01T00:00:00+00:00", "granted_by_user_id": by,
+                                        "revoked_at": None, "revoked_by_user_id": None})
+
+
+def link(db, lid, client="owner_o", state="active", trainer="trainer_t"):
+    db.trainer_client_links.insert_one({"id": lid, "barn_id": BARN, "trainer_user_id": trainer, "trainer_name": "Trainer T",
+                                        "client_user_id": client, "client_name": client.replace("_", " ").title(), "state": state,
+                                        "live": state in ("invited", "active"), "version": 1, "invited_at": "2026-10-01T00:00:00+00:00",
+                                        "answered_at": None, "ended_at": None, "ended_by_user_id": None})
+
+
+def program(db, trainer="trainer_t", pid="tp_1"):
+    db.training_programs.insert_one({"id": pid, "barn_id": BARN, "trainer_user_id": trainer, "terms": {"name": "Spring Jumpers"}})
+
+
+def enrollment(db, eid, state="accepted", trainer="trainer_t", effective_to=None, horse="h_ace", pid="tp_1"):
+    db.training_enrollments.insert_one({"id": eid, "barn_id": BARN, "program_id": pid, "horse_id": horse, "state": state,
+                                        "effective_from": "2026-01-01", "effective_to": effective_to,
+                                        **({"trainer_user_id": trainer} if trainer else {})})
+
+
+def preview(client, who="trainer_t"):
+    return ok(client.post(f"{ROOT}/preview", headers=h("mgr_m"), json={"staff_user_id": who}))
+
+
+def send(client, version, who="trainer_t", rid="otc-run-1", **extra):
+    return client.post(f"{ROOT}/apply", headers=h("mgr_m"), json={"staff_user_id": who, "reason": "Left the barn", "request_id": rid,
+                                                                  "preview_version": version, **extra})
+
+
+def offboard(client, who="trainer_t"):
+    result = ok(send(client, preview(client, who)["preview_version"], who))
+    assert result["outcome"] == "ended"
+    return result
+
+
+def run(fn):
+    async def go():
+        from motor.motor_asyncio import AsyncIOMotorClient
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await fn(motor)
+        finally:
+            motor.close()
+    return asyncio.run(go())
+
+
+def roster(db, trainer="trainer_t"):
+    from core import community_help
+    return run(lambda m: community_help.trainer_roster_horse_ids(m[db.name], BARN, trainer))
+
+
+def is_enrolled(db, trainer="trainer_t", horse="h_ace"):
+    from core import trainer_authority
+    return run(lambda m: trainer_authority.is_enrolled(m[db.name], BARN, trainer, horse))
+
+
+def test_the_preview_lists_what_they_hold_and_what_stays_open(client, db, on):
+    grant(db)
+    link(db, "tcl_1")
+    link(db, "tcl_old", client="owner_q", state="ended")
+    program(db)
+    enrollment(db, "ten_on")
+    enrollment(db, "ten_prop", state="proposed", horse="h_bo")
+    enrollment(db, "ten_done", state="ended")
+    enrollment(db, "ten_past", effective_to="2026-02-01", horse="h_cy")
+    body = preview(client)
+    held = {(i["kind"], i["id"]): (i["on_suspend"], i["on_account_end"]) for i in body["access"]["received"]}
+    assert held == {("trainer_horse_grant", "tag_h_ace_trainer_t_care_changes"): ("unusable", "ends"),
+                    ("trainer_client_link", "tcl_1"): ("unusable", "ends")}
+    assert [(e["id"], e["state"], e["program_name"], e["horse_name"]) for e in sorted(body["enrollments"], key=lambda e: e["id"])] == [
+        ("ten_on", "accepted", "Spring Jumpers", "Ace"), ("ten_prop", "proposed", "Spring Jumpers", "Bo")]
+    assert body["counts"]["received"] == 2
+
+
+def test_an_enrollment_without_its_own_trainer_is_read_from_the_program(client, db, on):
+    program(db)
+    enrollment(db, "ten_old", trainer=None)
+    assert [e["id"] for e in preview(client)["enrollments"]] == ["ten_old"]
+    assert preview(client, "trainer_u")["enrollments"] == []
+
+
+def test_a_new_enrollment_means_the_preview_must_be_read_again(client, db, on):
+    program(db)
+    version = preview(client)["preview_version"]
+    enrollment(db, "ten_new", state="proposed")
+    refused = send(client, version)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "preview_changed"
+
+
+def test_ending_a_trainer_ends_what_they_hold_and_tells_each_owner_once(client, db, on):
+    grant(db)
+    grant(db, kind="recommend")                                                     # two kinds, one horse: one notice
+    grant(db, horse="h_bo", by="owner_q")
+    grant(db, trainer="trainer_u", gid="tag_other")                                 # another trainer's: not touched
+    link(db, "tcl_active")
+    link(db, "tcl_invited", client="owner_q", state="invited")
+    db.community_help_settings.insert_one({"id": "chs_1", "barn_id": BARN, "scope": "trainer", "trainer_user_id": "trainer_t",
+                                           "enabled": True, "history": []})
+    result = offboard(client)
+    assert result["trainer_connections_ended"] == {"grants": 3, "links": 2, "programs": 1}
+    ended = db.trainer_horse_grants.find_one({"horse_id": "h_ace", "kind": "recommend"})
+    assert (ended["active"], ended["lapsed"], ended["revoked_by_user_id"]) == (False, "trainer_left_barn", None) and ended["revoked_at"]
+    assert db.trainer_horse_grants.find_one({"id": "tag_other"})["active"] is True
+    active = db.trainer_client_links.find_one({"id": "tcl_active"})
+    assert (active["state"], active["live"], active["version"], active["ended_by_user_id"], active["ended_reason"]) == (
+        "ended", False, 2, "mgr_m", "trainer_left_barn")
+    invited = db.trainer_client_links.find_one({"id": "tcl_invited"})
+    assert (invited["state"], invited["live"]) == ("withdrawn", False)
+    settings = db.community_help_settings.find_one({"id": "chs_1"})
+    assert settings["enabled"] is False and settings["history"][-1]["by_user_id"] == "mgr_m"
+    told = list(db.notifications.find({"user_id": "owner_o", "event_type": "trainer_grant.ended_trainer_left"}))
+    assert len(told) == 1
+    assert "Willow Barn" in told[0]["title"] and "Ace" in told[0]["summary"] and "give it again" in told[0]["summary"]
+    assert told[0]["barn_id"] == BARN and told[0]["link"] == "/trainer-connections"
+    assert db.notifications.count_documents({"user_id": "owner_o", "event_type": "trainer_client.ended_trainer_left"}) == 1
+    assert db.audit_log.count_documents({"action": "staff_offboarding.trainer_connections_ended"}) == 1
+
+
+def test_a_second_barn_owners_notice_names_the_barn_once(client, db, on):
+    grant(db, horse="h_bo", by="owner_q")
+    offboard(client)
+    told = db.notifications.find_one({"user_id": "owner_q", "event_type": "trainer_grant.ended_trainer_left"})
+    assert told["title"].count("Willow Barn") == 1 and told["barn_id"] == BARN
+
+
+def test_a_re_invited_trainer_gets_nothing_back(client, db, on):
+    grant(db)
+    link(db, "tcl_1")
+    assert roster(db) == {"h_ace"}
+    offboard(client)
+    db.users.update_one({"id": "trainer_t"}, {"$set": {"barn_id": BARN}})           # invited back: a trainer here again
+    assert roster(db) == set()
+
+
+def test_what_a_staff_member_gave_as_an_owner_stays(client, db, on):
+    grant(db, horse="h_cy", by="groom_g", trainer="trainer_u", gid="tag_given")
+    result = offboard(client, "groom_g")
+    assert result["trainer_connections_ended"] == {"grants": 0, "links": 0, "programs": 0}
+    assert db.trainer_horse_grants.find_one({"id": "tag_given"})["active"] is True
+    assert db.notifications.count_documents({"event_type": "trainer_grant.ended_trainer_left"}) == 0
+
+
+def test_enrollments_are_listed_as_left_and_never_ended(client, db, on):
+    program(db)
+    enrollment(db, "ten_on")
+    result = offboard(client)
+    left = [i for i in result["left"] if i["kind"] == "training_enrollment"]
+    assert [(i["id"], i["how"]) for i in left] == [("ten_on", "This stays in place until you end or move it.")]
+    assert db.training_enrollments.find_one({"id": "ten_on"})["state"] == "accepted"
+
+
+def test_if_the_end_fails_every_owners_grant_stands(client, db, on, monkeypatch):
+    grant(db)
+    link(db, "tcl_1")
+
+    async def refused(*args, **kwargs):
+        raise ValueError("Not this time")
+    monkeypatch.setattr("core.barn_staff_end.end_barn_staff_membership", refused)
+    result = ok(send(client, preview(client)["preview_version"]))
+    assert result["outcome"] == "work_moved_not_ended" and result["trainer_connections_ended"] == {}
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is True
+    assert db.trainer_client_links.find_one({"id": "tcl_1"})["state"] == "active"
+    assert db.notifications.count_documents({"event_type": {"$regex": "ended_trainer_left$"}}) == 0
+
+
+def test_a_run_stopped_after_the_end_finishes_on_the_next_try(client, db, on, monkeypatch):
+    from core import trainer_authority
+    grant(db)
+    version = preview(client)["preview_version"]
+    real = trainer_authority.end_held_here
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(trainer_authority, "end_held_here", stops)
+    with pytest.raises(RuntimeError):
+        send(client, version)
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is True
+    assert db.users.find_one({"id": "trainer_t"})["barn_id"] != BARN                # the end landed
+    monkeypatch.setattr(trainer_authority, "end_held_here", real)
+    again = ok(send(client, version))
+    assert again["outcome"] == "ended_previously" and again["trainer_connections_ended"]["grants"] == 1
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is False
+
+
+@pytest.mark.parametrize("change", [{"role": "groom"}, {"account_status": "suspended"}, {"barn_id": "barn_else"}])
+def test_someone_who_isnt_a_current_trainer_here_has_no_horses_here(client, db, on, change):
+    grant(db)
+    program(db)
+    enrollment(db, "ten_on", horse="h_bo")
+    assert roster(db) == {"h_ace", "h_bo"} and is_enrolled(db, horse="h_bo") is True
+    db.users.update_one({"id": "trainer_t"}, {"$set": change})
+    assert roster(db) == set() and is_enrolled(db, horse="h_bo") is False
+
+
+def test_a_barn_manager_running_a_program_keeps_its_horses(client, db, on):
+    program(db, trainer="mgr_m", pid="tp_m")
+    enrollment(db, "ten_m", trainer="mgr_m", pid="tp_m")
+    assert roster(db, "mgr_m") == {"h_ace"} and is_enrolled(db, "mgr_m") is True
+
+
+def test_a_closing_account_ends_its_links_on_either_side(client, db, on):
+    from core import trainer_clients
+    link(db, "tcl_trainer")
+    link(db, "tcl_client", client="owner_q", trainer="trainer_u")
+    link(db, "tcl_invited", client="owner_q", state="invited")
+    assert run(lambda m: trainer_clients.end_for_account(m[db.name], "owner_q")) == 2
+    assert db.trainer_client_links.find_one({"id": "tcl_trainer"})["state"] == "active"
+    done = db.trainer_client_links.find_one({"id": "tcl_client"})
+    assert (done["state"], done["live"], done["ended_reason"], done["ended_by_user_id"]) == ("ended", False, "account_ended", None)
+    assert db.trainer_client_links.find_one({"id": "tcl_invited"})["state"] == "withdrawn"
+    assert run(lambda m: trainer_clients.end_for_account(m[db.name], "owner_q")) == 0  # safe to repeat
+
+
+def test_deleting_an_account_runs_that_ending_as_its_own_step(client, db, on):
+    from core import account_lifecycle
+    link(db, "tcl_trainer")
+    person = db.users.find_one({"id": "owner_o"}, {"_id": 0})
+    run(lambda m: account_lifecycle.anonymize_and_deactivate_user(m[db.name], person, performed_by={"id": "mgr_m", "role": "barn_manager"}))
+    assert db.trainer_client_links.find_one({"id": "tcl_trainer"})["state"] == "ended"
+    assert "trainer_client_links" not in str(db.users.find_one({"id": "owner_o"}).get("deletion_cleanup_incomplete"))
+

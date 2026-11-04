@@ -21,10 +21,11 @@ const refusal = (err, fallback) => {
   return typeof detail === "string" ? detail : detail?.message || fallback;
 };
 
-function Items({ title, rows, testid, line }) {
+function Items({ title, rows, testid, line, note }) {
   if (!rows?.length) return null;
   return <div className="mt-3" data-testid={testid}>
     <div className="label-eyebrow mb-1">{title} ({rows.length})</div>
+    {note && <p className="text-sm text-equine-inkMuted mb-1">{note}</p>}
     <ul className="text-sm text-equine-ink space-y-1">{rows.map((row, i) => <li key={`${row.kind}-${row.id}-${i}`}>{line ? line(row) : named(row)}</li>)}</ul>
   </div>;
 }
@@ -120,7 +121,8 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       <Items title="Access they gave others" rows={preview.access?.given} testid="staff-offboarding-given" />
       <Items title="Open work" rows={preview.open_work} testid="staff-offboarding-work" />
       <Items title="Scheduled" rows={preview.scheduled} testid="staff-offboarding-scheduled" line={(row) => `${named(row)}${row.start ? `, ${String(row.start).slice(0, 10)}` : ""}`} />
-      {!Object.values(preview.counts || {}).some(Boolean) && <p className="text-sm mt-2" data-testid="staff-offboarding-clear">Nothing is assigned to {name}.</p>}
+      <Items title="Training enrollments still open" rows={preview.enrollments} testid="staff-offboarding-enrollments" note="These stay in place until you end or move them." />
+      {!Object.values(preview.counts || {}).some(Boolean) && !preview.enrollments?.length && <p className="text-sm mt-2" data-testid="staff-offboarding-clear">Nothing is assigned to {name}.</p>}
       {preview.truncated?.length > 0 && <p className="text-sm mt-2" data-testid="staff-offboarding-truncated">This shows the newest {preview.limit_per_kind} of each kind. There's more than that.</p>}
       {caps.can_apply ? <div className="mt-4 space-y-3">
         <label className="block"><div className="label-eyebrow mb-1.5">Who takes over their work</div>

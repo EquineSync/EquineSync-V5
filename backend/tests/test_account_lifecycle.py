@@ -122,6 +122,7 @@ class _FakeDB:
         self.guardian_links = _Collection([])
         self.horse_health_review_grants = _Collection([])
         self.trainer_horse_grants = _Collection([])
+        self.trainer_client_links = _Collection([])
         self.horse_health_review_delegations = _Collection([])
         self.guardian_workflow_consents = _Collection([])
         self.owners = _Collection([])
