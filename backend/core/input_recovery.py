@@ -743,6 +743,14 @@ class RecoveryStore:
                     fail(409, "recovery_conflict", "The recovery context changed. Reopen this form.")
         return await self._response(row, user, keys)
 
+    async def _holds_input(self, row):
+        """False only for a row provably empty: opening a conversation makes one before a word is typed, and a correction
+        then makes it stale. Anything else (text, a completion marker, a preserved file) still holds a new reply."""
+        if row.get("snapshot") or row.get("revision") or row.get("lifecycle"):
+            return True
+        from core.recovery_attachments import COLLECTION
+        return await self.db[COLLECTION].find_one({"draft_id": row["draft_id"], "state": {"$ne": "discarded"}}, {"_id": 1}) is not None
+
     async def discover(self, user, adapter, after=None, subject_id=None):
         # Metadata only. Every candidate receives current authorization;
         # plaintext input, wrapped keys and key material are never listed.
@@ -781,8 +789,9 @@ class RecoveryStore:
             except HTTPException as exc:
                 if exc.status_code in {403, 404, 409}:
                     # A stale binding may hold another reply only after the
-                    # exact requested root was positively current-readable.
-                    if adapter == "participant_reply" and subject_id is not None and exc.status_code == 409:
+                    # exact requested root was positively current-readable,
+                    # and only if it holds something a new reply could lose.
+                    if adapter == "participant_reply" and subject_id is not None and exc.status_code == 409 and await self._holds_input(row):
                         held_drafts = True
                     continue
                 raise
