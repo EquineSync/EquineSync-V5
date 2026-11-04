@@ -186,6 +186,23 @@ def test_only_a_zone_someone_submitted_is_written(_require_mongo, monkeypatch, s
 
 
 @pytest.mark.requires_mongo
+@pytest.mark.parametrize("sent", [{"timezone": ""}, {}])
+def test_a_save_that_moves_a_legacy_barn_keeps_its_zone(_require_mongo, monkeypatch, sent):
+    async def check(db):
+        user = actor(); app = setup_app(db, user)
+        await db.barns.insert_one({"id": user["barn_id"], "name": "Original"})
+        await db.barn.insert_one({"id": user["barn_id"], "timezone": "America/Chicago"})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            source = (await client.get("/onboarding/sources/barn")).json()
+            assert source["data"]["timezone_stored"] is True
+            result = await client.post("/onboarding/commands/barn", json=body({"name": "Moved", **sent}, base_version=source["source_version"]))
+            assert result.status_code == 200, result.text
+        saved = await db.barns.find_one({"id": user["barn_id"]})
+        assert saved["profile_in_barns"] is True and saved["timezone"] == "America/Chicago"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
 def test_a_blank_stored_zone_reads_as_the_default_for_availability(_require_mongo, monkeypatch):
     from core import schedule_participant_availability as availability
 

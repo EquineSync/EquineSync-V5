@@ -1020,8 +1020,12 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         fields = {field: source[field] for field in BARN_PROFILE_FIELDS if field in source}
         fields.update(body.model_dump(exclude_unset=True))
         if "timezone" not in body.model_fields_set or not body.timezone:
-            # Only a zone someone submitted is written: not a blank, and not the default the source read back. A stored zone stays.
-            fields.pop("timezone", None)
+            # Only a zone someone submitted is written: not a blank, and not the default the source read back. A stored zone
+            # stays, and is carried across: this save moves a legacy barn's profile, and its zone with it.
+            if source["timezone_stored"]:
+                fields["timezone"] = source["timezone"]
+            else:
+                fields.pop("timezone", None)
         fields.update({"id": barn_id, "profile_in_barns": True, "updated_at": _iso(_now_utc())})
         await commands.cas_fields(db.barns, {"id": barn_id}, current, fields)
         await audit.record(action="barn.settings.updated", user=user, request=request, resource_type="barn", resource_id=barn_id,
