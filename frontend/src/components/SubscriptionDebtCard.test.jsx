@@ -70,6 +70,29 @@ test("two ended plans: the button is what this payment covers, and what remains 
   expect(screen.getByTestId("subscription-debt-fee-remaining")).toHaveTextContent("Another $50 in fees remains after it");
 });
 
+test("an amount Stripe couldn't confirm isn't stated: the button names the fee and the page says checkout shows it", async () => {
+  answer({ fee_cents: 5000, fee_next_cents: 5000, fee_confirmed: false, balance_cents: 0, invoice_urls: [], fee_only: true });
+  view();
+  expect(await screen.findByRole("button", { name: "Pay the reinstatement fee" })).toBeEnabled();
+  const card = screen.getByTestId("subscription-debt-card");
+  expect(card).toHaveTextContent("The exact amount shows at checkout");
+  expect(card.textContent).not.toMatch(/\$/);
+});
+
+test("with no plan and an unconfirmed amount, the plan buttons' fee isn't stated either", async () => {
+  answer({ fee_cents: 10000, fee_next_cents: 5000, fee_confirmed: false, balance_cents: 0, invoice_urls: [], fee_only: false }, null);
+  view();
+  expect(await screen.findByTestId("subscription-debt-fee-on-plan")).toHaveTextContent("The exact amount shows at checkout");
+  expect(screen.getByTestId("subscription-debt-card").textContent).not.toMatch(/\$/);
+  expect(screen.queryByTestId("subscription-debt-fee-remaining")).not.toBeInTheDocument();
+});
+
+test("with tax added at checkout, the page says the amount is before it", async () => {
+  answer({ fee_cents: 5000, fee_next_cents: 5000, fee_confirmed: true, tax_at_checkout: true, balance_cents: 0, invoice_urls: [], fee_only: true });
+  view();
+  expect(await screen.findByTestId("subscription-debt-fee")).toHaveTextContent("Any tax is added at checkout.");
+});
+
 test("a fee billed on an invoice has no fee button, only that invoice to pay", async () => {
   answer({ fee_cents: 0, fee_next_cents: 0, balance_cents: 17000, invoice_urls: ["https://invoice.invalid/fee"], fee_only: true });
   view();

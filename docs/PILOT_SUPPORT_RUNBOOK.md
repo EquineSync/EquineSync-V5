@@ -122,6 +122,8 @@ The pilot closes only when every RF19 journey has passed with evidence, producti
 4. Record the rollback action in the ticket and audit trail: what was disabled, when, by whom, and the participant impact.
 5. Reverse a migration only with the founder's approval and only through the migration runner's documented reverse path; never by hand in the database.
 
+**A reinstatement fee paid and later refunded or charged back does not reopen the debt.** The barn stays lifted, nothing re-restricts it, and the reversal is recorded in the ledger without counting against continuous membership (#960, lead rulings; the founder may change either).
+
 ## 8. Engineering hand-off record
 
 Every hand-off carries exactly these fields, nothing more:

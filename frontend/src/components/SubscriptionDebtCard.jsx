@@ -42,7 +42,11 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
   const fee = debt.fee_cents || 0;
   // One payment covers one ended plan's fee: this is what the next Checkout charges.
   const nextFee = debt.fee_next_cents || 0;
+  // Stripe couldn't confirm the amount just now: what's on record may be stale, so it isn't stated.
+  const unconfirmed = debt.fee_confirmed === false;
+  const feeName = unconfirmed ? "reinstatement fee" : `${formatCents(nextFee)} reinstatement fee`;
   const balance = debt.balance_cents || 0;
+  const taxNote = debt.tax_at_checkout ? " Any tax is added at checkout." : "";
   const urls = debt.invoice_urls || [];
   return (
     <Card hover={false} className="mb-6 border-equine-clay/40 bg-equine-clay/8" data-testid="subscription-debt-card">
@@ -59,15 +63,15 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
           )}
           {fee > 0 && debt.fee_only && (
             <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee">
-              A {formatCents(nextFee)} reinstatement fee is owed. Paying it doesn&apos;t change your plan.
+              A {feeName} is owed.{unconfirmed ? " The exact amount shows at checkout." : ""} Paying it doesn&apos;t change your plan.{taxNote}
             </p>
           )}
           {fee > 0 && !debt.fee_only && (
             <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee-on-plan">
-              A {formatCents(nextFee)} reinstatement fee is added when you choose a plan below.
+              A {feeName} is added when you choose a plan below.{unconfirmed ? " The exact amount shows at checkout." : ""}{taxNote}
             </p>
           )}
-          {fee > nextFee && (
+          {fee > nextFee && !unconfirmed && (
             <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee-remaining">
               That covers one of your ended plans. Another {formatCents(fee - nextFee)} in fees remains after it.
             </p>
@@ -90,7 +94,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
                 data-testid="subscription-pay-fee-btn"
                 className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
               >
-                {busy ? "Opening…" : `Pay the ${formatCents(nextFee)} reinstatement fee`} <ArrowRight className="w-3.5 h-3.5" />
+                {busy ? "Opening…" : `Pay the ${feeName}`} <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
             {urls.map((url, i) => (

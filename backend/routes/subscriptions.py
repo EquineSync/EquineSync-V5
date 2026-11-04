@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
@@ -388,8 +389,7 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
     when a live session isn't readiness-approved — never silently downgrades
     a live request to a no-op.
     """
-    is_live_key = stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in {"restricted_live", "secret_live"}
-    if not is_live_key:
+    if not _live_stripe_key():
         return False
     # FD-2026-10-07-51: STRIPE_LIVE_CHECKOUT_ENABLED (or _PORTAL_) is the one
     # kill switch for a live session. Who may buy which plan is the role
@@ -409,6 +409,10 @@ CHECKOUT_RETRY = "We couldn't prepare your checkout. Nothing was charged; please
 PLAN_STILL_SETTING_UP = "Your new subscription is still being set up. Nothing was charged; please try again in a few minutes."
 
 
+def _live_stripe_key() -> bool:
+    return stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in {"restricted_live", "secret_live"}
+
+
 def _automatic_tax_params(is_live_session: bool) -> dict:
     # Automatic tax is a separate, explicitly-flagged activation step —
     # never bundled in by default even once live checkout itself is on.
@@ -425,7 +429,7 @@ async def _tax_fee_line_like(db, client, fee_claim: dict, price_id: Optional[str
     if not price_id:
         return
     try:
-        tax_behavior = stripe_value(client.v1.prices.retrieve(price_id), "tax_behavior")
+        tax_behavior = stripe_value(await asyncio.to_thread(client.v1.prices.retrieve, price_id), "tax_behavior")
     except Exception:
         logger.exception("subscriptions.checkout plan price read failed")
         await release_checkout_fee(db, fee_claim, client=client)
@@ -439,7 +443,7 @@ async def _create_checkout_session(db, client, params: dict, fee_claim: Optional
     the session so it can't be paid."""
     from core.dunning import attach_checkout_fee, release_checkout_fee
     try:
-        session = client.v1.checkout.sessions.create(params=params)
+        session = await asyncio.to_thread(client.v1.checkout.sessions.create, params=params)
     except Exception as ex:
         logger.exception("subscriptions.checkout create failed")
         if fee_claim:
@@ -450,7 +454,7 @@ async def _create_checkout_session(db, client, params: dict, fee_claim: Optional
     if fee_claim and not await attach_checkout_fee(db, fee_claim, session["id"]):
         # Another request recovered the claim meanwhile: this session must not be paid.
         try:
-            client.v1.checkout.sessions.expire(session["id"])
+            await asyncio.to_thread(client.v1.checkout.sessions.expire, session["id"])
         except Exception:
             logger.exception("subscriptions.checkout could not expire a session whose fee claim was lost")
         raise HTTPException(503, CHECKOUT_RETRY)
@@ -1009,8 +1013,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         debt = await barn_debt(db, barn["id"], fresh_links=True)
         if debt and await billing_workspace.may_bill_barn(db, user, barn.get("id")):
             extra["debt"] = {"fee_cents": debt["fee_cents"], "fee_next_cents": debt["fee_next_cents"],
-                             "balance_cents": debt["balance_cents"], "invoice_urls": debt["invoice_urls"],
-                             "fee_only": debt["live_plan"]}
+                             "fee_confirmed": debt["fee_confirmed"], "balance_cents": debt["balance_cents"],
+                             "invoice_urls": debt["invoice_urls"], "fee_only": debt["live_plan"],
+                             "tax_at_checkout": bool(_automatic_tax_params(_live_stripe_key()))}
         sub_id = barn.get("subscription_id")
         if not sub_id:
             return {"barn_id": barn["id"], "subscription": None, **extra}
