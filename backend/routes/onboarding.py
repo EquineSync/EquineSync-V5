@@ -989,6 +989,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 if legacy.get(field) not in (None, "", [], {}): combined[field] = legacy[field]
         data = {"id": barn_id, **_BARN_PROFILE_DEFAULTS}
         data.update({field: combined[field] for field in BARN_PROFILE_FIELDS if field in combined})
+        data["timezone_stored"] = bool(combined.get("timezone"))  # the form may suggest a zone only when none was ever saved
         return current, data
 
     async def barn_source(user):
@@ -1018,6 +1019,13 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         # fields actually submitted by this editor change.
         fields = {field: source[field] for field in BARN_PROFILE_FIELDS if field in source}
         fields.update(body.model_dump(exclude_unset=True))
+        if "timezone" not in body.model_fields_set or not body.timezone:
+            # Only a zone someone submitted is written: not a blank, and not the default the source read back. A stored zone
+            # stays, and is carried across: this save moves a legacy barn's profile, and its zone with it.
+            if source["timezone_stored"]:
+                fields["timezone"] = source["timezone"]
+            else:
+                fields.pop("timezone", None)
         fields.update({"id": barn_id, "profile_in_barns": True, "updated_at": _iso(_now_utc())})
         await commands.cas_fields(db.barns, {"id": barn_id}, current, fields)
         await audit.record(action="barn.settings.updated", user=user, request=request, resource_type="barn", resource_id=barn_id,

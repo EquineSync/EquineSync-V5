@@ -167,6 +167,8 @@ def _item_view(row: Dict[str, Any], *, staff: bool) -> Dict[str, Any]:
     if row.get("ai_drafted"):
         view.update(ai_drafted=True, ai_note=AI_NOTE)
     if staff:
+        if row.get("ai_sources"):
+            view["ai_sources"] = row["ai_sources"]  # what the draft cited, kept for tracing; not sent to families
         view.update({"trainer_user_id": row.get("trainer_user_id"),
                      "earlier_versions": [{"text_version": h["text_version"], "text": h["text"], "replaced_at": h["replaced_at"]}
                                           for h in row.get("versions") or []]})
@@ -276,6 +278,27 @@ async def change_item(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str,
     if result.modified_count != 1:
         raise te._changed("item_changed", "This item changed. Review it again.")
     return _item_view(await _item(db, user, item_id), staff=True)
+
+
+async def reorder(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The list's order in one request: the item ids on the list, first to last, numbered from 1. Sending the same list
+    again changes nothing, and any two items left on one number by an older move get their own. It doesn't move an
+    item's ``version``: the order isn't what a stale edit is checked against, so a reorder never refuses someone's edit."""
+    te = _te()
+    rider = await _rider(db, user, rider_id)
+    await _require_author(db, user, rider)
+    wanted = body.get("item_ids")
+    if not isinstance(wanted, list) or not all(isinstance(i, str) for i in wanted) or len(set(wanted)) != len(wanted):
+        raise HTTPException(422, "item_ids must list each item on the list once.")
+    rows = await db[ITEMS].find({"barn_id": rider["barn_id"], "rider_id": rider["id"], "status": "active"}, {"_id": 0, "id": 1, "order": 1}).to_list(1000)
+    if {r["id"] for r in rows} != set(wanted):
+        raise te._changed("item_changed", "This list changed. Review it again.")
+    now = {r["id"]: r.get("order") for r in rows}
+    for order, item_id in enumerate(wanted, start=1):
+        if now[item_id] != order:
+            await db[ITEMS].update_one({"id": item_id, "barn_id": rider["barn_id"], "rider_id": rider["id"]},
+                                       {"$set": {"order": order, "updated_at": _now(), "updated_by_user_id": user.get("id")}})
+    return await _timeline(db, rider, staff=True)
 
 
 # ---------------------------------------------------------------- family: self-reports
@@ -400,7 +423,7 @@ async def _timeline(db, rider: Dict[str, Any], *, staff: bool) -> Dict[str, Any]
     # Only lessons this rider actually rode: a substitute rider takes the rider's place.
     lessons = [l for l in lessons if (l.get("substitute_rider_id") or l.get("rider_id")) == rider["id"]]
     zone = await barn_clock.barn_zone(db, rider["barn_id"])  # a start with no offset is the barn's wall clock
-    return {"rider_id": rider["id"],
+    return {"rider_id": rider["id"], "barn_timezone": getattr(zone, "key", None),
             "items": [_item_view(i, staff=staff) for i in items],
             "self_reports": [_report_view(r, by_id, staff=staff) for r in reports],
             # Observed evidence: lessons the trainer recorded as completed, kept apart from self-reports.

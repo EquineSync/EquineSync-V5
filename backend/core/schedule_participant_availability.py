@@ -199,7 +199,7 @@ async def _zone(db, barn_id: str) -> ZoneInfo:
     # default zone, which would shift the window and could read as clear.
     barn = await find_barn_doc(db, barn_id) or {}
     name = barn.get("timezone")
-    if name is None:
+    if not name:
         return barn_clock.zone_for(None)
     return ZoneInfo(name)  # an invalid stored zone raises and reads as unknown
 

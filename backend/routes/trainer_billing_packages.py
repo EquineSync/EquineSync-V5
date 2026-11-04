@@ -38,7 +38,7 @@ from pydantic import BaseModel, Field
 from core import audit
 from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
-from core import billing_access, rider_access
+from core import barn_clock, billing_access, rider_access
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core import privileged_session
@@ -66,7 +66,7 @@ from core.stripe_client import (
     stripe_key_mode,
     stripe_live_session_enabled,
 )
-from core.tenancy import barn_filter, stamp_barn
+from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core.trainer_billing_packages import (
     ACH_DISCOUNT_BPS,
     ACH_SETTLEMENT_BUSINESS_DAYS,
@@ -452,7 +452,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             barn_filter(user, {"purchased_by_user_id": user["id"]}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
         from core.billing_projection import project_package_purchase
-        return [{**row, "financial_projection": project_package_purchase(row)} for row in rows]
+        # A package's expiry is a cutoff against lesson times, so a family reads it on the barn's clock.
+        zone = getattr(await barn_clock.barn_zone(db, resolve_barn_id(user)), "key", None)
+        return [{**row, "financial_projection": project_package_purchase(row), "barn_timezone": zone} for row in rows]
 
     # ---------------- Guardian/minor payment guard ----------------
     # Faithful copy of routes/billing.py's subject-resolution + gate closures,

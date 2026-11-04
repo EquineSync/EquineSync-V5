@@ -365,11 +365,19 @@ def _draft(db, job="job_chk", user="trainer_pa", lesson="l_adult", status="draft
 
 
 def _save(client, rid, job="job_chk", rider="r_adult", **body):
-    return client.post(f"/api/riders/{rider}/practice-items", headers=h(), json={"request_id": rid, "text": "Two-point, 3 x 1 minute", "ai_draft": {"job_id": job}, **body})
+    return client.post(f"/api/riders/{rider}/practice-items", headers=h(), json={"request_id": rid, "text": "Two-point, 3 x 1 minute", "ai_draft": {"job_id": job, "point": 0}, **body})
+
+
+CITED = [{"id": "lesson:l_adult", "label": "This lesson", "kind": "lesson"}]
 
 
 @pytest.fixture
 def lane(db, monkeypatch):
+    from core import ai_practice_checklist
+
+    async def cited(db, reader, job_id, point):  # reading a real draft is covered in test_ai_practice_checklist.py
+        return CITED
+    monkeypatch.setattr(ai_practice_checklist, "_cited", cited)
     monkeypatch.setenv("AI_FEATURES", "assistant_practice_checklist")
     db.lessons.insert_one({"id": "l_adult", "barn_id": BARN, "rider_id": "r_adult", "trainer_id": "trainer_pa", "start_time": "2026-10-21T10:00:00Z"})
     return db
@@ -382,11 +390,13 @@ def test_a_confirmed_draft_carries_the_note_to_the_family_and_staff(client, lane
     assert "ai_draft_job_id" not in item
     family = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
     assert [(i["text"], i["ai_note"]) for i in family["items"]] == [("Two-point, 3 x 1 minute", "Drafted with AI, confirmed by your trainer.")]
-    assert "ai_draft_job_id" not in json.dumps(family)
-    assert ok(client.get("/api/riders/r_adult/practice", headers=h()))["items"][0]["ai_drafted"] is True
+    assert "ai_draft_job_id" not in json.dumps(family) and "ai_sources" not in json.dumps(family)
+    staff = ok(client.get("/api/riders/r_adult/practice", headers=h()))["items"][0]
+    assert staff["ai_drafted"] is True and staff["ai_sources"] == CITED  # traceable after saving, by staff
+    assert item["ai_sources"] == CITED
     # Editing it keeps the note: the trainer's wording, from an AI draft.
     edited = ok(change(client, item, "pa-ai-2", text="Two-point, 5 x 1 minute"))
-    assert edited["ai_note"] == item["ai_note"]
+    assert edited["ai_note"] == item["ai_note"] and edited["ai_sources"] == CITED
     assert lane.practice_items.find_one({"id": item["id"]})["ai_draft_job_id"] == "job_chk"
     # A resend returns the same item.
     assert ok(_save(client, "pa-ai-1"))["id"] == item["id"]
@@ -394,9 +404,10 @@ def test_a_confirmed_draft_carries_the_note_to_the_family_and_staff(client, lane
 
 def test_an_item_the_trainer_wrote_has_no_note_and_a_client_cannot_set_it(client, lane):
     item = ok(client.post("/api/riders/r_adult/practice-items", headers=h(), json={
-        "request_id": "pa-ai-3", "text": "My own item", "ai_drafted": True, "ai_note": "Forged"}))
-    assert "ai_drafted" not in item and "ai_note" not in item
-    assert "ai_drafted" not in lane.practice_items.find_one({"id": item["id"]})
+        "request_id": "pa-ai-3", "text": "My own item", "ai_drafted": True, "ai_note": "Forged", "ai_sources": CITED}))
+    assert "ai_drafted" not in item and "ai_note" not in item and "ai_sources" not in item
+    stored = lane.practice_items.find_one({"id": item["id"]})
+    assert "ai_drafted" not in stored and "ai_sources" not in stored
 
 
 @pytest.mark.parametrize("draft, status", [
@@ -413,6 +424,18 @@ def test_a_bad_draft_reference_saves_nothing(client, lane, reference):
     _draft(lane)
     response = client.post("/api/riders/r_adult/practice-items", headers=h(), json={"request_id": "pa-ai-5", "text": "x", "ai_draft": reference})
     assert response.status_code == 404
+    assert lane.practice_items.count_documents({}) == 0
+
+
+def test_a_draft_that_cannot_be_read_saves_nothing(client, lane, monkeypatch):
+    from fastapi import HTTPException
+    from core import ai_practice_checklist
+
+    async def unreadable(db, reader, job_id, point):
+        raise HTTPException(503, {"code": "ai_original_source_unavailable", "message": "Unavailable."})
+    monkeypatch.setattr(ai_practice_checklist, "_cited", unreadable)
+    _draft(lane)
+    assert _save(client, "pa-ai-10").status_code == 503
     assert lane.practice_items.count_documents({}) == 0
 
 
@@ -444,3 +467,45 @@ def test_the_audit_says_a_draft_was_confirmed(client, lane):
     item = ok(_save(client, "pa-ai-9"))
     row = lane.audit_log.find_one({"action": "practice_item.added", "resource_id": item["id"]})
     assert row and row["metadata"]["ai_drafted"] is True
+
+
+def test_the_menu_can_ask_whether_practice_is_on(client, db, monkeypatch):
+    assert ok(client.get("/api/practice/available", headers=h()))["available"] is True
+    monkeypatch.setenv("TRAINING_FEATURES", "events")
+    assert client.get("/api/practice/available", headers=h()).status_code == 404
+
+
+def _order(client, rider="r_adult", user="trainer_pa", **body):
+    return client.put(f"/api/riders/{rider}/practice-order", headers=h(user), json=body)
+
+
+def test_a_reorder_is_one_request_and_undoes_a_tie_an_older_move_left(client, db):
+    a, b, c = (ok(add(client, rid=f"pa-ord-{n}", text=n)) for n in "abc")
+    db.practice_items.update_one({"id": a["id"]}, {"$set": {"order": 2}})  # a tie the old two-step move could leave for good
+    db.practice_items.update_one({"id": c["id"]}, {"$set": {"order": 2}})
+    view = ok(_order(client, item_ids=[c["id"], a["id"], b["id"]]))
+    assert [i["text"] for i in view["items"]] == ["c", "a", "b"]
+    assert [i["order"] for i in view["items"]] == [1, 2, 3]
+    assert [i["version"] for i in view["items"]] == [1, 1, 1]  # a reorder never refuses someone's open edit
+    assert ok(_order(client, item_ids=[c["id"], a["id"], b["id"]]))["items"] == view["items"]  # the same list again changes nothing
+    assert "practice_item.reordered" in {r["action"] for r in db.audit_log.find({})}
+    assert ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))["items"][0]["text"] == "c"
+
+
+def test_a_reorder_needs_exactly_the_list_on_screen(client, db):
+    a, b = (ok(add(client, rid=f"pa-ord2-{n}", text=n)) for n in "ab")
+    assert code(_order(client, item_ids=[a["id"]])) == "item_changed"
+    assert code(_order(client, item_ids=[a["id"], b["id"], "gone"])) == "item_changed"
+    assert _order(client, item_ids=[a["id"], a["id"]]).status_code == 422
+    assert _order(client, item_ids="nope").status_code == 422
+    ok(change(client, a, "pa-ord2-x", status="archived"))
+    assert code(_order(client, item_ids=[a["id"], b["id"]])) == "item_changed"  # archived since the screen was read
+    ok(_order(client, item_ids=[b["id"]]))
+
+
+def test_only_someone_who_keeps_the_list_can_reorder_it(client, db):
+    a = ok(add(client, rid="pa-ord3-a"))
+    assert _order(client, user="trainer_2", item_ids=[a["id"]]).status_code == 403
+    assert _order(client, user="rider_pa", item_ids=[a["id"]]).status_code == 403
+    assert _order(client, rider="r_nobody", item_ids=[a["id"]]).status_code == 404
+

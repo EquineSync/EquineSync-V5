@@ -123,6 +123,16 @@ test("the buyer reads a package's expiry terms before buying, and each purchase'
   expect(await screen.findByTestId("shop-purchase-expiry-tpp_x")).toHaveTextContent(/^Expired /);
 });
 
+test.each([[true, /^Expired Jan 1, 2099, 10:00\sAM MT\./], [false, /start before Jan 1, 2099, 10:00\sAM MT\.$/]])(
+  "a purchase's expiry reads on the barn's clock with the zone named (expired: %s)", async (expired, words) => {
+    const bought = { id: "tpp_z", package_name: "Ten lessons", price: 481.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 4,
+      credit_expiry: { expires: true, expires_after_days: 60, at_expiry: "forfeit", terms_version: 1 }, credit_expires_at: "2099-01-01T17:00:00+00:00",
+      expired, barn_timezone: "America/Denver" };
+    api.get.mockImplementation((url) => Promise.resolve({ data: url === "/trainer-package-purchases" ? [bought] : [] }));
+    render(<TrainerPackagesShop />);
+    expect(await screen.findByTestId("shop-purchase-expiry-tpp_z")).toHaveTextContent(words);
+  });
+
 // FF-14-R006: the payer sees account credit held with each trainer, only while the API offers it.
 test("account credit with trainers is listed when the API offers it, and absent when it answers 404", async () => {
   const base = api.get.getMockImplementation();
