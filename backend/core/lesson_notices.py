@@ -114,6 +114,12 @@ async def _current(db, user_id: str) -> bool:
     return principal_is_current(await db.users.find_one({"id": user_id}, PRINCIPAL_STATUS_PROJECTION))
 
 
+async def _works_here(db, barn_id: Any, user_id: str) -> bool:
+    """A lesson's trainer, in whatever role they teach: a trainer whose membership here ended can't open the lesson."""
+    from core.barn_members import ANY_ROLE, members
+    return user_id in await members(db, barn_id, ANY_ROLE, only=[user_id])
+
+
 async def _rider_login(db, rider: Dict[str, Any]) -> Optional[str]:
     """The rider's own login: their student profile's login, or a user naming the profile while it names no one."""
     from core.own_lessons import _available
@@ -201,7 +207,7 @@ async def _audience(db, lesson: Dict[str, Any], op: str, ref: str, by: Optional[
     audience: Dict[str, Tuple[str, Optional[str]]] = dict(rider_side)
     trainer = lesson.get("substitute_trainer_id") or lesson.get("trainer_id") or lesson.get("trainer_user_id")
     if trainer and str(trainer) not in audience:  # a trainer who is also a withheld guardian stays withheld
-        audience[str(trainer)] = ("trainer", None if await _current(db, str(trainer)) else "account_unavailable")
+        audience[str(trainer)] = ("trainer", None if await _works_here(db, lesson.get("barn_id"), str(trainer)) else "account_unavailable")
     if op == "updated":
         # The correction goes only to those told of the completion who may still be told now (D5, D4).
         told = await db[DELIVERIES].find_one({"_id": _delivery_id(lesson["id"], "completed", ref)}, {"_id": 0}) or {}

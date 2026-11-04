@@ -86,12 +86,11 @@ def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
 
 
 async def _require_same_barn_trainer(db, user: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:
-    trainer = await db.users.find_one(
-        barn_filter(user, {"id": trainer_id, "role": "trainer"}),
-        {"_id": 0, "id": 1, "full_name": 1, "email": 1},
-    )
-    if not trainer:
+    from core.barn_members import member_rows  # call time: harnesses stub core modules
+    trainers = await member_rows(db, resolve_barn_id(user), {"trainer"}, [trainer_id], {"_id": 0, "id": 1, "full_name": 1, "email": 1})
+    if not trainers:
         raise HTTPException(422, "Unknown trainer")
+    trainer = trainers[0]
     return trainer
 
 
@@ -1914,6 +1913,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     register_reply_routes(router, db, get_current_user)
     from core.ordinary_owner_messages import register_routes as register_ordinary_owner_routes
     register_ordinary_owner_routes(router, db, get_current_user)
+    from core.owner_conversations import register_routes as register_owner_conversation_routes
+    register_owner_conversation_routes(router, db, get_current_user)
     # FF-28-R011: sent-message corrections, dormant (COMMS_FEATURES=message_corrections).
     from core import message_corrections
     message_corrections.register_routes(router, db, get_current_user)

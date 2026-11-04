@@ -117,6 +117,7 @@ import GuardianDashboard from "./features/dashboards/GuardianDashboard";
 import RiderDashboard from "./features/dashboards/RiderDashboard";
 import ServiceProviderDashboard from "./features/dashboards/ServiceProviderDashboard";
 import ProviderInvoices from "./pages/ProviderInvoices";
+import ProviderVisits from "./pages/ProviderVisits";
 
 // Admin Portal (Admin-1)
 import AdminLayout from "./pages/admin/AdminLayout";
@@ -322,7 +323,7 @@ function App() {
               path="/owner/horses/:horseId"
               element={
                 <Protected>
-                  {permit(<OwnerCareLedger />, ["horse_owner", "rider", "admin", "barn_manager"])}
+                  {permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}
                 </Protected>
               }
             />
@@ -382,6 +383,8 @@ function App() {
               <Route path="/dashboard/rider" element={permit(<RiderDashboard />, ROLE_DASHBOARD_ROLES.rider)} />
               <Route path="/dashboard/service-provider" element={permit(<ServiceProviderDashboard />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/invoices" element={permit(<ProviderInvoices />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route path="/service-provider/visits" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route path="/service-provider/visit-requests" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/role-intake/:profile" element={<RoleIntake />} />
               <Route path="/role-home/:profile" element={<RoleHome />} />
               <Route path="/intake/facility-founder" element={<Navigate to="/role-intake/barn-owner" replace />} />
@@ -484,7 +487,7 @@ function App() {
               <Route path="/broadcast-threads/:threadId" element={<BroadcastThread />} />
               <Route path="/group-messaging" element={<Navigate to="/messaging" replace />} />
               <Route path="/owner-updates" element={<Navigate to="/review-queue" replace />} />
-              <Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.communication)} />
+              <Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.documents)} />
               <Route path="/emergency-contacts" element={permit(<EmergencyContacts />, ROLE_GROUPS.communication)} />
               <Route path="/emergency-workflows" element={permit(<EmergencyWorkflows />, ROLE_GROUPS.communication)} />
               <Route path="/training-plans" element={permit(<TrainingPlans />, ROLE_GROUPS.training)} />

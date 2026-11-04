@@ -41,7 +41,7 @@ from typing import Annotated, Optional
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from core import agreement_texts as texts
+from core import agreement_texts as texts, barn_scope
 from core.agreement_text_receipts import ENVELOPE_FIELD
 from core.ai_workflows import current_actor
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
@@ -53,7 +53,7 @@ OUTPUT = "private_agreement_explanation"
 CONTEXT_KEY = "agreement_explanation_context"
 LABEL = "A review aid, not legal advice"
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"}
-MANAGERS = {"admin", "barn_manager"}  # routes.document_signatures.DOCUMENT_MANAGER_ROLES
+MANAGERS = barn_scope.BARN_MANAGEMENT_ROLES  # routes.document_signatures.DOCUMENT_MANAGER_ROLES
 NOT_DECIDED = ("acceptance", "signature", "consent", "amendment", "waiver", "legal_advice", "legal_interpretation")
 BOUNDARY = {"review_aid": True, "legal_advice": False, "binding": False, "effects": []}
 MAX_SOURCE_CHARS = 15000  # the draft-job source_text limit is 16000

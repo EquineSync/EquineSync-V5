@@ -60,7 +60,6 @@ from core import minor_contact_restrictions as restrictions
 from core.barn_members import placed_at
 from core.communication_commands import require_active
 from core.horse_documents import owner_user_ids
-from core.horse_ledger_grants import REMOVED_FIELD
 from core.tenancy import resolve_barn_id
 
 COLLECTION = "broadcast_audiences"
@@ -164,9 +163,8 @@ async def _program_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:
     trainer = user.get("id")
     horses = await _bounded(db.horses.find(
         {"barn_id": barn_id, "$or": [{"trainer_id": trainer}, {"trainer_user_id": trainer}], **LIVE}, {"_id": 0}))
-    # A custodian removed from the horse is no longer its owner here.
-    owners = [uid for horse in horses for uid in owner_user_ids(horse)
-              if uid not in set(horse.get(REMOVED_FIELD) or [])]
+    # Whoever the horse names as owner stays in the audience: the removed list never reaches a listed owner.
+    owners = [uid for horse in horses for uid in owner_user_ids(horse)]
     lessons = await _bounded(db.lessons.find(
         {"barn_id": barn_id, "$or": [{"trainer_id": trainer}, {"trainer_user_id": trainer}],
          "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}, **LIVE},

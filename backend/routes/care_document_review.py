@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from core import audit
 from core import care_document_review as review
 from core import care_health_review_grant as grants
+from core import care_review_delegation as delegation
 from core import horse_documents as docs
 from core import recovery_documents as recovery
 from core import document_editor_effects as effects
@@ -47,6 +48,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="care.health_review_grant.set", user=user, barn_id=out["barn_id"], request=request, resource_type="horse",
                            resource_id=horse_id, outcome="success", status_code=200,
                            metadata={"granted": out["granted"], "version": out["version"]}, _db=db)
+        return out
+
+    @router.get("/care/review-delegates")
+    async def read_delegates(user=Depends(get_current_user)):
+        return await delegation.view(db, user, resolve_barn_id(user))
+
+    @router.put("/care/review-delegates/{delegate_id}")
+    async def write_delegate(delegate_id: str, request: Request, body: dict = Body(...), user=Depends(get_current_user)):
+        barn_id = resolve_barn_id(user)
+        out = await delegation.set_delegation(db, user, barn_id, delegate_id, body or {})
+        await audit.record(action="care.health_review_delegation.set", user=user, barn_id=barn_id, request=request, resource_type="user",
+                           resource_id=delegate_id, outcome="success", status_code=200,
+                           metadata={"delegated": out["delegated"], "version": out["version"]}, _db=db)
         return out
 
     async def preflight(body, user, context, base):

@@ -15,10 +15,10 @@ const HOMES = [
   "/performance-analytics", "/ai-automation", "/integrations", "/mobile-readiness",
   "/audit-log", "/reports", "/owner-portal", "/lesson-packages", "/owner-documents",
   "/profile", "/account", "/settings", "/support", "/barn-access", "/horse-moves",
-  "/add-people", "/service-provider/invoices", "/setup/facility", "/horse-stays", "/maintenance", "/rider-assessments", "/rider-practice",
+  "/add-people", "/service-provider/invoices", "/service-provider/visits", "/setup/facility", "/horse-stays", "/maintenance", "/rider-assessments", "/rider-practice",
   "/care/group-visits", "/owner/group-visits", "/care/instruction-reviews",
 ];
-const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents" };
+const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents", "/service-provider/visit-requests": "/service-provider/visits" };
 
 export const featureHomeForPath = (pathname) => {
   const path = String(pathname || "").replace(/\/$/, "") || "/";

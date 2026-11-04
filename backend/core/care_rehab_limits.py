@@ -345,10 +345,10 @@ async def _ensure_flag_index(db) -> None:
 async def _tell_management(db, flag: Mapping[str, Any]) -> None:
     from core.barn_scope import BARN_MANAGEMENT_ROLES
     from core import care_instruction_reviews as cir
-    from core.horse_scope import REMOVED_FIELD
+    from core.horse_ledger_grants import FENCE_FIELDS, REMOVED_FIELD, is_removed_custodian
     removed = {u for h in await db.horses.find({"id": {"$in": list(flag.get("horse_ids") or [])}},
-                                               {"_id": 0, REMOVED_FIELD: 1}).to_list(20)
-               for u in (h.get(REMOVED_FIELD) or [])}
+                                               {"_id": 0, **FENCE_FIELDS}).to_list(20)
+               for u in (h.get(REMOVED_FIELD) or []) if is_removed_custodian({"id": u}, h)}
     managers = [u for u in await cir._role_holders(db, flag["barn_id"], sorted(BARN_MANAGEMENT_ROLES))
                 if u != flag.get("recorded_by_user_id") and u not in removed]
     stamp = _now()

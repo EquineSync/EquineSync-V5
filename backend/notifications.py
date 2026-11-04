@@ -699,24 +699,23 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
     # Horse owners whose horses are subjects of this event — curated categories only
     subjects = event.get("subject_horse_ids") or []
     if subjects and event.get("category") in {"medication", "farrier", "vet", "rehab", "feed"}:
+        from core.barn_members import ANY_ROLE, members  # call time: harnesses stub core modules
+        from core.horse_documents import owner_user_ids
+        from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
         horses = await db.horses.find(
-            {"id": {"$in": subjects}, "barn_id": barn_id}, {"_id": 0, "owner_id": 1},
+            {"id": {"$in": subjects}, "barn_id": barn_id},
+            {"_id": 0, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}},
         ).to_list(200)
-        owner_ids = [h.get("owner_id") for h in horses if h.get("owner_id")]
+        owner_ids = sorted({uid for h in horses for uid in owner_user_ids(h)})
         if owner_ids:
             # Directive 19 finding F-19-2: ownership is the horse's owner_id, not
             # the user's role. A login issued from a student profile is role
             # "rider" and a minor who owns a horse never became a candidate, so
             # the guardian-copy path for owner notices was unreachable. Any
-            # same-barn user the horse names as owner is a candidate; the
-            # delivery chokepoint decides what a minor owner may receive.
-            owner_users = await db.users.find(
-                {"id": {"$in": owner_ids}, "barn_id": barn_id},
-                PRINCIPAL_STATUS_PROJECTION,
-            ).to_list(200)
-            for u in owner_users:
-                if principal_is_current(u):
-                    recipients.add(u["id"])
+            # current member of this barn the horse names as owner is a
+            # candidate, co-owners included (founder C91); the delivery
+            # chokepoint decides what a minor owner may receive.
+            recipients.update(await members(db, barn_id, ANY_ROLE, only=owner_ids))
     recipients.discard(actor)
     return list(recipients)
 
