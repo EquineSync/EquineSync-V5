@@ -405,10 +405,19 @@ async def _email(db, user_row: Dict[str, Any], *, event_type: str, subject: str,
         return log["status"]
     try:
         from mailer import send as send_email
+        # C47 design row 17: a minor's notice copies their guardians, or is held with none.
+        from core.minor_communication import notice_addresses
+        routed = await notice_addresses(db, user_id=user_row.get("id"), address=to, template="provider_kyc_notice",
+                                        source={"kind": "provider_kyc", "id": action_id or event_type})
+        if not routed["addresses"]:
+            log["status"] = "held"
+            await db.provider_kyc_notification_log.insert_one(log)
+            return log["status"]
         # preserve_ambiguity: a timeout after the provider may have accepted
         # is reported as unknown, not as a refusal that invites a resend.
-        result = await send_email(to=to, subject=subject, text=body,
-                                  html=f"<p>{body}</p><p>— EquineSync</p>", preserve_ambiguity=True)
+        for address in routed["addresses"]:
+            result = await send_email(to=address, subject=subject, text=body,
+                                      html=f"<p>{body}</p><p>— EquineSync</p>", preserve_ambiguity=True)
         log["status"] = _MAILER_STATES.get((result or {}).get("status"), "outcome_unknown")
         if log["status"] == "sent" and (result or {}).get("id"):
             log["provider_message_id"] = result["id"]

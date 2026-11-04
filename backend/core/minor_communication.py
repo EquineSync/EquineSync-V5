@@ -878,7 +878,33 @@ NOTICE_TEMPLATE_ALLOWLIST = frozenset({
     "task_event_notice",                # notifications.py dispatcher: task and care event summaries
     "sms_privacy_safe_proof",           # notifications.py: the founder's SMS proof text, no content
 })
+# Founder C47 (Q4, C49): with C47 on, only the account holder's own account-security mail still reaches a 13 to 17
+# recipient alone; everything else copies their guardians (design row 17).
+ACCOUNT_SECURITY_TEMPLATES = frozenset({"verify_email", "email_verified_app_download", "password_reset"})
 
+
+def notice_allowlist() -> frozenset:
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    return ACCOUNT_SECURITY_TEMPLATES if in_effect() else NOTICE_TEMPLATE_ALLOWLIST
+
+
+
+async def notice_addresses(db: Any, *, user_id: Any, address: Optional[str], template: str, source: Dict[str, Any],
+                           barn_id: Optional[str] = None) -> Dict[str, Any]:
+    """Where a notice sent straight to an account holder's address goes (C47 design row 17). With C47 off, or for
+    anyone the recipient rules do not list, it is the caller's address, unchanged. With it on, a minor's goes through
+    ``resolve_delivery_recipients``: their guardians are copied or reached instead, and with none deliverable it is
+    held. Returns ``{"addresses": [...], "held": reason or None}``."""
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    unchanged = {"addresses": [address] if address else [], "held": None}
+    uid = str(user_id or "").strip()
+    if not uid or not in_effect():
+        return unchanged
+    if not await resolve_minor_recipients(db, barn_id=barn_id or "primary", user_ids=[uid]):
+        return unchanged
+    resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source, template=template)
+    addresses = [d["address"] for d in resolution["deliveries"]]
+    return {"addresses": addresses, "held": None if addresses else ((resolution.get("held") or [{}])[0].get("reason") or "held")}
 
 async def _address_for(db: Any, user_id: str, channel: str) -> Optional[str]:
     """The deliverable address a user has on a channel, or None. Email is the
@@ -913,7 +939,7 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
     if channel not in DELIVERY_CHANNELS:
         raise ValueError(f"unknown delivery channel {channel!r}")
     ids = _clean_ids(recipient_user_ids)
-    notice_allowlisted = bool(template) and template in NOTICE_TEMPLATE_ALLOWLIST
+    notice_allowlisted = bool(template) and template in notice_allowlist()
     sender_barn = (actor_user or {}).get("barn_id") or "primary"
     resolved = await resolve_minor_recipients(db, barn_id=sender_barn, user_ids=ids)
     by_user = {str(r["user_id"]): r for r in resolved}

@@ -196,7 +196,7 @@ async def _send_one_event(
     # the counter so the new occurrence gets a full retry budget.
     # ------------------------------------------------------------------
     prev = await db.subscription_email_log.find_one(log_filter, {"_id": 0})
-    if prev and prev.get("status") in ("sent", "permanent_failure"):
+    if prev and prev.get("status") in ("sent", "permanent_failure", "held"):
         await db.subscription_email_log.update_one(
             log_filter,
             {"$set": {"attempt": 0, "status": "queued",
@@ -246,13 +246,26 @@ async def _send_one_event(
             subject, template = READ_ONLY_SUBJECT, READ_ONLY_TEMPLATE
 
     try:
-        result = await mailer["send"](
-            to=recipient,
-            subject=subject,
-            template=template,
-            variables=variables,
-            base="_base_auth",
-        )
+        # C47 design row 17: a minor account holder's billing mail copies their guardians, or is held with none.
+        from core.minor_communication import notice_addresses
+        routed = await notice_addresses(db, user_id=sub.get("owner_user_id"), address=recipient, template="subscription_lifecycle",
+                                        source={"kind": "subscription_email", "id": f"{sub_id}:{event_key}"})
+        if not routed["addresses"]:
+            await _mark_attempt(db, log_filter, "held", error=routed["held"], now=now)
+            await db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$pull": {"pending_emails": event_key}})
+            stats["held"] = stats.get("held", 0) + 1
+            return
+        result = None
+        for address in routed["addresses"]:
+            sent = await mailer["send"](
+                to=address,
+                subject=subject,
+                template=template,
+                variables=variables,
+                base="_base_auth",
+            )
+            if result is None or (isinstance(sent, dict) and sent.get("status") in SUCCESS_MAILER_STATUSES):
+                result = sent
         # mailer.send contract documented at top of file. Live success
         # ("sent"), dev-mode ("dev_logged"), and sandbox-rejected ("sandbox")
         # all count as delivered — matches how invites/auth treat them.

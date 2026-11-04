@@ -201,21 +201,32 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                         continue
                 except Exception:
                     pass
-            mail = await mailer_send(
-                to=c["email"],
-                subject=f"Pick up where you left off at {barn.get('name') or 'EquineSync'}",
-                template="onboarding_nudge",
-                variables={
-                    "barn_name": barn.get("name") or "EquineSync",
-                    "invitee_name": (c["full_name"].split(" ")[0]
-                                     if c["full_name"] else c["email"].split("@")[0]),
-                    "days_stalled": c["days_stalled"],
-                    "percent_done": c["percent_done"],
-                    "next_step_label": c["next_step_label"],
-                    "resume_url": f"{base}/onboarding",
-                    "ttl_days": 7,
-                },
-            )
+            # C47 design row 17: a minor's nudge copies their guardians, or is held with none.
+            from core.minor_communication import notice_addresses
+            routed = await notice_addresses(db, user_id=c.get("user_id"), address=c["email"], template="onboarding_nudge",
+                                            source={"kind": "onboarding_nudge", "id": str(c.get("user_id"))})
+            if not routed["addresses"]:
+                skipped += 1
+                detail.append({"email": c["email"], "result": "held"})
+                continue
+            variables = {
+                "barn_name": barn.get("name") or "EquineSync",
+                "invitee_name": (c["full_name"].split(" ")[0]
+                                 if c["full_name"] else c["email"].split("@")[0]),
+                "days_stalled": c["days_stalled"],
+                "percent_done": c["percent_done"],
+                "next_step_label": c["next_step_label"],
+                "resume_url": f"{base}/onboarding",
+                "ttl_days": 7,
+            }
+            mail = {}
+            for address in routed["addresses"]:
+                mail = await mailer_send(
+                    to=address,
+                    subject=f"Pick up where you left off at {barn.get('name') or 'EquineSync'}",
+                    template="onboarding_nudge",
+                    variables=variables,
+                )
             sent_ok = mail.get("status") in ("sent", "sandbox", "dev_logged")
             if mail.get("status") == "sent":
                 sent += 1
