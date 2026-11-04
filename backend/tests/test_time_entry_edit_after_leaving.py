@@ -87,6 +87,14 @@ def test_a_forged_name_on_an_unchanged_id_is_still_replaced(client, db, monkeypa
     assert done.status_code == 200 and done.json()["data"]["staff_name"] == "Left_L", done.text
 
 
+def test_an_anonymized_person_is_named_as_their_row_says(client, db):
+    record_id = clock_in(client, "left_l")
+    db.users.update_one({"id": "left_l"}, {"$set": {"full_name": "Deleted User", "email": "deleted@example.test", "barn_id": None,
+                                                    "account_status": "deleted"}})
+    done = close(client, record_id)
+    assert done.status_code == 200 and done.json()["data"]["staff_name"] == "Deleted User", done.text
+
+
 def test_naming_someone_who_isnt_home_staff_is_still_refused(client, db, monkeypatch):
     mine = clock_in(client, "groom_g")
     offboard(client, db, monkeypatch, "left_l")
