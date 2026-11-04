@@ -17,7 +17,7 @@ Self-contained on purpose: callers import it at call time, so harnesses that stu
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional
 
 from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, PRINCIPAL_STATUS_PROJECTION, SOURCE_USERS_MIRROR,
                                       principal_is_current)
@@ -41,24 +41,35 @@ def _home_query(barn_id: str) -> dict:
     return {"$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}}, {"barn_id": {"$exists": False}}]}
 
 
-async def members(db, barn_id: Any, roles: Iterable[str]) -> Dict[str, str]:
-    """{user id: the role held here} for the current members of ``barn_id`` who hold one of ``roles`` there."""
+async def first_rows(db, barn_id: Any, user_ids: Optional[Iterable[str]] = None) -> Dict[str, Dict[str, Any]]:
+    """{user id: {"role": ...}} from each person's first membership row at ``barn_id`` by the read path's rule: the
+    row that decides for them there, oldest first, whatever its role. The row carries no role key if it has none."""
+    query = {"membership_status": MEMBERSHIP_STATUS_ACTIVE, "account_type": "facility", "source": {"$ne": SOURCE_USERS_MIRROR},
+             "$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}, "account_id": barn_id}]}
+    if user_ids is not None:
+        query["user_id"] = {"$in": sorted(user_ids)}
+    rows = await db[MEMBERSHIPS].find(query, {"_id": 0, "user_id": 1, "role": 1, "role_status": 1}).sort("_id", 1).to_list(None)
+    first: Dict[str, Dict[str, Any]] = {}
+    for m in rows:  # one row per person, whatever its role: the read path uses the first
+        if isinstance(m.get("user_id"), str) and str(m.get("role_status") or "active").strip().lower() == "active":
+            first.setdefault(m["user_id"], {k: m[k] for k in ("role",) if k in m})
+    return first
+
+
+async def members(db, barn_id: Any, roles: Iterable[str], only: Optional[Iterable[str]] = None) -> Dict[str, str]:
+    """{user id: the role held here} for the current members of ``barn_id`` who hold one of ``roles`` there, among
+    ``only`` when given."""
     wanted = sorted({r for r in roles if isinstance(r, str) and r})
     if not isinstance(barn_id, str) or not barn_id or not wanted:
         return {}
+    ids = None if only is None else sorted({u for u in only if isinstance(u, str) and u})
+    among = {} if ids is None else {"id": {"$in": ids}}
     found: Dict[str, str] = {}
-    for row in await db.users.find({**_home_query(barn_id), "role": {"$in": wanted}}, _PERSON).to_list(None):
+    for row in await db.users.find({**_home_query(barn_id), "role": {"$in": wanted}, **among}, _PERSON).to_list(None):
         if row.get("id") and row.get("role") in wanted and resolve_barn_id(row) == barn_id and _told(row):
             found[row["id"]] = row["role"]
-    rows = await db[MEMBERSHIPS].find(
-        {"membership_status": MEMBERSHIP_STATUS_ACTIVE, "account_type": "facility", "source": {"$ne": SOURCE_USERS_MIRROR},
-         "$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}, "account_id": barn_id}]},
-        {"_id": 0, "user_id": 1, "role": 1, "role_status": 1}).sort("_id", 1).to_list(None)
-    first: Dict[str, Any] = {}
-    for m in rows:  # one row per person, whatever its role: the read path uses the first
-        if isinstance(m.get("user_id"), str) and str(m.get("role_status") or "active").strip().lower() == "active":
-            first.setdefault(m["user_id"], m.get("role"))
-    guests = {uid: role for uid, role in first.items() if role in wanted and uid not in found}
+    first = await first_rows(db, barn_id, ids)
+    guests = {uid: m.get("role") for uid, m in first.items() if m.get("role") in wanted and uid not in found}
     if guests:
         for person in await db.users.find({"id": {"$in": sorted(guests)}}, _PERSON).to_list(None):
             # At their own barn the home role decides (handled above); here only the membership counts.
