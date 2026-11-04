@@ -64,6 +64,7 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
 
 
 async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+    from core.horse_owner_needed import owners_to_copy
     barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
     moves: Dict[str, int] = {}
     for collection, (group, _fields) in registry.MOVES.items():
@@ -81,6 +82,6 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
     held = {h: {str(m.get("name") or "").strip().lower() for m in medicines if m.get("horse_id") == h} for h in (source_id, target_id)}
     flagged = sorted((held[source_id] & held[target_id]) - {""})
     picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are, "stays": stays, "running_money": running,
-               "differences": differences, "same_medications": flagged}
+               "differences": differences, "same_medications": flagged, "owner_comes_across": bool(owners_to_copy(target, source))}
     return {**picture, "name_only_note": "Older records that hold only a typed name stay as they are.",
             "version": hashlib.sha256(json.dumps(picture, sort_keys=True, default=str).encode()).hexdigest()}

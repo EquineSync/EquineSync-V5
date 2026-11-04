@@ -89,6 +89,15 @@ test("C81: the merge sends the version the person previewed", async () => {
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("merge", { source_horse_id: "h2", reason: "Twice", preview_version: "v7" }));
 });
 
+test("C99: the preview says when the duplicate's owner comes across", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [], version: "v1", owner_comes_across: true } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  expect(await screen.findByTestId("merge-owner-comes-across")).toBeInTheDocument();
+});
+
 test("C81: the merge waits for the preview, and goes ahead if the server offers none", async () => {
   mockLoads(identity());
   const real = api.get.getMockImplementation();

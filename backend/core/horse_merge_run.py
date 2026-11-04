@@ -228,13 +228,7 @@ async def _one_pass(db, run: Dict[str, Any], user: Dict[str, Any], budget: int, 
     return moved, left, budget
 
 
-async def copy_owner_if_decided(db, run: Dict[str, Any]) -> None:
-    """Founder C99 decides whether the kept horse takes the duplicate's owner when it has none. Until then this does
-    nothing, and the seam is here so the answer lands in one place."""
-
-
 async def _finish(db, run: Dict[str, Any], *, token: str) -> Dict[str, Any]:
-    await copy_owner_if_decided(db, run)
     now = _now().isoformat()
     state = ITEMS_LEFT if run.get("left") else COMPLETED
     finished: List[Optional[Dict[str, Any]]] = [None]

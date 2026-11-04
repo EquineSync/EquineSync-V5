@@ -225,6 +225,7 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain }) {
     <div className="text-[13px] space-y-1" data-testid="merge-preview">
       {(preview.refused || []).map((row) => <p key={row.code} role="alert" data-testid={`merge-refused-${row.code}`}>{row.message}</p>)}
       <p>{moved ? `Moves to this horse: ${moved}.` : "Nothing to move."}</p>
+      {preview.owner_comes_across && <p data-testid="merge-owner-comes-across">This horse has no owner on file, so the other profile's owner comes across.</p>}
       {preview.kept_as_they_are?.length > 0 && <p>Both profiles have some of the same one-per-horse records. This horse's stay, and the other's stay on the old profile.</p>}
       {Object.keys(preview.stays || {}).length > 0 && <p>Signed, financial and finished records stay on the old profile and show on this horse.</p>}
       {Object.keys(preview.running_money || {}).length > 0 && <p data-testid="merge-running-money">Recurring charges stay as they are. End them and set them up again here.</p>}

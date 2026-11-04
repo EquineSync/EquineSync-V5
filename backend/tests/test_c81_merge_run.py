@@ -507,6 +507,59 @@ def test_the_sweep_reports_a_run_or_a_notice_that_failed(isolated_app_database, 
     assert asyncio.run(sweep()) == {"runs": 1, "failed": 2}
 
 
+def _no_owner_on_the_kept_horse(db):
+    db.horses.update_one({"id": "h_main"}, {"$unset": {"owner_id": ""}})
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"secondary_owner_ids": ["c81r_second"]}})
+
+
+def test_only_the_duplicate_names_an_owner_so_the_kept_horse_takes_it_in_the_merge(client, isolated_app_database):
+    from core import horse_history
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "c81r_second", "email": "c81r_second@example.test", "full_name": "Second", "role": "horse_owner", "barn_id": BARN, "email_verified": True,
+                         "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    _no_owner_on_the_kept_horse(db)
+    assert client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers()).json()["owner_comes_across"] is True
+    run = _merge(client).json()["run"]
+    kept = db.horses.find_one({"id": "h_main"})
+    assert (kept["owner_id"], kept["secondary_owner_ids"]) == ("c81r_owner", ["c81r_second"])   # already there as the merge returns
+    came = {"owner_id": "c81r_owner", "secondary_owner_ids": ["c81r_second"]}
+    assert db.horse_merges.find_one({"source_horse_id": "h_dup"})["owner_copied"] == came   # what undo takes back
+    event = db.horse_lifecycle_events.find_one({"event_type": "horse.merge_applied"})
+    title = horse_history._lifecycle_item(event, "h_main", True, True)["payload_snapshot"]["title"]
+    assert title == "A duplicate profile was merged into this horse, and its owner came across"
+    _finish(client, run["id"]) if run["state"] == "running" else None
+    assert {n["user_id"] for n in db.notifications.find({"event_type": "horse_merge.completed"})} >= {"c81r_owner", "c81r_second"}
+
+
+def test_the_kept_horses_owner_stands_and_nothing_comes_across_otherwise(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_dup"}, {"$unset": {"owner_id": ""}})
+    _merge(client)
+    assert db.horses.find_one({"id": "h_main"})["owner_id"] == "c81r_owner"
+    assert "owner_copied" not in db.horse_merges.find_one({"source_horse_id": "h_dup"})
+
+
+def test_with_the_switch_off_no_owner_comes_across(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    _no_owner_on_the_kept_horse(db)
+    monkeypatch.delenv(hlc_features.ENV_VAR)
+    assert client.post("/api/horses/h_main/merge", headers=_headers(), json={"source_horse_id": "h_dup", "reason": "Entered twice"}).status_code == 200
+    assert "owner_id" not in db.horses.find_one({"id": "h_main"})
+
+
+def test_an_owner_set_since_the_preview_makes_it_stale(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _no_owner_on_the_kept_horse(db)
+    version = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers()).json()["version"]
+    db.horses.update_one({"id": "h_main"}, {"$set": {"owner_id": "c81r_owner"}})
+    assert _merge(client, version).status_code == 409
+    assert "secondary_owner_ids" not in db.horses.find_one({"id": "h_main"})
+
+
 def test_a_pass_that_lost_its_claim_stops_at_the_next_row(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)
