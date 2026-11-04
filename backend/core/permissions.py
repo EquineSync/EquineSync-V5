@@ -67,6 +67,10 @@ CAPABILITIES: Dict[str, Set[str]] = {
     "financial:write": ADMIN_ROLES,
     "communication:read": STAFF_ROLES | OWNER_ROLES,
     "communication:write": STAFF_ROLES,
+    # Forms and signatures: management's work, so a facility owner too (FD-2026-10-02-43, lead 4 Nov 2026). Their own
+    # capability, so the barn owner comes in here without widening communication.
+    "document_forms:read": STAFF_ROLES | OWNER_ROLES | {"barn_owner"},
+    "document_forms:write": STAFF_ROLES | {"barn_owner"},
     "training:read": STAFF_ROLES | OWNER_ROLES,
     "training:write": {"admin", "barn_manager", "trainer"},
     # G1 A16 (V5F-073): a trainer or manager raises a safety stop from a
