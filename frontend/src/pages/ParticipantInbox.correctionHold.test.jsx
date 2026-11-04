@@ -118,7 +118,7 @@ test('after an earlier reply, an empty box still moves: reply, start another, a 
  await screen.findByText('Private draft saved to your account',{},WAIT);
  fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
  await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
- fireEvent.click(await screen.findByRole('button',{name:'Start another reply'}));
+ fireEvent.click(await screen.findByRole('button',{name:'Start another reply'},WAIT));
  const second=await opened();expect(second).toHaveValue('');
  S.version='4'.repeat(64);S.messages[0].body='Corrected wording';
  await read();await opened();
