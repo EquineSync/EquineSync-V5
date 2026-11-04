@@ -239,6 +239,13 @@ async def _review_stands(db, horse: Dict[str, Any], row: Dict[str, Any]) -> bool
     return bool(granter) and await health._acts(db, granter, horse)
 
 
+async def end_review_for_link(db, link_id: str) -> None:
+    """The client link ended, so what was given under it ends on the row too: ``_review_stands`` has already stopped it
+    counting, and a live row would go on holding the horse back from a merge."""
+    await db[GRANTS].update_many({"client_link_id": link_id, "active": True},
+                                 {"$set": {**_ended_fields(), "lapsed": REVIEW_LAPSED}})
+
+
 async def may_review_directly(db, horse: Dict[str, Any], trainer_id: Any) -> bool:
     """C90: this horse's owner, as this trainer's client, authorized them to review its documents."""
     if not enabled():
@@ -293,8 +300,7 @@ async def grant(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dic
     await ensure_indexes(db)
     live = await _live_grant(db, barn_id, horse, trainer["id"], kind)
     if live and link and not await _review_stands(db, horse, live):  # given under an earlier link: a replay would count for nothing
-        await db[GRANTS].update_one({"id": live["id"], "active": True}, {"$set": {
-            "active": False, "revoked_at": _now(), "revoked_by_user_id": None, "lapsed": REVIEW_LAPSED}})
+        await db[GRANTS].update_one({"id": live["id"], "active": True}, {"$set": {**_ended_fields(), "lapsed": REVIEW_LAPSED}})
         live = None
     if live:
         return {**_view(live), "replayed": True}

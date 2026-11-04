@@ -355,6 +355,22 @@ def review(client, user="owner_o"):
     return grant(client, kind="health_review", user=user)
 
 
+def given(client, db):
+    """Review in force, so a test that then stops it proves the stop and not a grant that never landed."""
+    link = client_of(client)
+    made = review(client)
+    assert made.status_code == 200 and reviews(db) is True
+    return link, made.json()
+
+
+def guarded(db, status="minor_13_to_17"):
+    """owner_o is a minor of this age, and parent_p holds a real guardian link to them."""
+    db.users.update_one({"id": "owner_o"}, {"$set": {"minor_status": status, "student_profile_id": "s_o"}})
+    db.student_profiles.insert_one({"id": "s_o", "barn_id": BARN, "minor_status": status, "user_id": "owner_o"})
+    db.guardian_links.insert_one({"id": "gl_o", "barn_id": BARN, "guardian_user_id": "parent_p", "student_profile_id": "s_o",
+                                  "status": "active", "authority_scopes": ["CARE"]})
+
+
 def test_only_a_client_gives_the_trainer_review_and_may_review_reads_it(client, db, on):
     from core import care_document_review
     assert review(client).status_code == 422
@@ -369,8 +385,7 @@ def test_only_a_client_gives_the_trainer_review_and_may_review_reads_it(client, 
 
 def test_review_needs_no_barn_owner_grant_and_a_second_trainer_gets_nothing(client, db, on):
     from core import trainer_authority
-    client_of(client)
-    review(client)
+    given(client, db)
     assert db.horse_health_review_grants.count_documents({}) == 0
     horse = db.horses.find_one({"id": "h_ace"}, {"_id": 0})
     assert _run(db, lambda mdb: trainer_authority.may_review_directly(mdb, horse, "trainer_u")) is False
@@ -378,26 +393,33 @@ def test_review_needs_no_barn_owner_grant_and_a_second_trainer_gets_nothing(clie
 
 def test_review_gives_no_authority_over_the_horse(client, db, on):
     from core import trainer_authority
-    client_of(client)
-    review(client)
+    given(client, db)
     for kinds in ((trainer_authority.CARE_CHANGES,), (trainer_authority.CARE_CHANGES, trainer_authority.RECOMMEND)):
         assert _run(db, lambda mdb: trainer_authority._granted(mdb, BARN, "trainer_t", kinds)) == set()
 
 
-def test_ending_the_link_ends_review_and_a_new_link_brings_nothing_back(client, db, on):
-    link = client_of(client)
-    review(client)
-    end_link(client, link)
+@pytest.mark.parametrize("who", ["owner_o", "trainer_t"], ids=["client", "trainer"])
+def test_ending_the_link_ends_review_and_a_new_link_brings_nothing_back(client, db, on, who):
+    link, _ = given(client, db)
+    end_link(client, link, who)
     assert reviews(db) is False
+    assert [(r["active"], r["lapsed"]) for r in rows(db)] == [(False, "review_no_longer_stands")]  # no hold on a merge
     client_of(client)
     assert reviews(db) is False                                             # the same two people, a different link
     listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("owner_o")).json()["grants"]
+    assert [(g["active"], g["in_force"]) for g in listed] == [(False, False)]
+
+
+def test_a_link_ended_while_a_row_stayed_live_still_counts_for_nothing(client, db, on):
+    link, _ = given(client, db)
+    db.trainer_client_links.update_one({"id": link["id"]}, {"$set": {"state": "ended", "live": False}})  # another writer
+    assert reviews(db) is False
+    listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("mgr_m")).json()["grants"]
     assert [(g["active"], g["in_force"]) for g in listed] == [(True, False)]
 
 
 def test_giving_review_again_under_a_new_link_counts(client, db, on):
-    link = client_of(client)
-    first = review(client).json()
+    link, first = given(client, db)
     end_link(client, link)
     client_of(client)
     again = review(client)
@@ -405,6 +427,14 @@ def test_giving_review_again_under_a_new_link_counts(client, db, on):
     assert reviews(db) is True
     old = db.trainer_horse_grants.find_one({"id": first["id"]}, {"_id": 0})
     assert (old["active"], old["lapsed"]) == (False, "review_no_longer_stands")
+
+
+def test_giving_review_again_after_a_move_counts(client, db, on):
+    _, first = given(client, db)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"moved_at": datetime.now(timezone.utc).isoformat()}})
+    assert reviews(db) is False
+    again = review(client)
+    assert again.json()["replayed"] is False and again.json()["id"] != first["id"] and reviews(db) is True
 
 
 def test_giving_review_twice_under_the_same_link_is_a_replay(client, db, on):
@@ -422,16 +452,19 @@ def test_a_co_owner_who_is_not_the_client_cannot_give_review(client, db, on):
 
 @pytest.mark.parametrize("stamp", ["moved_at", "ownership_transfer_last_at"])
 def test_a_move_or_sale_ends_review_even_once_it_is_undone(client, db, on, stamp):
-    client_of(client)
-    review(client)
-    later = (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat()
-    db.horses.update_one({"id": "h_ace"}, {"$set": {stamp: later}})          # the horse is back: only the stamp remains
+    given(client, db)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {stamp: datetime.now(timezone.utc).isoformat()}})  # back: only the stamp remains
     assert reviews(db) is False
 
 
+@pytest.mark.parametrize("stamp", ["moved_at", "ownership_transfer_last_at"])
+def test_a_move_or_sale_before_the_grant_changes_nothing(client, db, on, stamp):
+    db.horses.update_one({"id": "h_ace"}, {"$set": {stamp: datetime.now(timezone.utc).isoformat()}})
+    given(client, db)
+
+
 def test_a_suspended_owners_review_keeps_running(client, db, on):
-    client_of(client)
-    review(client)
+    given(client, db)
     db.users.update_one({"id": "owner_o"}, {"$set": {"account_status": "suspended"}})
     assert reviews(db) is True
     listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("mgr_m")).json()["grants"]
@@ -439,8 +472,7 @@ def test_a_suspended_owners_review_keeps_running(client, db, on):
 
 
 def test_an_ended_owners_review_ends_for_good(client, db, on):
-    client_of(client)
-    review(client)
+    given(client, db)
     db.users.update_one({"id": "owner_o"}, {"$set": {"disabled": True}})
     assert reviews(db) is False
     db.users.update_one({"id": "owner_o"}, {"$set": {"disabled": False}})
@@ -449,21 +481,45 @@ def test_an_ended_owners_review_ends_for_good(client, db, on):
 
 
 def test_a_sold_horse_stops_review_with_its_owner(client, db, on):
-    client_of(client)
-    review(client)
+    given(client, db)
     db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "buyer_b"}})
     assert reviews(db) is False
 
 
 def test_review_is_revoked_like_any_grant(client, db, on):
-    client_of(client)
-    made = review(client).json()
+    _, made = given(client, db)
     assert client.post(f"{ROOT}/grants/{made['id']}/revoke", headers=h("owner_o")).status_code == 200
     assert reviews(db) is False
 
 
 def test_review_counts_for_nothing_with_the_switch_off(client, db, on, monkeypatch):
-    client_of(client)
-    review(client)
+    given(client, db)
     monkeypatch.delenv("FACILITY_FEATURES")
     assert reviews(db) is False
+
+
+def test_a_minors_guardian_gives_review_as_the_trainers_client(client, db, on):
+    guarded(db)
+    client_of(client, owner="parent_p")
+    made = review(client, user="parent_p")
+    assert made.status_code == 200 and reviews(db) is True
+    db.guardian_links.update_one({"id": "gl_o"}, {"$set": {"status": "suspended"}})
+    assert reviews(db) is False                                             # their right to give it stopped
+
+
+def test_a_known_minor_neither_gives_review_nor_keeps_what_they_gave(client, db, on):
+    given(client, db)
+    guarded(db)
+    assert reviews(db) is False
+    assert review(client).status_code == 403
+
+
+def test_a_groom_never_reviews_whatever_row_exists(client, db, on):
+    from core import care_document_review
+    link = client_of(client)
+    db.trainer_horse_grants.insert_one({"id": "tag_g", "barn_id": BARN, "horse_id": "h_ace", "trainer_user_id": "groom_g",
+                                        "kind": "health_review", "active": True, "granted_by_user_id": "owner_o",
+                                        "granted_at": datetime.now(timezone.utc).isoformat(), "client_link_id": link["id"]})
+    groom = {"id": "groom_g", "role": "groom", "barn_id": BARN}
+    horse = db.horses.find_one({"id": "h_ace"}, {"_id": 0})
+    assert _run(db, lambda mdb: care_document_review.may_review(mdb, groom, horse)) is False

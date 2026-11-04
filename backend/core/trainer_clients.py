@@ -209,6 +209,9 @@ async def _move(db, barn_id: str, user: Dict[str, Any], link_id: str, body: Dict
     done = await db[LINKS].update_one({"id": link_id, "state": allowed_from, "version": row["version"]}, {"$set": changes})
     if not done.matched_count:
         raise HTTPException(409, {"code": "connection_changed", "message": "This connection changed. Reload it."})
+    if to == ENDED:
+        from core import trainer_authority
+        await trainer_authority.end_review_for_link(db, link_id)
     row = {**row, **changes}
     other = row["client_user_id"] if side == "trainer" else row["trainer_user_id"]
     name = (row.get("client_name") if side == "client" else row.get("trainer_name")) or "Your connection"

@@ -79,8 +79,9 @@ QUEUE_LIMIT = 200
 # Who reviews, in this one place (founder C90, restated 4 Nov 2026): a chain. The horse's owner grants the barn owner, and
 # admin stands as the barn owner here, as in FD-27. A trainer reviews a horse enrolled in their program, with no grant
 # (founder, 4 Nov). Grooms and working students do not review (C100). Managers and trainers also come in by the barn
-# owner's delegation, which reaches a horse only under its grant. Review is listing, opening and accepting, and nothing
-# wider (C90 Option A).
+# owner's delegation, which reaches a horse only under its grant. An owner who is a trainer's client may authorize that
+# trainer directly, with no barn owner's grant (core/trainer_authority.may_review_directly). Review is listing, opening
+# and accepting, and nothing wider (C90 Option A).
 BY_GRANT = frozenset({"barn_owner", "admin"})
 BY_ENROLMENT = frozenset({"trainer"})
 BY_DELEGATION = frozenset({"barn_manager", "trainer"})

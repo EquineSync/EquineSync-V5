@@ -380,7 +380,8 @@ ACTIONS: Tuple[Action, ...] = (
                               "PUT /api/care/review-delegates/{delegate_id}"),
            switched_authority="care_document_review.may_review, per horse, in the barn now: the barn owner and admin "
                               "while the owner's grant is in force, a manager or trainer they delegated to under the same "
-                              "grant, and a trainer on a horse enrolled with them; never a provider, never the horse's owner, never a "
+                              "grant, a trainer on a horse enrolled with them, and a trainer the horse's owner authorized directly "
+                              "as their client; never a provider, never the horse's owner, never a "
                               "horse whose owner removed the reader. The health-records review grant: given and withdrawn "
                               "under leasee_grants.owner_standing or by a minor owner's verified guardian, never by a "
                               "minor, read by the owner side and barn management.",
