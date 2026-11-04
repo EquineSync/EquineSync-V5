@@ -224,7 +224,7 @@ function OwnerPortalWorkspace() {
               </div>
             </div>
           </div>
-          {user?.role === "parent" && activeHorse?.guarded && !isMergedHorse(activeHorse) && (
+          {activeHorse?.guarded && !isMergedHorse(activeHorse) && (
             <Link to={`/owner/horses/${encodeURIComponent(activeHorse.id)}`} data-testid="guardian-horse-open"
               className="inline-flex min-h-11 items-center text-[12.5px] underline text-equine-ink">
               Documents and details for {activeHorse.name}

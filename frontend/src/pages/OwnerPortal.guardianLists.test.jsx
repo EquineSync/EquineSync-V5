@@ -47,6 +47,13 @@ test("a guardian opens a ward's horse from here: it is their only way to that pa
   expect(await screen.findByTestId("guardian-horse-open")).toHaveAttribute("href", "/owner/horses/h2");
 });
 
+test("a guardian who also owns a horse holds horse_owner and has the same link: it follows the ward, not the role", async () => {
+  mockUser = { id: "o1", barn_id: "barn", role: "horse_owner", full_name: "Olive" };
+  render(<MemoryRouter><OwnerPortal /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("timeline-horse-h2"));
+  expect(await screen.findByTestId("guardian-horse-open")).toHaveAttribute("href", "/owner/horses/h2");
+});
+
 test("a parent's own horse has no link: that page is for a ward's horse", async () => {
   mockUser = { id: "p1", barn_id: "barn", role: "parent", full_name: "Pat" };
   render(<MemoryRouter><OwnerPortal /></MemoryRouter>);
