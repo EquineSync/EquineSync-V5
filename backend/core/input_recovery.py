@@ -790,6 +790,7 @@ class RecoveryStore:
         held_drafts = False
         unconfirmed = []
         stuck = []
+        send_unresolved = False
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
@@ -802,12 +803,16 @@ class RecoveryStore:
                     # to its own author, never called empty. A client that
                     # doesn't look (an older bundle, a native shell) stays held.
                     if adapter == "participant_reply" and subject_id is not None and exc.status_code == 409:
-                        if not device_check or await self._holds_input(row):
+                        holds = not device_check or await self._holds_input(row)
+                        if holds:
                             held_drafts = True
                         else:
                             unconfirmed.append(row["draft_id"])
-                        # This author can't open it any more, so it's theirs to discard (founder, 4 Nov).
-                        stuck.append({"draft_id": row["draft_id"], "revision": row["revision"]})
+                        # This author can't open it any more, so it's theirs to discard (founder, 4 Nov). The device
+                        # decides for a row only it can speak for, so a copy on another device isn't offered here.
+                        if (row.get("lifecycle") or {}).get("unresolved_command"):
+                            send_unresolved = True
+                        stuck.append({"draft_id": row["draft_id"], "revision": row["revision"], "on_server": holds})
                     continue
                 raise
             item = {key: row.get(key) for key in ("draft_id", "subject_id", "record_id", "source_version")}
@@ -847,7 +852,7 @@ class RecoveryStore:
                     fail(409, "recovery_context_changed", "The conversation changed. Refresh its current context.")
         return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None,
                 **({"held_drafts": held_drafts, "unconfirmed_draft_ids": unconfirmed} if adapter == "participant_reply" else {}),
-                **({"stuck_drafts": stuck} if device_check and comms_features.enabled(comms_features.SAVED_REPLY_DISCARD) else {})}
+                **({"stuck_drafts": [] if send_unresolved else stuck} if device_check and comms_features.enabled(comms_features.SAVED_REPLY_DISCARD) else {})}
 
     async def get(self, draft_id, user):
         _, keys, _ = configuration()

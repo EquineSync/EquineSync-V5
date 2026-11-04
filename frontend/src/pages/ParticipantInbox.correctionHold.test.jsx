@@ -24,14 +24,14 @@ function server(){
  const S={deletes:[],version:V,rows:new Map(),replies:[],opens:[],puts:[],branches:[],offlinePut:false,raceOpen:false,messages:[{id:'root',author:{name:'Trainer',is_self:false},subject:'Plan',body:'Original wording',created_at:'2026-10-19T01:00:00Z',state:'stored',attachments:[]}]};
  const binding=row=>({draft_id:row.id,user_id:'owner',barn_id:'barn',adapter:'participant_reply',subject_id:'root',record_id:row.record,source_version:row.v,schema_version:1});
  const response=row=>({data:{draft_id:row.id,binding:binding(row),revision:row.revision,snapshot:clone(row.snapshot),snapshot_write_id:row.write_id,key_b64:KEY}});
- const dto=()=>({conversation_id:'root',root_message_id:'root',context:{barn_id:'barn',label:'Cedar'},context_version:S.version,participants:[{name:'Trainer',is_self:false},{name:'Owner',is_self:true}],messages:clone(S.messages),capabilities:{reply:true,acknowledge:false,download_attachments:false}});
+ const dto=()=>({conversation_id:'root',root_message_id:'root',context:{barn_id:'barn',label:'Cedar'},context_version:S.version,participants:[{name:'Trainer',is_self:false},{name:'Owner',is_self:true}],messages:clone(S.messages),capabilities:{reply:!S.noReply,acknowledge:false,download_attachments:false}});
  S.open=(v,record)=>{const id='d-'+v.slice(0,6)+'-'+record;let row=S.rows.get(id);if(!row){row={id,v,record,revision:0,snapshot:null,write_id:null,branches:0};S.rows.set(id,row);}return row;};
  const rowOf=path=>S.rows.get(path.split('/')[2]);
  api.get.mockImplementation(async(path,config)=>{
   if(path==='/messages/inbox')return {data:{state:'loaded',scope:'ordinary_addressed',items:[dto()],next_cursor:null}};
   if(path==='/messages/conversation')return {data:dto()};
   if(path==='/recovery-drafts'){const rows=[...S.rows.values()];const checks=config?.params?.device_check===true;if(S.pages)return S.pages.shift();
-   return {data:{...(S.discard&&checks?{stuck_drafts:rows.filter(r=>!r.completed&&r.v!==S.version).map(r=>({draft_id:r.id,revision:r.revision}))}:{}),drafts:rows.filter(r=>r.v===S.version||r.completed).map(r=>({draft_id:r.id,subject_id:'root',record_id:r.record,source_version:r.v,...(r.completed?{completed_reply:true}:{})})),has_more:false,next_after:null,
+   return {data:{...(S.discard&&checks?{stuck_drafts:rows.filter(r=>!r.completed&&r.v!==S.version).map(r=>({draft_id:r.id,revision:r.revision,on_server:Boolean(r.snapshot||r.revision)}))}:{}),drafts:rows.filter(r=>r.v===S.version||r.completed).map(r=>({draft_id:r.id,subject_id:'root',record_id:r.record,source_version:r.v,...(r.completed?{completed_reply:true}:{})})),has_more:false,next_after:null,
      held_drafts:rows.some(r=>!r.completed&&r.v!==S.version&&(!checks||r.snapshot||r.revision)),unconfirmed_draft_ids:checks?rows.filter(r=>!r.completed&&r.v!==S.version&&!r.snapshot&&!r.revision).map(r=>r.id):[]}};}
   if(/\/branches$/.test(path))return {data:{items:clone(S.branches),truncated:false,all_devices_accounted:false}};
   if(path.startsWith('/recovery-drafts/')){const row=rowOf(path);if(row.v!==S.version&&!row.completed)throw conflict();return response(row);}
@@ -54,7 +54,7 @@ function server(){
   row.revision+=1;row.snapshot={revision:row.revision,nonce_b64:body.nonce_b64,ciphertext_b64:body.ciphertext_b64};row.write_id=body.write_id;return {data:{revision:row.revision}};
  });
  api.delete.mockImplementation(async(path,config)=>{
-  S.deletes.push(path);if(S.refuseDiscard)throw S.refuseDiscard;
+  S.deletes.push(path);if(S.refuseDiscard&&S.deletes.length>(S.refuseAfter||0))throw S.refuseDiscard;
   const row=rowOf(path);if(config.params.expected_revision!==row.revision)throw {response:{status:409,data:{detail:{code:'recovery_conflict'}}}};
   S.rows.delete(row.id);return {data:{draft_id:row.id,discarded:true}};
  });
@@ -159,12 +159,15 @@ test('the page asks to check its own device, so the server will trust it to',asy
 });
 
 // Founder, 4 Nov 2026: a saved reply its author can't open any more.
-const stuck=async(S)=>{
+const hold=async(S)=>{
  S.discard=true;const view=render(tree());const input=await opened();
  S.version=V2;
  fireEvent.change(input,{target:{value:'Words nobody can open'}});
  await screen.findByText('Private draft conflict',{},WAIT);
- const row=[...S.rows.values()][0];
+ return {view,row:[...S.rows.values()][0]};
+};
+const stuck=async(S)=>{
+ const {view,row}=await hold(S);
  view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
  render(tree());
  await screen.findByRole('button',{name:'Discard this copy'},WAIT);
@@ -174,17 +177,29 @@ const onDevice=row=>[...globalThis.indexedDB.records.values()].filter(r=>r.draft
 const ask=()=>fireEvent.click(screen.getByRole('button',{name:'Discard this copy'}));
 const confirm=()=>fireEvent.click(screen.getByRole('button',{name:'Yes, discard this copy'}));
 
-test('a stuck saved reply goes from the server and this device, and a new reply opens',async()=>{
+test('a stuck saved reply is discarded on the server and a new reply opens, with the device copy left alone',async()=>{
  const S=server();const row=await stuck(S);
- expect(onDevice(row)).toHaveLength(1);
  ask();
  expect(S.deletes).toEqual([]);
  confirm();
  const input=await opened();
  expect(input).toHaveValue('');
  expect(S.deletes).toHaveLength(1);
- expect(onDevice(row)).toHaveLength(0);
+ expect(onDevice(row)).toHaveLength(1);        // a discard never erases what the server didn't acknowledge
  expect(screen.queryByText(/A new reply is held/)).toBeNull();
+});
+
+test('with the words still on an open page it says to copy them, and the box then starts fresh',async()=>{
+ const S=server();await hold(S);
+ await read();
+ await screen.findByRole('button',{name:'Discard this copy'},WAIT);
+ ask();
+ expect(screen.getByText(/Copy anything you want to keep/)).toBeInTheDocument();
+ confirm();
+ await waitFor(()=>expect(S.opens).toEqual([V,V2]),WAIT);
+ const input=await opened();
+ expect(input).toHaveValue('');
+ expect(screen.queryByText(/has not been sent or moved/)).toBeNull();
 });
 
 test('asking first deletes nothing, and keeping it changes nothing',async()=>{
@@ -192,33 +207,78 @@ test('asking first deletes nothing, and keeping it changes nothing',async()=>{
  ask();
  fireEvent.click(screen.getByRole('button',{name:'Keep it'}));
  expect(S.deletes).toEqual([]);
- expect(onDevice(row)).toHaveLength(1);
  expect(screen.getByRole('button',{name:'Discard this copy'})).toBeInTheDocument();
 });
 
-test('a send not yet confirmed stays held, and this device keeps its copy',async()=>{
- const S=server();const row=await stuck(S);
+test('a send not yet confirmed stays held, and says so after the page reads again',async()=>{
+ const S=server();await stuck(S);
  S.refuseDiscard={response:{status:409,data:{detail:{code:'recovery_submission_unresolved'}}}};
  ask();confirm();
- expect((await screen.findByText(/hasn't been confirmed/,{},WAIT))).toBeInTheDocument();
- expect(onDevice(row)).toHaveLength(1);
+ expect(await screen.findByText(/hasn't been confirmed/,{},WAIT)).toBeInTheDocument();
  expect(screen.queryByRole('textbox',{name:'Your reply'})).toBeNull();
 });
 
-test('a lost answer deletes nothing here and says so',async()=>{
- const S=server();const row=await stuck(S);
+test('a lost answer never claims nothing happened, and can be tried again',async()=>{
+ const S=server();await stuck(S);
  S.refuseDiscard=new Error('Network Error');
  ask();confirm();
- expect((await screen.findByText(/couldn't be discarded/,{},WAIT))).toBeInTheDocument();
- expect(onDevice(row)).toHaveLength(1);
+ expect(await screen.findByText(/couldn't confirm that it was discarded/,{},WAIT)).toBeInTheDocument();
+ expect(await screen.findByRole('button',{name:'Discard this copy'},WAIT)).toBeEnabled();
 });
 
-test('already discarded elsewhere counts as done',async()=>{
+test('a copy that changed meanwhile says so, and offers the current one',async()=>{
  const S=server();const row=await stuck(S);
- api.delete.mockImplementationOnce(async()=>{S.rows.delete(row.id);throw {response:{status:404,data:{detail:{code:'recovery_not_found'}}}};});
+ row.revision+=1;
  ask();confirm();
+ expect(await screen.findByText(/This saved reply changed/,{},WAIT)).toBeInTheDocument();
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Yes, discard this copy'})).toBeEnabled(),WAIT);
+ confirm();
  await opened();
- expect(onDevice(row)).toHaveLength(0);
+ expect(S.deletes).toHaveLength(2);
+});
+
+test('an answer that does not confirm the discard is not taken as one',async()=>{
+ const S=server();await stuck(S);
+ api.delete.mockResolvedValueOnce({data:{discarded:true,draft_id:'another'}});
+ ask();confirm();
+ expect(await screen.findByText(/couldn't confirm that it was discarded/,{},WAIT)).toBeInTheDocument();
+});
+
+test('a 404 is a refusal, not proof it has gone',async()=>{
+ const S=server();await stuck(S);
+ S.refuseDiscard={response:{status:404,data:{detail:{code:'recovery_not_found'}}}};
+ ask();confirm();
+ expect(await screen.findByText(/It couldn't be discarded/,{},WAIT)).toBeInTheDocument();
+ expect(screen.queryByRole('textbox',{name:'Your reply'})).toBeNull();
+});
+
+test('with several copies, a refusal partway says some went',async()=>{
+ const S=server();const row=await stuck(S);
+ S.rows.set('other',{...row,id:'other',record:'older',revision:1});
+ await read();
+ const both=await screen.findByRole('button',{name:'Discard these copies'},WAIT);
+ S.refuseAfter=1;S.refuseDiscard={response:{status:409,data:{detail:{code:'recovery_submission_unresolved'}}}};
+ fireEvent.click(both);fireEvent.click(screen.getByRole('button',{name:'Yes, discard these copies'}));
+ expect(await screen.findByText(/Some were discarded/,{},WAIT)).toBeInTheDocument();
+});
+
+test('a copy this device knows nothing about is not offered here, whatever else is held',async()=>{
+ const S=server();const row=await stuck(S);
+ S.rows.set('laptop',{...row,id:'laptop',record:'older',revision:0,snapshot:null});
+ await read();
+ await screen.findByRole('button',{name:'Discard this copy'},WAIT);
+ expect(screen.queryByRole('button',{name:'Discard these copies'})).toBeNull();
+ ask();confirm();
+ await waitFor(()=>expect(S.deletes).toHaveLength(1),WAIT);
+ expect(S.deletes[0]).not.toMatch(/laptop/);
+});
+
+test('when replies are closed anyway there is nothing to clear the hold for, so it is not offered',async()=>{
+ const S=server();await hold(S);
+ S.noReply=true;
+ await read();
+ await screen.findByRole('alert',{},WAIT);
+ expect(screen.queryByRole('button',{name:/Discard/})).toBeNull();
 });
 
 test('with the server not offering it there is no button, and the hold stands',async()=>{

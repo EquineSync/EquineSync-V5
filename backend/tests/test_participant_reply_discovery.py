@@ -281,7 +281,7 @@ def test_a_saved_reply_that_cant_be_opened_is_named_to_its_author_and_a_screen_t
     db,private=stale(client,isolated_app_database,monkeypatch,words=UNSENT)
     found=discover(client,subject_id='incoming-owner',device_check='true').json()
     assert found['held_drafts'] is True
-    assert found['stuck_drafts']==[{'draft_id':private['draft_id'],'revision':1}]
+    assert found['stuck_drafts']==[{'draft_id':private['draft_id'],'revision':1,'on_server':True}]
     assert 'stuck_drafts' not in discover(client,subject_id='incoming-owner').json()
 
 def test_one_that_can_still_be_opened_is_not_listed(client,isolated_app_database,monkeypatch):
@@ -302,13 +302,27 @@ def test_discarding_it_clears_the_hold_and_a_new_reply_goes_out(client,isolated_
 
 def test_a_send_not_yet_confirmed_cant_be_discarded(client,isolated_app_database,monkeypatch):
     db,private=stale(client,isolated_app_database,monkeypatch,words={'form':{'body':'Words','attachment_ids':[]},'pendingCreate':{'request_id':'pending-1'}})
-    copy=discover(client,subject_id='incoming-owner',device_check='true').json()['stuck_drafts'][0]
-    refused=client.delete('/api/recovery-drafts/'+copy['draft_id'],headers=headers(),params={'expected_revision':copy['revision']})
+    assert discover(client,subject_id='incoming-owner',device_check='true').json()['stuck_drafts']==[]
+    row=db.private_input_recovery.find_one({'draft_id':private['draft_id']})
+    refused=client.delete('/api/recovery-drafts/'+private['draft_id'],headers=headers(),params={'expected_revision':row['revision']})
     assert refused.status_code==409 and refused.json()['detail']['code']=='recovery_submission_unresolved'
     assert discover(client,subject_id='incoming-owner',device_check='true').json()['held_drafts'] is True
 
 def test_only_the_author_is_told_or_can_discard(client,isolated_app_database,monkeypatch):
     db,private=stale(client,isolated_app_database,monkeypatch,words=UNSENT)
+    assert discover(client,actor=('trainer','trainer'),subject_id='incoming-owner',device_check='true').status_code==403
     refused=client.delete('/api/recovery-drafts/'+private['draft_id'],headers=headers('trainer','trainer'),params={'expected_revision':1})
     assert refused.status_code==404
     assert db.private_input_recovery.find_one({'draft_id':private['draft_id']})['state']=='active'
+
+def test_a_copy_only_a_device_can_speak_for_says_so(client,isolated_app_database,monkeypatch):
+    db,private=stale(client,isolated_app_database,monkeypatch)
+    found=discover(client,subject_id='incoming-owner',device_check='true').json()
+    assert found['stuck_drafts']==[{'draft_id':private['draft_id'],'revision':0,'on_server':False}]
+    assert found['held_drafts'] is False
+
+def test_nothing_is_offered_while_a_send_is_unresolved(client,isolated_app_database,monkeypatch):
+    db,private=stale(client,isolated_app_database,monkeypatch,words=UNSENT)
+    db.private_input_recovery.update_one({'draft_id':private['draft_id']},{'$set':{'lifecycle':{'unresolved_command':True}}})
+    found=discover(client,subject_id='incoming-owner',device_check='true').json()
+    assert found['stuck_drafts']==[] and found['held_drafts'] is True

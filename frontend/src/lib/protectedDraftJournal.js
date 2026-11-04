@@ -85,15 +85,6 @@ export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
         cursor.continue();
       } else done(removed); };
     }),
-    // Only for a person who chose to discard a copy they can't open: every copy of it this device holds goes.
-    removeDraft: (draftId) => transaction("readwrite", (store, done) => {
-      let removed = 0;
-      const req = store.openCursor();
-      req.onsuccess = () => { const cursor = req.result; if (cursor) {
-        if (cursor.value.draft_id === draftId || cursor.value.control_for_draft_id === draftId) { cursor.delete(); removed += 1; }
-        cursor.continue();
-      } else done(removed); };
-    }),
     list: (draftId) => transaction("readonly", (store, done) => {
       const req = store.getAll();
       req.onsuccess = () => done(req.result.filter((r) => r.draft_id === draftId));
