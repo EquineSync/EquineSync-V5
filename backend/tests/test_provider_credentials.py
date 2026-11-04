@@ -439,6 +439,7 @@ def test_open_pending_claims_are_capped(client, isolated_app_database, enabled, 
 
 def test_the_providers_card_reads_these_fields_from_the_real_routes(client, isolated_app_database, enabled, step_ups):
     """frontend/src/features/dashboards/ProviderCredentialsCard.jsx: what it sends and what it reads."""
+    import re
     from pathlib import Path
 
     seed(isolated_app_database)
@@ -461,8 +462,10 @@ def test_the_providers_card_reads_these_fields_from_the_real_routes(client, isol
     card = (Path(__file__).resolve().parents[2] / "frontend/src/features/dashboards/ProviderCredentialsCard.jsx") \
         .read_text()
     for shown in ("pending", "verified", "verified_restricted", "expired", "suspended", "revoked", "rejected",
-                  "withdrawn"):
-        assert f"  {shown}: [" in card, shown               # every effective status has a label
+                  "withdrawn"):                              # every status a stored row can show (unknown means no row)
+        assert re.search(rf"\b{shown}:\s*\[", card), shown
     for kind in pc.KINDS:
-        assert f'["{kind}", ' in card, kind                 # and every kind the route takes can be chosen
+        assert re.search(rf"\[\s*\"{kind}\"\s*,", card), kind   # and every kind the route takes can be chosen
+    for field in sent:
+        assert re.search(rf"\b{field}\b", card), field       # the fields sent above are the ones the card sends
 
