@@ -55,6 +55,16 @@ def test_the_title_names_the_barn_only_for_a_reader_from_another_barn():
     assert summaries["n_home_mgr"] == "Closed for repairs"
 
 
+def test_text_that_already_names_the_barn_is_not_named_twice():
+    async def check(db):
+        await in_app_notices.insert_one(db, {"id": "n1", "user_id": "guest_mgr", "barn_id": BARN, "title": "Emergency access",
+                                             "summary": "Support opened access to Willow Farm's records"})
+        return await db.notifications.find_one({"id": "n1"})
+    row = _run(check)
+    assert row["title"] == "Willow Farm: Emergency access"
+    assert row["summary"] == "Support opened access to Willow Farm's records"
+
+
 def test_an_upsert_and_insert_many_name_it_too():
     async def check(db):
         row = {"id": "n1", "user_id": "guest_mgr", "barn_id": BARN, "title": "Upserted"}
@@ -79,8 +89,7 @@ def test_a_failed_lookup_or_an_unnamed_barn_still_writes_the_notice():
 
 
 def test_a_rows_link_is_for_the_role_held_in_its_barn():
-    from core.notification_links import with_link
-    from notifications import _roles_in_other_barns
+    from notifications import _roles_in_other_barns, _with_links
 
     async def check(db):
         # Working in their home barn as a rider; a manager at this barn.
@@ -89,12 +98,15 @@ def test_a_rows_link_is_for_the_role_held_in_its_barn():
                 {"id": "home", "event_type": "care.missed", "barn_id": "other", "subject_horse_ids": []},
                 {"id": "plain", "event_type": "care.missed", "subject_horse_ids": []}]
         roles = await _roles_in_other_barns(db, reader, rows)
-        links = {n["id"]: with_link(n, {**reader, "role": roles[n["barn_id"]]} if n.get("barn_id") in roles else reader)["link"]
-                 for n in rows}
-        return roles, links, await _roles_in_other_barns(db, reader, rows[1:])
-    roles, links, none_needed = _run(check)
+        links = {n["id"]: n["link"] for n in await _with_links(db, reader, rows)}
+        # The same person working at this barn as its manager: their home barn's row is the other one now.
+        working_here = {"id": "guest_mgr", "barn_id": BARN, "role": "barn_manager", "home_barn_id": "other", "home_role": "rider"}
+        from_here = {n["id"]: n["link"] for n in await _with_links(db, working_here, rows)}
+        return roles, links, await _roles_in_other_barns(db, reader, rows[1:]), from_here
+    roles, links, none_needed, from_here = _run(check)
     assert roles == {BARN: "barn_manager"} and none_needed == {}
     assert links == {"here": "/today", "home": "/owner-portal", "plain": "/owner-portal"}
+    assert from_here == {"here": "/today", "home": "/owner-portal", "plain": "/today"}
 
 
 def test_missed_care_reaches_a_second_barn_manager_by_name():

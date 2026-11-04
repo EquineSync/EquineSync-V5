@@ -393,8 +393,12 @@ function NotificationsWorkspace() {
                           to={notificationLink(n)}
                           onClick={(e) => {
                             e.stopPropagation();
-                            // A new tab or window (a modified click) stays the reader's choice.
-                            if (otherBarn(n) && !(e.metaKey || e.ctrlKey || e.shiftKey)) { e.preventDefault(); openInItsBarn(n, notificationLink(n)); return; }
+                            if (otherBarn(n)) {
+                              // A new tab or window (a modified click) stays the reader's choice, but it opens in the
+                              // barn they are working in, so the notice stays unread.
+                              if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+                              e.preventDefault(); openInItsBarn(n, notificationLink(n)); return;
+                            }
                             markOne(n.id); setOpen(false);
                           }}
                           className="inline-block mt-1.5 text-[12px] text-equine-lavenderDeep underline"

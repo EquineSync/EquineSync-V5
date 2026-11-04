@@ -206,9 +206,10 @@ async def _named(db, row: Mapping[str, Any]) -> Dict[str, Any]:
         return row
     if not isinstance(name, str) or not name.strip():
         return row
-    named = {**row, "title": f"{name}: {title}"}
-    if isinstance(row.get("summary"), str):
-        named["summary"] = f"{name}: {row['summary']}"
+    named = dict(row)
+    for field in ("title", "summary"):  # a writer's own text may already name the barn
+        if isinstance(row.get(field), str) and name not in row[field]:
+            named[field] = f"{name}: {row[field]}"
     return named
 
 

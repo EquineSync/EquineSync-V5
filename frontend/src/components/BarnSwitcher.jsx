@@ -20,7 +20,8 @@ export const eligibleBarnContexts = (user) => {
 };
 
 // Only a path on this site: a stored link reaches a full page load here, which unlike the router would run or leave.
-const sitePath = (path) => (typeof path === "string" && /^\/(?![/\\])/.test(path) ? path : "/dashboard");
+// A tab or newline is refused too: browsers strip them first, so "/<tab>/host" would become "//host".
+const sitePath = (path) => (typeof path === "string" && /^\/(?![/\\])/.test(path) && !/[\t\n\r]/.test(path) ? path : "/dashboard");
 
 export const activateBarnContext = (barnId, path = "/dashboard") => requestRecoveryLeave(async () => {
   if (!await sealRecovery()) throw new Error("Private recovery needs attention before changing workspaces.");

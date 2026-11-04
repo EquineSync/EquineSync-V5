@@ -59,8 +59,8 @@ test("a modified click on the link leaves a new tab to the browser", async () =>
   const link = await screen.findByRole("link", { name: "Open today" });
   link.addEventListener("click", (e) => e.preventDefault());   // jsdom can't open a tab
   fireEvent.click(link, { ctrlKey: true });
-  await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(activateBarnContext).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();   // it opens in the current barn, so the notice stays unread
 });
 
 test("the barn's name, carried in the summary, is on the row", async () => {

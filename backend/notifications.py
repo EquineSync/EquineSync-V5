@@ -735,6 +735,13 @@ async def _roles_in_other_barns(db, user: dict, items: list) -> dict:
         return {}
 
 
+async def _with_links(db, user: dict, items: list) -> list:
+    """Each row with the page it opens, for the role held in the row's own barn."""
+    from core.notification_links import with_link
+    roles = await _roles_in_other_barns(db, user, items)
+    return [with_link(n, {**user, "role": roles[n["barn_id"]]} if n.get("barn_id") in roles else user) for n in items]
+
+
 async def _quiet_hold(db, event: dict) -> Optional[str]:
     """G1 WS-E (ES-FEAT-TASKS-011): during the barn's quiet hours a
     non-critical event's email is held until they end. Returns the ISO
@@ -1179,10 +1186,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
                 db, await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(size).to_list(size), user)
         unread = await db.notifications.count_documents({"user_id": user["id"], "read_at": None})
         # Every notification opens its related page (core/notification_links.py).
-        from core.notification_links import with_link
-        roles = await _roles_in_other_barns(db, user, items)
-        return {"items": [with_link(n, {**user, "role": roles[n["barn_id"]]} if n.get("barn_id") in roles else user)
-                          for n in items], "unread": unread, "view": view}
+        return {"items": await _with_links(db, user, items), "unread": unread, "view": view}
 
     @router.post("/notifications/{notif_id}/read")
     async def mark_read(notif_id: str, user=Depends(get_current_user)):
