@@ -22,7 +22,7 @@ const refusal = (error, fallback) => {
 // only then; a closed one with nothing given says so.
 const standing = (row) => {
   const credit = row.your_credit;
-  if (credit === "granted") return ["success", "Free time added"];
+  if (credit === "granted") return ["success", "Earned"];   // never "added": credit is redeemed by the person, not applied (founder)
   if (credit === "store_offer_owed") return ["neutral", "Not available yet for app store plans"];   // nothing issues store offers yet
   if (row.status !== "pending") return ["neutral", "Closed"];   // void, or credited without this person
   if (typeof credit === "string" && credit.startsWith("held")) return ["warning", "Free time on hold"];
@@ -99,7 +99,7 @@ export default function ReferralCard({ className = "mt-6" }) {
       {data.can_refer && (
         <>
           <p className="mt-2 text-sm text-equine-inkMuted">
-            Share your code with a new barn, trainer or provider (veterinarians can't join referrals yet). Once they've paid for 60 days in a row, you can each earn free time on your own EquineSync subscription. This isn't available yet for plans billed through an app store.
+            Share your code with a new barn, trainer or provider (veterinarians can't join referrals yet). Once they've paid for 60 days in a row, you can each earn free time: you'll get a code to redeem on your own EquineSync subscription. This isn't available yet for plans billed through an app store.
           </p>
           {code ? (
             <div className="mt-4 flex items-center gap-3 flex-wrap">
