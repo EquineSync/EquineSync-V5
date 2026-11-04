@@ -313,8 +313,8 @@ async def follow_correction(db, visit: Dict[str, Any], horse_id: str) -> List[Tu
     on an earlier version follows the words. Returns what happened, as (``kept`` or ``withdrawn``, share id).
 
     A share is kept only if no version since it has changed its words, so a change is never forgotten because a later
-    one put the words back, even if the write that made it never got here; and only if no later approval exists, in
-    any state, so one left over from a race can't outlive an approval the owner has since withdrawn. Anything else
+    one put the words back, even if the write that made it never got here; and only if no later approval exists, in any
+    state but failed, so one left over from a race can't outlive an approval the owner has since withdrawn. Anything else
     ends. So a write that stopped part way is finished by the next one, a retry or a new correction. Care clears the
     entry's words on a new version either way; ``ledger_share`` then gives a kept approval back at that version."""
     if not enabled():
@@ -322,7 +322,8 @@ async def follow_correction(db, visit: Dict[str, Any], horse_id: str) -> List[Tu
     latest = _latest(visit, horse_id)
     if not latest:
         return []
-    shares = await db[COLLECTION].find({"visit_id": visit.get("id"), "horse_id": horse_id}, {"_id": 0}).to_list(200)
+    shares = await db[COLLECTION].find({"visit_id": visit.get("id"), "horse_id": horse_id}, {"_id": 0}) \
+        .sort("result_version", -1).to_list(200)
     rows = [s for s in shares if s.get("status") == ACTIVE and s.get("result_version") < latest.get("version")]
     if not rows:
         return []
@@ -332,7 +333,8 @@ async def follow_correction(db, visit: Dict[str, Any], horse_id: str) -> List[Tu
     for row in rows:
         approved = _words(_version(visit, horse_id, row.get("result_version")))
         unchanged = all(_words(r) == approved for r in results if (r.get("version") or 0) > row.get("result_version"))
-        latest_approval = not any(s.get("result_version") > row.get("result_version") for s in shares)
+        latest_approval = not any(s.get("result_version") > row.get("result_version") and s.get("status") != FAILED
+                                  for s in shares)   # a failed share was never shown, and so never withdrawn
         if unchanged and latest_approval \
                 and not await db[care.WITHDRAWALS].find_one({"approval_id": row["id"]}, {"_id": 1}):
             kept = await _carry(db, row, latest.get("version"))
@@ -351,8 +353,8 @@ async def follow_correction(db, visit: Dict[str, Any], horse_id: str) -> List[Tu
 
 
 async def _carry(db, row: Dict[str, Any], version: int) -> Optional[bool]:
-    """Move an active share to ``version``. False if it stopped being active meanwhile; None if another approval
-    already holds that version, so this one has no place to go."""
+    """Move an active share to ``version``. False if another write moved or ended it meanwhile (if moved, the next
+    write to this result takes it on); None if another approval already holds that version, so it has no place to go."""
     from pymongo.errors import DuplicateKeyError
     try:
         moved = await db[COLLECTION].update_one(

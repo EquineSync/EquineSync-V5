@@ -314,6 +314,18 @@ def test_a_leftover_approval_never_comes_back_after_the_owner_withdraws(client, 
     assert WORDS["notes"] not in text and WORDS["notes"] not in str(ledger(client))
 
 
+def test_a_failed_later_approval_doesnt_end_a_kept_one(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    db.provider_visit_word_shares.insert_one({"id": "pvws_failed", "visit_id": visit["id"], "horse_id": "ws-h1",
+                                              "result_version": 5, "status": "failed", "barn_id": BARN})
+    result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    row = db.provider_visit_word_shares.find_one({"id": {"$ne": "pvws_failed"}})
+    assert (row["status"], row["result_version"]) == ("active", 2)
+
+
 def test_a_new_approval_in_the_way_ends_the_old_one(client, isolated_app_database, on, monkeypatch):
     from core import provider_word_sharing as ws
     db = seed(isolated_app_database)
