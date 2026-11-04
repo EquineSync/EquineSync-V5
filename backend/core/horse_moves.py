@@ -38,7 +38,7 @@ from core import transition_editor_commands as te
 from core import barn_joining, barn_scope
 from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATUS_ENDED, SOURCE_USERS_MIRROR,
                                       backfill_account_memberships_from_users, upsert_invite_membership)
-from core.leasee_grants import is_owner_of
+from core.leasee_grants import may_write_as_owner, owner_guardians, refuse_a_minor
 
 logger = logging.getLogger(__name__)
 # Home roles whose account follows its last horse to the new barn.
@@ -128,6 +128,15 @@ async def _no_open_move(db, horse_id: str) -> None:
         raise HTTPException(409, "This horse already has a move waiting for an answer")
 
 
+async def _guardians_of(db, horse: Dict[str, Any]) -> Dict[str, List[str]]:
+    return {"owner_guardian_user_ids": await owner_guardians(db, _owner_user_ids(horse), horse.get("barn_id"))}
+
+
+def _owner_side(row: Dict[str, Any]) -> List[str]:
+    """The owners, and a minor owner's guardians, who act for them (founder C104). A write rechecks the link."""
+    return [*(row.get("owner_user_ids") or []), *(row.get("owner_guardian_user_ids") or [])]
+
+
 def _base(user, horse, kind: str, status: str, note: Optional[str]) -> Dict[str, Any]:
     now = _now()
     return {
@@ -145,7 +154,7 @@ def _base(user, horse, kind: str, status: str, note: Optional[str]) -> Dict[str,
 async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: str, note: Optional[str],
                               transfer_id: Optional[str] = None) -> Dict[str, Any]:
     horse = await _horse(db, horse_id)
-    owner = is_owner_of(user, horse)
+    owner = await may_write_as_owner(db, user, horse)
     if not owner and not _is_source_lead(user, horse):
         raise HTTPException(404, "Horse not found")
     if destination_barn_id == horse.get("barn_id"):
@@ -159,7 +168,7 @@ async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: s
     # The owner agrees to every move of their horse. One with no account yet
     # cannot answer in the app, so the barn that holds their record acts.
     status = "awaiting_destination" if owner or not owner_account else "awaiting_owner"
-    row = {**_base(user, horse, KIND_FACILITY, status, note),
+    row = {**_base(user, horse, KIND_FACILITY, status, note), **await _guardians_of(db, horse),
            "destination_barn_id": destination_barn_id, "destination_barn_name": barn.get("name"),
            "owner_approved": bool(owner) or not owner_account}
     if transfer_id:
@@ -177,7 +186,7 @@ async def start_trainer_move(db, user, *, horse_id: str, new_trainer_user_id: st
     barn_id = horse.get("barn_id")
     current = _current_trainer_id(horse)
     role = barn_scope.role_of(user)
-    owner = is_owner_of(user, horse)
+    owner = await may_write_as_owner(db, user, horse)
     management = barn_scope.is_barn_management(user) and user.get("barn_id") == barn_id
     is_current = role == "trainer" and user.get("id") == current and user.get("barn_id") == barn_id
     asking = role == "trainer" and user.get("id") == new_trainer_user_id and user.get("barn_id") == barn_id
@@ -195,7 +204,7 @@ async def start_trainer_move(db, user, *, horse_id: str, new_trainer_user_id: st
     # to accept.
     status = "awaiting_release" if asking and not (owner or management) else "awaiting_new_trainer"
     old = await db.users.find_one({"id": current}, {"_id": 0, "full_name": 1, "email": 1}) if current else None
-    row = {**_base(user, horse, KIND_TRAINER, status, note),
+    row = {**_base(user, horse, KIND_TRAINER, status, note), **await _guardians_of(db, horse),
            "from_trainer_user_id": current, "from_trainer_name": _name(old),
            "to_trainer_user_id": new_trainer_user_id, "to_trainer_name": _name(new_trainer)}
     await te.reserve_creation(db, 'horse_open_move_claims', horse_id, row['id'], COLLECTION, {'completed','declined','cancelled'})
@@ -209,7 +218,7 @@ async def trainers_for_horse(db, user, horse_id: str) -> List[Dict[str, Any]]:
     """The trainers at this horse's barn, for whoever may start a trainer move."""
     horse = await _horse(db, horse_id)
     here = user.get("barn_id") == horse.get("barn_id")
-    if not (is_owner_of(user, horse) or (here and barn_scope.is_barn_lead(user))):
+    if not (await may_write_as_owner(db, user, horse) or (here and barn_scope.is_barn_lead(user))):
         raise HTTPException(404, "Horse not found")
     from core.barn_members import member_ids  # call time: harnesses stub core modules
     trainer_ids = await member_ids(db, horse.get("barn_id"), ("trainer",))
@@ -223,7 +232,7 @@ async def trainers_for_horse(db, user, horse_id: str) -> List[Dict[str, Any]]:
 def _may_answer(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     uid, status = user.get("id"), row.get("status")
     if status == "awaiting_owner":
-        return uid in (row.get("owner_user_ids") or [])
+        return uid in _owner_side(row)
     if status == "awaiting_destination":
         return barn_scope.is_barn_lead(user) and user.get("barn_id") == row.get("destination_barn_id")
     if status == "awaiting_new_trainer":
@@ -237,14 +246,24 @@ def _may_answer(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
 def _is_party(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     uid = user.get("id")
     if uid in ([row.get("initiated_by_user_id"), row.get("from_trainer_user_id"), row.get("to_trainer_user_id")]
-               + list(row.get("owner_user_ids") or [])):
+               + _owner_side(row)):
         return True
     return barn_scope.is_barn_lead(user) and user.get("barn_id") in (row.get("source_barn_id"), row.get("destination_barn_id"))
 
 
+async def _guardian_stands(db, user, row: Dict[str, Any]) -> bool:
+    """A move carries the guardians it started with, for sync reads. The link is read live, so one that has ended, or a
+    minor who has come of age, leaves their guardian seeing and doing nothing."""
+    uid = user.get("id")
+    if uid not in (row.get("owner_guardian_user_ids") or []) or uid in (row.get("owner_user_ids") or []) or barn_scope.is_barn_lead(user):
+        return True
+    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
+    return bool(horse) and await may_write_as_owner(db, user, horse)
+
+
 async def _load(db, user, move_id: str) -> Dict[str, Any]:
     row = await db[COLLECTION].find_one({"id": move_id}, {"_id": 0})
-    if not row or not _is_party(user, row):
+    if not row or not _is_party(user, row) or not await _guardian_stands(db, user, row):
         raise HTTPException(404, "Move not found")
     if row.get('editor_effect_request_id') and row['editor_effect_request_id'] != te.CURRENT.get():
         raise HTTPException(409, 'A previous move action needs a verified outcome.')
@@ -282,7 +301,7 @@ def view(user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
     out = {k: v for k, v in row.items() if k != "history"}
     out["can_answer"] = _may_answer(user, row)
     out["can_cancel"] = row.get("status") in OPEN_STATUSES and (
-        user.get("id") == row.get("initiated_by_user_id") or user.get("id") in (row.get("owner_user_ids") or []))
+        user.get("id") == row.get("initiated_by_user_id") or user.get("id") in _owner_side(row))
     out["can_delete_own_training"] = _may_delete_own_training(user, row)
     out["can_delete_retained"] = bool(
         row.get("kind") == KIND_FACILITY and row.get("status") == "completed" and not row.get("retained_deleted_at")
@@ -292,12 +311,12 @@ def view(user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
 
 async def list_for(db, user) -> List[Dict[str, Any]]:
     uid = user.get("id")
-    clauses: List[Dict[str, Any]] = [{"initiated_by_user_id": uid}, {"owner_user_ids": uid},
+    clauses: List[Dict[str, Any]] = [{"initiated_by_user_id": uid}, {"owner_user_ids": uid}, {"owner_guardian_user_ids": uid},
                                      {"from_trainer_user_id": uid}, {"to_trainer_user_id": uid}]
     if barn_scope.is_barn_lead(user):
         clauses += [{"source_barn_id": user.get("barn_id")}, {"destination_barn_id": user.get("barn_id")}]
     rows = await db[COLLECTION].find({"$or": clauses}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    return [view(user, r) for r in rows]
+    return [view(user, r) for r in rows if await _guardian_stands(db, user, r)]
 
 
 # ---- answering ---------------------------------------------------------------
@@ -306,22 +325,27 @@ async def cancel(db, user, move_id: str) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
     if not view(user, row)["can_cancel"]:
         raise HTTPException(403, "Only the person who started the move, or the owner, can cancel it")
+    if not barn_scope.is_barn_lead(user):
+        await refuse_a_minor(db, user, row.get("source_barn_id"))
     return view(user, await _save(db, row, user, "cancelled", {"status": "cancelled"}))
+
+
+async def _refuse_unless_it_can_answer(db, user, row: Dict[str, Any]) -> None:
+    if not _may_answer(user, row):
+        raise HTTPException(403, "This move is not waiting on you")
+    if row['status']=='awaiting_owner' and not await may_write_as_owner(db, user, await _horse(db,row['horse_id'])):
+        raise HTTPException(403, 'Only a current owner can answer this horse move.')
 
 
 async def decline(db, user, move_id: str, reason: Optional[str]) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
-    if not _may_answer(user, row):
-        raise HTTPException(403, "This move is not waiting on you")
+    await _refuse_unless_it_can_answer(db, user, row)
     return view(user, await _save(db, row, user, "declined", {"status": "declined", "decline_reason": (reason or "").strip()[:500] or None}))
 
 
 async def approve(db, user, move_id: str) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
-    if not _may_answer(user, row):
-        raise HTTPException(403, "This move is not waiting on you")
-    if row['status']=='awaiting_owner' and not is_owner_of(user, await _horse(db,row['horse_id'])):
-        raise HTTPException(403, 'Only a current owner can approve this horse move.')
+    await _refuse_unless_it_can_answer(db, user, row)
     if row.get("kind") == KIND_FACILITY and row["status"] == "awaiting_destination":
         # Before the editor claim, so a held move is not left awaiting a verified outcome.
         await require_schedule_releasable(db, row["horse_id"], row.get("source_barn_id"))

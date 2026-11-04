@@ -330,7 +330,7 @@ function App() {
               path="/horse-transfers"
               element={
                 <Protected>
-                  {permit(<HorseTransfers />, ["horse_owner", "rider", "admin", "barn_manager"])}
+                  {permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager"])}
                 </Protected>
               }
             />
@@ -510,7 +510,7 @@ function App() {
               <Route path="/settings/inbox/gmail/callback" element={<InboxGmailCallback />} />
               <Route path="/support" element={<Support />} />
               <Route path="/barn-access" element={<BarnAccess />} />
-              <Route path="/horse-moves" element={permit(<HorseMoves />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner"])} />
+              <Route path="/horse-moves" element={permit(<HorseMoves />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "parent"])} />
               <Route path="/horse-stays" element={permit(<HorseStaysList />, HORSE_STAY_ROLES)} />
               <Route path="/horse-stays/:stayId" element={permit(<HorseStayDetail />, HORSE_STAY_ROLES)} />
               <Route path="/care/group-visits" element={permit(<GroupVisitsList />, GROUP_VISIT_MANAGEMENT_ROLES)} />

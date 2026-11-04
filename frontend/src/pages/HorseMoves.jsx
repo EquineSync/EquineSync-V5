@@ -7,6 +7,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRightLeft, Search } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
@@ -26,7 +28,7 @@ export const OWNER_OUTCOME = {
   no_account: "The owner has no account yet; the new barn can invite them.",
 };
 
-function MoveRow({ move, onSaved }) {
+function MoveRow({ move, onSaved, minor }) {
   const [form,setForm]=useState({verb:"",reason:""});
   const editor=useCareEditor({name:"horse_move_action",subjectId:move.id,form,setForm,label:"Horse move decision",onSuccess:onSaved});
   const onAct=async(row,verb)=>{
@@ -48,13 +50,13 @@ function MoveRow({ move, onSaved }) {
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <StatusPill tone={TONE[move.status] || "warning"}>{STATUS[move.status] || move.status}</StatusPill>
-          {move.can_answer && (
+          {move.can_answer && !minor && (
             <>
               <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "approve")} className="btn-primary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-approve-${move.id}`}>{move.status === "awaiting_destination" ? "Accept the horse" : "Agree"}</button>
               <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "decline")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-decline-${move.id}`}>Decline</button>
             </>
           )}
-          {move.can_cancel && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "cancel")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-cancel-${move.id}`}>Cancel</button>}
+          {move.can_cancel && !minor && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "cancel")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-cancel-${move.id}`}>Cancel</button>}
           {move.can_delete_own_training && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-my-training")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-delete-training-${move.id}`}>Delete my training records</button>}
           {move.can_delete_retained && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-retained")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-delete-${move.id}`}>Delete the records we kept</button>}
         </div>
@@ -114,8 +116,9 @@ export default function HorseMoves() {
   };
 
   const ready = horseId && (kind === "facility" ? !!barn : !!trainerId);
-  const waiting = moves.filter((m) => m.can_answer);
-  const rest = moves.filter((m) => !m.can_answer);
+  const minor = isMinorAccount(useAuth()?.user);   // founder C103: a minor sees the moves and acts on none
+  const waiting = moves.filter((m) => m.can_answer && !minor);
+  const rest = moves.filter((m) => !m.can_answer || minor);
 
   return (
     <div data-testid="horse-moves-page">
@@ -125,12 +128,13 @@ export default function HorseMoves() {
       {waiting.length > 0 && (
         <Card className="mb-6 !border-equine-amber/40" data-testid="horse-moves-waiting">
           <h3 className="font-display text-2xl text-equine-ivory">Waiting on you</h3>
-          {waiting.map((m) => <MoveRow key={m.id} move={m} onSaved={load} />)}
+          {waiting.map((m) => <MoveRow key={m.id} move={m} onSaved={load} minor={minor} />)}
         </Card>
       )}
 
       <CareEditorStatus editor={editor} /><Card data-testid="horse-moves-start">
-        <fieldset disabled={busy || editor.busy || editor.pending || editor.locked}><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ArrowRightLeft className="w-5 h-5 text-equine-lilac" /> Start a move</h3>
+        {minor && <p className="text-[13px] text-equine-platinum/70 mb-2" data-testid="horse-moves-minor">A minor can't start a move. Ask your guardian or the barn.</p>}
+        <fieldset disabled={minor || busy || editor.busy || editor.pending || editor.locked}><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ArrowRightLeft className="w-5 h-5 text-equine-lilac" /> Start a move</h3>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
           <label className="block"><div className="label-eyebrow mb-1.5">Horse</div>
             <select disabled={editor.busy || editor.pending || editor.locked} value={horseId} onChange={(e) => {setTrainerId("");setHorseId(e.target.value);}} className={input} data-testid="horse-moves-horse">
@@ -179,7 +183,7 @@ export default function HorseMoves() {
       <Card className="mt-6" data-testid="horse-moves-list">
         <h3 className="font-display text-2xl text-equine-ivory">Moves</h3>
         {rest.length === 0 && <div className="text-[12.5px] text-equine-platinum/55 mt-3" data-testid="horse-moves-empty">No moves yet.</div>}
-        {rest.map((m) => <MoveRow key={m.id} move={m} onSaved={load} />)}
+        {rest.map((m) => <MoveRow key={m.id} move={m} onSaved={load} minor={minor} />)}
       </Card>
     </div>
   );

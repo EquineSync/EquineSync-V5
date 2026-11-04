@@ -146,14 +146,18 @@ async def _guardian_among(db, uid: str, guarded: List[Dict[str, Any]], scope: Op
 
 
 async def guardian_of_minor_owner(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str, *,
-                                  guardian_scope: Optional[str] = None) -> bool:
+                                  guardian_scope: Optional[str] = None, known_only: bool = False) -> bool:
     """A verified guardian of a minor who owns the horse, through a guardian link that stands, whatever else this
     person is (a parent who also co-owns the horse is still the minor's guardian). Being named on the horse record
-    (guardian_user_id / guardian_user_ids) is never enough (founder B7-5; lead, 1 Nov 2026)."""
+    (guardian_user_id / guardian_user_ids) is never enough (founder B7-5; lead, 1 Nov 2026). The list holds a rider of
+    unknown age too; ``known_only`` leaves them out, as a person who may be an adult answers for their own horse."""
     uid = user.get("id")
     if not uid:
         return False
     guarded, _records, _people = await _minor_owners(db, horse, barn_id)
+    if known_only:
+        from core import minor_safety as ms
+        guarded = [m for m in guarded if m.get("minor_status") in (ms.MINOR_STATUS_UNDER_13, ms.MINOR_STATUS_MINOR_13_TO_17)]
     return await _guardian_among(db, uid, guarded, guardian_scope)
 
 

@@ -24,7 +24,7 @@ from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, provider_horse_view
 from core.horse_scope import NOT_MERGED, account_horse_read_filter, horse_read_filter
 from core import audit, barn_scope, hlc_features, horse_sharing
-from core.leasee_grants import is_owner_of
+from core.leasee_grants import is_owner_of, may_write_as_owner, require_owner_write
 from core.tenancy import barn_filter, stamp_barn
 
 
@@ -213,6 +213,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if not horse:
             raise HTTPException(404, "Horse not found")
         if is_owner_of(user, horse):
+            if write:
+                await require_owner_write(db, user, horse, "Only the horse's owner decides what is shared")
+            return horse
+        if await may_write_as_owner(db, user, horse):   # a minor owner's guardian (founder C104)
             return horse
         if not write and barn_scope.is_barn_management(user):
             return horse
@@ -242,7 +246,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def list_member_sharing(user=Depends(get_current_user)):
         """The caller's own horses and what each shares with fellow members."""
         rows = await db.horses.find(horse_read_filter(user, dict(NOT_MERGED)), {"_id": 0}).to_list(2000)
-        return [{**horse_sharing.describe(h), "name": h.get("name")} for h in rows if is_owner_of(user, h)]
+        from core import care_item_instructions as cii
+        guarded = set(await cii.guardian_horse_ids(db, user, user.get("barn_id") or ""))
+        return [{**horse_sharing.describe(h), "name": h.get("name")} for h in rows
+                if is_owner_of(user, h) or (h.get("id") in guarded and await may_write_as_owner(db, user, h))]
 
     @router.get("/horses/{horse_id}/member-sharing")
     async def get_member_sharing(horse_id: str, user=Depends(get_current_user)):
@@ -386,8 +393,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # managers only; ownership only through the transfer flow.
         role = user.get("role")
         is_manager = role in _HORSE_MANAGER_ROLES
-        if not (is_manager or role == "trainer" or is_owner_of(user, existing)):   # a co-owner stands as an owner (founder C91)
-            raise HTTPException(403, "Only barn management, a trainer or the horse's owner can edit this horse")
+        if not (is_manager or role == "trainer"):   # a co-owner stands as an owner (founder C91); a minor's guardian for them (C104)
+            await require_owner_write(db, user, existing, "Only barn management, a trainer or the horse's owner can edit this horse")
         _refuse_merged(existing)
         allowed = _HORSE_EDIT_FIELDS | (_HORSE_MANAGER_FIELDS if is_manager else frozenset())
         # FF-06-R010: request_id and base travel with the edit; they are not fields of the horse.

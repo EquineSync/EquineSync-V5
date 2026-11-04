@@ -2898,6 +2898,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "active_plans":     [_safe_plan_summary(r, horse) for r in owner_plans],
             },
             "recent_owner_requests":recent_requests,
+            # Founder C103: the screen hides an owner's writes from a minor; a minor leasing the horse keeps theirs.
+            "owner_writes_closed": fd08.is_owner_of(user, horse) and not await is_active_lessee(db, user, horse)
+            and not await fd08.may_write_as_owner(db, user, horse),
             "request_options": {
                 "request_type":      sorted(_OWNER_REQUEST_TYPES),
                 "preferred_contact": sorted(_OWNER_CONTACT),
@@ -2921,6 +2924,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Not found.")
         return horse
 
+    async def _refuse_a_minor_owner(user, horse):
+        """Founder C103: a lease stands by itself; an owner's request needs an adult. A verified guardian isn't an owner here."""
+        if fd08.is_owner_of(user, horse) and not await is_active_lessee(db, user, horse):
+            await fd08.require_owner_write(db, user, horse, "Owner/guardian-only.")
+
     def _owner_request_ack(row, *, replayed=False):
         # The existing command creates a service request, not a delivery job.
         return {"ok": True, "id": row["id"], "request_created": True, "receipt_replayed": replayed,
@@ -2940,6 +2948,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create_owner_request(horse_id: str, body: Dict[str, Any],
                                    user=Depends(get_current_user)):
         horse = await _owner_request_actor(horse_id, user)
+        await _refuse_a_minor_owner(user, horse)
         if not isinstance(body, dict):
             raise HTTPException(422, "Body must be an object.")
         allowed = {"request_type", "message", "preferred_contact", "request_id"}
