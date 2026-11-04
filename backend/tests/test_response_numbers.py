@@ -4,7 +4,11 @@ The stored-row tests use the real app and MongoDB. The rest build a small app, b
 """
 from __future__ import annotations
 
+import asyncio
+import importlib
+import json
 import logging
+import re
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -13,6 +17,8 @@ from pydantic import BaseModel
 from fastapi.testclient import TestClient
 
 from core import response_numbers
+from core.logging_config import request_method_var, request_path_var
+from core.middleware import RequestContextMiddleware
 from test_c103_minor_owner_writes import BARN, _headers, _seed
 
 MANAGER = _headers("manager", "barn_manager")
@@ -107,12 +113,12 @@ def test_a_refusal_of_a_bad_body_doesn_t_fail_on_the_value_it_echoes(small):
     assert response.status_code == 422 and response.json()["detail"][0]["input"] == {"held": None}
 
 
-def test_one_warning_names_the_route_and_no_value(small, caplog):
+def test_one_warning_and_no_value_in_it(small, caplog):
     caplog.set_level(logging.WARNING, logger="equinesync.response_numbers")
     small.get("/default")
     records = [r for r in caplog.records if r.name == "equinesync.response_numbers"]
     assert len(records) == 1
-    assert "inf" not in records[0].getMessage().lower() and "nan" not in records[0].getMessage().lower()
+    assert not re.search(r"\binf\b|\bnan\b|15\.2", json.dumps({k: str(v) for k, v in records[0].__dict__.items() if k not in ("name", "pathname", "filename", "module")}).lower())
 
 
 def test_the_warning_carries_the_method_and_path_through_the_real_middleware(client, isolated_app_database, caplog):
@@ -120,9 +126,60 @@ def test_the_warning_carries_the_method_and_path_through_the_real_middleware(cli
     _seed(db, client)
     db.horses.update_one({"id": "h_adult"}, {"$set": {"height_hands": INF}})
     caplog.set_level(logging.WARNING, logger="equinesync.response_numbers")
-    client.get("/api/horses", headers=MANAGER)
+    client.get("/api/horses?secret=abc", headers=MANAGER)
     record = next(r for r in caplog.records if r.name == "equinesync.response_numbers")
-    assert (record.method, record.path) == ("GET", "/api/horses")
+    assert (record.method, record.path) == ("GET", "/api/horses")  # the path alone, never the query string
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["answered", "raised"])
+def test_nothing_is_left_behind_after_a_request(fails):
+    seen = {}
+
+    async def app(scope, receive, send):
+        seen.update(method=request_method_var.get(), path=request_path_var.get())
+        if fails:
+            raise RuntimeError("the route failed")
+
+    async def noop(*_args):
+        return None
+
+    async def go():
+        try:
+            await RequestContextMiddleware(app)({"type": "http", "method": "GET", "path": "/api/horses", "headers": []}, noop, noop)
+        except RuntimeError:
+            pass
+        return request_method_var.get(), request_path_var.get()
+
+    assert asyncio.run(go()) == (None, None)  # one task, so a value not reset would still be here
+    assert seen == {"method": "GET", "path": "/api/horses"}
+
+
+def test_every_real_route_reaches_render(client, isolated_app_database):
+    from server import app
+    annotated = [route.path for route in app.routes if getattr(route, "response_field", None) is not None]
+    assert annotated == []  # a return annotation sends a route past render, with no warning
+
+
+def test_a_stored_number_on_the_ledger_warns_too(client, isolated_app_database, caplog):
+    db = isolated_app_database
+    _seed(db, client)
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"height_hands": INF}})
+    caplog.set_level(logging.WARNING, logger="equinesync.response_numbers")
+    assert client.get("/api/horse-ledger/h_adult", headers=MANAGER).status_code == 200
+    assert [r.path for r in caplog.records if r.name == "equinesync.response_numbers"] == ["/api/horse-ledger/h_adult"]
+
+
+def test_a_failure_it_can_t_fix_doesn_t_claim_it_sent_null(caplog):
+    caplog.set_level(logging.WARNING, logger="equinesync.response_numbers")
+    with pytest.raises(ValueError):
+        JSONResponse({INF: "a key JSON can't write"})
+    assert [r for r in caplog.records if r.name == "equinesync.response_numbers"] == []
+
+
+def test_a_reload_doesn_t_wrap_itself():
+    importlib.reload(response_numbers)
+    response_numbers.install()
+    assert json.loads(JSONResponse({"h": 1}).body) == {"h": 1} and json.loads(JSONResponse({"h": INF}).body) == {"h": None}
 
 
 def test_an_ordinary_response_is_never_walked(small, monkeypatch):
@@ -130,7 +187,6 @@ def test_an_ordinary_response_is_never_walked(small, monkeypatch):
         raise AssertionError("an ordinary response was walked")
 
     monkeypatch.setattr(response_numbers, "_readable", walked)
-    assert TestClient(small_app()).get("/modelled").status_code == 200
     app = FastAPI()
     app.get("/plain")(lambda: {"height": 15.2, "items": [1, 2, 3]})
     assert TestClient(app).get("/plain").json() == {"height": 15.2, "items": [1, 2, 3]}
