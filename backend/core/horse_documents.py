@@ -113,10 +113,11 @@ async def manager_user_ids(db, barn_id: str) -> List[str]:
 
 
 async def managers_told(db, horse: Dict[str, Any], barn_id: Optional[str]) -> List[str]:
-    """The barn's managers to tell about this horse's document: never one the owner removed (FD-27). Someone on the
-    list who is also an owner of the horse stays: the fence is for removed custodians."""
+    """The managers to tell about this horse's document: those of the barn it is in now (a document keeps the barn it
+    was uploaded in when the horse moves), never one the owner removed (FD-27). Someone on the list who is also an
+    owner of the horse stays: the fence is for removed custodians."""
     removed = set(horse.get(REMOVED_FIELD) or []) - set(owner_user_ids(horse))
-    return [uid for uid in await manager_user_ids(db, barn_id) if uid not in removed]
+    return [uid for uid in await manager_user_ids(db, horse.get("barn_id") or barn_id) if uid not in removed]
 
 
 def _now_iso() -> str:

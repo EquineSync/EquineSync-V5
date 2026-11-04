@@ -118,3 +118,13 @@ def test_a_link_shared_before_the_removal_stops_working(client, fenced):
         "_id": hashlib.sha256(token.encode()).hexdigest(), "horse_id": hid, "document_id": doc["id"],
         "shared_by": fenced["removed_id"], "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
     assert client.get(f"/api/shared-horse-document/{token}", headers=fenced["kept"]).status_code == 404
+
+
+def test_a_moved_horses_notices_go_to_the_barn_it_is_in_now(client, fenced):
+    db, hid, doc = fenced["db"], fenced["hid"], fenced["doc"]
+    db.users.insert_one({"id": "mgr_new_barn", "barn_id": "barn_new", "role": "barn_manager", "email": "n@example.test"})
+    db.horses.update_one({"id": hid}, {"$set": {"barn_id": "barn_new", "removed_custodian_user_ids": None}})   # as a move leaves it
+    assert client.post(f"/api/horses/{hid}/documents/{doc['id']}/revoke", headers=fenced["owner"],
+                       json={"reason": "Private reason from the owner"}).status_code == 200
+    told = {n["user_id"] for n in db.notifications.find({"event_type": "document.revoked"})}
+    assert told == {"mgr_new_barn"}   # never the old barn's managers, who no longer look after this horse
