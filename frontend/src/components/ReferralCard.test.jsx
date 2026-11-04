@@ -114,7 +114,8 @@ test("each referral says where it stands for this person, and names no one", asy
     row({ id: "ref-5", status: "void" }),
     row({ id: "ref-6", you_are: "referee" }),
     row({ id: "ref-7", status: "pending", your_credit: "granted", you_are: "referee" }),    // this side paid, the other held
-    row({ id: "ref-8", status: "credited", your_credit: "held_no_billing_source" }),        // the pair closed without them
+    row({ id: "ref-8", status: "credited", your_credit: "held_no_billing_source" }),        // never retried again
+    row({ id: "ref-11", status: "void", your_credit: "held_no_billing_source" }),
     row({ id: "ref-9", status: "credited", your_credit: null }),
     row({ id: "ref-10", status: "pending", your_credit: "off" }),
   ] }));
@@ -128,7 +129,8 @@ test("each referral says where it stands for this person, and names no one", asy
   expect(screen.getByTestId("referral-ref-5")).toHaveTextContent("Closed");
   expect(screen.getByTestId("referral-ref-6")).toHaveTextContent("Your account");
   expect(screen.getByTestId("referral-ref-7")).toHaveTextContent("Free time added");
-  expect(screen.getByTestId("referral-ref-8")).toHaveTextContent("Free time on hold");
+  expect(screen.getByTestId("referral-ref-8")).toHaveTextContent("Closed");    // "on hold" only while it can still come
+  expect(screen.getByTestId("referral-ref-11")).toHaveTextContent("Closed");
   expect(screen.getByTestId("referral-ref-9")).toHaveTextContent("Closed");    // never "added" when nothing was given
   expect(screen.getByTestId("referral-ref-10")).toHaveTextContent("Being processed");
 });

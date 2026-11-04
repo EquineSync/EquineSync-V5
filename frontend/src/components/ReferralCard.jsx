@@ -18,14 +18,15 @@ const refusal = (error, fallback) => {
 
 // What a referral means to this person. A referral has two sides, each with its own credit, and its status
 // describes the pair: it stays pending after one side is paid if the other is held. So this person's own
-// credit speaks first, and the status only for someone with none.
+// credit speaks first. Only a pending referral is ever retried, so "on hold" and "being processed" are true
+// only then; a closed one with nothing given says so.
 const standing = (row) => {
   const credit = row.your_credit;
   if (credit === "granted") return ["success", "Free time added"];
   if (credit === "store_offer_owed") return ["warning", "Free time owed to you"];
+  if (row.status !== "pending") return ["neutral", "Closed"];   // void, or credited without this person
   if (typeof credit === "string" && credit.startsWith("held")) return ["warning", "Free time on hold"];
-  if (row.status === "pending") return credit ? ["info", "Being processed"] : ["info", "Waiting for 60 paid days"];
-  return ["neutral", "Closed"];   // void, or credited without this person (they could no longer take part)
+  return credit ? ["info", "Being processed"] : ["info", "Waiting for 60 paid days"];
 };
 
 export default function ReferralCard({ className = "mt-6" }) {

@@ -336,7 +336,6 @@ def test_the_account_page_learns_what_to_offer_and_reading_it_makes_no_code(clie
 
 def test_an_active_barn_role_never_lifts_a_persons_own_exclusion(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
-    db.users.update_one({"id": VET}, {"$set": {"provider_type": "veterinarian", "role": "service_provider"}})
     db.barns.insert_one({"id": "rf-second", "name": "Second", "status": "active", "created_at": ago(400),
                          "created_by": "someone-else"})
     db.account_memberships.insert_one({"id": "m-vet-2", "user_id": VET, "account_id": "rf-second", "barn_id": "rf-second",
