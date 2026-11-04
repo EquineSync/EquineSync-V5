@@ -11,7 +11,7 @@ import { CheckCircle2, ArrowRight, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 
-const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral", failed: "danger" };
+const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral", failed: "critical" };
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 
 // F-26-6 (Directive 26, 29 Sep 2026): the headline follows the purchase's own

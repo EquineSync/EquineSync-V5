@@ -59,7 +59,12 @@ module.exports = {
           clay:        '#8B5E6B',  // muted mauve
           slate:       '#666674',
 
-          /* ============ STATUS TEXT (same hue, 4.5:1 on its own tint on every surface) ============ */
+          /* ============ STATUS PILLS: a solid wash and same-hue ink, so the pair reads the same on any surface ============ */
+          sageWash:    '#EFF4F1',
+          amberWash:   '#F6F1E9',
+          clayWash:    '#F1ECED',
+          icyWash:     '#F4F6FC',
+          lilacWash:   '#F8F6FA',
           sageInk:     '#4C6A59',
           amberInk:    '#7B5D32',
           lilacInk:    '#705C9C',

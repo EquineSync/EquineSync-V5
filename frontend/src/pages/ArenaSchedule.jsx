@@ -18,7 +18,7 @@ const STATUS_TONE = {
   open: "success",
   requested: "warning",
   reserved: "info",
-  lesson: "lilac",
+  lesson: "saddle",
   maintenance: "critical",
   private: "neutral",
 };
