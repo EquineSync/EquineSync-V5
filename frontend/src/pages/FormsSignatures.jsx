@@ -23,6 +23,7 @@ export default function FormsSignatures() {
   const [records, setRecords] = useState([]);
   const [documentTypes, setDocumentTypes] = useState({});
   const [templates, setTemplates] = useState([]);
+  const [allTemplates, setAllTemplates] = useState(false);
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -157,7 +158,7 @@ export default function FormsSignatures() {
             <div className="text-[13px] text-equine-inkMuted py-4">No document templates registered yet.</div>
           ) : (
             <div className="space-y-3">
-              {templates.slice(0, 5).map((template) => (
+              {(allTemplates ? templates : templates.slice(0, 5)).map((template) => (
                 <div key={template.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -169,6 +170,11 @@ export default function FormsSignatures() {
                   <AgreementTextCard template={template} />
                 </div>
               ))}
+              {templates.length > 5 && (
+                <button type="button" className="underline min-h-11" onClick={() => setAllTemplates((value) => !value)}>
+                  {allTemplates ? "Show fewer" : `Show all ${templates.length}`}
+                </button>
+              )}
             </div>
           )}
         </Card>

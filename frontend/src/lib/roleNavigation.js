@@ -92,6 +92,7 @@ export const MANAGER_NAVIGATION = [
       item("/stall-map", "Stalls & Locations", "map"),
       item("/inventory", "Inventory", "clipboard"),
       item("/billing", "Billing", "billing"),
+      item("/forms-signatures", "Documents", "documents"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/reports", "Reports", "reports"),
       item("/messaging", "Messages", "messages"),
