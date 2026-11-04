@@ -271,6 +271,18 @@ def test_the_sweep_finds_an_account_that_closed_before_and_a_dry_run_changes_not
     assert rows(db)[0]["active"] is False
 
 
+def test_the_operator_script_reports_a_disabled_accounts_grant_and_ends_it(client, db, on):
+    from scripts import reconcile_grant_access
+    grant(client)
+    db.users.update_one({"id": "trainer_t"}, {"$set": {"disabled": True}})
+    lines = []
+    dry = _run(db, lambda mdb: reconcile_grant_access.run(mdb, apply=False, out=lines.append))
+    assert "open trainer grants of ended accounts: 1 (1 ended account(s))" in lines
+    assert dry["trainer"]["open_grants"] == 1 and rows(db)[0]["active"] is True
+    applied = _run(db, lambda mdb: reconcile_grant_access.run(mdb, apply=True, reason="test", out=lines.append))
+    assert applied["revoked"] == 1 and rows(db)[0]["active"] is False
+
+
 def test_a_suspension_ends_nothing(client, db, on):
     from core import account_lifecycle
     grant(client)
