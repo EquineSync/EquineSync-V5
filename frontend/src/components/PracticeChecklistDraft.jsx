@@ -14,11 +14,11 @@ const refusalText = (err) => {
 };
 
 function Review({ draft, onDone, onDiscard }) {
-  const [rows, setRows] = useState(draft.points.map((p) => ({ text: p.text, keep: true, from: p.sources.map((s) => s.label).join("; ") })));
+  // One request id per row, so a retry after a lost answer can't add the item twice, even if its text was edited since.
+  const [rows, setRows] = useState(draft.points.map((p) => ({ requestId: newId(), text: p.text, keep: true, from: p.sources.map((s) => s.label).join("; ") })));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  // One request id per item text, so a retry after a lost answer can't add it twice.
-  const attempts = useRef({});
+  const counts = useRef({ added: 0, unedited: 0 });
   const chosen = rows.filter((row) => row.keep && row.text.trim());
 
   const change = (index, patch) => setRows((now) => now.map((row, i) => (i === index ? { ...row, ...patch } : row)));
@@ -27,21 +27,26 @@ function Review({ draft, onDone, onDiscard }) {
     if (busy || !chosen.length) return;
     setBusy(true);
     setMessage("");
-    let saved = 0;
     const left = [...rows];
     try {
       for (const row of chosen) {
-        const text = row.text.trim();
-        attempts.current[text] = attempts.current[text] || newId();
-        await api.post(`/riders/${encodeURIComponent(draft.riderId)}/practice-items`,
-          { request_id: attempts.current[text], text, ai_draft: { job_id: draft.jobId } });
+        try {
+          await api.post(`/riders/${encodeURIComponent(draft.riderId)}/practice-items`,
+            { request_id: row.requestId, text: row.text.trim(), ai_draft: { job_id: draft.jobId } });
+        } catch (err) {
+          // Added before an answer was lost, and edited since: the first text stands.
+          if (err?.response?.data?.detail?.code !== "request_id_reused") throw err;
+          counts.current.unedited += 1;
+        }
+        counts.current.added += 1;
         left.splice(left.indexOf(row), 1);
-        saved += 1;
       }
-      onDone(saved);
+      onDone(counts.current);
     } catch (err) {
       setRows(left);
-      setMessage(`${saved ? `${saved} added. ` : ""}${refusalText(err)}`);
+      const { added } = counts.current;
+      const lost = !err?.response || err.response.status >= 500;
+      setMessage(`${added ? `${added} added. ` : ""}${lost ? "An item may have been added. Confirm again to check; it won't be added twice." : refusalText(err)}`);
     } finally {
       setBusy(false);
     }
@@ -77,7 +82,7 @@ function Review({ draft, onDone, onDiscard }) {
   );
 }
 
-function Draft({ lessonId }) {
+function Draft({ lessonId, riderId }) {
   const [choices, setChoices] = useState(null);
   const [picked, setPicked] = useState([]);
   const [draft, setDraft] = useState(null);
@@ -94,14 +99,17 @@ function Draft({ lessonId }) {
   const toggle = (id) => setPicked((now) => (now.includes(id) ? now.filter((key) => key !== id) : [...now, id]));
   const use = (_text, data) => {
     setMessage("");
-    setDraft({ points: data.summary.points, jobId: data.job.id, riderId: data.original.scope.rider_id });
+    setDraft({ points: data.summary.points, jobId: data.job.id, riderId });
   };
 
   if (!choices) return message ? <div className="text-[12.5px] text-equine-inkMuted mt-2" role="status">{message}</div> : null;
   if (draft) {
     return (
       <Review draft={draft} onDiscard={() => setDraft(null)}
-        onDone={(saved) => { setDraft(null); setMessage(`${saved} item${saved === 1 ? "" : "s"} added to the rider's practice list.`); }} />
+        onDone={({ added, unedited }) => {
+          setDraft(null);
+          setMessage(`${added} item${added === 1 ? "" : "s"} added to the rider's practice list.${unedited ? ` ${unedited} had already been added, so the later edit was not saved.` : ""}`);
+        }} />
     );
   }
   return (
@@ -124,7 +132,7 @@ function Draft({ lessonId }) {
   );
 }
 
-export default function PracticeChecklistDraft({ lessonId }) {
+export default function PracticeChecklistDraft({ lessonId, riderId }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="basis-full" data-testid={`practice-draft-${lessonId}`}>
@@ -132,7 +140,7 @@ export default function PracticeChecklistDraft({ lessonId }) {
         aria-expanded={open} data-testid={`practice-draft-toggle-${lessonId}`}>
         {open ? "Hide AI practice checklist" : "AI practice checklist (optional)"}
       </button>
-      {open && <Draft lessonId={lessonId} />}
+      {open && <Draft lessonId={lessonId} riderId={riderId} />}
     </div>
   );
 }

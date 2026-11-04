@@ -1,21 +1,24 @@
 """Draft practice checklist items from a trainer's own material (FF-16-R003, founder C88, 4 Nov 2026).
 
-Behind ``AI_FEATURES=assistant_practice_checklist``; the subject is one lesson id. Only the trainer who teaches the
-lesson, or covers for its trainer (the T1 rule), may ask. The trainer picks what is sent; the recorded lesson facts
-always go with it:
+Behind ``AI_FEATURES=assistant_practice_checklist`` and ``TRAINING_FEATURES=practice``; the subject is one lesson id.
+Only the trainer teaching the lesson may ask: its substitute if it has one, otherwise its trainer or someone covering
+for them. The trainer picks what is sent; the recorded lesson facts always go with it:
 
 * Facts: when, how long, the lesson's focus and horse.
 * Picked, one record at a time: this lesson's notes and earlier lessons' notes, only where this trainer taught them
   (another trainer's notes are never offered, including on a lesson being covered), and an adult rider's recorded
   goals. A minor's goals stay out: a guardian can write them, so they aren't the trainer's own.
-* Never read: staff-private notes, health or care records, other riders' lessons. Riders not known to be adults are
-  "the rider" throughout, and every other young rider's name in the barn is withheld (core/ai_minor_names).
+* Never read: staff-private notes, health or care records, other riders' lessons (a lesson a substitute rode is the
+  substitute's). Riders not known to be adults are "the rider" throughout, and every other young rider's name in the
+  barn is withheld (core/ai_minor_names).
 
-The practice list's own rules apply before anything is sent: this person must be able to keep the rider's list, and
-a guardian's contact restriction stops the draft as it would stop the save (core/practice_assignments).
+The practice list's own rules apply before anything is sent: this person must be able to keep the rider's list (so
+someone covering by a grant alone can't draft), and a guardian's contact restriction stops the draft as it would stop
+the save (core/practice_assignments).
 
 Up to eight items, each citing what it came from. An item that makes a safety, suitability, readiness or workload
-judgement is dropped and counted (``judges``), as an uncited point is. Nothing reaches a rider here: the trainer
+judgement is left out and counted (``judges``; the prompt is the first line, this is the check behind it). Nothing
+reaches a rider here: the trainer
 edits and confirms each item, which saves it through core/practice_assignments.add_item (who may author, contact
 restrictions, once-only) with a reference to this draft, checked by ``draft_reference``. Riders see only the
 confirmed text and a small note that it was drafted with AI and confirmed by their trainer.
@@ -27,7 +30,7 @@ from typing import Any, Dict, Optional
 
 from core.ai_cited_summaries import CONTEXT_KEY, SOURCE_TYPE, Spec, current_summary_actor, fail
 from core.ai_features import ASSISTANT_PRACTICE_CHECKLIST
-from core.ai_minor_names import THE_RIDER, barn_minor_names, redactor, scrub
+from core.ai_minor_names import THE_RIDER, _other_names, barn_minor_names, redactor, scrub
 from core.barn_scope import role_of
 from core.tenancy import resolve_barn_id
 
@@ -41,9 +44,11 @@ SELECTABLE = frozenset({"rider_goals", "lesson_notes", "earlier_lesson_notes"})
 STANDS = {"deleted_at": {"$exists": False}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}
 # Founder C88: no safety, suitability, readiness or workload judgement. A false drop only costs one draft item.
 _JUDGES = re.compile(
-    r"\b(safe(ly|r|st|ty)?|unsafe|danger\w*|risk\w*|suitab\w*|unsuitab\w*|ready|readiness|unready|fit|unfit|fitness|"
-    r"soundness|lame\w*|cleared|clearance|capable|incapable|work ?load|overload\w*|overwork\w*|overdo\w*|"
-    r"too (hard|much|many|long|soon|advanced)|ought not|must not|should not)\b", re.IGNORECASE)
+    r"\b(safe(ly|r|st|ty)?|unsafe|danger\w*|hazard\w*|risk\w*|suitab\w*|unsuitab\w*|(in)?appropriate\w*|ready|readiness|unready|"
+    r"(un)?prepared|fit|unfit|fitness|soundness|lame\w*|sore\w*|tired|fatigue\w*|exhaust\w*|strain\w*|cleared|clearance|"
+    r"capable|incapable|beyond|your (level|ability)|work ?load|overload\w*|overwork\w*|overdo\w*|"
+    r"too (hard|much|many|long|soon|advanced|difficult|fast|early|heavy|tough|challenging)|"
+    r"ought not|must not|should not|cannot|(must|should|can|could)n?['\u2019]t)\b", re.IGNORECASE)
 
 
 def judges(text: str) -> bool:
@@ -65,7 +70,9 @@ async def _lesson(db, reader, lesson_id) -> Dict[str, Any]:
     from core import barn_grants
     from core.tenancy import barn_filter
     teachers = [reader["id"]] + list(await barn_grants.cover_grantor_ids(db, reader))
-    taught = {"$or": [{"trainer_id": {"$in": teachers}}, {"trainer_user_id": {"$in": teachers}}]}
+    taught = {"$or": [{"substitute_trainer_id": reader["id"]},
+                      {"substitute_trainer_id": {"$in": [None, ""]},
+                       "$or": [{"trainer_id": {"$in": teachers}}, {"trainer_user_id": {"$in": teachers}}]}]}
     lesson = await db.lessons.find_one(barn_filter(reader, {"id": lesson_id, "deleted_at": {"$exists": False}, **taught}), {"_id": 0})
     if not lesson:
         fail("Lesson not found.", 404)
@@ -96,7 +103,11 @@ async def sources(db, reader, lesson_id):
     await pa._require_author(db, reader, rider)
     await pa._guard_minor_contact(db, reader, rider)
     minor = rider_id not in await adult_rider_ids(db, reader, [rider_id]) or await pa._is_minor(db, reader, rider)
-    clean = redactor(await barn_minor_names(db, reader, MAX_RIDERS))
+    minors = await barn_minor_names(db, reader, MAX_RIDERS)
+    if minor and not any(m.get("id") == rider["id"] for m in minors):  # the practice rule is the stricter: a stale typed age
+        known = await _other_names(db, reader, [rider])
+        minors.append({**rider, "other_names": sorted(known.get(rider.get("student_profile_id"), ()))})
+    clean = redactor(minors)
     rider_label = THE_RIDER if minor else (rider.get("full_name") or THE_RIDER)
     horse_id = lesson.get("substitute_horse_id") or lesson.get("horse_id")
     horse = await db.horses.find_one(horse_read_filter(reader, {"id": horse_id}), {"_id": 0, "name": 1, "barn_name": 1}) if horse_id else None
@@ -110,20 +121,20 @@ async def sources(db, reader, lesson_id):
         rows.append({"id": "rider_goals:" + rider["id"], "kind": "rider_goals", "label": "Rider's goals",
                      "values": {"goals": clean(rider["goals"], 1000)}, "as_of": rider.get("updated_at")})
     if _own(reader, lesson) and isinstance(lesson.get("notes"), str) and lesson["notes"].strip():
-        rows.append({"id": "lesson_notes:" + lesson["id"], "kind": "lesson_notes", "label": "Your notes on this lesson",
+        rows.append({"id": "lesson_notes:" + lesson["id"], "kind": "lesson_notes", "label": "Notes on this lesson",
                      "values": {"notes": clean(lesson["notes"], 1000)}, "as_of": lesson.get("updated_at")})
     mine = {"$or": [{"trainer_id": reader["id"]}, {"trainer_user_id": reader["id"]}]}
+    rode = {"$or": [{"substitute_rider_id": rider_id}, {"rider_id": rider_id, "substitute_rider_id": {"$in": [None, ""]}}]}
     earlier = await db.lessons.find(barn_filter(reader, {"$and": [
-        {"$or": [{"rider_id": rider_id}, {"substitute_rider_id": rider_id}]}, mine, {"id": {"$ne": lesson["id"]}},
+        rode, mine, {"id": {"$ne": lesson["id"]}},
         {"start_time": {"$lt": str(lesson.get("start_time") or "")}}, {"notes": {"$nin": [None, ""]}}, STANDS]}), {"_id": 0}
     ).sort([("start_time", -1), ("id", 1)]).limit(HISTORY).to_list(HISTORY)
     for row in earlier:
         rows.append({"id": "lesson_notes:" + row["id"], "kind": "earlier_lesson_notes",
-                     "label": clean(f"Your notes, {str(row.get('start_time') or '')[:10]}", 120),
+                     "label": clean(f"Notes, {str(row.get('start_time') or '')[:10]}", 120),
                      "values": {"focus": clean(row.get("focus"), 300), "notes": clean(row.get("notes"), 800)},
                      "as_of": row.get("updated_at") or row.get("created_at")})
-    scope = {"lesson_id": lesson["id"], "rider_id": rider_id, "start_time": lesson.get("start_time"), "rider": rider_label,
-             "rider_name_withheld": minor}
+    scope = {"lesson_id": lesson["id"], "start_time": lesson.get("start_time"), "rider": rider_label, "rider_name_withheld": minor}
     return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": 0}
 
 

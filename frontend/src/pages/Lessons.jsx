@@ -227,7 +227,7 @@ function LessonsWorkspace() {
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
                 <StatusPill tone={inactive ? "critical" : l.completed && !["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? ["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "delivery recorded · package use needs review" : "done" : l.completion_review ? l.completion_review.code === "lesson_coverage_review_required" ? "completion not recorded · coverage review needed" : "completion not recorded · review needed" : "scheduled"}</StatusPill>
                 {prepOffered && !inactive && !l.completed && <LessonPrep lessonId={l.id} />}
-                {checklistOffered && !inactive && <PracticeChecklistDraft lessonId={l.id} />}
+                {checklistOffered && !inactive && <PracticeChecklistDraft lessonId={l.id} riderId={l.substitute_rider_id || l.rider_id} />}
                 {!inactive && !l.completed && (
                   <div className="relative flex flex-wrap items-center justify-end gap-2 basis-full sm:basis-auto">
                     <LessonDeliveryAction lesson={l} action="complete" refresh={refreshDelivery} />

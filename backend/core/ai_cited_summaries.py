@@ -184,7 +184,8 @@ class Summaries:
             # A resend after a lost answer returns the summary it made, even if
             # a record changed since; another kind never reuses the id.
             stored = prior.get(CONTEXT_KEY) or {}
-            if prior.get("source_type") != SOURCE_TYPE or stored.get("kind") != kind or stored.get("subject") != body.subject:
+            if (prior.get("source_type") != SOURCE_TYPE or stored.get("kind") != kind or stored.get("subject") != body.subject
+                    or (spec.selectable and set(stored.get("selected") or []) != set(body.selected or []))):
                 fail("That request id belongs to a different summary.")
             await _refuse_stale(spec, self.db, actor, prior)
             return {"job": _private_projection(_job_projection(prior)), "request_id": body.request_id, "replayed": True}

@@ -10,7 +10,7 @@ const context = { source_version: "c".repeat(64), configured: true, omitted: 0, 
   sources: [{ id: "lesson:l1", kind: "lesson", label: "This lesson" }],
   choices: [{ id: "lesson_notes:l1", kind: "lesson_notes", label: "Your notes on this lesson" },
     { id: "lesson_notes:old1", kind: "earlier_lesson_notes", label: "Your notes, 2026-10-26" }] };
-const receipt = { job: { id: "job1", status: "draft_ready" }, source_current: true, original: { scope: { rider_id: "r1" } },
+const receipt = { job: { id: "job1", status: "draft_ready" }, source_current: true,
   summary: { dropped_uncited_points: 0, left_out_points: 1, points: [
     { text: "Practise two-point at the walk.", sources: [{ id: "lesson:l1", label: "This lesson" }] },
     { text: "Count canter strides.", sources: [{ id: "lesson_notes:l1", label: "Your notes on this lesson" }] }] } };
@@ -22,7 +22,7 @@ beforeEach(() => {
 });
 
 const open = async () => {
-  render(<PracticeChecklistDraft lessonId="l1" />);
+  render(<PracticeChecklistDraft lessonId="l1" riderId="r1" />);
   expect(api.get).not.toHaveBeenCalled(); // nothing is read until the trainer opens it
   fireEvent.click(screen.getByTestId("practice-draft-toggle-l1"));
   await screen.findByTestId("practice-draft-choices");
@@ -64,14 +64,46 @@ test("after a refusal the saved item is gone from the list and the retry keeps t
   api.post.mockImplementation((url, body) => (body.text.startsWith("Count") && api.post.mock.calls.filter(([, b]) => b.text?.startsWith("Count")).length === 1
     ? Promise.reject({ response: { status: 500, data: { detail: "Try later." } } }) : Promise.resolve({ data: {} })));
   fireEvent.click(screen.getByTestId("practice-draft-confirm"));
-  expect(await screen.findByRole("status")).toHaveTextContent("1 added. Try later.");
+  expect(await screen.findByRole("status")).toHaveTextContent("1 added. An item may have been added. Confirm again to check");
   expect(screen.getByTestId("practice-draft-text-0")).toHaveValue("Count canter strides.");
   expect(screen.queryByTestId("practice-draft-text-1")).toBeNull();
   fireEvent.click(screen.getByTestId("practice-draft-confirm"));
-  expect(await screen.findByTestId("practice-draft-saved")).toHaveTextContent("1 item added");
+  expect(await screen.findByTestId("practice-draft-saved")).toHaveTextContent("2 items added");
   const counts = api.post.mock.calls.filter(([, b]) => b.text?.startsWith("Count"));
   expect(counts).toHaveLength(2);
   expect(counts[0][1].request_id).toBe(counts[1][1].request_id);
+});
+
+test("an edit after a lost answer keeps the request id, and the trainer is told the first text stands", async () => {
+  await open();
+  await draftItems();
+  fireEvent.click(screen.getByTestId("practice-draft-keep-1"));
+  api.post.mockRejectedValueOnce({ message: "Network Error" });
+  fireEvent.click(screen.getByTestId("practice-draft-confirm"));
+  await screen.findByRole("status");
+  fireEvent.change(screen.getByTestId("practice-draft-text-0"), { target: { value: "Practise two-point for a full lap." } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "request_id_reused", message: "Used." } } } });
+  fireEvent.click(screen.getByTestId("practice-draft-confirm"));
+  expect(await screen.findByTestId("practice-draft-saved")).toHaveTextContent("1 item added to the rider's practice list. 1 had already been added");
+  expect(saves()[0][1].request_id).toBe(saves()[1][1].request_id);
+});
+
+test("two items with the same text are two items", async () => {
+  await open();
+  await draftItems();
+  fireEvent.change(screen.getByTestId("practice-draft-text-1"), { target: { value: "Practise two-point at the walk." } });
+  fireEvent.click(screen.getByTestId("practice-draft-confirm"));
+  expect(await screen.findByTestId("practice-draft-saved")).toHaveTextContent("2 items added");
+  expect(saves()[0][1].request_id).not.toBe(saves()[1][1].request_id);
+});
+
+test("a refusal shows the server's reason and keeps the unsaved item", async () => {
+  await open();
+  await draftItems();
+  api.post.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Only this rider's trainer keep their list." } } });
+  fireEvent.click(screen.getByTestId("practice-draft-confirm"));
+  expect(await screen.findByRole("status")).toHaveTextContent("Only this rider's trainer");
+  expect(screen.getByTestId("practice-draft-text-0")).toHaveValue("Practise two-point at the walk.");
 });
 
 test("an item with no text can't be confirmed", async () => {
