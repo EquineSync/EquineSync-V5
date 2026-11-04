@@ -14,7 +14,7 @@ const HOMES = [
   "/emergency-contacts", "/emergency-workflows", "/training-plans", "/ride-gps",
   "/performance-analytics", "/ai-automation", "/integrations", "/mobile-readiness",
   "/audit-log", "/reports", "/owner-portal", "/lesson-packages", "/owner-documents",
-  "/profile", "/account", "/settings", "/support", "/barn-access", "/horse-moves",
+  "/profile", "/account", "/settings", "/support", "/barn-access", "/horse-moves", "/horse-transfers",
   "/add-people", "/service-provider/invoices", "/service-provider/visits", "/setup/facility", "/horse-stays", "/maintenance", "/rider-assessments", "/rider-practice",
   "/care/group-visits", "/owner/group-visits", "/care/instruction-reviews",
 ];

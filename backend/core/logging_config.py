@@ -31,6 +31,9 @@ user_id_var: contextvars.ContextVar = contextvars.ContextVar("user_id", default=
 barn_id_var: contextvars.ContextVar = contextvars.ContextVar("barn_id", default=None)
 # F-28-2: the caller's role, so a log read can answer "which role called this route".
 user_role_var: contextvars.ContextVar = contextvars.ContextVar("user_role", default=None)
+# The route a log line belongs to, for one written below the request log. The path only, never the query string.
+request_method_var: contextvars.ContextVar = contextvars.ContextVar("request_method", default=None)
+request_path_var: contextvars.ContextVar = contextvars.ContextVar("request_path", default=None)
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 

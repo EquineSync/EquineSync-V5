@@ -174,3 +174,18 @@ def test_a_failed_lesson_index_build_never_blocks_a_booking(client, db, on, monk
     monkeypatch.setattr(arena_requests, "ensure_indexes", boom)
     made = client.post(BLOCKS, headers=h(), json={"data": booking(lesson_id="lesson_1", start_time="14:00", end_time="15:00")})
     assert made.status_code == 200, made.text  # the index only speeds up reads
+
+
+def test_a_refused_lesson_on_the_form_releases_its_input_and_a_good_one_saves(client, db, on):
+    """The form claims a receipt first: a refusal that held it would lock the form with nothing saved."""
+    row = {"arena_name": "Indoor", "title": "Lesson block", "date": "2026-12-01", "start_time": "10:00", "end_time": "11:00",
+           "status": "lesson", "lesson_id": "no_such_lesson"}
+    out = client.post("/api/feature-modules/arena-schedule/records", headers={**h(), "X-Editor-Request-ID": "req-arena-0001"}, json={"data": row})
+    assert out.status_code == 422 and out.json()["code"] == "quick_add_rejected"
+    assert db.quick_add_command_receipts.count_documents({}) == 0 and db.arena_schedule_blocks.count_documents({}) == 0
+    db.lessons.insert_one({"id": "les_form", "barn_id": BARN, "start_time": "2026-12-01T10:00:00+00:00", "status": "scheduled"})
+    saved = client.post("/api/feature-modules/arena-schedule/records", headers={**h(), "X-Editor-Request-ID": "req-arena-0002"},
+                        json={"data": {**row, "lesson_id": "les_form"}})
+    assert saved.status_code == 200, saved.text
+    stored = db.arena_schedule_blocks.find_one({})["data"]
+    assert (stored["lesson_id"], stored["lesson_start"], stored["status"]) == ("les_form", "2026-12-01T10:00:00+00:00", "lesson")

@@ -681,6 +681,11 @@ async def anonymize_and_deactivate_user(
         await end_for_account(db, uid)
     await _step("trainer_horse_grants", _trainer_horse_grants)
 
+    async def _trainer_client_links():
+        from core.trainer_clients import end_for_account
+        await end_for_account(db, uid)
+    await _step("trainer_client_links", _trainer_client_links)
+
     async def _rider_health():
         # FF-48-R005: rider health data does not outlive the account.
         from core.rider_health import purge_for_account

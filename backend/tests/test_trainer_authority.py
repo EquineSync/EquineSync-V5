@@ -290,3 +290,45 @@ def test_a_suspension_ends_nothing(client, db, on):
     assert _run(db, lambda mdb: account_lifecycle.end_trainer_grants_of_ended_accounts(mdb))["open_grants"] == 0
     assert rows(db)[0]["active"] is True
 
+
+@pytest.mark.parametrize("state", [{"disabled": True}, {"account_status": "disabled"}, {"account_status": "deleted"}],
+                         ids=["disabled_flag", "disabled_status", "deleted_status"])
+def test_an_ended_granter_stops_counting_at_once_and_their_return_brings_nothing_back(client, db, on, state):
+    grant(client)
+    assert _run(db, _turnout) is True
+    db.users.update_one({"id": "owner_o"}, {"$set": state})                 # no close() and no sweep: only the read sees it
+    assert _run(db, _turnout) is False
+    assert [(r["active"], r["lapsed"]) for r in rows(db)] == [(False, "account_ended")]
+    db.users.update_one({"id": "owner_o"}, {"$set": {"disabled": False, "account_status": "active"}})
+    assert _run(db, _turnout) is False
+
+
+def test_a_granter_with_no_account_record_stops_counting(client, db, on):
+    grant(client)
+    db.users.delete_one({"id": "owner_o"})
+    assert _run(db, _turnout) is False
+    assert rows(db)[0]["lapsed"] == "account_ended"
+
+
+def test_a_suspended_granters_grant_keeps_counting(client, db, on):
+    grant(client)
+    db.users.update_one({"id": "owner_o"}, {"$set": {"account_status": "suspended"}})
+    assert _run(db, _turnout) is True
+    listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("mgr_m")).json()["grants"]
+    assert [(g["active"], g["in_force"], g["lapsed"]) for g in listed] == [(True, True, None)]
+
+
+def test_the_list_shows_an_ended_granters_grant_as_ended(client, db, on):
+    grant(client)
+    db.users.update_one({"id": "owner_o"}, {"$set": {"disabled": True}})
+    listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("mgr_m")).json()["grants"]
+    assert [(g["active"], g["in_force"], g["lapsed"]) for g in listed] == [(False, False, "account_ended")]
+
+
+def test_a_co_owner_grants_afresh_after_an_ended_granter(client, db, on):
+    grant(client)
+    db.users.update_one({"id": "owner_o"}, {"$set": {"disabled": True}})
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"secondary_owner_ids": ["buyer_b"]}})
+    made = grant(client, user="buyer_b")
+    assert made.status_code == 200 and made.json()["replayed"] is False and _run(db, _turnout) is True
+    assert db.trainer_horse_grants.count_documents({"horse_id": "h_ace", "active": True}) == 1

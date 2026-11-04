@@ -35,7 +35,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get(f"{root}/people", dependencies=[Depends(require_capability("staff:read", get_current_user))])
     async def people(user=Depends(get_current_user)):
         _require_on()
-        return {"people": await so.people(db, user, resolve_barn_id(user))}
+        barn_id = resolve_barn_id(user)
+        return {"people": await so.people(db, user, barn_id), "unfinished": await offboarding_apply.unfinished(db, user, barn_id)}
 
     @router.post(f"{root}/preview", dependencies=[Depends(require_capability("staff:read", get_current_user))])
     async def preview(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
@@ -53,5 +54,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """Move the person's work to a replacement, then end their staff membership here (audited inside)."""
         _require_on()
         return await offboarding_apply.apply(db, user, resolve_barn_id(user), body, request=request)
+
+    @router.post(f"{root}/finish", dependencies=[Depends(require_capability("staff:read", get_current_user))])
+    async def finish(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        """Finish a run whose access ended with trainer connections still open (audited inside)."""
+        _require_on()
+        return await offboarding_apply.finish(db, user, resolve_barn_id(user), body, request=request)
 
     return router
