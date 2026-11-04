@@ -54,8 +54,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if user.get("role") != "horse_owner":
             raise HTTPException(403, "This view is for horse owners")
 
+        from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
         horses = await db.horses.find(
-            barn_filter(user, {"owner_id": user["id"]}), {"_id": 0, "id": 1, "name": 1},
+            barn_filter(user, owner_clause(user["id"])), {"_id": 0, "id": 1, "name": 1},
         ).to_list(500)
         if not horses:
             return []
