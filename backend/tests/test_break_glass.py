@@ -357,11 +357,11 @@ def test_a_notice_that_fails_part_way_is_completed_without_sending_twice(on, mon
     real = bg._store_notice
     calls = {"n": 0}
 
-    async def second_fails(db, grant_id, uid, summary, now):
+    async def second_fails(db, grant_id, uid, summary, now, *rest):
         calls["n"] += 1
         if calls["n"] == 2:
             raise RuntimeError("synthetic write failure")
-        await real(db, grant_id, uid, summary, now)
+        await real(db, grant_id, uid, summary, now, *rest)
     monkeypatch.setattr(bg, "_store_notice", second_fails)
 
     async def check(db):
@@ -406,10 +406,10 @@ def test_a_sweep_with_a_failing_notice_finishes_the_pass_and_reports_failure(on,
         first = (await _open(db)).json()
         real = bg._store_notice
 
-        async def barn_1_fails(db_, grant_id, uid, summary, now):
+        async def barn_1_fails(db_, grant_id, uid, summary, now, *rest):
             if grant_id == first["id"]:
                 raise RuntimeError("synthetic write failure")
-            await real(db_, grant_id, uid, summary, now)
+            await real(db_, grant_id, uid, summary, now, *rest)
         monkeypatch.setattr(bg, "_store_notice", barn_1_fails)
         await db.break_glass_grants.update_one({"id": first["id"]}, {"$set": {"status": "closed",
                                                                             "closed_reason": "expired"},

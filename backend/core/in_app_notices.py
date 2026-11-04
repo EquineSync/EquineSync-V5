@@ -224,7 +224,9 @@ async def insert_one(db, doc: Dict[str, Any], *, already_routed: bool = False, *
 
 async def insert_many(db, docs: List[Dict[str, Any]], *, already_routed: bool = False, **kwargs) -> Any:
     """``db.notifications.insert_many(docs, **kwargs)``, each row routed while C47 is on."""
-    docs = [await _named(db, doc) for doc in docs]
+    named = [await _named(db, doc) for doc in docs]
+    if any(new is not old for new, old in zip(named, docs)):
+        docs = named
     if already_routed or not _in_effect():
         return await _collection(db).insert_many(docs, **kwargs)
     kept, notes = [], []
@@ -247,8 +249,9 @@ async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upse
     Any other update is passed through unchanged."""
     row = (update or {}).get("$setOnInsert")
     if upsert and isinstance(row, dict) and set(update) == {"$setOnInsert"}:
-        row = await _named(db, row)
-        update = {"$setOnInsert": row}
+        named = await _named(db, row)
+        if named is not row:
+            row, update = named, {"$setOnInsert": named}
     if (already_routed or not _in_effect() or not upsert or not isinstance(row, dict)
             or set(update) != {"$setOnInsert"}):
         return await _collection(db).update_one(filter, update, upsert=upsert, **kwargs)
