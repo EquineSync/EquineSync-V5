@@ -71,11 +71,13 @@ function HorseProfileBody({id,user}) {
   const [tab, setTab] = useState("Overview");
 
   useEffect(() => {
-    const wanted = {care:"Care Ledger",identity:"Identity",leasee:"Leasee access",ledger:"Ledger access"}[query.get("tab")] || "Overview";
+    const wanted = {care:"Care Ledger",identity:"Identity",leasee:"Leasee access",ledger:"Ledger access",owner:"Owner"}[query.get("tab")] || "Overview";
     setTab(TABS.includes(wanted) ? wanted : "Overview");
     // Tabs are resolved from the current role and the requested editor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, user?.role, trainerAsks]);
+  }, [query, user?.role]);
+  // A link to the trainer's Identity tab can arrive before the server has said it's there; a tab already chosen stays.
+  useEffect(() => { if (trainerAsks && query.get("tab") === "identity") setTab("Identity"); }, [trainerAsks, query]);
   // The two identity panels hold the profile version they read: a save in one re-reads the other.
   const [identityRead, setIdentityRead] = useState(0);
   const identityChanged = () => { setIdentityRead((n) => n + 1); return reloadHorse(); };

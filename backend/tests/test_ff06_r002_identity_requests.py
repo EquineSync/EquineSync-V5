@@ -244,7 +244,9 @@ def test_a_guardian_is_told_once_where_they_can_open_it_and_decides_for_a_minor_
     monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
     rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
     rows = list(db.notifications.find({"user_id": "r002_parent", "event_type": "horse_identity.requested"}))
-    assert len(rows) == 1 and rows[0]["link"] == "/owner-portal"
+    assert len(rows) == 1 and rows[0]["link"] == "/owner-portal?horse=h_comet"
+    kid = db.notifications.find_one({"user_id": "r002_kid", "event_type": "horse_identity.requested"})
+    assert kid["summary"] == "Your guardian decides this." and "waiting for you" not in kid["title"]
     assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_headers("r002_kid", "horse_owner")).status_code == 404
     parent = _headers("r002_parent", "parent")
     assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=parent).status_code == 200
@@ -261,7 +263,19 @@ def test_a_person_on_an_owner_record_is_told(client, isolated_app_database):
 
 def test_links_are_pages_each_role_can_open():
     from core.horse_identity_requests import link_for
-    assert link_for("horse_owner", "h") == "/owner/horses/h"
-    assert link_for("parent", "h") == "/owner-portal"
+    assert link_for("horse_owner", "h") == link_for("rider", "h") == "/owner/horses/h"
+    assert link_for("parent", "h") == "/owner-portal?horse=h"
+    assert link_for("groom", "h") == link_for("working_student", "h") == "/horses/h?tab=owner"
     for role in ("admin", "barn_owner", "barn_manager", "trainer"):
         assert link_for(role, "h") == "/horses/h?tab=identity"
+
+
+def test_a_link_follows_the_role_held_at_this_barn(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.users.update_one({"id": OWNER}, {"$set": {"barn_id": "barn_home"}})
+    db.account_memberships.insert_one({"user_id": OWNER, "barn_id": BARN, "account_type": "facility", "membership_status": "active",
+                                       "role": "trainer", "role_status": "active"})
+    _rid(_ask(client, _admin(), {"breed": "Arabian"}))
+    told = db.notifications.find_one({"user_id": OWNER, "event_type": "horse_identity.requested"})
+    assert told["link"] == "/horses/h_comet?tab=identity"

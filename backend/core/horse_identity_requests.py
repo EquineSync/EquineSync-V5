@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -90,24 +90,34 @@ async def owner_people(db, horse: Dict[str, Any]) -> List[str]:
 
 
 def link_for(role: Optional[str], horse_id: str) -> str:
-    """The page this person's role can open that holds the decision."""
-    if role == "horse_owner":
+    """The page this person's role, at this barn, can open that holds the decision."""
+    if role in ("horse_owner", "rider"):
         return f"/owner/horses/{horse_id}"
     if role in barn_scope.BARN_LEAD_ROLES:
         return f"/horses/{horse_id}?tab=identity"
-    return "/owner-portal"   # a guardian, or a rider who owns the horse
+    if role in ("groom", "working_student"):
+        return f"/horses/{horse_id}?tab=owner"
+    return f"/owner-portal?horse={horse_id}"   # a guardian
 
 
 async def _tell(db, *, barn_id: str, user_ids: Iterable[str], exclude: Iterable[Any], key: str, event: str, title: str,
-                summary: str, horse_id: str, now: str) -> None:
-    from core import hlc_notices, in_app_notices
+                summary: str, horse_id: str, now: str, minor_text: Optional[Tuple[str, str]] = None) -> None:
+    """``minor_text`` is what a minor owner reads instead: they are told, and don't decide alone."""
+    from core import barn_members, hlc_notices, in_app_notices
+    from core.minor_communication import resolve_minor_recipients
     routed = await hlc_notices.routed(db, barn_id=barn_id, user_ids=user_ids, exclude=exclude)
-    roles = {u["id"]: u.get("role") for u in await db.users.find({"id": {"$in": [uid for uid, _ in routed]}}, {"_id": 0, "id": 1, "role": 1}).to_list(None)}
+    ids = [uid for uid, _ in routed]
+    roles = {u["id"]: u.get("role") for u in await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "role": 1}).to_list(None)}
+    # A person's role here, which may differ from their home role when they work here by a membership.
+    roles.update(await barn_members.members(db, barn_id, barn_scope.BARN_LEAD_ROLES | {"groom", "working_student"}))
+    minors = {m.get("user_id") for m in await resolve_minor_recipients(db, barn_id=barn_id, user_ids=ids)} if minor_text else set()
     for uid, as_guardian in routed:
         notice_id = f"{key}:{uid}"
+        title_here, summary_here = minor_text if uid in minors and not as_guardian else (title, summary)
         await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
             "id": notice_id, "user_id": uid, "barn_id": barn_id, "event_id": key, "event_type": event, "category": CATEGORY,
-            "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title[:200], "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary[:300],
+            "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title_here[:200],
+            "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary_here[:300],
             "link": link_for(roles.get(uid), horse_id), "link_label": "Open", "subject_horse_ids": [horse_id], "occurred_at": now,
             "read_at": None, "created_at": now}}, upsert=True, already_routed=True)
 
@@ -119,7 +129,8 @@ async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, no
     people = await barn_members.member_ids(db, row["barn_id"], barn_scope.BARN_MANAGEMENT_ROLES) if no_owner else await owner_people(db, horse)
     await _tell(db, barn_id=row["barn_id"], user_ids=people, exclude=[row.get("requester_user_id")], key=f"identity_request:{row['id']}",
                 event="horse_identity.requested", title=f"A change to {horse.get('name') or 'your horse'} is waiting for you",
-                summary=f"{row.get('requester_name') or 'The barn'} asked to change {_named(row)}.", horse_id=horse["id"], now=now)
+                summary=f"{row.get('requester_name') or 'The barn'} asked to change {_named(row)}.", horse_id=horse["id"], now=now,
+                minor_text=(f"A change to {horse.get('name') or 'your horse'} was asked for", "Your guardian decides this."))
 
 
 async def tell_the_requester(db, row: Dict[str, Any], horse: Dict[str, Any], *, outcome: str, now: str) -> None:

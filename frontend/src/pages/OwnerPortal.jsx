@@ -47,7 +47,8 @@ const normalizeItems = (data) => (Array.isArray(data) ? data : data?.items || []
 export default function OwnerPortal() {const {user}=useAuth();return <OwnerPortalWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role])}/>;}
 function OwnerPortalWorkspace() {
   const { user } = useAuth();
-  const { hash } = useLocation();
+  const { hash, search } = useLocation();
+  const linkedHorse = new URLSearchParams(search).get("horse");
   useEffect(() => {
     if (hash === "#billing") {
       const target = document.getElementById("billing");
@@ -89,7 +90,8 @@ function OwnerPortalWorkspace() {
       if(!current())return;
       const rows = normalizeItems(r.data);
       setHorses(rows);
-      if (rows.length && !activeHorseId) setActiveHorseId((rows.find((h) => !isMergedHorse(h)) || rows[0]).id);
+      // A notice names the horse it is about.
+      if (rows.length && !activeHorseId) setActiveHorseId((rows.find((h) => h.id === linkedHorse) || rows.find((h) => !isMergedHorse(h)) || rows[0]).id);
     });
     if (usesOwnerCareRequests) {
       const ledger = activeHorseId
