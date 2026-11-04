@@ -62,7 +62,7 @@ export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) 
         </ul>
       </Card>}
       <CorrectionsCard key={`${horseId}-CorrectionsCard`} horseId={horseId} horse={data.horse} fields={data.identity_fields} corrections={data.corrections} onSaved={changed} disabled={merged || data.corrections_open === false} />
-      <ReconcileCard key={`${horseId}-ReconcileCard`} horseId={horseId} horse={data.horse} candidates={data.duplicate_candidates} mergedFrom={data.merged_from} horses={horses} onSaved={changed} disabled={merged} />
+      <ReconcileCard key={`${horseId}-ReconcileCard`} read={read} horseId={horseId} horse={data.horse} candidates={data.duplicate_candidates} mergedFrom={data.merged_from} horses={horses} onSaved={changed} disabled={merged} />
     </div>
   );
 }
@@ -176,7 +176,33 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
   );
 }
 
-function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved, disabled }) {
+// Founder C81: what a merge would do, before it does. Only while the server offers it (merge_moves_records).
+function MergePreview({ horseId, sourceId, read }) {
+  const [preview, setPreview] = useState(null);
+  useEffect(() => {
+    let live = true;
+    setPreview(null);
+    if (sourceId) read(`/horses/${horseId}/merge-preview?source_horse_id=${encodeURIComponent(sourceId)}`)
+      .then((r) => { if (live) setPreview(r.data); }).catch(() => { if (live) setPreview(null); });
+    return () => { live = false; };
+  }, [horseId, sourceId, read]);
+  if (!preview) return null;
+  const moved = Object.entries(preview.moves || {}).map(([group, count]) => `${count} ${group}`).join(", ");
+  return (
+    <div className="text-[13px] space-y-1" data-testid="merge-preview">
+      {(preview.refused || []).map((row) => <p key={row.code} role="alert" data-testid={`merge-refused-${row.code}`}>{row.message}</p>)}
+      <p>{moved ? `Moves to this horse: ${moved}.` : "Nothing to move."}</p>
+      {preview.kept_as_they_are?.length > 0 && <p>Both profiles have some of the same one-per-horse records. This horse's stay, and the other's stay on the old profile.</p>}
+      {Object.keys(preview.stays || {}).length > 0 && <p>Signed, financial and finished records stay on the old profile and show on this horse.</p>}
+      {Object.keys(preview.running_money || {}).length > 0 && <p data-testid="merge-running-money">Recurring charges stay as they are. End them and set them up again here.</p>}
+      {preview.same_medications?.length > 0 && <p>Both profiles list {preview.same_medications.join(", ")}. Check for doubles after the merge.</p>}
+      {preview.differences?.length > 0 && <p>The other profile says something different for: {preview.differences.map((f) => label(f).toLowerCase()).join(", ")}. This horse's details stand.</p>}
+      <p className="text-equine-platinum/50">{preview.name_only_note}</p>
+    </div>
+  );
+}
+
+function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved, disabled, read }) {
   const [sourceId, setSourceId] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -214,6 +240,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
           </label>
           <label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="horse-reconcile-reason" className={input} /></label>
           <div className="flex items-end"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
+          <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} /></div>
         </form>
       )}
       {mergedFrom.length > 0 && (

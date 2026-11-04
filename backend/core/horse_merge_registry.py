@@ -1,0 +1,86 @@
+"""core/horse_merge_registry.py — what a duplicate merge does with each collection that holds a horse (founder C81, C93, C95).
+
+Every collection that names a horse is listed here once, and a source scan (tests/test_c81_merge_registry.py) fails when
+code adds one that isn't, so a new record can't quietly be left behind on a merged profile.
+
+- ``MOVES``: live care, documents, open and future work, equipment. Only the horse reference changes.
+- ``ONE_PER_HORSE``: moves only when the kept horse has none. Where both have one, each stays where it is, with no
+  field-by-field blending.
+- ``HOLDS``: authority or an open process. On the duplicate it refuses the merge, because authority never moves by merge.
+- ``STAYS``: audited, signed, financial or finalised records, and evidence of what was done (founder C93). They stay on the
+  old profile and the kept horse reads them through the pointer.
+- ``NAME_ONLY``: older collections that hold only a typed name. A name match is a guess, so they are left alone.
+"""
+from __future__ import annotations
+
+from typing import Dict, Tuple
+
+# collection: (group, the fields holding the horse id). A "[]" step walks a list of objects.
+MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
+    **{c: ("care", ("horse_id",)) for c in (
+        "medications", "vet_records", "farrier_history", "injuries", "wellness", "feed_tasks", "horse_daily_check_logs",
+        "horse_ledger_alerts", "care_item_instructions", "care_preparations", "care_owner_requests", "care_help_requests",
+        "horse_staff_notes", "temporary_requests", "turnout_change_requests")},
+    "care_misses": ("care", ("horse_ids",)),
+    "care_rehab_flags": ("care", ("horse_ids",)),
+    "care_group_visits": ("care", ("roster[].horse_id",)),
+    "pasture_schedules": ("care", ("horse_ids",)),
+    **{c: ("documents", ("horse_id",)) for c in (
+        "horse_documents", "horse_document_requests", "private_document_share_links", "provider_documents",
+        "provider_document_handoffs", "message_attachments", "messages", "owner_updates")},
+    "media": ("documents", ("linked_horse_ids",)),
+    "tasks": ("work", ("linked_horse_ids",)),
+    "task_templates": ("work", ("linked_horse_ids", "feed_horse_id")),
+    **{c: ("work", ("horse_id",)) for c in (
+        "provider_visit_notes", "provider_visit_prep_lists", "provider_care_schedules", "provider_service_requests",
+        "service_requests", "training", "training_program_work", "training_owner_updates", "lesson_training_events",
+        "planned_rides", "lesson_booking_requests", "service_opening_interests", "rider_assessments", "training_event_results",
+        "staff_task_assignments", "automation_suggestions", "community_help_reports", "community_help_alerts", "ai_draft_jobs",
+        "ai_draft_sources", "ai_barn_walk_care_proposals")},
+    "provider_visit_requests": ("work", ("horse_ids",)),
+    "training_plans": ("work", ("data.horse_id",)),
+    "lessons": ("work", ("horse_id", "substitute_horse_id", "actual_horse_id")),
+    "lesson_horse_choices": ("work", ("horse_ids",)),
+    "training_event_trips": ("work", ("load[].horse_id",)),
+    "maintenance_issues": ("work", ("affected_horse_ids",)),
+    **{c: ("equipment", ("horse_id",)) for c in (
+        "horse_equipment", "tack_setups", "tack_recommendations", "consumable_recommendations", "recurring_orders")},
+}
+ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
+                                  "care_instruction_heads", "horse_equipment_links")
+# A versioned care instruction moves whole, with its head.
+FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")
+# collection: (message, the filter that means it's open).
+HOLDS: Dict[str, Tuple[str, Dict]] = {
+    "horse_access_grants": ("This profile has an active lease", {"grant_type": "lessee", "status": "active"}),
+    "horse_transfer_requests": ("This profile has an open transfer", {"status": {"$nin": ["completed", "cancelled", "declined", "expired"]}}),
+    "horse_move_requests": ("This profile has an open move", {"status": {"$nin": ["completed", "declined", "cancelled"]}}),
+    "horse_stays": ("This profile has an open arrival or departure", {"status": "open"}),
+    "trainer_horse_grants": ("A trainer holds a grant on this profile", {"active": True}),
+}
+# Held on both profiles, a person has to end one: a clinical or training call.
+ACTIVE_ON_BOTH: Dict[str, Tuple[str, Dict]] = {
+    "stall_rest_orders": ("Stall rest is active on both profiles", {"ended_at": None}),
+    "training_enrollments": ("A training enrolment is live on both profiles", {"live_key": "live"}),
+}
+RUNNING_MONEY: Tuple[str, ...] = ("recurring_charges", "provider_recurring_invoices", "provider_service_plans")
+STAYS: Tuple[str, ...] = (
+    "audit_log", "horse_ledger_audit", "horse_ledger_alert_events", "horse_lifecycle_events", "horse_corrections", "horse_life_facts",
+    "care_plan_changes", "horse_passports", "horse_identity_requests", "horse_merges", "horse_merge_runs", "horse_merge_move_items", "sync_conflicts", "horse_transfer_archives", "custodian_removal_requests",
+    "lease_agreement_copies", "document_requests", "document_templates", "digital_forms", "invoices", "invoice_issued_documents",
+    "invoice_quick_items", "provider_invoices", "trainer_invoice_drafts", "dispute_cases", "board_moves", "billing_responsibilities",
+    *RUNNING_MONEY, "provider_payer_designations", "provider_visits", "horse_provider_visit_entries",
+    "horse_provider_visit_word_withdrawals", "provider_successions", "provider_dormancy", "provider_client_requests",
+    "horse_provider_assignments", "incidents", "specialist_incident_reports", "horse_profile_write_receipts",
+    "quick_add_command_receipts", "care_assignment_proofs", "medication_logs", "task_completions", "task_events", "notifications",
+    "notification_digest_log", "horse_open_move_claims", "lesson_subject_fences", "care_ledger_c72_migration", "stall_assignments",
+    "safety_stops", "facility_care_authority_notices", "training_event_entries", "training_event_stabling",
+    "provider_succession_requests", "provider_visit_word_shares", "show_approvals", *ACTIVE_ON_BOTH, *HOLDS)
+NAME_ONLY: Tuple[str, ...] = ("waitlist_entries", "arena_schedule_blocks", "health_reminders", "health_documents",
+                              "medication_administration_logs", "injury_lameness_cases", "weight_condition_entries", "owner_media_updates",
+                              "emergency_contacts", "emergency_workflows", "show_entries", "ride_gps_tracks", "document_scan_jobs",
+                              "qr_horse_ids")
+
+
+def classified() -> set:
+    return {*MOVES, *ONE_PER_HORSE, *FOLLOWS_HEAD, *STAYS, *NAME_ONLY}

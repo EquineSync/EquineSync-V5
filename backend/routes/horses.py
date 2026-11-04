@@ -840,6 +840,23 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                       "message": "The merge was not saved. Check the horse, then try again."}) from None
         return clean(merge)
 
+    @router.get(
+        "/horses/{horse_id}/merge-preview",
+        dependencies=[Depends(require_capability("barn:manage", get_current_user))],
+    )
+    async def preview_merge(horse_id: str, source_horse_id: str, user=Depends(get_current_user)):
+        """Founder C81: what merging this duplicate would move, leave and refuse. Reads only."""
+        from core import horse_merge_preview as preview
+        if not preview.enabled():
+            raise HTTPException(404, "Not found")
+        target = await _managed_horse(horse_id, user)
+        source = await db.horses.find_one(horse_read_filter(user, {"id": source_horse_id}), {"_id": 0})
+        if not source or source["id"] == target["id"]:
+            raise HTTPException(404, "Horse not found")
+        if "merged" in (source.get("lifecycle_state"), target.get("lifecycle_state")):
+            raise HTTPException(409, "One of these profiles was already merged")
+        return await preview.build(db, target=target, source=source)
+
     async def _ensure_merge_index() -> None:
         """One applied merge per source profile, so two merges at once cannot both land."""
         try:

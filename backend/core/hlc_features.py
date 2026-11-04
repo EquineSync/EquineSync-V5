@@ -27,6 +27,8 @@ PLANNED_RIDES = "planned_rides"
 SHOW_APPROVALS = "show_approvals"
 # FF-06-R001 and R002: the owner changes identity; others ask (core/horse_identity_authority.py, founder C83 and C84).
 IDENTITY_AUTHORITY = "identity_authority"
+# FF-06-R005, founder C81: a duplicate merge also moves the duplicate's records (core/horse_merge_registry.py).
+MERGE_MOVES_RECORDS = "merge_moves_records"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
