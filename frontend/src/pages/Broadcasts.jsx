@@ -163,7 +163,7 @@ function ReceivedPage({ broadcastId }) {
   if (error) return <div><PageHeader eyebrow="Messages" title="Broadcast" /><p role="alert">{error}</p></div>;
   if (!view) return <p>Loading…</p>;
   return (
-    <div>
+    <div className="break-words [overflow-wrap:anywhere]">
       <PageHeader eyebrow="Messages" title={view.subject} subtitle={`${view.sender_name || "Your barn"} · ${fmtDate(view.sent_at)}`} />
       <Card><p className="whitespace-pre-wrap break-words" data-testid="broadcast-body">{view.body}</p></Card>
       <p className="text-sm mt-4">Your reply goes to the barn, and to a guardian if your account has one. Other people who received this do not see it.</p>
@@ -195,7 +195,7 @@ function ThreadPage({ threadId }) {
   if (error) return <div><PageHeader eyebrow="Messages" title="Broadcast reply" /><p role="alert">{error}</p></div>;
   if (!thread) return <p>Loading…</p>;
   return (
-    <div>
+    <div className="break-words [overflow-wrap:anywhere]">
       <PageHeader eyebrow="Messages" title={thread.subject || "Broadcast reply"} subtitle="A private reply to a broadcast." />
       <Messages thread={thread} />
       <ReplyBox label="Reply"

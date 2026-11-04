@@ -122,6 +122,11 @@ def test_who_belongs_to_the_barn_is_the_one_rule_for_the_list_and_the_send(on_mo
         await db.account_memberships.insert_one({"id": "m-guest", "user_id": "guest", "account_type": "facility", "barn_id": "barn-a",
                                                  "account_id": "barn-a", "role": "horse_owner", "role_status": "active",
                                                  "membership_status": "active"})
+        # Still homed here, but their only row moved: a stale account_id doesn't keep them.
+        await db.users.insert_one({"id": "homer", "role": "horse_owner", "barn_id": "barn-a", "full_name": "Homer"})
+        await db.account_memberships.insert_one({"id": "m-homer", "user_id": "homer", "account_type": "facility", "barn_id": "barn-b",
+                                                 "account_id": "barn-a", "role": "horse_owner", "role_status": "active",
+                                                 "membership_status": "active"})
         api = as_("mgr")
         offered = {row["user_id"] for row in (await api.get("/api/broadcasts/people")).json()["clients"]}
         assert offered == {"aunt-1", "guest", "kid-1", "mom-1", "teen-1"}
@@ -171,4 +176,42 @@ def test_a_barn_too_large_to_review_can_still_name_people(on_mongo, monkeypatch)
         assert len(people.json()["clients"]) > 2
         named = {"kind": "named", "user_ids": [row["user_id"] for row in people.json()["clients"][:1]]}
         assert (await api.post("/api/broadcasts/audience-review", json={"criteria": named})).status_code == 200
+    on_mongo(scenario)
+
+
+def test_the_rule_stays_a_row_rule_so_no_real_client_is_dropped(on_mongo):  # noqa: F811
+    async def scenario(db, as_):
+        # A trainer here who owns a horse here: the home role would hide the row they hold as an owner.
+        await db.users.insert_one({"id": "trainer-owner", "role": "trainer", "barn_id": "barn-a", "full_name": "Trainer Owner"})
+        await db.account_memberships.insert_one({"id": "m-to", "user_id": "trainer-owner", "account_type": "facility", "barn_id": "barn-a",
+                                                 "account_id": "barn-a", "role": "horse_owner", "role_status": "active",
+                                                 "membership_status": "active"})
+        await db.users.update_one({"id": "owner-1"}, {"$unset": {"role": ""}})   # older rows may have no role at all
+        # A home client with no row is not added: they are reached through a mirror row, as before.
+        await db.users.insert_one({"id": "no-row", "role": "horse_owner", "barn_id": "barn-a", "full_name": "No Row"})
+        clients = {row["user_id"] for row in (await as_("mgr").get("/api/broadcasts/people")).json()["clients"]}
+        assert {"trainer-owner", "owner-1"} <= clients
+        assert "no-row" not in clients
+    on_mongo(scenario)
+
+
+def test_a_handler_or_sender_who_moved_barns_loses_the_barn_s_private_replies(on_mongo):  # noqa: F811
+    async def scenario(db, as_):
+        manager = as_("mgr")
+        review = (await manager.post("/api/broadcasts/audience-review", json={"criteria": {"kind": "facility_clients"}})).json()
+        sent = (await manager.post("/api/broadcasts", json={"subject": "S", "body": "B", "criteria": review["criteria"],
+                                                            "review_token": review["review_token"], "request_id": "req-000010"})).json()
+        added = await manager.post(f"/api/broadcasts/{sent['id']}/handlers", json={"user_id": "trainer-1", "action": "add", "reason": "Covering"})
+        assert added.status_code == 200
+        owner = as_("owner-1")
+        thread = (await owner.post(f"/api/broadcasts/received/{sent['id']}/replies", json={"body": "Private", "request_id": "rep-000010"})).json()
+        trainer = as_("trainer-1")
+        assert (await trainer.get(f"/api/broadcast-threads/{thread['id']}")).status_code == 200
+
+        # Corrected rows keep their account_id, and the home barn stays until someone moves it.
+        await db.account_memberships.update_many({"user_id": {"$in": ["trainer-1", "mgr"]}}, {"$set": {"barn_id": "barn-b"}})
+        assert (await trainer.get(f"/api/broadcast-threads/{thread['id']}")).status_code == 404
+        assert (await trainer.get("/api/broadcast-threads", params={"broadcast_id": sent["id"]})).json()["threads"] == []
+        assert (await trainer.post(f"/api/broadcast-threads/{thread['id']}/messages", json={"body": "Hi", "request_id": "rep-000011"})).status_code == 404
+        assert (await as_("mgr").get("/api/broadcasts/people")).status_code == 403
     on_mongo(scenario)

@@ -17,11 +17,13 @@ Who may address clients, and which clients (founder, 27 Oct 2026, row B36
 * grooms and working students have no client audience (they can still message
   staff through the ordinary composer).
 
-A client is someone with an active membership row at the barn who is also a
-current member there, as horse owner, parent or rider. The row is what ending a
-person's place removes; core/barn_members.py, the one rule for who belongs to a
-barn, also keeps out a closed account, a suspended role and someone who moved to
-another barn. Leasees hold the same roles
+A client is someone with an active membership row placed at the barn as horse
+owner, parent or rider, whose account is current. A row that moved to another
+barn doesn't count, even with a stale account_id (F-30-10), and a closed account
+or a suspended role is out. It stays a row rule on purpose (4 Nov 2026): home
+clients are reached through their mirror row, and a trainer who also owns a horse
+here is a client of the barn, so core/barn_members.py alone would be wrong here
+in both directions. Leasees hold the same roles
 (``leasee_grants.LESSEE_ROLES``), so they are clients of the barn too. Identity search never grants reach: named
 people outside the sender's eligible set are reported as not eligible and left
 out, never added.
@@ -101,6 +103,12 @@ async def _bounded(cursor) -> List[Dict[str, Any]]:
     return rows
 
 
+def placed_at(barn_id: str) -> Dict[str, Any]:
+    """Membership rows at this barn. account_id places a row only when it has no barn_id: a corrected row belongs to its
+    barn_id (F-30-10)."""
+    return {"$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}, "account_id": barn_id}]}
+
+
 def sender_scope(user: Dict[str, Any]) -> str:
     """"facility", "program", or "" (no client audience)."""
     role = barn_scope.role_of(user)
@@ -119,8 +127,7 @@ async def require_sender(db, user: Dict[str, Any]) -> str:
         raise HTTPException(403, "Your role has no client audience.")
     barn_id = resolve_barn_id(user)
     rows = await db.account_memberships.find({
-        "user_id": user.get("id"), "account_type": "facility",
-        "$or": [{"barn_id": barn_id}, {"account_id": barn_id}],
+        "user_id": user.get("id"), "account_type": "facility", **placed_at(barn_id),
         "membership_status": "active", "role": barn_scope.role_of(user),
     }, {"_id": 0, "role_status": 1}).to_list(10)
     if not any(str(r.get("role_status") or "active").lower() == "active" for r in rows):
@@ -128,31 +135,34 @@ async def require_sender(db, user: Dict[str, Any]) -> str:
     return barn_id
 
 
-async def _current_holders(db, barn_id: str, roles: Iterable[str], only: Optional[List[str]] = None) -> List[str]:
-    """Holders of an active row here in these roles who are also current members (see the module docstring). The rule
-    alone isn't enough: a person's home barn makes them a member there, even after their row has ended."""
-    from core.barn_members import member_ids  # call time: harnesses stub other core modules
-    wanted = sorted(roles)
-    query = {"account_type": "facility", "membership_status": "active", "role": {"$in": wanted},
-             "$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}, "account_id": barn_id}]}
+async def _row_holders(db, barn_id: str, roles: Iterable[str], only: Optional[List[str]] = None) -> List[str]:
+    query = {"account_type": "facility", "membership_status": "active", "role": {"$in": sorted(roles)}, **placed_at(barn_id)}
     if only is not None:
         query["user_id"] = {"$in": list(only)}
     rows = await _bounded(db.account_memberships.find(query, {"_id": 0, "user_id": 1, "role_status": 1}))
-    held = _ids(r.get("user_id") for r in rows if str(r.get("role_status") or "active").lower() == "active")
-    if not held:
-        return []
-    members = set(await member_ids(db, barn_id, wanted))
-    return [uid for uid in held if uid in members]
+    return _ids(r.get("user_id") for r in rows if str(r.get("role_status") or "active").lower() == "active")
 
 
 async def _facility_clients(db, barn_id: str, only: Optional[List[str]] = None) -> List[str]:
     """Current clients of the barn; with ``only``, just which of those ids are."""
-    return await _current_holders(db, barn_id, CLIENT_ROLES, only)
+    from core.barn_members import PERSON_PROJECTION, person_is_current  # call time: harnesses stub other core modules
+    held = await _row_holders(db, barn_id, CLIENT_ROLES, only)
+    if not held:
+        return []
+    rows = await db.users.find({"id": {"$in": held}}, PERSON_PROJECTION).to_list(len(held))
+    current = {row["id"] for row in rows if person_is_current(row)}
+    return [uid for uid in held if uid in current]
 
 
 async def current_staff(db, barn_id: str, only: Optional[List[str]] = None) -> List[str]:
-    """Who may handle replies: the list the screen offers and the check a change makes are this one read."""
-    return await _current_holders(db, barn_id, barn_scope.BARN_STAFF_ROLES, only)
+    """Who may handle replies: the list the screen offers and the check a change makes are this one read. Unlike a client,
+    a handler acts through the app, so they must also be staff by the read path: a home role decides at the home barn."""
+    from core.barn_members import members  # call time: harnesses stub other core modules
+    held = await _row_holders(db, barn_id, barn_scope.BARN_STAFF_ROLES, only)
+    if not held:
+        return []
+    current = await members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=held)
+    return [uid for uid in held if uid in current]
 
 
 async def _program_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:

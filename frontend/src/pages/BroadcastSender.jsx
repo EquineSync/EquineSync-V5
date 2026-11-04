@@ -268,7 +268,7 @@ function Handlers({ row, canChange, staff, peopleById, onChanged }) {
           <li key={id} className="min-h-11 flex items-center gap-3">
             <span>{listed(peopleById, id)}</span>
             {canChange && handlers.length > 1 && (
-              <button type="button" className="underline min-h-11" disabled={busy || !reason.trim()} onClick={() => change(id, "remove")}>Remove</button>
+              <button type="button" className="underline min-h-11 shrink-0" disabled={busy || !reason.trim()} onClick={() => change(id, "remove")}>Remove</button>
             )}
           </li>
         ))}
@@ -387,7 +387,7 @@ export default function BroadcastSender() {
   if (error) return <div><PageHeader eyebrow="Messages" title="Broadcasts" /><p role="alert">{error}</p></div>;
   if (!sent) return <p>Loading…</p>;
   return (
-    <div className="space-y-6 [overflow-wrap:anywhere]">
+    <div className="space-y-6 break-words [overflow-wrap:anywhere]">
       <PageHeader eyebrow="Messages" title="Broadcasts" subtitle="One message to many clients. Each reply is a private conversation with your barn." />
       {peopleError && <p role="alert">{peopleError}</p>}
       {people && <Compose people={people} peopleById={peopleById} onSent={loadSent} />}

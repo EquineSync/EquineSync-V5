@@ -24,10 +24,10 @@ from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, PRINCIPAL_STATUS
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
 MEMBERSHIPS = "account_memberships"
-_PERSON = {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1, "role": 1}
+PERSON_PROJECTION = {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1, "role": 1}
 
 
-def _told(person: dict) -> bool:
+def person_is_current(person: dict) -> bool:
     if str(person.get("account_status") or "").strip().lower() == "closed":
         return False
     if str(person.get("role_status") or "").strip().lower() == "suspended":
@@ -65,15 +65,15 @@ async def members(db, barn_id: Any, roles: Iterable[str], only: Optional[Iterabl
     ids = None if only is None else sorted({u for u in only if isinstance(u, str) and u})
     among = {} if ids is None else {"id": {"$in": ids}}
     found: Dict[str, str] = {}
-    for row in await db.users.find({**_home_query(barn_id), "role": {"$in": wanted}, **among}, _PERSON).to_list(None):
-        if row.get("id") and row.get("role") in wanted and resolve_barn_id(row) == barn_id and _told(row):
+    for row in await db.users.find({**_home_query(barn_id), "role": {"$in": wanted}, **among}, PERSON_PROJECTION).to_list(None):
+        if row.get("id") and row.get("role") in wanted and resolve_barn_id(row) == barn_id and person_is_current(row):
             found[row["id"]] = row["role"]
     first = await first_rows(db, barn_id, ids)
     guests = {uid: m.get("role") for uid, m in first.items() if m.get("role") in wanted and uid not in found}
     if guests:
-        for person in await db.users.find({"id": {"$in": sorted(guests)}}, _PERSON).to_list(None):
+        for person in await db.users.find({"id": {"$in": sorted(guests)}}, PERSON_PROJECTION).to_list(None):
             # At their own barn the home role decides (handled above); here only the membership counts.
-            if person.get("id") and resolve_barn_id(person) != barn_id and _told(person):
+            if person.get("id") and resolve_barn_id(person) != barn_id and person_is_current(person):
                 found[person["id"]] = guests[person["id"]]
     return found
 
