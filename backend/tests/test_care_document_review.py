@@ -306,13 +306,29 @@ def test_the_accept_draft_opens_for_a_reviewer_only(client, world, on):
             await recovery_documents.authorize(_db, actor_of(db, world, "owner"), context)
         return owner.value.status_code
     assert run(db, steps) == 403
-    # Someone who can read the barn's health records but not write them never reviews.
+    # Barn staff who own the horse read it as its owner: they hold the capabilities, and the draft still refuses them.
+    staff_owner = actor_of(db, world, "mgr")
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": [staff_owner["id"]]}})
+
+    async def own_horse(as_, _db):
+        with pytest.raises(HTTPException) as refused:
+            await recovery_documents.authorize(_db, staff_owner, context)
+        return refused.value.status_code
+    assert run(db, own_horse) == 403
+    db.horses.update_one({"id": hid}, {"$unset": {"secondary_owner_ids": ""}})
+    # Someone who can read the barn's health records but not write them never reviews: the draft or the check.
     from core import horse_documents as docs
     real = docs.has_capability
     docs.has_capability = lambda user, cap: cap == "health:read"
     try:
         with pytest.raises(HTTPException) as refused:
             review.require_reviewer(read_only_delegate)
+
+        async def read_only(as_, _db):
+            with pytest.raises(HTTPException) as draft:
+                await recovery_documents.authorize(_db, actor_of(db, world, "mgr"), context)
+            return draft.value.status_code
+        assert run(db, read_only) == 403
     finally:
         docs.has_capability = real
     assert refused.value.status_code == 403
@@ -325,6 +341,7 @@ def test_a_non_string_expiry_is_ignored_off_and_refused_on(client, world, monkey
     monkeypatch.setenv(review.ENV, "1")
     for odd in (5, True, ["unknown"]):
         assert intent(client, owner, hid, issued_at=ISSUED, expiry=odd).status_code == 422, odd
+        assert intent(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES, expiry=odd).status_code == 422, odd
     assert intent(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES, expiry=0).status_code == 201   # not stated
 
 
