@@ -1,6 +1,6 @@
 // Founder, 31 Oct 2026 15:21Z: owners see every care task, so each kind of event says what happened.
 import React from 'react';
-import {render,screen} from '@testing-library/react';
+import {fireEvent,render,screen,waitFor} from '@testing-library/react';
 let mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));
 jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn()},activeBarn:{get:()=>mockActor.barn_id}}));
@@ -48,4 +48,23 @@ test('FF-06-R003: a time the server could not read is never guessed from occurre
   ]}});
   render(<CuratedTimeline horseId='horse'/>);
   expect(await screen.findByTestId('timeline-time-not-recorded')).toHaveTextContent('No offset scheduled');
+});
+
+test('FF-06-R003: identity events read as the server words them, and the dates a person picks reach the server',async()=>{
+  api.get.mockReset();
+  api.get.mockResolvedValue({data:{items:[
+    {id:'identity-1',event_type:'horse.correction_applied',category:'identity',occurred_at:'2026-10-31T12:00:00Z',happened_at:'2026-10-31T12:00:00+00:00',time_known:true,payload_snapshot:{title:'Identity corrected: breed'}},
+  ]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  expect(await screen.findByText('Identity corrected: breed')).toBeInTheDocument();
+  fireEvent.change(screen.getByTestId('timeline-from'),{target:{value:'2026-10-01'}});
+  await waitFor(()=>expect(api.get.mock.calls.at(-1)[0]).toContain('&from=2026-10-01'));
+  fireEvent.change(await screen.findByTestId('timeline-to'),{target:{value:'2026-10-31'}});
+  await waitFor(()=>expect(api.get.mock.calls.at(-1)[0]).toContain('&from=2026-10-01&to=2026-10-31'));
+  // Nothing in the range: the dates stay on view, and clearing them reads everything again.
+  api.get.mockResolvedValue({data:{items:[]}});
+  fireEvent.change(await screen.findByTestId('timeline-to'),{target:{value:'2026-10-02'}});
+  expect(await screen.findByText('Nothing recorded between these dates.')).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId('timeline-clear-dates'));
+  await waitFor(()=>expect(api.get.mock.calls.at(-1)[0]).not.toContain('from='));
 });

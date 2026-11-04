@@ -17,6 +17,7 @@ const CATEGORY_META = {
   turnout_in:  { label: "Bring-in",   icon: Trees           },
   stall_clean: { label: "Stall",      icon: BedDouble       },
   custom:      { label: "Task",       icon: Circle          },
+  identity:    { label: "Identity",   icon: Sparkles        },   // identity, passport and lifecycle events (FF-06-R003)
 };
 
 const OUTCOME_PHRASING = {
@@ -50,6 +51,7 @@ const phrase = (ev) => {
   const cat = CATEGORY_META[ev.category];
   if (!cat) return ev.payload_snapshot?.title || "Care update";
   const snap = ev.payload_snapshot || {};
+  if (ev.category === "identity") return snap.title || cat.label;   // the server words these in full
   const title = snap.title || cat.label;
   const byEvent = EVENT_PHRASING[ev.event_type];
   if (byEvent) return `${title} ${byEvent(snap)}`;
@@ -116,6 +118,9 @@ function ScopedTimeline({horseId,limit,ownerView}) {
   const [failed,setFailed] = useState(false);
   const [offered,setOffered] = useState(false);
   const [showNotes,setShowNotes] = useState(false);
+  // FF-06-R003 (founder C82): inclusive dates, read by the server in the barn's time zone.
+  const [from,setFrom] = useState("");
+  const [to,setTo] = useState("");
   const epoch = useRef(0);
   const keep = useRef(false);  // a Show-notes tap keeps the list (and the button's focus) while it reloads
   const read = useCareRead(()=>{setItems(null);setFailed(true);},horseId);
@@ -123,19 +128,35 @@ function ScopedTimeline({horseId,limit,ownerView}) {
     const attempt=++epoch.current;if(!keep.current)setItems(null);keep.current=false;setFailed(false);
     if(!horseId){setItems([]);return;}
     try {
-      const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}${showNotes?"&notes=1":""}`);
+      const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}${showNotes?"&notes=1":""}${from?`&from=${from}`:""}${to?`&to=${to}`:""}`);
       // A row whose time is not recorded is shown as such (FF-06-R003); only a malformed row fails the read.
       if(!Array.isArray(data?.items)||data.items.some(row=>!row||typeof row.id!=="string"||!row.id||(row.time_known!==false&&!happened(row))))throw new Error("Recent care could not be confirmed");
       if(attempt===epoch.current){setItems(data.items);setOffered(data.notes_available===true);}
     } catch {if(attempt===epoch.current){setItems(null);setFailed(true);}}
-  },[horseId,limit,ownerView,read,showNotes]);
+  },[horseId,limit,ownerView,read,showNotes,from,to]);
   useEffect(() => {
     refresh();
     return ()=>{epoch.current+=1;};
   }, [refresh]);
 
   const toggleNotes = () => { keep.current = true; setShowNotes(v=>!v); };
-  if(failed)return <div className="py-6 space-y-3"><p role="alert">Recent care activity is unavailable in this account or facility.</p><button type="button" className="btn-secondary" onClick={refresh}>Refresh recent care</button>
+  const filtered = Boolean(from || to);
+  // Always on view, so a date that found nothing (or could not be read) can be changed.
+  const dateFilter = (
+    <div className="flex flex-wrap items-end gap-3 mb-4 text-[12px]" data-testid="timeline-date-filter">
+      <label className="flex flex-col">
+        <span>From</span>
+        <input type="date" value={from} max={to || undefined} onChange={(e)=>setFrom(e.target.value)} className="border rounded px-2 py-1" data-testid="timeline-from" />
+      </label>
+      <label className="flex flex-col">
+        <span>To</span>
+        <input type="date" value={to} min={from || undefined} onChange={(e)=>setTo(e.target.value)} className="border rounded px-2 py-1" data-testid="timeline-to" />
+      </label>
+      {filtered && <button type="button" className="underline" onClick={()=>{setFrom("");setTo("");}} data-testid="timeline-clear-dates">Clear dates</button>}
+      <span className="text-equine-inkMuted">Dates follow the barn's clock.</span>
+    </div>
+  );
+  if(failed)return <div className="py-6 space-y-3">{dateFilter}<p role="alert">Recent care activity is unavailable in this account or facility.</p><button type="button" className="btn-secondary" onClick={refresh}>Refresh recent care</button>
     {showNotes && <button type="button" className="btn-secondary ml-2" onClick={()=>setShowNotes(false)} data-testid="timeline-hide-notes-after-failure">Hide notes</button>}</div>;
 
   if (items === null) {
@@ -147,11 +168,14 @@ function ScopedTimeline({horseId,limit,ownerView}) {
   }
   if (!items.length) {
     return (
-      <div className="py-10 text-center">
-        <Sparkles className="w-6 h-6 text-equine-lavender mx-auto mb-2" />
-        <div className="text-[13.5px] text-equine-ink">No recent care activity returned.</div>
-        <div className="text-[12px] text-equine-inkMuted mt-1">
-          Recorded care milestones will appear here when available.
+      <div>
+        {dateFilter}
+        <div className="py-10 text-center">
+          <Sparkles className="w-6 h-6 text-equine-lavender mx-auto mb-2" />
+          <div className="text-[13.5px] text-equine-ink">{filtered ? "Nothing recorded between these dates." : "No recent care activity returned."}</div>
+          <div className="text-[12px] text-equine-inkMuted mt-1">
+            {filtered ? "Change or clear the dates to see more." : "Recorded care milestones will appear here when available."}
+          </div>
         </div>
       </div>
     );
@@ -161,6 +185,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
 
   return (
     <div data-testid="curated-timeline" className="space-y-7">
+      {dateFilter}
       {(offered || showNotes) && <div className="flex justify-end">
         <button type="button" className="btn-secondary" aria-pressed={showNotes} onClick={toggleNotes}
                 data-testid="timeline-show-notes">{showNotes ? "Hide notes" : "Show notes"}</button>
