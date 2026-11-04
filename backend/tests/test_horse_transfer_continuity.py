@@ -420,6 +420,25 @@ def test_the_completed_transfer_note_takes_the_new_owner_off_the_list(monkeypatc
     _run(check, monkeypatch, staged=False)
 
 
+def test_the_completed_transfer_note_stamps_the_change_of_hands(monkeypatch):
+    from routes import horses as horse_routes
+
+    async def check(as_user, db):
+        async def current():
+            return dict(USERS["mgr-a"])
+        app = FastAPI()
+        app.include_router(horse_routes.build_router(db=db, get_current_user=current, list_collection=None,
+                                                     clean=lambda row: {k: v for k, v in row.items() if k != "_id"},
+                                                     new_id=lambda: uuid4().hex), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            done = await c.post("/api/horses/h-1/transfer", json={"to_owner_id": "sam", "reason": "Sold",
+                                                                  "transfer_status": "completed"})
+            assert done.status_code == 200, done.text
+        horse = await db.horses.find_one({"id": "h-1"})
+        assert horse["ownership_transfer_last_id"] and horse["ownership_transfer_last_at"]
+    _run(check, monkeypatch, staged=False)
+
+
 def test_a_completed_note_to_an_owner_record_names_no_user(monkeypatch):
     """owner_user_id and owner_user_ids hold users only, and a record id there holds the horse's ownership out."""
     from routes import horses as horse_routes
