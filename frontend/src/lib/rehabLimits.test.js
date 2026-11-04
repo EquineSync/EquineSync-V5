@@ -2,7 +2,7 @@
 jest.mock("../components/CareWatch", () => ({
   restrictionText: (r) => (r.turnout === "hand_walk" ? `hand walk ${r.hand_walk_minutes} min/day` : r.turnout),
 }));
-import { limitLines, observationPayload, reasonText, shownVersion } from "./rehabLimits";
+import { limitLines, minutesProblem, observationPayload, reasonText, shownVersion } from "./rehabLimits";
 
 const current = {
   task: { minutes: 10, surface: "arena", notes: "Walk only" },
@@ -33,4 +33,11 @@ test("a completion carries what was observed, leaving out empty fields", () => {
 test("each reason reads in plain words", () => {
   expect(reasonText("minutes_over_stall_rest_limit")).toBe("More minutes than stall rest allows");
   expect(reasonText("something_new")).toBe("Over its limits");
+});
+
+test("only blank or a plain number of minutes can be recorded", () => {
+  for (const ok of ["", " ", "25", "12.5", "1,5", " 7 "]) expect(minutesProblem(ok)).toBe("");
+  for (const bad of ["25 min", "-5", "1,5,0", "abc", "1e3"]) expect(minutesProblem(bad)).not.toBe("");
+  expect(observationPayload({}, { minutes: "1,5" }).observed).toEqual({ minutes: 1.5 });
+  expect(observationPayload({}, { minutes: "-5" }).observed).toEqual({});
 });

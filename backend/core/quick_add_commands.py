@@ -4,7 +4,8 @@ The existing FastAPI dependency graph and route body validation execute before
 this guard calls the original domain handler. No URL/method is accepted from a
 client and no alternate route bypasses endpoint dependencies. Claims contain
 only a fingerprint and safe result identifiers. An unknown effect is held.
-A refusal before the claim keeps FastAPI's standard body and adds
+A refusal before the claim, or from a step a handler proves writes nothing
+(``refusal_writes_nothing``), keeps FastAPI's standard body and adds
 ``code: quick_add_rejected`` beside ``detail``, so the client can release input.
 
 A router that declares a Quick Add route is built with
@@ -13,6 +14,7 @@ hold whether FastAPI copies an included route into its parent (0.136 and
 earlier) or includes the router lazily (0.137+). ``install`` raises at startup
 unless every path in ``GUARDED_PATHS`` was declared through ``QuickAddRoute``.
 """
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from functools import wraps
 import inspect
@@ -52,6 +54,22 @@ async def insert_record(db,collection,document,session=None):
         request.scope['quick_add_insert_started']=True
     if session is not None:return await db[collection].insert_one(document,session=session)
     return await db[collection].insert_one(document)
+
+@asynccontextmanager
+async def refusal_writes_nothing():
+    # Around a step the handler can prove writes nothing when it refuses: a pure check, or a transaction that aborts.
+    # Its 4xx is then a clean refusal: the claim is released, so the form is told (REJECTED) and may try again, rather
+    # than holding an attempt no receipt will ever complete. Everywhere else an error after the claim stays held, as it
+    # may follow an effect; so does a 5xx here, and anything once the record's insert began.
+    try:yield
+    except StarletteHTTPException as refusal:
+        request=CURRENT_REQUEST.get()
+        claim=request.scope.get('quick_add_key') if request else None
+        if claim and 400<=refusal.status_code<500 and not request.scope.get('quick_add_insert_started'):
+            await request.app.state.quick_add_db[COLLECTION].delete_one({'_id':claim['_id'],'state':'pending'})
+            request.scope.pop('quick_add_key',None)
+            request.scope['quick_add_claimed']=False
+        raise
 
 async def recover_record(db,row):
     collection=SINGLE_RECORDS.get(row['adapter'])
@@ -148,8 +166,9 @@ class QuickAddRoute(APIRoute):
 
 REJECTED='quick_add_rejected'
 def refused_before_claim(request):
-    # True only for a Quick Add attempt that claimed no receipt and never
-    # reached the domain handler, so the client may release its held input.
+    # True only for a Quick Add attempt that holds no receipt: refused before the
+    # claim, or by a step proven to write nothing (refusal_writes_nothing), so the
+    # client may release its held input.
     scope=request.scope
     return bool(request.headers.get('X-Editor-Request-ID')) and not scope.get('quick_add_claimed') and not scope.get('quick_add_unguarded')
 

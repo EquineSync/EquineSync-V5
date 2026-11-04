@@ -11,12 +11,13 @@ bump the subjects' fences, re-check active safety stops, read overlaps, refuse w
   The fence is not the rider or horse row, so a booking leaves the source version editors and hay assignments read
   from that row as it was.
 * **Overlaps.** :func:`lesson_overlaps` reads the participant check reschedule uses
-  (core/schedule_participant_availability.assess) inside the caller's transaction, for one barn-local window.
+  (core/schedule_participant_availability.assess) inside the caller's transaction, for the booking's real span,
+  across barn-local midnight too. The fences are per subject, not per day, so they hold across midnight as well.
 """
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
@@ -66,19 +67,26 @@ async def bump_subject_fences(db, user: Dict[str, Any], subjects: Subjects, sess
 
 
 def window(start_time: Any, duration_min: Any, zone) -> Optional[Dict[str, str]]:
-    """The barn-local window the participant check reads: {"date", "start_time", "end_time"} (HH:MM), or None when
-    the start cannot be read or the booking crosses barn-local midnight (the check reads one day). A start with no
-    time zone is wall-clock time at the barn; a length that is not a positive whole number is 60 minutes."""
+    """The window the participant check reads: the barn-local {"date", "start_time", "end_time"} (HH:MM), with the real
+    span beside them, {"start_at" (UTC), "minutes", "end_date" (the barn day it ends on)}, so a booking crossing
+    barn-local midnight is checked across both days like any other; None only when the start cannot be read. A start
+    with no time zone is wall-clock time at the barn; a length that is not a positive whole number is 60 minutes. The
+    end is real elapsed time, so a clock change during the booking counts; ending exactly at midnight stays on its day."""
     try:
         start = datetime.fromisoformat(str(start_time).replace("Z", "+00:00"))
     except (TypeError, ValueError):
         return None
-    start = start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
     minutes = duration_min if type(duration_min) is int and duration_min > 0 else 60
-    end = start + timedelta(minutes=minutes)
-    if end.date() != start.date():
+    try:
+        start = start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
+        start_at = start.astimezone(timezone.utc)
+        end_at = start_at + timedelta(minutes=minutes)
+        last_moment = (end_at - timedelta(microseconds=1)).astimezone(zone)
+    except (OverflowError, ValueError):   # a date at the very edge of the calendar: unreadable, never a 500
         return None
-    return {"date": start.date().isoformat(), "start_time": start.strftime("%H:%M"), "end_time": end.strftime("%H:%M")}
+    return {"date": start.date().isoformat(), "start_time": start.strftime("%H:%M"),
+            "end_time": end_at.astimezone(zone).strftime("%H:%M"), "start_at": start_at.isoformat(), "minutes": minutes,
+            "end_date": last_moment.date().isoformat()}
 
 
 async def lesson_overlaps(db, user: Dict[str, Any], doc: Dict[str, Any], session) -> List[Dict[str, Any]]:
