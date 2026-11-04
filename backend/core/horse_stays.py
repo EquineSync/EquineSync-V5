@@ -238,7 +238,7 @@ async def acting_roles(db, user, horse: Dict[str, Any], barn_id: str) -> Set[str
     if OWNER in roles:
         if not await may_write_as_owner(db, user, horse):
             roles.add(READS_ONLY)
-    elif not roles and await may_write_as_owner(db, user, horse):
+    elif await may_write_as_owner(db, user, horse):   # whatever else they are here: a groom can be a parent
         roles.add(OWNER)
     return roles
 
@@ -436,7 +436,8 @@ async def list_for(db, user, *, kind: Optional[str], status: str, horse_id: Opti
     out = []
     for case in rows:
         horse = await db.horses.find_one({"id": case["horse_id"]}, {"_id": 0})
-        roles = await acting_roles(db, user, horse, case["barn_id"]) if horse else set()
+        # Only for a horse that's theirs: a list of the barn's cases doesn't ask about guardians once per row.
+        roles = (await acting_roles(db, user, horse, case["barn_id"]) if case["horse_id"] in mine else roles_for(user, horse, case["barn_id"])) if horse else set()
         if roles:
             out.append(project(case, horse, roles, await local_today(db, case["barn_id"])))
     return out
@@ -938,7 +939,11 @@ async def _current_people(db, case: Dict[str, Any], horse: Dict[str, Any], roles
     rows = await db.users.find({"id": {"$in": sorted(wanted)}, "account_status": {"$nin": list(INACTIVE_ACCOUNTS)}},
                                {"_id": 0, "password_hash": 0}).to_list(None)
     here = [{**p, "barn_id": barn_id, "role": held[p["id"]]} if p.get("id") in held else p for p in rows]
-    return sorted({p["id"] for p in here if p.get("id") and roles_for(p, horse, barn_id) & roles_wanted})
+    people = {p["id"] for p in here if p.get("id") and roles_for(p, horse, barn_id) & roles_wanted}
+    if OWNER in roles_wanted:   # a minor owner's guardian holds the owner's place (founder C104)
+        from core.leasee_grants import may_write_as_owner, owner_guardians
+        people |= {g for g in await owner_guardians(db, owner_ids(horse), barn_id) if await may_write_as_owner(db, {"id": g}, horse)}
+    return sorted(people)
 
 
 def owner_ids(horse: Dict[str, Any]) -> List[str]:

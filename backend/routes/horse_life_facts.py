@@ -80,7 +80,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/identity-capabilities")
     async def identity_capabilities(horse_id: str, user=Depends(get_current_user)):
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
-        if not horse or not life.may_read(user, horse):
+        if not horse or not (life.may_read(user, horse) or await life.may_record(db, user, horse)):
             raise HTTPException(404, "Horse not found")
         return {"horse_id": horse_id, "actions": capability_table(user, horse, owner=await may_write_as_owner(db, user, horse),
                                                                  may_record=await life.may_record(db, user, horse))}

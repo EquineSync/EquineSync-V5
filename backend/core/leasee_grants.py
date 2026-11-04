@@ -187,9 +187,10 @@ async def stands_for_owner(db, user: Dict[str, Any], owner_id: Optional[str], ba
 
 
 async def names_a_minor(db, owner_id: str, barn_id: Optional[str]) -> bool:
-    """This owner id is a known minor, or an owner record standing for one."""
+    """This owner id is a known minor, or an owner record with nobody but minors on it: an adult on the record stands."""
     from core.horse_owner_needed import _owner_people
-    return any([await known_minor(db, person, barn_id or "") for person in sorted(await _owner_people(db, {"owner_id": owner_id}))])
+    people = sorted(await _owner_people(db, {"owner_id": owner_id}))
+    return bool(people) and all([await known_minor(db, person, barn_id or "") for person in people])
 
 
 async def refuse_naming_a_minor(db, owner_id: str, barn_id: Optional[str]) -> None:

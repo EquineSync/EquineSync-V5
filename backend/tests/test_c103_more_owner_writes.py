@@ -123,7 +123,7 @@ def test_nobody_names_a_minor_as_a_horses_owner(client, isolated_app_database):
     db = isolated_app_database
     _seed(db, client)
     own = client.post("/api/horses", headers=_headers("minor"), json={"name": "Mine"})
-    assert own.status_code == 409 and "guardian" in own.json()["detail"]
+    assert own.status_code == 403 and "guardian" in own.json()["detail"]
     named = client.post("/api/horses", headers=_headers("manager", "barn_manager"), json={"name": "Theirs", "owner_id": "minor"})
     assert named.status_code == 409 and "Set their guardian as the owner" in named.json()["detail"]
     assert db.horses.count_documents({"name": {"$in": ["Mine", "Theirs"]}}) == 0
@@ -145,15 +145,16 @@ def test_an_owner_record_standing_for_a_minor_counts(client, isolated_app_databa
     _seed(db, client)
     db.owners.insert_one({"id": "rec_minor", "barn_id": BARN, "full_name": "Minor", "user_id": "minor"})
     db.owners.insert_one({"id": "rec_none", "barn_id": BARN, "full_name": "Nobody linked"})
+    db.owners.insert_one({"id": "rec_family", "barn_id": BARN, "full_name": "Family", "user_id": "adult", "user_ids": ["minor"]})
 
     async def go():
         motor = AsyncIOMotorClient(db.client.address[0], db.client.address[1], directConnection=True)
         try:
-            return [await owners.names_a_minor(motor[db.name], i, BARN) for i in ("rec_minor", "rec_none", "adult")]
+            return [await owners.names_a_minor(motor[db.name], i, BARN) for i in ("rec_minor", "rec_none", "adult", "rec_family")]
         finally:
             motor.close()
 
-    assert asyncio.run(go()) == [True, False, False]
+    assert asyncio.run(go()) == [True, False, False, False]   # an adult on the record stands
 
 
 def test_a_guardian_grants_access_and_a_minor_doesnt(client, isolated_app_database):
@@ -172,3 +173,47 @@ def test_an_explicit_unknown_age_doesnt_act_on_grants(client, isolated_app_datab
     _seed(db, client)
     db.horses.insert_one({"id": "h_unknown", "barn_id": BARN, "name": "Unknown", "status": "active", "owner_id": "said_unknown"})
     assert client.get("/api/horses/h_unknown/ledger-access", headers=_headers("said_unknown")).json()["owner_controls"] is False
+
+
+def test_a_guardian_who_also_works_at_the_barn_holds_the_owners_place(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.update_one({"id": "guardian"}, {"$set": {"role": "groom"}})
+    made = _departure(client, "guardian", "groom")
+    assert made.status_code in (200, 201), made.text
+    assert "owner" in made.json()["my_roles"] and "care_staff" in made.json()["my_roles"]
+
+
+def test_a_guardian_is_told_about_a_departure_as_the_owner_is(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _departure(client, "manager", "barn_manager").status_code in (200, 201)
+    assert db.notifications.count_documents({"user_id": "guardian"}) >= 1
+    assert db.notifications.count_documents({"user_id": "stranger"}) == 0
+
+
+def test_a_guardian_reads_the_capability_table_for_the_horse(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    seen = client.get("/api/horses/h_minor/identity-capabilities", headers=_headers("guardian", "parent"))
+    assert seen.status_code == 200 and {r["action"]: r["available_to_you"] for r in seen.json()["actions"]}["life_events"] is True
+
+
+def test_a_refused_quick_add_leaves_the_form_free_to_try_again(client, isolated_app_database):
+    """Quick Add claims a receipt first. A refusal that held it would leave the form pending, and a corrected retry refused."""
+    db = isolated_app_database
+    _seed(db, client)
+    quick = lambda rid, body: client.post("/api/horses", headers={**_headers("manager", "barn_manager"), "X-Editor-Request-ID": rid}, json=body)
+    refused = quick("req-c103-0001", {"name": "Theirs", "owner_id": "minor"})
+    assert refused.status_code == 409 and "Set their guardian as the owner" in str(refused.json())
+    assert db.quick_add_command_receipts.count_documents({}) == 0 and db.horses.count_documents({"name": "Theirs"}) == 0
+    assert quick("req-c103-0001", {"name": "Theirs", "owner_id": "guardian"}).status_code in (200, 201)
+
+
+def test_the_onboarding_command_refuses_before_its_receipt(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    body = {"request_id": "request-c103-1", "base_version": "new", "data": {"name": "Theirs", "owner_id": "minor"}}
+    refused = client.post("/api/onboarding/commands/horses", headers=_headers("manager", "barn_manager"), json=body)
+    assert refused.status_code == 409 and "Set their guardian as the owner" in str(refused.json())
+    assert db.onboarding_command_receipts.count_documents({}) == 0

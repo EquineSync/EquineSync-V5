@@ -292,8 +292,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     async def _refuse_a_minor_owner(user, request_id: str, horse_ids) -> None:
         """FF-07-R001: approving issues the owner's own ledger grant, which a
-        known minor owner does not do. Until a guardian's authority over a
-        minor's horse access is named (founder C20), nobody approves for them.
+        known minor owner does not do. A request is addressed to the minor, so
+        their guardian can't answer it here yet.
         Only for a request addressed to this person: anyone else's request id
         stays the ordinary 404."""
         from core import leasee_grants as fd08
@@ -303,8 +303,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for horse_id in dict.fromkeys(horse_ids):
             horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
             if horse and fd08.is_owner_of(user, horse) and not await fd08.acts_as_owner(db, user, horse):
-                raise HTTPException(403, "A minor owner does not approve provider access. It waits for a "
-                                         "guardian's authority to be set up.")
+                raise HTTPException(403, fd08.MINOR_OWNER_MESSAGE)
 
     @router.post("/me/client-requests/{request_id}/approve")
     async def approve_request(request_id: str, body: ApproveIn, request: Request, user=Depends(get_current_user)):
