@@ -1,6 +1,6 @@
 """Who reviews a horse document (FF-10-R007 slice 3, founder C90), behind CARE_DOCUMENT_REVIEW_ENABLED: the barn owner and
-managers while the owner's grant is in force, a trainer on a horse enrolled with them. The upload and document routes run
-in the real app; the switched queue and accept run through their router over the same real MongoDB."""
+admin while the owner's grant is in force. The upload and document routes run in the real app; the switched queue and
+accept run through their router over the same real MongoDB."""
 from __future__ import annotations
 
 import sys
@@ -139,15 +139,16 @@ def test_someone_on_the_horses_owner_record_never_reviews_it_even_with_a_grant(c
     assert accepting(db, who, hid, doc) == 404
 
 
-def test_a_minor_owners_guardian_never_reviews_it_either(client, world, on, monkeypatch):
-    db, hid = world["db"], world["hid"]
-    _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
+def test_a_minor_owners_guardian_never_reviews_it_either(client, world, on):
+    db, hid, bid = world["db"], world["hid"], world["bid"]
+    doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
     who, _ = person(client, world, "barn_owner")
     grant(world)
-
-    async def guardian(_db, user, *_a, **_k):
-        return user.get("id") == who["id"]
-    monkeypatch.setattr("core.care_item_instructions.guardian_of_minor_owner", guardian)
+    assert queued(db, who) == [doc["id"]]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "s_minor"}})
+    db.student_profiles.insert_one({"id": "s_minor", "barn_id": bid, "minor_status": "minor_13_to_17", "user_id": world["owner_id"]})
+    db.guardian_links.insert_one({"id": "gl_minor", "barn_id": bid, "guardian_user_id": who["id"], "student_profile_id": "s_minor",
+                                  "status": "active", "authority_scopes": ["CARE"]})
     assert queued(db, who) == []
 
 

@@ -60,6 +60,14 @@ def horse(db):
     return db.horses.find_one({"id": "h1"}, {"_id": 0})
 
 
+def guarded(db, status="minor_13_to_17", link="active"):
+    """The owner is a minor with this age, and OTHER holds a real guardian link to them."""
+    db.users.update_one({"id": "o1"}, {"$set": {"minor_status": status, "student_profile_id": "s1"}})
+    db.student_profiles.insert_one({"id": "s1", "barn_id": BARN, "minor_status": status, "user_id": "o1"})
+    db.guardian_links.insert_one({"id": "gl1", "barn_id": BARN, "guardian_user_id": "o2", "student_profile_id": "s1",
+                                  "status": link, "authority_scopes": ["CARE"]})
+
+
 def in_force(db):
     async def steps(as_, _db):
         return await grants.in_force(_db, horse(db))
@@ -113,17 +121,6 @@ def test_someone_on_the_owner_record_sets_it(db):
     db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec1"}})
     assert give(db, OTHER).status_code == 200
     assert in_force(db) is True
-
-
-def test_a_paying_link_who_is_also_a_minors_guardian_acts_as_the_guardian(db, monkeypatch):
-    from core import care_item_instructions as ci
-    db.owners.insert_one({"id": "rec1", "barn_id": BARN, "user_id": "adult", "account_user_id": "o2"})
-    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec1"}})
-
-    async def guardian(_db, user, *_a, **_k):
-        return user.get("id") == "o2"
-    monkeypatch.setattr(ci, "guardian_of_minor_owner", guardian)
-    assert give(db, OTHER).status_code == 200
 
 
 def test_a_paying_link_is_no_way_past_the_fence(db):
@@ -182,22 +179,65 @@ def test_a_minor_owner_neither_gives_nor_withdraws(db):
     assert in_force(db) is True
 
 
-def test_a_guardian_gives_and_withdraws_and_their_grant_stops_with_their_link(db, monkeypatch):
-    from core import care_item_instructions as ci
-    standing = {"link": True}
-
-    async def guardian(_db, user, *_a, **_k):
-        return user.get("id") == "o2" and standing["link"]
-    monkeypatch.setattr(ci, "guardian_of_minor_owner", guardian)
+def test_a_guardian_gives_and_withdraws_and_their_grant_stops_with_their_link(db):
+    guarded(db)
+    assert give(db).status_code == 403                                      # the minor does not
     assert give(db, OTHER).status_code == 200
     assert in_force(db) is True
-    standing["link"] = False
+    db.guardian_links.update_one({"id": "gl1"}, {"$set": {"status": "suspended"}})
     assert in_force(db) is False
     assert give(db, OTHER, version=1, granted=False).status_code == 403
-    standing["link"] = True
+    db.guardian_links.update_one({"id": "gl1"}, {"$set": {"status": "active"}})
     assert in_force(db) is True                                             # the same grant, while their link stands again
     assert give(db, OTHER, version=1, granted=False).status_code == 200
     assert in_force(db) is False
+
+
+def test_a_guardian_signed_in_at_another_barn_can_still_withdraw_but_not_give(db):
+    guarded(db)
+    give(db, OTHER)
+    away = {**OTHER, "barn_id": "barn_other"}
+    assert give(db, away, version=1).status_code == 403
+    assert give(db, away, version=1, granted=False).status_code == 200
+
+
+def test_a_guardian_of_someone_of_unknown_age_does_not_act_for_them(db):
+    guarded(db, status="unknown")
+    assert give(db, OTHER).status_code == 403
+    assert give(db).status_code == 200                                      # an adult whose age is not recorded acts
+
+
+def test_a_guardian_who_is_a_minor_does_not_act(db):
+    guarded(db)
+    db.users.update_one({"id": "o2"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    assert give(db, OTHER).status_code == 403
+
+
+def test_a_guardian_the_owner_side_removed_gets_the_answer_of_any_other_horse(db):
+    guarded(db)
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["o2"]}})
+
+    async def steps(as_, _db):
+        return (await as_(OTHER, "get")).status_code
+    assert run(db, steps) == 404
+    assert give(db, OTHER).status_code == 404
+
+
+def test_a_minor_owner_on_the_list_still_reads_it_as_an_owner(db):
+    db.users.update_one({"id": "o1"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["o1"]}})
+
+    async def steps(as_, _db):
+        return (await as_(OWNER, "get")).status_code
+    assert run(db, steps) == 200
+
+
+def test_a_minor_owner_signed_in_elsewhere_still_reads_it(db):
+    db.users.update_one({"id": "o1"}, {"$set": {"minor_status": "minor_13_to_17"}})
+
+    async def steps(as_, _db):
+        return (await as_({**OWNER, "barn_id": "barn_other"}, "get")).status_code
+    assert run(db, steps) == 200
 
 
 def test_an_owner_whose_barn_is_elsewhere_can_still_withdraw_but_not_give(db):

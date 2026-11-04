@@ -55,12 +55,24 @@ async def _own_right(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> b
     return leasee_grants.is_owner_of(dict(user), dict(horse)) or await leasee_grants._on_owner_record(db, user.get("id"), dict(horse))
 
 
-async def _acts(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:
-    """The rule for giving or withdrawing, and for a grant to go on counting. An adult whose age is not recorded acts."""
+async def _guardian_acts(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:
+    """A verified guardian of a known minor who owns the horse. ``guardian_of_minor_owner`` also counts someone of unknown
+    age, who acts for themselves here, and a guardian who is a minor themselves does not act."""
     from core import care_item_instructions as ci
     from core import leasee_grants
-    return (await leasee_grants.owner_standing(db, dict(user), dict(horse)))[0] \
-        or await ci.guardian_of_minor_owner(db, dict(user), dict(horse), horse.get("barn_id") or "")
+    uid, barn_id = user.get("id"), horse.get("barn_id") or ""
+    guarded, _records, _people = await ci._minor_owners(db, dict(horse), barn_id)
+    for minor in guarded:
+        if uid in (minor.get("guardian_user_ids") or []) and await ci.guardian_stands_for_minor(db, uid, minor) \
+                and await leasee_grants._known_minor(db, minor.get("user_id"), barn_id):
+            return not await leasee_grants._known_minor(db, uid, barn_id)
+    return False
+
+
+async def _acts(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:
+    """The rule for giving or withdrawing, and for a grant to go on counting. An adult whose age is not recorded acts."""
+    from core import leasee_grants
+    return (await leasee_grants.owner_standing(db, dict(user), dict(horse)))[0] or await _guardian_acts(db, user, horse)
 
 
 async def _gives_here(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> bool:
@@ -111,9 +123,10 @@ async def in_force(db, horse: Mapping[str, Any]) -> bool:
 
 
 async def _horse(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:
-    """In the reader's barn. Its owner reaches it from any barn, as they do its documents, so they can always withdraw."""
+    """In the reader's barn. Its owner reaches it from any barn, as they do its documents, and so does a guardian who acts."""
     horse = await db.horses.find_one({"id": horse_id, "archived_at": {"$exists": False}}, {"_id": 0})
-    if not horse or (horse.get("barn_id") != barn_id and not await _acts(db, user, horse)):
+    if not horse or (horse.get("barn_id") != barn_id
+                     and not (await _own_right(db, user, horse) or await _acts(db, user, horse))):
         raise HTTPException(404, "Horse not found")
     return horse
 
@@ -121,7 +134,7 @@ async def _horse(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Di
 async def _refuse_the_removed(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> None:
     """Someone the owner removed gets the answer of any other horse (FD-27). A paying-account link is no exemption."""
     from core.horse_scope import REMOVED_FIELD
-    if user.get("id") in (horse.get(REMOVED_FIELD) or []) and not await _acts(db, user, horse):
+    if user.get("id") in (horse.get(REMOVED_FIELD) or []) and not await _own_right(db, user, horse):
         raise HTTPException(404, "Horse not found")
 
 
