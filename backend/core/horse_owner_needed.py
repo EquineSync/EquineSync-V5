@@ -27,6 +27,15 @@ def owners_named(horse: Dict[str, Any]) -> Set[str]:
     return {i for i in named if isinstance(i, str) and i}
 
 
+def owners_to_copy(target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+    """Founder C99: when only the duplicate names an owner, the kept horse takes its owner fields, co-owners and all.
+    Otherwise nothing comes across: the kept horse's owners stand, and different owners are refused before this."""
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+    if owners_named(target) or not owners_named(source):
+        return {}
+    return {f: source[f] for f in OWNER_FIELDS + OWNER_LIST_FIELDS if source.get(f)}
+
+
 async def _owner_people(db, horse: Dict[str, Any]) -> Set[str]:
     """Who the owner fields mean: an owner record counts as the people linked to it, so one person entered once as a record
     and once by their account is one owner. A record with nobody linked yet stands for itself."""
@@ -39,6 +48,14 @@ async def _owner_people(db, horse: Dict[str, Any]) -> Set[str]:
             people.discard(record.get("id"))
             people |= linked
     return people
+
+
+async def a_minor_would_come_across(db, target: Dict[str, Any], source: Dict[str, Any]) -> bool:
+    """Founder C104: a horse reaches a minor only through a guardian's act, and a merge isn't one."""
+    from core.leasee_grants import known_minor
+    if not owners_to_copy(target, source):
+        return False
+    return any([await known_minor(db, uid, source.get("barn_id") or "") for uid in sorted(await _owner_people(db, source))])
 
 
 async def owners_differ(db, first: Dict[str, Any], second: Dict[str, Any]) -> bool:

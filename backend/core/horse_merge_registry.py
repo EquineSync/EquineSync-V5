@@ -4,6 +4,8 @@ Every collection that names a horse is listed here once, and a source scan (test
 code adds one that isn't, so a new record can't quietly be left behind on a merged profile.
 
 - ``MOVES``: live care, documents, open and future work, equipment. Only the horse reference changes.
+  A move re-points the horse reference and nothing else: it reads only these fields, so a staff note's text is never read,
+  journalled or shown, and the preview gives counts.
 - ``ONE_PER_HORSE``: moves only when the kept horse has none. Where both have one, each stays where it is, with no
   field-by-field blending.
 - ``HOLDS``: authority or an open process. On the duplicate it refuses the merge, because authority never moves by merge.

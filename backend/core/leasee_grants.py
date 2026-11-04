@@ -192,6 +192,10 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
     return True, True
 
 
+async def known_minor(db, uid: str, barn_id: str) -> bool:
+    return await _known_minor(db, uid, barn_id)
+
+
 async def _known_minor(db, uid: str, barn_id: str) -> bool:
     """A known minor (founder C26): any of this person's age records says
     under 13 or 13 to 17, by an explicit status or a birthdate that parses.

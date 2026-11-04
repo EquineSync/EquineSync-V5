@@ -494,3 +494,36 @@ def test_a_lost_notice_never_fails_a_saved_decision(client, isolated_app_databas
     assert decide(client, made["id"], "reject", made["revision"], reason="No such license").status_code == 200
     assert db[pc.COLLECTION].find_one({"id": made["id"]})["status"] == pc.REJECTED
 
+
+def test_the_providers_card_reads_these_fields_from_the_real_routes(client, isolated_app_database, enabled, step_ups):
+    """frontend/src/features/dashboards/ProviderCredentialsCard.jsx: what it sends and what it reads."""
+    import re
+    from pathlib import Path
+
+    seed(isolated_app_database)
+    sent = {"kind": "farrier_certification", "credential_label": "Journeyman farrier", "issuer": "Synthetic Board",
+            "jurisdiction": "KY", "license_number": "F-100", "claimed_expires_at": None}
+    made = client.post("/api/service-provider/credentials", headers=VET_H(), json=sent)
+    assert made.status_code == 200, made.text
+    body = client.get("/api/service-provider/credentials", headers=VET_H()).json()
+    [row] = body["items"]
+    assert {"id", "kind", "credential_label", "issuer", "jurisdiction", "status", "effective_status", "expires_at",
+            "restrictions"} <= set(row)
+    assert row["status"] == pc.PENDING_REVIEW and row["effective_status"] == pc.EFFECTIVE_PENDING
+    verified = decide(client, row["id"], "verify", row["revision"], source="https://board.example.invalid/lookup",
+                      identity_match=True, authority_status_seen="Active", expires_at=future(),
+                      restrictions=["Equine only"])
+    assert verified.status_code == 200, verified.text
+    [row] = client.get("/api/service-provider/credentials", headers=VET_H()).json()["items"]
+    assert row["effective_status"] == pc.EFFECTIVE_RESTRICTED and row["restrictions"] == ["Equine only"]
+    assert row["expires_at"]
+    card = (Path(__file__).resolve().parents[2] / "frontend/src/features/dashboards/ProviderCredentialsCard.jsx") \
+        .read_text()
+    for shown in ("pending", "verified", "verified_restricted", "expired", "suspended", "revoked", "rejected",
+                  "withdrawn"):                              # every status a stored row can show (unknown means no row)
+        assert re.search(rf"\b{shown}:\s*\[", card), shown
+    for kind in pc.KINDS:
+        assert re.search(rf"\[\s*\"{kind}\"\s*,", card), kind   # and every kind the route takes can be chosen
+    for field in sent:
+        assert re.search(rf"\b{field}\b", card), field       # the fields sent above are the ones the card sends
+
