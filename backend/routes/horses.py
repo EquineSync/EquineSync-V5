@@ -799,7 +799,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await _refuse_what_a_preview_refuses(target, source)
         await _refuse_a_stale_preview(target, source, body.preview_version)
         from core import horse_merge_preview, horse_merge_run
-        from core.horse_owner_needed import owners_to_copy
+        from core.horse_owner_needed import a_minor_would_come_across, owners_to_copy
         moving = horse_merge_preview.enabled()
         now = _iso(_now_utc())
         merge = {
@@ -830,6 +830,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             care_editor_commands.guarded_source("horses", current_target)   # unchanged since the editor read it
             current_source = await db.horses.find_one(horse_read_filter(user, {"id": source["id"]}), {"_id": 0}, session=session)
             await _refuse_different_owners(current_target, current_source or source)   # as the two stand now
+            if moving and await a_minor_would_come_across(db, current_target, current_source or source):
+                raise HTTPException(409, {"code": "horse_merge_minor_owner", "message": "The other profile's owner is a minor, so they can't come across in a merge."})
             copied = owners_to_copy(current_target, current_source or source) if moving else {}   # founder C99; undo reads what came across
             # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
             # it: one commits, the other retries, reads the target merged and is refused.

@@ -553,6 +553,22 @@ def test_a_minor_owner_doesnt_come_across_in_a_merge(client, isolated_app_databa
     assert "owner_id" not in db.horses.find_one({"id": "h_main"})
 
 
+def test_the_merge_itself_stops_a_minor_coming_across_as_the_two_stand_then(client, isolated_app_database, monkeypatch):
+    from core import horse_merge_preview as preview
+    db = isolated_app_database
+    _seed(db)
+    db.users.update_one({"id": "c81r_owner"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    db.horses.update_one({"id": "h_main"}, {"$unset": {"owner_id": ""}})
+
+    async def passes_beforehand(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(preview, "refusals", passes_beforehand)   # as if the kept horse lost its owner just after these checks
+    assert _merge(client).status_code == 409
+    assert "owner_id" not in db.horses.find_one({"id": "h_main"})
+    assert db.horses.find_one({"id": "h_dup"}).get("lifecycle_state") != "merged"
+
+
 def test_the_same_minor_owner_on_both_profiles_can_be_merged(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
