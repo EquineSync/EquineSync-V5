@@ -231,6 +231,9 @@ export const GUARDIAN_NAVIGATION = [
       item(dashboardFor("guardian"), "Progress Notes", "documents"),
       // A guardian's ward's horses are on the Owner Portal too (founder C83: the guardian decides for them).
       item("/owner-portal", "My horses", "heart"),
+      // Founder C104: a minor's horse is moved or transferred by their guardian's acts.
+      item("/horse-moves", "Move a Horse", "horse"),
+      item("/horse-transfers", "Horse Transfers", "horse"),
       // FD-2026-10-02-41: a parent is a payer; their invoices and Pay flow are
       // on the Owner Portal.
       item("/owner-portal", "Billing", "billing"),

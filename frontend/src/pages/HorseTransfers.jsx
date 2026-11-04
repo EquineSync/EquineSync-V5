@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
 import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import TransferContinuity, { errorText, useAttemptId } from "../components/TransferContinuity";
 
@@ -266,7 +267,7 @@ function AcceptReview({ review, onConfirm, onClose, working }) {
   );
 }
 
-function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipient }) {
+function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipient, minor }) {
   const [preview, setPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [working, setWorking] = useState(false);
@@ -390,7 +391,7 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipien
       {review ? (
         <AcceptReview review={review} working={working} onConfirm={confirmAccept} onClose={() => setReview(null)} />
       ) : null}
-      {transfer.continuity ? <TransferContinuity transfer={transfer} onChanged={onAccepted} /> : null}
+      {transfer.continuity ? <TransferContinuity transfer={transfer} onChanged={onAccepted} readOnly={minor} /> : null}
       {preview ? (
         <section
           data-testid={`horse-transfer-preview-body-${transfer.id}`}
@@ -467,7 +468,8 @@ export default function HorseTransfers() {
               onAccepted={refetch}
               canBarnApprove={canBarnApprove}
               staged={staged}
-              isRecipient={transfer.to_owner_user_id === user?.id}
+              isRecipient={(transfer.to_owner_user_id === user?.id || transfer.accepts_as_guardian) && !isMinorAccount(user)}
+              minor={isMinorAccount(user)}
             />
           ))}
         </div>

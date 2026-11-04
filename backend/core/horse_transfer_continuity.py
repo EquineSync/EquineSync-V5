@@ -174,6 +174,7 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
         raise _changed("Something changed since you reviewed this transfer. Review it again before accepting.")
 
     tid, uid, now = transfer["id"], user["id"], _now()
+    new_owner = transfer["to_owner_user_id"]   # founder C104: a guardian accepts for a minor, and the minor is the owner
     cross = _cross_barn(transfer)
     previous = owner_ids(horse)
     archive_id = f"hta_{tid}"
@@ -192,20 +193,20 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
                                   "to_barn_id": transfer.get("destination_barn_id") if cross else None,
                                   "move_id": None},
             "responsibility_access": {"state": "recorded", "at": now, "previous_owner_ids": previous,
-                                      "new_owner_id": uid,
+                                      "new_owner_id": new_owner,
                                       "successor_access": "pending" if cross else "same_barn"},
             "reconciliation": reconciliation,
         },
     }
     if continuity["state"] == COMPLETED:
         continuity["completed_at"] = now
-    ownership = {"owner_id": uid, "primary_owner_id": uid, "owner_user_id": uid,
-                 "secondary_owner_ids": [], "owner_user_ids": [uid],
+    ownership = {"owner_id": new_owner, "primary_owner_id": new_owner, "owner_user_id": new_owner,
+                 "secondary_owner_ids": [], "owner_user_ids": [new_owner],
                  "ownership_transfer_last_id": tid, "ownership_transfer_last_at": now}
 
     async def apply(session):
         claimed = await db[REQUESTS].update_one(
-            {"id": tid, "to_owner_user_id": uid, "status": transfer.get("status"),
+            {"id": tid, "to_owner_user_id": new_owner, "status": transfer.get("status"),
              "updated_at": transfer.get("updated_at"), "continuity": {"$exists": False}},
             {"$set": {"status": "accepted", "accepted_at": now, "updated_at": now,
                       "acceptance_reason_provided": bool(reason), "archive_id": archive_id,
@@ -221,7 +222,7 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
         if moved.matched_count != 1:
             raise _changed("The horse's record changed while you were accepting. Review it again.")
         from core.horse_scope import take_off_the_list
-        await take_off_the_list(db, horse["id"], uid, session=session)
+        await take_off_the_list(db, horse["id"], new_owner, session=session)
         # The care captured for handover is the care in this snapshot.
         if [i["id"] for i in await critical_items(db, horse, session)] != [i["id"] for i in items]:
             raise _changed("The horse's care changed while you were accepting. Review it again.")
@@ -280,8 +281,8 @@ def _current_barn(transfer: Dict[str, Any]) -> Optional[str]:
 
 
 def _is_new_owner(user, transfer, horse=None) -> bool:
-    if user.get("id") != transfer.get("to_owner_user_id"):
-        return False
+    if user.get("id") not in {transfer.get("to_owner_user_id"), *(transfer.get("to_owner_guardian_user_ids") or [])}:
+        return False   # founder C104: a minor new owner's guardian acts for them; the routes recheck the link
     return horse is None or is_owner_of(user, horse)
 
 

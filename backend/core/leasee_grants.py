@@ -47,6 +47,8 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from fastapi import HTTPException
+
 from core import audit
 
 COLLECTION = "horse_access_grants"
@@ -141,6 +143,48 @@ def has_oversight(user: Dict[str, Any]) -> bool:
 GUARDIAN_GRANT_AUTHORITY_SCOPE: Optional[str] = None
 
 
+# Founder C103 and C104: a minor is never an owner independently; horse actions are controlled by their guardian's acts.
+MINOR_OWNER_MESSAGE = "A minor can't do this as an owner. Ask your guardian or the barn."
+
+
+async def may_write_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """The check for an owner's write: ``is_owner_of``, but never a known minor acting alone, or a minor owner's verified
+    guardian. Reads keep ``is_owner_of``: a minor may read. Who counts as a minor is ``_known_minor`` (founder C26), so an
+    adult whose age isn't recorded still acts."""
+    from core import care_item_instructions as cii
+    barn_id = horse.get("barn_id") or ""
+    if is_owner_of(user, horse) and not await _known_minor(db, user["id"], barn_id):
+        return True
+    return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+
+
+async def require_owner_write(db, user: Dict[str, Any], horse: Dict[str, Any], not_owner: str) -> None:
+    """``may_write_as_owner`` or 403, saying why when the person is an owner and a minor."""
+    if not await may_write_as_owner(db, user, horse):
+        raise HTTPException(403, MINOR_OWNER_MESSAGE if is_owner_of(user, horse) else not_owner)
+
+
+async def refuse_a_minor(db, user: Dict[str, Any], barn_id: Optional[str]) -> None:
+    """For an owner's step that has no horse to check against."""
+    if await known_minor(db, user["id"], barn_id or ""):
+        raise HTTPException(403, MINOR_OWNER_MESSAGE)
+
+
+async def stands_for_owner(db, user: Dict[str, Any], owner_id: Optional[str], barn_id: Optional[str]) -> bool:
+    """This person acts for that owner, who may not own the horse yet: an adult for themselves, a guardian for a minor."""
+    from core import care_item_instructions as cii
+    if user.get("id") == owner_id:
+        return not await known_minor(db, user["id"], barn_id or "")
+    return await cii.guardian_of_minor_owner(db, user, {"owner_id": owner_id}, barn_id or "", known_only=True)
+
+
+async def owner_guardians(db, owner_ids: List[Any], barn_id: Optional[str]) -> List[str]:
+    """The verified guardians of any minor among these owners. A transfer or a move carries them so a sync read can find
+    them; a write still rechecks the link, so one that has ended acts on nothing."""
+    from core import hlc_notices
+    return sorted(uid for uid, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=owner_ids) if as_guardian)
+
+
 async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> Tuple[bool, bool]:
     """``(acts, reads)``: whether this person acts as the horse's owner for
     access grants, revocations, the listing and custodian approvals
@@ -181,6 +225,10 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
     if await _known_minor(db, uid, barn_id):
         return False, True  # a minor owner reads; their guardian acts
     return True, True
+
+
+async def known_minor(db, uid: str, barn_id: str) -> bool:
+    return await _known_minor(db, uid, barn_id)
 
 
 async def _known_minor(db, uid: str, barn_id: str) -> bool:
