@@ -294,6 +294,39 @@ test('when something else holds the box too, discarding would not free it, so it
  expect(screen.queryByRole('button',{name:/Discard/})).toBeNull();
 });
 
+test('someone who has replied before can discard too, and carry on',async()=>{
+ const S=server();S.discard=true;render(tree());const input=await opened();
+ fireEvent.change(input,{target:{value:'First reply'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
+ fireEvent.click(await screen.findByRole('button',{name:'Start another reply'},WAIT));
+ const second=await opened();
+ S.version=V2;
+ fireEvent.change(second,{target:{value:'Stuck second reply'}});
+ await screen.findByText('Private draft conflict',{},WAIT);
+ await read();
+ await screen.findByRole('button',{name:'Discard this copy'},WAIT);
+ ask();
+ expect(screen.getByText(/review your saved replies and write a new one/)).toBeInTheDocument();
+ confirm();
+ await waitFor(()=>expect(S.deletes).toHaveLength(1),WAIT);
+ // The hold is gone, and the way on is the usual one: review the earlier reply's copies, then start another.
+ expect(await screen.findByRole('button',{name:'Review retained copies'},WAIT)).toBeEnabled();
+ expect(screen.queryByText(/A new reply is held/)).toBeNull();
+});
+
+test('another hold on an earlier page counts too',async()=>{
+ const S=server();const {view,row}=await hold(S);
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
+ const copy={draft_id:row.id,revision:0,on_server:true};
+ S.pages=[{data:{drafts:[],has_more:true,next_after:'page-2',held_drafts:true,unconfirmed_draft_ids:[],stuck_drafts:[],other_hold:true}},{data:{drafts:[],has_more:false,next_after:null,held_drafts:true,unconfirmed_draft_ids:[],stuck_drafts:[copy],other_hold:false}}];
+ render(tree());
+ await screen.findByRole('alert',{},WAIT);
+ expect(screen.queryByRole('button',{name:/Discard/})).toBeNull();
+});
+
 test('when replies are closed anyway there is nothing to clear the hold for, so it is not offered',async()=>{
  const S=server();await hold(S);
  S.noReply=true;
