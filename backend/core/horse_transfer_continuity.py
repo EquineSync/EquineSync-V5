@@ -334,6 +334,18 @@ def project(user, transfer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+def waiting_on(transfer: Dict[str, Any]) -> Optional[str]:
+    """What's left of an accepted transfer that's still held, in words for the barns doing it, or None."""
+    state = transfer.get("continuity") or {}
+    if state.get("state") != HELD:
+        return None
+    stages = state.get("stages") or {}
+    moving = (stages.get("physical_movement") or {}).get("state") == "pending"
+    checking = (stages.get("reconciliation") or {}).get("state") == "open"
+    return ("The horse's move and the handover check are" if moving and checking else "The horse's move is" if moving
+            else "The handover check is" if checking else "The rest of the handover is")
+
+
 async def sync_physical(db, transfer: Dict[str, Any]) -> Dict[str, Any]:
     """Derive the physical stage from where the horse is and the moves open
     for it. A move made outside the transfer, a lost stage update or a crash

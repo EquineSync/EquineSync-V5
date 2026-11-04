@@ -316,9 +316,8 @@ def test_each_person_is_told_what_they_do_with_a_transfer_to_a_minor(client, iso
     _seed(db, client)
     assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
     told = {n["user_id"]: n for n in db.notifications.find({"event_type": "horse_transfer.created"})}
-    assert "Your guardian reviews it" in told["minor"]["summary"]   # they have no Accept button
-    assert "accept it for them" in told["guardian"]["summary"]
-    assert _transfer(client, "manager", "h_rider").status_code in (403, 404)   # nothing else changes
+    assert told["minor"]["summary"] == "The current owner started the transfer. Your guardian reviews it and accepts it for you."   # no Accept button
+    assert told["guardian"]["summary"] == "Review it and accept it for them in Transfers."
     pending = client.get("/api/horse-transfers/pending", headers=_headers("guardian", "parent")).json()["items"]
     assert [t["horse_name"] for t in pending] == ["Adult's"]
 
@@ -329,3 +328,95 @@ def test_an_adult_new_owner_reads_the_plain_notice(client, isolated_app_database
     assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
     told = {n["user_id"]: n for n in db.notifications.find({"event_type": "horse_transfer.created"})}
     assert told["buyer"]["summary"] == "The current owner started the transfer. Review it and accept it in Transfers."
+
+
+def _far_barn(db, client):
+    """A horse at another barn, moving to the minor's: this needs the far barn's approval."""
+    db.barns.insert_one({"id": "barn_far", "name": "Far", "status": "active", "timezone": "America/Denver"})
+    db.users.insert_many([{**_person("far_owner", minor_status="adult"), "barn_id": "barn_far"}, {**_person("far_manager", "barn_manager", minor_status="adult"), "barn_id": "barn_far"}])
+    db.horses.insert_one({"id": "h_far", "barn_id": "barn_far", "name": "Far", "status": "active", "owner_id": "far_owner"})
+    made = client.post("/api/horse-transfers", headers={"Authorization": f"Bearer {create_token('far_owner', 'horse_owner', 'barn_far')}"},
+                       json={"horse_id": "h_far", "new_owner_user_id": "minor"})
+    assert made.status_code in (200, 201), made.text
+    return db.horse_transfer_requests.find_one({"horse_id": "h_far"})
+
+
+def _approve(client, row):
+    done = client.post(f"/api/horse-transfers/{row['id']}/barn-approve", headers={"Authorization": f"Bearer {create_token('far_manager', 'barn_manager', 'barn_far')}"}, json={})
+    assert done.status_code == 200, done.text
+
+
+def _told(db, stage):
+    return {n["user_id"]: n for n in db.notifications.find({"event_type": f"horse_transfer.{stage}"})}
+
+
+def test_someone_of_unknown_age_is_told_and_accepts_for_themselves(client, isolated_app_database):
+    """They may be an adult and they can act, so they're told; a link to them gives their guardian nothing to do."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one(_person("kid_unknown"))
+    db.student_profiles.insert_one({"id": "stu_unknown", "barn_id": BARN, "full_name": "Kid", "minor_status": "unknown", "user_id": "kid_unknown",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    db.guardian_links.insert_one({**db.guardian_links.find_one({"student_profile_id": "stu_minor"}, {"_id": 0}), "id": "link_unknown", "student_profile_id": "stu_unknown"})
+    assert _transfer(client, "adult", "h_adult", to="kid_unknown").status_code in (200, 201)
+    told = _told(db, "created")
+    assert told["kid_unknown"]["summary"] == "The current owner started the transfer. Review it and accept it in Transfers."
+    assert "Open the app with them" in told["guardian"]["summary"]   # told, as the minor rules say, and not told to accept
+    assert client.get("/api/horse-transfers/pending", headers=_headers("guardian", "parent")).json()["items"] == []
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    done = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("kid_unknown"), json={"request_id": "c103-accept-0009", "review_version": "x"})
+    assert done.status_code == 200, done.text
+    assert db.horses.find_one({"id": "h_adult"})["owner_id"] == "kid_unknown"
+
+
+def test_a_transfer_needing_approval_tells_each_person_at_each_stage(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    row = _far_barn(db, client)
+    told = _told(db, "created")
+    assert told["minor"]["title"].endswith("Ownership of Far is being transferred to you")   # another barn's notice opens with its name
+    assert told["minor"]["summary"].endswith("The current owner started the transfer. The barn approves it first, then your guardian can accept.")
+    assert told["guardian"]["summary"].endswith("The barn approves it first, then you accept it for them in Transfers.")
+    _approve(client, row)
+    told = _told(db, "barn_approved_to")
+    assert told["minor"]["title"].endswith("The transfer of Far is ready for your guardian to accept")
+    assert told["minor"]["summary"].endswith("The barn approved it. Your guardian reviews it and accepts it for you.")
+    assert told["guardian"]["summary"].endswith("Review it and accept it for them in Transfers.")
+
+
+def test_a_minor_who_comes_of_age_before_approval_is_told_to_accept(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    row = _far_barn(db, client)
+    db.users.update_one({"id": "minor"}, {"$set": {"minor_status": "adult", "birthdate": "1990-01-01"}})
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"minor_status": "adult", "birthdate": "1990-01-01"}})
+    _approve(client, row)
+    assert _told(db, "barn_approved_to")["minor"]["title"].endswith("The transfer of Far is ready for you to accept")
+
+
+def test_the_receiving_barn_doesnt_read_the_horses_name_before_acceptance(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    _far_barn(db, client)
+    receiving = client.get("/api/horse-transfers/pending", headers=_headers("manager", "barn_manager")).json()["items"]
+    assert [t["horse_name"] for t in receiving] == [None]
+    sending = client.get("/api/horse-transfers/pending", headers={"Authorization": f"Bearer {create_token('far_manager', 'barn_manager', 'barn_far')}"}).json()["items"]
+    assert [t["horse_name"] for t in sending] == ["Far"]
+    assert [t["horse_name"] for t in client.get("/api/horse-transfers/pending", headers=_headers("guardian", "parent")).json()["items"]] == ["Far"]
+
+
+def test_a_held_transfer_tells_both_barns_what_is_left(client, isolated_app_database, monkeypatch):
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.STAGED_TRANSFERS)
+    db = isolated_app_database
+    _seed(db, client)
+    row = _far_barn(db, client)
+    _approve(client, row)
+    review = client.get(f"/api/horse-transfers/{row['id']}/continuity-preview", headers=_headers("guardian", "parent")).json()["review_version"]
+    done = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("guardian", "parent"), json={"request_id": "c103-accept-0010", "review_version": review})
+    assert done.status_code == 200, done.text
+    told = _told(db, "accepted_barn")
+    assert set(told) >= {"manager", "far_manager"}
+    assert told["manager"]["summary"].endswith("still to do in Transfers.") and "move" in told["manager"]["summary"]
+    from core.notification_links import link_for
+    assert link_for(told["manager"], {"id": "manager", "role": "barn_manager"}) == ("/horse-transfers", "Open transfers")

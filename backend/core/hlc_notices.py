@@ -74,12 +74,16 @@ async def barn_management_ids(db, barn_id: Optional[str], roles: Iterable[str]) 
 async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user_ids: Any,
                                title: Any, summary: str, actor_id: Optional[str] = None,
                                barn_id: Optional[str] = None, occurred_at: Optional[str] = None,
-                               guardian_text: Optional[Tuple[str, str]] = None) -> Optional[List[str]]:
+                               acting_guardians: Iterable[str] = (), acting_text: Tuple[str, str] = GUARDIAN_TEXT,
+                               tell_directly: Iterable[Any] = (), link: Optional[str] = None) -> Optional[List[str]]:
     """One inbox notice per recipient for this transfer stage, after the minor
     rules; repeating the stage adds nothing. ``user_ids`` and ``title`` may be
     awaitables (the lookups run inside the guard). A failure, the lookups
     included, is logged and never undoes the stage it reports. Returns the
-    recipients notified, or None when it could not finish."""
+    recipients notified, or None when it could not finish. ``acting_guardians`` are the
+    guardians who can act on this, and read ``acting_text``. ``tell_directly`` is someone
+    who can act for themselves, told even where the minor rules would leave them out.
+    ``link`` opens a page for a stage that doesn't normally have one."""
     import inspect
     try:
         if inspect.isawaitable(user_ids):
@@ -88,6 +92,7 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
             title = await title
         people = await routed(db, barn_id=barn_id or transfer.get("source_barn_id"), user_ids=user_ids,
                               exclude=[actor_id] if actor_id else [])
+        people += [(uid, False) for uid in tell_directly if uid != actor_id and uid not in {u for u, _g in people}]
         stamp = occurred_at or datetime.now(timezone.utc).isoformat()
         for uid, as_guardian in people:
             key = f"htn:{transfer.get('id')}:{stage}:{uid}"
@@ -95,8 +100,9 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
             await in_app_notices.update_one(db, {"id": key}, {"$setOnInsert": {
                 "id": key, "user_id": uid, "event_type": f"horse_transfer.{stage}", "category": CATEGORY_TRANSFER,
                 "barn_id": barn_id or transfer.get("source_barn_id"),
-                "title": (guardian_text or GUARDIAN_TEXT)[0] if as_guardian else title,
-                "summary": (guardian_text or GUARDIAN_TEXT)[1] if as_guardian else summary,
+                "title": (acting_text if uid in acting_guardians else GUARDIAN_TEXT)[0] if as_guardian else title,
+                "summary": (acting_text if uid in acting_guardians else GUARDIAN_TEXT)[1] if as_guardian else summary,
+                **({"link": link, "link_label": "Open transfers"} if link else {}),
                 "event_id": transfer.get("id"), "task_id": None, "subject_horse_ids": [transfer.get("horse_id")],
                 "occurred_at": stamp, "created_at": stamp, "read_at": None}}, upsert=True, already_routed=True)
         return [u for u, _g in people]
