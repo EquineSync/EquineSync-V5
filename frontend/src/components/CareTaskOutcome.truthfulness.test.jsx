@@ -22,7 +22,7 @@ const card=t=><TaskCard task={t} horses={{horse:{name:'Juniper'}}} onComplete={m
 beforeEach(()=>{jest.clearAllMocks();sessionStorage.clear();mockTasks=[];mockGroups={due_now:[],completed_today:[]};api.get.mockImplementation(path=>Promise.resolve({data:path==='/tasks/today'?{groups:mockGroups,counts:{}}:path==='/horses'?[{id:'horse',name:'Juniper'}]:{horse_id:'horse',meals:[]}}));});
 test('all-skipped Feed tasks never count as completed or use all-complete summary success',async()=>{
  mockTasks=[task('one','skipped'),task('two','skipped')];render(<Feed/>);await screen.findAllByText('No current meals are recorded.');
- const summary=screen.getByTestId('feed-page').querySelector('.pill');expect(summary).toHaveTextContent('0 recorded complete · 2 not completed · 2 tasks');expect(summary).not.toHaveClass('text-equine-sage');expect(screen.queryByText('2 of 2 completed')).not.toBeInTheDocument();
+ const summary=screen.getByTestId('feed-page').querySelector('.pill');expect(summary).toHaveTextContent('0 recorded complete · 2 not completed · 2 tasks');expect(summary).not.toHaveClass('text-equine-sageInk');expect(screen.queryByText('2 of 2 completed')).not.toBeInTheDocument();
  expect(screen.getAllByText('Not completed')).toHaveLength(2);
 });
 test('Feed mixed known statuses keep separate totals and original task identity',async()=>{
@@ -56,8 +56,8 @@ test('Feed Skip keeps existing semantic handler and does not require completion 
 });
 
 test('empty Feed count remains factual zero and not an all-complete success',()=>{
- render(<Feed/>);const summary=screen.getByTestId('feed-page').querySelector('.pill');expect(summary).toHaveTextContent('0 recorded complete · 0 not completed · 0 tasks');expect(summary).not.toHaveClass('text-equine-sage');
+ render(<Feed/>);const summary=screen.getByTestId('feed-page').querySelector('.pill');expect(summary).toHaveTextContent('0 recorded complete · 0 not completed · 0 tasks');expect(summary).not.toHaveClass('text-equine-sageInk');
 });
 test('unknown status never inflates the completed or not-completed known counts',async()=>{
- mockTasks=[task('unknown','unknown')];render(<Feed/>);await screen.findByText('No current meals are recorded.');const summary=screen.getByTestId('feed-page').querySelector('.pill');expect(summary).toHaveTextContent('0 recorded complete · 0 not completed · 1 task');expect(summary).not.toHaveClass('text-equine-sage');
+ mockTasks=[task('unknown','unknown')];render(<Feed/>);await screen.findByText('No current meals are recorded.');const summary=screen.getByTestId('feed-page').querySelector('.pill');expect(summary).toHaveTextContent('0 recorded complete · 0 not completed · 1 task');expect(summary).not.toHaveClass('text-equine-sageInk');
 });

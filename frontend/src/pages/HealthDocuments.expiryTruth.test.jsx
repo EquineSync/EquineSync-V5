@@ -35,8 +35,8 @@ const refresh = () => fireEvent.click(screen.getByTestId("health-documents-refre
 const expectUnknown = element => {
   const view = within(element);
   const pill = view.getByText("Expiration unknown");
-  expect(pill).toHaveClass("pill", "bg-equine-soft", "text-equine-platinum/85");
-  expect(pill).not.toHaveClass("text-equine-sage");
+  expect(pill).toHaveClass("pill", "bg-equine-soft", "text-equine-inkMuted");
+  expect(pill).not.toHaveClass("text-equine-sageInk");
   expect(view.getByText("Expiration date unavailable")).toBeInTheDocument();
   expect(element).not.toHaveTextContent(/No expiration|NaN|\d+d left|expires today|expired/i);
 };
@@ -75,9 +75,9 @@ test.each([
 
 test.each([
   ["2026-10-18T12:00:00Z", "expired", "text-equine-clay"],
-  ["2026-10-20T12:00:00Z", "expires today", "text-equine-amber"],
-  ["2026-10-30T12:00:00Z", "10d left", "text-equine-amber"],
-  ["2026-11-29T12:00:00Z", "40d left", "text-equine-sage"],
+  ["2026-10-20T12:00:00Z", "expires today", "text-equine-amberInk"],
+  ["2026-10-30T12:00:00Z", "10d left", "text-equine-amberInk"],
+  ["2026-11-29T12:00:00Z", "40d left", "text-equine-sageInk"],
 ])("usable expiry %s preserves its countdown, tone and date formatting", async (expiresAt, label, tone) => {
   api.get.mockResolvedValueOnce(response(record("dated", { expires_at: expiresAt })));
   render(<HealthDocuments />);
@@ -93,7 +93,7 @@ test("date-only expiry keeps the existing UTC countdown and local calendar forma
   render(<HealthDocuments />);
   await screen.findByTestId("health-document-card-calendar");
   const view = within(card("calendar"));
-  expect(view.getByText("10d left")).toHaveClass("text-equine-amber");
+  expect(view.getByText("10d left")).toHaveClass("text-equine-amberInk");
   expect(view.getByText("Expires Oct 30, 2026")).toBeInTheDocument();
 });
 
@@ -134,7 +134,7 @@ test("failed refresh hides prior expiry and a later successful read shows the co
   expect(screen.queryByText("No documents tracked")).not.toBeInTheDocument();
   refresh();
   await act(async () => { recoveredRead.resolve(response(record("corrected", { expires_at: "2026-10-30T12:00:00Z" }))); });
-  expect(within(card("corrected")).getByText("10d left")).toHaveClass("text-equine-amber");
+  expect(within(card("corrected")).getByText("10d left")).toHaveClass("text-equine-amberInk");
   expect(within(card("corrected")).getByText(`Expires ${fmtDate("2026-10-30T12:00:00Z")}`)).toBeInTheDocument();
   expect(screen.queryByText("Expiration unknown")).not.toBeInTheDocument();
   expect(api.get).toHaveBeenCalledTimes(3);
@@ -148,7 +148,7 @@ test("mixed documents retain their own expiry through type and text filters with
   render(<HealthDocuments />);
   await screen.findByTestId("health-document-card-unknown");
   expectUnknown(card("unknown"));
-  expect(within(card("dated")).getByText("40d left")).toHaveClass("text-equine-sage");
+  expect(within(card("dated")).getByText("40d left")).toHaveClass("text-equine-sageInk");
   fireEvent.click(screen.getByTestId("health-documents-filter-vaccine"));
   expect(screen.queryByTestId("health-document-card-unknown")).not.toBeInTheDocument();
   expect(card("dated")).toBeInTheDocument();
@@ -157,6 +157,6 @@ test("mixed documents retain their own expiry through type and text filters with
   expectUnknown(card("unknown"));
   expect(screen.queryByTestId("health-document-card-dated")).not.toBeInTheDocument();
   fireEvent.change(screen.getByTestId("health-documents-search"), { target: { value: "" } });
-  expect(within(card("dated")).getByText("40d left")).toHaveClass("text-equine-sage");
+  expect(within(card("dated")).getByText("40d left")).toHaveClass("text-equine-sageInk");
   expect(api.get).toHaveBeenCalledTimes(1);
 });
