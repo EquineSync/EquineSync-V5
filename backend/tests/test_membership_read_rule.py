@@ -12,8 +12,8 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from fastapi import HTTPException
 
-from core import (barn_members, barn_staff_end, community_help_v2, facility_maintenance as fm, staff_offboarding,
-                  tack_loans, tack_setups)
+from core import (barn_members, barn_staff_end, community_help_v2, facility_maintenance as fm, horse_moves,
+                  staff_offboarding, tack_loans, tack_setups)
 from core.tenancy import PRIMARY_BARN_ID
 from test_community_help import BARN, MANAGER, RIDER, _capture_audit, _client, _enable_facility, _opt_in, _seeded_db
 
@@ -296,8 +296,8 @@ class TestOffboardingPerson:
         assert self.apply_reads([corrected("moved", "groom")], person("moved"), NEW) == "second_barn"
 
     def test_an_empty_barn_id_reads_the_account_id(self):
-        # The preview only: barn_staff_end._in_barn places a row with no barn_id by None, which misses "".
         assert self.found([row("blank", "", "groom", account_id=OLD)], person("blank")) == ("groom", "second_barn", True)
+        assert self.apply_reads([row("blank", "", "groom", account_id=OLD)], person("blank")) == "second_barn"
 
     def test_a_person_with_two_rows_is_shown_by_the_staff_row_apply_would_end_even_behind_another_role(self):
         behind = [row("two", OLD, "rider", _id=1), row("two", OLD, "groom", _id=2)]
@@ -313,6 +313,26 @@ class TestOffboardingPerson:
         assert self.found([row("mirror", OLD, "groom", source="users_mirror")], person("mirror")) == 404
         assert self.found([], person("old", None, "groom"), PRIMARY_BARN_ID) == ("groom", "home_barn", True)
         assert self.apply_reads([], person("old", None, "groom"), PRIMARY_BARN_ID) == "home_barn"
+
+
+@pytest.mark.usefixtures("_require_mongo")
+class TestEmptyBarnId:
+    """A row with barn_id "" is placed by its account_id wherever staff end and a horse move read rows."""
+
+    def test_another_manager_on_such_a_row_means_this_one_is_not_the_last(self):
+        async def seed(db, rows):
+            await db.users.insert_one(person("other"))
+            await db.account_memberships.insert_many(rows)
+            return await barn_staff_end._is_last_management(db, {"id": "leaving"}, OLD)
+        assert run(lambda db: seed(db, [row("other", "", "barn_manager", account_id=OLD)])) is False
+        assert run(lambda db: seed(db, [corrected("other", "barn_manager")])) is True
+
+    def test_a_staff_row_counts_as_working_there(self):
+        async def seed(db, rows):
+            await db.account_memberships.insert_many(rows)
+            return await horse_moves._is_staff_at(db, person("owner"), OLD)
+        assert run(lambda db: seed(db, [row("owner", "", "groom", account_id=OLD)])) is True
+        assert run(lambda db: seed(db, [corrected("owner", "groom")])) is False
 
 
 class TestPrograms:
