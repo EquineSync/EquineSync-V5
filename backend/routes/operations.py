@@ -1913,6 +1913,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     register_reply_routes(router, db, get_current_user)
     from core.ordinary_owner_messages import register_routes as register_ordinary_owner_routes
     register_ordinary_owner_routes(router, db, get_current_user)
+    from core.owner_conversations import register_routes as register_owner_conversation_routes
+    register_owner_conversation_routes(router, db, get_current_user)
     # FF-28-R011: sent-message corrections, dormant (COMMS_FEATURES=message_corrections).
     from core import message_corrections
     message_corrections.register_routes(router, db, get_current_user)
