@@ -725,6 +725,11 @@ async def _h_checkout_session_completed(db, event):
     stripe_subscription_id = session.get("subscription")
     plan_tier_code = normalize_plan_code(metadata.get("plan_tier_code"))
     billing_cycle = metadata.get("billing_cycle")
+    if metadata.get("dunning_fee_for") and (session.get("mode") or "") == "payment":
+        # #960: a Checkout carrying only the reinstatement fee, for a barn with a live plan.
+        from core.dunning import record_fee_checkout_completed
+        await record_fee_checkout_completed(db, metadata["dunning_fee_for"])
+        return barn_id, ("dunning_fee_checkout_completed", metadata["dunning_fee_for"])
     if not stripe_subscription_id and (session.get("mode") or "") == "payment":
         raise _NotSubscriptionEvent("one-time checkout; handled by its own endpoint")
     if not (barn_id and stripe_subscription_id and plan_tier_code):

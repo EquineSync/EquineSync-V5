@@ -774,13 +774,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             checkout_params["billing_address_collection"] = "required"
         # #960 (founder decision, 3 Nov): a barn re-subscribing while an old debt is ended owing pays the $50
         # reinstatement fee on this Checkout, as a one-time line (core.dunning.claim_checkout_fee).
-        from core.dunning import (FEE_CHECKOUT_EXPIRES_AFTER, CheckoutFeeOnNextInvoice, CheckoutFeeUnavailable,
-                                  attach_checkout_fee, claim_checkout_fee, release_checkout_fee)
+        from core.dunning import (FEE_CHECKOUT_EXPIRES_AFTER, CheckoutFeeUnavailable, attach_checkout_fee,
+                                  claim_checkout_fee, release_checkout_fee)
         try:
             fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
-        except CheckoutFeeOnNextInvoice:
-            raise HTTPException(409, "Your barn already has a subscription. The rest of your reinstatement fee will "
-                                     "be added to its next invoice, so there is nothing to buy here.")
         except CheckoutFeeUnavailable:
             raise HTTPException(503, "We couldn't prepare your checkout. Nothing was charged; please try again in a moment.")
         if fee_claim:
@@ -794,6 +791,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(503, "We couldn't prepare your checkout. Nothing was charged; please try again in a moment.")
             if tax_behavior in ("exclusive", "inclusive"):
                 line["price_data"]["tax_behavior"] = tax_behavior
+            if fee_claim["fee_only"]:
+                # The barn already has a live plan: the fee alone, on a Checkout of its own, never a second plan.
+                checkout_params["mode"] = "payment"
+                checkout_params["line_items"] = []
+                checkout_params["success_url"] = f"{normalized_origin}/billing/subscription"
+                del checkout_params["subscription_data"]
             checkout_params["line_items"].append(line)
             # The claim's token lets a recovery find this session if it is never attached.
             checkout_params["metadata"] = {**session_metadata, **fee_claim["metadata"],
@@ -824,6 +827,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "tier": tier,
             "billing_cycle": cycle,
             "trial_days": trial_days,
+            **({"fee_only": True} if fee_claim and fee_claim["fee_only"] else {}),
         }
 
     # ------------------------------------------------------------------
