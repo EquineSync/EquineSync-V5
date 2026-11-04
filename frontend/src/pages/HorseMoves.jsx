@@ -8,7 +8,7 @@ import { ArrowRightLeft, Search } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
-import { isKnownMinor } from "../lib/billingAccess";
+import { isMinorAccount } from "../lib/billingAccess";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
@@ -116,7 +116,7 @@ export default function HorseMoves() {
   };
 
   const ready = horseId && (kind === "facility" ? !!barn : !!trainerId);
-  const minor = isKnownMinor(useAuth()?.user);   // founder C103: a minor sees the moves and acts on none
+  const minor = isMinorAccount(useAuth()?.user);   // founder C103: a minor sees the moves and acts on none
   const waiting = moves.filter((m) => m.can_answer && !minor);
   const rest = moves.filter((m) => !m.can_answer || minor);
 

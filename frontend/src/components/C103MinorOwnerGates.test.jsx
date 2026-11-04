@@ -8,9 +8,12 @@ import { api } from "../lib/api";
 
 let mockUser = { id: "m", role: "horse_owner", minor_status: "minor_13_to_17" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
-jest.mock("../hooks/useCareEditor", () => () => ({ busy: false, pending: null, locked: false, disabled: false, execute: jest.fn(), error: null, read: (...args) => require("../lib/api").api.get(...args) }));
+// Stable between renders, as the real hooks are: these sit in effect dependencies, and a fresh object each render loops forever.
+const mockEditor = { busy: false, pending: null, locked: false, disabled: false, execute: jest.fn(), error: null, read: (...args) => require("../lib/api").api.get(...args) };
+const mockOperational = { capture: () => () => true, requestConfig: {} };
+jest.mock("../hooks/useCareEditor", () => () => mockEditor);
 jest.mock("./CareEditorStatus", () => () => null);
-jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => ({ capture: () => () => true, requestConfig: {} }) }));
+jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockOperational }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (value) => value }));
 
 const adult = { id: "a", role: "horse_owner", minor_status: "adult" };
@@ -52,8 +55,12 @@ test("C103: an adult owner keeps the sharing form", async () => {
   expect(screen.queryByTestId("horse-sharing-minor")).not.toBeInTheDocument();
 });
 
-test("C103: an adult whose age isn't recorded keeps the form, as the server does", async () => {
+test("C103: an explicit unknown age is refused, and an account with no age keeps the form, as the server does", async () => {
   mockUser = { ...adult, minor_status: "unknown" };
+  const { unmount } = render(<HorseSharingCard />);
+  expect(await screen.findByTestId("horse-sharing-minor")).toBeInTheDocument();
+  unmount();
+  mockUser = { id: "a", role: "rider" };
   render(<HorseSharingCard />);
   expect(await screen.findByRole("button", { name: /save sharing/i })).toBeInTheDocument();
 });

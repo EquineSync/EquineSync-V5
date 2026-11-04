@@ -158,11 +158,10 @@ MINOR_OWNER_MESSAGE = "A minor can't do this as an owner. Ask your guardian or t
 
 async def may_write_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     """The check for an owner's write: ``is_owner_of``, but never a known minor acting alone, or a minor owner's verified
-    guardian. Reads keep ``is_owner_of``: a minor may read. Who counts as a minor is ``_known_minor`` (founder C26), so an
-    adult whose age isn't recorded still acts."""
+    guardian. Reads keep ``is_owner_of``: a minor may read. Who is refused is ``known_minor``."""
     from core import care_item_instructions as cii
     barn_id = horse.get("barn_id") or ""
-    if is_owner_of(user, horse) and not await _known_minor(db, user["id"], barn_id):
+    if is_owner_of(user, horse) and not await known_minor(db, user["id"], barn_id):
         return True
     return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
 
@@ -237,7 +236,11 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
 
 
 async def known_minor(db, uid: str, barn_id: str) -> bool:
-    return await _known_minor(db, uid, barn_id)
+    """A known minor by any age record (founder C26), or an explicit unknown age, which fails closed as billing_access
+    does. An account with no age at all is an adult's legacy access, so it still acts."""
+    from core.billing_access import is_minor_account
+    account = await db.users.find_one({"id": uid}, {"_id": 0, "minor_status": 1, "birthdate": 1})
+    return is_minor_account(account) or await _known_minor(db, uid, barn_id)
 
 
 async def _known_minor(db, uid: str, barn_id: str) -> bool:

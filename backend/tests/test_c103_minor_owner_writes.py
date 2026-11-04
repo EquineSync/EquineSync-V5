@@ -23,6 +23,7 @@ def _seed(db, client):
     db.users.insert_many([_person("minor", minor_status="minor_13_to_17"), _person("little", minor_status="under_13"),
                           _person("adult", minor_status="adult"), _person("buyer", minor_status="adult"),
                           _person("minor_rider", "rider", minor_status="minor_13_to_17"), _person("no_age", "rider"),
+                          _person("said_unknown", "horse_owner", minor_status="unknown"),
                           _person("manager", "barn_manager", minor_status="adult"), _person("guardian", "parent", minor_status="adult"),
                           _person("stranger", "parent", minor_status="adult")])
     db.student_profiles.insert_one({"id": "stu_minor", "barn_id": BARN, "full_name": "Minor", "birthdate": "2011-05-01", "minor_status": "minor_13_17",
@@ -34,6 +35,7 @@ def _seed(db, client):
                            {"id": "h_rider", "barn_id": BARN, "name": "Rider's", "status": "active", "owner_id": "minor_rider"},
                            {"id": "h_adult", "barn_id": BARN, "name": "Adult's", "status": "active", "owner_id": "adult"},
                            {"id": "h_no_age", "barn_id": BARN, "name": "No age", "status": "active", "owner_id": "no_age"},
+                           {"id": "h_unknown", "barn_id": BARN, "name": "Unknown", "status": "active", "owner_id": "said_unknown"},
                            {"id": "h_both", "barn_id": BARN, "name": "Both", "status": "active", "owner_id": "adult", "secondary_owner_ids": ["minor"]}])
 
 
@@ -190,7 +192,7 @@ def test_a_minor_leasing_a_horse_keeps_their_requests(client, isolated_app_datab
 
 
 def test_an_adult_owner_and_a_rider_with_no_age_keep_their_writes(client, isolated_app_database):
-    """Founder C26, known minors only: closing these for an unknown age would lock real adult owners out."""
+    """Founder C26: no age at all is an adult's legacy access; closing these would lock real adult owners out."""
     db = isolated_app_database
     _seed(db, client)
     assert _ask(client, "adult", "horse_owner", "h_adult").status_code == 200
@@ -299,3 +301,11 @@ def test_a_link_to_someone_of_unknown_age_shows_no_horse_in_the_sharing_list(cli
     db.guardian_links.insert_one({**db.guardian_links.find_one({"student_profile_id": "stu_minor"}, {"_id": 0}), "id": "link_no_age", "student_profile_id": "stu_no_age"})
     listed = client.get("/api/horses/member-sharing", headers=_headers("guardian", "parent")).json()
     assert "h_no_age" not in [h["horse_id"] for h in listed]
+
+
+def test_an_explicit_unknown_age_is_refused_as_on_documents(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert client.patch("/api/horses/h_unknown", headers=_headers("said_unknown"), json={"allergies": "x"}).status_code == 403
+    assert _transfer(client, "said_unknown", "h_unknown").status_code == 403
+    assert _ask(client, "said_unknown", "horse_owner", "h_unknown").status_code == 403
