@@ -23,7 +23,7 @@ reaches a rider here: the trainer
 edits and confirms each item, which saves it through core/practice_assignments.add_item (who may author, contact
 restrictions, once-only) with a reference to the draft and the item in it, checked by ``draft_reference``. The saved
 item keeps that item's citations, so it can be traced later (lead, 4 Nov 2026); staff see them. Riders see only the
-confirmed text and a small note that it was drafted with AI and confirmed by their trainer.
+confirmed text and the small note in core/practice_assignments.AI_NOTE.
 """
 from __future__ import annotations
 

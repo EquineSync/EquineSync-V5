@@ -47,6 +47,7 @@ test("only what the trainer picks is asked for and sent", async () => {
 test("nothing is saved until the trainer confirms, and what they confirm is their edited text", async () => {
   await open();
   await draftItems();
+  expect(screen.getByTestId("practice-draft-review")).toHaveTextContent("with a small note: “AI assisted. Trainer confirmed.”");
   expect(saves()).toHaveLength(0);
   fireEvent.change(screen.getByTestId("practice-draft-text-0"), { target: { value: "Practise two-point for a full lap." } });
   fireEvent.click(screen.getByTestId("practice-draft-keep-1"));
