@@ -406,6 +406,7 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
 
 
 CHECKOUT_RETRY = "We couldn't prepare your checkout. Nothing was charged; please try again in a moment."
+PLAN_STILL_SETTING_UP = "Your new subscription is still being set up. Nothing was charged; please try again in a few minutes."
 
 
 def _automatic_tax_params(is_live_session: bool) -> dict:
@@ -856,7 +857,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # #960 (founder decision, 3 Nov): a barn re-subscribing while an old debt is ended owing pays the $50
         # reinstatement fee on this Checkout, as a one-time line (core.dunning.claim_checkout_fee).
         from core.dunning import (FEE_CHECKOUT_EXPIRES_AFTER, CheckoutFeeUnavailable, claim_checkout_fee, debt_refusal,
-                                  release_checkout_fee)
+                                  release_checkout_fee, unseen_stripe_plan)
         try:
             fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
         except CheckoutFeeUnavailable:
@@ -876,6 +877,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if debt and debt["live_plan"]:
                 # A plan is live and the old debt stands: nothing here may sell a second plan.
                 raise HTTPException(409, debt_refusal(debt))
+        # What our rows can't show: a plan paid for whose webhook never landed. Unreadable counts as there.
+        try:
+            plan_unseen = await unseen_stripe_plan(db, barn["id"], customer_id, client=client)
+        except Exception:
+            logger.exception("subscriptions.checkout could not read the customer's plans")
+            plan_unseen = True
+        if plan_unseen:
+            if fee_claim:
+                await release_checkout_fee(db, fee_claim, client=client)
+            raise HTTPException(503, PLAN_STILL_SETTING_UP)
         if fee_claim:
             await _tax_fee_line_like(db, client, fee_claim, price_id)
             checkout_params["line_items"].append(fee_claim["line_item"])
@@ -997,8 +1008,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         extra = {}
         debt = await barn_debt(db, barn["id"])
         if debt and await billing_workspace.may_bill_barn(db, user, barn.get("id")):
-            extra["debt"] = {"fee_cents": debt["fee_cents"], "balance_cents": debt["balance_cents"],
-                             "invoice_urls": debt["invoice_urls"], "fee_only": debt["live_plan"]}
+            extra["debt"] = {"fee_cents": debt["fee_cents"], "fee_next_cents": debt["fee_next_cents"],
+                             "balance_cents": debt["balance_cents"], "invoice_urls": debt["invoice_urls"],
+                             "fee_only": debt["live_plan"]}
         sub_id = barn.get("subscription_id")
         if not sub_id:
             return {"barn_id": barn["id"], "subscription": None, **extra}

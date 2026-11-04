@@ -739,6 +739,8 @@ async def _h_checkout_session_completed(db, event):
                  "$setOnInsert": {"id": pi_id, "stripe_payment_intent_id": pi_id, "created_at": _now_iso()}},
                 upsert=True,
             )
+            await _record_fee_paid(db, pi_id, barn_id, metadata["dunning_fee_for"], session.get("amount_total"),
+                                   event.get("created"), stripe_checkout_session_id=session.get("id"))
         await record_fee_checkout_completed(db, metadata["dunning_fee_for"])
         return barn_id, ("dunning_fee_checkout_completed", metadata["dunning_fee_for"])
     if not stripe_subscription_id and (session.get("mode") or "") == "payment":
@@ -1388,6 +1390,16 @@ async def _subscription_account_for_payment(db, payment_intent_id: Optional[str]
     return None
 
 
+async def _record_fee_paid(db, pi_id: Optional[str], barn_id: Optional[str], fee_for: str, amount: Optional[int],
+                           created: Optional[int], **refs) -> None:
+    """A fee-only payment's fact, once under its payment intent. Called on the session, and again from its refund
+    or chargeback in case that webhook was lost, so a reversal always has a payment to reverse."""
+    if pi_id and barn_id and amount:
+        await ledger.record(db, key=f"stripe:fee_paid:{pi_id}", account_id=barn_id, source=ledger.SOURCE_STRIPE,
+                            kind=ledger.KIND_FEE_PAID, at=_ts_to_iso(created), amount_cents=amount,
+                            refs={"stripe_payment_intent_id": pi_id, "dunning_fee_for": fee_for, **refs})
+
+
 async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optional[dict]) -> Tuple[Optional[str], Optional[str]]:
     """The (barn, ended subscription) a fee-only Checkout's payment belongs to, or (None, None) for any other
     charge. #960: it has no invoice to tie it back. Our payment row says so, else a charge's own metadata, which
@@ -1437,6 +1449,8 @@ async def _h_charge_refunded(db, event):
         barn_id, fee_for = await _reinstatement_fee_payment(db, pi_id, obj.get("metadata") or {})
     if not barn_id:
         raise _NotSubscriptionEvent("refund of a charge that did not pay a subscription")
+    if fee_for:
+        await _record_fee_paid(db, pi_id, barn_id, fee_for, obj.get("amount"), obj.get("created"))
     refunded = obj.get("amount_refunded") or 0
     await ledger.record(db, key=f"stripe:refund:{obj.get('id')}:{refunded}", account_id=barn_id,
                         source=ledger.SOURCE_STRIPE, kind=ledger.KIND_REFUNDED, at=_ts_to_iso(event.get("created")),
@@ -1463,6 +1477,8 @@ async def _h_charge_dispute(db, event):
         if chargeback_intake.enabled() and obj.get("object") == "dispute":
             return await chargeback_intake.handle(db, event)
         raise _NotSubscriptionEvent("dispute on a charge that did not pay a subscription")
+    if fee_for:
+        await _record_fee_paid(db, pi_id, barn_id, fee_for, obj.get("amount"), obj.get("created"))
     closed = (event.get("type") or "").endswith(".closed")
     kind = ledger.KIND_DISPUTE_CLOSED if closed else ledger.KIND_DISPUTED
     await ledger.record(db, key=f"stripe:dispute:{obj.get('id')}:{'closed' if closed else 'created'}", account_id=barn_id,

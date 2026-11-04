@@ -345,6 +345,7 @@ function SubscriptionBillingWorkspace() {
 
       <SubscriptionDebtCard
         debt={debt}
+        loaded={Boolean(me)}
         nativeShell={nativeShell}
         busy={busyAction === "reinstatement-fee"}
         returnedFromPayment={params.get("reinstatement") === "paid"}

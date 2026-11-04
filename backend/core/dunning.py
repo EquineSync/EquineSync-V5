@@ -437,13 +437,14 @@ async def _claim_fee(db, sub: Dict[str, Any], client, *, recovered: bool = False
         if session.get("status") == "complete":
             charged = await asyncio.to_thread(_checkout_fee_charged, client, previous)
             if charged >= owed:
+                if await _plan_not_yet_processed(db, session):
+                    # Paid, but its plan's webhook has not landed: a checkout now would sell a second plan. The
+                    # row stays as it is, so a second click lands here too.
+                    raise CheckoutFeeUnavailable(subscription_id)
                 # Stripe says it is paid, so it is recorded here too: a webhook that is late or lost cannot
                 # leave a fee-only session (which has no subscription to look for) reading as unpaid.
                 await db.subscriptions.update_one({"stripe_subscription_id": subscription_id, "dunning_fee_paid_at": {"$in": [None]}},
                                                   {"$set": {"dunning_fee_paid_at": datetime.now(timezone.utc).isoformat()}})
-                if await _plan_not_yet_processed(db, session):
-                    # Paid, but its plan's webhook has not landed: a checkout now would sell a second plan.
-                    raise CheckoutFeeUnavailable(subscription_id)
                 return None  # paid in full on that session
             # It did not charge the fee in full ($0, a coupon): the rest is owed, on this checkout.
             owed -= charged
@@ -524,21 +525,41 @@ async def _barn_has_live_plan(db, sub: Dict[str, Any]) -> bool:
     return False
 
 
-async def _fee_left(row: Dict[str, Any]) -> int:
-    """What is left of a row's fee, so what the page shows is what a Checkout will charge: a completed session
-    has taken its part, webhook or not. If Stripe can't say, the amount on record stands: the claim, not this,
-    decides what is charged."""
+def _read_fee_standing(client, row: Dict[str, Any]) -> Dict[str, Any]:
     owed = _fee_owed(row)
     session_id = row.get("dunning_fee_checkout_session_id")
-    if not session_id or session_id.startswith(_FEE_CLAIMING):
-        return owed
+    if session_id:
+        return {"left": max(owed - _checkout_fee_charged(client, session_id), 0), "invoice": None}
+    try:
+        item = _as_dict(client.v1.invoice_items.retrieve(row["dunning_fee_invoice_item_id"]))
+    except Exception as error:
+        if getattr(error, "code", None) == "resource_missing":
+            return {"left": 0, "invoice": None}  # forgiven
+        raise
+    invoice_id = item.get("invoice")
+    invoice_id = invoice_id.get("id") if isinstance(invoice_id, dict) else invoice_id
+    if item.get("deleted"):
+        return {"left": 0, "invoice": None}
+    if not invoice_id:
+        return {"left": owed, "invoice": None}
+    return {"left": 0, "invoice": _as_dict(client.v1.invoices.retrieve(invoice_id))}
+
+
+async def _fee_standing(row: Dict[str, Any]) -> Dict[str, Any]:
+    """What a Checkout would charge for a row's fee, so what the page shows is what is charged: a claim holds what
+    it was to charge, a completed session has taken its part, webhook or not, and a billed item is nothing here
+    because its invoice carries it (``invoice``, to be paid there). If Stripe can't say, the amount on record
+    stands: the claim, not this, decides what is charged."""
+    session_id = row.get("dunning_fee_checkout_session_id")
+    if session_id and session_id.startswith(_FEE_CLAIMING):
+        return {"left": row.get("dunning_fee_claim_owed") or _fee_owed(row), "invoice": None}
     try:
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        return max(owed - await asyncio.to_thread(_checkout_fee_charged, client, session_id), 0)
+        return await asyncio.to_thread(_read_fee_standing, client, row)
     except Exception as error:
-        logger.warning("dunning: the fee session of subscription %s could not be read (%s)",
+        logger.warning("dunning: the fee of subscription %s could not be read (%s)",
                        row.get("stripe_subscription_id"), type(error).__name__)
-        return owed
+        return {"left": _fee_owed(row), "invoice": None}
 
 
 async def barn_debt(db, barn_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -555,12 +576,48 @@ async def barn_debt(db, barn_id: Optional[str]) -> Optional[Dict[str, Any]]:
     invoices = await db.subscription_invoices.find(
         {"subscription_id": {"$in": sorted(row["stripe_subscription_id"] for row in rows)},
          "status": {"$in": sorted(_OWED_INVOICE_STATUSES)}},
-        {"_id": 0, "amount_cents": 1, "hosted_invoice_url": 1}).to_list(length=50)
-    return {"fee_cents": sum([await _fee_left(row) for row in rows if not row.get("dunning_fee_paid_at")
-                              and (row.get("dunning_fee_invoice_item_id") or row.get("dunning_fee_checkout_session_id"))]),
-            "balance_cents": sum(invoice.get("amount_cents") or 0 for invoice in invoices),
-            "invoice_urls": [invoice["hosted_invoice_url"] for invoice in invoices if invoice.get("hosted_invoice_url")],
+        {"_id": 0, "stripe_invoice_id": 1, "amount_cents": 1, "hosted_invoice_url": 1}).to_list(length=50)
+    standings = [await _fee_standing(row) for row in rows if not row.get("dunning_fee_paid_at")
+                 and (row.get("dunning_fee_invoice_item_id") or row.get("dunning_fee_checkout_session_id"))]
+    balance = sum(invoice.get("amount_cents") or 0 for invoice in invoices)
+    urls = [invoice["hosted_invoice_url"] for invoice in invoices if invoice.get("hosted_invoice_url")]
+    # A fee billed on an invoice is owed on that invoice, once: it may be the ended plan's, already counted, or
+    # the live plan's renewal, which nothing above sees and which the barn needs a way to pay.
+    seen = {invoice.get("stripe_invoice_id") for invoice in invoices}
+    for standing in standings:
+        invoice = standing["invoice"]
+        if invoice and invoice.get("id") not in seen and (invoice.get("status") or "").lower() in _OWED_INVOICE_STATUSES:
+            seen.add(invoice.get("id"))
+            balance += invoice.get("amount_remaining") or 0
+            if invoice.get("hosted_invoice_url"):
+                urls.append(invoice["hosted_invoice_url"])
+    left = [standing["left"] for standing in standings]
+    return {"fee_cents": sum(left), "fee_next_cents": next((cents for cents in left if cents), 0),
+            "balance_cents": balance, "invoice_urls": urls,
             "live_plan": any([await _barn_has_live_plan(db, row) for row in rows])}
+
+
+async def unseen_stripe_plan(db, barn_id: str, customer_id: Optional[str], *, client) -> bool:
+    """Whether Stripe has a live plan on this customer that our rows don't: a barn that had a debt may have paid
+    for one whose webhook never landed, and once the tick has settled that debt nothing else here can show the
+    plan, so a checkout would sell a second one. Only for a barn that had a debt, so no other checkout pays
+    for the read. A failed read raises: the caller refuses rather than guess."""
+    rows = await db.subscriptions.find({"barn_id": barn_id}, {"_id": 0, "dunning_ended_owing": 1, "dunning_settled_at": 1}
+                                       ).to_list(length=50)
+    if not customer_id or not any(row.get("dunning_ended_owing") or row.get("dunning_settled_at") for row in rows):
+        return False
+    live = await asyncio.to_thread(_live_plan_ids, client, customer_id)
+    for plan_id in live:
+        if await db.subscriptions.find_one({"stripe_subscription_id": plan_id}, {"_id": 1}) is None:
+            return True
+    return False
+
+
+def _live_plan_ids(client, customer_id: str) -> list:
+    page = client.v1.subscriptions.list(params={"customer": customer_id, "status": "all", "limit": 100})
+    statuses = _RECOVERED_STATUSES | _DELINQUENT_STATUSES | {"unpaid"}
+    plans = [_as_dict(plan) for plan in page.auto_paging_iter()]
+    return [plan["id"] for plan in plans if (plan.get("status") or "").lower() in statuses]
 
 
 def debt_refusal(debt: Dict[str, Any]) -> str:

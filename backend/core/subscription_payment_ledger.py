@@ -7,8 +7,9 @@ cancellation" (founder row B19, 27 Oct 2026) had nothing to read. Each fact is
 recorded once under a stable key, so a webhook replay or a resync records
 nothing new:
 
-- Stripe: ``invoice.paid`` with money collected is ``paid``;
-  ``charge.refunded`` is ``refunded``; ``charge.dispute.created`` is
+- Stripe: ``invoice.paid`` with money collected is ``paid``; a reinstatement
+  fee paid on a Checkout of its own is ``fee_paid`` (a fee is not membership,
+  so ``retained_payment`` reads past it); ``charge.refunded`` is ``refunded``; ``charge.dispute.created`` is
   ``disputed`` and ``charge.dispute.closed`` is ``dispute_closed``; a
   cancellation (scheduled or immediate) is ``canceled``.
 - Store (RevenueCat): a purchase or renewal outside a trial is ``paid``; a
@@ -28,6 +29,7 @@ COLLECTION = 'subscription_payment_ledger'
 SOURCE_STRIPE = 'stripe'
 SOURCE_STORE = 'store'
 KIND_PAID = 'paid'
+KIND_FEE_PAID = 'fee_paid'
 KIND_REFUNDED = 'refunded'
 KIND_DISPUTED = 'disputed'
 KIND_DISPUTE_CLOSED = 'dispute_closed'

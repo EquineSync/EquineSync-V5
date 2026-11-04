@@ -5,6 +5,7 @@ are unchanged. Behind FINANCE_FEATURES=nonpayment_read_only; with it off, dunnin
 import asyncio
 
 import pytest
+from pymongo.errors import DuplicateKeyError
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
@@ -35,7 +36,7 @@ class _Stripe:
         self.lose_delete_response, self.keys = False, {}
         self.lose_create_response, self.unreadable_after_delete = False, False
         self.fail_list, self.poisoned, self.fail_lines, self.blind_after_create = False, set(), False, False
-        self.in_flight = set()
+        self.in_flight, self.plan_facts = set(), []
         self.v1 = self
         stripe = self
 
@@ -133,6 +134,7 @@ class _Stripe:
 
         self.invoices, self.invoice_items = Invoices(), Items()
         self.prices = type("Prices", (), {"retrieve": lambda _, price_id: {"id": price_id, "tax_behavior": "exclusive"}})()
+        self.subscriptions = type("Subscriptions", (), {"list": lambda _, params: stripe._plans(params)})()
         sessions = Sessions()
         sessions.line_items = type("LineItems", (), {"list": lambda _, sid, params=None: sessions.line_items_list(sid, params)})()
         self.checkout = type("Checkout", (), {"sessions": sessions})()
@@ -140,6 +142,12 @@ class _Stripe:
     def _read(self):
         if self.unreadable:
             raise ConnectionError("Stripe unreachable")
+
+    def _plans(self, params):
+        self._read()
+        assert params["status"] == "all"  # the default leaves out past_due and unpaid
+        self.calls.append({"kind": "list_plans", "customer": params["customer"]})
+        return _Listing([dict(p) for p in self.plan_facts])
 
     def _page(self, subscription_id, after):
         self._read()
@@ -2000,22 +2008,45 @@ def _point_at_a_store_plan(db):
     db.barns.rows[0]["subscription_id"] = "store_1"
 
 
+def _billed_on_invoice(db, fee, subscription_id, invoice_id, amount=6000):
+    """A renewal or a later invoice pulled the pending fee item in, and the invoice stands open."""
+    _invoice(db, subscription_id, invoice_id)
+    url = f"https://invoice.invalid/{invoice_id}"
+    _stripe().invoice_facts[invoice_id].update(amount_remaining=amount, hosted_invoice_url=url)
+    db.subscription_invoices.rows[-1].update(amount_cents=amount, hosted_invoice_url=url)
+    _stripe().item_facts[fee]["invoice"] = invoice_id
+
+
 def _pay_as_the_page_does(client, db, name):
-    """The old balance is paid on its invoice; then the control the page shows for this debt, and the session it
-    opens paid in full. What the page shows has to be what the session charges."""
-    _paid(db, "sub_dunning_1")
+    """What a barn does on the page until nothing is left. Open invoices are paid on their links, and each needs
+    one; then the control shown for the fee, whose session is paid in full. What the page shows has to be what
+    each session charges. A plan bought along the way goes live before the next payment."""
     debt = client.get("/api/subscriptions/me").json()["debt"]
-    made = len(_sessions_made())
-    if debt["fee_only"]:
-        response = client.post(FEE_ROUTE, json={"origin_url": ORIGIN})
-    else:
-        response = _plan_checkout(client)
-    assert response.status_code == 200, (name, response.text)
-    params = _sessions_made()[made]
-    charged = params["line_items"][-1]["price_data"]["unit_amount"]
-    assert charged == debt["fee_cents"], name
-    _session(response.json()["session_id"], "complete", "paid", fee_subtotal=charged, fee_charged=charged)
-    return params
+    assert debt["invoice_urls"] or not debt["balance_cents"], name
+    for row in [row for row in db.subscription_invoices.rows if row.get("status") == "open"]:
+        _paid(db, row["subscription_id"], invoice=row["stripe_invoice_id"])
+    sessions = []
+    while True:
+        debt = client.get("/api/subscriptions/me").json().get("debt")
+        if not debt or not debt["fee_cents"]:
+            return sessions
+        made = len(_sessions_made())
+        if debt["fee_only"]:
+            response = client.post(FEE_ROUTE, json={"origin_url": ORIGIN})
+        else:
+            response = _plan_checkout(client)
+        assert response.status_code == 200, (name, response.text)
+        params = _sessions_made()[made]
+        charged = params["line_items"][-1]["price_data"]["unit_amount"]
+        assert charged == debt["fee_next_cents"], name
+        _session(response.json()["session_id"], "complete", "paid", fee_subtotal=charged, fee_charged=charged)
+        sessions.append(params)
+        if params["mode"] == "payment":
+            asyncio.run(dunning.record_fee_checkout_completed(db, params["metadata"]["dunning_fee_for"]))
+        else:
+            asyncio.run(dunning.run_dunning_tick(db))
+            if not any(row.get("stripe_subscription_id") == "sub_new" for row in db.subscriptions.rows):
+                _resubscribe(db)
 
 
 def test_every_state_a_barn_can_reach_ends_with_the_debt_settled(monkeypatch):
@@ -2060,18 +2091,45 @@ def test_every_state_a_barn_can_reach_ends_with_the_debt_settled(monkeypatch):
     def store_row(db, fee):
         _point_at_a_store_plan(db)
 
+    def abandoned_undercharged_claim(db, fee):
+        asyncio.run(dunning.attach_checkout_fee(db, _claim(db), "cs_1"))
+        _session("cs_1", "complete", "paid", fee_charged=2500, subscription="sub_new")
+        _resubscribe(db)
+        _claim(db)
+        _abandon(db)
+
+    def billed_with_no_plan(db, fee):
+        _billed_on_invoice(db, fee, "sub_dunning_1", "in_with_fee")
+
+    def billed_on_the_live_plans_invoice(db, fee):
+        _resubscribe(db)
+        _billed_on_invoice(db, fee, "sub_new", "in_renewal")
+
+    def _second_debt(db):
+        item = _stripe().invoice_items.create({"customer": "cus_dunning_1", "amount": 5000})["id"]
+        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_second", status="canceled", dunning_ended_owing=True,
+                                              dunning_stage=dunning.STAGE_RESTRICTED, dunning_fee_invoice_item_id=item))
+
+    def two_debts(db, fee):
+        _second_debt(db)
+
+    def two_debts_with_a_plan(db, fee):
+        _resubscribe(db)
+        _second_debt(db)
+
     states = (pending, live_plan, expired, abandoned_open_session, undercharged_with_plan, undercharged_plan_ended,
-              free_session_with_plan, abandoned_claim, free_row, store_row)
+              free_session_with_plan, abandoned_claim, abandoned_undercharged_claim, free_row, store_row,
+              billed_with_no_plan, billed_on_the_live_plans_invoice, two_debts, two_debts_with_a_plan)
     for state in states:
         db, fee = _owing_with_pending_fee(monkeypatch)
         state(db, fee)
         client = _on_the_routes(monkeypatch, db)
-        params = _pay_as_the_page_does(client, db, state.__name__)
-        if params["mode"] == "payment":
-            asyncio.run(dunning.record_fee_checkout_completed(db, "sub_dunning_1"))
-        else:
-            asyncio.run(dunning.run_dunning_tick(db))
+        sessions = _pay_as_the_page_does(client, db, state.__name__)
+        assert len(sessions) == (2 if state in (two_debts, two_debts_with_a_plan) else
+                                 0 if state in (billed_with_no_plan, billed_on_the_live_plans_invoice) else 1), state.__name__
+        asyncio.run(dunning.run_dunning_tick(db))
         assert db.subscriptions.rows[0]["dunning_stage"] == dunning.STAGE_NONE, state.__name__
+        assert not any(row.get("dunning_ended_owing") for row in db.subscriptions.rows), state.__name__
         assert db.barns.rows[0]["dunning_restricted"] is False, state.__name__
         assert "debt" not in client.get("/api/subscriptions/me").json(), state.__name__
 
@@ -2134,6 +2192,7 @@ def _route_fake(calls, *, fail_delete=False, fail_create=False, crash_create=Fal
                 "create": lambda _, params, options=None: outer._restore(params),
                 "list": lambda _, params: _Listing([])})()
             self.prices = type("Prices", (), {"retrieve": lambda _, price_id: {"id": price_id, "tax_behavior": "exclusive"}})()
+            self.subscriptions = type("Subscriptions", (), {"list": lambda _, params: _Listing([])})()
 
         def expire(self, session_id):
             self.calls.append({"kind": "expire_session", "session": session_id})
@@ -2428,7 +2487,8 @@ def test_a_debt_and_a_live_plan_refuse_a_second_plan_and_say_what_is_owed(monkey
                                          "Pay it on this page before changing your plan.")
     assert _sessions_made() == []
     debt = client.get("/api/subscriptions/me").json()["debt"]
-    assert debt == {"fee_cents": 0, "balance_cents": 12000, "invoice_urls": ["https://invoice.invalid/1"], "fee_only": True}
+    assert debt == {"fee_cents": 0, "fee_next_cents": 0, "balance_cents": 12000,
+                    "invoice_urls": ["https://invoice.invalid/1"], "fee_only": True}
 
 
 def test_with_no_live_plan_a_paid_fee_and_an_open_invoice_may_still_buy_a_plan(monkeypatch):
@@ -2634,8 +2694,8 @@ def test_a_conflict_that_turns_out_not_to_be_fee_only_sells_no_plan(monkeypatch)
 
 
 def test_a_subscription_session_carrying_the_fee_is_not_a_fee_only_session(monkeypatch):
-    """The handler's guard is both halves: a subscription-mode session with this metadata provisions its plan
-    and its fee is decided on the first invoice."""
+    """The handler's guard is both halves: a subscription-mode session with this metadata and a real subscription
+    provisions its plan, and its fee is decided on the first invoice."""
     from routes import subscriptions_webhook_handlers as handlers
 
     monkeypatch.setenv("FINANCE_FEATURES", "")
@@ -2647,11 +2707,17 @@ def test_a_subscription_session_carrying_the_fee_is_not_a_fee_only_session(monke
 
     monkeypatch.setattr(dunning, "record_fee_checkout_completed", recording)
     db = _event_db()
+    metadata = {"barn_id": "barn-dunning-1", "dunning_fee_for": "sub_dunning_1", "owner_user_id": "owner-1",
+                "plan_tier_code": "starter_barn", "billing_cycle": "monthly"}
+    monkeypatch.setattr(handlers, "_retrieve_stripe_subscription", lambda subscription_id: {
+        "id": subscription_id, "status": "active", "customer": "cus_dunning_1", "metadata": metadata,
+        "items": {"data": [{"price": {"id": "price_test_starter_monthly"}}]}})
     session = {"id": "cs_plan", "object": "checkout.session", "mode": "subscription", "status": "complete",
-               "subscription": None, "metadata": {"barn_id": "barn-dunning-1", "dunning_fee_for": "sub_dunning_1"}}
+               "subscription": "sub_new", "customer": "cus_dunning_1", "metadata": metadata}
     _process(db, handlers.process_event, ("evt_plan_session", "checkout.session.completed", session))
     assert called == []
-    session = {**session, "id": "cs_fee", "mode": "payment"}
+    assert any(row.get("stripe_subscription_id") == "sub_new" for row in db.subscriptions.rows)
+    session = {"id": "cs_fee", "object": "checkout.session", "mode": "payment", "status": "complete", "metadata": metadata}
     _process(db, handlers.process_event, ("evt_fee_session", "checkout.session.completed", session))
     assert called == ["sub_dunning_1"]
 
@@ -2664,11 +2730,19 @@ def _fee_event_db(monkeypatch):
     db = _event_db()
     db.subscriptions.rows[0].update(status="canceled", dunning_ended_owing=True, dunning_fee_checkout_session_id="cs_fee")
     _session("cs_fee", "complete", "paid")
+    ledger, insert = db.subscription_payment_ledger, db.subscription_payment_ledger.insert_one
+
+    async def unique_id(doc):  # the ledger's replay safety is Mongo's unique _id, which the fake doesn't have
+        if any(row["_id"] == doc["_id"] for row in ledger.rows):
+            raise DuplicateKeyError("duplicate key")
+        await insert(doc)
+
+    ledger.insert_one = unique_id
     return db, process_event
 
 
 FEE_SESSION = {"id": "cs_fee", "object": "checkout.session", "mode": "payment", "status": "complete", "payment_intent": "pi_fee",
-               "amount_total": 5000, "currency": "usd", "metadata": {"barn_id": "barn-dunning-1", "dunning_fee_for": "sub_dunning_1"}}
+               "payment_status": "paid", "amount_total": 5000, "currency": "usd", "metadata": {"barn_id": "barn-dunning-1", "dunning_fee_for": "sub_dunning_1"}}
 FEE_METADATA = {"barn_id": "barn-dunning-1", "dunning_fee_for": "sub_dunning_1"}
 
 
@@ -2843,3 +2917,285 @@ def test_a_lost_race_never_deletes_an_item_already_billed(monkeypatch):
     with pytest.raises(dunning.CheckoutFeeUnavailable):
         _claim(db)
     assert item in _stripe().item_facts
+
+
+# ---------------------------------------------------------------------------
+# Round 11
+# ---------------------------------------------------------------------------
+
+def _paid_session_with_an_unseen_plan(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    asyncio.run(dunning.attach_checkout_fee(db, _claim(db), "cs_1"))
+    _session("cs_1", "complete", "paid", subscription="sub_unseen")
+    return db
+
+
+def test_a_second_click_still_waits_for_the_plans_webhook(monkeypatch):
+    """#960 round 11 (High, a regression): the fee was stamped before the check, so the row left the claim's
+    filter: the first click was refused and the second sold another plan."""
+    db = _paid_session_with_an_unseen_plan(monkeypatch)
+    for _ in range(2):
+        with pytest.raises(dunning.CheckoutFeeUnavailable):
+            _claim(db)
+    assert not db.subscriptions.rows[0].get("dunning_fee_paid_at")
+
+
+def test_a_second_click_through_the_route_sells_no_plan(monkeypatch):
+    db = _paid_session_with_an_unseen_plan(monkeypatch)
+    client = _on_the_routes(monkeypatch, db)
+    assert [_plan_checkout(client).status_code for _ in range(2)] == [503, 503]
+    assert _sessions_made() == []
+
+
+def _settled_with_a_plan_our_rows_cant_show(monkeypatch):
+    """The plan's webhook was lost and the tick has settled the debt, so no row says anything is wrong."""
+    db = _paid_session_with_an_unseen_plan(monkeypatch)
+    _paid(db, "sub_dunning_1")
+    asyncio.run(dunning.run_dunning_tick(db))
+    assert db.subscriptions.rows[0]["dunning_ended_owing"] is False
+    _stripe().plan_facts.append({"id": "sub_unseen", "status": "active"})
+    return db
+
+
+def test_a_plan_only_stripe_can_see_refuses_another(monkeypatch):
+    """#960 round 11: the same harm once the debt is settled. Stripe is asked before selling a plan."""
+    client = _on_the_routes(monkeypatch, _settled_with_a_plan_our_rows_cant_show(monkeypatch))
+    response = _plan_checkout(client)
+    assert response.status_code == 503 and "still being set up" in response.json()["detail"]
+    assert _sessions_made() == []
+
+
+def test_past_due_and_unpaid_plans_count_as_live_at_stripe(monkeypatch):
+    for status in ("past_due", "unpaid", "trialing"):
+        db = _settled_with_a_plan_our_rows_cant_show(monkeypatch)
+        _stripe().plan_facts[0]["status"] = status
+        assert _plan_checkout(_on_the_routes(monkeypatch, db)).status_code == 503, status
+
+
+def test_an_ended_plan_at_stripe_is_no_obstacle(monkeypatch):
+    db = _settled_with_a_plan_our_rows_cant_show(monkeypatch)
+    _stripe().plan_facts[0]["status"] = "canceled"
+    assert _plan_checkout(_on_the_routes(monkeypatch, db)).status_code == 200
+
+
+def test_a_plan_we_know_about_is_no_obstacle(monkeypatch):
+    """A barn that once had a debt, with its plan on our rows, can still change plan as any barn does."""
+    db = _settled_with_a_plan_our_rows_cant_show(monkeypatch)
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_unseen", status="canceled"))
+    assert _plan_checkout(_on_the_routes(monkeypatch, db)).status_code == 200
+
+
+def test_stripe_unreadable_refuses_rather_than_guess(monkeypatch):
+    db = _settled_with_a_plan_our_rows_cant_show(monkeypatch)
+    client = _on_the_routes(monkeypatch, db)
+    _stripe().unreadable = True
+    assert _plan_checkout(client).status_code == 503 and _sessions_made() == []
+
+
+def test_a_barn_that_never_had_a_debt_pays_no_stripe_read(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    db.subscriptions.rows[0]["status"] = "canceled"
+    assert _plan_checkout(_on_the_routes(monkeypatch, db)).status_code == 200
+    assert not any(c["kind"] == "list_plans" for c in _STATE["calls"])
+
+
+def test_a_refused_plan_puts_the_fee_back(monkeypatch):
+    """The claim took the fee off the customer before Stripe said a plan is there."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _stripe().plan_facts.append({"id": "sub_unseen", "status": "active"})
+    response = _plan_checkout(_on_the_routes(monkeypatch, db))
+    assert response.status_code == 503 and _marker(db) is None
+    assert db.subscriptions.rows[0]["dunning_fee_invoice_item_id"] in _stripe().item_facts
+
+
+def test_a_fee_only_session_is_not_held_up_by_a_plan_stripe_alone_can_see(monkeypatch):
+    """It sells no plan, and paying a debt shouldn't wait on a lost webhook."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _resubscribe(db)
+    _stripe().plan_facts.append({"id": "sub_unseen", "status": "active"})
+    assert _plan_checkout(_on_the_routes(monkeypatch, db)).status_code == 200
+    assert _sessions_made()[0]["mode"] == "payment"
+
+
+def test_a_fee_on_an_ended_plans_invoice_counts_once(monkeypatch):
+    """#960 round 11: it's on the invoice, and the invoice is already in the balance: $170, not $220."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    db.subscription_invoices.rows[:] = []
+    _billed_on_invoice(db, fee, "sub_dunning_1", "in_with_fee", amount=17000)
+    debt = _on_the_routes(monkeypatch, db).get("/api/subscriptions/me").json()["debt"]
+    assert (debt["fee_cents"], debt["balance_cents"]) == (0, 17000)
+    assert debt["invoice_urls"] == ["https://invoice.invalid/in_with_fee"]
+
+
+def test_a_fee_on_the_live_plans_invoice_has_a_way_to_be_paid(monkeypatch):
+    """#960 round 11: our debt query looks at ended plans. This invoice is the renewal's, so without Stripe's
+    answer the barn is told nothing and has no link."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _resubscribe(db)
+    db.subscription_invoices.rows[:] = []
+    _billed_on_invoice(db, fee, "sub_new", "in_renewal", amount=6000)
+    client = _on_the_routes(monkeypatch, db)
+    debt = client.get("/api/subscriptions/me").json()["debt"]
+    assert (debt["fee_cents"], debt["balance_cents"]) == (0, 6000)
+    assert debt["invoice_urls"] == ["https://invoice.invalid/in_renewal"]
+    assert "$60.00" in _plan_checkout(client).json()["detail"]
+
+
+def test_a_paid_invoice_carrying_the_fee_is_nothing_more_to_pay(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _resubscribe(db)
+    _billed_on_invoice(db, fee, "sub_new", "in_renewal")
+    _stripe().invoice_facts["in_renewal"]["status"] = "paid"
+    debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))
+    assert (debt["fee_cents"], debt["invoice_urls"]) == (0, [])
+
+
+def test_two_fees_on_one_invoice_count_that_invoice_once(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _resubscribe(db)
+    db.subscription_invoices.rows[:] = []
+    _billed_on_invoice(db, fee, "sub_new", "in_renewal", amount=11000)
+    second = _stripe().invoice_items.create({"customer": "cus_dunning_1", "amount": 5000})["id"]
+    _stripe().item_facts[second]["invoice"] = "in_renewal"
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_second", status="canceled", dunning_ended_owing=True,
+                                          dunning_fee_invoice_item_id=second))
+    debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))
+    assert debt["balance_cents"] == 11000 and len(debt["invoice_urls"]) == 1
+
+
+def test_a_forgiven_item_shows_no_fee(monkeypatch):
+    for gone in ("missing", "deleted"):
+        db, fee = _owing_with_pending_fee(monkeypatch)
+        if gone == "missing":
+            del _stripe().item_facts[fee]
+        else:
+            _stripe().item_facts[fee]["deleted"] = True
+        assert asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))["fee_cents"] == 0, gone
+
+
+def test_an_item_stripe_cannot_read_shows_the_amount_on_record(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _stripe().unreadable = True
+    assert asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))["fee_cents"] == dunning.REINSTATEMENT_FEE_CENTS
+
+
+def test_two_debts_show_what_this_payment_covers_and_what_remains(monkeypatch):
+    """#960 round 11: a claim covers one row. The button's amount is that row's, and the rest is said."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _resubscribe(db)
+    second = _stripe().invoice_items.create({"customer": "cus_dunning_1", "amount": 5000})["id"]
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_second", status="canceled", dunning_ended_owing=True,
+                                          dunning_fee_invoice_item_id=second))
+    client = _on_the_routes(monkeypatch, db)
+    debt = client.get("/api/subscriptions/me").json()["debt"]
+    assert (debt["fee_cents"], debt["fee_next_cents"]) == (10000, 5000)
+    client.post(FEE_ROUTE, json={"origin_url": ORIGIN})
+    assert _sessions_made()[0]["line_items"][0]["price_data"]["unit_amount"] == 5000
+
+
+def test_the_next_fee_skips_a_row_with_nothing_left(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    asyncio.run(dunning.attach_checkout_fee(db, _claim(db), "cs_1"))
+    _session("cs_1", "complete", "paid")
+    second = _stripe().invoice_items.create({"customer": "cus_dunning_1", "amount": 5000})["id"]
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_second", status="canceled", dunning_ended_owing=True,
+                                          dunning_fee_invoice_item_id=second))
+    debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))
+    assert (debt["fee_cents"], debt["fee_next_cents"]) == (5000, 5000)
+
+
+def test_an_abandoned_undercharged_claim_shows_what_it_would_charge(monkeypatch):
+    """#960 round 11: the claim recorded $25, and that's what its recovery charges; the row still says $50."""
+    db = _undercharged_with_a_live_plan(monkeypatch)
+    _claim(db)
+    _abandon(db)
+    client = _on_the_routes(monkeypatch, db)
+    debt = client.get("/api/subscriptions/me").json()["debt"]
+    assert debt["fee_next_cents"] == 2500
+    response = client.post(FEE_ROUTE, json={"origin_url": ORIGIN})
+    assert response.status_code == 200, response.text
+    assert _sessions_made()[0]["line_items"][0]["price_data"]["unit_amount"] == 2500
+
+
+def test_a_restricted_barn_reaches_the_fee_route_through_the_real_gate(monkeypatch):
+    """#960 round 11: pinned, not assumed. As server.py includes this router, with the real optional-auth gate: a
+    restricted barn can see what it owes and pay it; a disabled one is still refused."""
+    import jwt
+    from fastapi import Depends, FastAPI
+    from fastapi.security import HTTPBearer
+    from fastapi.testclient import TestClient
+
+    from core.config import JWT_ALG, JWT_SECRET
+    from core.tenancy import make_require_active_facility_optional_auth
+    from routes.subscriptions import build_router
+
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _resubscribe(db)
+    db.barns.rows[0].update(dunning_restricted=True, dunning_read_only=True)
+    _on_the_routes(monkeypatch, db)
+
+    async def current_user():
+        return {"id": "owner-1", "barn_id": "barn-dunning-1", "role": "barn_owner"}
+
+    gate = make_require_active_facility_optional_auth(db, HTTPBearer(auto_error=False))
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=current_user), prefix="/api", dependencies=[Depends(gate)])
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {jwt.encode({'sub': 'owner-1'}, JWT_SECRET, algorithm=JWT_ALG)}"}
+    assert client.get("/api/subscriptions/me", headers=headers).json()["debt"]["fee_only"] is True
+    assert client.post(FEE_ROUTE, json={"origin_url": ORIGIN}, headers=headers).status_code == 200
+    db.barns.rows[0]["status"] = "disabled"
+    assert client.post(FEE_ROUTE, json={"origin_url": ORIGIN}, headers=headers).status_code == 403
+
+
+def test_a_fee_only_payment_is_a_ledger_fact_of_its_own(monkeypatch):
+    """#960 round 11: a refund needs a payment to reverse. fee_paid, once, however often the webhook comes."""
+    db, process_event = _fee_event_db(monkeypatch)
+    _process(db, process_event, ("evt_fee", "checkout.session.completed", FEE_SESSION),
+             ("evt_fee_again", "checkout.session.completed", FEE_SESSION))
+    rows = [row for row in db.subscription_payment_ledger.rows if row["kind"] == "fee_paid"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["_id"] == "stripe:fee_paid:pi_fee" and row["account_id"] == "barn-dunning-1"
+    assert (row["source"], row["amount_cents"]) == ("stripe", 5000)
+    assert row["refs"] == {"stripe_payment_intent_id": "pi_fee", "dunning_fee_for": "sub_dunning_1",
+                           "stripe_checkout_session_id": "cs_fee"}
+
+
+def test_a_reversal_with_its_payment_webhook_lost_still_has_a_payment(monkeypatch):
+    """The session's webhook never came. The reversal records the payment too, under the same key."""
+    db, process_event = _fee_event_db(monkeypatch)
+    charge = {"id": "ch_fee", "object": "charge", "payment_intent": "pi_fee", "amount": 5000, "amount_refunded": 2000,
+              "created": 1790000000, "metadata": FEE_METADATA}
+    _process(db, process_event, ("evt_refund", "charge.refunded", charge),
+             ("evt_refund_2", "charge.refunded", {**charge, "amount_refunded": 5000}))
+    kinds = sorted(row["kind"] for row in db.subscription_payment_ledger.rows)
+    assert kinds == ["fee_paid", "refunded", "refunded"]
+    assert _ledger(db)["fee_paid"]["amount_cents"] == 5000
+
+
+def test_a_dispute_with_its_payment_webhook_lost_still_has_a_payment(monkeypatch):
+    from routes import subscriptions_webhook_handlers as handlers
+
+    db, process_event = _fee_event_db(monkeypatch)
+    monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
+    dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 5000, "status": "needs_response"}
+    _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute))
+    assert _ledger(db)["fee_paid"]["amount_cents"] == 5000
+
+
+def test_fee_paid_never_feeds_the_referral_trigger(monkeypatch):
+    """It neither starts a run nor restarts one."""
+    from core import subscription_payment_ledger as ledger
+
+    db, process_event = _fee_event_db(monkeypatch)
+    db.subscription_payment_ledger.rows.append(
+        {"_id": "stripe:paid:in_1", "account_id": "barn-dunning-1", "kind": "paid", "source": "stripe",
+         "at": "2026-01-01T00:00:00+00:00", "refs": {}})
+    before = asyncio.run(ledger.retained_payment(db, account_id="barn-dunning-1"))
+    _process(db, process_event, ("evt_fee", "checkout.session.completed", FEE_SESSION))
+    assert asyncio.run(ledger.retained_payment(db, account_id="barn-dunning-1")) == before
+    db.subscription_payment_ledger.rows[:] = [r for r in db.subscription_payment_ledger.rows if r["kind"] == "fee_paid"]
+    assert asyncio.run(ledger.retained_payment(db, account_id="barn-dunning-1"))["settled_since"] is None

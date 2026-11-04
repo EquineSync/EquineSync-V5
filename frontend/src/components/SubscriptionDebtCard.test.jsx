@@ -41,7 +41,7 @@ test("a barn keeping its plan pays the fee on a button that says so, and no plan
   const location = window.location;
   delete window.location;
   window.location = { ...location, origin: "http://localhost", assign: jest.fn() };
-  answer({ fee_cents: 5000, balance_cents: 0, invoice_urls: [], fee_only: true });
+  answer({ fee_cents: 5000, fee_next_cents: 5000, balance_cents: 0, invoice_urls: [], fee_only: true });
   api.post.mockResolvedValue({ data: { url: "https://provider.invalid/fee" } });
   try {
     view();
@@ -58,20 +58,34 @@ test("a barn keeping its plan pays the fee on a button that says so, and no plan
 });
 
 test("what is left of an undercharged fee is the amount on the button", async () => {
-  answer({ fee_cents: 2500, balance_cents: 0, invoice_urls: [], fee_only: true });
+  answer({ fee_cents: 2500, fee_next_cents: 2500, balance_cents: 0, invoice_urls: [], fee_only: true });
   view();
   expect(await screen.findByRole("button", { name: "Pay the $25 reinstatement fee" })).toBeEnabled();
 });
 
+test("two ended plans: the button is what this payment covers, and what remains is said", async () => {
+  answer({ fee_cents: 10000, fee_next_cents: 5000, balance_cents: 0, invoice_urls: [], fee_only: true });
+  view();
+  expect(await screen.findByRole("button", { name: "Pay the $50 reinstatement fee" })).toBeEnabled();
+  expect(screen.getByTestId("subscription-debt-fee-remaining")).toHaveTextContent("Another $50 in fees remains after it");
+});
+
+test("a fee billed on an invoice has no fee button, only that invoice to pay", async () => {
+  answer({ fee_cents: 0, fee_next_cents: 0, balance_cents: 17000, invoice_urls: ["https://invoice.invalid/fee"], fee_only: true });
+  view();
+  expect(await screen.findByRole("link", { name: "Pay invoice" })).toHaveAttribute("href", "https://invoice.invalid/fee");
+  expect(screen.queryByTestId("subscription-pay-fee-btn")).not.toBeInTheDocument();
+});
+
 test("a barn with a store plan pays on the web, beside the store's own note", async () => {
-  answer({ fee_cents: 5000, balance_cents: 0, invoice_urls: [], fee_only: true }, { ...LIVE, billing_provider: "apple" });
+  answer({ fee_cents: 5000, fee_next_cents: 5000, balance_cents: 0, invoice_urls: [], fee_only: true }, { ...LIVE, billing_provider: "apple" });
   view();
   expect(await screen.findByRole("button", { name: "Pay the $50 reinstatement fee" })).toBeEnabled();
   expect(screen.getByTestId("subscription-store-managed-plan-note")).toBeInTheDocument();
 });
 
 test("with no plan, the fee is named before the plan buttons that carry it, and they still work", async () => {
-  answer({ fee_cents: 5000, balance_cents: 0, invoice_urls: [], fee_only: false }, null);
+  answer({ fee_cents: 5000, fee_next_cents: 5000, balance_cents: 0, invoice_urls: [], fee_only: false }, null);
   view();
   expect(await screen.findByTestId("subscription-debt-fee-on-plan")).toHaveTextContent("A $50 reinstatement fee is added when you choose a plan");
   expect(screen.queryByTestId("subscription-pay-fee-btn")).not.toBeInTheDocument();
@@ -79,7 +93,7 @@ test("with no plan, the fee is named before the plan buttons that carry it, and 
 });
 
 test("an unpaid invoice shows what is owed and a link to pay it", async () => {
-  answer({ fee_cents: 0, balance_cents: 12000, invoice_urls: ["https://invoice.invalid/1"], fee_only: true });
+  answer({ fee_cents: 0, fee_next_cents: 0, balance_cents: 12000, invoice_urls: ["https://invoice.invalid/1"], fee_only: true });
   view();
   expect(await screen.findByTestId("subscription-debt-balance")).toHaveTextContent("$120 in unpaid invoices is still owed");
   expect(screen.getByRole("link", { name: "Pay invoice" })).toHaveAttribute("href", "https://invoice.invalid/1");
@@ -88,7 +102,7 @@ test("an unpaid invoice shows what is owed and a link to pay it", async () => {
 
 test("inside the native shell it is one line of text, with no link, price or button", async () => {
   mockNative = true;
-  answer({ fee_cents: 5000, balance_cents: 12000, invoice_urls: ["https://invoice.invalid/1"], fee_only: true });
+  answer({ fee_cents: 5000, fee_next_cents: 5000, balance_cents: 12000, invoice_urls: ["https://invoice.invalid/1"], fee_only: true });
   view();
   const card = await screen.findByTestId("subscription-debt-card");
   expect(card).toHaveTextContent("Your account has a balance to settle. It is settled from your web account.");
@@ -114,8 +128,15 @@ describe("after paying the fee", () => {
     expect(await screen.findByTestId("subscription-debt-settled")).toHaveTextContent("Your reinstatement fee is paid. Nothing more is owed.");
   });
 
+  test("a balance that failed to load never says nothing is owed", async () => {
+    api.get.mockRejectedValue({ response: { data: { detail: "down" } } });
+    view(PAID);
+    expect(await screen.findByTestId("subscription-debt-unread")).toHaveTextContent("couldn't read your balance");
+    expect(screen.queryByTestId("subscription-debt-settled")).not.toBeInTheDocument();
+  });
+
   test("paid, with the webhook still to land: says the fee is paid and offers no second payment", async () => {
-    answer({ fee_cents: 0, balance_cents: 0, invoice_urls: [], fee_only: true });
+    answer({ fee_cents: 0, fee_next_cents: 0, balance_cents: 0, invoice_urls: [], fee_only: true });
     view(PAID);
     expect(await screen.findByTestId("subscription-debt-fee-paid")).toHaveTextContent("Your reinstatement fee is paid.");
     expect(screen.getByTestId("subscription-debt-finishing")).toBeInTheDocument();
@@ -123,7 +144,7 @@ describe("after paying the fee", () => {
   });
 
   test("an invoice left: says the fee is paid and what is still owed", async () => {
-    answer({ fee_cents: 0, balance_cents: 12000, invoice_urls: [], fee_only: true });
+    answer({ fee_cents: 0, fee_next_cents: 0, balance_cents: 12000, invoice_urls: [], fee_only: true });
     view(PAID);
     expect(await screen.findByTestId("subscription-debt-fee-paid")).toHaveTextContent("Your reinstatement fee is paid.");
     expect(screen.getByTestId("subscription-debt-balance")).toHaveTextContent("$120");

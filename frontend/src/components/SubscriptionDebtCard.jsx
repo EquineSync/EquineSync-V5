@@ -8,7 +8,7 @@ import { NATIVE_BALANCE_NOTE } from "../lib/nativeShell";
 import { formatCents } from "../lib/subscriptionBilling";
 import { Card } from "./Primitives";
 
-export default function SubscriptionDebtCard({ debt, nativeShell, busy, returnedFromPayment, onPayFee }) {
+export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, returnedFromPayment, onPayFee }) {
   if (nativeShell) {
     if (!debt) return null;
     return (
@@ -21,6 +21,16 @@ export default function SubscriptionDebtCard({ debt, nativeShell, busy, returned
   }
   if (!debt) {
     if (!returnedFromPayment) return null;
+    // Nothing read is no news: only a balance that loaded can say nothing is owed.
+    if (!loaded) {
+      return (
+        <Card hover={false} className="mb-6" data-testid="subscription-debt-card">
+          <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-unread">
+            We couldn&apos;t read your balance just now. Refresh this page to see what is still owed.
+          </p>
+        </Card>
+      );
+    }
     return (
       <Card hover={false} className="mb-6" data-testid="subscription-debt-card">
         <p className="text-[13.5px] text-equine-ink inline-flex items-center gap-2" data-testid="subscription-debt-settled">
@@ -30,6 +40,8 @@ export default function SubscriptionDebtCard({ debt, nativeShell, busy, returned
     );
   }
   const fee = debt.fee_cents || 0;
+  // One payment covers one ended plan's fee: this is what the next Checkout charges.
+  const nextFee = debt.fee_next_cents || 0;
   const balance = debt.balance_cents || 0;
   const urls = debt.invoice_urls || [];
   return (
@@ -47,12 +59,17 @@ export default function SubscriptionDebtCard({ debt, nativeShell, busy, returned
           )}
           {fee > 0 && debt.fee_only && (
             <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee">
-              A {formatCents(fee)} reinstatement fee is owed. Paying it doesn&apos;t change your plan.
+              A {formatCents(nextFee)} reinstatement fee is owed. Paying it doesn&apos;t change your plan.
             </p>
           )}
           {fee > 0 && !debt.fee_only && (
             <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee-on-plan">
-              A {formatCents(fee)} reinstatement fee is added when you choose a plan below.
+              A {formatCents(nextFee)} reinstatement fee is added when you choose a plan below.
+            </p>
+          )}
+          {fee > nextFee && (
+            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee-remaining">
+              That covers one of your ended plans. Another {formatCents(fee - nextFee)} in fees remains after it.
             </p>
           )}
           {balance > 0 && (
@@ -73,7 +90,7 @@ export default function SubscriptionDebtCard({ debt, nativeShell, busy, returned
                 data-testid="subscription-pay-fee-btn"
                 className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
               >
-                {busy ? "Opening…" : `Pay the ${formatCents(fee)} reinstatement fee`} <ArrowRight className="w-3.5 h-3.5" />
+                {busy ? "Opening…" : `Pay the ${formatCents(nextFee)} reinstatement fee`} <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
             {urls.map((url, i) => (
