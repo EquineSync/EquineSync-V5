@@ -331,6 +331,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/me/client-requests/{request_id}/decline")
     async def decline_request(request_id: str, request: Request, body: Optional[DecisionIn] = None,
                               user=Depends(get_current_user)):
+        from core import leasee_grants as fd08
+        if await db[pcr.COLLECTION].find_one({"id": request_id, "owner_user_id": user.get("id")}, {"_id": 0, "id": 1}):
+            await fd08.refuse_a_minor(db, user, None)   # before either path writes anything
         if _guard_on():
             return await _guarded_terminal("decline", request_id, request, body, user)
         row = await _owner_pending(user, request_id)

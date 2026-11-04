@@ -54,6 +54,7 @@ ARRIVAL, DEPARTURE = "arrival", "departure"
 OPEN, CLOSED, CANCELLED = "open", "closed", "cancelled"
 
 OWNER, MANAGEMENT, CARE_STAFF, TRAINER = "owner", "management", "care_staff", "trainer"
+READS_ONLY = "reads_only"   # beside OWNER for a minor owner: not a role an item is ever assigned to
 ROLES = (OWNER, MANAGEMENT, CARE_STAFF, TRAINER)
 STAGES = {ARRIVAL: ("pre_arrival", "arrival", "days_1_5"),
           DEPARTURE: ("last_week", "departure_day", "after_departure")}
@@ -229,11 +230,29 @@ async def _horse(db, horse_id: str) -> Dict[str, Any]:
     return horse
 
 
+async def acting_roles(db, user, horse: Dict[str, Any], barn_id: str) -> Set[str]:
+    """``roles_for``, then founder C103 and C104: a minor owner reads as the owner and acts on nothing, and their guardian
+    holds the owner's place."""
+    from core.leasee_grants import may_write_as_owner
+    roles = roles_for(user, horse, barn_id)
+    if OWNER in roles:
+        if not await may_write_as_owner(db, user, horse):
+            roles.add(READS_ONLY)
+    elif not roles and await may_write_as_owner(db, user, horse):
+        roles.add(OWNER)
+    return roles
+
+
+def _acts(roles: Set[str]) -> Set[str]:
+    """The roles this person writes with."""
+    return roles - {OWNER} if READS_ONLY in roles else roles
+
+
 async def load(db, user, stay_id: str):
     """The case, the horse and this person's roles; 404 to anyone without one."""
     case = await db[COLLECTION].find_one({"id": stay_id}, {"_id": 0})
     horse = await db.horses.find_one({"id": case["horse_id"]}, {"_id": 0}) if case else None
-    roles = roles_for(user, horse, case["barn_id"]) if horse else set()
+    roles = await acting_roles(db, user, horse, case["barn_id"]) if horse else set()
     if not roles:
         raise HTTPException(404, "Arrival or departure not found")
     return case, horse, roles
@@ -302,7 +321,7 @@ def _allowed_statuses(item: Dict[str, Any], case: Dict[str, Any], today: str) ->
 
 
 def _may_update(item: Dict[str, Any], roles: Set[str]) -> bool:
-    return bool(roles & {item["responsible_role"], MANAGEMENT}) and bool(roles & set(item["visible_to"]))
+    return bool(_acts(roles) & {item["responsible_role"], MANAGEMENT}) and bool(roles & set(item["visible_to"]))
 
 
 def _item_view(item: Dict[str, Any], case: Dict[str, Any], roles: Set[str], today: str) -> Dict[str, Any]:
@@ -348,11 +367,11 @@ def project(case: Dict[str, Any], horse: Dict[str, Any], roles: Set[str], today:
         **{k: case.get(k) for k in ("id", "kind", "horse_id", "barn_id", "status", "version", "created_at",
                                     "expected_date", "planned_departure_date", "closed_at")},
         "horse_name": horse.get("name"),
-        "my_roles": sorted(roles),
+        "my_roles": sorted(roles - {READS_ONLY}),
         "stages": [{"stage": s, "items": [_item_view(i, case, roles, today) for i in visible if i["stage"] == s]}
                    for s in stages],
         "role_views": {r: {s: [i["key"] for i in case["items"] if i["stage"] == s and r in i["visible_to"]]
-                           for s in stages} for r in sorted(roles)},
+                           for s in stages} for r in sorted(roles - {READS_ONLY})},
         "arrival": _arrival_view(case.get("arrival"), roles) if case["kind"] == ARRIVAL else None,
         "readiness": _readiness(case, roles) if case["kind"] == ARRIVAL else None,
         "can_record_arrival": case["kind"] == ARRIVAL and case["status"] == OPEN and not case.get("arrival")
@@ -363,7 +382,7 @@ def project(case: Dict[str, Any], horse: Dict[str, Any], roles: Set[str], today:
 
 
 def _obligation_view(ob: Dict[str, Any], case: Dict[str, Any], roles: Set[str]) -> Dict[str, Any]:
-    may = case["status"] != CANCELLED and bool(roles & {ob["responsible_role"], MANAGEMENT})
+    may = case["status"] != CANCELLED and bool(_acts(roles) & {ob["responsible_role"], MANAGEMENT})
     return {**{k: ob.get(k) for k in ("id", "kind", "description", "responsible_role", "status", "rev",
                                       "disposition", "reason", "source_item", "created_at", "updated_at")},
             "can_update": may, "allowed_statuses": [s for s in ("resolved", "waived", "open")
@@ -389,7 +408,7 @@ def _departure_projection(case: Dict[str, Any], roles: Set[str]) -> Dict[str, An
         "obligations": [_obligation_view(o, case, roles) for o in obligations],
         "open_obligations": sum(1 for o in obligations if o["status"] == "open"),
         "can_record_departure": case["status"] == OPEN and not departure and bool(roles & {MANAGEMENT, CARE_STAFF}),
-        "can_change_plan": case["status"] == OPEN and not departure and bool(roles & {MANAGEMENT, OWNER}),
+        "can_change_plan": case["status"] == OPEN and not departure and bool(_acts(roles) & {MANAGEMENT, OWNER}),
         "can_add_obligation": case["status"] != CANCELLED and MANAGEMENT in roles,
     }
 
@@ -402,8 +421,10 @@ async def list_for(db, user, *, kind: Optional[str], status: str, horse_id: Opti
     owned = await db.horses.find({"$or": [{f: user.get("id")} for f in (
         "owner_id", "primary_owner_id", "owner_user_id", "secondary_owner_ids", "owner_user_ids")]},
         {"_id": 0, "id": 1}).to_list(500)
-    if owned:
-        clauses.append({"horse_id": {"$in": [h["id"] for h in owned]}})
+    from core import care_item_instructions as cii  # a guardian sees the horses they act for (founder C104)
+    mine = [*[h["id"] for h in owned], *await cii.guardian_horse_ids(db, user, user.get("barn_id") or "")]
+    if mine:
+        clauses.append({"horse_id": {"$in": mine}})
     if not clauses:
         return []
     query: Dict[str, Any] = {"$or": clauses, "status": status}
@@ -415,7 +436,7 @@ async def list_for(db, user, *, kind: Optional[str], status: str, horse_id: Opti
     out = []
     for case in rows:
         horse = await db.horses.find_one({"id": case["horse_id"]}, {"_id": 0})
-        roles = roles_for(user, horse, case["barn_id"]) if horse else set()
+        roles = await acting_roles(db, user, horse, case["barn_id"]) if horse else set()
         if roles:
             out.append(project(case, horse, roles, await local_today(db, case["barn_id"])))
     return out
@@ -720,10 +741,10 @@ async def _create_departure(db, user, *, horse_id: str, request_id: str, departu
         return await _view(db, user, prior["id"])
     horse = await _horse(db, horse_id)
     barn_id = horse.get("barn_id")
-    roles = roles_for(user, horse, barn_id) if barn_id else set()
+    roles = await acting_roles(db, user, horse, barn_id) if barn_id else set()
     if not roles:
         raise HTTPException(404, "Horse not found")
-    if not roles & {MANAGEMENT, OWNER}:
+    if not _acts(roles) & {MANAGEMENT, OWNER}:
         raise HTTPException(403, "Only barn management or the owner can plan a departure.")
     plan = _plan_fields(departure_type, planned_date, destination, notice_reference)
     if transfer_id and not await db.horse_transfer_requests.find_one({"id": transfer_id, "horse_id": horse_id},
@@ -760,7 +781,7 @@ async def change_plan(db, user, stay_id: str, *, request_id: str, version: int, 
         return await _view(db, user, stay_id)
     if case["kind"] != DEPARTURE or case["status"] != OPEN or case.get("departure"):
         raise HTTPException(409, "This departure can no longer be re-planned.")
-    if not roles & {MANAGEMENT, OWNER}:
+    if not _acts(roles) & {MANAGEMENT, OWNER}:
         raise HTTPException(403, "Only barn management or the owner can change the plan.")
     if version != case["version"]:
         raise _changed("stay_changed", "This departure changed since you opened it. Review it again.")

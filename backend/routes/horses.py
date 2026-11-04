@@ -24,7 +24,7 @@ from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, provider_horse_view
 from core.horse_scope import NOT_MERGED, account_horse_read_filter, horse_read_filter
 from core import audit, barn_scope, hlc_features, horse_sharing
-from core.leasee_grants import is_owner_of, may_write_as_owner, require_owner_write
+from core.leasee_grants import is_owner_of, may_write_as_owner, refuse_naming_a_minor, require_owner_write
 from core.tenancy import barn_filter, stamp_barn
 
 
@@ -336,6 +336,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # included, since staff keep horses too) or one of its owner records.
         role = barn_scope.role_of(user)
         if role == "horse_owner":
+            await refuse_naming_a_minor(db, user["id"], user.get("barn_id"))
             doc["owner_id"] = user["id"]
         elif barn_scope.is_barn_lead(user):
             owner_id = (doc.get("owner_id") or "").strip()
@@ -345,6 +346,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 or await db.owners.find_one(barn_filter(user, {"id": owner_id}), {"_id": 0, "id": 1})
             if not known:
                 raise HTTPException(422, "That owner was not found in this barn")
+            await refuse_naming_a_minor(db, owner_id, user.get("barn_id"))
             doc["owner_id"] = owner_id
         else:
             raise HTTPException(403, "Only barn management, a trainer or an owner adds a horse")
@@ -1047,6 +1049,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                       "message": "Ownership changes when the new owner accepts a transfer started by the "
                                                  "current owner. Record this as pending or approved instead."})
         to_owner_id = await _require_transfer_owner(body.to_owner_id, status, user)
+        await refuse_naming_a_minor(db, to_owner_id, user.get("barn_id"))
         now = _iso(_now_utc())
         transfer = {
             "id": new_id(),

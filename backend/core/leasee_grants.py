@@ -146,14 +146,14 @@ def has_oversight(user: Dict[str, Any]) -> bool:
 
 
 # FF-07-R001: the guardian link scope that lets a minor owner's guardian act as
-# the owner for grants, revocations and approvals. Closed (None): no guardian
-# acts until it is named (lead, 2 Nov 2026, pending founder C20), as
-# GUARDIAN_VISIT_REQUEST_SCOPE (core/provider_visit_requests.py).
-GUARDIAN_GRANT_AUTHORITY_SCOPE: Optional[str] = None
+# the owner for grants, revocations and approvals. Founder C104: horse actions
+# are their guardian's acts, and a guardian may authorize and withdraw access.
+GUARDIAN_GRANT_AUTHORITY_SCOPE: Optional[str] = "RELATIONSHIP_ADMINISTRATION"
 
 
 # Founder C103 and C104: a minor is never an owner independently; horse actions are controlled by their guardian's acts.
 MINOR_OWNER_MESSAGE = "A minor can't do this as an owner. Ask your guardian or the barn."
+MINOR_OWNER_NAMED = "A minor can't be a horse's owner on their own. Set their guardian as the owner."
 
 
 async def may_write_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
@@ -186,6 +186,18 @@ async def stands_for_owner(db, user: Dict[str, Any], owner_id: Optional[str], ba
     return await cii.guardian_of_minor_owner(db, user, {"owner_id": owner_id}, barn_id or "", known_only=True)
 
 
+async def names_a_minor(db, owner_id: str, barn_id: Optional[str]) -> bool:
+    """This owner id is a known minor, or an owner record standing for one."""
+    from core.horse_owner_needed import _owner_people
+    return any([await known_minor(db, person, barn_id or "") for person in sorted(await _owner_people(db, {"owner_id": owner_id}))])
+
+
+async def refuse_naming_a_minor(db, owner_id: str, barn_id: Optional[str]) -> None:
+    """Founder C103: a minor is never an owner independently, so nothing but a guardian's act puts one on a horse."""
+    if await names_a_minor(db, owner_id, barn_id):
+        raise HTTPException(409, MINOR_OWNER_NAMED)
+
+
 async def owner_guardians(db, owner_ids: List[Any], barn_id: Optional[str]) -> List[str]:
     """The verified guardians of any minor among these owners. A transfer or a move carries them so a sync read can find
     them; a write still rechecks the link, so one that has ended acts on nothing."""
@@ -208,8 +220,7 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
       unchanged); on an owner record only its own people
       (``RECORD_PEOPLE_FIELDS``), never a paying-account link (founder C27,
       2 Nov 2026: "Owners only"); and a guardian only through a link that also
-      grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, so no guardian acts while that
-      scope is unnamed.
+      grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, and only for a known minor.
     """
     from core import care_item_instructions as cii
     uid = user.get("id")
@@ -219,18 +230,15 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
     basis = await cii.owner_side_basis(db, user, horse, barn_id)
     if basis is None:
         return False, False
-    if basis == cii.OWNER_SIDE_GUARDIAN and (
-            not GUARDIAN_GRANT_AUTHORITY_SCOPE
-            or await cii.owner_side_basis(db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE)
-            != cii.OWNER_SIDE_GUARDIAN):
+    if basis == cii.OWNER_SIDE_GUARDIAN and not await cii.guardian_of_minor_owner(
+            db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE, known_only=True):
         return False, True
     if basis == cii.OWNER_SIDE_RECORD and not await _on_owner_record(db, uid, horse):
         # A paying-account link reads; it is not the owner. It may still be a
         # minor co-owner's guardian, who acts only through the named scope.
-        if not (GUARDIAN_GRANT_AUTHORITY_SCOPE and await cii.guardian_of_minor_owner(
-                db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE)):
+        if not await cii.guardian_of_minor_owner(db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE, known_only=True):
             return False, True
-    if await _known_minor(db, uid, barn_id):
+    if await known_minor(db, uid, barn_id):
         return False, True  # a minor owner reads; their guardian acts
     return True, True
 
