@@ -50,7 +50,7 @@ const ROLE_LABEL = {
 
 // FF-42-R006: an overdue emergency access review shows wherever a super admin is in the portal, not only on the bell.
 // The screen sends each list it reads here, so a review recorded there clears this straight away.
-export const GRANTS_EVENT = "equinesync:emergency-grants";
+export const GRANTS_EVENT = "emergency-access:grants";
 export const overdueReviews = (grants, now = new Date()) =>
   (grants || []).filter((g) => g.review_status === "pending" && new Date(g.review_due_at) < now).length;
 

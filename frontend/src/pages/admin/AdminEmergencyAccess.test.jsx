@@ -176,12 +176,12 @@ test("a step-up refusal is never read as done, even with the same grant in the l
 
 test("each list read reaches the sidebar, so a review clears the badge straight away", async () => {
   const seen = jest.fn();
-  window.addEventListener("equinesync:emergency-grants", seen);
+  window.addEventListener("emergency-access:grants", seen);
   serve([closed]);
   show();
   await screen.findByTestId("emergency-grant-g-closed");
   expect(seen.mock.calls[0][0].detail).toEqual([closed]);
-  window.removeEventListener("equinesync:emergency-grants", seen);
+  window.removeEventListener("emergency-access:grants", seen);
 });
 
 test("a row says whether the barn was told, and who opened it", async () => {
