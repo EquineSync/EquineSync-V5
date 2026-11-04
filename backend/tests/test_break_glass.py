@@ -497,4 +497,5 @@ def test_the_overdue_notices_link_is_a_route_the_portal_has():
     from pathlib import Path
     app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
     portal = app[app.index('<Route path="/admin/portal" element={<AdminLayout />}>'):app.index('<Route path="/admin/portal/login"')]
+    assert OVERDUE_LINK.startswith("/admin/portal/")
     assert f'<Route path="{OVERDUE_LINK.rsplit("/", 1)[1]}" element={{<AdminEmergencyAccess />}} />' in portal

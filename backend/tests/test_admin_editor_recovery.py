@@ -183,4 +183,8 @@ def test_an_emergency_access_draft_is_a_super_admins_alone():
     editors.validate_payload('admin_emergency_access_editor', {'form': {'barnId': 'b', 'reason': 'r', 'summary': 's'}, 'baseVersion': 'new'})
     with pytest.raises(HTTPException):
         editors.validate_payload('admin_emergency_access_editor', {'form': {'password': 'x'}, 'baseVersion': 'new'})
+    for forged in ({'request_id': 'attempt-1', 'action': 'disable', 'state': 'sending'}, {'request_id': 'attempt-1', 'action': 'open', 'state': 'done'}):
+        with pytest.raises(HTTPException) as refused:
+            editors.validate_payload('admin_emergency_access_editor', {'form': {'barnId': 'b'}, 'baseVersion': 'new', 'pendingCreate': forged})
+        assert refused.value.status_code == 422
 

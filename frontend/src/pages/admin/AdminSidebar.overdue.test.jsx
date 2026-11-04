@@ -1,7 +1,7 @@
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-import AdminSidebar, { overdueReviews } from "./AdminSidebar";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, useNavigate } from "react-router-dom";
+import AdminSidebar, { GRANTS_EVENT, overdueReviews } from "./AdminSidebar";
 import { api } from "../../lib/api";
 
 jest.mock("../../lib/api", () => ({ activeBarn: { get: () => null, set: jest.fn() }, api: { get: jest.fn() } }));
@@ -17,6 +17,29 @@ test("an overdue review shows beside Emergency access, wherever the super admin 
   const badge = await screen.findByTestId("admin-nav-emergency-overdue");
   expect(badge).toHaveTextContent("2");
   expect(badge).toHaveAttribute("aria-label", "2 overdue reviews");
+});
+
+test("another page in the portal reads it again, and the phone menu carries it too", async () => {
+  api.get.mockResolvedValue({ data: { items: [] } });
+  let go;
+  const Nav = () => { go = useNavigate(); return null; };
+  render(<MemoryRouter><Nav /><AdminSidebar user={{ id: "u", platform_role: "super_admin" }} /></MemoryRouter>);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  expect(screen.queryByTestId("admin-sidebar-toggle-overdue")).toBeNull();
+  api.get.mockResolvedValue({ data: { items: [late] } });
+  act(() => go("/admin/portal/users"));
+  expect(await screen.findByTestId("admin-sidebar-toggle-overdue")).toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId("admin-sidebar-toggle")).toHaveAttribute("aria-label", "Toggle admin navigation, 1 overdue review");
+});
+
+test("the screen's own read clears it, with no route change", async () => {
+  api.get.mockResolvedValue({ data: { items: [late] } });
+  show("super_admin");
+  await screen.findByTestId("admin-nav-emergency-overdue");
+  act(() => { window.dispatchEvent(new CustomEvent(GRANTS_EVENT, { detail: [{ ...late, review_status: "reviewed" }] })); });
+  expect(screen.queryByTestId("admin-nav-emergency-overdue")).toBeNull();
+  expect(api.get).toHaveBeenCalledTimes(1);
 });
 
 test("nothing shows when no review is overdue, or the switch is off", async () => {

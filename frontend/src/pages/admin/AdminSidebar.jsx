@@ -49,6 +49,8 @@ const ROLE_LABEL = {
 };
 
 // FF-42-R006: an overdue emergency access review shows wherever a super admin is in the portal, not only on the bell.
+// The screen sends each list it reads here, so a review recorded there clears this straight away.
+export const GRANTS_EVENT = "equinesync:emergency-grants";
 export const overdueReviews = (grants, now = new Date()) =>
   (grants || []).filter((g) => g.review_status === "pending" && new Date(g.review_due_at) < now).length;
 
@@ -63,6 +65,12 @@ function useOverdueReviews(user) {
       .catch(() => { if (live) setOverdue(0); });   // switched off here, or not readable: nothing to show
     return () => { live = false; };
   }, [allowed, pathname]);
+  useEffect(() => {
+    if (!allowed) return undefined;
+    const read = (event) => setOverdue(overdueReviews(event.detail));
+    window.addEventListener(GRANTS_EVENT, read);
+    return () => window.removeEventListener(GRANTS_EVENT, read);
+  }, [allowed]);
   return overdue;
 }
 
@@ -81,9 +89,10 @@ export default function AdminSidebar({ user }) {
         className="md:hidden fixed top-3 left-3 z-50 inline-flex items-center justify-center w-10 h-10 rounded-lg bg-equinesync-slate text-equinesync-frost shadow"
         onClick={() => setOpen((o) => !o)}
         data-testid="admin-sidebar-toggle"
-        aria-label="Toggle admin navigation"
+        aria-label={overdue > 0 ? `Toggle admin navigation, ${overdue} overdue ${overdue === 1 ? "review" : "reviews"}` : "Toggle admin navigation"}
       >
         {open ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+        {overdue > 0 && <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-amber-300" data-testid="admin-sidebar-toggle-overdue" />}
       </button>
 
       {/* Backdrop on mobile when open */}
