@@ -155,11 +155,16 @@ def test_every_owner_is_a_recipient_and_a_redacted_owner_identity_hides_them_all
     assert relations() == {world["mgr_id"]: "barn_staff"}
 
 
-def test_a_minor_co_owner_is_never_offered_to_a_provider_directly(client, world):
+def test_a_minor_co_owner_is_never_offered_to_a_provider_directly(client, world, monkeypatch):
+    from core import comms_features
+    monkeypatch.setenv("COMMS_FEATURES", comms_features.MINOR_SENDER_POLICY)   # C47: a provider never writes to a minor
     db, hid = world["db"], world["hid"]
     teen = _signup(client)
     _place(db, teen["user"]["id"], world["bid"], "rider", minor_status="minor_13_to_17")
+    db.student_profiles.insert_one({"id": f"stu_{uuid.uuid4().hex[:8]}", "barn_id": world["bid"], "user_id": teen["user"]["id"],
+                                    "minor_status": "minor_13_to_17", TAG: True})
     db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": [teen["user"]["id"]]}})
     r = client.get(f"/api/service-provider/messages/recipients?horse_id={hid}", headers=world["prov"])
     assert r.status_code == 200, r.text
-    assert teen["user"]["id"] not in r.json()["recipient_ids"] and world["owner_id"] in r.json()["recipient_ids"]
+    offered = {p["user_id"] for p in r.json()["recipients"]}
+    assert teen["user"]["id"] not in offered and world["owner_id"] in offered
