@@ -37,7 +37,7 @@ ITEMS = "practice_items"
 REPORTS = "practice_reports"
 MANAGEMENT_ROLES = frozenset({"admin", "barn_manager"})
 TEXT_LIMIT = 1000
-AI_NOTE = "Drafted with AI, confirmed by your trainer."  # FF-16-R003, founder C88
+AI_NOTE = "AI assisted. Trainer confirmed."  # FF-16-R003, founder C88
 
 
 def _te():

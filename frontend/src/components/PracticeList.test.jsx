@@ -7,7 +7,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activ
 import { api } from "../lib/api";
 import PracticeList, { barnToday } from "./PracticeList";
 
-const NOTE = "Drafted with AI, confirmed by your trainer.";
+const NOTE = "AI assisted. Trainer confirmed.";
 const report = { id: "rep1", item_id: "i1", item_version: 1, item_changed_since: true, practiced_on: "2026-11-01", note: "Three laps", kind: "self_report",
   label: "Self-reported practice. Not a lesson or an assessment.", response: { text: "Shorter reins next time", shared: true } };
 const practice = { rider_id: "r1", items: [{ id: "i1", text: "Two-point", text_version: 2, ai_note: NOTE }, { id: "i2", text: "Sitting trot", text_version: 1 }],
@@ -28,7 +28,7 @@ const save = () => fireEvent.click(screen.getByRole("button", { name: "Save repo
 test("items, the AI note only where the server sent one, reports, replies and completed lessons stay distinct", async () => {
   await open();
   expect(api.get).toHaveBeenCalledWith("/my-practice/r1", expect.anything());
-  expect(screen.getByTestId("practice-ai-note-i1")).toHaveTextContent(NOTE);
+  expect(screen.getByTestId("practice-ai-note-i1").textContent).toBe(NOTE); // word for word, founder C88
   expect(screen.queryByTestId("practice-ai-note-i2")).toBeNull();
   const first = within(screen.getByTestId("practice-item-i1"));
   expect(first.getByTestId("practice-report-rep1")).toHaveTextContent("Three laps");
