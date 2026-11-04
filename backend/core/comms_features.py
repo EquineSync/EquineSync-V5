@@ -22,6 +22,8 @@ MINOR_SENDER_POLICY = "minor_sender_policy"
 MINOR_SENDER_POLICY_SETUP = "minor_sender_policy_setup"
 # Founder, 4 Nov 2026: a person may discard a saved reply they can no longer open.
 SAVED_REPLY_DISCARD = "saved_reply_discard"
+# Founder, 4 Nov 2026: an adult horse owner may start a conversation about their own horse.
+OWNER_CONVERSATIONS = "owner_conversations"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
