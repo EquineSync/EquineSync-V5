@@ -115,13 +115,17 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
     from core import provider_word_sharing as ws
     try:
         # First, so a kept approval is on the new version when the ledger below asks for it.
-        words = await ws.follow_correction(db, visit, horse_id)
-        if words:
-            await audit.record(action=f"provider_visit.words_{words}_on_correction", user=user, request=request,
-                               barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
-                               metadata={"horse_id": horse_id, "result_version": latest.get("version")})
-    except Exception:   # the result is saved; a replay of the write finishes this, and the ledger write still runs
+        followed = await ws.follow_correction(db, visit, horse_id)
+    except Exception:   # the result is saved and the ledger write still runs; the next write to this result finishes it
         logging.getLogger(__name__).exception("Word approval did not follow the correction on visit %s", visit.get("id"))
+        followed = []
+    for action, share_id in followed:
+        try:
+            await audit.record(action=f"provider_visit.words_{action}_on_correction", user=user, request=request,
+                               barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
+                               metadata={"horse_id": horse_id, "result_version": latest.get("version"), "share_id": share_id})
+        except Exception:
+            logging.getLogger(__name__).exception("Audit of word approval %s failed", share_id)
     try:
         if latest.get("outcome") == "completed":
             out = await care.record_completed_visit(

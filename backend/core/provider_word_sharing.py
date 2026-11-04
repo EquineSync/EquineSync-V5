@@ -20,7 +20,8 @@ with them. Design: providers-ff46-r008-f1-design-2026-10-31.md (lead and Care, 3
   ``service_closure`` is on. A ledger entry written later picks the share up (``ledger_share``).
 * **Withdrawal.** Any current decider withdraws; the words leave both places. Care keeps the withdrawal so a
   late or retried share of that approval is refused for good.
-* **The provider is told** when their words are shared and when they are withdrawn, with no veto (lead L3).
+* **The provider is told** when the owner side shares their words or withdraws them, with no veto (lead L3). A
+  withdrawal their own correction caused tells them nothing they don't know.
 
 The words themselves are never copied here: the share record names the result version and who approved, and
 the words stay on the visit's result.
@@ -306,40 +307,61 @@ async def ledger_share(db, visit: Dict[str, Any], horse_id: str) -> Optional[str
         raise
 
 
-async def follow_correction(db, visit: Dict[str, Any], horse_id: str) -> Optional[str]:
+async def follow_correction(db, visit: Dict[str, Any], horse_id: str) -> List[Tuple[str, str]]:
     """After a provider writes a horse's result, before the care ledger hears of it
-    (``provider_service_closure.sync_ledger``, which is what keeps this behind ``service_closure``): the active share
-    on an earlier version follows the words. Returns ``kept``, ``withdrawn`` or None when there is none. A retried
-    write comes back here, so a crash part way is finished by the retry. Care clears the entry's words on a new
-    version either way; ``ledger_share`` then gives a kept approval back at that version."""
+    (``provider_service_closure.sync_ledger``, which is what keeps this behind ``service_closure``): every active share
+    on an earlier version follows the words. Returns what happened, as (``kept`` or ``withdrawn``, share id).
+
+    A share is kept only if no version since it has changed its words, so a change is never forgotten because a later
+    one put the words back, even if the write that made it never got here; and only if no later approval exists, in
+    any state, so one left over from a race can't outlive an approval the owner has since withdrawn. Anything else
+    ends. So a write that stopped part way is finished by the next one, a retry or a new correction. Care clears the
+    entry's words on a new version either way; ``ledger_share`` then gives a kept approval back at that version."""
     if not enabled():
-        return None
+        return []
     latest = _latest(visit, horse_id)
     if not latest:
-        return None
-    row = await db[COLLECTION].find_one({"visit_id": visit.get("id"), "horse_id": horse_id, "status": ACTIVE,
-                                         "result_version": {"$lt": latest.get("version")}}, {"_id": 0},
-                                        sort=[("result_version", -1)])
-    if not row:
-        return None
-    if _words(_version(visit, horse_id, row.get("result_version"))) == _words(latest):
-        from pymongo.errors import DuplicateKeyError
-        try:
-            await db[COLLECTION].update_one(
-                {"id": row["id"], "status": ACTIVE, "result_version": row["result_version"]},
-                {"$set": {"result_version": latest.get("version"), "carried_at": _now()},
-                 "$push": {"carried_from": row["result_version"]}})
-        except DuplicateKeyError:   # the owner approved the new version in the same moment: that approval stands
-            return None
-        return "kept"
+        return []
+    shares = await db[COLLECTION].find({"visit_id": visit.get("id"), "horse_id": horse_id}, {"_id": 0}).to_list(200)
+    rows = [s for s in shares if s.get("status") == ACTIVE and s.get("result_version") < latest.get("version")]
+    if not rows:
+        return []
     from core import care_provider_visits as care
-    await care.withdraw_approved_words(db, barn_id=row["barn_id"], visit_id=row["visit_id"], horse_id=horse_id,
-                                       approval_id=row["id"], withdrawn_by=CORRECTION)
-    await db[COLLECTION].update_one(
-        {"id": row["id"], "status": ACTIVE},
-        {"$set": {"status": WITHDRAWN, "withdrawn_by": CORRECTION, "withdrawn_at": _now(),
-                  "ended_by_version": latest.get("version")}, "$unset": {"holds": ""}})
-    return "withdrawn"
+    results = [r for r in visit.get("results") or [] if r.get("horse_id") == horse_id]
+    done: List[Tuple[str, str]] = []
+    for row in rows:
+        approved = _words(_version(visit, horse_id, row.get("result_version")))
+        unchanged = all(_words(r) == approved for r in results if (r.get("version") or 0) > row.get("result_version"))
+        latest_approval = not any(s.get("result_version") > row.get("result_version") for s in shares)
+        if unchanged and latest_approval \
+                and not await db[care.WITHDRAWALS].find_one({"approval_id": row["id"]}, {"_id": 1}):
+            kept = await _carry(db, row, latest.get("version"))
+            if kept is not None:
+                done.extend([("kept", row["id"])] if kept else [])
+                continue
+        await care.withdraw_approved_words(db, barn_id=row["barn_id"], visit_id=row["visit_id"], horse_id=horse_id,
+                                           approval_id=row["id"], withdrawn_by=CORRECTION)
+        ended = await db[COLLECTION].update_one(
+            {"id": row["id"], "status": ACTIVE},
+            {"$set": {"status": WITHDRAWN, "withdrawn_by": CORRECTION, "withdrawn_at": _now(),
+                      "ended_by_version": latest.get("version")}, "$unset": {"holds": ""}})
+        if ended.modified_count:
+            done.append(("withdrawn", row["id"]))
+    return done
+
+
+async def _carry(db, row: Dict[str, Any], version: int) -> Optional[bool]:
+    """Move an active share to ``version``. False if it stopped being active meanwhile; None if another approval
+    already holds that version, so this one has no place to go."""
+    from pymongo.errors import DuplicateKeyError
+    try:
+        moved = await db[COLLECTION].update_one(
+            {"id": row["id"], "status": ACTIVE, "result_version": row["result_version"]},
+            {"$set": {"result_version": version, "carried_at": _now()},
+             "$push": {"carried_from": row["result_version"]}})
+    except DuplicateKeyError:
+        return None
+    return bool(moved.modified_count)
 
 
 async def _tell_provider(db, row: Dict[str, Any], horse: Dict[str, Any], *, shared: bool) -> None:
