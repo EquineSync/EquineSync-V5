@@ -357,11 +357,19 @@ def _draft(db, job="job_chk", user="trainer_pa", lesson="l_adult", status="draft
 
 
 def _save(client, rid, job="job_chk", rider="r_adult", **body):
-    return client.post(f"/api/riders/{rider}/practice-items", headers=h(), json={"request_id": rid, "text": "Two-point, 3 x 1 minute", "ai_draft": {"job_id": job}, **body})
+    return client.post(f"/api/riders/{rider}/practice-items", headers=h(), json={"request_id": rid, "text": "Two-point, 3 x 1 minute", "ai_draft": {"job_id": job, "point": 0}, **body})
+
+
+CITED = [{"id": "lesson:l_adult", "label": "This lesson", "kind": "lesson"}]
 
 
 @pytest.fixture
 def lane(db, monkeypatch):
+    from core import ai_practice_checklist
+
+    async def cited(db, reader, job_id, point):  # reading a real draft is covered in test_ai_practice_checklist.py
+        return CITED
+    monkeypatch.setattr(ai_practice_checklist, "_cited", cited)
     monkeypatch.setenv("AI_FEATURES", "assistant_practice_checklist")
     db.lessons.insert_one({"id": "l_adult", "barn_id": BARN, "rider_id": "r_adult", "trainer_id": "trainer_pa", "start_time": "2026-10-21T10:00:00Z"})
     return db
@@ -374,11 +382,13 @@ def test_a_confirmed_draft_carries_the_note_to_the_family_and_staff(client, lane
     assert "ai_draft_job_id" not in item
     family = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
     assert [(i["text"], i["ai_note"]) for i in family["items"]] == [("Two-point, 3 x 1 minute", "Drafted with AI, confirmed by your trainer.")]
-    assert "ai_draft_job_id" not in json.dumps(family)
-    assert ok(client.get("/api/riders/r_adult/practice", headers=h()))["items"][0]["ai_drafted"] is True
+    assert "ai_draft_job_id" not in json.dumps(family) and "ai_sources" not in json.dumps(family)
+    staff = ok(client.get("/api/riders/r_adult/practice", headers=h()))["items"][0]
+    assert staff["ai_drafted"] is True and staff["ai_sources"] == CITED  # traceable after saving, by staff
+    assert item["ai_sources"] == CITED
     # Editing it keeps the note: the trainer's wording, from an AI draft.
     edited = ok(change(client, item, "pa-ai-2", text="Two-point, 5 x 1 minute"))
-    assert edited["ai_note"] == item["ai_note"]
+    assert edited["ai_note"] == item["ai_note"] and edited["ai_sources"] == CITED
     assert lane.practice_items.find_one({"id": item["id"]})["ai_draft_job_id"] == "job_chk"
     # A resend returns the same item.
     assert ok(_save(client, "pa-ai-1"))["id"] == item["id"]
@@ -386,9 +396,10 @@ def test_a_confirmed_draft_carries_the_note_to_the_family_and_staff(client, lane
 
 def test_an_item_the_trainer_wrote_has_no_note_and_a_client_cannot_set_it(client, lane):
     item = ok(client.post("/api/riders/r_adult/practice-items", headers=h(), json={
-        "request_id": "pa-ai-3", "text": "My own item", "ai_drafted": True, "ai_note": "Forged"}))
-    assert "ai_drafted" not in item and "ai_note" not in item
-    assert "ai_drafted" not in lane.practice_items.find_one({"id": item["id"]})
+        "request_id": "pa-ai-3", "text": "My own item", "ai_drafted": True, "ai_note": "Forged", "ai_sources": CITED}))
+    assert "ai_drafted" not in item and "ai_note" not in item and "ai_sources" not in item
+    stored = lane.practice_items.find_one({"id": item["id"]})
+    assert "ai_drafted" not in stored and "ai_sources" not in stored
 
 
 @pytest.mark.parametrize("draft, status", [

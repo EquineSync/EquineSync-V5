@@ -55,7 +55,16 @@ test("nothing is saved until the trainer confirms, and what they confirm is thei
   expect(await screen.findByTestId("practice-draft-saved")).toHaveTextContent("1 item added");
   expect(saves()).toHaveLength(1);
   expect(saves()[0][0]).toBe("/riders/r1/practice-items");
-  expect(saves()[0][1]).toMatchObject({ text: "Practise two-point for a full lap.", ai_draft: { job_id: "job1" } });
+  expect(saves()[0][1]).toMatchObject({ text: "Practise two-point for a full lap.", ai_draft: { job_id: "job1", point: 0 } });
+});
+
+test("an item keeps its place in the draft after an earlier one was left out", async () => {
+  await open();
+  await draftItems();
+  fireEvent.click(screen.getByTestId("practice-draft-keep-0"));
+  fireEvent.click(screen.getByTestId("practice-draft-confirm"));
+  await screen.findByTestId("practice-draft-saved");
+  expect(saves()[0][1]).toMatchObject({ text: "Count canter strides.", ai_draft: { point: 1 } });
 });
 
 test("after a refusal the saved item is gone from the list and the retry keeps the same request id", async () => {
