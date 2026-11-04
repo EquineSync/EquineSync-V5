@@ -1,0 +1,159 @@
+"""The provider's Visits and requests page is tested against what the routes really return (FF-26-R002, R003)
+
+This drives the real application and compares each response's shape with
+frontend/src/pages/__fixtures__/provider_visit_routes.json, which the Jest tests read. To regenerate after a
+deliberate change:
+  UPDATE_PROVIDER_VISITS_FIXTURE=1 python -m pytest backend/tests/test_provider_visits_screen_contract.py
+"""
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from core import provider_visit_requests as vr
+from core.auth import create_token
+
+FIXTURE = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "__fixtures__" / "provider_visit_routes.json"
+BARN = "pvs-barn"
+VET, FREE, OWNER = "pvs-vet", "pvs-free", "pvs-owner"
+ROLES = {VET: "veterinarian", FREE: "farrier", OWNER: "horse_owner"}
+GONE = "pvs-gone"   # a horse whose grant ended after the visit was planned
+
+
+def shape(value):
+    # Every row, not the first: a request's visit_id is null until it is accepted.
+    if isinstance(value, dict):
+        return {key: shape(item) for key, item in sorted(value.items())}
+    if isinstance(value, list):
+        return [shape(item) for item in value]
+    return type(value).__name__ if value is not None else "null"
+
+
+def h(uid):
+    return {"Authorization": "Bearer " + create_token(uid, ROLES[uid], BARN), "X-Active-Barn": BARN}
+
+
+def later(**kw):
+    return (datetime.now(timezone.utc) + timedelta(**kw)).isoformat()
+
+
+def seed(db):
+    db.barns.insert_one({"id": BARN, "name": "Cedar Barn", "status": "active", "timezone": "America/Chicago"})
+    for uid, role in ROLES.items():
+        db.users.insert_one({"id": uid, "barn_id": BARN, "role": role, "full_name": uid.title(),
+                             "email": uid + "@example.invalid", "email_verified": True,
+                             "account_status": "active", "role_status": "active"})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.subscriptions.insert_one({"id": "pvs-sub", "owner_user_id": VET, "plan_tier_code": "service_provider_premium",
+                                 "status": "active"})
+    db.horses.insert_many([{"id": "pvs-h1", "barn_id": BARN, "name": "Bella", "owner_id": OWNER},
+                           {"id": "pvs-h2", "barn_id": BARN, "name": "Comet", "owner_id": OWNER},
+                           {"id": GONE, "barn_id": BARN, "name": "Dusty", "owner_id": OWNER}])
+    db.horse_provider_assignments.insert_many([
+        {"id": f"pvs-hpa-{x}", "horse_id": x, "barn_id": BARN, "provider_user_id": VET, "status": "active",
+         "category": "vet"} for x in ("pvs-h1", "pvs-h2", GONE)])
+    db.horse_provider_assignments.insert_one({"id": "pvs-hpa-free", "horse_id": "pvs-h1", "barn_id": BARN,
+                                              "provider_user_id": FREE, "status": "active", "category": "farrier"})
+
+
+def ask(client, service, **over):
+    body = {"provider_user_id": VET, "horse_ids": ["pvs-h1"], "category": "vet", "service": service,
+            "preferred_timing": {"mode": "window", "window_start": later(days=5), "window_end": later(days=5, hours=4)},
+            "respond_by": later(days=3), "note": "Please call the barn first.", **over}
+    response = client.post("/api/provider-visit-requests", headers=h(OWNER), json=body)
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def plan(client, service, timing, horses=("pvs-h1",)):
+    response = client.post("/api/service-provider/visits", headers=h(VET), json={
+        "horse_ids": list(horses), "category": "vet", "service": service, "timing": timing})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+@pytest.fixture
+def world(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+    seed(isolated_app_database)
+    return client, isolated_app_database
+
+
+def test_the_screens_fixture_is_what_the_routes_return(world):
+    client, db = world
+    captured = {}
+    ask(client, "Spring vaccinations")   # stays open
+    accepted = ask(client, "Coggins draw", horse_ids=["pvs-h1", "pvs-h2"])
+    declined = ask(client, "Dental float", note=None)
+    withdrawn = ask(client, "Lameness exam")
+    expired = ask(client, "Annual exam")
+    db[vr.COLLECTION].update_one({"id": expired}, {"$set": {"respond_by": later(days=-1)}})
+
+    answered = client.post(f"/api/service-provider/visit-requests/{accepted}/accept", headers=h(VET))
+    assert answered.status_code == 200, answered.text
+    captured["accept"] = answered.json()
+    refused = client.post(f"/api/service-provider/visit-requests/{declined}/decline", headers=h(VET),
+                          json={"reason": "I'm away that week."})
+    assert refused.status_code == 200, refused.text
+    captured["decline"] = refused.json()
+    assert client.post(f"/api/me/provider-visit-requests/{withdrawn}/withdraw", headers=h(OWNER)).status_code == 200
+
+    plan(client, "Recheck", {"mode": "day", "day": later(days=9)[:10]})
+    plan(client, "Farrier consult", {"mode": "exact", "at": later(days=2)})
+    partly = plan(client, "Two horses, one seen", {"mode": "day", "day": later(days=-1)[:10]}, ("pvs-h1", GONE))
+    recorded = client.post(f"/api/service-provider/visits/{partly['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h1", "outcome": "partial", "remaining_work": "Second hoof.", "expected_revision": partly["revision"]})
+    assert recorded.status_code == 200, recorded.text
+    called_off = plan(client, "Called off", {"mode": "day", "day": later(days=20)[:10]})
+    assert client.post(f"/api/service-provider/visits/{called_off['id']}/cancel", headers=h(VET),
+                       json={"expected_revision": called_off["revision"]}).status_code == 200
+    db.horse_provider_assignments.update_one({"id": f"pvs-hpa-{GONE}"}, {"$set": {"status": "revoked"}})
+
+    requests = client.get("/api/service-provider/visit-requests", headers=h(VET))
+    visits = client.get("/api/service-provider/visits", headers=h(VET))
+    center = client.get("/api/service-provider/operating-center", headers=h(VET))
+    assert (requests.status_code, visits.status_code, center.status_code) == (200, 200, 200), center.text
+    captured["requests"] = requests.json()
+    captured["visits"] = visits.json()
+    captured["center"] = {"shared_horses": [{"id": row["id"], "name": row["name"]} for row in center.json()["shared_horses"]]}
+
+    assert {row["status"] for row in captured["requests"]["items"]} == {"open", "accepted", "declined", "withdrawn", "expired"}
+    assert GONE not in {row["id"] for row in captured["center"]["shared_horses"]}
+    assert {"planned", "recorded_with_unresolved", "cancelled"} <= {row["state"] for row in captured["visits"]["items"]}
+
+    free = client.get("/api/service-provider/visits", headers=h(FREE))
+    assert free.status_code == 403, free.text
+    captured["premium_refusal"] = free.json()
+
+    if os.environ.get("UPDATE_PROVIDER_VISITS_FIXTURE"):
+        FIXTURE.parent.mkdir(parents=True, exist_ok=True)
+        FIXTURE.write_text(json.dumps(captured, indent=2, sort_keys=True) + "\n")
+    recorded_routes = json.loads(FIXTURE.read_text())
+    assert set(recorded_routes) == set(captured)
+    for name, response in captured.items():
+        assert shape(response) == shape(recorded_routes[name]), name
+
+
+def test_a_free_plan_provider_keeps_the_request_list_the_page_shows_them(world):
+    """The page offers Decline to someone the visit list refuses, so that has to be true of the routes."""
+    client, _ = world
+    assert client.get("/api/service-provider/visits", headers=h(FREE)).json()["detail"]["code"] == "premium_required"
+    response = client.post("/api/provider-visit-requests", headers=h(OWNER), json={
+        "provider_user_id": FREE, "horse_ids": ["pvs-h1"], "category": "farrier", "service": "Trim",
+        "preferred_timing": {"mode": "day", "day": later(days=5)[:10]}, "respond_by": later(days=3)})
+    assert response.status_code == 201, response.text
+    rid = response.json()["id"]
+    assert [row["id"] for row in client.get("/api/service-provider/visit-requests", headers=h(FREE)).json()["items"]] == [rid]
+    assert client.post(f"/api/service-provider/visit-requests/{rid}/accept", headers=h(FREE)).status_code == 403
+    declined = client.post(f"/api/service-provider/visit-requests/{rid}/decline", headers=h(FREE), json={"reason": "Booked."})
+    assert declined.status_code == 200, declined.text
+
+
+def test_the_notice_paths_are_mounted_on_the_page():
+    app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
+    for path in ("/service-provider/visits", "/service-provider/visit-requests"):
+        assert f'<Route path="{path}" element={{permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)}} />' in app
