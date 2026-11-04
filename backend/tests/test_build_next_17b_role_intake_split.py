@@ -83,7 +83,7 @@ def test_owner_dashboard_does_not_open_owner_portal_without_authoritative_linkag
     assert "Open Owner Portal" not in src
     app = _read(FRONTEND / "App.js")
     roster = _read(FRONTEND / "pages" / "OwnerHorses.jsx")
-    assert '<Route path="/my-horses" element={permit(<OwnerHorses />, OWNER_HORSE_ROLES)} />' in app
+    assert '<Route path="/my-horses" element={permit(<OwnerHorses />, OWNER_HORSE_LIST_ROLES)} />' in app
     assert '<Route path="/my-horses/care" element={permit(<OwnerHorses care />, OWNER_HORSE_ROLES)} />' in app
     permissions = _read(FRONTEND / "lib" / "permissions.js")
     assert 'export const OWNER_HORSE_ROLES = ["horse_owner"];' in permissions

@@ -1,10 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 import {parse} from '@babel/parser';
-import { OWNER_HORSE_ROLES } from './permissions';
+import { OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES } from './permissions';
 // Configuration proof only: no actual App/server/auth execution is claimed.
 test('all six purpose route configurations remain owner-only and use literal allowlisted props',()=>{
  expect(OWNER_HORSE_ROLES).toEqual(['horse_owner']);
+ expect(OWNER_HORSE_LIST_ROLES).toEqual(['horse_owner','rider']);   // the list alone: a rider's own horses, by the server
  const source=fs.readFileSync(path.join(__dirname,'../App.js'),'utf8');
  const tree=parse(source,{sourceType:'module',plugins:['jsx']});const routes=[];
  function visit(node){if(!node||typeof node!=='object')return;

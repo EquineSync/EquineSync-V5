@@ -279,3 +279,95 @@ def test_a_link_follows_the_role_held_at_this_barn(client, isolated_app_database
     _rid(_ask(client, _admin(), {"breed": "Arabian"}))
     told = db.notifications.find_one({"user_id": OWNER, "event_type": "horse_identity.requested"})
     assert told["link"] == "/horses/h_comet?tab=identity"
+
+
+def test_a_co_owner_edits_the_horse_as_an_owner_does(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "r002_co", "email": "co@example.test", "full_name": "Co", "role": "horse_owner", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"secondary_owner_ids": ["r002_co"]}})
+    response = client.patch("/api/horses/h_comet", json={"stall": "B2"}, headers=_headers("r002_co", "horse_owner"))
+    assert response.status_code == 200, response.text
+    assert client.patch("/api/horses/h_comet", json={"stall": "B3"}, headers=_headers(RIDER, "rider")).status_code == 403
+
+
+def test_a_decline_stays_in_the_history_and_an_open_request_is_a_dispute(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    monkeypatch.setenv(hlc_features.ENV_VAR, "identity_authority,passport_projection")
+    passport = "/api/horses/h_comet/passport?purpose=owner_view"
+    assert client.get(passport, headers=_owner()).json()["fields"]["breed"]["disputed"] is False
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    field = client.get(passport, headers=_owner()).json()["fields"]["breed"]
+    assert field["disputed"] is True and "waiting for the owner" in field["disputed_reason"]
+    assert client.post(f"{URL}/requests/{rid}/decline", json={"note": "He is a Morgan"}, headers=_owner()).status_code == 200
+    assert client.get(passport, headers=_owner()).json()["fields"]["breed"]["disputed"] is False
+    staff = client.get("/api/horses/h_comet/timeline", headers=_admin()).json()["items"][0]["payload_snapshot"]
+    assert staff == {"title": "A requested change was declined: breed", "notes": "He is a Morgan"}
+    owner = client.get("/api/horses/h_comet/timeline", headers=_owner()).json()["items"][0]["payload_snapshot"]
+    assert owner == {"title": "A requested change was declined: breed"}
+
+
+def test_the_owner_list_says_which_horses_are_owned(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.insert_one({"id": "h_ridden", "barn_id": BARN, "name": "Dot", "status": "active", "rider_user_id": RIDER})
+    db.horses.insert_one({"id": "h_own", "barn_id": BARN, "name": "Mine", "status": "active", "owner_id": RIDER})
+    items = client.get("/api/owner/horses", headers=_headers(RIDER, "rider")).json()["items"]
+    assert {row["id"]: row.get("owned") for row in items} == {"h_ridden": None, "h_own": True}
+
+
+def test_a_rider_who_owns_the_horse_reads_its_owner_page_and_one_who_doesnt_never_does(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.insert_many([
+        {"id": "h_own", "barn_id": BARN, "name": "Mine", "status": "active", "owner_id": RIDER},
+        {"id": "h_ridden", "barn_id": BARN, "name": "Dot", "status": "active", "rider_user_id": RIDER, "owner_id": OWNER},
+    ])
+    rider = _headers(RIDER, "rider")
+    assert client.get("/api/horse-ledger/h_own/owner-summary", headers=rider).status_code == 200
+    assert client.get("/api/horse-ledger/h_ridden/owner-summary", headers=rider).status_code == 404
+    assert client.get("/api/horse-ledger/h_comet/owner-summary", headers=rider).status_code == 404
+    assert client.get("/api/horse-ledger/h_own/owner-service-requests", headers=rider).status_code == 200
+    assert client.get("/api/horse-ledger/h_ridden/owner-service-requests", headers=rider).status_code == 404
+
+
+def test_an_active_lessee_who_rides_keeps_the_answer_they_had(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"lessee_user_ids": [RIDER]}})
+    db.horse_access_grants.insert_one({"id": "g1", "horse_id": "h_comet", "barn_id": BARN, "grant_type": "lessee",
+                                       "grantee_user_id": RIDER, "status": "active"})
+    rider = _headers(RIDER, "rider")
+    assert client.get("/api/horse-ledger/h_comet/owner-summary", headers=rider).status_code == 404
+    assert client.get("/api/horse-ledger/h_comet/owner-service-requests", headers=rider).status_code == 404
+
+
+def test_a_rider_co_owner_reads_their_own_requests_never_the_primary_owners(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"secondary_owner_ids": [RIDER]}})
+    base = {"horse_id": "h_comet", "barn_id": BARN, "source": "owner_care_ledger", "status": "open", "created_at": "2026-11-01T12:00:00+00:00"}
+    db.service_requests.insert_many([{**base, "id": "theirs", "owner_user_id": OWNER, "staff_note": "Private note", "subject": "Primary"},
+                                     {**base, "id": "mine", "owner_user_id": RIDER, "subject": "Mine"}])
+    rider = _headers(RIDER, "rider")
+    summary = client.get("/api/horse-ledger/h_comet/owner-summary", headers=rider)
+    assert summary.status_code == 200, summary.text
+    assert "Private note" not in summary.text and "theirs" not in summary.text
+    listed = client.get("/api/horse-ledger/h_comet/owner-service-requests", headers=rider).text
+    assert "mine" in listed and "theirs" not in listed
+    assert client.get("/api/horse-ledger/h_comet", headers=rider).status_code == 200
+    assert client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=rider).status_code == 200
+
+
+def test_a_rider_owner_has_the_care_plan_history_a_rider_who_doesnt_own_doesnt(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.insert_one({"id": "h_own", "barn_id": BARN, "name": "Mine", "status": "active", "owner_user_ids": [RIDER]})
+    rider = _headers(RIDER, "rider")
+    assert client.get("/api/owner/horses", headers=rider).json()["items"][0]["owned"] is True
+    for path in ("h_own/owner-summary", "h_own", "h_own/care-plan-changes", "h_own/owner-service-requests"):
+        assert client.get(f"/api/horse-ledger/{path}", headers=rider).status_code == 200, path
+    for path in ("h_comet/owner-summary", "h_comet", "h_comet/care-plan-changes", "h_comet/owner-service-requests"):
+        assert client.get(f"/api/horse-ledger/{path}", headers=rider).status_code == 404, path
