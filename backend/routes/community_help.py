@@ -283,16 +283,15 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         members = []
         if any(row["can_operate"] for row in out):
             # Who an operator can invite or admit: the barn's rider, owner and guardian accounts.
-            rows = await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(ch.MEMBER_ROLES)}},
-                                       {"_id": 0, "id": 1, "full_name": 1, "role": 1}).to_list(1000)
-            linked = await db.account_memberships.find({"membership_status": "active", "account_type": "facility",
-                                                        "role": {"$in": sorted(ch.MEMBER_ROLES)},
-                                                        "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
-                                                       {"_id": 0, "user_id": 1}).to_list(1000)
-            extra_ids = sorted({r["user_id"] for r in linked if r.get("user_id")} - {r["id"] for r in rows})
-            if extra_ids:
-                rows += await db.users.find({"id": {"$in": extra_ids}}, {"_id": 0, "id": 1, "full_name": 1, "role": 1}).to_list(1000)
-            members = [{"id": r["id"], "name": r.get("full_name") or "Member", "role": r.get("role")} for r in rows]
+            from core import barn_members  # call time: harnesses stub core modules
+            here = await barn_members.members(db, barn_id, ch.MEMBER_ROLES)
+            admitted = [a for row in out for a in row.get("admissions", [])]
+            rows = await db.users.find({"id": {"$in": sorted({*here, *(a["user_id"] for a in admitted)})}},
+                                       {"_id": 0, "id": 1, "full_name": 1}).to_list(None)
+            names = {r["id"]: r.get("full_name") or "Member" for r in rows}
+            members = [{"id": r["id"], "name": names[r["id"]], "role": here[r["id"]]} for r in rows if r["id"] in here]
+            for a in admitted:  # someone no longer a member keeps their name here, so the operator sees who they remove
+                a["name"] = names.get(a["user_id"], "Member")
         return {"programs": out, "members": members, "join_modes": list(programs.JOIN_MODES),
                 "starter_labels": list(programs.STARTER_LABELS), "unavailable": dict(programs.UNAVAILABLE)}
 
@@ -307,20 +306,13 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         return doc
 
     async def _barn_member(barn_id: str, user_id: Any) -> Optional[Dict[str, Any]]:
-        """A rider, owner or guardian account of this barn: home barn, or an
-        active facility membership here."""
+        """A current rider, owner or guardian account of this barn: home barn, or
+        an active facility membership here (core/barn_members.py)."""
         if not isinstance(user_id, str) or len(user_id) > 100:
             return None
-        member = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
-        if not member:
-            return None
-        if member.get("barn_id") != barn_id:
-            link = await db.account_memberships.find_one({"user_id": user_id, "membership_status": "active", "account_type": "facility",
-                                                          "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "role": 1})
-            if not link:
-                return None
-            member = {**member, "barn_id": barn_id, "role": link.get("role") or member.get("role")}
-        return member if ch.is_member_role(member) else None
+        from core import barn_members  # call time: harnesses stub core modules
+        role = (await barn_members.members(db, barn_id, ch.MEMBER_ROLES, only=[user_id])).get(user_id)
+        return {"id": user_id, "role": role, "barn_id": barn_id} if role else None
 
     async def _covers(barn_id: str, member: Dict[str, Any], key: Dict[str, Any]) -> bool:
         base = await ch._program_scope(db, barn_id, member)
@@ -387,7 +379,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         elif action in ("invite", "approve", "decline", "revoke"):
             if not programs.may_operate(user, key):
                 _deny(user, "program.admission", "Only the program's operator can do that", request)
-            if not await _barn_member(barn_id, target):
+            # Someone with an admission here can still be taken out once they are no longer a current member; without
+            # one, even in an open program, the target must be a current member (an id from another barn has no row).
+            if not (state is not None and action in ("decline", "revoke")) and not await _barn_member(barn_id, target):
                 raise HTTPException(422, "Choose a rider, owner or guardian of this barn.")
             if action == "invite" and (rules["join_mode"] != "invitation" or state not in closed):
                 raise HTTPException(409, "This member cannot be invited now.")
