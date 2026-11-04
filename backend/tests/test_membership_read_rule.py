@@ -571,6 +571,14 @@ class TestDelegation:
             return seen
         assert run(seed) == [["training:write"], [], ["training:write"], []]
 
+    def test_a_blank_barn_is_the_primary_barn_for_the_delegate_and_the_delegator(self):
+        async def seed(db):
+            await db.users.insert_many([person("blank", barn_id="", role="trainer"), person("unset", barn_id=None, role="trainer")])
+            await db.delegations.insert_many([{**self.delegation("blank"), "barn_id": PRIMARY_BARN_ID},
+                                              {**self.delegation("unset"), "barn_id": PRIMARY_BARN_ID, "capabilities": ["health:write"]}])
+            return [await delegation.active_delegated_capabilities(db, {"id": "dlg", "barn_id": barn}) for barn in ("", None, PRIMARY_BARN_ID)]
+        assert [sorted(caps) for caps in run(seed)] == [["health:write", "training:write"]] * 3
+
     def test_a_delegator_who_moved_home_away_holds_nothing_here(self):
         async def seed(db):
             await db.users.insert_many([person("moved", barn_id=NEW, role="trainer")])
