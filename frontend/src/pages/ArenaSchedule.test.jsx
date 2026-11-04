@@ -1,0 +1,73 @@
+// FF-19-R005: the booking form can say which lesson a block is for. The board's lesson link had no way in on a screen.
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() } }));
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "m1", role: "barn_manager" } }) }));
+jest.mock("../hooks/useOperationalRecovery", () => ({ __esModule: true, default: () => ({ busy: false, capture: () => () => true, requestConfig: {}, refreshSource: async () => {} }) }));
+jest.mock("../hooks/useWorkspaceEditor", () => ({ __esModule: true, default: () => ({ busy: false, refreshSource: async () => {} }) }));
+jest.mock("../components/onboarding/OperationalRecoveryStatus", () => ({ __esModule: true, default: () => null }));
+jest.mock("../components/CareEditorStatus", () => ({ __esModule: true, default: () => null }));
+jest.mock("../components/ArenaResourcesCard", () => ({ __esModule: true, default: () => null }));
+jest.mock("../components/QuickAddSheet", () => ({ __esModule: true, default: ({ open, fields, transform }) => (open
+  ? <ul data-testid="sheet" data-saved={JSON.stringify(transform({ status: "open", lesson_id: "l1" }))}>{fields.map((f) => <li key={f.key} data-testid={`field-${f.key}`}>{(f.opts || []).map((o) => o.l || o).join("|")}</li>)}</ul> : null) }));
+import { api } from "../lib/api";
+import ArenaSchedule, { blockData, lessonOptions } from "./ArenaSchedule";
+
+const NOW = new Date("2026-11-04T12:00:00Z");
+const lesson = (id, start_time, extra) => ({ id, start_time, ...extra });
+
+const serve = ({ links = true, lessons = [lesson("l1", "2099-01-02T10:00:00Z", { rider_name: "Riley", horse_name: "Ace" })] } = {}) =>
+  api.get.mockImplementation((url) => {
+    if (url === "/lessons") return lessons ? Promise.resolve({ data: lessons }) : Promise.reject(new Error("offline"));
+    if (url === "/arena-schedule-share") return Promise.resolve({ data: { share: {}, blocks: [], ...(links ? { lesson_links: true } : {}) } });
+    return Promise.resolve({ data: { records: [] } });
+  });
+const openSheet = async () => {
+  fireEvent.click((await screen.findAllByRole("button", { name: /Add (first )?block/ }))[0]);
+  await screen.findByTestId("sheet");
+};
+
+beforeEach(() => { jest.resetAllMocks(); });
+
+test("only lessons still to come are offered, soonest first, never a cancelled one", () => {
+  const rows = [lesson("later", "2026-11-06T10:00:00Z"), lesson("soon", "2026-11-05T10:00:00Z", { rider_name: "Riley" }),
+    lesson("past", "2026-11-03T10:00:00Z"), lesson("off", "2026-11-05T11:00:00Z", { status: "Cancelled" }),
+    lesson("off2", "2026-11-05T12:00:00Z", { cancelled: true })];
+  const options = lessonOptions(rows, NOW);
+  expect(options.map((o) => o.v)).toEqual(["soon", "later"]);
+  expect(options[0].l).toContain("Riley");
+  expect(lessonOptions(undefined, NOW)).toEqual([]);
+});
+
+test("a lesson on a block left open makes it a lesson block; any other status is the manager's", () => {
+  expect(blockData({ status: "open", lesson_id: "l1" }).status).toBe("lesson");
+  expect(blockData({ status: "reserved", lesson_id: "l1" }).status).toBe("reserved");
+  expect(blockData({ status: "open" }).status).toBe("open");
+});
+
+test("the form offers a lesson when the board links lessons", async () => {
+  serve();
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await openSheet();
+  expect(await screen.findByTestId("field-lesson_id")).toHaveTextContent("Riley · Ace");
+  expect(JSON.parse(screen.getByTestId("sheet").dataset.saved)).toEqual({ data: { status: "lesson", lesson_id: "l1" } });
+});
+
+test("with lesson links off, no lessons are read and there's no field", async () => {
+  serve({ links: false });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await openSheet();
+  expect(api.get).not.toHaveBeenCalledWith("/lessons", expect.anything());
+  expect(screen.queryByTestId("field-lesson_id")).not.toBeInTheDocument();
+});
+
+test("if lessons can't be read, a block can still be added without one", async () => {
+  serve({ lessons: null });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await openSheet();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/lessons", expect.anything()));
+  expect(screen.getByTestId("field-arena_name")).toBeInTheDocument();
+  expect(screen.queryByTestId("field-lesson_id")).not.toBeInTheDocument();
+});
