@@ -180,7 +180,9 @@ async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str, *, f
     facility while they may review this horse (FF-10-R007). Export, share and the emergency authorization never opt in."""
     from core.leasee_grants import may_write_as_owner
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    # The link's existence first: this runs for every reader, and most hold no guardian link.
     if horse and not is_owner_of(user, horse) and user.get("id") not in (horse.get(REMOVED_FIELD) or []) \
+            and await db.guardian_links.find_one({"guardian_user_id": user.get("id")}, {"_id": 1}) \
             and await may_write_as_owner(db, user, horse) and not await _is_minor(db, user, horse):
         return horse, VIEWER_OWNER
     if is_provider_user(user):

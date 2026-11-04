@@ -206,3 +206,47 @@ def test_a_guardian_who_is_a_minor_does_not_act(client, world):
     headers, uid = guardian(client, world)
     world["db"].users.update_one({"id": uid}, {"$set": {"minor_status": "minor_13_to_17"}})
     assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
+
+
+def test_an_unknown_age_record_never_hides_another_that_says_minor(client, world):
+    """Each age record is read alone: the guardian still acts and the horse is not left with nobody."""
+    headers, _ = guardian(client, world)
+    world["db"].student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "unknown"}})
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).json()["viewer"] == "owner"
+
+
+def test_the_guardian_reads_the_rest_of_the_page_as_the_owner(client, world):
+    headers, _ = guardian(client, world)
+    hid = world["hid"]
+    assert client.get(f"/api/horse-ledger/{hid}/care-plan-changes", headers=headers).status_code == 200
+    assert client.get(f"/api/horses/{hid}/stall-rest", headers=headers).status_code == 200
+    assert client.get(f"/api/horses/{hid}/provider-documents", headers=headers).status_code == 200
+
+
+def test_the_portal_list_marks_a_wards_horse_and_only_that(client, world):
+    headers, _ = guardian(client, world)
+    db = world["db"]
+    db.horses.insert_one({"id": "h_other", "barn_id": world["bid"], "name": "Other", "status": "active", "owner_id": "someone"})
+    items = client.get("/api/owner-portal/horses", headers=headers).json()["items"]
+    assert {h["id"]: h.get("guarded") for h in items} == {world["hid"]: True}
+    assert client.get("/api/owner-portal/horses", headers=world["owner"]).json()["items"][0].get("guarded") is None
+
+
+def test_the_transfer_draft_opens_for_a_guardian_and_not_for_the_minor(client, world):
+    from core import recovery_care_editors as editors
+    db, hid, bid = world["db"], world["hid"], world["bid"]
+    _, uid = guardian(client, world)
+
+    async def opens(who):
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        context = {"adapter": "care_editor_transfer", "subject_id": hid, "source_version": editors.SOURCE_VERSION}
+        try:
+            await editors.authorize(mongo[db.name], who, context)
+            return True
+        except HTTPException as refused:
+            assert refused.status_code == 403
+            return False
+        finally:
+            mongo.close()
+    assert asyncio.run(opens({"id": uid, "role": "parent", "barn_id": bid})) is True
+    assert asyncio.run(opens({"id": world["owner_id"], "role": "horse_owner", "barn_id": bid})) is False
