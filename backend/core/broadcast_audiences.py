@@ -17,8 +17,11 @@ Who may address clients, and which clients (founder, 27 Oct 2026, row B36
 * grooms and working students have no client audience (they can still message
   staff through the ordinary composer).
 
-A client is a current facility member whose role is horse owner, parent or
-rider, whose account is current. Leasees hold the same roles
+A client is someone with an active membership row at the barn who is also a
+current member there, as horse owner, parent or rider. The row is what ending a
+person's place removes; core/barn_members.py, the one rule for who belongs to a
+barn, also keeps out a closed account, a suspended role and someone who moved to
+another barn. Leasees hold the same roles
 (``leasee_grants.LESSEE_ROLES``), so they are clients of the barn too. Identity search never grants reach: named
 people outside the sender's eligible set are reported as not eligible and left
 out, never added.
@@ -52,7 +55,6 @@ from fastapi import HTTPException
 from core import barn_scope
 from core import minor_communication as minors
 from core import minor_contact_restrictions as restrictions
-from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.communication_commands import require_active
 from core.horse_documents import owner_user_ids
 from core.horse_ledger_grants import REMOVED_FIELD
@@ -126,14 +128,31 @@ async def require_sender(db, user: Dict[str, Any]) -> str:
     return barn_id
 
 
-async def _facility_clients(db, barn_id: str, only: Optional[List[str]] = None) -> List[str]:
-    """Current clients of the barn; with ``only``, just which of those ids are."""
-    query = {"account_type": "facility", "$or": [{"barn_id": barn_id}, {"account_id": barn_id}],
-             "membership_status": "active", "role": {"$in": sorted(CLIENT_ROLES)}}
+async def _current_holders(db, barn_id: str, roles: Iterable[str], only: Optional[List[str]] = None) -> List[str]:
+    """Holders of an active row here in these roles who are also current members (see the module docstring). The rule
+    alone isn't enough: a person's home barn makes them a member there, even after their row has ended."""
+    from core.barn_members import member_ids  # call time: harnesses stub other core modules
+    wanted = sorted(roles)
+    query = {"account_type": "facility", "membership_status": "active", "role": {"$in": wanted},
+             "$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}, "account_id": barn_id}]}
     if only is not None:
         query["user_id"] = {"$in": list(only)}
     rows = await _bounded(db.account_memberships.find(query, {"_id": 0, "user_id": 1, "role_status": 1}))
-    return _ids(r.get("user_id") for r in rows if str(r.get("role_status") or "active").lower() == "active")
+    held = _ids(r.get("user_id") for r in rows if str(r.get("role_status") or "active").lower() == "active")
+    if not held:
+        return []
+    members = set(await member_ids(db, barn_id, wanted))
+    return [uid for uid in held if uid in members]
+
+
+async def _facility_clients(db, barn_id: str, only: Optional[List[str]] = None) -> List[str]:
+    """Current clients of the barn; with ``only``, just which of those ids are."""
+    return await _current_holders(db, barn_id, CLIENT_ROLES, only)
+
+
+async def current_staff(db, barn_id: str, only: Optional[List[str]] = None) -> List[str]:
+    """Who may handle replies: the list the screen offers and the check a change makes are this one read."""
+    return await _current_holders(db, barn_id, barn_scope.BARN_STAFF_ROLES, only)
 
 
 async def _program_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:
@@ -156,10 +175,7 @@ async def _program_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:
     return await _facility_clients(db, barn_id, only=_ids([*owners, *rider_users]))
 
 
-async def eligible_clients(db, user: Dict[str, Any], barn_id: str, only: Optional[List[str]] = None) -> List[str]:
-    """The clients this sender may currently address, recomputed now; with
-    ``only`` (a named audience), just which of those ids are. The size bound
-    applies to whole-barn and whole-program audiences only."""
+async def _reachable(db, user: Dict[str, Any], barn_id: str, only: Optional[List[str]] = None) -> List[str]:
     if sender_scope(user) == "facility":
         candidates = await _facility_clients(db, barn_id, only=only)
     else:
@@ -167,22 +183,25 @@ async def eligible_clients(db, user: Dict[str, Any], barn_id: str, only: Optiona
         if only is not None:
             named = set(only)
             candidates = [uid for uid in candidates if uid in named]
-    candidates = [uid for uid in candidates if uid != user.get("id")]
+    return [uid for uid in candidates if uid != user.get("id")]
+
+
+async def eligible_clients(db, user: Dict[str, Any], barn_id: str, only: Optional[List[str]] = None) -> List[str]:
+    """The clients this sender may currently address, recomputed now; with
+    ``only`` (a named audience), just which of those ids are. The size bound
+    applies to whole-barn and whole-program audiences only."""
+    candidates = await _reachable(db, user, barn_id, only)
     if only is None and len(candidates) > MAX_CANDIDATES:
         raise _too_large()
-    if not candidates:
-        return []
-    rows = await db.users.find({"id": {"$in": candidates}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(candidates))
-    current = {row["id"] for row in rows if principal_is_current(row)}
-    return [uid for uid in candidates if uid in current]
+    return candidates
 
 
 async def people(db, user: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
-    """Who this sender may name, and who may handle replies: the same rules a send applies, so the screen never offers
-    someone a send would refuse. Names are for the sender only."""
-    from core.barn_members import member_ids
-    clients = await eligible_clients(db, user, barn_id)
-    staff = await member_ids(db, barn_id, barn_scope.BARN_STAFF_ROLES)
+    """Who this sender may name, and who may handle replies. Reach comes from the rules a send uses. A minor's holds
+    (a guardian's stop-contact, no guardian left) are shown at review instead, per audience. Not size-bound: naming people
+    is how a sender narrows an audience too large to review. Names are for the sender only."""
+    clients = await _reachable(db, user, barn_id)
+    staff = await current_staff(db, barn_id)
     wanted = sorted(set(clients) | set(staff))
     names = {row["id"]: row.get("full_name") or "" for row in await db.users.find(
         {"id": {"$in": wanted}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(wanted) or 1)}

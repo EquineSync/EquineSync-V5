@@ -16,14 +16,22 @@ const MAX_REASON = 300;
 
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const displayName = name => name || "Name not recorded";
+const listed = (peopleById, id) => (id in peopleById ? displayName(peopleById[id]) : "Someone no longer listed");
+const stillDelivering = row => ["delivering", "recovering"].includes(row.delivery_state);
+// What the send really did: a retry can return an earlier send, or one whose delivery stopped part way.
+const sendOutcome = row => {
+  if (stillDelivering(row)) return "Your broadcast is still being delivered.";
+  if (row.delivery_state !== "delivered" || row.dropped_count > 0) return `Your broadcast reached ${row.delivered_count} of ${row.recipient_count} people. The rest did not receive it.`;
+  return `Your broadcast was sent to ${count(row.recipient_count, "person", "people")}.`;
+};
 
 function ReviewNotes({ review }) {
   const rule = review.minor_rule || {};
   const notes = [
-    rule.guardian_copies > 0 && `${count(rule.guardian_copies, "guardian", "guardians")} added because a minor in this audience receives it too.`,
+    rule.guardian_copies > 0 && `${count(rule.guardian_copies, "guardian", "guardians")} added because of minors in this audience.`,
     rule.held > 0 && `${count(rule.held, "minor does", "minors do")} not receive this directly. Their guardians do, where they have one who can.`,
     rule.through_guardians > 0 && `${count(rule.through_guardians, "minor is", "minors are")} reached through their guardians instead, under your barn's rule for messaging minors.`,
-    review.held_by_guardian_restriction > 0 && `${count(review.held_by_guardian_restriction, "minor is", "minors are")} left out because a guardian asked that you or this barn stop contacting them.`,
+    review.held_by_guardian_restriction > 0 && `${count(review.held_by_guardian_restriction, "minor is", "minors are")} left out because a guardian asked for contact to stop.`,
   ].filter(Boolean);
   return (
     <ul className="text-sm mt-3 space-y-1" data-testid="broadcast-review-notes">
@@ -35,7 +43,7 @@ function ReviewNotes({ review }) {
 }
 
 function ReviewPanel({ review, peopleById }) {
-  const named = ids => ids.map(id => displayName(peopleById[id])).join(", ");
+  const named = ids => ids.map(id => listed(peopleById, id)).join(", ");
   const left = review.not_eligible_user_ids || [];
   const removed = review.removed_user_ids || [];
   const added = (review.added_user_ids || []).map(id => (review.recipients.find(r => r.user_id === id) || {}).name);
@@ -67,10 +75,9 @@ function Compose({ people, peopleById, onSent }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
-  // The backend keys a send on this id and on the subject, body and criteria. A retry of the same words keeps its id
-  // even after the audience changed, so a send whose answer was lost is found again rather than sent twice.
-  const requestId = useRef(newRequestId());
-  const attempted = useRef(null);
+  // One id for each set of words, until it's known to have gone: a send whose answer was lost is found again rather than
+  // sent twice, even after the audience changed or other words were tried in between.
+  const requestIds = useRef({});
 
   const loadSaved = useCallback(async () => {
     const { data } = await api.get("/broadcast-audiences");
@@ -118,13 +125,20 @@ function Compose({ people, peopleById, onSent }) {
   // Sends and saves name the criteria the review came back with: its token is bound to them, not to what is on screen.
   const send = () => run(async () => {
     const words = JSON.stringify([subject.trim(), body.trim(), review.criteria]);
-    if (attempted.current !== null && attempted.current !== words) requestId.current = newRequestId();
-    attempted.current = words;
-    await api.post("/broadcasts", { subject: subject.trim(), body: body.trim(), criteria: review.criteria, review_token: review.review_token, request_id: requestId.current });
-    requestId.current = newRequestId();
-    attempted.current = null;
+    requestIds.current[words] = requestIds.current[words] || newRequestId();
+    let data;
+    try {
+      ({ data } = await api.post("/broadcasts", { subject: subject.trim(), body: body.trim(), criteria: review.criteria, review_token: review.review_token, request_id: requestIds.current[words] }));
+    } catch (err) {
+      // No answer, or a fault after the write: it may have gone out. "Not sent" would invite an edited second broadcast.
+      if (err?.response && err.response.status < 500) throw err;
+      setError("We could not confirm this went out. Check Sent below before you change it or send it again.");
+      onSent();
+      return;
+    }
+    delete requestIds.current[words];
     setSubject(""); setBody(""); setReview(null);
-    setNotice("Your broadcast was sent.");
+    setNotice(sendOutcome(data));
     onSent();
   }, "Your broadcast was not sent. Try again.");
   const save = () => run(async () => {
@@ -187,7 +201,7 @@ function Compose({ people, peopleById, onSent }) {
             {shown.map(row => (
               <label key={row.user_id} className="min-h-11 flex items-center gap-2">
                 <input type="checkbox" disabled={busy} checked={named.includes(row.user_id)} onChange={() => toggle(row.user_id)} />
-                {displayName(row.name)}
+                <span>{displayName(row.name)}</span>
               </label>
             ))}
           </div>
@@ -252,7 +266,7 @@ function Handlers({ row, canChange, staff, peopleById, onChanged }) {
       <ul className="mt-1">
         {handlers.map(id => (
           <li key={id} className="min-h-11 flex items-center gap-3">
-            <span>{displayName(peopleById[id])}</span>
+            <span>{listed(peopleById, id)}</span>
             {canChange && handlers.length > 1 && (
               <button type="button" className="underline min-h-11" disabled={busy || !reason.trim()} onClick={() => change(id, "remove")}>Remove</button>
             )}
@@ -273,9 +287,9 @@ function Handlers({ row, canChange, staff, peopleById, onChanged }) {
       )}
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
       <ul className="text-xs mt-3 space-y-1" data-testid="broadcast-handler-history">
-        {(row.handler_history || []).filter(entry => entry.reason !== "sender").map(entry => (
+        {(row.handler_history || []).slice(1).map(entry => (
           <li key={`${entry.at}-${entry.user_id}`}>
-            {displayName(peopleById[entry.by])} {entry.action === "add" ? "added" : "removed"} {displayName(peopleById[entry.user_id])} on {fmtDate(entry.at)}: {entry.reason}
+            {listed(peopleById, entry.by)} {entry.action === "add" ? "added" : "removed"} {listed(peopleById, entry.user_id)} on {fmtDate(entry.at)}: {entry.reason}
           </li>
         ))}
       </ul>
@@ -291,6 +305,7 @@ function SentRow({ row, people, peopleById, onChanged }) {
   const toggle = async () => {
     setOpen(!open);
     if (open || threads) return;
+    setError(null);
     try {
       const { data } = await api.get("/broadcast-threads", { params: { broadcast_id: row.id } });
       setThreads(data?.threads || []);
@@ -298,14 +313,14 @@ function SentRow({ row, people, peopleById, onChanged }) {
       setError(refusal(err, "Replies could not be loaded. Try again later."));
     }
   };
-  const delivering = ["delivering", "recovering"].includes(row.delivery_state);
-  const canChange = row.sender_user_id === user?.id || MANAGEMENT_ROLES.includes(user?.role);
+  const mine = row.sender_user_id === user?.id;
+  const canChange = mine || MANAGEMENT_ROLES.includes(user?.role);
   return (
     <li>
       <Card>
         <button type="button" className="font-semibold underline min-h-11 text-left" aria-expanded={open} onClick={toggle}>{row.subject}</button>
         <div className="text-xs mt-1">
-          {fmtDate(row.sent_at)} · {delivering ? "Still being delivered" : `Delivered to ${row.delivered_count} of ${row.recipient_count}`} · Read by {row.read_count} · {count(row.thread_count, "reply", "replies")}
+          {mine ? "" : `From ${row.sender_name || "someone at your barn"} · `}{fmtDate(row.sent_at)} · {stillDelivering(row) ? "Still being delivered" : `Delivered to ${row.delivered_count} of ${row.recipient_count}`} · Read by {row.read_count} · {count(row.thread_count, "reply", "replies")}
         </div>
         {open && (
           <div className="mt-3">
@@ -372,12 +387,12 @@ export default function BroadcastSender() {
   if (error) return <div><PageHeader eyebrow="Messages" title="Broadcasts" /><p role="alert">{error}</p></div>;
   if (!sent) return <p>Loading…</p>;
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 [overflow-wrap:anywhere]">
       <PageHeader eyebrow="Messages" title="Broadcasts" subtitle="One message to many clients. Each reply is a private conversation with your barn." />
       {peopleError && <p role="alert">{peopleError}</p>}
       {people && <Compose people={people} peopleById={peopleById} onSent={loadSent} />}
       <section>
-        <h2 className="font-semibold mb-3">{mayCompose ? "Sent" : "Broadcasts you handle"}</h2>
+        <h2 className="font-semibold mb-3">{mayCompose ? "Sent or handled by you" : "Broadcasts you handle"}</h2>
         {stale && <p role="alert" className="text-sm mb-3">This list could not be refreshed, so it may not show your latest broadcast.</p>}
         {!sent.length && <Empty>No broadcasts yet.</Empty>}
         {sent.length > 0 && (

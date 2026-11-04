@@ -69,7 +69,7 @@ test("a manager reviews who a send reaches before they can send it", async () =>
   expect(api.post).toHaveBeenLastCalledWith("/broadcasts", expect.objectContaining({
     subject: "Arena closed", body: "Footing work.", criteria: { kind: "facility_clients" }, review_token: routes.review.review_token,
   }));
-  expect(await screen.findByRole("status")).toHaveTextContent("Your broadcast was sent.");
+  expect(await screen.findByRole("status")).toHaveTextContent("Your broadcast was sent to 5 people.");
   expect(screen.getByLabelText("Subject")).toHaveValue("");
   expect(screen.getByRole("button", { name: SEND })).toBeDisabled();
 });
@@ -110,7 +110,7 @@ test("a named audience comes from the sender's own clients, and anyone out of re
   fireEvent.click(screen.getByLabelText("Owner-1"));
   await act(async () => { click("Review audience"); });
   expect(api.post).toHaveBeenCalledWith("/broadcasts/audience-review", { criteria: { kind: "named", user_ids: ["owner-1"] } });
-  expect(await screen.findByTestId("broadcast-review")).toHaveTextContent("Left out, because you cannot reach them: Name not recorded");
+  expect(await screen.findByTestId("broadcast-review")).toHaveTextContent("Left out, because you cannot reach them: Someone no longer listed");
 });
 
 test("if the audience changed, nothing is resent on its own: the new list is shown and the same id retries", async () => {
@@ -134,20 +134,62 @@ test("if the audience changed, nothing is resent on its own: the new list is sho
   expect(sends[1].request_id).toBe(sends[0].request_id);
 });
 
-test("changed words are a new broadcast, so they get a new request id", async () => {
+test("each set of words keeps its own request id, even after other words were tried in between", async () => {
   wire();
-  posts({ "/broadcasts/audience-review": routes.review, "/broadcasts": refused(500, undefined) });
+  posts({ "/broadcasts/audience-review": routes.review, "/broadcasts": refused(422, "Refused.") });
   await reviewed();
   type("Subject", "S");
   type("Message", "B");
   await act(async () => { click(SEND); });
-  expect(await screen.findByRole("alert")).toHaveTextContent("Your broadcast was not sent. Try again.");
   await act(async () => { click(SEND); });
   type("Message", "Different words");
+  await act(async () => { click(SEND); });
+  type("Message", "B");
   await act(async () => { click(SEND); });
   const ids = api.post.mock.calls.filter(([url]) => url === "/broadcasts").map(([, body]) => body.request_id);
   expect(ids[1]).toBe(ids[0]);
   expect(ids[2]).not.toBe(ids[0]);
+  expect(ids[3]).toBe(ids[0]);
+});
+
+test.each([["no answer at all", { message: "Network Error" }], ["a server fault", refused(500)]])("%s is never reported as not sent", async (_, failure) => {
+  wire();
+  posts({ "/broadcasts/audience-review": routes.review });
+  await reviewed();
+  api.post.mockRejectedValueOnce(failure);
+  type("Subject", "S");
+  type("Message", "B");
+  const sentReads = api.get.mock.calls.filter(([url]) => url === "/broadcasts/sent").length;
+  await act(async () => { click(SEND); });
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("We could not confirm this went out");
+  expect(alert).not.toHaveTextContent("not sent");
+  expect(api.get.mock.calls.filter(([url]) => url === "/broadcasts/sent").length).toBe(sentReads + 1);
+  expect(screen.getByLabelText("Subject")).toHaveValue("S");
+});
+
+test.each([
+  [{ delivery_state: "delivered", dropped_count: 0, recipient_count: 5 }, "Your broadcast was sent to 5 people."],
+  [{ delivery_state: "abandoned", dropped_count: 4, delivered_count: 1, recipient_count: 5 }, "Your broadcast reached 1 of 5 people."],
+  [{ delivery_state: "delivering", recipient_count: 5 }, "Your broadcast is still being delivered."],
+])("the page reports what the send returned: %j", async (answer, words) => {
+  wire();
+  posts({ "/broadcasts/audience-review": routes.review, "/broadcasts": { ...routes.sent_one, ...answer } });
+  await reviewed();
+  type("Subject", "S");
+  type("Message", "B");
+  await act(async () => { click(SEND); });
+  expect(await screen.findByRole("status")).toHaveTextContent(words);
+});
+
+test("the minor notes stay true when a guardian stands in for a child who doesn't receive it", async () => {
+  wire();
+  posts({ "/broadcasts/audience-review": { ...routes.review, minor_rule: { held: 1, guardian_copies: 1 }, held_by_guardian_restriction: 2 } });
+  await reviewed();
+  const notes = screen.getByTestId("broadcast-review-notes");
+  expect(notes).toHaveTextContent("1 guardian added because of minors in this audience.");
+  expect(notes).not.toHaveTextContent("receives it too");
+  expect(notes).toHaveTextContent("2 minors are left out because a guardian asked for contact to stop.");
 });
 
 test("a refusal shows the backend's words, never a detail's ids", async () => {
@@ -230,7 +272,7 @@ test("a sent list that won't refresh after a send doesn't take the page away", a
   type("Message", "B");
   await act(async () => { click(SEND); });
   expect(await screen.findByRole("alert")).toHaveTextContent("This list could not be refreshed");
-  expect(screen.getByRole("status")).toHaveTextContent("Your broadcast was sent.");
+  expect(screen.getByRole("status")).toHaveTextContent("Your broadcast was sent to 5 people.");
   expect(screen.getByRole("button", { name: "Review audience" })).toBeInTheDocument();
 });
 
@@ -261,6 +303,42 @@ test("the sent list shows delivery and reads, and opens the private replies", as
   const link = await within(await screen.findByTestId("broadcast-sent-threads")).findByRole("link");
   expect(link).toHaveAttribute("href", `/broadcast-threads/${routes.threads.threads[0].id}`);
   expect(link).toHaveTextContent("Owner-1");
+});
+
+test("a broken reply load clears once it works again", async () => {
+  let reads = 0;
+  wire({ "/broadcast-threads": () => { reads += 1; return reads === 1 ? refused(500) : routes.threads; } });
+  open();
+  await screen.findByTestId("broadcasts-sent");
+  await act(async () => { click("Arena closed Saturday"); });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Replies could not be loaded");
+  await act(async () => { click("Arena closed Saturday"); });
+  await act(async () => { click("Arena closed Saturday"); });
+  expect(await screen.findByTestId("broadcast-sent-threads")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a change whose reason happens to be the word sender still shows in the history", async () => {
+  const [row] = routes.sent_list.broadcasts;
+  const history = [row.handler_history[0], { ...row.handler_history[1], reason: "sender" }];
+  wire({ "/broadcasts/sent": { broadcasts: [{ ...row, handler_history: history }] } });
+  open();
+  await screen.findByTestId("broadcasts-sent");
+  await act(async () => { click("Arena closed Saturday"); });
+  const log = await screen.findByTestId("broadcast-handler-history");
+  expect(log.querySelectorAll("li")).toHaveLength(1);
+  expect(log).toHaveTextContent("Mgr added Trainer-1");
+});
+
+test("someone else's broadcast names its sender, and a departed handler isn't called unnamed", async () => {
+  mockUser = { id: "other-manager", role: "barn_manager" };
+  const [row] = routes.sent_list.broadcasts;
+  wire({ "/broadcasts/sent": { broadcasts: [{ ...row, handler_user_ids: ["mgr", "gone-1"] }] } });
+  open();
+  expect(await screen.findByTestId("broadcasts-sent")).toHaveTextContent("From Mgr");
+  expect(screen.getByText("Sent or handled by you")).toBeInTheDocument();
+  await act(async () => { click("Arena closed Saturday"); });
+  expect(await screen.findByTestId("broadcast-handlers")).toHaveTextContent("Someone no longer listed");
 });
 
 test("a broadcast still being delivered doesn't claim a count", async () => {

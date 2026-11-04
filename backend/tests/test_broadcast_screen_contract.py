@@ -105,3 +105,70 @@ def test_the_people_list_is_not_there_with_the_switch_off(on_mongo, monkeypatch)
         monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
         assert (await as_("mgr").get("/api/broadcasts/people")).status_code == 404
     on_mongo(scenario)
+
+
+def test_who_belongs_to_the_barn_is_the_one_rule_for_the_list_and_the_send(on_mongo):  # noqa: F811
+    """Closed, role-suspended and moved people are neither offered nor reached, and a guest client is."""
+    async def scenario(db, as_):
+        await db.users.update_one({"id": "owner-1"}, {"$set": {"account_status": "closed"}})
+        await db.users.update_one({"id": "owner-2"}, {"$set": {"role_status": "suspended"}})
+        # Moved to barn-b: the corrected row keeps account_id, and its own barn_id wins (F-30-10).
+        await db.users.insert_one({"id": "moved", "role": "horse_owner", "barn_id": "barn-b", "full_name": "Moved"})
+        await db.account_memberships.insert_one({"id": "m-moved", "user_id": "moved", "account_type": "facility", "barn_id": "barn-b",
+                                                 "account_id": "barn-a", "role": "horse_owner", "role_status": "active",
+                                                 "membership_status": "active"})
+        # Lives at barn-b, a client here by membership.
+        await db.users.insert_one({"id": "guest", "role": "trainer", "barn_id": "barn-b", "full_name": "Guest"})
+        await db.account_memberships.insert_one({"id": "m-guest", "user_id": "guest", "account_type": "facility", "barn_id": "barn-a",
+                                                 "account_id": "barn-a", "role": "horse_owner", "role_status": "active",
+                                                 "membership_status": "active"})
+        api = as_("mgr")
+        offered = {row["user_id"] for row in (await api.get("/api/broadcasts/people")).json()["clients"]}
+        assert offered == {"aunt-1", "guest", "kid-1", "mom-1", "teen-1"}
+        everyone = (await api.post("/api/broadcasts/audience-review", json={"criteria": {"kind": "facility_clients"}})).json()
+        assert {row["user_id"] for row in everyone["recipients"]} == {"aunt-1", "guest", "mom-1", "teen-1"}
+        out = {"kind": "named", "user_ids": ["owner-1", "owner-2", "moved"]}
+        named = (await api.post("/api/broadcasts/audience-review", json={"criteria": out})).json()
+        assert sorted(named["not_eligible_user_ids"]) == ["moved", "owner-1", "owner-2"]
+        assert named["count"] == 0
+    on_mongo(scenario)
+
+
+def test_anyone_on_the_staff_list_can_be_made_a_handler(on_mongo):  # noqa: F811
+    async def scenario(db, as_):
+        # Their home role elsewhere is a client's. They work here by membership.
+        await db.users.insert_one({"id": "guest-t", "role": "horse_owner", "barn_id": "barn-b", "full_name": "Guest"})
+        await db.account_memberships.insert_one({"id": "m-guest-t", "user_id": "guest-t", "account_type": "facility", "barn_id": "barn-a",
+                                                 "account_id": "barn-a", "role": "trainer", "role_status": "active",
+                                                 "membership_status": "active"})
+        api = as_("mgr")
+        staff = {row["user_id"] for row in (await api.get("/api/broadcasts/people")).json()["staff"]}
+        assert staff == {"mgr", "trainer-1", "groom-1", "guest-t"}
+        review = (await api.post("/api/broadcasts/audience-review", json={"criteria": {"kind": "facility_clients"}})).json()
+        sent = (await api.post("/api/broadcasts", json={"subject": "S", "body": "B", "criteria": review["criteria"],
+                                                        "review_token": review["review_token"], "request_id": "req-000009"})).json()
+        for uid in staff - {"mgr"}:
+            added = await api.post(f"/api/broadcasts/{sent['id']}/handlers", json={"user_id": uid, "action": "add", "reason": "Covering"})
+            assert added.status_code == 200, added.text
+        refused = await api.post(f"/api/broadcasts/{sent['id']}/handlers", json={"user_id": "owner-1", "action": "add", "reason": "Covering"})
+        assert refused.status_code == 422
+        # Their row ended, though their home barn is still this one: they can't act, so they aren't offered.
+        await db.account_memberships.update_many({"user_id": "groom-1"}, {"$set": {"membership_status": "ended"}})
+        assert "groom-1" not in {row["user_id"] for row in (await api.get("/api/broadcasts/people")).json()["staff"]}
+        ended = await api.post(f"/api/broadcasts/{sent['id']}/handlers", json={"user_id": "groom-1", "action": "add", "reason": "Covering"})
+        assert ended.status_code == 422
+    on_mongo(scenario)
+
+
+def test_a_barn_too_large_to_review_can_still_name_people(on_mongo, monkeypatch):  # noqa: F811
+    async def scenario(db, as_):
+        monkeypatch.setattr("core.broadcast_audiences.MAX_CANDIDATES", 2)
+        api = as_("mgr")
+        everyone = await api.post("/api/broadcasts/audience-review", json={"criteria": {"kind": "facility_clients"}})
+        assert everyone.status_code == 422
+        people = await api.get("/api/broadcasts/people")
+        assert people.status_code == 200
+        assert len(people.json()["clients"]) > 2
+        named = {"kind": "named", "user_ids": [row["user_id"] for row in people.json()["clients"][:1]]}
+        assert (await api.post("/api/broadcasts/audience-review", json={"criteria": named})).status_code == 200
+    on_mongo(scenario)

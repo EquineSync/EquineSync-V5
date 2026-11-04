@@ -299,15 +299,8 @@ async def change_handler(db, user: Dict[str, Any], barn_id: str, broadcast_id: s
     reason = _text(reason, 300, "Reason")
     handlers = list(row.get("handler_user_ids") or [])
     if action == "add":
-        target = await db.users.find_one({"id": target_user_id}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1,
-                                                                   "status": 1, "account_status": 1, "disabled": 1,
-                                                                   "role_status": 1})
-        if not target:
+        if not await audiences.current_staff(db, barn_id, only=[target_user_id]):
             raise HTTPException(422, "Choose a current staff member of this barn.")
-        try:
-            await _require_current_staff(db, target, barn_id)
-        except HTTPException:
-            raise HTTPException(422, "Choose a current staff member of this barn.") from None
         if target_user_id in handlers:
             return _handler_view(row, user)
         update = {"$push": {"handler_user_ids": target_user_id}}
