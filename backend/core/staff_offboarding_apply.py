@@ -27,7 +27,7 @@ open time entry, care-provider assignments (revoked separately) and training enr
 one touches neither billing nor the owner). Unresolved work stays actionable.
 
 If step 5 can't finish, the outcome is "connections_open": the access has ended and the run stays open. By then the
-person can't be picked, so ``unfinished`` lists any open run whose person was left part way, however it stopped, and ``finish`` completes it. Someone back on staff is not listed: their access is current, and a fresh
+person can't be picked, so ``unfinished`` lists any open run whose person was left part way, and ``finish`` completes it. Someone back on staff is not listed: their access is current, and a fresh
 offboarding is how it ends. A run is keyed by its request id: a finished run replays its result; one that stopped part way resumes, since
 every step above is safe to repeat. If a governed path refuses an item, the run stops before step 4 (outcome
 "work_refused") unless management confirms ``end_even_if_refused``. Needs IDENTITY_FEATURES=barn_staff_end as
