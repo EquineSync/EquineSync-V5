@@ -159,7 +159,7 @@ def test_nothing_is_left_behind_after_a_request(fails):
 def test_every_real_route_reaches_render(client, isolated_app_database):
     from server import app
     annotated = [route.path for route in app.routes if getattr(route, "response_field", None) is not None]
-    assert annotated == []  # a return annotation sends a route past render, with no warning
+    assert annotated == [], f"{annotated} go past core/response_numbers. Drop the return annotation or set response_model=None."
 
 
 def test_a_stored_number_on_the_ledger_warns_too(client, isolated_app_database, caplog):
@@ -220,7 +220,11 @@ def test_the_scan_sees_each_way_past_render():
 def test_no_route_in_the_source_goes_past_render():
     backend = Path(__file__).resolve().parents[1]
     files = [f for folder in ("routes", "core") for f in (backend / folder).rglob("*.py")] + list(backend.glob("*.py"))
-    assert [hit for f in files for hit in past_render(f.read_text(), f.name)] == []
+    found = [hit for f in files for hit in past_render(f.read_text(), f.name)]
+    assert found == [], (f"{found} would send a response past core/response_numbers, so one stored non-finite number fails it or goes "
+                         "unlogged. Return a plain dict with no return annotation, and choose the fields in the route rather than with "
+                         "response_model. If you keep the annotation, add response_model=None. Don't set response_class or return a "
+                         "generator; a file goes back through Response(content, media_type=...).")
 
 
 def test_an_ordinary_response_is_never_walked(small, monkeypatch):
