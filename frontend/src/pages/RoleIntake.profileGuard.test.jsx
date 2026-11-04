@@ -48,6 +48,23 @@ test("a manager on /role-home/manager sees the manager home", async () => {
   expect(screen.queryByTestId("landed")).toBeNull();
 });
 
+// Every role the map names keeps its own page, so a wrong entry cannot lock someone out of their home.
+test.each([
+  ["rider", "rider", "rider-profile-preferred-name"],
+  ["guardian", "parent", "guardian-minor-display-name"],
+  ["owner", "horse_owner", "owner-preferred-name"],
+  ["barn-owner", "barn_owner", "barn-owner-preferred-name"],
+  ["trainer", "trainer", "trainer-preferred-name"],
+  ["manager", "barn_manager", "manager-preferred-name"],
+  ["staff", "groom", "staff-preferred-name"],
+  ["staff", "working_student", "staff-preferred-name"],
+])("/role-home/%s keeps a %s", async (profile, role, field) => {
+  mockUser = { id: `u-${role}`, barn_id: "barn", role, role_intake_completed: true };
+  visit(`/role-home/${profile}`);
+  expect(await screen.findByTestId(field)).toBeInTheDocument();
+  expect(screen.queryByTestId("landed")).toBeNull();
+});
+
 test("an unknown profile sends the rider to their own landing", async () => {
   mockUser = rider;
   visit("/role-home/not-a-profile");
