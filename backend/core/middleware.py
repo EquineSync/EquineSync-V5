@@ -23,6 +23,8 @@ from core.logging_config import (
     user_id_var,
     user_role_var,
     barn_id_var,
+    request_method_var,
+    request_path_var,
     sanitize_request_id,
 )
 
@@ -65,6 +67,8 @@ class RequestContextMiddleware:
 
         method = scope.get("method")
         path = scope.get("path")  # path only — never the query string
+        t_method = request_method_var.set(method)
+        t_path = request_path_var.set(path)
         start = time.perf_counter()
         try:
             await self.app(scope, receive, send_wrapper)
@@ -87,3 +91,5 @@ class RequestContextMiddleware:
             user_id_var.reset(t_uid)
             barn_id_var.reset(t_bid)
             user_role_var.reset(t_role)
+            request_method_var.reset(t_method)
+            request_path_var.reset(t_path)

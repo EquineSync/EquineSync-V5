@@ -164,7 +164,7 @@ def test_nested_provider_boundary_is_withheld_without_changing_actual_lexical_fi
 
 def test_manifest_serialization_failure_has_no_generated_success(routed,monkeypatch):
     client,current,seen,audits=routed
-    monkeypatch.setattr(rx,'manifest',lambda *a,**kw:{'invalid':float('nan')})
+    monkeypatch.setattr(rx,'manifest',lambda *a,**kw:{'invalid':object()})  # a non-finite number now reads as null (core/response_numbers)
     assert client.post('/api/reports/families/inventory/export',json={'format':'manifest'}).status_code==500
     assert audits==[]
 
