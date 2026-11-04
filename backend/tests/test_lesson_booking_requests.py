@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core.auth import create_token
+from core.lesson_openings import COMMITMENTS
 
 BARN = "barn_br"
 ROLES = {"trainer_br": "trainer", "trainer_2": "trainer", "manager_br": "barn_manager", "rider_br": "rider", "rider_b": "rider",
@@ -87,20 +88,46 @@ def book(db, lid="l_booked", rider="r_a", trainer="trainer_br", start=None):
                            "start_time": start or f"{DAY3.isoformat()}T10:00:00+00:00"})
 
 
+def forget_ada_age(db):
+    db.student_profiles.update_one({"id": "s_a"}, {"$set": {"minor_status": "unknown"}})
+    db.riders.update_one({"id": "r_a"}, {"$set": {"minor_status": "unknown"}})
+
+
+def guards_tia(db, user):
+    db.guardian_links.insert_one({"id": f"gl_{user}", "barn_id": BARN, "guardian_user_id": user, "student_profile_id": "s_m",
+                                  "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+
+
 def test_my_lessons_says_whether_this_person_may_ask(client, db, monkeypatch):
     def may_ask(user):
         return ok(client.get("/api/my-lessons", headers=h(user)))["lesson_requests_available"]
     assert may_ask("rider_br") is True and may_ask("guardian_br") is True
     assert may_ask("minor_br") is False                                 # a minor's own login: their guardian asks
     assert may_ask("stranger_br") is False                              # no rider to ask for
-    db.student_profiles.update_one({"id": "s_a"}, {"$set": {"minor_status": "unknown"}})
-    db.riders.update_one({"id": "r_a"}, {"$set": {"minor_status": "unknown"}})
+    forget_ada_age(db)
     assert may_ask("rider_br") is False                                 # an age not recorded: the server would refuse
-    db.guardian_links.insert_one({"id": "gl_2", "barn_id": BARN, "guardian_user_id": "rider_br", "student_profile_id": "s_m",
-                                  "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    guards_tia(db, "rider_br")
     assert may_ask("rider_br") is True                                  # refused for themselves, but may ask for Tia
     monkeypatch.setenv("TRAINING_FEATURES", "")
     assert may_ask("guardian_br") is False                              # the environment does not offer it
+
+
+def test_find_a_lesson_time_offers_only_the_riders_this_person_may_ask_for(client, db, opening):
+    def offered(user):
+        return {tuple(t["for_rider_ids"]) for t in ok(client.get("/api/my-lessons/find-a-time", headers=h(user)))["times"]}
+    assert offered("rider_br") == {("r_a",)} and offered("guardian_br") == {("r_m",)}
+    assert offered("minor_br") == set()                                 # nobody here may ask, so no open time is offered
+    forget_ada_age(db)
+    assert offered("rider_br") == set()
+    guards_tia(db, "rider_br")
+    assert offered("rider_br") == {("r_m",)}                            # Tia is offered; their own rider would only be refused
+
+
+def test_a_rider_who_may_not_ask_still_sees_their_own_held_time(client, db, opening):
+    db[COMMITMENTS].insert_one({"id": "c_m", "barn_id": BARN, "opening_id": opening["id"], "rider_id": "r_m",
+                                "starts_on": TODAY.isoformat(), "ends_on": None, "status": "active"})
+    times = ok(client.get("/api/my-lessons/find-a-time", headers=h("minor_br")))["times"]
+    assert times and {t["standing_for_rider_id"] for t in times} == {"r_m"}
 
 
 def test_a_family_asks_for_an_opening_date_and_nothing_is_booked(client, db, opening):

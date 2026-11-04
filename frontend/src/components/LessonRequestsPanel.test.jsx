@@ -162,6 +162,17 @@ test.each([
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+test("reopening the panel clears an old notice", async () => {
+  const user = await openPanel();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
+  await screen.findByRole("alert");
+  const button = screen.getByRole("button", { name: "Find a lesson time" });
+  await user.click(button);
+  await user.click(button);
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+});
+
 test("a reply carrying a settled request is not reported as sent", async () => {
   const user = await openPanel();
   api.post.mockResolvedValue({ data: { status: "declined" } });

@@ -59,7 +59,7 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
   const toggle = () => {
     const next = !open;
     setOpen(next);
-    if (next) load();
+    if (next) { setNotice(null); load(); }
   };
 
   const send = async (attemptKey, post, done) => {
