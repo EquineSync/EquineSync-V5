@@ -309,3 +309,23 @@ def test_an_explicit_unknown_age_is_refused_as_on_documents(client, isolated_app
     assert client.patch("/api/horses/h_unknown", headers=_headers("said_unknown"), json={"allergies": "x"}).status_code == 403
     assert _transfer(client, "said_unknown", "h_unknown").status_code == 403
     assert _ask(client, "said_unknown", "horse_owner", "h_unknown").status_code == 403
+
+
+def test_each_person_is_told_what_they_do_with_a_transfer_to_a_minor(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
+    told = {n["user_id"]: n for n in db.notifications.find({"event_type": "horse_transfer.created"})}
+    assert "Your guardian reviews it" in told["minor"]["summary"]   # they have no Accept button
+    assert "accept it for them" in told["guardian"]["summary"]
+    assert _transfer(client, "manager", "h_rider").status_code in (403, 404)   # nothing else changes
+    pending = client.get("/api/horse-transfers/pending", headers=_headers("guardian", "parent")).json()["items"]
+    assert [t["horse_name"] for t in pending] == ["Adult's"]
+
+
+def test_an_adult_new_owner_reads_the_plain_notice(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    told = {n["user_id"]: n for n in db.notifications.find({"event_type": "horse_transfer.created"})}
+    assert told["buyer"]["summary"] == "The current owner started the transfer. Review it and accept it in Transfers."

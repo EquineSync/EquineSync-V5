@@ -348,7 +348,7 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipien
         <div className="min-w-0">
           <div className="label-eyebrow">Horse passport</div>
           <div className="text-[18px] font-serif text-equine-silver mt-1 break-words">
-            {transfer.horse_id}
+            {transfer.horse_name || transfer.horse_id}
           </div>
           <div className="text-[12px] text-equine-platinum/60 mt-2">
             {[STATUS_COPY[transfer.status] || transfer.status, fmtDate(transfer.created_at)].filter(Boolean).join(" · ")}

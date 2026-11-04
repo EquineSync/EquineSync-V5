@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,7 @@ CATEGORY_TRANSFER = "horse_transfer"
 GUARDIAN_TITLE = "An update for a young rider you look after"
 GUARDIAN_SUMMARY = ("You are told this as the guardian of a young rider it concerns. Open the app with them to "
                     "see the details.")
+GUARDIAN_TEXT = (GUARDIAN_TITLE, GUARDIAN_SUMMARY)
 
 
 async def routed(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
@@ -72,7 +73,8 @@ async def barn_management_ids(db, barn_id: Optional[str], roles: Iterable[str]) 
 
 async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user_ids: Any,
                                title: Any, summary: str, actor_id: Optional[str] = None,
-                               barn_id: Optional[str] = None, occurred_at: Optional[str] = None) -> Optional[List[str]]:
+                               barn_id: Optional[str] = None, occurred_at: Optional[str] = None,
+                               guardian_text: Optional[Tuple[str, str]] = None) -> Optional[List[str]]:
     """One inbox notice per recipient for this transfer stage, after the minor
     rules; repeating the stage adds nothing. ``user_ids`` and ``title`` may be
     awaitables (the lookups run inside the guard). A failure, the lookups
@@ -93,8 +95,8 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
             await in_app_notices.update_one(db, {"id": key}, {"$setOnInsert": {
                 "id": key, "user_id": uid, "event_type": f"horse_transfer.{stage}", "category": CATEGORY_TRANSFER,
                 "barn_id": barn_id or transfer.get("source_barn_id"),
-                "title": GUARDIAN_TITLE if as_guardian else title,
-                "summary": GUARDIAN_SUMMARY if as_guardian else summary,
+                "title": (guardian_text or GUARDIAN_TEXT)[0] if as_guardian else title,
+                "summary": (guardian_text or GUARDIAN_TEXT)[1] if as_guardian else summary,
                 "event_id": transfer.get("id"), "task_id": None, "subject_horse_ids": [transfer.get("horse_id")],
                 "occurred_at": stamp, "created_at": stamp, "read_at": None}}, upsert=True, already_routed=True)
         return [u for u, _g in people]

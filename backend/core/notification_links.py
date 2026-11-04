@@ -29,6 +29,7 @@ def _one_horse(notification: Dict[str, Any]) -> Optional[str]:
 
 # Who the /horse-transfers route admits (frontend/src/App.js). Anyone else told about a transfer opens the horse.
 TRANSFER_PAGE_ROLES = frozenset({"horse_owner", "rider", "parent", "admin", "barn_manager"})
+TRANSFER_FINISHED = frozenset({"horse_transfer.accepted", "horse_transfer.accepted_barn", "horse_transfer.canceled"})
 
 
 def _horse_page(notification: Dict[str, Any], role: str) -> Tuple[str, str]:
@@ -59,6 +60,8 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return ("/owner-documents", "Open documents") if role in OWNER_ROLES else ("/documents", "Open documents")
     if et.startswith(("leasee_grant.", "ledger_grant.", "barn_board.")):
         return _horse_page(notification, role)
+    if et in TRANSFER_FINISHED:
+        return None   # the page lists open transfers, and the previous owner no longer reads the horse
     if et.startswith("horse_transfer."):
         return ("/horse-transfers", "Open transfers") if role in TRANSFER_PAGE_ROLES else _horse_page(notification, role)
     if et.startswith("provider_client_request."):

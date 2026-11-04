@@ -60,6 +60,12 @@ def test_a_transfer_notice_opens_the_transfers_page_for_whoever_that_page_admits
     assert link_for(notice, {"id": "b", "role": "barn_owner"}) == ("/horses/h-1", "Open horse")   # the page refuses them
 
 
+def test_a_finished_transfer_has_no_link_because_the_page_lists_open_ones():
+    for stage in ("accepted", "accepted_barn", "canceled"):
+        assert link_for(_n(f"horse_transfer.{stage}", subject_horse_ids=["h-1"]), OWNER) is None
+    assert link_for(_n("horse_transfer.barn_approved_from"), OWNER) == ("/horse-transfers", "Open transfers")   # still open
+
+
 def test_the_roles_a_transfer_notice_links_are_the_ones_the_route_admits():
     import re
     from core.notification_links import TRANSFER_PAGE_ROLES

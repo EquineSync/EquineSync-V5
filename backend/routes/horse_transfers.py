@@ -8,7 +8,7 @@ docs/HORSE_PASSPORT_TRANSFER_POLICY.md for the governing policy.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -39,6 +39,8 @@ TRANSFER_STATUSES = {
     "canceled",
 }
 ACTIVE_TRANSFER_STATUSES = {"owner_approved", "barn_approved", "pending_acceptance"}
+# What a minor new owner's guardian reads (founder C104): they're the one who acts.
+GUARDIAN_ACCEPTS = ("A transfer to a young rider you look after", "Review it and accept it for them in Transfers.")
 SAFE_TRANSFER_CATEGORIES = frozenset({
     "identity_public",
     "ownership_record",
@@ -283,14 +285,21 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return hlc_notices.barn_management_ids(db, barn_id, TRANSFER_ADMIN_ROLES)
 
     async def _notify(transfer: Dict[str, Any], stage: str, user_ids, title, summary: str,
-                      actor: Dict[str, Any], occurred_at: Optional[str] = None) -> Optional[List[str]]:
+                      actor: Dict[str, Any], occurred_at: Optional[str] = None,
+                      guardian_text: Optional[Tuple[str, str]] = None) -> Optional[List[str]]:
         """FF-07-R008: the people a stage concerns are told once, in-app, with
         the minor rules applied; never the person acting. ``user_ids`` and
         ``title`` may be awaitables, so their lookups fail inside the guard and
         never turn a committed stage into an error."""
         return await hlc_notices.send_transfer_notice(db, transfer=transfer, stage=stage, user_ids=user_ids,
                                                       title=title, summary=summary, actor_id=actor.get("id"),
-                                                      occurred_at=occurred_at)
+                                                      occurred_at=occurred_at, guardian_text=guardian_text)
+
+    def _to_accept(transfer: Dict[str, Any], summary: str) -> str:
+        """A minor new owner reads who accepts: founder C104, it's their guardian, and they have no button."""
+        return summary.replace("then you can accept", "then your guardian can accept").replace(
+            "Review it and accept it in Transfers.", "Your guardian reviews it and accepts it for you."
+        ) if transfer.get("to_owner_guardian_user_ids") else summary
 
     @router.post("")
     async def create_transfer(body: TransferCreate, user=Depends(get_current_user)):
@@ -371,13 +380,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         name = horse.get("name") or "a horse"
         if requires_barn_approval:
             await _notify(doc, "created", [body.new_owner_user_id], f"Ownership of {name} is being transferred to you",
-                          "The current owner started the transfer. The barn approves it first, then you can accept.", user)
+                          _to_accept(doc, "The current owner started the transfer. The barn approves it first, then you can accept."), user,
+                          guardian_text=(GUARDIAN_ACCEPTS[0], "The barn approves it first, then you accept it for them in Transfers."))
             await _notify(doc, "barn_approval_needed", _transfer_admins(source_barn_id),
                           f"A transfer of {name} needs the barn's approval",
                           "The owner started a transfer to another barn. Review it in Transfers.", user)
         else:
             await _notify(doc, "created", [body.new_owner_user_id], f"Ownership of {name} is being transferred to you",
-                          "The current owner started the transfer. Review it and accept it in Transfers.", user)
+                          _to_accept(doc, "The current owner started the transfer. Review it and accept it in Transfers."), user,
+                          guardian_text=GUARDIAN_ACCEPTS)
         return _transfer_projection(doc)
 
     @router.get("/pending")
@@ -404,7 +415,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             {"$and": [{"$or": open_states}, {"$or": clauses}]},
             {"_id": 0},
         ).sort("created_at", -1).to_list(100)
-        return {"items": [_view(user, await continuity.sync_physical(db, r)) for r in rows if await _guardian_stands(user, r)]}
+        rows = [r for r in rows if await _guardian_stands(user, r)]
+        horses = await db.horses.find({"id": {"$in": [r.get("horse_id") for r in rows]}}, {"_id": 0, "id": 1, "name": 1}).to_list(len(rows))
+        names = {h["id"]: h.get("name") for h in horses}
+        return {"items": [{**_view(user, await continuity.sync_physical(db, r)), "horse_name": names.get(r.get("horse_id"))} for r in rows]}
 
     @router.get("/capabilities")
     async def transfer_capabilities(user=Depends(get_current_user)):
@@ -598,7 +612,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
         await _notify(updated, "barn_approved_to", [transfer.get("to_owner_user_id")],
                       _titled(transfer, "The transfer of {name} is ready for you to accept"),
-                      "The barn approved it. Review it and accept it in Transfers.", user)
+                      _to_accept(transfer, "The barn approved it. Review it and accept it in Transfers."), user,
+                      guardian_text=GUARDIAN_ACCEPTS)
         await _notify(updated, "barn_approved_from", [transfer.get("from_owner_user_id")],
                       _titled(transfer, "The barn approved the transfer of {name}"), "The new owner can accept it now.", user)
         return _transfer_projection(updated)
