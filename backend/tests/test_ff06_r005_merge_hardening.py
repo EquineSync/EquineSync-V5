@@ -147,7 +147,8 @@ def test_c91_the_panel_is_refused_before_a_receipt_so_its_form_stays_free(client
     body = {"request_id": "r005-owners-differ", "context": {"subject_id": "h_main", "record_id": None, "source_version": SOURCE_VERSION},
             "base_version": source.json()["source_version"], "data": {"source_horse_id": "h_dup", "reason": "Entered twice"}}
     refused = client.post("/api/editor-commands/care_editor_reconcile/merge", headers=admin, json=body)
-    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_merge_owners_differ"
+    assert refused.status_code == 409, refused.text
+    assert "different owners" in str(refused.json()["detail"])   # the person is told why
     assert db[COMMAND_RECEIPTS].count_documents({}) == 0
 
 
