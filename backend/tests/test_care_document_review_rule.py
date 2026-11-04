@@ -91,24 +91,70 @@ def test_a_grant_opens_the_list_and_the_document_and_nothing_else(client, world,
     assert not any(listed[k] for k in ("can_upload", "can_archive", "can_request", "can_decline", "can_revoke", "can_correct"))
     assert client.get(f"/api/horses/{hid}/documents/{doc['id']}/download", headers=headers).status_code != 404
     base = f"/api/horses/{hid}"
+    assert client.get(f"{base}/documents/export-manifest", headers=world["mgr"]).status_code == 200   # the switch is on
     for method, path, body in (("post", f"{base}/documents/{doc['id']}/decline", {"reason": "No"}),
                                ("post", f"{base}/documents/{doc['id']}/revoke", {"reason": "No"}),
                                ("post", f"{base}/document-requests", {"kind": "coggins"}),
+                               ("post", f"{base}/documents/{doc['id']}/share", {}),
                                ("get", f"{base}/document-requests", None),
-                               ("get", f"{base}/emergency-authorization", None)):
-        got = getattr(client, method)(path, headers=headers, **({"json": body} if body else {}))
+                               ("get", f"{base}/documents/export-manifest", None),
+                               ("get", f"{base}/emergency-authorization", None),
+                               ("put", f"{base}/emergency-authorization", {"authorized": True})):
+        got = getattr(client, method)(path, headers=headers, **({} if body is None else {"json": body}))
         assert got.status_code in (403, 404), path
 
 
-def test_a_grant_stops_at_a_move_and_a_sale_on_the_next_read(client, world, on):
+@pytest.mark.parametrize("stamp", ["ownership_transfer_last_at", "moved_at"], ids=["sale", "move"])
+def test_a_grant_stops_at_a_move_and_a_sale_on_the_next_read(client, world, on, stamp):
     db, hid = world["db"], world["hid"]
     doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
     who, _ = person(client, world, "barn_owner")
     grant(world)
+    assert queued(db, who) == [doc["id"]]
     later = (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()
-    db.horses.update_one({"id": hid}, {"$set": {"ownership_transfer_last_at": later}})
+    db.horses.update_one({"id": hid}, {"$set": {stamp: later}})
     assert queued(db, who) == []
     assert accepting(db, who, hid, doc) == 404
+
+
+def test_someone_on_the_horses_owner_record_never_reviews_it_even_with_a_grant(client, world, on):
+    db, hid = world["db"], world["hid"]
+    doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
+    who = actor_of(db, world, "mgr")
+    grant(world)
+    assert queued(db, who) == [doc["id"]]
+    db.owners.insert_one({"id": "rec-own", "barn_id": world["bid"], "user_id": who["id"]})
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": ["rec-own"]}})
+    assert queued(db, who) == []
+    assert accepting(db, who, hid, doc) == 403
+
+
+def test_a_paying_link_on_the_owner_record_is_no_owner_and_may_review(client, world, on):
+    db, hid = world["db"], world["hid"]
+    doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
+    who = actor_of(db, world, "mgr")
+    grant(world)
+    db.owners.insert_one({"id": "rec-pay", "barn_id": world["bid"], "user_id": world["owner_id"], "account_user_id": who["id"]})
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": ["rec-pay"]}})
+    assert queued(db, who) == [doc["id"]]
+
+
+def test_a_review_only_reader_opens_what_is_listed_and_not_the_history(client, world, on):
+    db, hid = world["db"], world["hid"]
+    doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
+    db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"status": "superseded"}})
+    _, headers = person(client, world, "barn_owner")
+    grant(world)
+    assert client.get(f"/api/horses/{hid}/documents/{doc['id']}/download", headers=headers).status_code == 404
+    assert client.get(f"/api/horses/{hid}/documents/{doc['id']}/download", headers=world["mgr"]).status_code != 404
+
+
+def test_a_delegate_with_only_write_is_shown_no_control_a_grant_does_not_open(client, world, on, monkeypatch):
+    _, headers = person(client, world, "barn_owner")
+    grant(world)
+    monkeypatch.setattr("core.horse_documents.has_capability", lambda user, cap: cap == "health:write")
+    listed = client.get(f"/api/horses/{world['hid']}/documents", headers=headers).json()
+    assert not any(listed[k] for k in ("can_request", "can_decline", "can_revoke"))
 
 
 def test_as_things_stand_the_grant_binds_managers_who_keep_their_read(client, world, on):

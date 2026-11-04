@@ -198,6 +198,27 @@ def test_a_guardian_stays_closed_until_c20_names_the_scope(db, monkeypatch):
     assert in_force(db) is True
 
 
+def test_an_owner_whose_barn_is_elsewhere_can_still_withdraw_but_not_give(db):
+    away = {**OWNER, "barn_id": "barn_other"}
+    give(db)
+
+    async def steps(as_, _db):
+        return (await as_(away, "get")).json()
+    seen = run(db, steps)
+    assert seen["granted"] is True and seen["can_set"] is False and seen["can_withdraw"] is True
+    assert give(db, away, version=1, granted=True).status_code == 403
+    done = give(db, away, granted=False)
+    assert done.status_code == 200 and done.json()["can_set"] is False
+    assert in_force(db) is False
+    assert db.horse_health_review_grants.count_documents({}) == 1   # the horse's barn's row, not a second one
+
+
+def test_someone_else_in_another_barn_finds_nothing(db):
+    async def steps(as_, _db):
+        return (await as_({**MANAGER, "barn_id": "barn_other"}, "get")).status_code
+    assert run(db, steps) == 404
+
+
 def test_who_reads_it(db):
     give(db)
 

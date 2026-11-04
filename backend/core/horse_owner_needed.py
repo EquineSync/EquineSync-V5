@@ -6,7 +6,7 @@ read uses, so a removed custodian never sees a horse here either.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set
 
 from core.horse_scope import horse_read_filter
 
@@ -18,6 +18,34 @@ STILL_HERE_FIELDS = ("archived_at", "lifecycle_state", "life_status", "status")
 def horse_still_here(horse: Dict[str, Any]) -> bool:
     return not horse.get("archived_at") and horse.get("lifecycle_state") != "merged" \
         and horse.get("life_status") != "deceased" and (horse.get("status") or "active") not in ("archived", "inactive")
+
+
+def owners_named(horse: Dict[str, Any]) -> Set[str]:
+    """Everyone the horse's owner fields name. Co-owners are all owners, whichever field holds them."""
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+    named = [horse.get(f) for f in OWNER_FIELDS] + [i for f in OWNER_LIST_FIELDS for i in horse.get(f) or []]
+    return {i for i in named if isinstance(i, str) and i}
+
+
+async def _owner_people(db, horse: Dict[str, Any]) -> Set[str]:
+    """Who the owner fields mean: an owner record counts as the people linked to it, so one person entered once as a record
+    and once by their account is one owner. A record with nobody linked yet stands for itself."""
+    named = owners_named(horse)
+    people = set(named)
+    fields = ("user_id", "owner_user_id", "account_user_id", "linked_user_id", "user_ids")
+    for record in await db.owners.find({"id": {"$in": sorted(named)}}, {"_id": 0, "id": 1, **{f: 1 for f in fields}}).to_list(50):
+        linked = {v for v in (*[record.get(f) for f in fields[:-1]], *(record.get("user_ids") or [])) if isinstance(v, str) and v}
+        if linked:
+            people.discard(record.get("id"))
+            people |= linked
+    return people
+
+
+async def owners_differ(db, first: Dict[str, Any], second: Dict[str, Any]) -> bool:
+    """Founder C91: two profiles naming different owners aren't merged until ownership is determined. A profile with no
+    owner isn't a dispute."""
+    one, other = await _owner_people(db, first), await _owner_people(db, second)
+    return bool(one) and bool(other) and one != other
 
 
 async def owner_needed(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:

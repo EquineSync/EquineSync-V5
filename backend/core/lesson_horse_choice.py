@@ -52,9 +52,9 @@ async def _rider(db, barn_id: str, rider_id: Any) -> Dict[str, Any]:
 async def _current_horses(db, barn_id: str, trainer_user_id: str, horse_ids: List[str]) -> List[Dict[str, Any]]:
     """The barn's current horses among ``horse_ids``, in the list's order, never one whose owner removed this trainer
     (core/horse_scope: nothing reveals that such a horse exists to them, nor through their list)."""
-    from core.horse_scope import removed_custodian_exclusion
-    rows = await db.horses.find({"id": {"$in": horse_ids}, "barn_id": barn_id,
-                                 **removed_custodian_exclusion({"id": trainer_user_id})}, {"_id": 0}).to_list(LIST_LIMIT)
+    from core.horse_scope import with_fence
+    rows = await db.horses.find(with_fence({"id": {"$in": horse_ids}, "barn_id": barn_id}, {"id": trainer_user_id}),
+                                {"_id": 0}).to_list(LIST_LIMIT)
     current = {row["id"]: row for row in rows if _current(row)}
     return [{"id": hid, "name": current[hid].get("name")} for hid in horse_ids if hid in current]
 

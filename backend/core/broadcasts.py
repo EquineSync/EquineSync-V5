@@ -265,9 +265,9 @@ async def _require_current_staff(db, user: Dict[str, Any], barn_id: str) -> None
     require_active(user)
     barn_scope.require_barn_staff(user, UNAVAILABLE)
     rows = await db.account_memberships.find({
-        "user_id": user.get("id"), "account_type": "facility",
-        "$or": [{"barn_id": barn_id}, {"account_id": barn_id}], "membership_status": "active",
-        "role": {"$in": sorted(barn_scope.BARN_STAFF_ROLES)}}, {"_id": 0, "role_status": 1}).to_list(10)
+        "user_id": user.get("id"), "account_type": "facility", **audiences.placed_at(barn_id),
+        "membership_status": "active", "role": {"$in": sorted(barn_scope.BARN_STAFF_ROLES)}},
+        {"_id": 0, "role_status": 1}).to_list(10)
     if not any(str(r.get("role_status") or "active").lower() == "active" for r in rows):
         raise HTTPException(404, UNAVAILABLE)
 
@@ -299,15 +299,8 @@ async def change_handler(db, user: Dict[str, Any], barn_id: str, broadcast_id: s
     reason = _text(reason, 300, "Reason")
     handlers = list(row.get("handler_user_ids") or [])
     if action == "add":
-        target = await db.users.find_one({"id": target_user_id}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1,
-                                                                   "status": 1, "account_status": 1, "disabled": 1,
-                                                                   "role_status": 1})
-        if not target:
+        if not await audiences.current_staff(db, barn_id, only=[target_user_id]):
             raise HTTPException(422, "Choose a current staff member of this barn.")
-        try:
-            await _require_current_staff(db, target, barn_id)
-        except HTTPException:
-            raise HTTPException(422, "Choose a current staff member of this barn.") from None
         if target_user_id in handlers:
             return _handler_view(row, user)
         update = {"$push": {"handler_user_ids": target_user_id}}

@@ -151,7 +151,8 @@ def test_who_reads_the_pulse():
     assert _get(db, _user("owner-9", "horse_owner")).status_code == 404
     assert _get(db, _user("manager-b2", "barn_manager", barn_id="barn-2")).status_code == 404
     next(h for h in db.horses.rows if h["id"] == "horse-2")["removed_custodian_user_ids"] = ["owner-1", "manager-1"]
-    assert _get(db, OWNER).status_code == 404 and _get(db, MANAGER).status_code == 404
+    assert _get(db, MANAGER).status_code == 404
+    assert _get(db, OWNER).status_code == 200  # FD-27: the list never fences an owner
 
 
 @pytest.mark.parametrize("days", ["0", "31", "abc", "7.5", "-1", " 7x"])

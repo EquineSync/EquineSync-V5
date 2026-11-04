@@ -27,6 +27,8 @@ PLANNED_RIDES = "planned_rides"
 SHOW_APPROVALS = "show_approvals"
 # FF-06-R001 and R002: the owner changes identity; others ask (core/horse_identity_authority.py, founder C83 and C84).
 IDENTITY_AUTHORITY = "identity_authority"
+# FF-05-R010: an explicit record of who has an operational setup step (core/setup_step_assignments.py, founder C86).
+SETUP_STEP_ASSIGNMENT = "setup_step_assignment"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

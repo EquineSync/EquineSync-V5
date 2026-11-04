@@ -67,7 +67,8 @@ async def _enrolled(db, barn_id: str, trainer_id: str) -> Set[str]:
 
 
 async def is_enrolled(db, barn_id: str, trainer_id: str, horse_id: str) -> bool:
-    """This horse is in an accepted enrollment with this trainer that covers today."""
+    """This horse is in an enrollment with this trainer that covers today, as ``_enrolled`` reads it: one that was accepted
+    and has been ended stays until its end date."""
     return horse_id in await _enrolled(db, barn_id, trainer_id)
 
 

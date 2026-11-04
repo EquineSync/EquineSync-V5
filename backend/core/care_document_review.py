@@ -92,14 +92,13 @@ def require_reviewer(user: Mapping[str, Any]) -> None:
 
 async def may_review(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:
     """Per horse and read on every use, so a withdrawal counts from the next request. Pass the whole horse row: the grant's
-    lapse rules read its stamps, and a projection without them would keep an ended grant in force. An owner never reviews
-    their own horse's document, and a trainer's review needs the horse enrolled with them (training_enrollments only: the
-    assigned trainer does not count)."""
+    lapse rules read its stamps, and a projection without them would keep an ended grant in force. An owner, named on the
+    horse or on an owner record it names, never reviews their own horse's document. A trainer's review needs the horse
+    enrolled with them (training_enrollments only: the assigned trainer does not count)."""
     from core import care_health_review_grant as grants
     from core import trainer_authority
-    from core.leasee_grants import is_owner_of
     role = user.get("role") or ""
-    if is_owner_of(dict(user), dict(horse)):
+    if await grants._own_right(db, user, horse):
         return False
     if role in BY_ROLE:
         return True

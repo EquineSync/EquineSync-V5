@@ -18,6 +18,14 @@ test("renders nothing when the switch is off", async () => {
   expect(container).toBeEmptyDOMElement();
 });
 
+test("an admission names its person even when they are no longer in the invite list", async () => {
+  api.get.mockResolvedValue({ data: { programs: [{ ...facility, can_operate: true,
+    admissions: [{ id: "a1", user_id: "gone-1", name: "Gwen", state: "approved", qualifications: [] }] }],
+    members: [], unavailable: {} } });
+  render(<CommunityHelpProgramsCard userId="mgr" />);
+  expect(await screen.findByTestId("admission-gone-1")).toHaveTextContent("Gwen");
+});
+
 test("an operator saves the join mode and approves a request", async () => {
   api.get.mockResolvedValue({ data: { programs: [{ ...facility, can_operate: true,
     admissions: [{ id: "a1", user_id: "owner-1", state: "requested", qualifications: [] }] }],

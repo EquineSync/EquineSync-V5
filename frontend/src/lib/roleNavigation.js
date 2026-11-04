@@ -229,6 +229,8 @@ export const GUARDIAN_NAVIGATION = [
       item("/my-lessons", "Rider Overview", "profile", { end: true }),
       item("/my-lessons", "Schedule", "calendar"),
       item(dashboardFor("guardian"), "Progress Notes", "documents"),
+      // A guardian's ward's horses are on the Owner Portal too (founder C83: the guardian decides for them).
+      item("/owner-portal", "My horses", "heart"),
       // FD-2026-10-02-41: a parent is a payer; their invoices and Pay flow are
       // on the Owner Portal.
       item("/owner-portal", "Billing", "billing"),

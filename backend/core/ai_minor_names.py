@@ -206,7 +206,9 @@ def redactor(riders):
 async def barn_minor_names(db, reader, max_riders=None):
     """Every rider in the barn not known to be an adult. Their names are withheld
     from everything sent, wherever they appear (founder B21, applied barn-wide so a
-    name in any note, reason or title cannot slip through)."""
+    name in any note, reason or title cannot slip through). Adult means on every
+    record: a stale typed age under 18 keeps the name withheld (FF-16-R003 review)."""
+    from core.rider_access import adult_on_every_record
     from core.tenancy import barn_filter
     from core.training_event_guardians import adult_rider_ids
     everyone = barn_filter(reader, {})
@@ -217,7 +219,7 @@ async def barn_minor_names(db, reader, max_riders=None):
                                              "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
                                              "age": 1, "birthdate": 1}).to_list((max_riders or MAX_RIDERS))
     adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
-    minors = [r for r in riders if r.get("id") not in adults]
+    minors = [r for r in riders if r.get("id") not in adults or not await adult_on_every_record(db, r)]
     known = await _other_names(db, reader, minors)
     for rider in minors:
         rider["other_names"] = sorted(known.get(rider.get("student_profile_id"), ()))

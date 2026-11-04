@@ -439,7 +439,8 @@ def _board_task(task: Dict[str, Any]) -> Dict[str, Any]:
 
 async def notify_users(db, user_ids: Iterable[str], *, event_type: str, title: str, summary: str,
                        resource_id: str, task_id: Optional[str] = None,
-                       horse_ids: Optional[List[str]] = None, now: Optional[datetime] = None) -> int:
+                       horse_ids: Optional[List[str]] = None, now: Optional[datetime] = None,
+                       barn_id: Optional[str] = None) -> int:
     """Append one inbox notification per recipient, in the exact document
     shape notifications.py's ``_deliver_inbox`` writes so the existing bell,
     unread counts, and mark-read routes work unchanged."""
@@ -460,6 +461,7 @@ async def notify_users(db, user_ids: Iterable[str], *, event_type: str, title: s
             "occurred_at": ts,
             "read_at": None,
             "created_at": ts,
+            **({"barn_id": barn_id} if barn_id else {}),  # names the barn for a second-barn reader
         })
         count += 1
     return count
@@ -571,7 +573,7 @@ async def run_community_help_escalation_tick(db, *, barn_id: Optional[str] = Non
             db, admins, event_type="community_help.alert_escalated",
             title=f"Escalated: {alert.get('kind', 'issue').replace('_', ' ')} on {alert.get('horse_name') or 'a horse'}",
             summary=(f"Community alert unacknowledged for {hours}h: {alert.get('message', '')[:140]}"),
-            resource_id=alert["id"], horse_ids=[alert.get("horse_id")], now=current,
+            resource_id=alert["id"], horse_ids=[alert.get("horse_id")], now=current, barn_id=alert.get("barn_id"),
         )
         await audit.record(
             action="community_help.alert.escalated", barn_id=alert["barn_id"],
@@ -627,7 +629,7 @@ async def supersede_pending_reports(db, *, task: Dict[str, Any], completion: Dic
             db, [report.get("reported_by_user_id")], event_type="community_help.report_superseded",
             title=f"Recorded by staff: {report.get('task_title')}",
             summary=f"{_name(actor)} {recorded} before your report was reviewed; your report is closed",
-            resource_id=report["id"], task_id=task.get("id"), horse_ids=report.get("linked_horse_ids"), now=now,
+            resource_id=report["id"], task_id=task.get("id"), horse_ids=report.get("linked_horse_ids"), now=now, barn_id=barn_id,
         )
         await audit.record(
             action="community_help.report.superseded", user=actor, barn_id=barn_id,

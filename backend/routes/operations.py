@@ -339,6 +339,10 @@ INCIDENT_ESCALATION_LEVELS = ("manager", "owner", "vet", "emergency_services")
 INCIDENT_EVIDENCE_KINDS = ("statement", "link", "document")
 
 
+class MessageAcknowledgeIn(BaseModel):
+    expected_version: Optional[int] = Field(default=None, ge=1)
+
+
 class IncidentEscalateIn(BaseModel):
     level: str
     note: Optional[str] = None
@@ -1997,8 +2001,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # ---- G1 WS-E communications (ES-FEAT-COMMUNICATIONS-009 read acknowledgment, -010 attachments) ----
 
     @router.post("/messages/{message_id}/read")
-    async def acknowledge_message(message_id: str, user=Depends(get_current_user)):
-        return await pm.acknowledge_message(db, user, message_id)
+    async def acknowledge_message(message_id: str, body: Optional[MessageAcknowledgeIn] = None, user=Depends(get_current_user)):
+        return await pm.acknowledge_message(db, user, message_id, expected_version=body.expected_version if body else None)
 
     @router.post("/messages/attachments/upload-intent", status_code=201)
     async def message_attachment_intent(body: AttachmentIntentIn, user=Depends(get_current_user)):
@@ -2378,7 +2382,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         told = await notify_users(
             db, [uid for uid in managers if uid != user["id"]],
             event_type="incident.escalated", title=f"Incident escalated to {body.level.replace('_', ' ')}: {row.get('title')}",
-            summary=(step["note"] or row.get("description") or "")[:240], resource_id=incident_id,
+            summary=(step["note"] or row.get("description") or "")[:240], barn_id=resolve_barn_id(user), resource_id=incident_id,
             horse_ids=[row["horse_id"]] if row.get("horse_id") else None,
         )
         await audit.record(action="incident.escalated", user=user, request=request, resource_type="incident", resource_id=incident_id,

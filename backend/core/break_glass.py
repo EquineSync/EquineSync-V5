@@ -177,13 +177,13 @@ async def _barn_management_ids(db, barn_id: str) -> List[str]:
     return sorted(p["id"] for p in people if principal_is_current(p))
 
 
-async def _store_notice(db, grant_id: str, uid: str, summary: str, now: str) -> None:
+async def _store_notice(db, grant_id: str, uid: str, summary: str, now: str, barn_id: str = None) -> None:
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     await in_app_notices.update_one(db, 
         {"event_id": grant_id, "event_type": "break_glass_used", "user_id": uid},
         {"$setOnInsert": {
             "id": str(uuid.uuid4()), "user_id": uid, "event_id": grant_id, "event_type": "break_glass_used",
-            "category": "break_glass", "title": "Emergency access to your barn's records", "summary": summary,
+            **({"barn_id": barn_id} if barn_id else {}), "category": "break_glass", "title": "Emergency access to your barn's records", "summary": summary,
             "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
         }}, upsert=True)
 
@@ -211,7 +211,7 @@ async def _notify_barn(db, row: Dict[str, Any]) -> int:
                    f"on {opened} UTC for up to one hour, read-only. Reason given: {row.get('reason')}")
         now = iso(now_utc())
         for uid in recipients:
-            await _store_notice(db, row["id"], uid, summary, now)
+            await _store_notice(db, row["id"], uid, summary, now, row.get("barn_id"))
     except Exception:
         # Release the claim so the next pass retries straight away.
         await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"notice_claimed_at": None}})

@@ -57,9 +57,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_documents(horse_id: str, user=Depends(get_current_user)):
         horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id, for_review=True)
         # Reviewing through the owner's grant lists, opens and accepts. It shows no requests, history or export.
-        review_only = viewer == hdocs.VIEWER_FACILITY and not hdocs.has_capability(user, hdocs.HEALTH_READ)
+        review_only = hdocs.is_review_only(user, viewer)
         items = await hdocs.list_for_horse(db, horse, include_pending_for=user.get("id") if viewer != hdocs.VIEWER_FACILITY else None)
-        staff_writer = viewer == hdocs.VIEWER_FACILITY and hdocs.has_capability(user, "health:write")
+        staff_writer = viewer == hdocs.VIEWER_FACILITY and hdocs.has_capability(user, "health:write") and not review_only
         return {"items": items, "kinds": list(hdocs.DOCUMENT_KINDS), "kind_labels": hdocs.KIND_LABELS,
                 "viewer": viewer, "can_upload": viewer in (hdocs.VIEWER_OWNER, hdocs.VIEWER_PROVIDER),
                 "can_archive": viewer == hdocs.VIEWER_OWNER,
@@ -130,6 +130,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def download_document(horse_id: str, document_id: str, request: Request, user=Depends(get_current_user)):
         horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id, for_review=True)
         row = await hdocs.document_for_read(db, horse, document_id)
+        if hdocs.is_review_only(user, viewer) and row.get("status") not in hdocs.LISTED_STATUSES:
+            raise hdocs.HTTPException(404, "Document unavailable.")   # opens what it lists, never the history
         if row.get("storage_provider") == "protected_recovery":
             from core.recovery_attachments import raw_file
             from fastapi.responses import Response
@@ -137,6 +139,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if row.get("status") not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:
                 raise hdocs.HTTPException(409, "This document is not available for download")
             metadata,content=await raw_file(db,row["private_draft_id"],row["private_attachment_id"])
+            await audit.record(
+                action="horse.document.read", user=user, request=request, barn_id=row.get("barn_id"),
+                resource_type="horse_document", resource_id=document_id,
+                metadata={"horse_id": horse_id, "kind": row.get("kind"), "viewer": viewer},
+            )
             return Response(content,media_type=metadata["type"],headers={"Cache-Control":"no-store, private","Content-Disposition":"attachment; filename*=UTF-8''"+quote(metadata["name"])})
         result = hdocs.read_url(row)
         await audit.record(

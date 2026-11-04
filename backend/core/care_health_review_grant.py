@@ -64,6 +64,11 @@ async def _may_withdraw(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -
     return await _may_give(db, user, horse) or await _own_right(db, user, horse)
 
 
+async def _gives_here(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> bool:
+    """A grant reaches the barn the horse is in, so it is given from there."""
+    return horse.get("barn_id") == barn_id and await _may_give(db, user, horse)
+
+
 async def _record_end(db, row: Mapping[str, Any]) -> None:
     """Matched on the version read, so a grant given since keeps standing."""
     stamp = _now()
@@ -106,9 +111,10 @@ async def in_force(db, horse: Mapping[str, Any]) -> bool:
     return bool(row and row.get("granted") is True and await _lapse(db, horse, row) is None)
 
 
-async def _horse(db, barn_id: str, horse_id: str) -> Dict[str, Any]:
-    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0})
-    if not horse:
+async def _horse(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:
+    """In the reader's barn. Its owner reaches it from any barn, as they do its documents, so they can always withdraw."""
+    horse = await db.horses.find_one({"id": horse_id, "archived_at": {"$exists": False}}, {"_id": 0})
+    if not horse or (horse.get("barn_id") != barn_id and not await _own_right(db, user, horse)):
         raise HTTPException(404, "Horse not found")
     return horse
 
@@ -124,27 +130,27 @@ async def view(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Dict
     """For the horse's owner side and barn management."""
     from core import barn_scope
     from core import care_item_instructions as ci
-    horse = await _horse(db, barn_id, horse_id)
+    horse = await _horse(db, user, barn_id, horse_id)
     await _refuse_the_removed(db, user, horse)
-    if not (await ci.speaks_for_horse(db, dict(user), horse, barn_id) or barn_scope.is_barn_management(dict(user))):
+    if not (await ci.speaks_for_horse(db, dict(user), horse, horse.get("barn_id")) or barn_scope.is_barn_management(dict(user))):
         raise HTTPException(403, "Only the horse's owner or barn management sees this.")
     row = await _row(db, horse) or {}
     standing = row.get("granted") is True
     lapsed = await _lapse(db, horse, row) if standing else None
     return {"horse_id": horse["id"], "granted": standing and lapsed is None, "lapsed": lapsed, "version": row.get("version", 0),
-            "set_at": row.get("set_at"), "can_set": await _may_give(db, user, horse),
+            "set_at": row.get("set_at"), "can_set": await _gives_here(db, user, horse, barn_id),
             "can_withdraw": await _may_withdraw(db, user, horse)}
 
 
 async def set_grant(db, user: Mapping[str, Any], barn_id: str, horse_id: str, body: Mapping[str, Any]) -> Dict[str, Any]:
     from pymongo import ReturnDocument
     from pymongo.errors import DuplicateKeyError
-    horse = await _horse(db, barn_id, horse_id)
+    horse = await _horse(db, user, barn_id, horse_id)
     await _refuse_the_removed(db, user, horse)
     granted = body.get("granted")
     if not isinstance(granted, bool):
         raise HTTPException(422, "granted is true or false.")
-    if not await (_may_give if granted else _may_withdraw)(db, user, horse):
+    if not (await _gives_here(db, user, horse, barn_id) if granted else await _may_withdraw(db, user, horse)):
         raise HTTPException(403, "Only the horse's owner can do this.")
     await db[COLLECTION].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name=INDEX)
     stamp = _now()
@@ -153,7 +159,7 @@ async def set_grant(db, user: Mapping[str, Any], barn_id: str, horse_id: str, bo
     # Giving a grant is checked against the version read. Withdrawing never is: it always applies, at once.
     if granted and body.get("version") != current:
         raise HTTPException(409, {"code": "grant_changed", "message": "This changed since you opened it. Reload and try again."})
-    key = {"barn_id": barn_id, "horse_id": horse["id"]}
+    key = {"barn_id": horse.get("barn_id"), "horse_id": horse["id"]}
     entry = {"granted": granted, "by_user_id": user.get("id"), "by_name": user.get("full_name"), "at": stamp}
     update = {"$set": {"granted": granted, "set_by_user_id": user.get("id"), "set_by_name": user.get("full_name"), "set_at": stamp},
               "$unset": {"ended": ""}, "$inc": {"version": 1}, "$push": {"history": entry},
@@ -171,4 +177,4 @@ async def set_grant(db, user: Mapping[str, Any], barn_id: str, horse_id: str, bo
         if done is None:
             raise HTTPException(409, {"code": "grant_changed", "message": "This changed since you opened it. Reload and try again."})
     return {"horse_id": horse["id"], "granted": granted, "lapsed": None, "version": done["version"], "set_at": stamp,
-            "can_set": await _may_give(db, user, horse), "can_withdraw": True}
+            "can_set": await _gives_here(db, user, horse, barn_id), "can_withdraw": True}

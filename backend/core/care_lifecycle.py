@@ -131,7 +131,7 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
                 event_type="care.missed",
                 title=f"{len(own)} care task{'s' if len(own) != 1 else ''} missed",
                 summary=f"{titles}{more}. Open Today to acknowledge each one.",
-                resource_id=own[0]["id"],
+                resource_id=own[0]["id"], barn_id=barn_id,
                 horse_ids=sorted({h for m in own for h in m["horse_ids"]}),
                 now=now,
             )

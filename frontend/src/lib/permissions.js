@@ -5,6 +5,8 @@ export const OWNER_ROLES = ["horse_owner", "parent"];
 // Shared with the existing explicit care route guards. These are navigation
 // eligibility rules; current record access is still decided by the APIs.
 export const OWNER_HORSE_ROLES = ["horse_owner"];
+// A rider who owns a horse has the list too; the server decides which horses are theirs, and the menu shows only then.
+export const OWNER_HORSE_LIST_ROLES = [...OWNER_HORSE_ROLES, "rider"];
 export const CARE_WORKFLOW_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"];
 // Marketplace-only roles — these accounts are self-signup. They get a session
 // but no privileged scope; `role_status` (`active` | `pending_review`) gates

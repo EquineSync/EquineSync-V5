@@ -357,7 +357,7 @@ async def _tell_management(db, flag: Mapping[str, Any]) -> None:
         try:
             from core import in_app_notices  # C47: the one in-app notice writer (call time)
             await in_app_notices.insert_one(db, {
-                "_id": nid, "id": nid, "user_id": uid, "event_id": flag["id"],
+                "_id": nid, "id": nid, "user_id": uid, "event_id": flag["id"], "barn_id": flag["barn_id"],
                 "event_type": f"{NOTICE_CATEGORY}.opened", "category": NOTICE_CATEGORY,
                 "title": f"Rehab step over its limits: {flag.get('task_title') or 'a rehab task'}"[:200],
                 "summary": f"{flag.get('recorded_by_name') or 'Staff'} recorded more than the limits allow. Review it."[:200],
