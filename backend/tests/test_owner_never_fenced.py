@@ -133,7 +133,8 @@ def test_every_direct_read_of_the_list_is_on_the_owner_rule_or_an_audience_liste
                  "core/horse_ledger_grants.py", "core/horse_ownership_transfers.py", "core/horse_relationships.py",
                  "core/message_recipients.py", "routes/horse_ledger_grants.py"}
     backend = Path(__file__).resolve().parents[1]
-    reads = re.compile(r'\.get\((?:"removed_custodian_user_ids"|REMOVED_FIELD|hlg\.REMOVED_FIELD)\)')
+    reads = re.compile(r"""(?:\.get\(|\[)\s*(?:["']removed_custodian_user_ids["']|(?:\w+\.)?REMOVED_FIELD)"""
+                       r"""|["']removed_custodian_user_ids["']\s*:\s*\{""")
     found = {str(p.relative_to(backend)) for folder in ("core", "routes") for p in (backend / folder).rglob("*.py")
              if reads.search(p.read_text())}
     assert found - audiences == set()

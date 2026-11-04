@@ -132,10 +132,12 @@ def test_current_author_horse_barn_guardian_and_removed_access_are_checked_befor
         assert (await client.get(lookup)).status_code == 403
         assert (await client.post(PATH, json=body)).status_code == 403
         actor.update(OWNER)
-        await db.horses.update_one({"id": "horse"}, {"$set": {"removed_custodian_user_ids": ["owner"]}})
-        assert (await client.get(lookup)).status_code == 404
-        assert (await client.post(PATH, json=body)).status_code == 404
+        await db.horses.update_one({"id": "horse"}, {"$set": {"removed_custodian_user_ids": ["owner"]}})   # FD-27: never an owner
+        assert (await client.get(lookup)).status_code == 200
         actor.update(id="guardian", role="parent")
+        await db.horses.update_one({"id": "horse"}, {"$set": {"removed_custodian_user_ids": ["guardian"]}})
+        assert (await client.post(PATH, json=body)).status_code == 404
+        await db.horses.update_one({"id": "horse"}, {"$set": {"removed_custodian_user_ids": []}})
         guardian = await client.post(PATH, json=body)
         assert guardian.status_code == 200 and guardian.json()["id"] != original.json()["id"]
         assert (await client.get(lookup)).json()["id"] == guardian.json()["id"]

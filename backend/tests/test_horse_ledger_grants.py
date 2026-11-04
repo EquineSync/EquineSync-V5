@@ -367,6 +367,8 @@ def test_a_co_owner_who_is_also_a_custodian_cannot_be_removed(_quiet_audit):
     db = _db()
     row = _horse(db)
     row["secondary_owner_ids"] = ["trainer-1"]
+    candidates = asyncio.run(hlg.custodian_candidates(db, row))
+    assert "trainer-1" not in [p["id"] for p in candidates["targets"]]
     r = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a dressage program")
     assert r.status_code == 409 and "owns this horse" in r.json()["detail"]
     assert not (row.get("removed_custodian_user_ids") or [])
@@ -376,10 +378,13 @@ def test_someone_who_came_to_own_the_horse_since_the_request_stays_off_the_list(
     db = _db()
     made = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a dressage program").json()["removal"]
     _horse(db)["secondary_owner_ids"] = ["trainer-1"]
+    impact = _client(db, OWNER).get(f"/api/horses/h-bella/custodian-removals/{made['id']}/impact")
+    assert impact.json()["stale"] is True
     r = _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{made['id']}/approve",
                                 json={"successor_user_id": "trainer-2"})
-    assert r.status_code == 200, r.text
+    assert r.status_code == 409, r.text
     assert "trainer-1" not in (_horse(db).get("removed_custodian_user_ids") or [])
+    assert _horse(db)["trainer_id"] == "trainer-1"   # nothing of the removal was applied
 
 
 def test_another_custodian_may_initiate_but_only_the_owner_finalises(_quiet_audit):
