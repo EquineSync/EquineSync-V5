@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState, useCallback, useRef } from "react"
 import { Link } from "react-router-dom";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
 import {
   enqueueComplete, enqueueSkip, enqueueBulkComplete,
   subscribeSyncState, getPendingForTask,
@@ -75,7 +76,7 @@ export default function Today() {
     try {
       const [todayRes, horsesRes] = await Promise.all([
         api.get("/tasks/today", requestConfig),
-        api.get("/horses", requestConfig),
+        api.get("/horses", withMergedHorses(requestConfig)),
       ]);
       if (!current()) return;
       setData(todayRes.data);

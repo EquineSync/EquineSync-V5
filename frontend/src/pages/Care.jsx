@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, fmtTime } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
 import useCareRead from "../hooks/useCareRead";
 import { Card, PageHeader } from "../components/Primitives";
 import UnavailableState from "../components/UnavailableState";
@@ -39,7 +40,7 @@ export default function Care() {
   useEffect(() => { load(); return () => { epoch.current += 1; }; }, [load]);
   useEffect(() => {
     let live = true;
-    read("/horses").then((r) => {
+    read("/horses", withMergedHorses()).then((r) => {
       if (live && Array.isArray(r?.data)) setNames(Object.fromEntries(r.data.map((h) => [h.id, h.barn_name || h.name])));
     }).catch(() => {});
     return () => { live = false; };

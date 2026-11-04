@@ -49,6 +49,11 @@ def removed_custodian_exclusion(user: Optional[Dict[str, Any]]) -> Dict[str, Any
     return {REMOVED_FIELD: {"$nin": [user_id]}}
 
 
+# FF-06-R005: a list a person picks a horse from leaves out a profile merged into another, so nothing new is recorded on
+# it. The merged profile itself still reads by id, and its records stay on it.
+NOT_MERGED: Dict[str, Any] = {"lifecycle_state": {"$ne": "merged"}}
+
+
 def horse_read_filter(user: Optional[Dict[str, Any]], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """``barn_filter`` for the ``horses`` collection with the removed-custodian exclusion."""
     query = barn_filter(user, extra)

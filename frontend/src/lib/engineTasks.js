@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { withMergedHorses } from "./ownerNeeded";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import {
   enqueueComplete, enqueueSkip, getPendingForTask, reconcileTurnoutForTask, subscribeSyncState,
@@ -76,7 +77,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
       fetched.forEach((r) => merged.push(...(r.data.items || [])));
       merged.sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
       if (!current()) return;
-      const hr = await api.get("/horses", requestConfig);
+      const hr = await api.get("/horses", withMergedHorses(requestConfig));
       if (!current()) return;
       setTasks(merged); setError(""); setReadError(false);
       setOptimistic(previous => Object.fromEntries(Object.entries(previous).filter(([id, status]) => !merged.some(task => task.id === id && task.status === status))));

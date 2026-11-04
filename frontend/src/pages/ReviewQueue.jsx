@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useMemo, useRef } from "react"
 import { Navigate } from "react-router-dom";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 import { api, fmtDate, activeBarn } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
 import { useAuth } from "../context/AuthContext";
 import { PageHeader, Card, StatusPill } from "../components/Primitives";
 import { Check, Loader2, ShieldAlert, ClipboardCheck } from "lucide-react";
@@ -52,7 +53,7 @@ function ReviewQueueWorkspace({ user }) {
     if (!canReview) return;
     load();
     const version = generation.current;
-    api.get("/horses", requestContext).then((r) => { if (version === generation.current) setHorses(r.data || []); }).catch(() => {});
+    api.get("/horses", withMergedHorses(requestContext)).then((r) => { if (version === generation.current) setHorses(r.data || []); }).catch(() => {});
     const onChange = () => load();
     window.addEventListener("owner-updates-changed", onChange);
     return () => window.removeEventListener("owner-updates-changed", onChange);

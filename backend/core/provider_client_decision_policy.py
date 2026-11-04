@@ -54,7 +54,7 @@ PRINCIPAL_FIELDS = ("id", "role", "disabled", "status", "account_status", "role_
 PROVIDER_FIELDS = PRINCIPAL_FIELDS + ("email",)
 REQUEST_FIELDS = ("owner_user_id", "provider_user_id", "status", "expires_at", approval.PROOF)
 TERMINAL_FIELDS = REQUEST_FIELDS + (DECISION,)
-HORSE_FIELDS = ("barn_id", hlg.LISTING_FIELD) + fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS
+HORSE_FIELDS = ("barn_id", "lifecycle_state", hlg.LISTING_FIELD) + fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS
 GRANT_FIELDS = ("horse_id", "grantee_user_id", "grant_type", "category", "status",
                 "starts_at", "ends_at", "redactions", "scope", "history")
 PROOF_READ_FIELDS = frozenset({"version", "action", "request_id", "horse_ids",
@@ -166,6 +166,8 @@ class OwnerApprovalPolicy:
             horse = await _observe(view, "horses", horse_id, HORSE_FIELDS, not_owned)
             if not fd08.is_owner_of({"id": intent.actor_id}, horse.values):
                 raise not_owned
+            if horse.values.get("lifecycle_state") == "merged":   # FF-06-R005: a card opened before the merge
+                raise Refused(409, "That horse was merged into another profile. Choose that one.")
             bindings.append(approval.Binding("horse:" + horse_id, horse))
             reuse = await _reusable_grant(view, horse_id, intent.provider_id, now)
             if reuse is not None:

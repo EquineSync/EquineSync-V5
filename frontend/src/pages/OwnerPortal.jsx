@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { useLocation } from "react-router-dom";
 import { api, fmtDate, activeBarn } from "../lib/api";
+import { isMergedHorse, withMergedHorses } from "../lib/ownerNeeded";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
 import CuratedTimeline from "../components/CuratedTimeline";
@@ -82,11 +83,12 @@ function OwnerPortalWorkspace() {
   const load = useCallback(() => {
     const currentScope=capture(),generation=++loadGeneration.current,current=()=>currentScope()&&generation===loadGeneration.current;
     const horseEndpoint = usesOwnerSafeHorseList ? "/owner-portal/horses" : "/horses";
-    api.get(horseEndpoint,requestConfig).then((r) => {
+    // A merged profile stays readable here, for requests still open on it, but is never picked for a new one.
+    api.get(horseEndpoint,withMergedHorses(requestConfig)).then((r) => {
       if(!current())return;
       const rows = normalizeItems(r.data);
       setHorses(rows);
-      if (rows.length && !activeHorseId) setActiveHorseId(rows[0].id);
+      if (rows.length && !activeHorseId) setActiveHorseId((rows.find((h) => !isMergedHorse(h)) || rows[0]).id);
     });
     if (usesOwnerCareRequests) {
       const ledger = activeHorseId
@@ -227,7 +229,7 @@ function OwnerPortalWorkspace() {
                       : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
                   }`}
                 >
-                  {h.name}
+                  {h.name}{isMergedHorse(h) ? " (merged)" : ""}
                 </button>
               ))}
             </div>
@@ -261,7 +263,7 @@ function OwnerPortalWorkspace() {
               data-testid="sr-horse"
             >
               <option value="">Choose horse…</option>
-              {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+              {horses.filter((h) => !isMergedHorse(h)).map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select>
             <select
               value={form.type}

@@ -968,11 +968,14 @@ async def get(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict[str, Any
     # Names for the owner side's own horses, and the horses it may still sign up (its own, not yet on the roster):
     # the page never lists anyone else's horse.
     on_roster = {r["horse_id"] for r in row.get("roster") or []}
-    names = {h["id"]: h.get("name") for h in await db.horses.find(
-        {"id": {"$in": sorted(set(mine) | set(own))}, "barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1}).to_list(1000)}
+    horses = await db.horses.find({"id": {"$in": sorted(set(mine) | set(own))}, "barn_id": barn_id},
+                                  {"_id": 0, "id": 1, "name": 1, "lifecycle_state": 1}).to_list(1000)
+    names = {h["id"]: h.get("name") for h in horses}
+    merged = {h["id"] for h in horses if h.get("lifecycle_state") == "merged"}   # FF-06-R005: named, never offered
     for r in out["roster"]:
         r["horse_name"] = names.get(r["horse_id"])
-    out["sign_up_horses"] = [] if minor else [{"horse_id": h, "name": names.get(h)} for h in own if h not in on_roster]
+    out["sign_up_horses"] = [] if minor else [{"horse_id": h, "name": names.get(h)} for h in own
+                                              if h not in on_roster and h not in merged]
     return out
 
 
