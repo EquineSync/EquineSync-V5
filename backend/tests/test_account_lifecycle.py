@@ -120,6 +120,7 @@ class _FakeDB:
         self.student_profiles = _Collection([])
         self.riders = _Collection([])
         self.guardian_links = _Collection([])
+        self.horse_health_review_grants = _Collection([])
         self.guardian_workflow_consents = _Collection([])
         self.owners = _Collection([])
         self.invoices = _Collection([])
