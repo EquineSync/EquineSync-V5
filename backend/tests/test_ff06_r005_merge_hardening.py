@@ -7,6 +7,8 @@
 In-process, on the real app and its database (a replica set: the merge is a transaction)."""
 from __future__ import annotations
 
+import pytest
+
 from core.auth import create_token
 
 BARN = "barn_r005"
@@ -88,3 +90,46 @@ def test_crossed_merges_cannot_both_land(client, isolated_app_database):
     # A chain onto a merged profile is refused too.
     chained = client.post("/api/horses/h_dup/merge", headers=admin, json={"source_horse_id": "h_third", "reason": "Chain"})
     assert chained.status_code == 409 and db.horses.find_one({"id": "h_third"}).get("lifecycle_state") != "merged"
+
+
+def _merge(client, reason="Entered twice"):
+    return client.post("/api/horses/h_main/merge", json={"source_horse_id": "h_dup", "reason": reason}, headers=_headers("r005_admin", "admin"))
+
+
+def _owners(db, keep, dup):
+    if keep:
+        db.horses.update_one({"id": "h_main"}, {"$set": keep})
+    if dup:
+        db.horses.update_one({"id": "h_dup"}, {"$set": dup})
+
+
+def test_c91_two_profiles_naming_different_owners_are_not_merged(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _owners(db, {"owner_id": "person_a"}, {"owner_id": "person_b"})
+    refused = _merge(client)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_merge_owners_differ"
+    assert db.horses.find_one({"id": "h_dup"}).get("lifecycle_state") != "merged"
+    assert db.horse_merges.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("keep,dup", [
+    ({"owner_id": "person_a"}, {"owner_id": "person_a"}),                               # the same owner
+    ({"owner_id": "person_a"}, {"primary_owner_id": "person_a"}),                       # by another field
+    ({"owner_id": "person_a", "secondary_owner_ids": ["person_b"]},
+     {"owner_user_ids": ["person_b"], "primary_owner_id": "person_a"}),                 # the same co-owners
+    ({"owner_id": "person_a"}, {}),                                                     # nobody on one side is no dispute
+    ({}, {"owner_id": "person_b"}),
+])
+def test_c91_the_same_owners_or_none_on_one_side_merge(client, isolated_app_database, keep, dup):
+    db = isolated_app_database
+    _seed(db)
+    _owners(db, keep, dup)
+    assert _merge(client).status_code == 200
+
+
+def test_c91_an_owner_only_on_one_side_of_a_co_ownership_is_a_difference(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _owners(db, {"owner_id": "person_a", "secondary_owner_ids": ["person_b"]}, {"owner_id": "person_a"})
+    assert _merge(client).status_code == 409

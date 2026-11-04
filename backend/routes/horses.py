@@ -153,6 +153,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(404, "Horse not found")
         return horse
 
+    def _refuse_different_owners(target: Dict[str, Any], source: Dict[str, Any]) -> None:
+        """Founder C91: two owners are not co-owners. The merge waits until ownership is determined."""
+        from core.horse_owner_needed import owners_differ
+        if owners_differ(target, source):
+            raise HTTPException(409, {"code": "horse_merge_owners_differ", "message": "These profiles name different owners. "
+                                      "Settle who owns the horse first, then merge them."})
+
     def _refuse_merged(horse: Dict[str, Any]) -> None:
         """FF-06-R005: a profile merged into another keeps its record as it was; nothing edits it afterwards."""
         if horse.get("lifecycle_state") == "merged":
@@ -769,6 +776,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(404, "Source horse not found")
         if source.get("lifecycle_state") == "merged":
             raise HTTPException(409, "That horse was already merged")
+        _refuse_different_owners(target, source)
         now = _iso(_now_utc())
         merge = {
             "id": new_id(),
@@ -796,6 +804,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if not current_target or current_target.get("lifecycle_state") == "merged":
                 raise HTTPException(409, "This profile was itself merged into another horse")
             care_editor_commands.guarded_source("horses", current_target)   # unchanged since the editor read it
+            current_source = await db.horses.find_one(horse_read_filter(user, {"id": source["id"]}), {"_id": 0}, session=session)
+            _refuse_different_owners(current_target, current_source or source)   # as the two stand now
             # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
             # it: one commits, the other retries, reads the target merged and is refused.
             held = await db.horses.update_one(

@@ -6,7 +6,7 @@ read uses, so a removed custodian never sees a horse here either.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set
 
 from core.horse_scope import horse_read_filter
 
@@ -18,6 +18,20 @@ STILL_HERE_FIELDS = ("archived_at", "lifecycle_state", "life_status", "status")
 def horse_still_here(horse: Dict[str, Any]) -> bool:
     return not horse.get("archived_at") and horse.get("lifecycle_state") != "merged" \
         and horse.get("life_status") != "deceased" and (horse.get("status") or "active") not in ("archived", "inactive")
+
+
+def owners_named(horse: Dict[str, Any]) -> Set[str]:
+    """Everyone the horse's owner fields name. Co-owners are all owners, whichever field holds them."""
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+    named = [horse.get(f) for f in OWNER_FIELDS] + [i for f in OWNER_LIST_FIELDS for i in horse.get(f) or []]
+    return {i for i in named if isinstance(i, str) and i}
+
+
+def owners_differ(first: Dict[str, Any], second: Dict[str, Any]) -> bool:
+    """Founder C91: two profiles naming different owners aren't merged until ownership is determined. A profile with no
+    owner isn't a dispute: the other side's owners stand."""
+    one, other = owners_named(first), owners_named(second)
+    return bool(one) and bool(other) and one != other
 
 
 async def owner_needed(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:

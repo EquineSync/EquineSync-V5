@@ -187,7 +187,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
   const submit = async (e) => {
     e.preventDefault(); if (!canSubmit) return; setBusy(true);
     try { if (!await editor.execute("merge", { source_horse_id: sourceId, reason: reason.trim() })) return; toast.success("Duplicate reconciled into this profile"); setSourceId(""); setReason(""); onSaved(); }
-    catch (err) { toast.error(err?.response?.data?.detail || "Could not reconcile"); }
+    catch (err) { const detail = err?.response?.data?.detail; toast.error(detail?.message || detail || "Could not reconcile"); }
     finally { setBusy(false); }
   };
   return (
