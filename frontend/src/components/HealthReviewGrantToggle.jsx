@@ -5,7 +5,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 // FF-10-R007 slice 3 (founder C90): the owner's grant of document review to the barn owner. Hidden unless the
 // viewer may set it and the review lane is on (the routes are not mounted while it is off, so they answer 404).
-// A known minor owner cannot give it but may withdraw one that stands, so they see it only while it is on.
+// An owner signed in at another barn cannot give it but may withdraw one that stands, so they see it only while it is on.
 // Withdrawing is the owner's only control over a barn owner, so a failed save or read says so rather than going quiet.
 
 const ENDED = {

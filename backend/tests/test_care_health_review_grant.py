@@ -115,7 +115,7 @@ def test_someone_on_the_owner_record_sets_it(db):
     assert in_force(db) is True
 
 
-def test_a_paying_link_who_is_also_a_minors_guardian_stays_closed(db, monkeypatch):
+def test_a_paying_link_who_is_also_a_minors_guardian_acts_as_the_guardian(db, monkeypatch):
     from core import care_item_instructions as ci
     db.owners.insert_one({"id": "rec1", "barn_id": BARN, "user_id": "adult", "account_user_id": "o2"})
     db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec1"}})
@@ -123,7 +123,7 @@ def test_a_paying_link_who_is_also_a_minors_guardian_stays_closed(db, monkeypatc
     async def guardian(_db, user, *_a, **_k):
         return user.get("id") == "o2"
     monkeypatch.setattr(ci, "guardian_of_minor_owner", guardian)
-    assert give(db, OTHER).status_code == 403
+    assert give(db, OTHER).status_code == 200
 
 
 def test_a_paying_link_is_no_way_past_the_fence(db):
@@ -168,7 +168,7 @@ def test_a_minors_own_account_never_sets_it(db):
     assert run(db, steps)["can_set"] is False   # they are never shown a switch that refuses them
 
 
-def test_a_known_minor_owner_may_withdraw_a_grant_they_could_not_give(db):
+def test_a_minor_owner_neither_gives_nor_withdraws(db):
     db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["o2"]}})
     assert give(db).status_code == 200                                      # the adult owner gave it
     db.users.update_one({"id": "o2"}, {"$set": {"minor_status": "minor_13_to_17"}})
@@ -176,26 +176,28 @@ def test_a_known_minor_owner_may_withdraw_a_grant_they_could_not_give(db):
     async def steps(as_, _db):
         return (await as_(OTHER, "get")).json()
     seen = run(db, steps)
-    assert seen["can_set"] is False and seen["can_withdraw"] is True
-    assert give(db, OTHER, version=1).status_code == 403                    # not to give it
-    done = give(db, OTHER, version=1, granted=False)
-    assert done.status_code == 200 and done.json()["can_set"] is False
-    assert in_force(db) is False
-
-
-def test_a_guardian_stays_closed_until_c20_names_the_scope(db, monkeypatch):
-    from core import care_item_instructions as ci
-    real = ci.owner_side_basis
-
-    async def basis(db_, user, horse, barn_id, **kw):
-        if user.get("id") == "o2":
-            return ci.OWNER_SIDE_GUARDIAN
-        return await real(db_, user, horse, barn_id, **kw)
-    monkeypatch.setattr(ci, "owner_side_basis", basis)
-    assert give(db, OTHER).status_code == 403
-    give(db)
+    assert seen["can_set"] is False and seen["can_withdraw"] is False
+    assert give(db, OTHER, version=1).status_code == 403
     assert give(db, OTHER, version=1, granted=False).status_code == 403
     assert in_force(db) is True
+
+
+def test_a_guardian_gives_and_withdraws_and_their_grant_stops_with_their_link(db, monkeypatch):
+    from core import care_item_instructions as ci
+    standing = {"link": True}
+
+    async def guardian(_db, user, *_a, **_k):
+        return user.get("id") == "o2" and standing["link"]
+    monkeypatch.setattr(ci, "guardian_of_minor_owner", guardian)
+    assert give(db, OTHER).status_code == 200
+    assert in_force(db) is True
+    standing["link"] = False
+    assert in_force(db) is False
+    assert give(db, OTHER, version=1, granted=False).status_code == 403
+    standing["link"] = True
+    assert in_force(db) is True                                             # the same grant, while their link stands again
+    assert give(db, OTHER, version=1, granted=False).status_code == 200
+    assert in_force(db) is False
 
 
 def test_an_owner_whose_barn_is_elsewhere_can_still_withdraw_but_not_give(db):

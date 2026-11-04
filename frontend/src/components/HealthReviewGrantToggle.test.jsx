@@ -42,10 +42,10 @@ test.each([[403], [404]])("hidden on %i: the lane is off or this viewer may not 
   await waitFor(() => expect(container).toBeEmptyDOMElement());
 });
 
-test("a known minor owner sees a standing grant, can only turn it off, and is told it went", async () => {
-  const minor = { ...ON, can_set: false, can_withdraw: true };
-  api.get.mockResolvedValue({ data: minor });
-  api.put.mockResolvedValue({ data: { ...minor, granted: false, version: 2 } });
+test("an owner signed in elsewhere sees a standing grant, can only turn it off, and is told it went", async () => {
+  const away = { ...ON, can_set: false, can_withdraw: true };
+  api.get.mockResolvedValue({ data: away });
+  api.put.mockResolvedValue({ data: { ...away, granted: false, version: 2 } });
   render(<HealthReviewGrantToggle horseId="h1" />);
   expect((await toggle()).checked).toBe(true);
   await userEvent.click(await toggle());
@@ -54,7 +54,7 @@ test("a known minor owner sees a standing grant, can only turn it off, and is to
   expect(screen.queryByTestId("health-review-grant-toggle")).toBeNull();
 });
 
-test("hidden from a known minor owner while nothing is granted", async () => {
+test("hidden from an owner signed in elsewhere while nothing is granted", async () => {
   api.get.mockResolvedValue({ data: { ...OFF, can_set: false, can_withdraw: true } });
   const { container } = render(<HealthReviewGrantToggle horseId="h1" />);
   await waitFor(() => expect(api.get).toHaveBeenCalled());

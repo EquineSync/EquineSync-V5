@@ -76,37 +76,28 @@ def projected(row: Mapping[str, Any]) -> Dict[str, Any]:
 # ---------------- the queue ----------------
 
 QUEUE_LIMIT = 200
-# Who reviews, in this one place (founder C90). "Barn owner" is the barn_owner role, and admin follows managers (lead, 4 Nov
-# 2026). Two founder answers are out, and each is a move between these sets: whether the grant binds managers (they move to
-# BY_ROLE if not), and whether grooms and working students keep review (C100; they join BY_ROLE if so).
-BY_GRANT = frozenset({"barn_owner", "admin", "barn_manager"})
-BY_ROLE: frozenset = frozenset()
-BY_ENROLMENT = frozenset({"trainer"})
+# Who reviews, in this one place (founder C90, restated 4 Nov 2026): a chain. The horse's owner grants the barn owner, and
+# admin stands as the barn owner here, as in FD-27. Enrollment alone gives nothing, and grooms and working students do not
+# review (C100). Managers and trainers come in by the barn owner's delegation.
+BY_GRANT = frozenset({"barn_owner", "admin"})
 
 
 def require_reviewer(user: Mapping[str, Any]) -> None:
     """The role can review some horse. Which horse is ``may_review``."""
-    if (user.get("role") or "") not in BY_GRANT | BY_ROLE | BY_ENROLMENT:
+    if (user.get("role") or "") not in BY_GRANT:
         raise HTTPException(403, "Barn health staff only.")
 
 
 async def may_review(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:
     """Per horse and read on every use, so a withdrawal counts from the next request. Pass the whole horse row: the grant's
-    lapse rules read its stamps, and a projection without them would keep an ended grant in force. An owner, named on the
-    horse or on an owner record it names, never reviews their own horse's document. A trainer's review needs the horse
-    enrolled with them (training_enrollments only: the assigned trainer does not count)."""
+    lapse rules read its stamps, and a projection without them would keep an ended grant in force. Nobody who speaks for
+    the horse as its owner, or as a minor owner's guardian, reviews its documents."""
     from core import care_health_review_grant as grants
-    from core import trainer_authority
-    role = user.get("role") or ""
-    if await grants._own_right(db, user, horse):
+    if (user.get("role") or "") not in BY_GRANT:
         return False
-    if role in BY_ROLE:
-        return True
-    if role in BY_GRANT:
-        return await grants.in_force(db, horse)
-    if role in BY_ENROLMENT:
-        return await trainer_authority.is_enrolled(db, horse.get("barn_id"), user.get("id"), horse.get("id"))
-    return False
+    if await grants._own_right(db, user, horse) or await grants._acts(db, user, horse):
+        return False
+    return await grants.in_force(db, horse)
 
 
 async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:

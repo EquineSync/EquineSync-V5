@@ -117,22 +117,44 @@ def test_a_grant_stops_at_a_move_and_a_sale_on_the_next_read(client, world, on, 
     assert accepting(db, who, hid, doc) == 404
 
 
+def test_admin_stands_as_the_barn_owner(client, world, on):
+    db, hid = world["db"], world["hid"]
+    doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
+    who, _ = person(client, world, "admin")
+    assert queued(db, who) == []
+    grant(world)
+    assert queued(db, who) == [doc["id"]]
+    assert accepting(db, who, hid, doc) == 200
+
+
 def test_someone_on_the_horses_owner_record_never_reviews_it_even_with_a_grant(client, world, on):
     db, hid = world["db"], world["hid"]
     doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
-    who = actor_of(db, world, "mgr")
+    who, _ = person(client, world, "barn_owner")
     grant(world)
     assert queued(db, who) == [doc["id"]]
     db.owners.insert_one({"id": "rec-own", "barn_id": world["bid"], "user_id": who["id"]})
     db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": ["rec-own"]}})
     assert queued(db, who) == []
-    assert accepting(db, who, hid, doc) == 403
+    assert accepting(db, who, hid, doc) == 404
+
+
+def test_a_minor_owners_guardian_never_reviews_it_either(client, world, on, monkeypatch):
+    db, hid = world["db"], world["hid"]
+    _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
+    who, _ = person(client, world, "barn_owner")
+    grant(world)
+
+    async def guardian(_db, user, *_a, **_k):
+        return user.get("id") == who["id"]
+    monkeypatch.setattr("core.care_item_instructions.guardian_of_minor_owner", guardian)
+    assert queued(db, who) == []
 
 
 def test_a_paying_link_on_the_owner_record_is_no_owner_and_may_review(client, world, on):
     db, hid = world["db"], world["hid"]
     doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
-    who = actor_of(db, world, "mgr")
+    who, _ = person(client, world, "barn_owner")
     grant(world)
     db.owners.insert_one({"id": "rec-pay", "barn_id": world["bid"], "user_id": world["owner_id"], "account_user_id": who["id"]})
     db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": ["rec-pay"]}})
@@ -157,61 +179,32 @@ def test_a_delegate_with_only_write_is_shown_no_control_a_grant_does_not_open(cl
     assert not any(listed[k] for k in ("can_request", "can_decline", "can_revoke"))
 
 
-def test_as_things_stand_the_grant_binds_managers_who_keep_their_read(client, world, on):
-    db, hid = world["db"], world["hid"]
-    doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
-    who = actor_of(db, world, "mgr")
-    assert queued(db, who) == []
-    assert accepting(db, who, hid, doc) == 403
-    assert client.get(f"/api/horses/{hid}/documents", headers=world["mgr"]).status_code == 200
-    grant(world)
-    assert queued(db, who) == [doc["id"]]
-
-
-def test_each_outstanding_answer_is_one_move_between_the_sets(client, world, on, monkeypatch):
-    db, hid = world["db"], world["hid"]
-    doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
-    groom, _ = person(client, world, "groom")
-    assert queued_status(db, groom) == 403   # as written, the founder's words do not name them (C100)
-    assert queued(db, actor_of(db, world, "mgr")) == []
-    monkeypatch.setattr(review, "BY_ROLE", frozenset({"admin", "barn_manager", "groom", "working_student"}))
-    monkeypatch.setattr(review, "BY_GRANT", frozenset({"barn_owner"}))
-    assert queued(db, groom) == [doc["id"]]
-    assert queued(db, actor_of(db, world, "mgr")) == [doc["id"]]
-
-
 def queued_status(db, who):
     async def steps(as_, _db):
         return (await as_(who, "get", QUEUE)).status_code
     return run(db, steps)
 
 
-def test_a_trainer_reviews_a_horse_enrolled_with_them_and_keeps_their_read(client, world, on):
+@pytest.mark.parametrize("role", ["barn_manager", "trainer", "groom", "working_student"])
+def test_no_one_else_reviews_on_the_grant_and_each_keeps_their_read(client, world, on, role):
+    db, hid = world["db"], world["hid"]
+    doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
+    who, headers = person(client, world, role)
+    grant(world)
+    assert queued_status(db, who) == 403
+    assert accepting(db, who, hid, doc) == 403
+    assert client.get(f"/api/horses/{hid}/documents", headers=headers).status_code == 200
+
+
+def test_enrollment_alone_gives_a_trainer_nothing(client, world, on):
     from core import training_programs as tp
     db, hid = world["db"], world["hid"]
     doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
-    who, headers = person(client, world, "trainer")
-    db.horses.update_one({"id": hid}, {"$set": {"trainer_id": who["id"]}})   # assigned is not enrolled
-    assert queued(db, who) == []
-    assert accepting(db, who, hid, doc) == 403
-    assert client.get(f"/api/horses/{hid}/documents", headers=headers).status_code == 200
+    who, _ = person(client, world, "trainer")
+    grant(world)
     db[tp.ENROLLMENTS].insert_one({"id": "en1", "barn_id": world["bid"], "horse_id": hid, "trainer_user_id": who["id"],
                                    "state": tp.ACCEPTED, "effective_from": ISSUED, "effective_to": None})
-    assert queued(db, who) == [doc["id"]]
-    assert accepting(db, who, hid, doc) == 200
-
-
-def test_another_trainers_enrollment_and_one_not_accepted_give_nothing(client, world, on):
-    from core import training_programs as tp
-    db, hid = world["db"], world["hid"]
-    _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
-    who, _ = person(client, world, "trainer")
-    db[tp.ENROLLMENTS].insert_many([
-        {"id": "en1", "barn_id": world["bid"], "horse_id": hid, "trainer_user_id": "someone-else", "state": tp.ACCEPTED,
-         "effective_from": ISSUED, "effective_to": None},
-        {"id": "en2", "barn_id": world["bid"], "horse_id": hid, "trainer_user_id": who["id"], "state": tp.PROPOSED,
-         "effective_from": ISSUED, "effective_to": None}])
-    assert queued(db, who) == []
+    assert accepting(db, who, hid, doc) == 403
 
 
 def test_the_accept_draft_follows_the_same_rule(client, world, on):

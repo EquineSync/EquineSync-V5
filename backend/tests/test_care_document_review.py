@@ -34,9 +34,14 @@ def on(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def managers_review_without_a_grant(monkeypatch):
+def a_manager_stands_in_with_a_grant(monkeypatch):
     """The review mechanics, apart from who reviews: that rule is test_care_document_review_rule.py."""
-    monkeypatch.setattr(review, "BY_ROLE", frozenset({"admin", "barn_manager"}))
+    from core import care_health_review_grant as grants
+
+    async def standing(_db, _horse):
+        return True
+    monkeypatch.setattr(review, "BY_GRANT", frozenset({"barn_owner", "admin", "barn_manager"}))
+    monkeypatch.setattr(grants, "in_force", standing)
 
 
 def intent(client, headers, hid, **body):
@@ -260,13 +265,13 @@ def test_accept_source_makes_its_own_checks(client, world, on):
     doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
     from routes.care_document_review import Accept
     body = Accept(document_id=doc["id"], uploaded_at=doc["uploaded_at"], sha256=doc.get("sha256"))
-    groom_no_read = {"id": "x1", "role": "barn_owner", "barn_id": world["bid"], "delegated_capabilities": ["health:write"]}
+    groom = {"id": "x1", "role": "groom", "barn_id": world["bid"], "full_name": "X"}
     mgr = actor_of(db, world, "mgr")
 
     async def steps(as_, _db):
         horse = await _db.horses.find_one({"id": hid}, {"_id": 0})
         codes = []
-        for who, viewer in ((mgr, "owner"), (mgr, "provider"), (groom_no_read, "facility")):
+        for who, viewer in ((mgr, "owner"), (mgr, "provider"), (groom, "facility")):
             with pytest.raises(HTTPException) as refused:
                 await review.accept_source(_db, who, horse, viewer, body)
             codes.append(refused.value.status_code)
