@@ -38,7 +38,7 @@ function Rows({ testId, ids, label, columns, result }) {
           </li>
         ))}
       </ul>
-      {ids.length > SHOWN_AT_FIRST && !all && <button type="button" className="underline min-h-11" onClick={() => setAll(true)}>Show all {ids.length}</button>}
+      {ids.length > SHOWN_AT_FIRST && <button type="button" className="underline min-h-11" onClick={() => setAll(value => !value)}>{all ? "Show fewer" : `Show all ${ids.length}`}</button>}
     </>
   );
 }
@@ -80,7 +80,7 @@ function Turnout({ result }) {
   const leftOut = ids.some(id => result.conflicting_intervals?.[id]?.value > 0 || result.unknown_intervals?.[id]?.value > 0);
   return (
     <>
-      <p className="text-sm mt-1">Last 30 days of recorded moves, never the planned times. Out now and open records can be older.</p>
+      <p className="text-sm mt-1">Last 30 days of recorded moves, never the planned times. Out now and incomplete records can be older.</p>
       {!ids.length && !result.capped && !result.unidentified_intervals && !result.undated_intervals && <p className="mt-3">Nothing was recorded in this period.</p>}
       {ids.length > 0 && <Rows testId="metric-turnout" ids={ids} label={name} result={result} columns={[
         ["turnout_minutes", "Turnout time", minutes],
@@ -111,6 +111,7 @@ function Setup({ result }) {
       <p className="mt-3" data-testid="metric-setup-confirmed">
         {reported ? `Confirmed complete: ${confirmed.value} of ${count(confirmed.of, "person", "people")} with setup progress.` : `Confirmed complete: ${NOT_RECORDED.toLowerCase()}.`}
       </p>
+      <p className="text-sm mt-1">Only a barn owner or admin can confirm setup, so a manager can't complete this count.</p>
       {reported && <>
         <p className="text-sm mt-1">Each step below is what people marked for themselves.</p>
         <Rows testId="metric-setup" ids={ids} label={id => result.step_labels[id]} result={Object.fromEntries(

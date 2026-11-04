@@ -210,15 +210,12 @@ async def _names(db, collection: str, field: str, ids: list, scope: Optional[Dic
 async def _trainer_names(db, barn_id: str, ids: list) -> Dict[str, str]:
     """Only people at this barn, at home or by a membership placed here. Someone who has moved on keeps their hours, not
     a name read from wherever they are now."""
-    from core.account_memberships import MEMBERSHIP_COLLECTION
+    from core.barn_members import first_rows  # call time: harnesses stub other core modules
     from core.tenancy import resolve_barn_id
     if not ids:
         return {}
     rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "barn_id": 1, "full_name": 1}).to_list(len(ids))
-    placed = await db[MEMBERSHIP_COLLECTION].find(
-        {"user_id": {"$in": ids}, "account_type": "facility", "membership_status": "active",
-         "$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}, "account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(None)
-    here = {row["user_id"] for row in placed}
+    here = await first_rows(db, barn_id, ids)
     return {row["id"]: row.get("full_name") or "" for row in rows if row["id"] in here or resolve_barn_id(row) == barn_id}
 
 
@@ -293,7 +290,7 @@ async def _serve_barn_setup_progress(db, user):
 
 SETUP_PROGRESS = register(MetricContract(
     id="adoption.barn_setup_progress",
-    version=1,
+    version=2,   # 2: confirmed needs completed_at, so the same records can read lower
     domain="adoption",
     owner_group="Communications",
     title="Barn setup progress",
@@ -472,8 +469,9 @@ COACHING_TIME = register(MetricContract(
         SourceFact("routes/operations.py", "training", "date, trainer_id", "training-session-day-v1", "recorded"),
         SourceFact("routes/operations.py", "lessons", "actual start and end (not recorded by any producer yet)",
                    "none-v0", "recorded"),
-        SourceFact("core/account_memberships.py", "users, account_memberships", "full_name, barn_id, membership_status",
-                   "trainer-name-at-barn-v1", "recorded"),
+        SourceFact("routes/auth.py", "users", "full_name, barn_id", "trainer-name-v1", "recorded"),
+        SourceFact("core/account_memberships.py", "account_memberships", "barn_id, account_id, role_status, membership_status",
+                   "membership-placement-v1", "recorded"),
     ),
     series=(("booked_lesson_minutes", "booked"), ("sessions_with_unknown_hours", "recorded"),
             ("explicit_actual_minutes", "recorded")),
@@ -519,15 +517,22 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
     history = [m for m in record.get("move_history") or [] if isinstance(m, dict)]
     out: list = []
 
-    def emit(kind, start, end, ids, open_=False):
-        out.append({"kind": kind, "start": start, "end": end, "horse_ids": ids, "open": open_, "block": record.get("id")})
+    def emit(kind, start, end, ids, open_=False, unplaced=False):
+        out.append({"kind": kind, "start": start, "end": end, "horse_ids": ids, "open": open_, "block": record.get("id"),
+                    "unplaced": unplaced or open_})
 
-    def emit_unknown(start, end, *id_sets, open_=False):
+    def emit_unknown(start, end, *id_sets, open_=False, unplaced=False):
         known = [ids for ids in id_sets if ids is not None]
         if known:
-            emit("unknown", start, end, sorted(set().union(*known)), open_)
+            emit("unknown", start, end, sorted(set().union(*known)), open_, unplaced)
         if len(known) < len(id_sets):
-            emit("unknown", start, end, None, open_)   # some of the horses are not known
+            emit("unknown", start, end, None, open_, unplaced)   # some of the horses are not known
+
+    def left_out(every, brought_in):
+        """Horses that went out and aren't in the bring-in: nothing records them coming back."""
+        if brought_in is None or any(ids is None for ids in every):
+            return []
+        return sorted(set().union(*every) - set(brought_in))
 
     opened = None   # {"start", "latest", "ids", "later_ids", "broken"}
     if history and history[0].get("from") in (_ACTIVE, "weather_hold"):
@@ -550,15 +555,21 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
                 emit_unknown(None, at, ids)   # brought in, with no recorded turnout before it
                 continue
             start = opened["start"]
+            every = (opened["ids"], *opened["later_ids"])
+            gone = left_out(every, ids)
+            if gone:
+                emit("unknown", start, at, gone, unplaced=True)
             if opened["broken"] or at is None or opened["ids"] is None or ids is None or at < start:
-                emit_unknown(start, at, opened["ids"], *opened["later_ids"], ids)
+                rest = [None if group is None else sorted(set(group) - set(gone)) for group in every]
+                if any(group is None or group for group in (*rest, ids)):
+                    emit_unknown(start, at, *rest, ids)
             else:
                 both = sorted(set(opened["ids"]) & set(ids))
                 if both:
                     emit("closed", start, at, both)
-                changed = sorted(set(opened["ids"]) ^ set(ids))
-                if changed:
-                    emit("unknown", start, at, changed)   # joined or left while out
+                joined = sorted(set(ids) - set(opened["ids"]))
+                if joined:
+                    emit("unknown", start, at, joined)
             opened = None
         elif opened is not None:
             opened["broken"] = True   # a weather hold or replanning: whether they came in is not recorded
@@ -566,9 +577,13 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
         current = record.get("data") or {}
         every = (opened["ids"], *opened["later_ids"])
         if record.get("archived_at"):
-            emit_unknown(opened["start"] or opened["latest"], _parse_instant(record.get("archived_at"), timezone.utc), *every)
+            # Archiving writes no move: the block ended with nothing saying they came in.
+            emit_unknown(opened["start"] or opened["latest"], _parse_instant(record.get("archived_at"), timezone.utc), *every, unplaced=True)
         elif current.get("status") != _ACTIVE or opened["latest"] is None:
-            emit_unknown(opened["start"] or opened["latest"], None, *every, open_=True)
+            # Moves with no horses on them: the block itself may still say who.
+            on_block = _turnout_ids(record.get("horse_ids"))
+            named = [ids for ids in every if ids is not None]
+            emit_unknown(opened["start"] or opened["latest"], None, *(every if on_block is None or len(named) == len(every) else (*named, on_block)), open_=True)
         else:
             out_ids = None if any(ids is None for ids in every) else sorted(set().union(*every))
             now_ids = _turnout_ids(record.get("horse_ids"))
@@ -652,7 +667,7 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
     ongoing: Dict[str, int] = {}
     conflicts: Dict[str, int] = {}
     unknown: Dict[str, int] = {}
-    unresolved: Dict[str, int] = {}
+    unsettled: Dict[str, list] = {}
     horses: set = set()
     for i, s in enumerate(stretches):
         for hid in s["horse_ids"]:
@@ -660,7 +675,7 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
             if i in conflicting.get(hid, ()):
                 conflicts[hid] = conflicts.get(hid, 0) + 1
                 if s["end"] is None:
-                    unresolved[hid] = unresolved.get(hid, 0) + 1
+                    unsettled.setdefault(hid, []).append(s["start"])
             elif s["kind"] == "closed":
                 start, end = max(s["start"], since), min(s["end"], as_of)
                 minutes[hid] = minutes.get(hid, 0) + int((end - start).total_seconds() // 60)
@@ -668,8 +683,17 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
                 ongoing[hid] = ongoing.get(hid, 0) + 1
             else:
                 unknown[hid] = unknown.get(hid, 0) + 1
-                if s["open"]:
-                    unresolved[hid] = unresolved.get(hid, 0) + 1
+                if s["unplaced"]:
+                    unsettled.setdefault(hid, []).append(s["start"])
+    # A later clean record settles it: the horse was seen going out or in after whatever went unrecorded.
+    latest_clean: Dict[str, datetime] = {}
+    for i, s in enumerate(stretches):
+        if s["kind"] in ("closed", "ongoing"):
+            for hid in s["horse_ids"]:
+                if i not in conflicting.get(hid, ()) and (hid not in latest_clean or s["start"] > latest_clean[hid]):
+                    latest_clean[hid] = s["start"]
+    unresolved = {hid: n for hid, starts in unsettled.items()
+                  if (n := sum(1 for start in starts if start is None or hid not in latest_clean or latest_clean[hid] <= start))}
     empty = {"value": None, "missing": NO_TELEMETRY}
     result = {
         "metric": TURNOUT_INTERVALS.id, "version": TURNOUT_INTERVALS.version, "barn_id": barn_id,

@@ -71,7 +71,7 @@ def _result(**series):
              confirmed_completion={"value": 1, "fact_kind": "confirmed"}), "declared 'self_reported'"),
     (_result(self_reported_steps={}, confirmed_completion={"value": None}), "without saying why"),
     (_result(self_reported_steps={}), "lacks series 'confirmed_completion'"),
-    ({**_result(self_reported_steps={}, confirmed_completion={"value": None, "missing": "no_telemetry"}), "version": 2},
+    ({**_result(self_reported_steps={}, confirmed_completion={"value": None, "missing": "no_telemetry"}), "version": 99},
      "another metric or version"),
 ])
 def test_served_results_cannot_mix_fact_kinds_or_hide_missing_data(result, message):

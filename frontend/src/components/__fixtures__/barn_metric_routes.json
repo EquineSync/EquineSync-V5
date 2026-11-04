@@ -1,6 +1,6 @@
 {
  "coaching": {
-  "as_of": "2026-11-04T09:53:09.253324+00:00",
+  "as_of": "2026-11-04T10:26:02.814087+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "gone-1": {
@@ -38,14 +38,14 @@
     "value": 2
    }
   },
-  "since": "2026-10-05T09:53:09.253324+00:00",
+  "since": "2026-10-05T10:26:02.814087+00:00",
   "skipped_records": 0,
   "timezone": "America/Chicago",
   "unattributed_sessions": 0,
   "version": 1
  },
  "coaching_empty": {
-  "as_of": "2026-11-04T09:53:10.020767+00:00",
+  "as_of": "2026-11-04T10:26:04.016786+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "missing": "no_telemetry",
@@ -63,7 +63,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-10-05T09:53:10.020767+00:00",
+  "since": "2026-10-05T10:26:04.016786+00:00",
   "skipped_records": 0,
   "timezone": "America/New_York",
   "unattributed_sessions": 0,
@@ -127,7 +127,7 @@
     ],
     "title": "Barn setup progress",
     "unit": "setup-role members of this barn with a progress record",
-    "version": 1
+    "version": 2
    },
    {
     "aggregation": "sum",
@@ -186,11 +186,18 @@
       "version": "none-v0"
      },
      {
-      "collection": "users, account_memberships",
+      "collection": "users",
       "fact_kind": "recorded",
-      "field": "full_name, barn_id, membership_status",
+      "field": "full_name, barn_id",
+      "producer": "routes/auth.py",
+      "version": "trainer-name-v1"
+     },
+     {
+      "collection": "account_memberships",
+      "fact_kind": "recorded",
+      "field": "barn_id, account_id, role_status, membership_status",
       "producer": "core/account_memberships.py",
-      "version": "trainer-name-at-barn-v1"
+      "version": "membership-placement-v1"
      }
     ],
     "title": "Trainer coaching time: booked, unmeasured and actual kept apart",
@@ -267,7 +274,7 @@
  },
  "setup": {
   "accounts_with_progress": 1,
-  "as_of": "2026-11-04T09:53:09.317107+00:00",
+  "as_of": "2026-11-04T10:26:02.833803+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "fact_kind": "confirmed",
@@ -413,12 +420,12 @@
    "staff": "Team & Staff"
   },
   "unattributable_multi_barn": 0,
-  "version": 1,
+  "version": 2,
   "without_progress_record": 0
  },
  "setup_empty": {
   "accounts_with_progress": 0,
-  "as_of": "2026-11-04T09:53:10.048103+00:00",
+  "as_of": "2026-11-04T10:26:04.033969+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "missing": "no_telemetry",
@@ -486,11 +493,11 @@
    "staff": "Team & Staff"
   },
   "unattributable_multi_barn": 0,
-  "version": 1,
+  "version": 2,
   "without_progress_record": 0
  },
  "turnout": {
-  "as_of": "2026-11-04T09:53:09.295492+00:00",
+  "as_of": "2026-11-04T10:26:02.827538+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -519,7 +526,7 @@
     "value": 1
    }
   },
-  "since": "2026-10-05T09:53:09.295492+00:00",
+  "since": "2026-10-05T10:26:02.827538+00:00",
   "turnout_minutes": {
    "h1": {
     "fact_kind": "recorded",
@@ -546,7 +553,7 @@
   "version": 1
  },
  "turnout_empty": {
-  "as_of": "2026-11-04T09:53:10.037498+00:00",
+  "as_of": "2026-11-04T10:26:04.026715+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -560,7 +567,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-10-05T09:53:10.037498+00:00",
+  "since": "2026-10-05T10:26:04.026715+00:00",
   "turnout_minutes": {
    "missing": "no_telemetry",
    "value": null

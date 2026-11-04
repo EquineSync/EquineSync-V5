@@ -70,6 +70,12 @@ test("setup keeps what people marked apart from what is confirmed", async () => 
   expect(screen.getByTestId(`metric-${SETUP}`)).toHaveTextContent("Each step below is what people marked for themselves.");
 });
 
+test("setup says who can confirm, so a finished barn doesn't read as a manager's unfinished step", async () => {
+  wire();
+  await show();
+  expect(screen.getByTestId(`metric-${SETUP}`)).toHaveTextContent("Only a barn owner or admin can confirm setup, so a manager can't complete this count.");
+});
+
 test("a partial coaching read says so", async () => {
   wire({ [`/analytics/metrics/${COACHING}`]: { ...routes.coaching, complete: false, capped: true, skipped_records: 2, unattributed_sessions: 1 } });
   await show();
@@ -179,6 +185,7 @@ test("a long list starts short and can be opened", async () => {
   expect(box.querySelectorAll("li")).toHaveLength(8);
   fireEvent.click(screen.getByRole("button", { name: "Show all 12" }));
   expect(box.querySelectorAll("li")).toHaveLength(12);
+  expect(screen.getByRole("button", { name: "Show fewer" })).toBeInTheDocument();   // the button stays, so focus isn't lost
 });
 
 test("the section has a real heading, and the page's Refresh reads it again", async () => {

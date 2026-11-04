@@ -200,6 +200,69 @@ def test_a_horse_the_records_cant_place_is_unresolved_not_in(on_mongo):
     on_mongo(scenario)
 
 
+@pytest.mark.parametrize("name,block,horses", [
+    ("archived_while_out", {"archived_at": ago(hours=2), "data": {"status": "active"},
+                            "move_history": [move("planned", "active", ago(hours=5), ["h1"])]}, ["h1"]),
+    ("left_before_bring_in", {"data": {"status": "complete"},
+                              "move_history": [move("planned", "active", ago(hours=5), ["h1", "h2"]), move("active", "complete", ago(hours=2), ["h1"])]}, ["h2"]),
+    ("left_during_a_hold", {"data": {"status": "complete"},
+                            "move_history": [move("planned", "active", ago(hours=5), ["h1", "h2"]), move("active", "weather_hold", ago(hours=4), ["h1", "h2"]),
+                                             move("weather_hold", "active", ago(hours=3), ["h1", "h2"]), move("active", "complete", ago(hours=2), ["h1"])]}, ["h2"]),
+    ("moves_name_no_horse", {"data": {"status": "weather_hold"}, "horse_ids": ["h1"],
+                             "move_history": [move("planned", "active", ago(hours=5), None), move("active", "weather_hold", ago(hours=4), None)]}, ["h1"]),
+], ids=["archived_while_out", "left_before_bring_in", "left_during_a_hold", "moves_name_no_horse"])
+def test_every_way_the_records_lose_a_horse_reads_unresolved(on_mongo, name, block, horses):
+    async def scenario(db, api, acting):
+        await db.pasture_schedules.delete_many({})
+        await db.pasture_schedules.insert_one({"id": "x", "barn_id": BARN, "horse_ids": ["h1", "h2"], **block})
+        turnout = (await api.get(f"/api/analytics/metrics/{TURNOUT}")).json()
+        assert sorted(turnout["unresolved_now"]) == horses
+        assert turnout["unidentified_intervals"] == 0
+    on_mongo(scenario)
+
+
+def test_a_later_clean_record_settles_an_old_unknown(on_mongo):
+    async def scenario(db, api, acting):
+        await db.pasture_schedules.delete_many({})
+        await db.pasture_schedules.insert_many([
+            {"id": "old", "barn_id": BARN, "data": {"status": "weather_hold"}, "horse_ids": ["h1"],
+             "move_history": [move("planned", "active", ago(days=39), ["h1"]), move("active", "weather_hold", ago(days=39), ["h1"])]},
+            {"id": "now", "barn_id": BARN, "data": {"status": "active"}, "horse_ids": ["h1"],
+             "move_history": [move("planned", "active", ago(hours=1), ["h1"])]}])
+        turnout = (await api.get(f"/api/analytics/metrics/{TURNOUT}")).json()
+        assert turnout["ongoing_turnouts"]["h1"]["value"] == 1
+        assert turnout["unresolved_now"] == {}
+    on_mongo(scenario)
+
+
+def test_records_that_contradict_each_other_settle_nothing(on_mongo):
+    async def scenario(db, api, acting):
+        await db.pasture_schedules.delete_many({})
+        await db.pasture_schedules.insert_many([
+            {"id": "held", "barn_id": BARN, "data": {"status": "weather_hold"}, "horse_ids": ["h1"],
+             "move_history": [move("planned", "active", ago(hours=10), ["h1"]), move("active", "weather_hold", ago(hours=9), ["h1"])]},
+            {"id": "one", "barn_id": BARN, "data": {"status": "complete"}, "horse_ids": ["h1"],
+             "move_history": [move("planned", "active", ago(hours=8), ["h1"]), move("active", "complete", ago(hours=6), ["h1"])]},
+            {"id": "two", "barn_id": BARN, "data": {"status": "complete"}, "horse_ids": ["h1"],
+             "move_history": [move("planned", "active", ago(hours=7), ["h1"]), move("active", "complete", ago(hours=5), ["h1"])]}])
+        turnout = (await api.get(f"/api/analytics/metrics/{TURNOUT}")).json()
+        assert turnout["conflicting_intervals"]["h1"]["value"] == 2
+        assert turnout["unresolved_now"] == {"h1": 1}
+    on_mongo(scenario)
+
+
+def test_an_earlier_clean_record_does_not_settle_a_later_unknown(on_mongo):
+    async def scenario(db, api, acting):
+        await db.pasture_schedules.delete_many({})
+        await db.pasture_schedules.insert_many([
+            {"id": "early", "barn_id": BARN, "data": {"status": "complete"}, "horse_ids": ["h1"],
+             "move_history": [move("planned", "active", ago(days=2), ["h1"]), move("active", "complete", ago(days=1), ["h1"])]},
+            {"id": "late", "barn_id": BARN, "data": {"status": "weather_hold"}, "horse_ids": ["h1"],
+             "move_history": [move("planned", "active", ago(hours=2), ["h1"]), move("active", "weather_hold", ago(hours=1), ["h1"])]}])
+        assert (await api.get(f"/api/analytics/metrics/{TURNOUT}")).json()["unresolved_now"] == {"h1": 1}
+    on_mongo(scenario)
+
+
 def test_a_trainer_who_moved_barns_keeps_their_hours_not_a_name(on_mongo):
     async def scenario(db, api, acting):
         await db.users.insert_many([{"id": "moved", "role": "trainer", "barn_id": "barn-other", "full_name": "Moved Away"},
@@ -212,6 +275,17 @@ def test_a_trainer_who_moved_barns_keeps_their_hours_not_a_name(on_mongo):
         await db.lessons.insert_many([
             {"id": "l3", "barn_id": BARN, "trainer_id": "moved", "start_time": ago(days=4), "duration_min": 30, "completed": True},
             {"id": "l4", "barn_id": BARN, "trainer_id": "guest", "start_time": ago(days=5), "duration_min": 30, "completed": True}])
+        # A rejected role here, and a mirror row left behind: neither places them at this barn.
+        await db.users.insert_many([{"id": "rejected", "role": "trainer", "barn_id": "barn-other", "full_name": "Rejected Role"},
+                                    {"id": "mirrored", "role": "trainer", "barn_id": "barn-other", "full_name": "Stale Mirror"}])
+        await db.account_memberships.insert_many([
+            {"id": "m-rej", "user_id": "rejected", "account_type": "facility", "barn_id": BARN, "account_id": BARN,
+             "role": "trainer", "role_status": "rejected", "membership_status": "active"},
+            {"id": "m-mir", "user_id": "mirrored", "account_type": "facility", "barn_id": BARN, "account_id": BARN, "source": "users_mirror",
+             "role": "trainer", "role_status": "active", "membership_status": "active"}])
+        await db.lessons.insert_many([
+            {"id": "l5", "barn_id": BARN, "trainer_id": "rejected", "start_time": ago(days=4), "duration_min": 30, "completed": True},
+            {"id": "l6", "barn_id": BARN, "trainer_id": "mirrored", "start_time": ago(days=4), "duration_min": 30, "completed": True}])
         coaching = (await api.get(f"/api/analytics/metrics/{COACHING}")).json()
         assert coaching["names"] == {"sam": "Sam Rivers", "guest": "Works Here"}
         assert coaching["booked_lesson_minutes"]["moved"]["value"] == 30
