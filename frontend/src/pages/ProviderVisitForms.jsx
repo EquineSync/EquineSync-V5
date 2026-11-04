@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { CATEGORY_LABEL, EMPTY_TIMING, newOperationId, timingBody, timingComplete, timingForm, timingProblem } from "../lib/providerVisits";
+import { CATEGORY_LABEL, EMPTY_TIMING, OUTCOME_LABEL, dateProblem, newOperationId, timingBody, timingComplete, timingForm, timingProblem } from "../lib/providerVisits";
 
 // The forms on the provider's Visits and requests page. Each hands its body to the page, which sends it, and
 // closes only when the page says it was saved, so what was typed survives a refusal.
@@ -128,6 +128,69 @@ export function CancelVisitForm({ visit, busy, saving, onCancel, onClose }) {
       <div className="flex gap-2 flex-wrap">
         <button type="submit" className="btn-secondary" disabled={busy} data-testid={`cancel-save-${visit.id}`}>{saving ? "Saving..." : "Cancel the visit"}</button>
         <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>Keep the visit</button>
+      </div>
+    </form>
+  );
+}
+
+const resultForm = (latest) => ({
+  outcome: latest?.outcome || "completed", performed_on: latest?.performed_on || "", service_performed: latest?.service_performed || "",
+  notes: latest?.notes || "", remaining_work: latest?.remaining_work || "", follow_up_due: latest?.follow_up_due || "",
+});
+
+// One horse's result on a visit, or a correction to it. A correction is a new version that names the one it
+// corrects; the earlier one is kept (core.provider_visits.record_result).
+export function ResultForm({ visit, horseId, horseName, latest, busy, saving, onSave, onClose }) {
+  const [form, setForm] = useState(() => resultForm(latest));
+  const attempt = useRef(null);
+  const set = (key) => (event) => setForm((before) => ({ ...before, [key]: event.target.value }));
+  const unresolved = form.outcome !== "completed";
+  const problem = dateProblem(form.performed_on) || dateProblem(form.follow_up_due);
+  const changed = !latest || JSON.stringify(form) !== JSON.stringify(resultForm(latest));
+  const ready = changed && !problem && (!unresolved || form.remaining_work.trim());
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!ready) return;
+    const words = (value) => value.trim() || null;
+    const body = {
+      horse_id: horseId, outcome: form.outcome, performed_on: form.performed_on || null, follow_up_due: form.follow_up_due || null,
+      service_performed: words(form.service_performed), notes: words(form.notes), remaining_work: words(form.remaining_work),
+      corrects_version: latest ? latest.version : null,
+    };
+    const key = JSON.stringify(body);
+    if (attempt.current?.key !== key) attempt.current = { key, id: newOperationId() };
+    if (await onSave({ ...body, operation_id: attempt.current.id, expected_revision: visit.revision })) onClose();
+  };
+
+  return (
+    <form className="mt-3 max-w-xl space-y-3" onSubmit={submit} data-testid={`result-form-${visit.id}-${horseId}`}>
+      <p className="text-[13px] text-equine-ink break-words">{latest ? "Correct the result for" : "Result for"} {horseName}</p>
+      <label className={LABEL}>Outcome
+        <select className={FIELD} value={form.outcome} onChange={set("outcome")} data-testid="result-outcome">
+          {Object.entries(OUTCOME_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
+      <label className={LABEL}>Date of the work (optional)
+        <input type="date" className={FIELD} value={form.performed_on} onChange={set("performed_on")} data-testid="result-performed-on" />
+      </label>
+      <label className={LABEL}>What was done (optional)
+        <input className={FIELD} maxLength={MAX_WORDS} value={form.service_performed} onChange={set("service_performed")} data-testid="result-service" />
+      </label>
+      <label className={LABEL}>{unresolved ? "What still needs doing" : "Anything still to do (optional)"}
+        <textarea className={FIELD} rows={2} maxLength={2000} value={form.remaining_work} onChange={set("remaining_work")} data-testid="result-remaining" />
+      </label>
+      <label className={LABEL}>Notes (optional)
+        <textarea className={FIELD} rows={3} maxLength={4000} value={form.notes} onChange={set("notes")} data-testid="result-notes" />
+      </label>
+      <label className={LABEL}>Follow up by (optional)
+        <input type="date" className={FIELD} value={form.follow_up_due} onChange={set("follow_up_due")} data-testid="result-follow-up" />
+      </label>
+      <p className="text-[12.5px] text-equine-inkMuted">The horse's owner and any active leasee can read what you write here. Barn staff can't, unless the owner shares it.</p>
+      {problem && <p className="text-[12.5px] text-equine-clay" role="status">{problem}</p>}
+      <div className="flex gap-2 flex-wrap">
+        <button type="submit" className="btn-secondary" disabled={busy || !ready} data-testid="result-save">{saving ? "Saving..." : "Save the result"}</button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>Close</button>
       </div>
     </form>
   );

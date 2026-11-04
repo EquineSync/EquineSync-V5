@@ -3,10 +3,10 @@ import { Link, useLocation } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDateTime } from "../lib/api";
-import { CATEGORY_LABEL, timingHasPassed, timingLabel } from "../lib/providerVisits";
+import { CATEGORY_LABEL, OUTCOME_LABEL, dayLabel, timingHasPassed, timingLabel } from "../lib/providerVisits";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
-import { CancelVisitForm, FIELD, FormNotice, PlanVisitForm, RescheduleForm } from "./ProviderVisitForms";
+import { CancelVisitForm, FIELD, FormNotice, PlanVisitForm, RescheduleForm, ResultForm } from "./ProviderVisitForms";
 
 // FF-26-R002, R003: a provider's visits and the requests clients have sent them. The two notice paths
 // (/service-provider/visits and /service-provider/visit-requests) both open this page. Each list has its
@@ -118,15 +118,36 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
   );
 }
 
-function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onReschedule, onCancel }) {
+function HorseResult({ visit, horseId, name, canRecord, showAction, busy, onOpen }) {
+  const latest = (visit.results || []).find((row) => row.horse_id === horseId);
+  return (
+    <li className="text-[13px] text-equine-ink" data-testid={`visit-result-${visit.id}-${horseId}`}>
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <span className="min-w-0 break-words">{name || "A horse no longer shared with you"}: {latest ? OUTCOME_LABEL[latest.outcome] || latest.outcome : "No result yet"}{latest?.version > 1 ? " (corrected)" : ""}</span>
+        {canRecord && showAction && <button type="button" className="underline text-[12.5px] text-equine-inkMuted" disabled={busy} onClick={() => onOpen(horseId)} data-testid={`visit-result-open-${visit.id}-${horseId}`}>{latest ? "Correct" : "Record the result"}</button>}
+      </div>
+      {latest?.performed_on && <div className="text-[12.5px] text-equine-inkMuted mt-0.5">Done {dayLabel(latest.performed_on)}</div>}
+      {latest?.service_performed && <div className="text-[12.5px] text-equine-inkMuted mt-0.5 break-words">{latest.service_performed}</div>}
+      {latest?.remaining_work && <div className="text-[12.5px] text-equine-inkMuted mt-0.5 break-words">Still to do: {latest.remaining_work}</div>}
+      {latest?.notes && <div className="text-[12.5px] text-equine-inkMuted mt-0.5 whitespace-pre-wrap break-words">{latest.notes}</div>}
+      {latest?.follow_up_due && <div className="text-[12.5px] text-equine-inkMuted mt-0.5">Follow up by {dayLabel(latest.follow_up_due)}</div>}
+    </li>
+  );
+}
+
+function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onReschedule, onCancel, onResult }) {
   const [opened, setOpened] = useState(null);
   const [tone, label] = VISIT_STATE[visit.state] || ["neutral", visit.state];
   const earlier = (visit.timing_history || []).slice(-1)[0];
   // As the server decides: results lock a visit. Moving it needs every horse's grant; cancelling it needs none.
   const open = visit.status === "planned" && !(visit.results || []).length;
   const canMove = open && !(namesKnown && (visit.horse_ids || []).some((id) => !names[id]));
-  const changing = opened === "time" && !canMove ? null : opened;
-  useEffect(() => { if (opened === "time" && !canMove) setOpened(null); }, [opened, canMove]);   // access went: the form goes for good
+  // Each save moves the visit's revision, so one form at a time: a second would start over under the person typing.
+  const recording = opened?.horse;
+  const mayRecord = (id) => Boolean(names[id]) || !namesKnown;   // the server needs a grant on the horse, for a correction too
+  const gone = (opened === "time" && !canMove) || (recording && !mayRecord(recording));
+  const changing = gone ? null : opened;
+  useEffect(() => { if (gone) setOpened(null); }, [gone]);   // access went: the form goes for good
   const close = () => { setOpened(null); onClear(); };
   return (
     <li className="border-t border-equine-graphite/40 pt-4 first:border-t-0 first:pt-0" data-testid={`provider-visit-${visit.id}`}>
@@ -143,6 +164,13 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
       {earlier && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Was {timingLabel(earlier.timing)}{earlier.reason ? `: ${earlier.reason}` : ""}</div>}
       {visit.cancel_reason && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Your reason: {visit.cancel_reason}</div>}
       {progress(visit) && <div className="text-[12.5px] text-equine-inkMuted mt-1">{progress(visit)}</div>}
+      {visit.status !== "cancelled" && (
+        <ul className="mt-3 space-y-2">
+          {(visit.horse_ids || []).map((id) => (
+            <HorseResult key={id} visit={visit} horseId={id} name={names[id]} canRecord={mayRecord(id)} showAction={!changing} busy={busy} onOpen={(horse) => setOpened({ horse })} />
+          ))}
+        </ul>
+      )}
       {notice && <div className="mt-2"><FormNotice>{notice}</FormNotice></div>}
       {open && !changing && (
         <div className="flex gap-2 flex-wrap mt-3">
@@ -154,6 +182,10 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
           so a change only ever applies to the visit it was opened on. */}
       {open && changing === "time" && <RescheduleForm key={visit.revision} visit={visit} busy={busy} saving={saving} onSave={(body) => onReschedule(visit, body)} onClose={close} />}
       {open && changing === "cancel" && <CancelVisitForm key={visit.revision} visit={visit} busy={busy} saving={saving} onCancel={(body) => onCancel(visit, body)} onClose={close} />}
+      {changing?.horse && visit.status !== "cancelled" && (
+        <ResultForm key={visit.revision} visit={visit} horseId={changing.horse} horseName={names[changing.horse] || "this horse"}
+          latest={(visit.results || []).find((row) => row.horse_id === changing.horse)} busy={busy} saving={saving} onSave={(body) => onResult(visit, body)} onClose={close} />
+      )}
     </li>
   );
 }
@@ -227,6 +259,7 @@ export default function ProviderVisits() {
   const planVisit = (body) => answer({ id: "new-visit" }, () => api.post(VISITS, body, requestConfig), "Visit planned.");
   const reschedule = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/reschedule`, body, requestConfig), "New time saved.");
   const cancelVisit = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/cancel`, body, requestConfig), "Visit cancelled.");
+  const recordResult = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/results`, body, requestConfig), "Result saved.");
 
   const back = (
     <Link to="/dashboard/service-provider" className="inline-flex items-center gap-1.5 text-[13px] text-equine-inkMuted mb-4" data-testid="provider-visits-back">
@@ -277,7 +310,7 @@ export default function ProviderVisits() {
           {visits.length === 0 && <p className="text-sm text-equine-inkMuted">No visits yet. Plan one, or accept a request.</p>}
           <ul className="space-y-4">
             {visits.map((visit) => (
-              <VisitRow key={visit.id} visit={visit} names={names} namesKnown={namesKnown} busy={acting !== null} saving={acting === visit.id} notice={notice?.id === visit.id ? notice.text : null} onClear={clearNotice} onReschedule={reschedule} onCancel={cancelVisit} />
+              <VisitRow key={visit.id} visit={visit} names={names} namesKnown={namesKnown} busy={acting !== null} saving={acting === visit.id} notice={notice?.id === visit.id ? notice.text : null} onClear={clearNotice} onReschedule={reschedule} onCancel={cancelVisit} onResult={recordResult} />
             ))}
           </ul>
         </Card>
