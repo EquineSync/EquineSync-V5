@@ -356,6 +356,33 @@ def test_finish_completes_identitys_end_before_it_closes_the_run(client, db, on,
     assert db.staff_offboarding_runs.find_one({"staff_user_id": "trainer_t"})["state"] == "completed"
 
 
+@pytest.mark.parametrize("staff_row", [False, True])
+def test_someone_with_no_trainer_connections_left_part_way_is_still_offered(client, db, on, monkeypatch, staff_row):
+    from core import barn_staff_end
+    db.barn_privilege_grants.insert_one({"id": "bg2", "barn_id": BARN, "kind": "invoice_draft_preparation", "grantee_user_id": "groom_g",
+                                         "grantor_user_id": "mgr_m", "status": "active"})
+    if staff_row:
+        db.account_memberships.insert_one({"id": "am_g", "user_id": "groom_g", "barn_id": BARN, "account_id": BARN, "role": "groom",
+                                           "account_type": "facility", "membership_status": "active", "role_status": "active",
+                                           "source": "invite"})
+    real = barn_staff_end._finish
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(barn_staff_end, "_finish", stops)
+    version = preview(client, "groom_g")["preview_version"]
+    assert ok(send(client, version, "groom_g"))["outcome"] == "work_moved_not_ended"
+    monkeypatch.setattr(barn_staff_end, "_finish", real)
+    assert listed(client) == ["groom_g"]
+    picker = [p["id"] for p in ok(client.get(f"{ROOT}/people", headers=h("mgr_m")))["people"]]
+    assert ("groom_g" in picker) is staff_row                                       # without a row, this list is the only way back
+    assert ok(finish(client))["outcome"] == "ended"
+    assert db.barn_privilege_grants.find_one({"id": "bg2"})["status"] != "active"
+    if staff_row:
+        assert db.account_memberships.find_one({"id": "am_g"})["membership_status"] == "ended"
+    assert listed(client) == []
+
+
 def test_an_old_open_run_with_nothing_left_is_not_offered(client, db, on):
     offboard(client)
     db.staff_offboarding_runs.insert_one({"_id": f"{BARN}:old", "barn_id": BARN, "request_id": "old", "staff_user_id": "trainer_t", "state": "running"})

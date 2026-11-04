@@ -185,6 +185,13 @@ async def _unfinished(db, person: Dict[str, Any], barn_id: str) -> bool:
     return False
 
 
+async def resumable(db, person: Dict[str, Any], barn_id: str) -> bool:
+    """Their home move landed but an end here didn't finish: a call is still owed, though they've left the staff list."""
+    from core.barn_joining import in_private_workspace
+    return (in_private_workspace(person) and person.get("staff_ended_from_barn_id") == barn_id
+            and await _unfinished(db, person, barn_id))
+
+
 async def _finish(db, person: Dict[str, Any], barn_id: str, actor: Dict[str, Any], stamp: str,
                   ended_by: Dict[str, Any]) -> Dict[str, Any]:
     """Every step after the decision, each safe to repeat, so a retry finishes
@@ -225,9 +232,7 @@ async def check_barn_staff_end(db, *, person: Dict[str, Any], barn_id: str, acto
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1, "created_by": 1}) or {}
     if stored["id"] in {barn.get("owner_user_id"), barn.get("created_by")}:
         raise PermissionError("The barn's owner cannot be ended as staff")
-    from core.barn_joining import in_private_workspace
-    resuming = (in_private_workspace(stored) and stored.get("staff_ended_from_barn_id") == barn_id
-                and await _unfinished(db, stored, barn_id))
+    resuming = await resumable(db, stored, barn_id)
     here = HOME_BARN if resuming else await membership_here(db, stored, barn_id)
     if here:
         # The roles they hold in this barn decide, not their home role in another one.
