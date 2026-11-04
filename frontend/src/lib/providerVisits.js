@@ -32,3 +32,46 @@ export const timingHasPassed = (timing, now = Date.now()) => {
   if (timing?.mode === "day") return String(timing.day) < localDay(now);
   return false;
 };
+
+// One id per intended write, so sending it again after a lost response is the same write.
+export const newOperationId = () => globalThis.crypto?.randomUUID?.() || `visit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+
+// A datetime-local value is the reader's own clock; the server takes a time with an offset.
+const toInstant = (local) => new Date(local).toISOString();
+// Built from the local fields, with no arithmetic on the clock: shifting by the offset goes wrong by an hour
+// just after the clocks change.
+const toLocalInput = (instant) => {
+  const at = new Date(instant);
+  if (Number.isNaN(at.getTime())) return "";
+  return `${localDay(at)}T${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+};
+
+export const EMPTY_TIMING = { mode: "day", day: "", window_start: "", window_end: "", at: "" };
+export const timingForm = (timing) => ({
+  ...EMPTY_TIMING, mode: timing?.mode || "day", day: timing?.day || "", at: timing?.at ? toLocalInput(timing.at) : "",
+  window_start: timing?.window_start ? toLocalInput(timing.window_start) : "", window_end: timing?.window_end ? toLocalInput(timing.window_end) : "",
+});
+export const timingBody = (form) => {
+  if (form.mode === "exact") return { mode: "exact", at: toInstant(form.at) };
+  if (form.mode === "window") return { mode: "window", window_start: toInstant(form.window_start), window_end: toInstant(form.window_end) };
+  return { mode: "day", day: form.day };
+};
+// A date field takes a mistyped year such as 20266 or 202: the first would throw when it is turned into an
+// instant, and core.provider_visits takes only 2000 to 2099.
+const unreadable = (local) => {
+  if (!local) return false;
+  const year = Number(/^(\d{4})-/.exec(local)?.[1]);
+  return !(year >= 2000 && year <= 2099) || Number.isNaN(Date.parse(local));
+};
+export const timingProblem = (form) => {
+  if (form.mode === "day") return unreadable(form.day) ? "Check the date." : null;
+  if (form.mode === "exact") return unreadable(form.at) ? "Check the date and time." : null;
+  if (unreadable(form.window_start) || unreadable(form.window_end)) return "Check the date and time.";
+  return form.window_start && form.window_end && form.window_end <= form.window_start ? "The end of the window must be after the start." : null;
+};
+export const timingComplete = (form) => {
+  if (timingProblem(form)) return false;
+  if (form.mode === "exact") return Boolean(form.at);
+  if (form.mode === "window") return Boolean(form.window_start && form.window_end);
+  return Boolean(form.day);
+};
