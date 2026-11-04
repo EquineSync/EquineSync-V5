@@ -26,8 +26,9 @@ staff tasks and shifts (edited on their module pages), handoffs (a record of wha
 open time entry, care-provider assignments (revoked separately) and training enrollments (never ended here: ending
 one touches neither billing nor the owner). Unresolved work stays actionable.
 
-If step 5 can't finish, the outcome is "connections_open": the access has ended, and running again with the same request
-id finishes it. A run is keyed by its request id: a finished run replays its result; one that stopped part way resumes, since
+If step 5 can't finish, the outcome is "connections_open": the access has ended, the run stays open with its result, and
+management finishes it from the list ``unfinished`` gives, since by then the person can't be picked. A run is keyed by its
+request id: a finished run replays its result; one that stopped part way resumes, since
 every step above is safe to repeat. If a governed path refuses an item, the run stops before step 4 (outcome
 "work_refused") unless management confirms ``end_even_if_refused``. Needs IDENTITY_FEATURES=barn_staff_end as
 well; without it nothing moves.
@@ -231,6 +232,41 @@ async def _connections_after_end(db, barn_id, uid, run_id, actor, request) -> Op
     return None
 
 
+async def _finish_connections(db, run, barn_id, user, request) -> Dict[str, Any]:
+    """A run whose end landed earlier: finish step 5, keeping what the run already reported."""
+    run_key, staff_id, request_id, prior = run["_id"], run.get("staff_user_id"), run.get("request_id"), run.get("result") or {}
+    connections = await _connections_after_end(db, barn_id, staff_id, request_id, user, request)
+    if connections is None:
+        return {**prior, "outcome": CONNECTIONS_OPEN, "request_id": request_id, "trainer_connections_ended": {}}
+    result = {**prior, "outcome": "ended_previously", "request_id": request_id, "trainer_connections_ended": connections}
+    await db[RUNS].update_one({"_id": run_key}, {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
+    if prior.get("outcome") == CONNECTIONS_OPEN:
+        await audit.record(action="staff_offboarding.applied", user=user, request=request, barn_id=barn_id,
+                           resource_type="user", resource_id=staff_id, _db=db,
+                           metadata={"outcome": "ended_previously", "request_id": request_id, **connections})
+    return result
+
+
+async def unfinished(db, user, barn_id: str) -> List[Dict[str, Any]]:
+    """Whose access has ended with trainer connections still open: they've left the staff list, so the card can't pick them."""
+    barn_scope.require_barn_management(user, "Only barn management may offboard staff.")
+    runs = await db[RUNS].find({"barn_id": barn_id, "state": "running", "result.outcome": CONNECTIONS_OPEN},
+                               {"_id": 0, "staff_user_id": 1, "request_id": 1}).to_list(None)
+    names = {u["id"]: u.get("full_name") for u in await db.users.find(
+        {"id": {"$in": sorted({r["staff_user_id"] for r in runs})}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(None)}
+    return [{"id": r["staff_user_id"], "name": names.get(r["staff_user_id"]) or "Member", "request_id": r["request_id"]} for r in runs]
+
+
+async def finish(db, user, barn_id: str, body: Dict[str, Any], request=None) -> Dict[str, Any]:
+    barn_scope.require_barn_management(user, "Only barn management may offboard staff.")
+    request_id = body.get("request_id")
+    run = await db[RUNS].find_one({"_id": f"{barn_id}:{request_id}", "state": "running", "result.outcome": CONNECTIONS_OPEN}
+                                  ) if isinstance(request_id, str) else None
+    if not run:
+        raise HTTPException(404, "Nothing is waiting to finish for that run.")
+    return await _finish_connections(db, run, barn_id, user, request)
+
+
 async def _end(db, bse, staff_id, barn_id, actor, reason, request) -> Dict[str, Any]:
     try:
         return await bse.end_barn_staff_membership(db, person={"id": staff_id}, barn_id=barn_id, actor=actor,
@@ -294,20 +330,13 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
             upsert=True)
         await audit.record(action="staff_offboarding.applied", user=user, request=request, barn_id=barn_id,
                            resource_type="user", resource_id=staff_id, _db=db,
+                           **({"outcome": "partial"} if outcome == CONNECTIONS_OPEN else {}),
                            metadata={"outcome": outcome, "resumed_identity_end": True, "request_id": request_id,
                                      "reason": reason})
         return result
     if checked["membership_here"] is None:
         if run:  # Identity's end landed on an earlier call that did not record it
-            connections = await _connections_after_end(db, barn_id, staff_id, request_id, user, request)
-            if connections is None:
-                return {**(run.get("result") or {}), "outcome": CONNECTIONS_OPEN, "request_id": request_id,
-                        "trainer_connections_ended": {}}
-            result = {**(run.get("result") or {}), "outcome": "ended_previously", "request_id": request_id,
-                      "trainer_connections_ended": connections}
-            await db[RUNS].update_one({"_id": run_key},
-                                      {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
-            return result
+            return await _finish_connections(db, run, barn_id, user, request)
         return {"outcome": "not_staff_here", "moved": [], "refused": [], "left": [], "request_id": request_id}
     # Fresh or resumed, management confirms what is assigned now, and the replacement is current staff now.
     current = await so.preview(db, user, barn_id, staff_id)
@@ -389,10 +418,13 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
     result = {"outcome": outcome, "identity": ended, "moved": moved, "refused": refused, "left": left,
               "turnout_designations_ended": designations, "trainer_connections_ended": connections,
               "truncated": sorted(cut), "request_id": request_id}
-    if outcome not in ("work_moved_not_ended", CONNECTIONS_OPEN):
+    if outcome == CONNECTIONS_OPEN:  # kept on the run: what moved stays reported, and ``unfinished`` finds it
+        await db[RUNS].update_one({"_id": run_key}, {"$set": {"result": result}})
+    elif outcome != "work_moved_not_ended":
         await db[RUNS].update_one({"_id": run_key}, {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
     await audit.record(action="staff_offboarding.applied", user=user, request=request, barn_id=barn_id,
                        resource_type="user", resource_id=staff_id, _db=db,
+                       **({"outcome": "partial"} if outcome == CONNECTIONS_OPEN else {}),
                        metadata={"outcome": outcome, "replacement_user_id": replacement, "moved": len(moved),
                                  "refused": len(refused), "left": len(left), "request_id": request_id,
                                  "reason": reason})

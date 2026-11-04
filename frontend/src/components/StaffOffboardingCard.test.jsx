@@ -96,6 +96,17 @@ test("access that ended with trainer connections still open says so and offers a
   expect(screen.queryByTestId("staff-offboarding-done")).not.toBeInTheDocument();
 });
 
+test("someone left with trainer connections open is offered after a reload, and finishing clears them", async () => {
+  let open = [{ id: "g9", name: "Gus", request_id: "offboard-old" }];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { can_preview: true, can_apply: true } : { people: [], unfinished: open } }));
+  api.post.mockImplementation(async () => { open = []; return { data: { outcome: "ended_previously" } }; });
+  render(<StaffOffboardingCard />);
+  expect(await screen.findByTestId("staff-offboarding-unfinished-g9")).toHaveTextContent("has ended, but their trainer connections didn't");
+  fireEvent.click(screen.getByTestId("staff-offboarding-finish-g9"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/staff-offboarding/finish", { request_id: "offboard-old" }));
+  await waitFor(() => expect(screen.queryByTestId("staff-offboarding-unfinished-g9")).not.toBeInTheDocument());
+});
+
 test("a person with nothing assigned says so", async () => {
   serve();
   api.post.mockResolvedValue({ data: preview({ counts: { received: 0, given: 0, open_work: 0, scheduled: 0 }, access: { received: [], given: [] }, open_work: [], scheduled: [] }) });

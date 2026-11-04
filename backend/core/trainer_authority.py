@@ -216,8 +216,6 @@ async def end_held_here(db, barn_id: str, trainer_id: str, barn_name: str, run_i
     has no link because no screen shows a grant yet. Safe to repeat. What they gave as an owner is not touched."""
     query = {"barn_id": barn_id, "trainer_user_id": trainer_id, "active": True}
     rows = await db[GRANTS].find(query, {"_id": 0}).to_list(None)
-    if not rows:
-        return 0
     horses = {h["id"]: h.get("name") for h in await db.horses.find(
         {"id": {"$in": sorted({r["horse_id"] for r in rows})}}, {"_id": 0, "id": 1, "name": 1}).to_list(None)}
     from core import turnout_approvals
@@ -228,8 +226,8 @@ async def end_held_here(db, barn_id: str, trainer_id: str, barn_name: str, run_i
             event_type="trainer_grant.ended_trainer_left", title=f"{who} no longer works at {barn_name}",
             summary=f"{who}'s permission for {horses.get(horse_id) or 'your horse'} has ended. If they return, you'd need to give it again.",
             category="trainer_clients")
-    done = await db[GRANTS].update_many(query, {"$set": {**_ended_fields(), "lapsed": TRAINER_LEFT}})
-    return int(getattr(done, "modified_count", 0) or 0)
+    await db[GRANTS].update_many(query, {"$set": {**_ended_fields(), "lapsed": TRAINER_LEFT, "ended_run": run_id}})
+    return await db[GRANTS].count_documents({"barn_id": barn_id, "trainer_user_id": trainer_id, "ended_run": run_id})
 
 
 async def _current_trainer(db, barn_id: str, trainer_id: Any) -> Dict[str, Any]:

@@ -237,14 +237,15 @@ async def end(db, barn_id, user, link_id, body):
     return await _move(db, barn_id, user, link_id, body, allowed_from=ACTIVE, to=ENDED, who="either")
 
 
-async def _close(db, query: Dict[str, Any], *, reason: str, by: Optional[str]) -> int:
+async def _close(db, query: Dict[str, Any], *, reason: str, by: Optional[str], run_id: Optional[str] = None) -> int:
     """Close every live link matching ``query`` on the row, so nothing comes back with the person: an active link ends
     and an invitation is withdrawn, as the people on it would. Invitations go first: one accepted while this runs is
     then an active link the next pass ends. Safe to repeat."""
     now, closed = _now(), 0
     for state, to in ((INVITED, WITHDRAWN), (ACTIVE, ENDED)):
         done = await db[LINKS].update_many({**query, "live": True, "state": state}, {
-            "$set": {"state": to, "live": False, "ended_at": now, "ended_by_user_id": by, "ended_reason": reason},
+            "$set": {"state": to, "live": False, "ended_at": now, "ended_by_user_id": by, "ended_reason": reason,
+                     **({"ended_run": run_id} if run_id else {})},
             "$inc": {"version": 1}})
         closed += int(getattr(done, "modified_count", 0) or 0)
     return closed
@@ -264,7 +265,8 @@ async def end_for_trainer_here(db, barn_id: str, trainer_id: str, by: Optional[s
             db, [row["client_user_id"]], barn_id=barn_id, event_id=f"{run_id}:{row['id']}",
             event_type="trainer_client.ended_trainer_left", title=f"{who} no longer works at {barn_name}",
             summary=f"{said} See your trainer connections.", link="/trainer-connections", category="trainer_clients")
-    return await _close(db, query, reason=TRAINER_LEFT, by=by)
+    await _close(db, query, reason=TRAINER_LEFT, by=by, run_id=run_id)
+    return await db[LINKS].count_documents({**query, "ended_run": run_id})
 
 
 async def end_for_account(db, user_id: str) -> int:

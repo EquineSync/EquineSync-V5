@@ -32,6 +32,7 @@ function Items({ title, rows, testid, line, note }) {
 
 export default function StaffOffboardingCard({ className = "mb-6" }) {
   const [caps, setCaps] = useState(null);
+  const [unfinished, setUnfinished] = useState([]);
   const [people, setPeople] = useState(undefined);  // undefined: loading; null: could not load
   const [picked, setPicked] = useState("");
   const [preview, setPreview] = useState(null);
@@ -45,7 +46,11 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const loadPeople = useCallback(() => {
-    api.get("/staff-offboarding/people").then(({ data }) => { if (live.current) setPeople(data?.people || []); })
+    api.get("/staff-offboarding/people").then(({ data }) => {
+      if (!live.current) return;
+      setPeople(data?.people || []);
+      setUnfinished(data?.unfinished || []);
+    })
       .catch(() => { if (live.current) setPeople(null); });
   }, []);
   useEffect(() => {
@@ -101,9 +106,27 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
 
   const name = preview?.person?.name;
   const finished = result && ["ended", "ended_previously", "not_staff_here"].includes(result.outcome);
+  // Someone whose access ended with their trainer connections still open has left the list, so they're offered here.
+  const finishRun = async (row) => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/staff-offboarding/finish", { request_id: row.request_id });
+      if (data?.outcome === "connections_open") toast.error(`${row.name}'s trainer connections still didn't end. Try again.`);
+      else toast.success(`${row.name}'s trainer connections have ended.`);
+      if (live.current) loadPeople();
+    } catch (err) {
+      toast.error(refusal(err, "That didn't finish. You can try again."));
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  };
   return <Card hover={false} className={className} data-testid="staff-offboarding">
     <div className="label-eyebrow mb-1">Offboard a staff member</div>
     <p className="text-sm text-equine-inkMuted mb-3">Review what someone holds and has open, hand it over, and end their staff access at this barn.</p>
+    {unfinished.map((row) => <div key={row.request_id} role="alert" className="text-sm mb-3" data-testid={`staff-offboarding-unfinished-${row.id}`}>
+      {row.name}'s staff access has ended, but their trainer connections didn't.{" "}
+      <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => finishRun(row)} data-testid={`staff-offboarding-finish-${row.id}`}>Try again</button>
+    </div>)}
     {people === undefined ? <p role="status" className="text-sm">Loading staff…</p>
       : people === null ? <p role="alert" className="text-sm" data-testid="staff-offboarding-load-failed">Staff couldn't be loaded. Reload the page to try again.</p>
       : !people.length ? <p className="text-sm" data-testid="staff-offboarding-none">There's nobody here to offboard.</p>

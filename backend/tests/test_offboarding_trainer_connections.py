@@ -246,6 +246,57 @@ def test_if_ending_connections_keeps_failing_the_outcome_says_so_and_the_same_ru
     assert db.notifications.count_documents({"user_id": "owner_o", "event_type": "trainer_grant.ended_trainer_left"}) == 1
 
 
+def test_after_a_reload_management_can_still_finish_and_nothing_reported_is_lost(client, db, on, monkeypatch):
+    from core import trainer_authority
+    grant(db)
+    program(db)
+    enrollment(db, "ten_on")
+    version = preview(client)["preview_version"]
+    real = trainer_authority.end_held_here
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(trainer_authority, "end_held_here", stops)
+    assert ok(send(client, version))["outcome"] == "connections_open"
+    assert db.audit_log.find_one({"action": "staff_offboarding.applied", "metadata.outcome": "connections_open"})["outcome"] == "partial"
+    page = ok(client.get(f"{ROOT}/people", headers=h("mgr_m")))                     # a reload: no request id in hand
+    assert "trainer_t" not in [p["id"] for p in page["people"]]
+    assert [(u["id"], u["request_id"]) for u in page["unfinished"]] == [("trainer_t", "otc-run-1")]
+    monkeypatch.setattr(trainer_authority, "end_held_here", real)
+    done = ok(client.post(f"{ROOT}/finish", headers=h("mgr_m"), json={"request_id": "otc-run-1"}))
+    assert done["outcome"] == "ended_previously" and done["trainer_connections_ended"]["grants"] == 1
+    assert [i["id"] for i in done["left"]] == ["ten_on"]                            # what the run reported is kept
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is False
+    assert ok(client.get(f"{ROOT}/people", headers=h("mgr_m")))["unfinished"] == []
+    assert db.audit_log.find_one({"action": "staff_offboarding.applied", "metadata.outcome": "ended_previously"})
+    assert ok(send(client, version))["replayed"] is True
+    assert client.post(f"{ROOT}/finish", headers=h("mgr_m"), json={"request_id": "otc-run-1"}).status_code == 404
+
+
+def test_finish_is_managements_and_only_for_a_run_left_open(client, db, on):
+    assert client.post(f"{ROOT}/finish", headers=h("mgr_m"), json={"request_id": "no-such-run"}).status_code == 404
+    assert client.post(f"{ROOT}/finish", headers=h("mgr_m"), json={"request_id": {"$ne": None}}).status_code == 404
+    assert client.post(f"{ROOT}/finish", headers=h("groom_g"), json={"request_id": "no-such-run"}).status_code == 403
+    assert client.get(f"{ROOT}/people", headers=h("groom_g")).status_code == 403
+
+
+def test_counts_hold_across_attempts_when_a_later_step_failed(client, db, on, monkeypatch):
+    from core import trainer_clients
+    grant(db)
+    link(db, "tcl_1")
+    version = preview(client)["preview_version"]
+    real = trainer_clients.end_for_trainer_here
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(trainer_clients, "end_for_trainer_here", stops)
+    assert ok(send(client, version))["outcome"] == "connections_open"
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is False
+    monkeypatch.setattr(trainer_clients, "end_for_trainer_here", real)
+    assert ok(send(client, version))["trainer_connections_ended"] == {"grants": 1, "links": 1, "programs": 0}
+    assert db.audit_log.find_one({"action": "staff_offboarding.trainer_connections_ended", "metadata.grants": 1})
+
+
 def test_one_failure_is_tried_again_at_once(client, db, on, monkeypatch):
     from core import trainer_authority
     grant(db)
@@ -262,7 +313,7 @@ def test_one_failure_is_tried_again_at_once(client, db, on, monkeypatch):
     assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is False
 
 
-def test_owners_and_clients_are_told_even_if_the_run_stops_before_the_rows_close(client, db, on, monkeypatch):
+def test_clients_are_told_even_if_the_run_stops_before_their_links_close(client, db, on, monkeypatch):
     from core import trainer_clients
     grant(db)
     link(db, "tcl_1")
@@ -278,6 +329,24 @@ def test_owners_and_clients_are_told_even_if_the_run_stops_before_the_rows_close
     monkeypatch.setattr(trainer_clients, "_close", real)
     assert ok(send(client, version))["outcome"] == "ended_previously"
     assert db.trainer_client_links.find_one({"id": "tcl_1"})["state"] == "ended"
+    assert db.notifications.count_documents(told) == 1                              # told once, not per try
+
+
+def test_owners_are_told_even_if_the_run_stops_before_their_grants_close(client, db, on, monkeypatch):
+    from core import trainer_authority
+    grant(db)
+    version = preview(client)["preview_version"]
+    real = trainer_authority._ended_fields
+
+    def stops():
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(trainer_authority, "_ended_fields", stops)
+    assert ok(send(client, version))["outcome"] == "connections_open"
+    told = {"user_id": "owner_o", "event_type": "trainer_grant.ended_trainer_left"}
+    assert db.notifications.count_documents(told) == 1
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is True
+    monkeypatch.setattr(trainer_authority, "_ended_fields", real)
+    assert ok(send(client, version))["outcome"] == "ended_previously"
     assert db.notifications.count_documents(told) == 1                              # told once, not per try
 
 
