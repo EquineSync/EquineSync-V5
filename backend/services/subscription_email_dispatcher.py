@@ -19,11 +19,12 @@ inflate the attempt counter beyond the actual mailer calls. Status values:
     sent       — mailer returned status=ok or status=dev
     failed     — mailer raised / returned an error; will retry
     permanent_failure — `MAX_ATTEMPTS` reached; key was pulled, no more retries
+    held       — C47: a minor with no guardian who may receive it; key was pulled, no retry
 
 Strict guardrails
 -----------------
 * Does NOT mutate `subscriptions` apart from `$pull`ing event keys on
-  terminal status (sent / permanent_failure). Stripe subscription state is
+  terminal status (sent / permanent_failure / held). Stripe subscription state is
   owned by `subscriptions_webhook_handlers.py`.
 * Brand name in all subject lines + template copy is **EquineSync**.
 * Per-row try/except: one bad subscription cannot halt the loop.
@@ -199,7 +200,7 @@ async def _send_one_event(
     if prev and prev.get("status") in ("sent", "permanent_failure", "held"):
         await db.subscription_email_log.update_one(
             log_filter,
-            {"$set": {"attempt": 0, "status": "queued",
+            {"$set": {"attempt": 0, "status": "queued", "emailed_to": [],
                       "last_error": None, "previous_terminal_status": prev["status"],
                       "previous_terminal_at": prev.get("updated_at"),
                       "updated_at": now.isoformat()}},
@@ -247,25 +248,28 @@ async def _send_one_event(
 
     try:
         # C47 design row 17: a minor account holder's billing mail copies their guardians, or is held with none.
-        from core.minor_communication import notice_addresses
+        from core.minor_communication import notice_addresses, send_notice
         routed = await notice_addresses(db, user_id=sub.get("owner_user_id"), address=recipient, template="subscription_lifecycle",
                                         source={"kind": "subscription_email", "id": f"{sub_id}:{event_key}"})
-        if not routed["addresses"]:
+        if not routed["deliveries"]:
             await _mark_attempt(db, log_filter, "held", error=routed["held"], now=now)
             await db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$pull": {"pending_emails": event_key}})
             stats["held"] = stats.get("held", 0) + 1
             return
-        result = None
-        for address in routed["addresses"]:
-            sent = await mailer["send"](
+
+        async def to_address(address):
+            return await mailer["send"](
                 to=address,
                 subject=subject,
                 template=template,
                 variables=variables,
                 base="_base_auth",
             )
-            if result is None or (isinstance(sent, dict) and sent.get("status") in SUCCESS_MAILER_STATUSES):
-                result = sent
+        outcome = await send_notice(routed, to_address, already=(log_row or {}).get("emailed_to") or (),
+                                    accepted=lambda r: isinstance(r, dict) and r.get("status") in SUCCESS_MAILER_STATUSES)
+        if outcome["sent"]:   # a retry reaches only who this attempt did not
+            await db.subscription_email_log.update_one(log_filter, {"$addToSet": {"emailed_to": {"$each": outcome["sent"]}}})
+        result = outcome["result"] or {"status": "sent"}
         # mailer.send contract documented at top of file. Live success
         # ("sent"), dev-mode ("dev_logged"), and sandbox-rejected ("sandbox")
         # all count as delivered — matches how invites/auth treat them.

@@ -202,10 +202,15 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 except Exception:
                     pass
             # C47 design row 17: a minor's nudge copies their guardians, or is held with none.
-            from core.minor_communication import notice_addresses
-            routed = await notice_addresses(db, user_id=c.get("user_id"), address=c["email"], template="onboarding_nudge",
-                                            source={"kind": "onboarding_nudge", "id": str(c.get("user_id"))})
-            if not routed["addresses"]:
+            from core.minor_communication import notice_addresses, send_notice
+            try:
+                routed = await notice_addresses(db, user_id=c.get("user_id"), address=c["email"], template="onboarding_nudge",
+                                                source={"kind": "onboarding_nudge", "id": str(c.get("user_id"))})
+            except Exception:  # noqa: BLE001 - this person only: the rest of the pass goes on
+                errors += 1
+                detail.append({"email": c["email"], "result": "error", "error": "recipient_resolution_failed"})
+                continue
+            if not routed["deliveries"]:
                 skipped += 1
                 detail.append({"email": c["email"], "result": "held"})
                 continue
@@ -219,15 +224,17 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 "resume_url": f"{base}/onboarding",
                 "ttl_days": 7,
             }
-            mail = {}
-            for address in routed["addresses"]:
-                mail = await mailer_send(
+
+            async def to_address(address, variables=variables):
+                return await mailer_send(
                     to=address,
                     subject=f"Pick up where you left off at {barn.get('name') or 'EquineSync'}",
                     template="onboarding_nudge",
                     variables=variables,
                 )
-            sent_ok = mail.get("status") in ("sent", "sandbox", "dev_logged")
+            outcome = await send_notice(routed, to_address, accepted=lambda r: (r or {}).get("status") in ("sent", "sandbox", "dev_logged"))
+            mail = outcome["result"] or {}
+            sent_ok = bool(outcome["sent"])   # whoever was reached is not nudged again tomorrow
             if mail.get("status") == "sent":
                 sent += 1
                 detail.append({"email": c["email"], "result": "sent"})

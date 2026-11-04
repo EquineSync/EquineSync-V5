@@ -406,21 +406,26 @@ async def _email(db, user_row: Dict[str, Any], *, event_type: str, subject: str,
     try:
         from mailer import send as send_email
         # C47 design row 17: a minor's notice copies their guardians, or is held with none.
-        from core.minor_communication import notice_addresses
+        from core.minor_communication import notice_addresses, send_notice
         routed = await notice_addresses(db, user_id=user_row.get("id"), address=to, template="provider_kyc_notice",
                                         source={"kind": "provider_kyc", "id": action_id or event_type})
-        if not routed["addresses"]:
-            log["status"] = "held"
+        if not routed["deliveries"]:
+            log.update({"status": "held", "reason": routed["held"]})
             await db.provider_kyc_notification_log.insert_one(log)
             return log["status"]
-        # preserve_ambiguity: a timeout after the provider may have accepted
-        # is reported as unknown, not as a refusal that invites a resend.
-        for address in routed["addresses"]:
-            result = await send_email(to=address, subject=subject, text=body,
-                                      html=f"<p>{body}</p><p>— EquineSync</p>", preserve_ambiguity=True)
-        log["status"] = _MAILER_STATES.get((result or {}).get("status"), "outcome_unknown")
+
+        async def to_address(address):
+            # preserve_ambiguity: a timeout after the provider may have accepted
+            # is reported as unknown, not as a refusal that invites a resend.
+            return await send_email(to=address, subject=subject, text=body,
+                                    html=f"<p>{body}</p><p>— EquineSync</p>", preserve_ambiguity=True)
+        outcome = await send_notice(routed, to_address, accepted=lambda r: (r or {}).get("status") == "sent")
+        result = outcome["result"]
+        log["status"] = "failed" if (result or {}).get("raised") else _MAILER_STATES.get((result or {}).get("status"), "outcome_unknown")
         if log["status"] == "sent" and (result or {}).get("id"):
             log["provider_message_id"] = result["id"]
+        if routed["deliveries"][1:]:   # more than one address: what the single status above does not say
+            log.update({"copies_sent": len(outcome["sent"]), "own_copy_blocked": outcome["blocked"]})
     except Exception:
         logger.exception("provider kyc email failed for user=%s", user_row.get("id"))
         log["status"] = "failed"

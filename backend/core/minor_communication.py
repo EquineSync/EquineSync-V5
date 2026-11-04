@@ -6,6 +6,7 @@ thread model, notification channel, or frontend surface.
 """
 from __future__ import annotations
 
+import html
 import logging
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -889,22 +890,63 @@ def notice_allowlist() -> frozenset:
 
 
 
+# Founder C77 (lead, 3 Nov): the direct notices that still reach an account holder of unknown age, with no age on file
+# and no guardian who may receive them, as in_app_notices.ACCOUNT_AND_BILLING_CATEGORIES does in the app. Closed list.
+ACCOUNT_AND_BILLING_TEMPLATES = frozenset({"subscription_lifecycle"})
+
+
 async def notice_addresses(db: Any, *, user_id: Any, address: Optional[str], template: str, source: Dict[str, Any],
                            barn_id: Optional[str] = None) -> Dict[str, Any]:
     """Where a notice sent straight to an account holder's address goes (C47 design row 17). With C47 off, or for
     anyone the recipient rules do not list, it is the caller's address, unchanged. With it on, a minor's goes through
     ``resolve_delivery_recipients``: their guardians are copied or reached instead, and with none deliverable it is
-    held. Returns ``{"addresses": [...], "held": reason or None}``."""
+    held. Returns ``{"deliveries": [{"address", "as"}], "held": reason or None}`` for ``send_notice``."""
     from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
-    unchanged = {"addresses": [address] if address else [], "held": None}
+    unchanged = {"deliveries": [{"address": address, "as": AS_RECIPIENT}] if address else [], "held": None}
     uid = str(user_id or "").strip()
     if not uid or not in_effect():
         return unchanged
-    if not await resolve_minor_recipients(db, barn_id=barn_id or "primary", user_ids=[uid]):
+    resolved = await resolve_minor_recipients(db, barn_id=barn_id or "primary", user_ids=[uid])
+    if not resolved:
         return unchanged
     resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source, template=template)
-    addresses = [d["address"] for d in resolution["deliveries"]]
-    return {"addresses": addresses, "held": None if addresses else ((resolution.get("held") or [{}])[0].get("reason") or "held")}
+    deliveries = [{"address": d["address"], "as": d["as"]} for d in resolution["deliveries"]]
+    if deliveries:
+        return {"deliveries": deliveries, "held": None}
+    if (template in ACCOUNT_AND_BILLING_TEMPLATES and resolved[0].get("minor_status") == MINOR_STATUS_UNKNOWN
+            and await no_age_on_file(db, user_id=uid)):
+        await audit.record(action="minor_communication.notice_routed", user=None, request=None, resource_type="notice",
+                           resource_id=None, metadata={"template": template, "outcome": "account_notice_unknown_age"}, _db=db)
+        return unchanged
+    return {"deliveries": [], "held": (resolution.get("held") or [{}])[0].get("reason") or "held"}
+
+
+async def send_notice(routed: Dict[str, Any], send: Any, *, accepted: Any, already: Iterable[str] = ()) -> Dict[str, Any]:
+    """Send a ``notice_addresses`` result, one state per address. Guardians go first, and a minor's own copy never
+    goes after a guardian's failed: nothing reaches a minor alone. ``already`` are addresses an earlier attempt
+    reached, skipped so a retry adds nothing. ``result`` is the first failure, else the last acceptance."""
+    done, sent, failed = set(already), [], []
+    blocked, first_failure, last_ok = False, None, None
+    for delivery in sorted(routed["deliveries"], key=lambda d: d["as"] == AS_RECIPIENT):
+        address = delivery["address"]
+        if address in done:
+            continue
+        if delivery["as"] == AS_RECIPIENT and failed:
+            blocked = True
+            continue
+        try:
+            result = await send(address)
+        except Exception as exc:  # noqa: BLE001 - one state per address: the caller decides what a failure means
+            logger.exception("notice send failed")
+            result = {"status": "error", "error": str(exc), "raised": True}
+        if accepted(result):
+            sent.append(address)
+            last_ok = result
+        else:
+            failed.append(address)
+            first_failure = first_failure if first_failure is not None else result
+    return {"sent": sent, "failed": failed, "blocked": blocked,
+            "result": first_failure if first_failure is not None else last_ok}
 
 
 async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send: Any, source: Dict[str, Any]) -> int:
@@ -921,19 +963,26 @@ async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send:
         if not uid or not await resolve_minor_recipients(db, barn_id="primary", user_ids=[uid]):
             return 0
         resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source, template=None)
-        full = str(user.get("full_name") or user.get("name") or "").strip()
-        name = full.split()[0] if full else "Your rider"
-        subject = f"{name} was invited to {barn_name}"
-        text = f"{name} has been invited to join {barn_name} on EquineSync. They will accept from their own email."
-        sent = 0
-        for delivery in resolution["deliveries"]:
-            if delivery["as"] != AS_RECIPIENT:
-                await send(to=delivery["address"], subject=subject, text=text, html=f"<p>{text}</p><p>— EquineSync</p>")
-                sent += 1
-        return sent
     except Exception:  # noqa: BLE001 - the invite itself stands
         logger.exception("guardian invite notice failed")
         return 0
+    full = str(user.get("full_name") or user.get("name") or "").strip()
+    name = full.split()[0] if full else "Your rider"
+    place = f"{barn_name} on EquineSync" if barn_name != "EquineSync" else "EquineSync"
+    subject = f"{name} was invited to {barn_name}"
+    text = f"{name} has been invited to join {place}. They will accept from their own email."
+    sent = 0
+    for delivery in resolution["deliveries"]:
+        if delivery["as"] == AS_RECIPIENT:
+            continue
+        try:   # one guardian's failure never stops the next
+            result = await send(to=delivery["address"], subject=subject, text=text,
+                                html=f"<p>{html.escape(text)}</p><p>— EquineSync</p>")
+            sent += (result or {}).get("status") != "error"
+        except Exception:  # noqa: BLE001 - the invite itself stands
+            logger.exception("guardian invite notice failed")
+    return sent
+
 
 async def _address_for(db: Any, user_id: str, channel: str) -> Optional[str]:
     """The deliverable address a user has on a channel, or None. Email is the

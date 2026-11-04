@@ -87,7 +87,8 @@ def _world(callback, *, c47=True, guardian=True):
 
 
 async def _addresses(db, uid, address="given@example.com", template="subscription_lifecycle"):
-    return await mc.notice_addresses(db, user_id=uid, address=address, template=template, source={"kind": "test", "id": "1"}, barn_id=BARN)
+    got = await mc.notice_addresses(db, user_id=uid, address=address, template=template, source={"kind": "test", "id": "1"}, barn_id=BARN)
+    return {"addresses": [d["address"] for d in got["deliveries"]], "held": got["held"]}
 
 
 def test_notice_addresses_with_c47_off_is_the_callers_address():
@@ -113,19 +114,19 @@ def test_notice_addresses_holds_a_minors_notice_with_no_guardian():
 
 
 class _Mail:
-    def __init__(self):
-        self.to = []
+    def __init__(self, fails=()):
+        self.to, self.fails = [], set(fails)
 
     async def send(self, **kwargs):
         self.to.append(kwargs["to"])
-        return {"status": "sent", "id": "m"}
+        return {"status": "error", "error": "refused"} if kwargs["to"] in self.fails else {"status": "sent", "id": "m"}
 
 
-async def _subscription(db, owner="teen"):
+async def _subscription(db, owner="teen", fails=()):
     from services import subscription_email_dispatcher as sed
     sub = {"stripe_subscription_id": "sub-1", "owner_user_id": owner, "pending_emails": ["payment_failed"], "plan_code": "individual_owner"}
-    await db.subscriptions.insert_one(dict(sub))
-    mail, stats = _Mail(), {"sent": 0, "failed": 0, "permanent_failures": 0}
+    await db.subscriptions.update_one({"stripe_subscription_id": "sub-1"}, {"$setOnInsert": dict(sub)}, upsert=True)
+    mail, stats = _Mail(fails), {"sent": 0, "failed": 0, "permanent_failures": 0}
     await sed._send_one_event(db, {"send": mail.send}, sub, "payment_failed", "http://t", datetime.now(timezone.utc), stats)
     return mail, stats
 
@@ -133,7 +134,7 @@ async def _subscription(db, owner="teen"):
 def test_a_minors_billing_mail_copies_their_guardian_once():
     async def check(db):
         mail, stats = await _subscription(db)
-        assert sorted(mail.to) == ["mom@example.com", "teen@example.com"] and stats["sent"] == 1
+        assert mail.to == ["mom@example.com", "teen@example.com"] and stats["sent"] == 1     # the guardian first
         assert (await db.subscriptions.find_one({"stripe_subscription_id": "sub-1"}))["pending_emails"] == []
     _world(check)
 
@@ -277,13 +278,263 @@ def test_a_failed_guardian_notice_never_blocks_the_invite():
     _world(check)
 
 
-def test_no_mail_that_reaches_a_guardian_builds_a_token_link():
-    """Lead, 3 Nov: a guardian copy never carries a credential. The senders a guardian can be copied on (the chokepoint
-    and notice_addresses callers) build no token into their links; a new one here must be looked at."""
+def test_no_mail_that_reaches_a_guardian_carries_a_token_link():
+    """Lead, 3 Nov: a guardian copy never carries a credential. Every sender a guardian can be copied on builds its
+    links with no token, and only the account holder's own templates use the token-bearing variables."""
+    import re
     from pathlib import Path
     backend = Path(__file__).resolve().parents[1]
-    for rel in ("routes/billing.py", "routes/service_provider_payments.py", "routes/provider_care_reminders.py",
-                "routes/provider_client_requests.py", "core/tack_loans.py", "owner_digest.py", "routes/reports.py",
-                "core/provider_kyc.py", "services/subscription_email_dispatcher.py"):
+    copied = ("routes/billing.py", "routes/service_provider_payments.py", "routes/provider_care_reminders.py",
+              "routes/provider_client_requests.py", "core/tack_loans.py", "owner_digest.py", "notifications.py", "routes/reports.py",
+              "core/provider_kyc.py", "services/subscription_email_dispatcher.py")
+    for rel in copied:
         text = (backend / rel).read_text(encoding="utf-8")
-        assert "?token=" not in text and "&token=" not in text, rel
+        assert not re.search(r"[?&](token|code|otp|key|sig)=", text), rel
+    held_by_the_holder = {"onboarding_invite", "password_reset", "verify_email"}
+    for path in (backend / "email_templates").rglob("*.html"):
+        if re.search(r"\{\{?\s*(accept_url|reset_url|verify_url)", path.read_text(encoding="utf-8")):
+            assert any(path.stem.startswith(name) for name in held_by_the_holder), path.name
+
+
+def test_each_direct_sender_goes_through_the_rule():
+    from pathlib import Path
+    backend = Path(__file__).resolve().parents[1]
+    for rel in ("services/subscription_email_dispatcher.py", "core/provider_kyc.py", "routes/reports.py"):
+        text = (backend / rel).read_text(encoding="utf-8")
+        assert "notice_addresses(" in text and "send_notice(" in text, rel
+    for rel in ("routes/invites.py", "routes/student_guardians.py"):
+        assert "tell_guardians_of_invite(" in (backend / rel).read_text(encoding="utf-8"), rel
+
+
+# ---------------------------------------------------------------- a failed send (review)
+
+def test_nothing_reaches_a_minor_alone_when_their_guardians_copy_fails():
+    async def check(db):
+        mail, stats = await _subscription(db, fails={"mom@example.com"})
+        assert mail.to == ["mom@example.com"] and stats["failed"] == 1 and stats["sent"] == 0      # teen not sent
+        row = await db.subscription_email_log.find_one({"subscription_id": "sub-1"})
+        assert row["status"] == "failed" and row["last_error"]
+        assert (await db.subscriptions.find_one({"stripe_subscription_id": "sub-1"}))["pending_emails"] == ["payment_failed"]
+        again, stats = await _subscription(db)                      # the retry reaches both, once
+        assert again.to == ["mom@example.com", "teen@example.com"] and stats["sent"] == 1
+    _world(check)
+
+
+def test_a_retry_after_the_minors_copy_failed_does_not_resend_the_guardian():
+    async def check(db):
+        mail, stats = await _subscription(db, fails={"teen@example.com"})
+        assert mail.to == ["mom@example.com", "teen@example.com"] and stats["failed"] == 1
+        again, stats = await _subscription(db)
+        assert again.to == ["teen@example.com"] and stats["sent"] == 1
+    _world(check)
+
+
+def test_a_later_occurrence_of_the_same_event_reaches_everyone_again():
+    async def check(db):
+        await _subscription(db)
+        await db.subscriptions.update_one({"stripe_subscription_id": "sub-1"}, {"$set": {"pending_emails": ["payment_failed"]}})
+        again, _stats = await _subscription(db)
+        assert again.to == ["mom@example.com", "teen@example.com"]
+    _world(check)
+
+
+def test_with_c47_off_a_failed_billing_mail_is_a_failure_as_before():
+    async def check(db):
+        mail, stats = await _subscription(db, fails={"teen@example.com"})
+        assert mail.to == ["teen@example.com"] and stats["failed"] == 1
+    _world(check, c47=False)
+
+
+def _kyc(monkeypatch, send):
+    from core import provider_kyc
+    monkeypatch.setattr(provider_kyc, "external_notifications_enabled", lambda: True)
+    monkeypatch.setattr("mailer.send", send)
+    return provider_kyc
+
+
+def test_a_kyc_guardian_copy_with_an_unknown_outcome_stays_unknown_and_stops_the_minors_copy(monkeypatch):
+    sent = []
+
+    async def send(**kwargs):
+        sent.append(kwargs["to"])
+        return {"status": "unknown"}
+    provider_kyc = _kyc(monkeypatch, send)
+
+    async def check(db):
+        out = await provider_kyc._email(db, {"id": "teen", "email": "teen@example.com"}, event_type="kyc", subject="s", body="b",
+                                        now=datetime.now(timezone.utc))
+        assert out == "outcome_unknown" and sent == ["mom@example.com"]
+    _world(check)
+
+
+def test_a_raised_kyc_send_is_still_failed(monkeypatch):
+    async def send(**_kwargs):
+        raise RuntimeError("down")
+    provider_kyc = _kyc(monkeypatch, send)
+
+    async def check(db):
+        out = await provider_kyc._email(db, {"id": "adult", "email": "adult@example.com"}, event_type="kyc", subject="s", body="b",
+                                        now=datetime.now(timezone.utc))
+        assert out == "failed"
+    _world(check)
+
+
+# ---------------------------------------------------------------- founder C77 (lead, 3 Nov): billing mail, no age on file
+
+async def _rider_no_age(db, role="rider"):
+    await db.users.insert_one({"id": "noage", "email": "noage@example.com", "full_name": "No Age", "role": role, "barn_id": BARN,
+                               "account_status": "active", "role_status": "active"})
+
+
+def test_billing_mail_reaches_a_holder_with_no_age_on_file_and_no_guardian():
+    async def check(db):
+        await _rider_no_age(db)
+        mail, stats = await _subscription(db, owner="noage")
+        assert mail.to == ["noage@example.com"] and stats["sent"] == 1
+        rows = await db.audit_log.find({"action": "minor_communication.notice_routed"}, {"_id": 0}).to_list(5)
+        assert [r["metadata"] for r in rows] == [{"template": "subscription_lifecycle", "outcome": "account_notice_unknown_age"}]
+        assert "noage" not in str(rows)
+    _world(check)
+
+
+@pytest.mark.parametrize("template", ["onboarding_nudge", "provider_kyc_notice"])
+def test_c77_is_billing_only_for_direct_mail(template):
+    async def check(db):
+        await _rider_no_age(db)
+        got = await _addresses(db, "noage", template=template)
+        assert got["addresses"] == [] and got["held"]
+    _world(check)
+
+
+def test_a_recorded_minor_folded_to_unknown_is_not_let_through():
+    async def check(db):
+        await _rider_no_age(db)
+        await db.users.update_one({"id": "noage"}, {"$set": {"minor_status": "unknown"}})
+        await db.student_profiles.insert_one({"id": "sp-n", "barn_id": BARN, "user_id": "noage", "minor_status": "minor_13_to_17"})
+        got = await _addresses(db, "noage")
+        assert got["addresses"] == [] and got["held"]
+    _world(check)
+
+
+# ---------------------------------------------------------------- the nudge, and the other invite sends
+
+def test_a_guardian_invite_and_a_resent_invite_tell_the_guardians_without_a_link():
+    async def check(db):
+        await db.barns.update_one({"id": BARN}, {"$set": {"name": "Sunny Barn"}}, upsert=True)
+        sent = []
+        async with _invite_app(db, sent) as api:
+            made = await api.post("/api/invites", json={"email": "teen@example.com", "role": "rider", "full_name": "Tia Rider"})
+            again = await api.post(f"/api/invites/{made.json()['id']}/resend")
+        assert again.status_code in (200, 201), again.text
+        to_mom = [m for m in sent if m["to"] == "mom@example.com"]
+        assert len(to_mom) == 2 and all(_holds_no_credential(m) for m in to_mom)
+        assert sum(1 for m in sent if m["to"] == "teen@example.com" and "accept_url" in (m.get("variables") or {})) == 2
+    _world(check)
+
+
+def test_a_guardian_notice_about_equinesync_itself_reads_properly():
+    async def check(db):
+        sent = []
+
+        async def send(**kwargs):
+            sent.append(kwargs)
+            return {"status": "sent"}
+        assert await mc.tell_guardians_of_invite(db, email="teen@example.com", barn_name="EquineSync", send=send,
+                                                 source={"kind": "guardian_invite", "id": "1"}) == 1
+        assert "EquineSync on EquineSync" not in sent[0]["text"]
+    _world(check)
+
+
+def test_one_guardians_failed_notice_does_not_stop_the_next():
+    async def check(db):
+        await db.users.insert_one({"id": "dad", "email": "dad@example.com", "full_name": "Da", "role": "parent", "barn_id": BARN,
+                                   "account_status": "active", "role_status": "active", "birthdate": "1980-01-01", "minor_status": "adult"})
+        await db.guardian_links.insert_one({"id": "gl2", "barn_id": BARN, "student_profile_id": "sp-teen", "guardian_user_id": "dad",
+                                            "status": "active", "version": 1, "authority_scopes": ["COMMUNICATION"]})
+        await db.guardian_workflow_consents.insert_one({"id": "c2", "barn_id": BARN, "student_profile_id": "sp-teen", "guardian_user_id": "dad",
+                                                        "workflow": "messaging", "status": "granted", "version": 1})
+        tried = []
+
+        async def send(**kwargs):
+            tried.append(kwargs["to"])
+            if len(tried) == 1:
+                raise RuntimeError("down")
+            return {"status": "sent"}
+        assert await mc.tell_guardians_of_invite(db, email="teen@example.com", barn_name="B", send=send,
+                                                 source={"kind": "invite", "id": "1"}) == 1
+        assert len(tried) == 2
+    _world(check)
+
+
+# ---------------------------------------------------------------- the setup nudge (review)
+
+async def _nudge(db, fails=()):
+    from datetime import timedelta
+    from routes import reports
+    sent = []
+
+    async def mailer_send(**kwargs):
+        sent.append(kwargs["to"])
+        return {"status": "error", "error": "refused"} if kwargs["to"] in fails else {"status": "sent", "id": "m"}
+
+    async def track(*_a, **_k):
+        return None
+    stalled = (datetime.now(timezone.utc) - timedelta(days=9)).isoformat()
+    for uid in ("adult", "teen"):
+        await db.onboarding_progress.update_one({"user_id": uid, "barn_id": BARN}, {"$setOnInsert": {"updated_at": stalled, "steps": {}}}, upsert=True)
+    await db.barns.update_one({"id": BARN}, {"$set": {"name": "Sunny Barn"}}, upsert=True)
+    module = reports.build_reports_module(db=db, onboarding_steps=[{"id": "s1", "label": "Start"}], mailer_send=mailer_send, track=track,
+                                          base_url_from_request=lambda _r: "http://app.test", require_setup_role=lambda _u: None)
+    return await module["send_nudges"](None, "Bo", barn_id=BARN), sent
+
+
+def test_a_minors_nudge_copies_their_guardian_and_an_adults_is_as_before():
+    async def check(db):
+        out, sent = await _nudge(db)
+        assert sorted(sent) == ["adult@example.com", "mom@example.com", "teen@example.com"] and out["sent"] == 2
+    _world(check)
+
+
+def test_a_nudge_never_reaches_a_minor_alone_when_their_guardians_copy_fails():
+    async def check(db):
+        out, sent = await _nudge(db, fails={"mom@example.com"})
+        assert "teen@example.com" not in sent and out["errors"] == 1
+    _world(check)
+
+
+def test_a_nudge_reaching_only_the_guardian_is_not_sent_again_tomorrow():
+    async def check(db):
+        out, _sent = await _nudge(db, fails={"teen@example.com"})
+        assert out["errors"] == 1
+        row = await db.onboarding_progress.find_one({"user_id": "teen"})
+        assert row.get("last_nudged_at")
+    _world(check)
+
+
+def test_one_persons_recipient_failure_does_not_stop_the_nudge_pass(monkeypatch):
+    real = mc.notice_addresses
+
+    async def flaky(db, *, user_id, **kwargs):
+        if user_id == "teen":
+            raise RuntimeError("resolver down")
+        return await real(db, user_id=user_id, **kwargs)
+    monkeypatch.setattr(mc, "notice_addresses", flaky)
+
+    async def check(db):
+        out, sent = await _nudge(db)
+        assert sent == ["adult@example.com"] and out["errors"] == 1 and out["sent"] == 1
+    _world(check)
+
+
+def test_a_held_nudge_is_skipped_and_the_adult_still_gets_theirs():
+    async def check(db):
+        out, sent = await _nudge(db)
+        assert sent == ["adult@example.com"] and out["skipped"] == 1
+    _world(check, guardian=False)
+
+
+def test_with_c47_off_a_nudge_is_as_before():
+    async def check(db):
+        _out, sent = await _nudge(db)
+        assert sorted(sent) == ["adult@example.com", "teen@example.com"]
+    _world(check, c47=False)
