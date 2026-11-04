@@ -42,15 +42,32 @@ test("the screen's own read clears it, with no route change", async () => {
   expect(api.get).toHaveBeenCalledTimes(1);
 });
 
-test("nothing shows when no review is overdue, or the switch is off", async () => {
+test("nothing shows when no review is overdue", async () => {
   api.get.mockResolvedValue({ data: { items: [{ ...late, review_due_at: "2099-01-01T00:00:00+00:00" }] } });
-  const view = show("super_admin");
+  show("super_admin");
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(screen.queryByTestId("admin-nav-emergency-overdue")).toBeNull();
-  view.unmount();
-  api.get.mockRejectedValue({ response: { status: 404 } });
-  show("super_admin");
+});
+
+test.each([[404, false], [500, true]])("a %s on a later page: only the switch being off clears the count", async (status, stays) => {
+  api.get.mockResolvedValue({ data: { items: [late] } });
+  let go;
+  const Nav = () => { go = useNavigate(); return null; };
+  render(<MemoryRouter><Nav /><AdminSidebar user={{ id: "u", platform_role: "super_admin" }} /></MemoryRouter>);
+  await screen.findByTestId("admin-nav-emergency-overdue");
+  api.get.mockRejectedValue({ response: { status } });
+  await act(async () => { go("/admin/portal/users"); });
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryByTestId("admin-nav-emergency-overdue") !== null).toBe(stays));
+});
+
+test("a slower read can't undo what the screen just reported", async () => {
+  let answer;
+  api.get.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+  show("super_admin");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  act(() => { window.dispatchEvent(new CustomEvent(GRANTS_EVENT, { detail: [] })); });
+  await act(async () => answer({ data: { items: [late] } }));
   expect(screen.queryByTestId("admin-nav-emergency-overdue")).toBeNull();
 });
 

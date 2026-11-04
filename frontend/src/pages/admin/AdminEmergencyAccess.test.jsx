@@ -151,16 +151,117 @@ test("a write whose answer was lost but the list shows is finished, and isn't le
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
-test("a review someone else recorded first finishes this draft and doesn't strand it", async () => {
+const reviewedBy = (summary) => ({ ...closed, review_status: "reviewed", review_summary: summary });
+const writeReview = async (text = "Read the colic notes for the vet") => {
+  fireEvent.click(await screen.findByTestId("emergency-review-g-closed"));
+  fireEvent.change(screen.getByTestId("emergency-review-summary"), { target: { value: text } });
+};
+const noteFormWhenFinished = () => {
+  const seen = { form: null };
+  draft.complete.mockImplementationOnce(async () => { seen.form = screen.queryByTestId("emergency-review-summary"); return true; });
+  return seen;
+};
+
+test("a review someone else recorded first finishes this draft, says so, and shows no refusal", async () => {
   serve([closed]);
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This review is already recorded." } } });
+  const seen = noteFormWhenFinished();
   show();
-  fireEvent.click(await screen.findByTestId("emergency-review-g-closed"));
-  fireEvent.change(screen.getByTestId("emergency-review-summary"), { target: { value: "Read the colic notes for the vet" } });
-  serve([{ ...closed, review_status: "reviewed" }]);
+  await writeReview();
+  serve([reviewedBy("Their own summary of what was read")]);
   fireEvent.click(screen.getByTestId("emergency-review-submit"));
   await waitFor(() => expect(screen.queryByTestId("emergency-review-summary")).toBeNull());
+  expect(seen.form).not.toBeNull();                        // finished while the form was still here to do it
   expect(draft.complete).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId("emergency-access-notice")).toHaveTextContent("Someone else recorded this review first");
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+test("a lost answer settled by Try again finishes the draft, with the form still here", async () => {
+  serve([closed]);
+  api.post.mockRejectedValue(new Error("Network Error"));
+  const seen = noteFormWhenFinished();
+  show();
+  await writeReview();
+  serve([], { response: { status: 500 } });
+  fireEvent.click(screen.getByTestId("emergency-review-submit"));
+  await screen.findByTestId("emergency-access-error");
+  expect(draft.complete).not.toHaveBeenCalled();
+  serve([reviewedBy("Read the colic notes for the vet")]);
+  fireEvent.click(screen.getByTestId("emergency-access-retry"));
+  await waitFor(() => expect(screen.queryByTestId("emergency-review-summary")).toBeNull());
+  expect(seen.form).not.toBeNull();
+  expect(draft.complete).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId("emergency-access-notice")).toHaveTextContent("That's done");
+});
+
+test("a read another action asked for still finishes a form the list takes away", async () => {
+  serve([closed, open]);
+  api.post.mockResolvedValue({ data: {} });
+  const seen = noteFormWhenFinished();
+  show();
+  await writeReview();
+  serve([reviewedBy("Their own summary of what was read")]);    // reviewed by someone else; my own grant closes
+  fireEvent.click(screen.getByTestId("emergency-close-g-open"));
+  await waitFor(() => expect(screen.queryByTestId("emergency-review-summary")).toBeNull());
+  expect(seen.form).not.toBeNull();
+  expect(draft.complete).toHaveBeenCalledTimes(1);
+});
+
+test("Review can't move to another grant while a write is out", async () => {
+  const other = { ...closed, id: "g-other", barn_name: "Oak" };
+  serve([closed, other]);
+  let answer;
+  api.post.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+  show();
+  await writeReview();
+  fireEvent.click(screen.getByTestId("emergency-review-submit"));
+  await waitFor(() => expect(screen.getByTestId("emergency-review-g-other")).toBeDisabled());
+  serve([reviewedBy("Read the colic notes for the vet"), other]);
+  await act(async () => answer({ data: {} }));
+  await waitFor(() => expect(screen.getByTestId("emergency-review-g-other")).not.toBeDisabled());
+});
+
+test.each([
+  ["still opening, which can fail", { ...open, status: "pending_audit" }],
+  ["another barn", { ...open, barn_id: "b2" }],
+  ["another reason", { ...open, reason: "A different emergency" }],
+  ["another operator", { ...open, operator_user_id: "someone-else" }],
+  ["closed", { ...open, status: "closed" }],
+])("a lost answer isn't called done on a near match: %s", async (_name, row) => {
+  api.post.mockRejectedValue(new Error("Network Error"));
+  show();
+  await screen.findByTestId("emergency-access-submit");
+  fill("b1", "Colic at night");
+  serve([row]);
+  fireEvent.click(screen.getByTestId("emergency-access-submit"));
+  await screen.findByTestId(`emergency-grant-${row.id}`);
+  expect(screen.getByTestId("emergency-access-notice")).toHaveTextContent("couldn't confirm");
+  expect(screen.getByTestId("emergency-access-reason")).toHaveValue("Colic at night");
+  expect(draft.complete).not.toHaveBeenCalled();
+});
+
+test("a 409 the list doesn't settle shows the server's words", async () => {
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "You already have open emergency access." } } });
+  show();
+  await screen.findByTestId("emergency-access-submit");
+  fill("b1", "Colic at night");
+  serve([{ ...open, barn_id: "b2" }]);
+  fireEvent.click(screen.getByTestId("emergency-access-submit"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("You already have open emergency access."));
+  expect(draft.complete).not.toHaveBeenCalled();
+});
+
+test("closing something already closed moves focus and shows no refusal", async () => {
+  serve([open]);
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This access is already closed." } } });
+  show();
+  const button = await screen.findByTestId("emergency-close-g-open");
+  serve([{ ...open, status: "closed" }]);
+  fireEvent.click(button);
+  await waitFor(() => expect(screen.getByTestId("emergency-access-notice")).toHaveTextContent("That's done"));
+  expect(screen.getByTestId("emergency-access-list-focus")).toHaveFocus();
+  expect(toast.error).not.toHaveBeenCalled();
 });
 
 test("a step-up refusal is never read as done, even with the same grant in the list", async () => {
@@ -181,6 +282,11 @@ test("each list read reaches the sidebar, so a review clears the badge straight 
   show();
   await screen.findByTestId("emergency-grant-g-closed");
   expect(seen.mock.calls[0][0].detail).toEqual([closed]);
+  api.post.mockResolvedValue({ data: {} });
+  await writeReview();
+  serve([reviewedBy("Read the colic notes for the vet")]);
+  fireEvent.click(screen.getByTestId("emergency-review-submit"));
+  await waitFor(() => expect(seen.mock.calls.at(-1)[0].detail[0].review_status).toBe("reviewed"));
   window.removeEventListener("emergency-access:grants", seen);
 });
 
@@ -192,6 +298,17 @@ test("a row says whether the barn was told, and who opened it", async () => {
   expect(screen.getByTestId("emergency-grant-g-told")).toHaveTextContent("Opened by you");
   expect(screen.getByTestId("emergency-notice-g-gap")).toHaveTextContent("The barn wasn't told");
   expect(screen.getByTestId("emergency-grant-g-gap")).toHaveTextContent("Opened by someone-else");
+});
+
+test.each([
+  ["a grant that never opened", { ...closed, id: "g-x", owner_notified_at: "2026-11-01T01:00:00+00:00", notice_skipped: "never_active", notice_recipient_count: 0 }, "this access never opened"],
+  ["an open grant", { ...open, id: "g-x" }, "told once this closes"],
+  ["a grant still opening", { ...open, id: "g-x", status: "pending_audit" }, "told once this closes"],
+  ["a closed grant being notified", { ...closed, id: "g-x" }, "still going out"],
+])("the notice line is true of %s", async (_name, row, words) => {
+  serve([row]);
+  show();
+  expect(await screen.findByTestId("emergency-notice-g-x")).toHaveTextContent(words);
 });
 
 test("two grants on one barn have different names", async () => {

@@ -19,6 +19,7 @@ const REVIEW_MIN = 10;
 const REVIEW_MAX = 2000;
 const UNCONFIRMED = "We couldn't confirm that went through. Check the list below before trying again.";
 const SETTLED = "That's done: it's in the list below.";
+const BEATEN = "Someone else recorded this review first, so yours wasn't saved.";
 const ACTIVE = ["open", "pending_audit"];
 
 const when = (iso) => { const d = iso ? new Date(iso) : null; return d && !Number.isNaN(d.getTime()) ? d.toLocaleString() : "—"; };
@@ -42,8 +43,9 @@ const reviewOf = (grant) => {
 };
 // The review checks the founder's rule that the barn is told, so it has to be able to see whether it was.
 const noticeOf = (grant) => {
+  if (grant.notice_skipped) return "The barn wasn't told: this access never opened";
   if (grant.notice_gap) return "The barn wasn't told: it has no current owner or manager on record";
-  if (!grant.owner_notified_at) return grant.status === "pending_audit" ? "The barn hasn't been told yet" : "The barn's notice is still going out";
+  if (!grant.owner_notified_at) return ACTIVE.includes(grant.status) ? "The barn is told once this closes" : "The barn's notice is still going out";
   const count = grant.notice_recipient_count || 0;
   return `The barn was told ${when(grant.owner_notified_at)}: ${count} ${count === 1 ? "person" : "people"}`;
 };
@@ -71,9 +73,10 @@ function OpenAccess({ userId, checking, attempt, onSent }) {
     if (editor.locked) return;
     const barnId = form.barnId.trim();
     const reason = form.reason.trim();
-    await attempt({ call: () => api.post(BASE, { barn_id: barnId, reason }, editor.requestConfig), success: "Emergency access is open.",
+    await attempt({ key: "open", call: () => api.post(BASE, { barn_id: barnId, reason }, editor.requestConfig), success: "Emergency access is open.",
       stepUpNext: "Enter your authenticator code in the box that opened, then press Open access again. Nothing was opened yet.",
-      shows: (items) => items.some((g) => g.barn_id === barnId && g.reason === reason && g.operator_user_id === userId && ACTIVE.includes(g.status)),
+      // Only "open": a row still opening can fail to, and the reason would be gone when it's needed most.
+      settled: (items) => items.some((g) => g.barn_id === barnId && g.reason === reason && g.operator_user_id === userId && g.status === "open") && SETTLED,
       landed: async () => { await editor.recovery.complete(); onSent(); } });
   };
   return (
@@ -89,16 +92,26 @@ function OpenAccess({ userId, checking, attempt, onSent }) {
   );
 }
 
-function ReviewGrant({ grant, checking, attempt, onSent }) {
+function ReviewGrant({ grant, checking, attempt, watch, onSent }) {
   const [summary, setSummary] = useState("");
   const editor = useRegisteredEditor({ adapter: "admin_emergency_access_editor", subjectId: grant.id, form: { summary },
     setForm: (v) => setSummary(v.summary || ""), label: "Emergency access review", onLock: () => setSummary("") });
+  // Any read of the list may show this grant reviewed, whichever action asked for it, and the list then takes this form.
+  const finish = useRef({});
+  finish.current = {
+    settled: (items) => {
+      const row = items.find((g) => g.id === grant.id);
+      if (row?.review_status !== "reviewed") return null;
+      return row.review_summary === summary.trim() ? SETTLED : BEATEN;
+    },
+    landed: async () => { await editor.recovery.complete(); onSent(); },
+  };
+  useEffect(() => watch(grant.id, finish), [watch, grant.id]);
   const submit = async () => {
     if (summary.trim().length < REVIEW_MIN) { toast.error("Say what was looked at and why it was needed."); return; }
     if (editor.locked) return;
-    await attempt({ call: () => api.post(`${BASE}/${grant.id}/review`, { summary: summary.trim() }, editor.requestConfig), success: "Review recorded.",
-      shows: (items) => items.find((g) => g.id === grant.id)?.review_status === "reviewed",
-      landed: async () => { await editor.recovery.complete(); onSent(); } });
+    await attempt({ key: grant.id, call: () => api.post(`${BASE}/${grant.id}/review`, { summary: summary.trim() }, editor.requestConfig),
+      success: "Review recorded.", settled: finish.current.settled, landed: finish.current.landed });
   };
   return (
     <div className="space-y-2 pt-1">
@@ -118,18 +131,33 @@ function EmergencyAccess({ userId }) {
   const [openForm, setOpenForm] = useState(0);
   const [unread, setUnread] = useState(false);
   const generation = useRef(0);
+  const finishing = useRef(new Map());
   const listRef = useRef(null);
 
-  // ``beforeShowing`` runs on the fresh list while it's still unseen: a form the list is about to remove is still here.
-  const load = useCallback(async (beforeShowing) => {
+  const watch = useCallback((key, finish) => {
+    finishing.current.set(key, finish);
+    return () => finishing.current.delete(key);
+  }, []);
+
+  // Every successful read settles what it can while the list is still unseen: the list can take a form away, and a form
+  // that's gone can't finish its draft. A write with no answer waits here, so a later "Try again" settles it too.
+  const load = useCallback(async () => {
     const current = ++generation.current;
     try {
       const r = await api.get(BASE);
       if (current !== generation.current) return;
       const items = r.data.items || [];
-      await beforeShowing?.(items);
+      let said = null;
+      for (const [key, finish] of [...finishing.current]) {
+        const message = finish.current.settled?.(items);
+        if (!message) continue;
+        finishing.current.delete(key);
+        said = message;
+        await finish.current.landed?.();
+      }
       if (current !== generation.current) return;
       setGrants(items); setProblem(null); setUnread(false);
+      if (said) { setNotice(said); listRef.current?.focus(); }
       window.dispatchEvent(new CustomEvent(GRANTS_EVENT, { detail: items }));
     } catch (error) {
       if (current !== generation.current) return;
@@ -141,33 +169,31 @@ function EmergencyAccess({ userId }) {
   useEffect(() => { load(); return () => { generation.current += 1; }; }, [load]);
 
   // The actions stay off until the list has been read, so an unconfirmed write is looked at before any retry. A draft is
-  // finished before the list is shown, because the list can take its form away, and a form that's gone can't finish it.
-  const attempt = async ({ call, success, stepUpNext, shows, landed }) => {
+  // finished before the list is read, for the same reason as above.
+  const attempt = async ({ key, call, success, stepUpNext, settled, landed }) => {
     if (checking || unread) return;
     setChecking(true); setNotice(null);
     let done = false;
-    let decides = false;
+    let refusal = null;
     try {
       await call();
       done = true;
       toast.success(success);
     } catch (error) {
-      decides = listDecides(error);
+      if (listDecides(error)) finishing.current.set(key, { current: { settled, landed } });
       if (unconfirmed(error)) setNotice(UNCONFIRMED);
       else if (stepUpNext && privilegedSessionCode(error) === "step_up_required") setNotice(stepUpNext);
+      else if (listDecides(error)) refusal = detailOf(error, "That didn't go through.");
       else toast.error(detailOf(error, "That didn't go through."));
     }
-    if (done) await landed?.();
-    await load(async (items) => {
-      if (!decides || !shows?.(items)) return;
-      done = true;
-      setNotice(SETTLED);
-      await landed?.();
-    });
+    if (done) { finishing.current.delete(key); await landed?.(); }
+    await load();
+    if (refusal && finishing.current.has(key)) toast.error(refusal);   // not settled by the list, so it stands
     if (done) listRef.current?.focus();   // the button pressed has gone
     setChecking(false);
   };
-  const close = (grant) => attempt({ call: () => api.post(`${BASE}/${grant.id}/close`, {}), success: "Emergency access is closed." });
+  const close = (grant) => attempt({ key: `close:${grant.id}`, call: () => api.post(`${BASE}/${grant.id}/close`, {}), success: "Emergency access is closed.",
+    settled: (items) => !ACTIVE.includes(items.find((g) => g.id === grant.id)?.status) && SETTLED });
   const busy = checking || unread;
 
   return (
@@ -216,11 +242,11 @@ function EmergencyAccess({ userId }) {
                         <button type="button" disabled={busy} onClick={() => close(grant)} aria-label={`Close access to ${place} opened ${when(grant.opened_at)}`} className="underline text-slate-800 disabled:opacity-50" data-testid={`emergency-close-${grant.id}`}>Close now</button>
                       )}
                       {reviewable && reviewing !== grant.id && (
-                        <button type="button" onClick={() => setReviewing(grant.id)} aria-label={`Review access to ${place} opened ${when(grant.opened_at)}`} className="underline text-slate-800" data-testid={`emergency-review-${grant.id}`}>Review</button>
+                        <button type="button" disabled={busy} onClick={() => setReviewing(grant.id)} aria-label={`Review access to ${place} opened ${when(grant.opened_at)}`} className="underline text-slate-800 disabled:opacity-50" data-testid={`emergency-review-${grant.id}`}>Review</button>
                       )}
                     </div>
                     {reviewable && reviewing === grant.id && (
-                      <ReviewGrant key={`${userId}:${grant.id}`} grant={grant} checking={busy} attempt={attempt} onSent={() => setReviewing(null)} />
+                      <ReviewGrant key={`${userId}:${grant.id}`} grant={grant} checking={busy} attempt={attempt} watch={watch} onSent={() => setReviewing(null)} />
                     )}
                   </li>
                 );

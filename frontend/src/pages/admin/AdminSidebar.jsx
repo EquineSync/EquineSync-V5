@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { NavLink, Link, useLocation } from "react-router-dom";
 import { ShieldAlert, Activity, ArrowLeftRight, BadgeCheck, BarChart3, Bell, Building2, CreditCard, Heart, KeyRound, LayoutDashboard, LifeBuoy, Menu, Plug, Receipt, ScrollText, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
 import { canSeeAdminSection, getPlatformRole } from "../../lib/permissions";
@@ -57,17 +57,20 @@ export const overdueReviews = (grants, now = new Date()) =>
 function useOverdueReviews(user) {
   const { pathname } = useLocation();
   const [overdue, setOverdue] = useState(0);
+  const reading = useRef(0);
   const allowed = canSeeAdminSection(user, "emergency_access");
   useEffect(() => {
     if (!allowed) return undefined;
-    let live = true;
-    api.get("/admin/break-glass/grants").then((r) => { if (live) setOverdue(overdueReviews(r.data.items)); })
-      .catch(() => { if (live) setOverdue(0); });   // switched off here, or not readable: nothing to show
-    return () => { live = false; };
+    const current = ++reading.current;
+    api.get("/admin/break-glass/grants").then((r) => { if (current === reading.current) setOverdue(overdueReviews(r.data.items)); })
+      .catch((error) => {   // switched off here means nothing to show; a failed read says nothing, so what's shown stays
+        if (current === reading.current && error?.response?.status === 404) setOverdue(0);
+      });
+    return () => { reading.current += 1; };
   }, [allowed, pathname]);
   useEffect(() => {
     if (!allowed) return undefined;
-    const read = (event) => setOverdue(overdueReviews(event.detail));
+    const read = (event) => { reading.current += 1; setOverdue(overdueReviews(event.detail)); };
     window.addEventListener(GRANTS_EVENT, read);
     return () => window.removeEventListener(GRANTS_EVENT, read);
   }, [allowed]);
