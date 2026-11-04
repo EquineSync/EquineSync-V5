@@ -132,7 +132,7 @@ test("no acknowledgment/read mutation or external control is offered on opening"
 test("bounded saved-reply pagination reaches original-context draft before offering fresh reply", async () => {
  const call = jest.fn(); getDrafts = config => { call(config.params); return Promise.resolve({ data: config.params.after ? { drafts: [{ draft_id: "old", subject_id: "root", record_id: "root", source_version: V }], has_more: false, next_after: null } : { drafts: [], has_more: true, next_after: "page-next" } }); };
  mockRestore = { form: { body: "Original pending", attachment_ids: [] }, pendingCreate: { request_id: "saved-request-1", state: "unknown" } };mount(); await screen.findByRole("button", { name: "Check original reply" });
- expect(call).toHaveBeenCalledWith({ adapter: "participant_reply", subject_id: "root", after: "page-next" }); expect(api.post).not.toHaveBeenCalled();
+ expect(call).toHaveBeenCalledWith({ adapter: "participant_reply", subject_id: "root", device_check: true, after: "page-next" }); expect(api.post).not.toHaveBeenCalled();
 });
 
 test("separate explicit actions use distinct UUIDs and preserve each original identity before POST", async () => {

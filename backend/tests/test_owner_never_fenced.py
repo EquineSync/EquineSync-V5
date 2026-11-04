@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
 from motor.motor_asyncio import AsyncIOMotorClient
 
+from core import horse_ledger_grants as hlg
 from core import horse_scope as scope
 
 BARN = "barn_never_fenced"
@@ -98,3 +101,40 @@ def test_the_lesson_horse_list_goes_through_the_same_rule(db):
 
 def test_someone_with_no_id_adds_nothing(db):
     assert "$and" not in scope.horse_read_filter({"role": "barn_manager", "barn_id": BARN})
+
+
+# ---- is_removed_custodian, the direct check ----
+
+@pytest.mark.parametrize("field,value", [("owner_id", "u1"), ("primary_owner_id", "u1"), ("owner_user_id", "u1"),
+                                         ("secondary_owner_ids", ["u1"]), ("owner_user_ids", ["u1"])])
+def test_the_direct_check_never_reaches_an_owner(field, value):
+    horse = {"id": "h1", "removed_custodian_user_ids": ["u1"], field: value}
+    assert hlg.is_removed_custodian({"id": "u1"}, horse) is False
+
+
+def test_the_direct_check_still_reaches_someone_who_owns_nothing():
+    horse = {"id": "h1", "owner_id": "u9", "removed_custodian_user_ids": ["u1"]}
+    assert hlg.is_removed_custodian({"id": "u1"}, horse) is True
+    assert hlg.is_removed_custodian({"id": "u2"}, horse) is False
+    assert hlg.is_removed_custodian({}, horse) is False
+
+
+def test_an_owner_left_on_the_list_may_still_grant_and_revoke():
+    owner = {"id": "u1", "role": "horse_owner"}
+    horse = {"id": "h1", "owner_id": "u1", "removed_custodian_user_ids": ["u1"]}
+    assert hlg.grantor_role(owner, horse, owner=True) == "owner"
+    assert hlg.may_revoke(owner, horse, {"granted_by_user_id": "someone"}, owner=True) is True
+
+
+def test_every_direct_read_of_the_list_is_on_the_owner_rule_or_an_audience_listed_here():
+    """A new refusal must use is_removed_custodian. These choose who to tell or assign, or keep the list itself."""
+    audiences = {"core/broadcast_audiences.py", "core/care_instruction_reviews.py", "core/care_lifecycle.py",
+                 "core/care_owner_requests.py", "core/care_rehab_limits.py", "core/horse_documents.py",
+                 "core/horse_ledger_grants.py", "core/horse_ownership_transfers.py", "core/horse_relationships.py",
+                 "core/horse_scope.py", "core/message_recipients.py", "routes/horse_ledger_grants.py"}
+    backend = Path(__file__).resolve().parents[1]
+    reads = re.compile(r"""(?:\.get\(|\[)\s*(?:["']removed_custodian_user_ids["']|(?:\w+\.)?REMOVED_FIELD)"""
+                       r"""|(?:["']removed_custodian_user_ids["']|(?:\w+\.)?REMOVED_FIELD)\s*:(?!\s*[01]\b)""")
+    found = {str(p.relative_to(backend)) for folder in ("core", "routes") for p in (backend / folder).rglob("*.py")
+             if reads.search(p.read_text())}
+    assert found - audiences == set()

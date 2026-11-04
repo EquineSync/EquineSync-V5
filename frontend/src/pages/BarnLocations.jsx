@@ -8,6 +8,9 @@ import { useAuth } from "../context/AuthContext";
 import { ADMIN_ROLES } from "../lib/permissions";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 
+// routes/backlog.py refuses an owner or guardian with this until the barn publishes: not a fault, so no error card.
+const NOT_SHARED = "Barn location sharing is not enabled";
+
 const toneFor = {
   occupied: "success",
   open: "info",
@@ -27,6 +30,7 @@ export default function BarnLocations() {
   const [board, setBoard] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [notShared, setNotShared] = useState(false);
 
   const [note, setNote] = useState("");
   const [baseVersion, setBaseVersion] = useState("");
@@ -44,9 +48,12 @@ export default function BarnLocations() {
     try {
       const r = await api.get("/barn-location-share", requestConfig);
       if (!current()) return;
+      setNotShared(false);
       setBoard(r.data);
     } catch (err) {
-      if (current()) setError(err?.response?.data?.detail || "Barn locations are not available.");
+      if (!current()) return;
+      setNotShared(err?.response?.status === 403 && err?.response?.data?.detail === NOT_SHARED);
+      setError(err?.response?.data?.detail || "Barn locations are not available.");
     } finally {
       if (current()) setLoading(false);
     }
@@ -112,9 +119,9 @@ export default function BarnLocations() {
         subtitle="Read-only stall list and pasture map for everyone approved to see where horses are located."
         action={
           <div className="flex items-center gap-3">
-            <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="barn-locations-copy">
+            {!notShared && <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="barn-locations-copy">
               <Copy className="w-4 h-4" /> Copy link
-            </button>
+            </button>}
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="barn-locations-refresh">
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
@@ -164,6 +171,12 @@ export default function BarnLocations() {
 
       {loading ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading barn locations...</div></Card>
+      ) : notShared ? (
+        <Empty>
+          <MapIcon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
+          <div className="font-display text-2xl text-equine-ivory mb-1" data-testid="barn-locations-not-shared">Your barn hasn't shared this yet</div>
+          <div className="text-[13px] text-equine-platinum/60">The location board shows here once your barn publishes it.</div>
+        </Empty>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">

@@ -215,7 +215,7 @@ def test_points_from_health_records_are_marked_and_nothing_changes(on):
 def test_removed_custodians_and_owner_user_id_only_are_refused_as_the_ledger_does(on):
     db, _, client = setup()
     db.horses.rows[0]["removed_custodian_user_ids"] = ["owner-a"]
-    assert client.get(ROOT + "/context?subject=h1").status_code == 404
+    assert client.get(ROOT + "/context?subject=h1").status_code == 200   # FD-27: the list never fences an owner
     db.horses.rows[0].pop("removed_custodian_user_ids")
     db.horses.rows[0]["owner_id"] = "someone-else"
     db.horses.rows[0]["owner_user_id"] = "owner-a"
