@@ -256,6 +256,22 @@ def test_an_under_13_invitee_keeps_the_link_too():
     _world(check)
 
 
+def test_the_invite_still_reaches_a_minor_with_no_deliverable_guardian():
+    """The one exception to "nothing reaches a minor alone" (lead ruling 3 Nov 2026, in docs/MINOR_MESSAGING_RULES.md;
+    on the founder's C47 sign-off list): the invite goes, with its link, and there is no one to tell."""
+    async def check(db):
+        sent = await _invite(db, "teen@example.com")
+        assert [m["to"] for m in sent] == ["teen@example.com"]
+        assert "accept-invite?token=" in sent[0]["variables"]["accept_url"]
+    _world(check, guardian=False)
+
+
+def test_the_rules_doc_names_the_invite_as_the_exception():
+    from pathlib import Path
+    rules = (Path(__file__).resolve().parents[2] / "docs" / "MINOR_MESSAGING_RULES.md").read_text(encoding="utf-8")
+    assert "The invite is the one exception" in rules
+
+
 @pytest.mark.parametrize("email", ["adult@example.com", "nobody@example.com"])
 def test_an_adult_or_an_address_with_no_account_is_invited_as_before(email):
     async def check(db):
