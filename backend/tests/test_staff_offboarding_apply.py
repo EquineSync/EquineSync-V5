@@ -196,6 +196,19 @@ def test_a_refused_move_stops_before_the_end_unless_confirmed(client, db, on, mo
     assert db.users.find_one({"id": "groom_a"})["barn_id"] != BARN
 
 
+def test_a_row_with_an_empty_barn_id_is_previewed_and_really_ended(client, db, on):
+    db.users.insert_one({"id": "far_a", "email": "far_a@example.test", "full_name": "far_a", "role": "groom",
+                         "barn_id": "elsewhere", "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": "am_far", "user_id": "far_a", "barn_id": "", "account_id": BARN,
+                                       "account_type": "facility", "source": "invite", "role": "groom",
+                                       "membership_status": "active"})
+    shown = preview(client, "far_a")
+    assert shown["person"]["membership_here"] == "second_barn" and shown["person"]["current"] is True
+    result = ok(apply(client, shown["preview_version"], who="far_a"))
+    assert result["outcome"] == "ended"
+    assert db.account_memberships.find_one({"id": "am_far"})["membership_status"] == "ended"
+
+
 def test_someone_who_is_not_staff_here_is_reported_not_ended(client, db, on):
     db.users.insert_one({"id": "far_a", "email": "far_a@example.test", "full_name": "far_a", "role": "groom",
                          "barn_id": "elsewhere", "email_verified": True, "account_status": "active", "role_status": "active"})
