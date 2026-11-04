@@ -319,7 +319,7 @@ function App() {
               path="/owner/horses/:horseId"
               element={
                 <Protected>
-                  {permit(<OwnerCareLedger />, ["horse_owner", "admin", "barn_manager"])}
+                  {permit(<OwnerCareLedger />, ["horse_owner", "rider", "admin", "barn_manager"])}
                 </Protected>
               }
             />
