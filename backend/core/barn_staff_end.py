@@ -128,6 +128,8 @@ async def _end_grants_here(db, uid: str, barn_id: str, actor: Dict[str, Any], no
         {"barn_id": barn_id, "status": "active", "$or": [{"from_user_id": uid}, {"to_user_id": uid}]},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": actor.get("id"),
                   "revoked_by_name": who, "revoke_reason": ENDED_REASON}})
+    from core.care_review_delegation import end_for
+    await end_for(db, uid, barn_id=barn_id)
     count = lambda r: int(getattr(r, "modified_count", 0) or 0)  # noqa: E731
     return {"staff_grants": count(privileges), "billing_program_grants": count(billing),
             "delegations": count(delegations)}
@@ -158,7 +160,7 @@ async def _unfinished(db, person: Dict[str, Any], barn_id: str) -> bool:
     """After a home move: whether any step is still to do (the mirror row still
     in the barn, a staff row, or an open grant there). Refresh tokens are not a
     sign: after the move the person signs in again, and that session is theirs."""
-    from core import barn_grants, delegation, trainer_billing_authority as billing_authority
+    from core import barn_grants, care_review_delegation, delegation, trainer_billing_authority as billing_authority
     uid = person["id"]
     if await db.account_memberships.find_one({"user_id": uid, "source": SOURCE_USERS_MIRROR, "barn_id": barn_id,
                                              "membership_status": MEMBERSHIP_STATUS_ACTIVE}, {"_id": 1}):
@@ -170,6 +172,7 @@ async def _unfinished(db, person: Dict[str, Any], barn_id: str) -> bool:
                                   "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid, "kind": barn_grants.LESSON_COVER}]}),
         (billing_authority.GRANTS, {"status": "active", "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid}]}),
         (delegation.COLLECTION, {"status": "active", "$or": [{"from_user_id": uid}, {"to_user_id": uid}]}),
+        (care_review_delegation.COLLECTION, {"delegated": True, "$or": [{"delegate_user_id": uid}, {"set_by_user_id": uid}]}),
     )
     for collection, query in checks:
         if await db[collection].find_one({"barn_id": barn_id, **query}, {"_id": 1}):
