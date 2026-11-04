@@ -119,6 +119,17 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
         assert text not in barn_owner
 
 
+def test_a_barn_manager_can_reach_the_documents_the_backend_lets_them_manage():
+    # FF-30-R012: the route and DOCUMENT_MANAGER_ROLES admit a manager, and only the menu was missing. A barn owner is out
+    # on purpose: the backend refuses them, and the test above keeps the link off their menu.
+    src = _read(ROLE_NAV)
+    assert 'item("/forms-signatures", "Documents", "documents")' in _section(src, "MANAGER_NAVIGATION")
+    backend = (ROOT / "backend" / "routes" / "document_signatures.py").read_text(encoding="utf-8")
+    assert 'DOCUMENT_MANAGER_ROLES = {"admin", "barn_manager"}' in backend
+    assert '<Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.communication)} />' in _read(FRONTEND / "App.js")
+    assert "communication: STAFF_ROLES" in _read(FRONTEND / "lib" / "permissions.js")
+
+
 def test_trainer_navigation_avoids_admin_only_routes():
     src = _read(ROLE_NAV)
     trainer = _section(src, "TRAINER_NAVIGATION")
