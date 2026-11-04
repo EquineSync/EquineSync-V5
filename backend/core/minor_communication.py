@@ -900,9 +900,10 @@ async def notice_addresses(db: Any, *, user_id: Any, address: Optional[str], tem
     """Where a notice sent straight to an account holder's address goes (C47 design row 17). With C47 off, or for
     anyone the recipient rules do not list, it is the caller's address, unchanged. With it on, a minor's goes through
     ``resolve_delivery_recipients``: their guardians are copied or reached instead, and with none deliverable it is
-    held. Returns ``{"deliveries": [{"address", "as"}], "held": reason or None}`` for ``send_notice``."""
+    held. Returns ``{"deliveries": [{"address", "as", "user_id"}], "held": reason or None}`` for ``send_notice``."""
     from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
-    unchanged = {"deliveries": [{"address": address, "as": AS_RECIPIENT}] if address else [], "held": None}
+    unchanged = {"deliveries": [{"address": address, "as": AS_RECIPIENT, "user_id": str(user_id or "")}] if address else [],
+                 "held": None}
     uid = str(user_id or "").strip()
     if not uid or not in_effect():
         return unchanged
@@ -910,7 +911,7 @@ async def notice_addresses(db: Any, *, user_id: Any, address: Optional[str], tem
     if not resolved:
         return unchanged
     resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source, template=template)
-    deliveries = [{"address": d["address"], "as": d["as"]} for d in resolution["deliveries"]]
+    deliveries = [{"address": d["address"], "as": d["as"], "user_id": d["user_id"]} for d in resolution["deliveries"]]
     if deliveries:
         return {"deliveries": deliveries, "held": None}
     if (template in ACCOUNT_AND_BILLING_TEMPLATES and resolved[0].get("minor_status") == MINOR_STATUS_UNKNOWN
@@ -922,31 +923,35 @@ async def notice_addresses(db: Any, *, user_id: Any, address: Optional[str], tem
 
 
 async def send_notice(routed: Dict[str, Any], send: Any, *, accepted: Any, already: Iterable[str] = ()) -> Dict[str, Any]:
-    """Send a ``notice_addresses`` result, one state per address. Guardians go first, and a minor's own copy never
-    goes after a guardian's failed: nothing reaches a minor alone. ``already`` are addresses an earlier attempt
-    reached, skipped so a retry adds nothing. ``result`` is the first failure, else the last acceptance."""
-    done, sent, failed = set(already), [], []
-    blocked, first_failure, last_ok = False, None, None
+    """Send a ``notice_addresses`` result, one state per person. Guardians go first, and a minor's own copy never goes
+    after a guardian's failed: nothing reaches a minor alone. ``already`` are user ids an earlier attempt reached,
+    skipped so a retry adds nothing; ``reached`` is that list for the caller to keep (user ids, never addresses).
+    ``result`` is the first failure, else the last acceptance; ``failed`` says whether anything failed, whatever a
+    mailer returned."""
+    done, reached = set(already), []
+    failed, blocked, attempted = [], False, 0
+    first_failure, last_ok = None, None
     for delivery in sorted(routed["deliveries"], key=lambda d: d["as"] == AS_RECIPIENT):
-        address = delivery["address"]
-        if address in done:
+        if delivery.get("user_id") and delivery["user_id"] in done:
             continue
         if delivery["as"] == AS_RECIPIENT and failed:
             blocked = True
             continue
+        attempted += 1
         try:
-            result = await send(address)
-        except Exception as exc:  # noqa: BLE001 - one state per address: the caller decides what a failure means
+            result = await send(delivery["address"])
+        except Exception as exc:  # noqa: BLE001 - one state per person: the caller decides what a failure means
             logger.exception("notice send failed")
             result = {"status": "error", "error": str(exc), "raised": True}
         if accepted(result):
-            sent.append(address)
+            reached.append(delivery.get("user_id"))
             last_ok = result
         else:
-            failed.append(address)
-            first_failure = first_failure if first_failure is not None else result
-    return {"sent": sent, "failed": failed, "blocked": blocked,
-            "result": first_failure if first_failure is not None else last_ok}
+            if not failed:
+                first_failure = result
+            failed.append(delivery.get("user_id"))
+    return {"reached": [uid for uid in reached if uid], "failed": bool(failed), "blocked": blocked, "attempted": attempted,
+            "result": first_failure if failed else last_ok}
 
 
 async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send: Any, source: Dict[str, Any]) -> int:

@@ -13,6 +13,7 @@ Phase-F extraction. Routes depend on:
 from __future__ import annotations
 
 from datetime import datetime, timezone, timedelta
+import logging
 import os
 from typing import Any, Dict, List, Optional
 
@@ -20,6 +21,8 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from core.tenancy import resolve_barn_id
+
+logger = logging.getLogger(__name__)
 
 
 class SendNudgesBody(BaseModel):
@@ -207,6 +210,7 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 routed = await notice_addresses(db, user_id=c.get("user_id"), address=c["email"], template="onboarding_nudge",
                                                 source={"kind": "onboarding_nudge", "id": str(c.get("user_id"))})
             except Exception:  # noqa: BLE001 - this person only: the rest of the pass goes on
+                logger.exception("nudge recipient resolution failed")
                 errors += 1
                 detail.append({"email": c["email"], "result": "error", "error": "recipient_resolution_failed"})
                 continue
@@ -234,7 +238,7 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 )
             outcome = await send_notice(routed, to_address, accepted=lambda r: (r or {}).get("status") in ("sent", "sandbox", "dev_logged"))
             mail = outcome["result"] or {}
-            sent_ok = bool(outcome["sent"])   # whoever was reached is not nudged again tomorrow
+            sent_ok = bool(outcome["reached"])   # the cooldown runs from anyone being reached
             if mail.get("status") == "sent":
                 sent += 1
                 detail.append({"email": c["email"], "result": "sent"})

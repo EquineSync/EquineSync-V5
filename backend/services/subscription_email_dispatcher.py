@@ -267,9 +267,10 @@ async def _send_one_event(
             )
         outcome = await send_notice(routed, to_address, already=(log_row or {}).get("emailed_to") or (),
                                     accepted=lambda r: isinstance(r, dict) and r.get("status") in SUCCESS_MAILER_STATUSES)
-        if outcome["sent"]:   # a retry reaches only who this attempt did not
-            await db.subscription_email_log.update_one(log_filter, {"$addToSet": {"emailed_to": {"$each": outcome["sent"]}}})
-        result = outcome["result"] or {"status": "sent"}
+        if routed["deliveries"][1:] and outcome["reached"]:   # a retry reaches only who this attempt did not (user ids)
+            await db.subscription_email_log.update_one(log_filter, {"$addToSet": {"emailed_to": {"$each": outcome["reached"]}}})
+        # Nothing attempted means everyone was reached on an earlier attempt.
+        result = {"status": "sent"} if not outcome["attempted"] else outcome["result"]
         # mailer.send contract documented at top of file. Live success
         # ("sent"), dev-mode ("dev_logged"), and sandbox-rejected ("sandbox")
         # all count as delivered — matches how invites/auth treat them.

@@ -379,6 +379,50 @@ def test_a_raised_kyc_send_is_still_failed(monkeypatch):
     _world(check)
 
 
+class _Silent:
+    """A mailer that returns nothing: never an acceptance."""
+
+    def __init__(self):
+        self.to = []
+
+    async def send(self, **kwargs):
+        self.to.append(kwargs["to"])
+
+
+async def _silent_subscription(db):
+    from services import subscription_email_dispatcher as sed
+    sub = {"stripe_subscription_id": "sub-1", "owner_user_id": "teen", "pending_emails": ["payment_failed"], "plan_code": "individual_owner"}
+    await db.subscriptions.insert_one(dict(sub))
+    mail, stats = _Silent(), {"sent": 0, "failed": 0, "permanent_failures": 0}
+    await sed._send_one_event(db, {"send": mail.send}, sub, "payment_failed", "http://t", datetime.now(timezone.utc), stats)
+    return mail, stats
+
+
+@pytest.mark.parametrize("c47", [True, False])
+def test_a_mailer_that_returns_nothing_is_a_failure_not_a_success(c47):
+    async def check(db):
+        mail, stats = await _silent_subscription(db)
+        assert stats["sent"] == 0 and stats["failed"] == 1
+        assert mail.to == (["mom@example.com"] if c47 else ["teen@example.com"])      # the minor's own copy stopped
+        assert (await db.subscriptions.find_one({"stripe_subscription_id": "sub-1"}))["pending_emails"] == ["payment_failed"]
+    _world(check, c47=c47)
+
+
+def test_the_billing_log_keeps_user_ids_and_only_when_there_are_several_recipients():
+    async def check(db):
+        await _subscription(db, fails={"teen@example.com"})
+        row = await db.subscription_email_log.find_one({"subscription_id": "sub-1"})
+        assert row["emailed_to"] == ["mom"] and "@" not in str(row["emailed_to"])
+    _world(check)
+
+
+def test_a_single_recipient_send_stores_nothing_new():
+    async def check(db):
+        await _subscription(db, owner="adult")
+        assert "emailed_to" not in await db.subscription_email_log.find_one({"subscription_id": "sub-1"})
+    _world(check)
+
+
 # ---------------------------------------------------------------- founder C77 (lead, 3 Nov): billing mail, no age on file
 
 async def _rider_no_age(db, role="rider"):
@@ -502,7 +546,7 @@ def test_a_nudge_never_reaches_a_minor_alone_when_their_guardians_copy_fails():
     _world(check)
 
 
-def test_a_nudge_reaching_only_the_guardian_is_not_sent_again_tomorrow():
+def test_a_nudge_reaching_only_the_guardian_starts_the_cooldown():
     async def check(db):
         out, _sent = await _nudge(db, fails={"teen@example.com"})
         assert out["errors"] == 1

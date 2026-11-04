@@ -425,7 +425,7 @@ async def _email(db, user_row: Dict[str, Any], *, event_type: str, subject: str,
         if log["status"] == "sent" and (result or {}).get("id"):
             log["provider_message_id"] = result["id"]
         if routed["deliveries"][1:]:   # more than one address: what the single status above does not say
-            log.update({"copies_sent": len(outcome["sent"]), "own_copy_blocked": outcome["blocked"]})
+            log.update({"copies_sent": len(outcome["reached"]), "own_copy_blocked": outcome["blocked"]})
     except Exception:
         logger.exception("provider kyc email failed for user=%s", user_row.get("id"))
         log["status"] = "failed"
