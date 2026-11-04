@@ -82,6 +82,18 @@ async def _asker(db, user, rider_id: Any) -> Dict[str, Any]:
     return rider
 
 
+async def riders_they_may_ask_for(db, user, rider_ids: List[str]) -> List[str]:
+    """Which of these riders this person may ask for, by the rule a request meets, so nothing is offered only to be refused."""
+    allowed = []
+    for rider_id in rider_ids:
+        try:
+            await _asker(db, user, rider_id)
+        except HTTPException:
+            continue
+        allowed.append(rider_id)
+    return allowed
+
+
 def _instant(value: Any, zone) -> Optional[datetime]:
     from core.lesson_openings import _instant as instant
     return instant(value, zone)

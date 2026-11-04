@@ -17,6 +17,7 @@ const CATEGORY_META = {
   turnout_in:  { label: "Bring-in",   icon: Trees           },
   stall_clean: { label: "Stall",      icon: BedDouble       },
   custom:      { label: "Task",       icon: Circle          },
+  identity:    { label: "Identity",   icon: Sparkles        },   // identity, passport and lifecycle events (FF-06-R003)
 };
 
 const OUTCOME_PHRASING = {
@@ -50,6 +51,7 @@ const phrase = (ev) => {
   const cat = CATEGORY_META[ev.category];
   if (!cat) return ev.payload_snapshot?.title || "Care update";
   const snap = ev.payload_snapshot || {};
+  if (ev.category === "identity") return snap.title || cat.label;   // the server words these in full
   const title = snap.title || cat.label;
   const byEvent = EVENT_PHRASING[ev.event_type];
   if (byEvent) return `${title} ${byEvent(snap)}`;
@@ -75,6 +77,10 @@ const detailsFor = (ev) => {
 // FF-06-R003: when the care happened (the server's happened_at; older responses carry occurred_at only).
 const happened = (ev) => {
   if (ev.time_known === false) return null;   // the server could not read it: never guessed from occurred_at here
+  if (ev.asserted_date) {   // a day with no clock time stays that day wherever it is read
+    const [y, m, d] = ev.asserted_date.split("-").map(Number);
+    return new Date(y, m - 1, d, 12);
+  }
   const value = ev.time_known === undefined ? ev.occurred_at : ev.happened_at;
   if (typeof value !== "string" || !value) return null;   // new Date(null) would be 1970, never a real time
   const t = new Date(value);
@@ -98,6 +104,9 @@ const groupByDay = (items) => {
 
 const UNDER_REVIEW = "An older note the barn is reviewing";
 
+// A date input reports a partly typed year (0002-10-03) as a real date; nothing is read until the year is whole.
+const wholeDate = (value) => !value || value >= "1900";
+
 /**
  * Owner-visible timeline. For the owner view the backend returns every task
  * category and event (founder, 31 Oct 2026), holding notes and custom titles on
@@ -115,52 +124,76 @@ function ScopedTimeline({horseId,limit,ownerView}) {
   const [items, setItems] = useState(null);
   const [failed,setFailed] = useState(false);
   const [offered,setOffered] = useState(false);
+  const [more,setMore] = useState(false);
   const [showNotes,setShowNotes] = useState(false);
+  // FF-06-R003 (founder C82): inclusive dates, read by the server in the barn's time zone.
+  const [from,setFrom] = useState("");
+  const [to,setTo] = useState("");
   const epoch = useRef(0);
   const keep = useRef(false);  // a Show-notes tap keeps the list (and the button's focus) while it reloads
   const read = useCareRead(()=>{setItems(null);setFailed(true);},horseId);
   const refresh = useCallback(async()=>{
-    const attempt=++epoch.current;if(!keep.current)setItems(null);keep.current=false;setFailed(false);
-    if(!horseId){setItems([]);return;}
+    if(!wholeDate(from)||!wholeDate(to)){setItems(shown=>shown??[]);return;}   // this may have stopped a read in flight
+    const attempt=++epoch.current;if(!keep.current)setItems(null);keep.current=false;setFailed(false);setMore(false);
+    if(!horseId||(from&&to&&from>to)){setItems([]);return;}
     try {
-      const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}${showNotes?"&notes=1":""}`);
+      const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}${showNotes?"&notes=1":""}${from?`&from=${from}`:""}${to?`&to=${to}`:""}`);
       // A row whose time is not recorded is shown as such (FF-06-R003); only a malformed row fails the read.
       if(!Array.isArray(data?.items)||data.items.some(row=>!row||typeof row.id!=="string"||!row.id||(row.time_known!==false&&!happened(row))))throw new Error("Recent care could not be confirmed");
-      if(attempt===epoch.current){setItems(data.items);setOffered(data.notes_available===true);}
+      if(attempt===epoch.current){setItems(data.items);setOffered(data.notes_available===true);setMore(data.more===true);}
     } catch {if(attempt===epoch.current){setItems(null);setFailed(true);}}
-  },[horseId,limit,ownerView,read,showNotes]);
+  },[horseId,limit,ownerView,read,showNotes,from,to]);
   useEffect(() => {
     refresh();
     return ()=>{epoch.current+=1;};
   }, [refresh]);
 
   const toggleNotes = () => { keep.current = true; setShowNotes(v=>!v); };
-  if(failed)return <div className="py-6 space-y-3"><p role="alert">Recent care activity is unavailable in this account or facility.</p><button type="button" className="btn-secondary" onClick={refresh}>Refresh recent care</button>
+  const filtered = Boolean(from || to);
+  const crossed = Boolean(from && to && from > to);
+  // Always on view and never remounted, so a date can be typed digit by digit, and one that found nothing changed.
+  const dateFilter = (
+    <div className="flex flex-wrap items-end gap-3 mb-4 text-[12px]" data-testid="timeline-date-filter">
+      <label className="flex flex-col">
+        <span>From</span>
+        <input type="date" value={from} max={to || undefined} onChange={(e)=>setFrom(e.target.value)} className="border rounded px-2 py-1" data-testid="timeline-from" />
+      </label>
+      <label className="flex flex-col">
+        <span>To</span>
+        <input type="date" value={to} min={from || undefined} onChange={(e)=>setTo(e.target.value)} className="border rounded px-2 py-1" data-testid="timeline-to" />
+      </label>
+      {filtered && <button type="button" className="underline" onClick={()=>{setFrom("");setTo("");}} data-testid="timeline-clear-dates">Clear dates</button>}
+      <span className="text-equine-inkMuted">Dates follow the barn's clock.</span>
+    </div>
+  );
+  let body;
+  if(failed)body = <div className="py-6 space-y-3"><p role="alert">Recent care activity is unavailable in this account or facility.</p><button type="button" className="btn-secondary" onClick={refresh}>Refresh recent care</button>
     {showNotes && <button type="button" className="btn-secondary ml-2" onClick={()=>setShowNotes(false)} data-testid="timeline-hide-notes-after-failure">Hide notes</button>}</div>;
-
-  if (items === null) {
-    return (
-      <div className="py-10 text-center text-equine-inkSoft text-[13px]">
-        Gathering recent care…
+  else if (items === null) body = (
+    <div className="py-10 text-center text-equine-inkSoft text-[13px]">
+      Gathering recent care…
+    </div>
+  );
+  else if (!items.length) body = (
+    <div className="py-10 text-center">
+      <Sparkles className="w-6 h-6 text-equine-lavender mx-auto mb-2" />
+      <div className="text-[13.5px] text-equine-ink">{crossed ? "The From date is after the To date." : filtered ? "Nothing recorded between these dates." : "No recent care activity returned."}</div>
+      <div className="text-[12px] text-equine-inkMuted mt-1">
+        {filtered ? "Change or clear the dates to see more." : "Recorded care milestones will appear here when available."}
       </div>
-    );
-  }
-  if (!items.length) {
-    return (
-      <div className="py-10 text-center">
-        <Sparkles className="w-6 h-6 text-equine-lavender mx-auto mb-2" />
-        <div className="text-[13.5px] text-equine-ink">No recent care activity returned.</div>
-        <div className="text-[12px] text-equine-inkMuted mt-1">
-          Recorded care milestones will appear here when available.
-        </div>
-      </div>
-    );
-  }
+    </div>
+  );
+  else body = <TimelineDays items={items} offered={offered} showNotes={showNotes} toggleNotes={toggleNotes} more={more} />;
 
+  return <div>{dateFilter}{body}</div>;
+}
+
+function TimelineDays({items,offered,showNotes,toggleNotes,more}) {
   const days = groupByDay(items);
 
   return (
     <div data-testid="curated-timeline" className="space-y-7">
+      {more && <p className="text-[12px] text-equine-inkMuted" data-testid="timeline-more">Showing the latest {items.length} in these dates. Narrow the dates to see earlier ones.</p>}
       {(offered || showNotes) && <div className="flex justify-end">
         <button type="button" className="btn-secondary" aria-pressed={showNotes} onClick={toggleNotes}
                 data-testid="timeline-show-notes">{showNotes ? "Hide notes" : "Show notes"}</button>
@@ -189,7 +222,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
                       <div className="flex-1 min-w-0">
                         <div className="text-[13.5px] text-equine-ink font-medium">{phrase(ev)}</div>
                         <div className="text-[11.5px] text-equine-inkMuted mt-0.5 flex items-center gap-2 flex-wrap">
-                          {happened(ev) && <span>{fmtTime((ev.happened_at || ev.occurred_at))}</span>}
+                          {happened(ev) && !ev.asserted_date && <span>{fmtTime((ev.happened_at || ev.occurred_at))}</span>}
                           {detailsFor(ev).map((line, i) => (
                             <React.Fragment key={i}>
                               <span className="text-equine-inkSoft">·</span>
