@@ -31,7 +31,10 @@ function TimingFields({ value, onChange }) {
   );
 }
 
-export function PlanVisitForm({ horses, category: firstCategory, busy, saving, onPlan, onClose }) {
+export const FormNotice = ({ children }) => (children
+  ? <p className="text-sm text-equine-clay break-words" role="status" data-testid="provider-visits-notice">{children}</p> : null);
+
+export function PlanVisitForm({ horses, category: firstCategory, busy, saving, notice, onPlan, onClose }) {
   const [chosen, setChosen] = useState(() => (horses.length === 1 ? [horses[0].id] : []));
   const [category, setCategory] = useState(firstCategory);
   const [service, setService] = useState("");
@@ -40,13 +43,15 @@ export function PlanVisitForm({ horses, category: firstCategory, busy, saving, o
   // never the old one returned.
   const attempt = useRef(null);
   const toggle = (id) => setChosen((before) => (before.includes(id) ? before.filter((one) => one !== id) : [...before, id]));
-  const barns = new Set(horses.filter((horse) => chosen.includes(horse.id)).map((horse) => horse.barn_id));
-  const ready = chosen.length > 0 && barns.size === 1 && service.trim() && timingComplete(timing);
+  // A reload can take a horse off the list, and a horse that isn't shown can't be unticked, so it is never sent.
+  const picked = horses.filter((horse) => chosen.includes(horse.id));
+  const barns = new Set(picked.map((horse) => horse.barn_id));
+  const ready = picked.length > 0 && barns.size === 1 && service.trim() && timingComplete(timing);
 
   const submit = async (event) => {
     event.preventDefault();
     if (!ready) return;
-    const body = { horse_ids: chosen, category, service: service.trim(), timing: timingBody(timing) };
+    const body = { horse_ids: picked.map((horse) => horse.id), category, service: service.trim(), timing: timingBody(timing) };
     const key = JSON.stringify(body);
     if (attempt.current?.key !== key) attempt.current = { key, id: newOperationId() };
     if (await onPlan({ ...body, operation_id: attempt.current.id })) onClose();
@@ -75,6 +80,7 @@ export function PlanVisitForm({ horses, category: firstCategory, busy, saving, o
         <input className={FIELD} maxLength={200} value={service} onChange={(event) => setService(event.target.value)} data-testid="plan-visit-service" />
       </label>
       <TimingFields value={timing} onChange={setTiming} />
+      <FormNotice>{notice}</FormNotice>
       <div className="flex gap-2 flex-wrap">
         <button type="submit" className="btn-secondary" disabled={busy || !ready} data-testid="plan-visit-save">{saving ? "Saving..." : "Plan the visit"}</button>
         <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>Close</button>

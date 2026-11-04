@@ -6,7 +6,7 @@ import { api, fmtDateTime } from "../lib/api";
 import { CATEGORY_LABEL, timingHasPassed, timingLabel } from "../lib/providerVisits";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
-import { CancelVisitForm, FIELD, PlanVisitForm, RescheduleForm } from "./ProviderVisitForms";
+import { CancelVisitForm, FIELD, FormNotice, PlanVisitForm, RescheduleForm } from "./ProviderVisitForms";
 
 // FF-26-R002, R003: a provider's visits and the requests clients have sent them. The two notice paths
 // (/service-provider/visits and /service-provider/visit-requests) both open this page. Each list has its
@@ -67,7 +67,7 @@ const whyNoAccept = (row, names, namesKnown) => {
   return null;
 };
 
-function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, onAccept, onDecline }) {
+function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, notice, onAccept, onDecline }) {
   const [deciding, setDeciding] = useState(false);
   const [reason, setReason] = useState("");
   const [tone, label] = REQUEST_STATUS[row.status] || ["neutral", row.status];
@@ -90,6 +90,7 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
       {row.note && <p className="text-[13px] text-equine-ink mt-2 whitespace-pre-wrap break-words">{row.note}</p>}
       {row.decision_reason && <p className="text-[12.5px] text-equine-inkMuted mt-2 break-words">Your reason: {row.decision_reason}</p>}
       {open && blocked && <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`visit-request-blocked-${row.id}`}>{blocked}</p>}
+      {notice && <div className="mt-2"><FormNotice>{notice}</FormNotice></div>}
       {open && !deciding && (
         <div className="flex gap-2 flex-wrap mt-3">
           {canPlan && !blocked && (
@@ -117,13 +118,14 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
   );
 }
 
-function VisitRow({ visit, names, namesKnown, busy, saving, onReschedule, onCancel }) {
-  const [changing, setChanging] = useState(null);
+function VisitRow({ visit, names, namesKnown, busy, saving, notice, onReschedule, onCancel }) {
+  const [opened, setOpened] = useState(null);
   const [tone, label] = VISIT_STATE[visit.state] || ["neutral", visit.state];
   const earlier = (visit.timing_history || []).slice(-1)[0];
   // As the server decides: results lock a visit. Moving it needs every horse's grant; cancelling it needs none.
   const open = visit.status === "planned" && !(visit.results || []).length;
   const canMove = open && !(namesKnown && (visit.horse_ids || []).some((id) => !names[id]));
+  const changing = opened === "time" && !canMove ? null : opened;   // access lost while the form was open
   return (
     <li className="border-t border-equine-graphite/40 pt-4 first:border-t-0 first:pt-0" data-testid={`provider-visit-${visit.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -139,14 +141,17 @@ function VisitRow({ visit, names, namesKnown, busy, saving, onReschedule, onCanc
       {earlier && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Was {timingLabel(earlier.timing)}{earlier.reason ? `: ${earlier.reason}` : ""}</div>}
       {visit.cancel_reason && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Your reason: {visit.cancel_reason}</div>}
       {progress(visit) && <div className="text-[12.5px] text-equine-inkMuted mt-1">{progress(visit)}</div>}
+      {notice && <div className="mt-2"><FormNotice>{notice}</FormNotice></div>}
       {open && !changing && (
         <div className="flex gap-2 flex-wrap mt-3">
-          {canMove && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setChanging("time")} data-testid={`visit-reschedule-${visit.id}`}>Change the time</button>}
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => setChanging("cancel")} data-testid={`visit-cancel-${visit.id}`}>Cancel the visit</button>
+          {canMove && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpened("time")} data-testid={`visit-reschedule-${visit.id}`}>Change the time</button>}
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpened("cancel")} data-testid={`visit-cancel-${visit.id}`}>Cancel the visit</button>
         </div>
       )}
-      {open && changing === "time" && <RescheduleForm visit={visit} busy={busy} saving={saving} onSave={(body) => onReschedule(visit, body)} onClose={() => setChanging(null)} />}
-      {open && changing === "cancel" && <CancelVisitForm visit={visit} busy={busy} saving={saving} onCancel={(body) => onCancel(visit, body)} onClose={() => setChanging(null)} />}
+      {/* Keyed by revision: if the visit changes under an open form, the form starts again from what is true now,
+          so a change only ever applies to the visit it was opened on. */}
+      {open && changing === "time" && <RescheduleForm key={visit.revision} visit={visit} busy={busy} saving={saving} onSave={(body) => onReschedule(visit, body)} onClose={() => setOpened(null)} />}
+      {open && changing === "cancel" && <CancelVisitForm key={visit.revision} visit={visit} busy={busy} saving={saving} onCancel={(body) => onCancel(visit, body)} onClose={() => setOpened(null)} />}
     </li>
   );
 }
@@ -207,7 +212,7 @@ export default function ProviderVisits() {
       return true;
     } catch (error) {
       if (!current()) return false;
-      setNotice(refusal(error, "That could not be saved. Try again."));
+      setNotice({ id: row.id, text: refusal(error, "That could not be saved. Try again.") });
       // The server refused what the page offered, so what the page knows is out of date.
       if ([403, 404, 409].includes(error?.response?.status)) await load();
       return false;
@@ -244,14 +249,13 @@ export default function ProviderVisits() {
         </Card>
       )}
       {offOrEmpty && !failed && <Card hover={false} data-testid="provider-visits-off"><p className="text-sm text-equine-ink">Visits and requests aren't available on your account yet.</p></Card>}
-      {notice && <p className="mb-4 text-sm text-equine-clay break-words" role="status" data-testid="provider-visits-notice">{notice}</p>}
       {requests !== null && (
         <Card hover={false} className="mb-6" data-testid="provider-visit-requests">
           <h2 className="font-display text-2xl text-equine-ink mb-3">Requests</h2>
           {ordered.length === 0 && <p className="text-sm text-equine-inkMuted">No requests from clients yet.</p>}
           <ul className="space-y-4">
             {ordered.map((row) => (
-              <RequestRow key={row.id} row={row} names={names} namesKnown={namesKnown} canPlan={visits !== null} explained={Boolean(locked)} busy={acting !== null} saving={acting === row.id} onAccept={accept} onDecline={decline} />
+              <RequestRow key={row.id} row={row} names={names} namesKnown={namesKnown} canPlan={visits !== null} explained={Boolean(locked)} busy={acting !== null} saving={acting === row.id} notice={notice?.id === row.id ? notice.text : null} onAccept={accept} onDecline={decline} />
             ))}
           </ul>
         </Card>
@@ -263,11 +267,11 @@ export default function ProviderVisits() {
             <h2 className="font-display text-2xl text-equine-ink">Your visits</h2>
             {!planning && horses.length > 0 && <button type="button" className="btn-secondary" onClick={() => setPlanning(true)} data-testid="plan-visit-open">Plan a visit</button>}
           </div>
-          {planning && <PlanVisitForm horses={horses} category={OWN_CATEGORY[user?.role] || "other"} busy={acting !== null} saving={acting === "new-visit"} onPlan={planVisit} onClose={() => setPlanning(false)} />}
+          {planning && <PlanVisitForm horses={horses} category={OWN_CATEGORY[user?.role] || "other"} busy={acting !== null} saving={acting === "new-visit"} notice={notice?.id === "new-visit" ? notice.text : null} onPlan={planVisit} onClose={() => setPlanning(false)} />}
           {visits.length === 0 && <p className="text-sm text-equine-inkMuted">No visits yet. Plan one, or accept a request.</p>}
           <ul className="space-y-4">
             {visits.map((visit) => (
-              <VisitRow key={visit.id} visit={visit} names={names} namesKnown={namesKnown} busy={acting !== null} saving={acting === visit.id} onReschedule={reschedule} onCancel={cancelVisit} />
+              <VisitRow key={visit.id} visit={visit} names={names} namesKnown={namesKnown} busy={acting !== null} saving={acting === visit.id} notice={notice?.id === visit.id ? notice.text : null} onReschedule={reschedule} onCancel={cancelVisit} />
             ))}
           </ul>
         </Card>

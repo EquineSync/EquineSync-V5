@@ -6,8 +6,8 @@ test("a day-only visit reads as that calendar day wherever the reader is", () =>
 });
 
 test("an exact time and a window read as times", () => {
-  expect(timingLabel({ mode: "exact", at: "2026-11-10T15:00:00+00:00" })).toMatch(/^Nov 10, /);
-  expect(timingLabel({ mode: "window", window_start: "2026-11-10T15:00:00+00:00", window_end: "2026-11-10T19:00:00+00:00" })).toMatch(/^Nov 10, .* to Nov 10, /);
+  expect(timingLabel({ mode: "exact", at: "2026-11-10T15:00:00+00:00" })).toMatch(/^Nov \d+, \d+:\d\d [AP]M$/);
+  expect(timingLabel({ mode: "window", window_start: "2026-11-10T15:00:00+00:00", window_end: "2026-11-10T19:00:00+00:00" })).toMatch(/^Nov \d+, .* to Nov \d+, /);
 });
 
 test("no timing, or a day that can't be read, never breaks the page", () => {
@@ -31,6 +31,10 @@ test("a stored time comes back to the form and goes out again unchanged", () => 
   for (const timing of [{ mode: "day", day: "2026-11-10" }, { mode: "exact", at: "2026-11-10T15:30:00.000Z" }, { mode: "window", window_start: "2026-11-10T15:00:00.000Z", window_end: "2026-11-10T19:00:00.000Z" }]) {
     expect(timingBody(timingForm(timing))).toEqual(timing);
   }
+  // Just after the clocks change, west of UTC: only a machine in such a zone can see these fail.
+  for (const at of ["2026-03-08T08:30:00.000Z", "2027-03-14T12:00:00.000Z"]) {
+    expect(timingBody(timingForm({ mode: "exact", at }))).toEqual({ mode: "exact", at });
+  }
 });
 
 test("a form is complete only with its own mode's fields", () => {
@@ -42,6 +46,15 @@ test("a form is complete only with its own mode's fields", () => {
   const backwards = { ...EMPTY_TIMING, mode: "window", window_start: "2026-11-10T15:30", window_end: "2026-11-10T15:30" };
   expect(timingProblem(backwards)).toMatch("after the start");
   expect(timingComplete(backwards)).toBe(false);
+});
+
+test("a mistyped year is stopped here, rather than throwing when it is sent", () => {
+  const exact = { ...EMPTY_TIMING, mode: "exact", at: "20266-12-01T10:00" };
+  expect(timingProblem(exact)).toBe("Check the date and time.");
+  expect(timingComplete(exact)).toBe(false);
+  const window = { ...EMPTY_TIMING, mode: "window", window_start: "2026-12-01T10:00", window_end: "20266-12-01T12:00" };
+  expect(timingProblem(window)).toBe("Check the date and time.");
+  expect(timingComplete(window)).toBe(false);
 });
 
 test("an operation id fits what the server takes", () => {

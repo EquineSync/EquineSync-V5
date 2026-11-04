@@ -17,8 +17,8 @@ from core.auth import create_token
 
 FIXTURE = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "__fixtures__" / "provider_visit_routes.json"
 BARN = "pvs-barn"
-VET, FREE, OWNER = "pvs-vet", "pvs-free", "pvs-owner"
-ROLES = {VET: "veterinarian", FREE: "farrier", OWNER: "horse_owner"}
+VET, FREE, OWNER, MANAGER = "pvs-vet", "pvs-free", "pvs-owner", "pvs-manager"
+ROLES = {VET: "veterinarian", FREE: "farrier", OWNER: "horse_owner", MANAGER: "barn_manager"}
 GONE = "pvs-gone"   # a horse whose grant ended after the visit was planned
 
 
@@ -213,9 +213,13 @@ def test_a_reason_stays_with_the_provider(world):
         "reason": "Private reason two", "expected_revision": gone["revision"]}).status_code == 200
     mine = client.get("/api/service-provider/visits", headers=h(VET)).text
     assert "Private reason one" in mine and "Private reason two" in mine
-    owner = client.get("/api/horses/pvs-h1/provider-visits", headers=h(OWNER))
-    assert owner.status_code == 200, owner.text
-    assert "Private reason" not in owner.text
+    for reader in (OWNER, MANAGER):
+        read = client.get("/api/horses/pvs-h1/provider-visits", headers=h(reader))
+        assert read.status_code == 200, read.text
+        items = {row["id"]: row for row in read.json()["items"]}
+        assert {moved["id"], gone["id"]} <= set(items), reader   # they read the visits, just not the words
+        assert items[moved["id"]]["rescheduled"] is True
+        assert "Private reason" not in read.text
 
 
 def test_a_free_plan_provider_keeps_the_request_list_the_page_shows_them(world):

@@ -38,11 +38,12 @@ export const newOperationId = () => globalThis.crypto?.randomUUID?.() || `visit-
 
 // A datetime-local value is the reader's own clock; the server takes a time with an offset.
 const toInstant = (local) => new Date(local).toISOString();
+// Built from the local fields, with no arithmetic on the clock: shifting by the offset goes wrong by an hour
+// just after the clocks change.
 const toLocalInput = (instant) => {
   const at = new Date(instant);
   if (Number.isNaN(at.getTime())) return "";
-  at.setMinutes(at.getMinutes() - at.getTimezoneOffset());
-  return at.toISOString().slice(0, 16);
+  return `${localDay(at)}T${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
 };
 
 export const EMPTY_TIMING = { mode: "day", day: "", window_start: "", window_end: "", at: "" };
@@ -55,10 +56,17 @@ export const timingBody = (form) => {
   if (form.mode === "window") return { mode: "window", window_start: toInstant(form.window_start), window_end: toInstant(form.window_end) };
   return { mode: "day", day: form.day };
 };
-export const timingProblem = (form) => (form.mode === "window" && form.window_start && form.window_end && form.window_end <= form.window_start
-  ? "The end of the window must be after the start." : null);
+// A date field takes a mistyped year such as 20266, and that would throw when it is turned into an instant.
+const unreadable = (local) => Boolean(local) && Number.isNaN(Date.parse(local));
+export const timingProblem = (form) => {
+  if (form.mode === "exact") return unreadable(form.at) ? "Check the date and time." : null;
+  if (form.mode !== "window") return null;
+  if (unreadable(form.window_start) || unreadable(form.window_end)) return "Check the date and time.";
+  return form.window_start && form.window_end && form.window_end <= form.window_start ? "The end of the window must be after the start." : null;
+};
 export const timingComplete = (form) => {
+  if (timingProblem(form)) return false;
   if (form.mode === "exact") return Boolean(form.at);
-  if (form.mode === "window") return Boolean(form.window_start && form.window_end) && !timingProblem(form);
+  if (form.mode === "window") return Boolean(form.window_start && form.window_end);
   return Boolean(form.day);
 };

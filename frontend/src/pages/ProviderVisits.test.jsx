@@ -512,6 +512,27 @@ describe("planning a visit", () => {
     expect(save).toBeDisabled();
   });
 
+  test("a horse that leaves the list is never sent", async () => {
+    const [first, second] = routes.center.shared_horses;
+    serve();
+    api.post.mockRejectedValueOnce(refused(404, "Horse not found"));
+    show();
+    await openForm();
+    fireEvent.click(screen.getByLabelText(first.name));
+    fireEvent.click(screen.getByLabelText(second.name));
+    fireEvent.change(screen.getByTestId("plan-visit-service"), { target: { value: "Shots" } });
+    fireEvent.change(screen.getByTestId("visit-timing-day"), { target: { value: "2026-12-01" } });
+    serve({ [CENTER]: { ...routes.center, shared_horses: [second] } });
+    fireEvent.click(screen.getByTestId("plan-visit-save"));
+    await waitFor(() => expect(screen.queryByLabelText(first.name)).toBeNull());
+    await waitFor(() => expect(screen.getByTestId("plan-visit-save")).not.toBeDisabled());
+    api.post.mockResolvedValueOnce({ data: routes.visits.items[0] });
+    fireEvent.click(screen.getByTestId("plan-visit-save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][1].horse_ids).toEqual([second.id]);
+    expect(api.post.mock.calls[1][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
+  });
+
   test("a single horse is already chosen, and no horses means no form", async () => {
     serve({ [CENTER]: { ...routes.center, shared_horses: routes.center.shared_horses.slice(0, 1) } });
     const first = show();
@@ -578,6 +599,43 @@ describe("changing a visit", () => {
     fireEvent.click(screen.getByTestId(`cancel-save-${recheck.id}`));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${VISITS}/${recheck.id}/cancel`, { reason: "Barn closed.", expected_revision: recheck.revision }, mockConfig));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Visit cancelled."));
+  });
+
+  test("a visit that changes under an open form starts again from what is true now", async () => {
+    serve({ [VISITS]: { items: [recheck, moved] } });
+    api.post.mockRejectedValueOnce(refused(409, "This visit changed since you loaded it. Reload and try again."));
+    show();
+    fireEvent.click(await screen.findByTestId(`visit-reschedule-${recheck.id}`));
+    fireEvent.change(screen.getByTestId("visit-timing-day"), { target: { value: "2026-12-15" } });
+    const newer = { ...recheck, revision: 9, timing: { mode: "day", day: "2026-12-20" } };
+    serve({ [VISITS]: { items: [newer, moved] } });
+    fireEvent.click(screen.getByTestId(`reschedule-save-${recheck.id}`));
+    await waitFor(() => expect(screen.getByTestId("visit-timing-day")).toHaveValue("2026-12-20"));
+    api.post.mockResolvedValueOnce({ data: newer });
+    fireEvent.click(screen.getByTestId(`reschedule-save-${recheck.id}`));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][1]).toEqual({ timing: { mode: "day", day: "2026-12-20" }, reason: null, expected_revision: 9 });
+  });
+
+  test("a form for moving a visit goes when the horse does", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(refused(404, "Horse not found"));
+    show();
+    fireEvent.click(await screen.findByTestId(`visit-reschedule-${recheck.id}`));
+    serve({ [CENTER]: { ...routes.center, shared_horses: [] } });
+    fireEvent.click(screen.getByTestId(`reschedule-save-${recheck.id}`));
+    await waitFor(() => expect(screen.queryByTestId(`reschedule-form-${recheck.id}`)).toBeNull());
+    expect(screen.getByTestId(`visit-cancel-${recheck.id}`)).toBeInTheDocument();
+  });
+
+  test("a refusal shows beside what was refused", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(refused(409, "This visit changed since you loaded it. Reload and try again."));
+    show();
+    fireEvent.click(await screen.findByTestId(`visit-cancel-${recheck.id}`));
+    fireEvent.click(screen.getByTestId(`cancel-save-${recheck.id}`));
+    const row = screen.getByTestId(`provider-visit-${recheck.id}`);
+    expect(await within(row).findByTestId("provider-visits-notice")).toHaveTextContent("This visit changed");
   });
 
   test("a visit changed elsewhere says so and shows what is true now", async () => {
