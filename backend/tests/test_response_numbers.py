@@ -1,0 +1,152 @@
+"""A number JSON can't carry never fails a response: it reads as null, and one warning names the route.
+
+The stored-row tests use the real app and MongoDB. The rest build a small app, because only the path through render matters.
+"""
+from __future__ import annotations
+
+import logging
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from fastapi.testclient import TestClient
+
+from core import response_numbers
+from test_c103_minor_owner_writes import BARN, _headers, _seed
+
+MANAGER = _headers("manager", "barn_manager")
+INF, NAN = float("inf"), float("nan")
+
+
+class Row(BaseModel):
+    height: float
+
+
+def small_app():
+    app = FastAPI()
+
+    @app.get("/default")
+    def default():
+        return {"height": INF, "nested": [{"cost": NAN}], "kept": 15.2, "name": "Horse"}
+
+    @app.get("/direct")
+    def direct():
+        return JSONResponse({"height": INF}, status_code=201, headers={"Cache-Control": "no-store"})
+
+    @app.get("/modelled", response_model=Row)
+    def modelled():
+        return Row(height=INF)
+
+    @app.get("/refused")
+    def refused():
+        raise HTTPException(409, {"held": NAN})
+
+    @app.post("/echo")
+    def echo(row: Row):
+        return {"height": row.height}
+
+    return app
+
+
+@pytest.fixture
+def small():
+    return TestClient(small_app())
+
+
+@pytest.mark.parametrize("value", [INF, -INF, NAN], ids=str)
+@pytest.mark.parametrize("field", ["height_hands"])
+def test_a_stored_number_doesn_t_fail_the_barn_s_horse_list(client, isolated_app_database, value, field):
+    db = isolated_app_database
+    _seed(db, client)
+    db.horses.update_one({"id": "h_adult"}, {"$set": {field: value}})
+    listed = client.get("/api/horses", headers=MANAGER)
+    assert listed.status_code == 200
+    assert {h["id"]: h for h in listed.json()}["h_adult"][field] is None
+    assert client.get("/api/horses", headers=_headers("adult")).status_code == 200
+
+
+def test_a_stored_number_doesn_t_fail_the_horse_s_own_pages(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"height_hands": INF}})
+    page = client.get("/api/horses/h_adult", headers=MANAGER)
+    assert page.status_code == 200 and page.json()["height_hands"] is None
+    assert client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("adult")).status_code == 200
+
+
+def test_a_stored_feed_amount_doesn_t_fail_the_list(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.feed_templates.insert_one({"id": "ft", "barn_id": BARN, "meal": "morning", "hay_lbs": INF, "grain_lbs": 2.5})
+    listed = client.get("/api/feed-templates", headers=MANAGER)
+    assert listed.status_code == 200
+    assert {r["id"]: r for r in listed.json()}["ft"]["hay_lbs"] is None
+
+
+def test_only_the_number_changes(small):
+    assert small.get("/default").json() == {"height": None, "nested": [{"cost": None}], "kept": 15.2, "name": "Horse"}
+
+
+def test_a_direct_response_keeps_its_status_and_headers(small):
+    response = small.get("/direct")
+    assert (response.status_code, response.json(), response.headers["cache-control"]) == (201, {"height": None}, "no-store")
+
+
+def test_a_response_model_route_sends_null_too(small):
+    assert small.get("/modelled").json() == {"height": None}
+
+
+def test_a_refusal_holding_the_number_still_refuses(small):
+    response = small.get("/refused")
+    assert response.status_code == 409 and response.json() == {"detail": {"held": None}}
+
+
+def test_a_refusal_of_a_bad_body_doesn_t_fail_on_the_value_it_echoes(small):
+    response = small.post("/echo", content='{"height": {"held": NaN}}', headers={"Content-Type": "application/json"})
+    assert response.status_code == 422 and response.json()["detail"][0]["input"] == {"held": None}
+
+
+def test_one_warning_names_the_route_and_no_value(small, caplog):
+    caplog.set_level(logging.WARNING, logger="equinesync.response_numbers")
+    small.get("/default")
+    records = [r for r in caplog.records if r.name == "equinesync.response_numbers"]
+    assert len(records) == 1
+    assert "inf" not in records[0].getMessage().lower() and "nan" not in records[0].getMessage().lower()
+
+
+def test_the_warning_carries_the_method_and_path_through_the_real_middleware(client, isolated_app_database, caplog):
+    db = isolated_app_database
+    _seed(db, client)
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"height_hands": INF}})
+    caplog.set_level(logging.WARNING, logger="equinesync.response_numbers")
+    client.get("/api/horses", headers=MANAGER)
+    record = next(r for r in caplog.records if r.name == "equinesync.response_numbers")
+    assert (record.method, record.path) == ("GET", "/api/horses")
+
+
+def test_an_ordinary_response_is_never_walked(small, monkeypatch):
+    def walked(_value):
+        raise AssertionError("an ordinary response was walked")
+
+    monkeypatch.setattr(response_numbers, "_readable", walked)
+    assert TestClient(small_app()).get("/modelled").status_code == 200
+    app = FastAPI()
+    app.get("/plain")(lambda: {"height": 15.2, "items": [1, 2, 3]})
+    assert TestClient(app).get("/plain").json() == {"height": 15.2, "items": [1, 2, 3]}
+
+
+def test_a_circular_reference_still_fails_loudly():
+    loop = {}
+    loop["self"] = loop
+    with pytest.raises(ValueError, match="Circular"):
+        JSONResponse(loop)
+
+
+def test_something_json_can_t_hold_still_fails_loudly():
+    with pytest.raises(TypeError):
+        JSONResponse({"when": object()})
+
+
+def test_a_tuple_and_a_negative_infinity_read_as_null():
+    assert response_numbers._readable({"a": (INF, -INF, 1.5), "b": [NAN], "c": "inf", "d": None, "e": 3}) == {"a": [None, None, 1.5], "b": [None], "c": "inf", "d": None, "e": 3}
