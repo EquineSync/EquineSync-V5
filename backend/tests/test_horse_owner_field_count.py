@@ -35,11 +35,14 @@ HORSES = [
     {"id": "h-back", "barn_id": "barn-b", "owner_id": "u-seller", "primary_owner_id": "u-seller"},
     # Malformed fields are counted past, not crashed on.
     {"id": "h-odd", "barn_id": "barn-b", "owner_id": None, "secondary_owner_ids": "u-text", "owner_user_ids": [None, 7]},
-    # No barn.
+    # No barn, and ids of the wrong type: counted past, and not matched to a transfer with no horse.
     {"id": "h-nobarn", "owner_id": "u-owner"},
+    {"id": ["h-list"], "barn_id": ["barn-a"], "owner_id": "u-new", "primary_owner_id": "u-new", "owner_user_ids": ["u-loose"]},
 ]
 NOTES = [{"id": "t1", "horse_id": "h-note", "from_owner_id": "u-seller", "status": "completed"},
          {"id": "t2", "horse_id": "h-back", "from_owner_id": "u-seller", "status": "completed"},
+         {"id": "t4", "horse_id": ["h-list"], "from_owner_id": "u-loose", "status": "completed"},
+         {"id": "t5", "from_owner_id": "u-loose", "status": "completed"},
          # A pending note has moved nothing.
          {"id": "t3", "horse_id": "h-clean", "from_owner_id": "u-co", "status": "pending"}]
 REQUESTS = [{"id": "r1", "horse_id": "h-accept", "from_owner_user_id": "u-seller", "status": "accepted"},
@@ -87,12 +90,12 @@ def test_the_counts_per_barn():
                    "former_owner_still_named": 0, "former_owner_on_the_list": 0},
         "barn-b": {"horses": 5, "owner_on_the_list": 1, "owner_fields_disagree": 1,
                    "former_owner_still_named": 2, "former_owner_on_the_list": 1},
-        "unknown": {"horses": 1, "owner_on_the_list": 0, "owner_fields_disagree": 0,
+        "unknown": {"horses": 2, "owner_on_the_list": 0, "owner_fields_disagree": 0,
                     "former_owner_still_named": 0, "former_owner_on_the_list": 0}}
 
 
 def test_the_totals_add_up():
-    assert result()["totals"] == {"horses": 10, "owner_on_the_list": 3, "owner_fields_disagree": 1,
+    assert result()["totals"] == {"horses": 11, "owner_on_the_list": 3, "owner_fields_disagree": 1,
                                   "former_owner_still_named": 2, "former_owner_on_the_list": 1}
 
 

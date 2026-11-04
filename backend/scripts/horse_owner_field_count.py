@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Read-only count: horses whose owner fields or removed list were left behind by older transfers (lead, 4 Nov 2026).
 
-#1086 made the FD-27 fence exempt anyone named in the five owner fields, took the new owner off the removed list, and
-made every transfer write all five fields. Rows written before that are unchanged, so this script tells the founder
-how many there are, per barn, so they can decide whether to repair them. It repairs nothing.
+#1086 makes the FD-27 fence exempt anyone named in the five owner fields, take the new owner off the removed list, and
+makes every transfer write all five fields. Rows written before it is deployed stay as they are, and a count run before
+then includes rows still being written that way. This script tells the founder how many there are, per barn, so they can
+decide whether to repair them. It repairs nothing.
 
 FOUNDER-RUN ONLY. It needs MONGO_URL and DB_NAME. It is never an app route. It only reads, and it never prints names,
 person ids or horse ids: only barn ids and counts.
@@ -18,7 +19,9 @@ Per barn:
   A sign of a partial write. It does not prove a seller is left: an owner record in ``owner_id`` with its user in
   ``owner_user_id`` counts here too;
 - ``former_owner_still_named``: a finished transfer's previous owner is still in an owner field and is not the current
-  ``owner_id``. This may over-count: someone who sold and was later added back as a co-owner counts;
+  ``owner_id``. This may over-count: someone who sold and was later added back as a co-owner counts. It may also miss
+  rows: a completed note records ``owner_id`` as the previous owner, which can be an owner record, not the person left
+  in another field. ``owner_fields_disagree`` picks those up;
 - ``former_owner_on_the_list``: of those, the previous owner is also on the removed list. These are the rows where
   someone the new owner removed passes the fence, so they matter most.
 """
@@ -48,6 +51,10 @@ def _ids(value):
     return {value} if isinstance(value, str) and value else set()
 
 
+def _key(value):
+    return value if isinstance(value, str) and value else None
+
+
 def named_owners(horse):
     """Everyone the five owner fields name. Tolerates a null or malformed field: old rows are why this runs."""
     named = set()
@@ -64,9 +71,11 @@ async def former_owners(db):
     """Each horse's previous owners, from finished transfers of both kinds."""
     out = defaultdict(set)
     async for row in db.horse_transfers.find(FINISHED_NOTES, {"_id": 0, "horse_id": 1, "from_owner_id": 1}):
-        out[row.get("horse_id")] |= _ids(row.get("from_owner_id"))
+        if _key(row.get("horse_id")):
+            out[row["horse_id"]] |= _ids(row.get("from_owner_id"))
     async for row in db.horse_transfer_requests.find(FINISHED_REQUESTS, {"_id": 0, "horse_id": 1, "from_owner_user_id": 1}):
-        out[row.get("horse_id")] |= _ids(row.get("from_owner_user_id"))
+        if _key(row.get("horse_id")):
+            out[row["horse_id"]] |= _ids(row.get("from_owner_user_id"))
     return out
 
 
@@ -75,9 +84,9 @@ async def count(db):
     projection = {"_id": 0, "id": 1, "barn_id": 1, REMOVED: 1, **{f: 1 for f in (*SCALARS, *LISTS)}}
     out = defaultdict(lambda: defaultdict(int))
     async for horse in db.horses.find({}, projection):
-        barn = horse.get("barn_id") or "unknown"
+        barn = _key(horse.get("barn_id")) or "unknown"
         named, removed = named_owners(horse), _ids(horse.get(REMOVED))
-        left = (former.get(horse.get("id"), set()) & named) - _ids(horse.get("owner_id"))
+        left = (former.get(_key(horse.get("id")), set()) & named) - _ids(horse.get("owner_id"))
         out[barn]["horses"] += 1
         out[barn]["owner_on_the_list"] += bool(named & removed)
         out[barn]["owner_fields_disagree"] += fields_disagree(horse)
