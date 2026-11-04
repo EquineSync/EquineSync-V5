@@ -56,6 +56,9 @@ def _lifecycle_item(row: Dict[str, Any], horse_id: str, staff: bool, passport_re
         title = f"{_changed_by(payload)}: {fields}" if fields else _changed_by(payload)
     elif kind == "horse.correction_recorded":
         title = "Identity note recorded"
+    elif kind == "horse.identity_request_declined":
+        fields = ", ".join(sorted(str(f).replace("_", " ") for f in payload.get("fields") or []))
+        title = f"A requested change was declined: {fields}" if fields else "A requested change was declined"
     elif kind == "horse.passport_recorded":
         title = "Passport recorded"
     elif kind == "horse.merge_applied":

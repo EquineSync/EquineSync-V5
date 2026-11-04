@@ -68,6 +68,12 @@ async def pending_for(db, horse: Dict[str, Any], *, user_id: Optional[str] = Non
     return [public(row) for row in rows]
 
 
+async def open_fields(db, horse: Dict[str, Any]) -> List[str]:
+    rows = await db[COLLECTION].find({"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": PENDING},
+                                     {"_id": 0, "fields": 1}).to_list(LIST_LIMIT)
+    return sorted({field for row in rows for field in row.get("fields") or []})
+
+
 def public(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "status", "fields", "updates", "previous", "reason", "requester_user_id",
                                     "requester_name", "requester_role", "created_at", "decided_at", "decision_note")}
