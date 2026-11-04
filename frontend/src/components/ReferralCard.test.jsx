@@ -113,16 +113,32 @@ test("each referral says where it stands for this person, and names no one", asy
     row({ id: "ref-4", status: "pending", your_credit: "held_no_billing_source" }),
     row({ id: "ref-5", status: "void" }),
     row({ id: "ref-6", you_are: "referee" }),
+    row({ id: "ref-7", status: "pending", your_credit: "granted", you_are: "referee" }),    // this side paid, the other held
+    row({ id: "ref-8", status: "credited", your_credit: "held_no_billing_source" }),        // the pair closed without them
+    row({ id: "ref-9", status: "credited", your_credit: null }),
+    row({ id: "ref-10", status: "pending", your_credit: "off" }),
   ] }));
   render(<ReferralCard />);
   expect(await screen.findByTestId("referral-ref-1")).toHaveTextContent("A barn you referred");
   expect(screen.getByTestId("referral-ref-1")).toHaveTextContent("Waiting for 60 paid days");
   expect(screen.getByTestId("referral-ref-2")).toHaveTextContent("A trainer you referred");
-  expect(screen.getByTestId("referral-ref-2")).toHaveTextContent("Free time earned");
-  expect(screen.getByTestId("referral-ref-3")).toHaveTextContent("Free time on its way");
+  expect(screen.getByTestId("referral-ref-2")).toHaveTextContent("Free time added");
+  expect(screen.getByTestId("referral-ref-3")).toHaveTextContent("Free time owed to you");
   expect(screen.getByTestId("referral-ref-4")).toHaveTextContent("Free time on hold");
   expect(screen.getByTestId("referral-ref-5")).toHaveTextContent("Closed");
   expect(screen.getByTestId("referral-ref-6")).toHaveTextContent("Your account");
+  expect(screen.getByTestId("referral-ref-7")).toHaveTextContent("Free time added");
+  expect(screen.getByTestId("referral-ref-8")).toHaveTextContent("Free time on hold");
+  expect(screen.getByTestId("referral-ref-9")).toHaveTextContent("Closed");    // never "added" when nothing was given
+  expect(screen.getByTestId("referral-ref-10")).toHaveTextContent("Being processed");
+});
+
+test("promises only what the code can keep", async () => {
+  serve(answer());
+  render(<ReferralCard />);
+  const card = await screen.findByTestId("referral-card");
+  expect(card).toHaveTextContent("can each earn free time on your own EquineSync subscription");
+  expect(card).toHaveTextContent("veterinarians can't join referrals yet");
 });
 
 test("a reply for someone who has since changed is dropped", async () => {

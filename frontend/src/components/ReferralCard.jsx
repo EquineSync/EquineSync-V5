@@ -16,14 +16,16 @@ const refusal = (error, fallback) => {
   return typeof detail === "string" ? detail : fallback;
 };
 
-// What a referral means to this person, from its status and their own credit.
+// What a referral means to this person. A referral has two sides, each with its own credit, and its status
+// describes the pair: it stays pending after one side is paid if the other is held. So this person's own
+// credit speaks first, and the status only for someone with none.
 const standing = (row) => {
-  if (row.status === "void") return ["neutral", "Closed"];
-  if (row.status === "credited") {
-    return row.your_credit === "store_offer_owed" ? ["warning", "Free time on its way"] : ["success", "Free time earned"];
-  }
-  if (typeof row.your_credit === "string" && row.your_credit.startsWith("held")) return ["warning", "Free time on hold"];
-  return ["info", "Waiting for 60 paid days"];
+  const credit = row.your_credit;
+  if (credit === "granted") return ["success", "Free time added"];
+  if (credit === "store_offer_owed") return ["warning", "Free time owed to you"];
+  if (typeof credit === "string" && credit.startsWith("held")) return ["warning", "Free time on hold"];
+  if (row.status === "pending") return credit ? ["info", "Being processed"] : ["info", "Waiting for 60 paid days"];
+  return ["neutral", "Closed"];   // void, or credited without this person (they could no longer take part)
 };
 
 export default function ReferralCard({ className = "mt-6" }) {
@@ -96,7 +98,7 @@ export default function ReferralCard({ className = "mt-6" }) {
       {data.can_refer && (
         <>
           <p className="mt-2 text-sm text-equine-inkMuted">
-            Share your code with a new barn, trainer or provider. Once they've paid for 60 days in a row, you both get free time.
+            Share your code with a new barn, trainer or provider (veterinarians can't join referrals yet). Once they've paid for 60 days in a row, you can each earn free time on your own EquineSync subscription.
           </p>
           {code ? (
             <div className="mt-4 flex items-center gap-3 flex-wrap">
