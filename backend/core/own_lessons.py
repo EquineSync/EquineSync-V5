@@ -86,13 +86,16 @@ def family_status(row) -> str:
     return 'cancelled' if row.get('cancelled') or row.get('status') == 'cancelled' else 'completed' if row.get('completed') else 'scheduled'
 
 
-def _with_offset(value, zone):
-    """A start stored with no offset is the barn's wall clock, so a family's screen is told which instant that is."""
+def with_offset(value, zone):
+    """A start stored with no offset is the barn's wall clock, so a family's screen is told which instant that is.
+    A date alone is not a time, so it gives none."""
     try:
         moment = datetime.fromisoformat(value)
     except (TypeError, ValueError):
         return value
-    return value if moment.tzinfo else moment.replace(tzinfo=zone).isoformat()
+    if moment.tzinfo:
+        return value
+    return moment.replace(tzinfo=zone).isoformat() if len(value.strip()) > 10 else None
 
 
 async def family_lessons(db, user, rows):
@@ -102,7 +105,7 @@ async def family_lessons(db, user, rows):
     arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), rows)
     return [{k: row.get(k) for k in FAMILY_LESSON_FIELDS}
             | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
-            | {'start_time': _with_offset(row.get('start_time'), zone), 'status': family_status(row), 'completed': bool(row.get('completed')),
+            | {'start_time': with_offset(row.get('start_time'), zone), 'status': family_status(row), 'completed': bool(row.get('completed')),
                # FF-15-R010 slice 4 (lead, 3 Nov): the booking state (a stop shows "stopped", never why) and attendance.
                'outcome': lesson_outcome.family_outcome(row)}
             for row in rows]

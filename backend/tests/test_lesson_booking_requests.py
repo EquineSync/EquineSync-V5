@@ -128,9 +128,16 @@ def test_a_start_stored_with_no_offset_reaches_a_family_as_the_barns_wall_clock(
     book(db, "l_naive", start=f"{DAY3.isoformat()}T17:00:00")
     book(db, "l_offset", start=f"{DAY3.isoformat()}T17:00:00+00:00")
     book(db, "l_unreadable", start="not a time")
+    book(db, "l_date_only", start=DAY3.isoformat())
     shown = {row["id"]: row["start_time"] for row in ok(client.get("/api/my-lessons", headers=h()))["lessons"]}
-    assert shown["l_naive"] == datetime.fromisoformat(f"{DAY3.isoformat()}T17:00:00").replace(tzinfo=ZoneInfo("America/Chicago")).isoformat()
+    wall_clock = datetime.fromisoformat(f"{DAY3.isoformat()}T17:00:00").replace(tzinfo=ZoneInfo("America/Chicago")).isoformat()
+    assert shown["l_naive"] == wall_clock
     assert shown["l_offset"] == f"{DAY3.isoformat()}T17:00:00+00:00" and shown["l_unreadable"] == "not a time"
+    assert shown["l_date_only"] is None                                 # a date alone is not a time, so none is invented
+
+    def prepared(lesson):
+        return ok(client.get(f"/api/my-lessons/{lesson}/preparation", headers=h()))["preparation"]["facts"]["start_time"]
+    assert prepared("l_naive") == wall_clock and prepared("l_date_only") is None    # the same answer as the schedule
 
 
 def test_find_a_lesson_time_offers_only_the_riders_this_person_may_ask_for(client, db, opening):
