@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { NavLink, Link } from "react-router-dom";
-import { Activity, ArrowLeftRight, BadgeCheck, BarChart3, Bell, Building2, CreditCard, Heart, KeyRound, LayoutDashboard, LifeBuoy, Menu, Plug, Receipt, ScrollText, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
+import { ShieldAlert, Activity, ArrowLeftRight, BadgeCheck, BarChart3, Bell, Building2, CreditCard, Heart, KeyRound, LayoutDashboard, LifeBuoy, Menu, Plug, Receipt, ScrollText, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
 import { canSeeAdminSection, getPlatformRole } from "../../lib/permissions";
 import { activeBarn } from "../../lib/api";
 
@@ -21,6 +21,7 @@ const NAV = [
   { key: "dashboard",     label: "Dashboard",     path: "/admin/portal/dashboard",     Icon: LayoutDashboard },
   { key: "users",         label: "Users",         path: "/admin/portal/users",         Icon: Users },
   { key: "platform_roles", label: "Platform roles", path: "/admin/portal/platform-roles", Icon: KeyRound },
+  { key: "emergency_access", label: "Emergency access", path: "/admin/portal/emergency-access", Icon: ShieldAlert },
   { key: "facilities",    label: "Facilities",    path: "/admin/portal/facilities",    Icon: Building2 },
   { key: "horses",        label: "Horses",        path: "/admin/portal/horses",        Icon: Heart },
   { key: "approvals",     label: "Approvals",     path: "/admin/portal/approvals",     Icon: ShieldCheck },

@@ -4,6 +4,7 @@ from core.permissions import require_platform_role
 SOURCE_VERSION='everyday-editor:v1'
 FORM_FIELDS={
  'admin_assist_editor':{'kind','targetId','reason'},
+ 'admin_emergency_access_editor':{'barnId','reason','summary'},
  'admin_facility_editor':{'name','address','phone','contact_email','timezone','notes'},
  'admin_facility_status_editor':{'category','details'},
  'admin_support_editor':{'note','assignee'},
@@ -13,11 +14,11 @@ FIELDS={k:{'form','baseVersion','pendingCreate'} for k in FORM_FIELDS}
 async def authorize(db,user,context):
     adapter=context.get('adapter')
     if adapter not in FIELDS or context.get('source_version')!=SOURCE_VERSION:raise HTTPException(422,'Unknown administration editor.')
-    roles={'admin_facility_editor':{'super_admin','platform_admin'},'admin_facility_status_editor':{'super_admin','platform_admin'},'admin_support_editor':{'super_admin','platform_admin','support_admin'},'admin_user_action_editor':{'super_admin','platform_admin','support_admin'},'admin_assist_editor':{'super_admin','platform_admin','support_admin'}}[adapter]
+    roles={'admin_emergency_access_editor':{'super_admin'},'admin_facility_editor':{'super_admin','platform_admin'},'admin_facility_status_editor':{'super_admin','platform_admin'},'admin_support_editor':{'super_admin','platform_admin','support_admin'},'admin_user_action_editor':{'super_admin','platform_admin','support_admin'},'admin_assist_editor':{'super_admin','platform_admin','support_admin'}}[adapter]
     require_platform_role(user,*roles)
     current=await db.users.find_one({'id':user['id']},{'platform_role':1,'disabled':1,'account_status':1,'status':1})
     if not current or current.get('platform_role') not in roles or current.get('disabled') or current.get('account_status') in {'suspended','deleted'} or current.get('status')=='deleted':raise HTTPException(403,'Current platform authority is required.')
-    if adapter=='admin_assist_editor':return
+    if adapter in {'admin_assist_editor','admin_emergency_access_editor'}:return
     await target(db,context)
 
 async def target(db,context):
