@@ -177,6 +177,21 @@ async def eligible_clients(db, user: Dict[str, Any], barn_id: str, only: Optiona
     return [uid for uid in candidates if uid in current]
 
 
+async def people(db, user: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
+    """Who this sender may name, and who may handle replies: the same rules a send applies, so the screen never offers
+    someone a send would refuse. Names are for the sender only."""
+    from core.barn_members import member_ids
+    clients = await eligible_clients(db, user, barn_id)
+    staff = await member_ids(db, barn_id, barn_scope.BARN_STAFF_ROLES)
+    wanted = sorted(set(clients) | set(staff))
+    names = {row["id"]: row.get("full_name") or "" for row in await db.users.find(
+        {"id": {"$in": wanted}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(wanted) or 1)}
+
+    def rows(ids_: List[str]) -> List[Dict[str, str]]:
+        return sorted(({"user_id": uid, "name": names.get(uid, "")} for uid in ids_), key=lambda r: (r["name"].lower(), r["user_id"]))
+    return {"scope": sender_scope(user), "clients": rows(clients), "staff": rows(staff)}
+
+
 def normalize_criteria(raw: Any) -> Dict[str, Any]:
     if not isinstance(raw, dict):
         raise HTTPException(422, "Choose an audience.")

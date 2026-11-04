@@ -35,6 +35,7 @@ import Billing from "./pages/Billing";
 import BillingDrafts from "./pages/BillingDrafts";
 import MessagingEntry from "./pages/MessagingEntry";
 import { BroadcastReceived, BroadcastsReceived, BroadcastThread } from "./pages/Broadcasts";
+import BroadcastSender from "./pages/BroadcastSender";
 import OwnerPortal from "./pages/OwnerPortal";
 import LessonPackages from "./pages/LessonPackages";
 import OwnerDocuments from "./pages/OwnerDocuments";
@@ -473,6 +474,7 @@ function App() {
               <Route path="/time-clock" element={permit(<TimeClock />, ROLE_GROUPS.admin)} />
               <Route path="/messaging" element={<MessagingEntry />} />
               {/* FF-28-R006, R007: the backend decides who may read; bell notices link here. */}
+              <Route path="/broadcasts" element={<BroadcastSender />} />
               <Route path="/broadcasts/received" element={<BroadcastsReceived />} />
               <Route path="/broadcasts/received/:broadcastId" element={<BroadcastReceived />} />
               <Route path="/broadcast-threads/:threadId" element={<BroadcastThread />} />
