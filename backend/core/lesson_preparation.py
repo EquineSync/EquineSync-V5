@@ -126,7 +126,7 @@ async def _shared_sources(db, user, rider, facts, questions):
         return {'shared_sources': {'homework': [], 'feedback': [], 'gaps': [
             'A guardian keeps this rider\'s practice list and asks the trainer for them.', *gaps]},
             'ask_trainer': {'available': False, 'reason': 'guardian_asks'}}
-    homework = [{'text': item['text'],
+    homework = [{'text': item['text'], **({'ai_note': item['ai_note']} if item.get('ai_note') else {}),
                  'source': {'kind': 'practice_item', 'id': item['id'], 'text_version': item.get('text_version'),
                             'updated_at': item.get('updated_at')}} for item in view['items']]
     answered = [report for report in view['self_reports'] if report.get('response')]

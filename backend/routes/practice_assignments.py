@@ -52,7 +52,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def add_item(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _on()
         view = await pa.add_item(db, user, rider_id, body)
-        await _audit("practice_item.added", user, request, "practice_item", view["id"], {"rider_id": rider_id})
+        await _audit("practice_item.added", user, request, "practice_item", view["id"],
+                     {"rider_id": rider_id, "ai_drafted": bool(view.get("ai_drafted"))})
         return view
 
     @router.patch("/practice-items/{item_id}")

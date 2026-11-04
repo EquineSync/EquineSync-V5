@@ -37,6 +37,7 @@ ITEMS = "practice_items"
 REPORTS = "practice_reports"
 MANAGEMENT_ROLES = frozenset({"admin", "barn_manager"})
 TEXT_LIMIT = 1000
+AI_NOTE = "Drafted with AI, confirmed by your trainer."  # FF-16-R003, founder C88
 
 
 def _te():
@@ -163,6 +164,8 @@ async def _guard_minor_contact(db, user, rider: Dict[str, Any]) -> None:
 
 def _item_view(row: Dict[str, Any], *, staff: bool) -> Dict[str, Any]:
     view = {k: row.get(k) for k in ("id", "rider_id", "version", "text_version", "text", "order", "status", "updated_at")}
+    if row.get("ai_drafted"):
+        view.update(ai_drafted=True, ai_note=AI_NOTE)
     if staff:
         view.update({"trainer_user_id": row.get("trainer_user_id"),
                      "earlier_versions": [{"text_version": h["text_version"], "text": h["text"], "replaced_at": h["replaced_at"]}
@@ -200,13 +203,18 @@ async def add_item(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, A
         if prior.get("create_body_hash") != body_hash:
             raise te._changed("request_id_reused", "This request id was already used for a different item.")
         return _item_view(prior, staff=True)
+    # A trainer-confirmed AI draft (FF-16-R003): the server checks the draft; a client never sets the mark itself.
+    drafted: Dict[str, Any] = {}
+    if body.get("ai_draft") is not None:
+        from core import ai_practice_checklist
+        drafted = await ai_practice_checklist.draft_reference(db, user, rider["id"], body["ai_draft"])
     last = await db[ITEMS].find({"barn_id": rider["barn_id"], "rider_id": rider["id"]}, {"_id": 0, "order": 1}
                                 ).sort("order", -1).limit(1).to_list(1)
     now = _now()
     row = {"id": te._new("pri"), "barn_id": rider["barn_id"], "rider_id": rider["id"], "version": 1, "text_version": 1, "text": text,
            "order": min(last[0]["order"] + 1, 10000) if last else 1, "status": "active", "versions": [],
            "trainer_user_id": user.get("id"), "created_at": now, "updated_at": now,
-           "create_request_id": request_id, "create_body_hash": body_hash, "request_log": []}
+           "create_request_id": request_id, "create_body_hash": body_hash, "request_log": [], **drafted}
     from pymongo.errors import DuplicateKeyError
     try:
         await db[ITEMS].insert_one(dict(row))
