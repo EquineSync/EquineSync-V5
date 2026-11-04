@@ -62,6 +62,14 @@ def with_fence(query: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Dict[st
     return query
 
 
+async def take_off_the_list(db, horse_id: Optional[str], user_id: Optional[str], *, session=None) -> None:
+    """The owner removed this person, and now they are the owner. Its own write, matched on the list: a move leaves the
+    field null, and ``$pull`` on null fails, which would refuse the transfer."""
+    if user_id:
+        await db.horses.update_one({"id": horse_id, REMOVED_FIELD: user_id}, {"$pull": {REMOVED_FIELD: user_id}},
+                                   **({"session": session} if session else {}))
+
+
 # FF-06-R005: a list a person picks a horse from leaves out a profile merged into another, so nothing new is recorded on
 # it. The merged profile itself still reads by id, and its records stay on it.
 NOT_MERGED: Dict[str, Any] = {"lifecycle_state": {"$ne": "merged"}}

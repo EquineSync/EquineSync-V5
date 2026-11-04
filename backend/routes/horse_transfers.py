@@ -620,9 +620,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if result.matched_count == 0:
             raise HTTPException(409, "Transfer must be ready for new-owner acceptance.")
         await db[TRANSFER_ARCHIVE_COLLECTION].insert_one(archive)
-        # FD-27: the owner removed them, and now they are the owner.
-        await db.horses.update_one({"id": transfer["horse_id"]},
-                                   {"$set": horse_updates, "$pull": {"removed_custodian_user_ids": transfer.get("to_owner_user_id")}})
+        await db.horses.update_one({"id": transfer["horse_id"]}, {"$set": horse_updates})
+        from core.horse_scope import take_off_the_list
+        await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"))
         if transfer.get("destination_barn_id") and transfer.get("destination_barn_id") != transfer.get("source_barn_id"):
             from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
             await care_ledger_turnout.horse_moved(db, transfer["horse_id"])

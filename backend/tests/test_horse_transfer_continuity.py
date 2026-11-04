@@ -264,6 +264,19 @@ def test_with_the_switch_off_too_a_removed_person_who_receives_the_horse_comes_o
     _run(check, monkeypatch, staged=False)
 
 
+@pytest.mark.parametrize("staged", [True, False], ids=["staged", "switch_off"])
+def test_a_list_a_move_left_null_does_not_refuse_the_transfer(monkeypatch, staged):
+    async def check(as_user, db):
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": None}})
+        tid = await _proposed(as_user, to="sam")
+        accepted = await (_accept(as_user, tid, uid="sam") if staged
+                          else as_user("sam").post(f"/api/horse-transfers/{tid}/accept", json={}))
+        assert accepted.status_code == 200, accepted.text
+        horse = await db.horses.find_one({"id": "h-1"})
+        assert horse["owner_id"] == "sam" and horse["removed_custodian_user_ids"] is None
+    _run(check, monkeypatch, staged=staged, medication=False)
+
+
 def test_acceptance_is_one_transaction(monkeypatch):
     async def check(as_user, db):
         tid = await _proposed(as_user)
@@ -372,6 +385,28 @@ def test_care_added_during_acceptance_is_not_left_out(monkeypatch):
         assert refused.status_code == 409 and "care changed" in refused.text
         assert (await db.horses.find_one({"id": "h-1"}))["owner_id"] == "olive"
     _run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("listed,left", [(["sam", "someone"], ["someone"]), (None, None)], ids=["on_the_list", "list_left_null_by_a_move"])
+def test_the_completed_transfer_note_takes_the_new_owner_off_the_list(monkeypatch, listed, left):
+    from routes import horses as horse_routes
+
+    async def check(as_user, db):
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": listed}})
+
+        async def current():
+            return dict(USERS["mgr-a"])
+        app = FastAPI()
+        app.include_router(horse_routes.build_router(db=db, get_current_user=current, list_collection=None,
+                                                     clean=lambda row: {k: v for k, v in row.items() if k != "_id"},
+                                                     new_id=lambda: uuid4().hex), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+            done = await c.post("/api/horses/h-1/transfer", json={"to_owner_id": "sam", "reason": "Sold",
+                                                                  "transfer_status": "completed"})
+            assert done.status_code == 200, done.text
+        horse = await db.horses.find_one({"id": "h-1"})
+        assert horse["owner_id"] == "sam" and horse["removed_custodian_user_ids"] == left
+    _run(check, monkeypatch, staged=False)
 
 
 def test_management_cannot_complete_ownership_around_the_stages(monkeypatch):

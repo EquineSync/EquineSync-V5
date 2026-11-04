@@ -75,5 +75,26 @@ def test_the_fence_never_replaces_a_callers_own_clauses(db):
     assert len(wanted["$and"]) == 1   # the caller's own query is left as it was
 
 
+def test_an_owner_is_exempt_only_in_their_own_barn(db):
+    horse(db, secondary_owner_ids=["pat"])
+    db.horses.insert_one({"id": "elsewhere", "barn_id": "barn_other", "name": "Far", "owner_id": "pat"})
+    assert ids(db, scope.horse_read_filter(PERSON)) == ["h1"]
+
+
+def test_the_care_instruction_read_goes_through_the_same_rule(db):
+    from core.care_instruction_reviews import _horse_query
+    horse(db, secondary_owner_ids=["pat"])
+    horse(db, "fenced")
+    assert ids(db, _horse_query(PERSON, BARN, {"id": {"$in": ["h1", "fenced"]}})) == ["h1"]
+
+
+def test_the_lesson_horse_list_goes_through_the_same_rule(db):
+    from core.lesson_horse_choice import _current_horses
+    horse(db, secondary_owner_ids=["pat"])
+    horse(db, "fenced")
+    rows = wait(db, lambda d: _current_horses(d, BARN, "pat", ["h1", "fenced"]))
+    assert [row["id"] for row in rows] == ["h1"]
+
+
 def test_someone_with_no_id_adds_nothing(db):
     assert "$and" not in scope.horse_read_filter({"role": "barn_manager", "barn_id": BARN})

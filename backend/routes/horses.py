@@ -800,6 +800,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if status == "completed":
             horse_updates.update({"owner_id": to_owner_id, "pending_owner_id": None})
         await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), {"$set": horse_updates})
+        if status == "completed":
+            from core.horse_scope import take_off_the_list
+            await take_off_the_list(db, horse_id, to_owner_id)
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
             "event_type": f"horse.transfer_{status}",
