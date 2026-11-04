@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from core import barn_scope, minor_communication as minors, minor_contact_restrictions as restrictions
 from core.communication_commands import require_active
 from core.account_context import memberships_for_user_or_fallback
-from core.horse_ledger_grants import REMOVED_FIELD
+from core.horse_ledger_grants import is_removed_custodian
 from core.horse_documents import owner_user_ids
 from core.horse_scope import NOT_MERGED, horse_read_filter
 from core.tenancy import resolve_barn_id
@@ -177,15 +177,20 @@ async def recipient_scope(db, user, horse_id):
     horse = next((row for row in horses if row.get("id") == horse_id), None)
     if not horse:
         raise HTTPException(404, "This communication context is unavailable.")
-    relations = {uid: "owner" for uid in owner_user_ids(horse)}
+    return await scope_for_horse(db, user, horse)
+
+
+async def scope_for_horse(db, user, horse, *, include_owners=True):
+    """The current contacts of a horse the caller already may write about."""
+    horse_id = horse["id"]
+    relations = {uid: "owner" for uid in owner_user_ids(horse)} if include_owners else {}
     for uid in ids([horse.get("trainer_id"), horse.get("trainer_user_id")]):
         relations.setdefault(uid, "trainer")
     tasks = await care_tasks(db, user, horse_id)
     named_ids = ids([*relations, *(task.get("assignee_user_id") for task in tasks)])
     care_roles = ids(task.get("assignee_role") for task in tasks if not task.get("assignee_user_id"))
     people = await members(db, resolve_barn_id(user), named_ids=named_ids, care_roles=care_roles)
-    removed = set(ids(horse.get(REMOVED_FIELD)))
-    people = {uid: person for uid, person in people.items() if uid not in removed}
+    people = {uid: person for uid, person in people.items() if not is_removed_custodian({"id": uid}, horse)}
     for uid, person in people.items():
         if barn_scope.is_barn_management(person):
             relations.setdefault(uid, "barn_management")
@@ -221,7 +226,11 @@ async def prepare_addressed_message(db, user, body):
     """Revalidate the new horse-care mode; legacy unaddressed flows stay separate."""
     if not body.get("horse_id"):
         return body
-    scope = await recipient_scope(db, user, str(body["horse_id"]))
+    return address_to_scope(body, user, await recipient_scope(db, user, str(body["horse_id"])))
+
+
+def address_to_scope(body, user, scope):
+    """The people chosen, as the message will name them. Refuses a choice the scope no longer holds."""
     if body.get("recipient_context_version") != scope["context_version"]:
         raise HTTPException(409, "Care contacts changed. Review the current recipients before sending; your draft remains held.")
     selected = ids(body.get("selected_recipient_ids"))

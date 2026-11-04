@@ -8,6 +8,7 @@ import { Card, PageHeader } from "../components/Primitives";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import useParticipantReply from "../hooks/useParticipantReply";
 import { CorrectionLineage } from "../components/MessageCorrection";
+import OwnerConversationStart from "../components/OwnerConversationStart";
 import { conversationHref, conversationTarget, currentConversation, currentInbox, inboxError, messageTime, replyDrafts } from "../lib/participantInbox";
 
 export default function ParticipantInbox() {
@@ -46,6 +47,7 @@ function InboxWorkspace({ user, barn }) {
     <PageHeader eyebrow="Communication" title="Messages" subtitle="Conversations available to your account in this facility." />
     {target.invalid ? <Card><p role="alert">This conversation link is unavailable. Return to Messages to choose a current conversation.</p><Link className="btn-secondary inline-flex min-h-11 items-center" to="/messaging">Return to Messages</Link></Card> : <div className="grid gap-6 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
       <Card className={target.root ? "hidden lg:block" : ""}>
+        {user?.role === "horse_owner" && <OwnerConversationStart request={request} onStarted={() => load()} />}
         <h2 className="font-display text-2xl">Conversations</h2>
         {list.state === "loading" && <p role="status">Loading Messages…</p>}
         {list.state === "error" && <><p role="alert">{list.error}</p><button className="btn-secondary min-h-11 mt-3" onClick={() => load()}>Retry Messages</button></>}

@@ -101,10 +101,11 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
     for barn_id, misses in by_barn.items():
         # C79 (founder, 3 Nov 2026): barn management (admin, barn owner, barn manager) and each horse's assigned
         # trainer, in this barn. FD-27: nobody is told about a horse whose owner removed them.
+        from core.horse_ledger_grants import FENCE_FIELDS, is_removed_custodian
         horse_ids = sorted({h for m in misses for h in m["horse_ids"]})
         horses = {h["id"]: h for h in await db.horses.find(
             {"id": {"$in": horse_ids}},
-            {"_id": 0, "id": 1, "removed_custodian_user_ids": 1, "trainer_user_id": 1, "trainer_id": 1}).to_list(len(horse_ids))
+            {"_id": 0, "id": 1, "trainer_user_id": 1, "trainer_id": 1, **FENCE_FIELDS}).to_list(len(horse_ids))
         } if horse_ids else {}
         from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts (call time)
         managers = await member_ids(db, barn_id, MISS_NOTICE_ROLES)
@@ -112,7 +113,7 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
         trainers = named & set(await member_ids(db, barn_id, ["trainer"])) if named else set()
 
         def removed(uid: str, miss: Dict[str, Any]) -> bool:
-            return any(uid in (horses.get(h, {}).get("removed_custodian_user_ids") or []) for h in miss["horse_ids"])
+            return any(is_removed_custodian({"id": uid}, horses.get(h, {})) for h in miss["horse_ids"])
 
         def trains(uid: str, miss: Dict[str, Any]) -> bool:
             return any(_assigned_trainer(horses.get(h, {})) == uid for h in miss["horse_ids"])

@@ -1,0 +1,108 @@
+{
+ "horses": {
+  "horses": [
+   {
+    "id": "h-1",
+    "name": "Halo"
+   }
+  ],
+  "truncated": false
+ },
+ "inbox": {
+  "items": [
+   {
+    "capabilities": {
+     "acknowledge": false,
+     "download_attachments": false,
+     "reply": false
+    },
+    "context": {
+     "barn_id": "barn-a",
+     "label": "Cedar Barn"
+    },
+    "context_version": "e2e0eba1cbb6d32269907a89d2fe19679503c1f790ab42fa2796a3a438529874",
+    "conversation_id": "12ab1a5b-b3fb-472c-b94e-44adf760dae2",
+    "lineage_kind": "legacy_message_root",
+    "messages": [
+     {
+      "attachments": [],
+      "author": {
+       "is_self": true,
+       "name": "Owner-1"
+      },
+      "body": "Can Halo's lesson move?",
+      "created_at": "2026-11-04T12:29:13.324926+00:00",
+      "id": "12ab1a5b-b3fb-472c-b94e-44adf760dae2",
+      "state": "stored",
+      "subject": "Saturday"
+     }
+    ],
+    "participants": [
+     {
+      "is_self": true,
+      "name": "Owner-1"
+     },
+     {
+      "is_self": false,
+      "name": "Trainer-1"
+     }
+    ],
+    "root_message_id": "12ab1a5b-b3fb-472c-b94e-44adf760dae2"
+   }
+  ],
+  "next_cursor": null,
+  "scope": "ordinary_addressed",
+  "state": "loaded"
+ },
+ "recipients": {
+  "contacts": [
+   {
+    "horse": {
+     "id": "h-1",
+     "name": "Halo"
+    },
+    "name": "Mgr",
+    "relation": "barn_management",
+    "required_guardians": [],
+    "role": "barn_manager",
+    "routing_rule": "direct",
+    "user_id": "mgr"
+   },
+   {
+    "horse": {
+     "id": "h-1",
+     "name": "Halo"
+    },
+    "name": "Trainer-1",
+    "relation": "trainer",
+    "required_guardians": [],
+    "role": "trainer",
+    "routing_rule": "direct",
+    "user_id": "trainer-1"
+   }
+  ],
+  "context_version": "cca4d7cdad5cf361ba1edf1ea80cfb44e6f7a791415e4c85c87ac81eeb7095aa",
+  "horse": {
+   "barn_id": "barn-a",
+   "id": "h-1",
+   "name": "Halo"
+  }
+ },
+ "sent": {
+  "attachments": [],
+  "barn_id": "barn-a",
+  "body": "Can Halo's lesson move?",
+  "created_at": "2026-11-04T12:29:13.324926+00:00",
+  "from_name": "Owner-1",
+  "from_user_id": "owner-1",
+  "horse_id": "h-1",
+  "horse_name": "Halo",
+  "id": "12ab1a5b-b3fb-472c-b94e-44adf760dae2",
+  "read": false,
+  "read_by": [],
+  "subject": "Saturday",
+  "to_role": null,
+  "to_user_id": "trainer-1",
+  "visibility": "owner_visible"
+ }
+}

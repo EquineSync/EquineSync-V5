@@ -161,8 +161,9 @@ def _worked(now: datetime) -> Dict[str, Any]:
 
 
 def _removed(horse: Mapping[str, Any]) -> set:
+    from core.horse_documents import owner_user_ids
     from core.horse_scope import REMOVED_FIELD
-    return set(horse.get(REMOVED_FIELD) or [])
+    return set(horse.get(REMOVED_FIELD) or []) - set(owner_user_ids(horse))
 
 
 async def _current_people(db, barn_id: str, ids: List[str], roles: Iterable[str]) -> List[str]:
@@ -436,7 +437,8 @@ async def after_write(db, **kwargs) -> Optional[Dict[str, Any]]:
 
 # ---------------- reads ----------------
 
-_HORSE_FIELDS = {"_id": 0, "id": 1, "barn_id": 1, "name": 1, "removed_custodian_user_ids": 1, "moved_at": 1}
+_HORSE_FIELDS = {"_id": 0, "id": 1, "barn_id": 1, "name": 1, "removed_custodian_user_ids": 1, "moved_at": 1,
+                 "owner_id": 1, "primary_owner_id": 1, "owner_user_id": 1, "secondary_owner_ids": 1, "owner_user_ids": 1}
 
 
 def _horse_query(user: Mapping[str, Any], barn_id: str, extra: Mapping[str, Any]) -> Dict[str, Any]:
