@@ -2715,6 +2715,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         10 Sep 2026)."""
         return dict(row or {})
 
+    def _shared_request_projection(row: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+        """A request as an owner-side reader sees it. Co-owners see each other's (founder C97); the manager's note
+        stays with the person it answered until the founder says it is shared."""
+        shown = _owner_request_projection(row)
+        if shown.get("owner_user_id") != user.get("id"):
+            shown.pop("staff_note", None)
+        return shown
+
     def _owner_visible_work_filter(horse: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "barn_id": horse["barn_id"],
@@ -2855,7 +2863,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                  "source": "owner_care_ledger", "owner_user_id": {"$in": request_owners}},
                 {"_id": 0},
             ).sort("created_at", -1).to_list(10)
-            recent_requests = [_owner_request_projection(r) for r in rows]
+            preview = role in {"admin", "barn_manager"} and not fd08.is_owner_of(user, horse)
+            recent_requests = [_owner_request_projection(r) if preview else _shared_request_projection(r, user) for r in rows]
         owner_lessons = await db.lessons.find(
             _owner_visible_work_filter(horse, {"horse_id": horse_id}),
             {"_id": 0},
@@ -3029,7 +3038,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.service_requests.find(q, {"_id": 0}) \
             .sort("created_at", -1).to_list(50)
         if owner_response:
-            rows = [_owner_request_projection(r) for r in rows]
+            rows = [_shared_request_projection(r, user) for r in rows]
         return _scrub_strings({"items": rows})
 
     @router.patch("/horse-ledger/{horse_id}/owner-service-requests/{rid}")

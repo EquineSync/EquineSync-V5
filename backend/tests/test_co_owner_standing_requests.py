@@ -103,6 +103,21 @@ def test_a_co_owner_sees_the_request_of_whoever_asked_with_their_id(client, db):
     assert row["owner_user_id"] == "first"
 
 
+def test_a_managers_note_stays_with_the_owner_it_answered(client, db):
+    db.horses.insert_one(horse("h_note"))
+    rid = ask(client, "h_note", "first", "Is the farrier booked").json()["id"]
+    r = client.patch(f"/api/horse-ledger/h_note/owner-service-requests/{rid}", headers=h("mgr"), json={"staff_note": "Private answer"})
+    assert r.status_code == 200, r.text
+    path = "/api/horse-ledger/h_note"
+    assert "Private answer" in client.get(f"{path}/owner-service-requests", headers=h("first")).text
+    assert "Private answer" in client.get(f"{path}/owner-summary", headers=h("first")).text
+    for read in ("owner-service-requests", "owner-summary"):
+        seen = client.get(f"{path}/{read}", headers=h("member"))
+        assert "Is the farrier booked" in seen.text and "Private answer" not in seen.text, read
+    assert "Private answer" in client.get(f"{path}/owner-service-requests", headers=h("mgr")).text
+    assert "Private answer" in client.get(f"{path}/owner-summary", headers=h("mgr")).text
+
+
 def test_a_lessee_sees_their_own_requests_and_owners_do_not_gain_theirs(client, db):
     db.horses.insert_one(horse("h_leased"))
     lease(db, "h_leased")
