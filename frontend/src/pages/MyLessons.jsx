@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import LessonPreparation from "../components/LessonPreparation";
+import PracticeList from "../components/PracticeList";
 import LessonRequestsPanel from "../components/LessonRequestsPanel";
 import { barnTime } from "../lib/barnTime";
 import { purchaseExpiry } from "../lib/packageExpiry";
@@ -63,6 +64,7 @@ function MyLessonsWorkspace() {
                   <LessonPreparation lessonId={lesson.id} zone={data.barn_timezone} />
                 </li>)}
               </ul>}
+              {data.practice_available && <PracticeList riderId={rider.id} zone={data.barn_timezone} />}
               <h3 className="font-semibold mt-6 mb-3">Lesson allowances</h3>
               {allowances.length === 0 ? <p>No current allowance information is available here. Your trainer can confirm your lesson arrangement.</p> : <ul className="space-y-3">
                 {allowances.map((row) => <li key={row.id} className="border border-equine-cloud rounded-xl p-4">
