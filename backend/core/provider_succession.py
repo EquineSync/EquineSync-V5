@@ -138,10 +138,12 @@ def request_status(row: Dict[str, Any], now: Optional[datetime] = None) -> str:
     return row.get("status")
 
 
-def _request_view(row: Dict[str, Any]) -> Dict[str, Any]:
+def _request_view(row: Dict[str, Any], *, for_owner: bool = False) -> Dict[str, Any]:
     keys = ("id", "succession_id", "horse_id", "horse_name", "predecessor_name", "successor_name",
-            "handover_on", "note", "expires_at", "decided_at", "decided_by_name", "created_at", "premise")
+            "handover_on", "note", "expires_at", "decided_at", "created_at", "premise")
     return {**{k: row.get(k) for k in keys}, "status": request_status(row),
+            # who decided is for the owner's side: a provider may hold a redacted owner identity
+            **({"decided_by_name": row.get("decided_by_name")} if for_owner else {}),
             "successor_gets": list(SUCCESSOR_GETS), "successor_does_not_get": list(SUCCESSOR_DOES_NOT_GET),
             # the grant accepting would issue: no end date until the owner revokes it (P3a), these redactions
             "grant_terms": {"ends": None, "redactions": list(row.get("redactions") or [])}}
@@ -204,7 +206,7 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         for owner_id in hlg.other_owner_ids(horse, None):   # any one of them decides (founder C98)
             await in_app_notices.insert_one(db, {
-                "id": str(uuid.uuid4()), "user_id": owner_id, "event_id": succession["id"],
+                "id": str(uuid.uuid4()), "user_id": owner_id, "event_id": succession["id"], "barn_id": horse.get("barn_id"),
                 "event_type": "provider_succession.requested", "category": "providers",
                 "title": f"{user.get('full_name') or 'Your provider'} is handing over",
                 "summary": (f"{user.get('full_name') or 'Your provider'} is handing over to "
@@ -251,17 +253,26 @@ async def cancel(db, user: Dict[str, Any], succession_id: str) -> Dict[str, Any]
 async def owner_requests(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The requests on the horses this person answers for: every owner's (founder C98) and a minor owner's verified
     guardian's (C104). A sale ends a request, so the owner who was asked must still own the horse."""
-    from core.care_item_instructions import guardian_horse_ids
-    from core.tenancy import resolve_barn_id
+    from core import minor_safety
     owned = await db.horses.find(owner_clause(user.get("id")), {"_id": 0, "id": 1}).to_list(1000)
-    horse_ids = {h["id"] for h in owned} | set(await guardian_horse_ids(db, user, resolve_barn_id(user)))
-    rows = await db[REQUESTS].find({"horse_id": {"$in": sorted(horse_ids)}}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    query: Dict[str, Any] = {"horse_id": {"$in": sorted(h["id"] for h in owned)}}
+    # A guardian's ward can be in any barn, so what's waiting is read and each row checked on its own horse below.
+    if await db[minor_safety.GUARDIAN_LINK_COLLECTION].find_one({"guardian_user_id": user.get("id"), "status": "active"}, {"_id": 1}):
+        query = {"$or": [query, {"status": PENDING}]}
+    rows = await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
     out = []
     for row in rows:
         horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0})
-        if horse and is_owner_of({"id": row.get("owner_user_id")}, horse):
-            out.append(_request_view(row))
+        if horse and is_owner_of({"id": row.get("owner_user_id")}, horse) \
+                and (is_owner_of(user, horse) or await _may_decide(db, user, horse)):
+            out.append(_request_view(row, for_owner=True))
     return out
+
+
+async def _may_decide(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """An owner or a minor owner's verified guardian, never someone the owner removed: a guardian isn't an owner, so the
+    FD-27 list still reaches them, and a decision issues a ledger grant."""
+    return not hlg.is_removed_custodian(user, horse) and await may_write_as_owner(db, user, horse)
 
 
 async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, request=None) -> Dict[str, Any]:
@@ -275,11 +286,13 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
     if not row or not horse or not is_owner_of({"id": row.get("owner_user_id")}, horse):
         raise HTTPException(404, "Request not found")
     # FF-07-R001: deciding sets the owner's own ledger access, which a known minor owner does not do.
-    if not await may_write_as_owner(db, user, horse):
+    if not await _may_decide(db, user, horse):
         if not is_owner_of(user, horse):
             raise HTTPException(404, "Request not found")
         raise HTTPException(403, "A minor owner does not decide a provider handover. Ask your guardian or the barn. "
                                  "It expires if it is not decided.")
+    if user.get("id") == row.get("successor_user_id"):
+        raise HTTPException(409, "The provider taking over can't accept their own handover. Another owner decides.")
     if request_status(row) != PENDING:
         raise HTTPException(409, "This request is no longer waiting for you.")
     succession = await db[SUCCESSIONS].find_one({"id": row["succession_id"]}, {"_id": 0, "status": 1, "id": 1})
@@ -303,7 +316,8 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
                                      "grant the new provider directly if you want them.")
     updates: Dict[str, Any] = {"status": DECLINED if decision == "decline" else ACCEPTED,
                                "decided_at": _now().isoformat(), "decided_by": user["id"],
-                               "decided_by_name": user.get("full_name")}
+                               "decided_by_name": user.get("full_name"),
+                               "owners_at_decision": hlg.other_owner_ids(horse, None)}
     if premise:
         updates["premise"] = premise
     if decision == "accept":
@@ -331,7 +345,7 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
             claimed = row["version"] + 1
             try:
                 doc = await hlg.grant(db, horse=horse, grantor=user,
-                                      grantor_kind=hlg.grantor_role(user, horse, owner=True) or "owner",
+                                      grantor_kind=hlg.grantor_role(user, horse, owner=True),
                                       category=hlg.CATEGORY_PROVIDER, grantee=successor, grantee_email=None,
                                       redactions=row.get("redactions") or [], ends_at=None,
                                       note=f"Handover from {row.get('predecessor_name') or 'the previous provider'}",
@@ -348,13 +362,13 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
                           f"{user.get('full_name') or 'The owner'} accepted the handover from "
                           f"{row.get('predecessor_name') or 'the previous provider'}.")
             await _tell_other_owners(db, horse, row, user, "accepted")
-            return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}))
+            return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}), for_owner=True)
     result = await db[REQUESTS].update_one({"id": request_id, "status": row["status"], "version": row["version"]},
                                            {"$set": updates, "$inc": {"version": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "This request changed. Reload it and try again.")
     await _tell_other_owners(db, horse, row, user, "accepted" if decision == "accept" else "declined")
-    return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}))
+    return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}), for_owner=True)
 
 
 async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: str, *,
@@ -362,7 +376,7 @@ async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: st
     now = _now().isoformat()
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     await in_app_notices.insert_one(db, {
-        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["succession_id"],
+        "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["succession_id"], "barn_id": row.get("barn_id"),
         "event_type": event, "category": "providers", "title": title, "summary": summary,
         "link": "/service-provider/horses", "link_label": "Open", "task_id": None,
         "subject_horse_ids": [row["horse_id"]] if row.get("horse_id") else [], "occurred_at": now, "read_at": None,
@@ -487,7 +501,8 @@ async def predecessor_records(db, user: Dict[str, Any], horse_id: str) -> Dict[s
             continue   # the owner has since ended what they accepted
         if grant.get("horse_id") != horse_id or grant.get("barn_id") != stored.get("barn_id"):
             continue   # the accepted grant no longer reaches the horse where it is now
-        if not any(is_owner_of({"id": uid}, stored) for uid in (req.get("owner_user_id"), req.get("decided_by"))):
+        agreed = req.get("owners_at_decision") or [req.get("owner_user_id")]
+        if not any(is_owner_of({"id": uid}, stored) for uid in agreed):
             continue   # sold since: the new owner never agreed
         seen.add(pid)
         name = req.get("predecessor_name") or "the previous provider"

@@ -795,3 +795,71 @@ def test_a_verified_guardian_decides_for_a_minor_co_owner(client, family, enable
     assert r.status_code == 200, r.text
     assert family.horse_access_grants.find_one({"grantee_user_id": NEXT, "horse_id": "su-h1"})["granted_by_user_id"] == "su-mum"
     assert _row(client, OWNER, rid)["decided_by_name"] == "Su-Mum"
+
+
+def test_a_removed_custodian_who_is_a_guardian_neither_sees_nor_decides(client, family, enabled):
+    # FD-27: a guardian isn't an owner, so the list the owner set still reaches them.
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    family.horses.update_one({"id": "su-h1"}, {"$set": {"removed_custodian_user_ids": ["su-mum"]}})
+    assert _row(client, "su-mum", rid) is None
+    assert decide(client, "su-mum", rid).status_code == 404
+    assert family.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 0
+
+
+def test_a_listed_owner_on_the_removed_list_still_decides(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [STRANGER], "removed_custodian_user_ids": [STRANGER]}})
+    handover(client)
+    assert decide(client, STRANGER, requests_for(client, STRANGER)[0]["id"]).status_code == 200
+
+
+def test_who_decided_stays_on_the_owners_side(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert decide(client, OWNER, rid).json()["decided_by_name"] == OWNER.title()
+    assert OWNER.title() not in client.get(START, headers=h(VET)).text
+    assert db.provider_succession_requests.find_one({"id": rid})["decided_by_name"] == OWNER.title()
+
+
+def test_a_guardian_in_another_barn_lists_and_decides(client, family, enabled):
+    family.users.update_one({"id": "su-mum"}, {"$set": {"barn_id": OTHER_BARN}})
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert _row(client, "su-mum", rid)
+    assert decide(client, "su-mum", rid).status_code == 200
+
+
+def test_a_guardian_of_someone_of_unknown_age_is_not_offered_it(client, family, enabled):
+    family.users.update_one({"id": "su-teen"}, {"$unset": {"minor_status": ""}})
+    family.student_profiles.update_one({"id": "su-sp"}, {"$set": {"minor_status": "unknown"}})
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert _row(client, "su-mum", rid) is None and decide(client, "su-mum", rid).status_code == 404
+
+
+def test_the_provider_taking_over_cannot_accept_their_own_handover(client, family, enabled, monkeypatch):
+    family.guardian_links.update_one({"id": "su-gl"}, {"$set": {"guardian_user_id": NEXT}})
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert decide(client, NEXT, rid).status_code == 409
+    assert family.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 0
+
+
+def test_a_guardians_acceptance_outlasts_the_owner_who_was_asked(client, family, enabled):
+    _predecessor_records(family)
+    handover(client)
+    assert decide(client, "su-mum", requests_for(client, "su-mum")[0]["id"]).status_code == 200
+    family.horses.update_one({"id": "su-h1"}, {"$unset": {"owner_id": ""}})   # the minor who stays was an owner then
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 200
+
+
+def test_the_notices_name_the_barn(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    handover(client)
+    assert decide(client, STRANGER, requests_for(client, STRANGER)[0]["id"]).status_code == 200
+    for event in ("provider_succession.requested", "provider_succession.accepted_by_owner"):
+        assert all(n.get("barn_id") == BARN for n in _named(db, OWNER, event)) and _named(db, OWNER, event), event
+
