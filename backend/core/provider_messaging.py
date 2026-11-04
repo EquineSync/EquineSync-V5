@@ -97,6 +97,25 @@ async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:
     return members
 
 
+async def may_write_back(db, user: Dict[str, Any], to_user_id: Optional[str], named: set, barn_id: Optional[str]) -> bool:
+    """Someone who isn't barn staff writes here only inside a conversation (lead, 4 Nov 2026): the addressee wrote to them
+    in this barn, and everyone else named is on what the addressee wrote. An owner answers their farrier this way. Starting
+    one takes a route that checks standing (core.owner_conversations). A minor no guardian rule can reach, as one recorded
+    only on their account, never writes alone (founder C103)."""
+    from core.billing_access import is_minor_account
+    from core.minor_communication import resolve_minor_recipients
+    me = str(user.get("id") or "")
+    if is_minor_account(user) and not any(row.get("guardian_user_ids") for row in await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[me])):
+        return False
+    rows = await db.messages.find(
+        {"barn_id": barn_id, "from_user_id": to_user_id,
+         "$or": [{"to_user_id": me}, {"participant_user_ids": me}, {"guardian_user_ids": me}]},
+        {"_id": 0, "from_user_id": 1, "to_user_id": 1, "participant_user_ids": 1, "guardian_user_ids": 1}).to_list(200)
+    allowed = {str(uid) for row in rows
+               for uid in [row.get("from_user_id"), row.get("to_user_id"), *(row.get("participant_user_ids") or []), *(row.get("guardian_user_ids") or [])]}
+    return bool(rows) and set(named) <= allowed
+
+
 async def manages_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:
     """Barn management in the barn a message is sent in: the active barn's
     role, or for a message pinned to another barn, the sender's role there

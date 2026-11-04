@@ -193,6 +193,7 @@ def test_a_provider_is_addressable_only_with_an_active_grant_in_this_barn(client
     db.horses.insert_one({"id": "h_g", "barn_id": barn, "name": "Granted", "status": "active"})
     db.horse_provider_assignments.insert_one({"id": "hpa-1", "status": "revoked" if case == "revoked_here" else "active",
                                               "provider_user_id": "bn_vet", "horse_id": "h_g", "barn_id": barn, "category": "farrier"})
+    db.messages.insert_one({"id": "m-trim", "barn_id": BARN, "from_user_id": "bn_vet", "to_user_id": "bn_horse_owner", "subject": "Trim", "body": "Done"})
     sent = client.post("/api/messages", headers=_headers("bn_horse_owner"),
                        json={"subject": "Re: Trim", "body": "Thank you", "to_user_id": "bn_vet", "visibility": "owner_visible"})
     assert sent.status_code == expected, sent.text
@@ -308,6 +309,7 @@ def test_a_providers_ledger_grant_counts_only_until_it_ends(client, isolated_app
     db.horses.insert_one({"id": "h_l", "barn_id": BARN, "name": "Ledger", "status": "active"})
     db.horse_access_grants.insert_one({"id": "g-l", "grant_type": "ledger_view", "category": "provider", "grantee_user_id": "bn_ledger_farrier",
                                        "horse_id": "h_l", "barn_id": BARN, "status": "active", "ends_at": ends_at})
+    db.messages.insert_one({"id": "m-trim", "barn_id": BARN, "from_user_id": "bn_ledger_farrier", "to_user_id": "bn_horse_owner", "subject": "Trim", "body": "Done"})
     sent = client.post("/api/messages", headers=_headers("bn_horse_owner"),
                        json={"subject": "Re: Trim", "body": "Thank you", "to_user_id": "bn_ledger_farrier", "visibility": "owner_visible"})
     assert sent.status_code == expected, sent.text

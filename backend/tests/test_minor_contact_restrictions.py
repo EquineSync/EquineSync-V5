@@ -205,6 +205,7 @@ def test_the_guardians_own_messages_and_a_group_audience_are_handled(monkeypatch
     _capture(monkeypatch)
     db = _seed(_db())
     _restrict(db, scope="organization")
+    db.messages.rows.append({"id": "m-prior", "barn_id": "barn-1", "from_user_id": "teen-1", "to_user_id": "aunt-1", "subject": "s", "body": "b"})
     # Founder C47: only a trainer, or management who runs a training program, messages a minor; their guardian
     # does not do so through barn messaging (C49 Q3 strict).
     mine = _messages_client(db, AUNT).post("/api/messages", json={**TEEN_MESSAGE, "participant_user_ids": ["teen-1"]})
@@ -344,6 +345,7 @@ def test_the_guardians_own_messages_and_a_group_audience_are_handled_with_c47_of
     _capture(monkeypatch)
     db = _seed(_db())
     _restrict(db, scope="organization")
+    db.messages.rows.append({"id": "m-prior", "barn_id": "barn-1", "from_user_id": "teen-1", "to_user_id": "aunt-1", "subject": "s", "body": "b"})
     mine = _messages_client(db, AUNT).post("/api/messages", json={**TEEN_MESSAGE, "participant_user_ids": ["teen-1"]})
     assert mine.status_code == 200, mine.text
     # Group Messaging custom audience: the same refusal before the audience rule
