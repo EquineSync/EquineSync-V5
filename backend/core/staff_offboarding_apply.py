@@ -26,9 +26,10 @@ staff tasks and shifts (edited on their module pages), handoffs (a record of wha
 open time entry, care-provider assignments (revoked separately) and training enrollments (never ended here: ending
 one touches neither billing nor the owner). Unresolved work stays actionable.
 
-If step 5 can't finish, the outcome is "connections_open": the access has ended, the run stays open with its result, and
-management finishes it from the list ``unfinished`` gives, since by then the person can't be picked. A run is keyed by its
-request id: a finished run replays its result; one that stopped part way resumes, since
+If step 5 can't finish, the outcome is "connections_open": the access has ended and the run stays open. By then the
+person can't be picked, so ``unfinished`` lists any open run whose person has left with connections still open, however
+it stopped, and ``finish`` completes it. Someone back on staff is not listed: their access is current, and a fresh
+offboarding is how it ends. A run is keyed by its request id: a finished run replays its result; one that stopped part way resumes, since
 every step above is safe to repeat. If a governed path refuses an item, the run stops before step 4 (outcome
 "work_refused") unless management confirms ``end_even_if_refused``. Needs IDENTITY_FEATURES=barn_staff_end as
 well; without it nothing moves.
@@ -237,32 +238,56 @@ async def _finish_connections(db, run, barn_id, user, request) -> Dict[str, Any]
     run_key, staff_id, request_id, prior = run["_id"], run.get("staff_user_id"), run.get("request_id"), run.get("result") or {}
     connections = await _connections_after_end(db, barn_id, staff_id, request_id, user, request)
     if connections is None:
-        return {**prior, "outcome": CONNECTIONS_OPEN, "request_id": request_id, "trainer_connections_ended": {}}
+        result = {**prior, "outcome": CONNECTIONS_OPEN, "request_id": request_id, "trainer_connections_ended": {}}
+        await db[RUNS].update_one({"_id": run_key}, {"$set": {"result": result}})
+        return result
     result = {**prior, "outcome": "ended_previously", "request_id": request_id, "trainer_connections_ended": connections}
     await db[RUNS].update_one({"_id": run_key}, {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
-    if prior.get("outcome") == CONNECTIONS_OPEN:
+    if prior.get("outcome") in (None, CONNECTIONS_OPEN):  # the earlier call never recorded an end
         await audit.record(action="staff_offboarding.applied", user=user, request=request, barn_id=barn_id,
                            resource_type="user", resource_id=staff_id, _db=db,
                            metadata={"outcome": "ended_previously", "request_id": request_id, **connections})
     return result
 
 
+async def _left_with_connections_open(db, barn_id: str, uid: Any) -> bool:
+    """They're no longer staff here, yet a horse grant, client link or community help program of theirs still is."""
+    from core import barn_staff_end as bse
+    from core import community_help as ch
+    from core import trainer_authority, trainer_clients
+    person = await db.users.find_one({"id": uid}, {"_id": 0}) or {"id": uid}
+    if await bse.membership_here(db, person, barn_id) is not None:
+        return False
+    held = {"barn_id": barn_id, "trainer_user_id": uid}
+    return bool(await db[trainer_authority.GRANTS].find_one({**held, "active": True}, {"_id": 1})
+                or await db[trainer_clients.LINKS].find_one({**held, "live": True}, {"_id": 1})
+                or (await ch.trainer_settings(db, barn_id, uid)).get("enabled"))
+
+
 async def unfinished(db, user, barn_id: str) -> List[Dict[str, Any]]:
     """Whose access has ended with trainer connections still open: they've left the staff list, so the card can't pick them."""
+    from core import barn_staff_end as bse
     barn_scope.require_barn_management(user, "Only barn management may offboard staff.")
-    runs = await db[RUNS].find({"barn_id": barn_id, "state": "running", "result.outcome": CONNECTIONS_OPEN},
-                               {"_id": 0, "staff_user_id": 1, "request_id": 1}).to_list(None)
+    if not bse.enabled():
+        return []
+    open_runs: Dict[str, str] = {}
+    async for run in db[RUNS].find({"barn_id": barn_id, "state": "running"}, {"_id": 0, "staff_user_id": 1, "request_id": 1}):
+        uid = run.get("staff_user_id")
+        if uid not in open_runs and await _left_with_connections_open(db, barn_id, uid):
+            open_runs[uid] = run.get("request_id")
     names = {u["id"]: u.get("full_name") for u in await db.users.find(
-        {"id": {"$in": sorted({r["staff_user_id"] for r in runs})}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(None)}
-    return [{"id": r["staff_user_id"], "name": names.get(r["staff_user_id"]) or "Member", "request_id": r["request_id"]} for r in runs]
+        {"id": {"$in": sorted(open_runs)}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(None)}
+    return [{"id": uid, "name": names.get(uid) or "Member", "request_id": rid} for uid, rid in open_runs.items()]
 
 
 async def finish(db, user, barn_id: str, body: Dict[str, Any], request=None) -> Dict[str, Any]:
+    from core import barn_staff_end as bse
     barn_scope.require_barn_management(user, "Only barn management may offboard staff.")
+    if not bse.enabled():
+        raise _identity_error(bse.BarnStaffEndDisabled())
     request_id = body.get("request_id")
-    run = await db[RUNS].find_one({"_id": f"{barn_id}:{request_id}", "state": "running", "result.outcome": CONNECTIONS_OPEN}
-                                  ) if isinstance(request_id, str) else None
-    if not run:
+    run = await db[RUNS].find_one({"_id": f"{barn_id}:{request_id}", "state": "running"}) if isinstance(request_id, str) else None
+    if not run or not await _left_with_connections_open(db, barn_id, run.get("staff_user_id")):
         raise HTTPException(404, "Nothing is waiting to finish for that run.")
     return await _finish_connections(db, run, barn_id, user, request)
 

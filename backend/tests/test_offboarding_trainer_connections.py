@@ -273,11 +273,81 @@ def test_after_a_reload_management_can_still_finish_and_nothing_reported_is_lost
     assert client.post(f"{ROOT}/finish", headers=h("mgr_m"), json={"request_id": "otc-run-1"}).status_code == 404
 
 
-def test_finish_is_managements_and_only_for_a_run_left_open(client, db, on):
-    assert client.post(f"{ROOT}/finish", headers=h("mgr_m"), json={"request_id": "no-such-run"}).status_code == 404
-    assert client.post(f"{ROOT}/finish", headers=h("mgr_m"), json={"request_id": {"$ne": None}}).status_code == 404
-    assert client.post(f"{ROOT}/finish", headers=h("groom_g"), json={"request_id": "no-such-run"}).status_code == 403
-    assert client.get(f"{ROOT}/people", headers=h("groom_g")).status_code == 403
+def stuck(client, db, monkeypatch):
+    """A run left open after the end landed; returns how to let it finish."""
+    from core import trainer_authority
+    grant(db)
+    real = trainer_authority.end_held_here
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(trainer_authority, "end_held_here", stops)
+    assert ok(send(client, preview(client)["preview_version"]))["outcome"] == "connections_open"
+    monkeypatch.setattr(trainer_authority, "end_held_here", real)
+
+
+def finish(client, rid="otc-run-1", headers=None):
+    return client.post(f"{ROOT}/finish", headers=headers or h("mgr_m"), json={"request_id": rid})
+
+
+def listed(client):
+    return [u["id"] for u in ok(client.get(f"{ROOT}/people", headers=h("mgr_m")))["unfinished"]]
+
+
+def test_finish_refuses_what_isnt_an_open_run_here(client, db, on, monkeypatch):
+    assert finish(client, "no-such-run").status_code == 404
+    assert finish(client, {"$ne": None}).status_code == 404
+    assert finish(client, headers=h("groom_g")).status_code == 403                  # no staff:read
+    stuck(client, db, monkeypatch)
+    db.users.insert_one({"id": "mgr_x", "email": "mgr_x@example.test", "full_name": "Mgr X", "role": "barn_manager", "barn_id": "barn_else",
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    other = {"Authorization": f"Bearer {create_token('mgr_x', 'barn_manager', 'barn_else')}", "Content-Type": "application/json"}
+    assert finish(client, headers=other).status_code == 404                         # another barn's run
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is True
+    assert ok(finish(client))["outcome"] == "ended_previously"
+    assert finish(client).status_code == 404                                        # done: nothing left to finish
+
+
+def test_someone_back_on_staff_is_not_finished_off(client, db, on, monkeypatch):
+    stuck(client, db, monkeypatch)
+    db.users.update_one({"id": "trainer_t"}, {"$set": {"barn_id": BARN, "workspace": "barn"}})
+    assert listed(client) == [] and finish(client).status_code == 404
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is True
+
+
+def test_a_run_that_died_with_nothing_saved_is_still_offered(client, db, on, monkeypatch):
+    stuck(client, db, monkeypatch)
+    db.staff_offboarding_runs.update_one({"staff_user_id": "trainer_t"}, {"$unset": {"result": 1}})
+    assert listed(client) == ["trainer_t"]
+    assert ok(finish(client))["trainer_connections_ended"]["grants"] == 1
+    assert db.audit_log.find_one({"action": "staff_offboarding.applied", "metadata.outcome": "ended_previously"})
+
+
+def test_a_failed_finish_is_saved_on_the_run(client, db, on, monkeypatch):
+    from core import trainer_authority
+    stuck(client, db, monkeypatch)
+    db.staff_offboarding_runs.update_one({"staff_user_id": "trainer_t"}, {"$unset": {"result": 1}})
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(trainer_authority, "end_held_here", stops)
+    assert ok(finish(client))["outcome"] == "connections_open"
+    assert db.staff_offboarding_runs.find_one({"staff_user_id": "trainer_t"})["result"]["outcome"] == "connections_open"
+
+
+def test_an_old_open_run_with_nothing_left_is_not_offered(client, db, on):
+    offboard(client)
+    db.staff_offboarding_runs.insert_one({"_id": f"{BARN}:old", "barn_id": BARN, "request_id": "old", "staff_user_id": "trainer_t", "state": "running"})
+    assert listed(client) == [] and finish(client, "old").status_code == 404
+
+
+def test_with_the_end_switched_off_nothing_is_offered_or_finished(client, db, on, monkeypatch):
+    stuck(client, db, monkeypatch)
+    monkeypatch.setenv("IDENTITY_FEATURES", "")
+    assert listed(client) == []
+    refused = finish(client)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "identity_switch_off"
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is True
 
 
 def test_counts_hold_across_attempts_when_a_later_step_failed(client, db, on, monkeypatch):

@@ -46,7 +46,7 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const loadPeople = useCallback(() => {
-    api.get("/staff-offboarding/people").then(({ data }) => {
+    return api.get("/staff-offboarding/people").then(({ data }) => {
       if (!live.current) return;
       setPeople(data?.people || []);
       setUnfinished(data?.unfinished || []);
@@ -113,10 +113,10 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       const { data } = await api.post("/staff-offboarding/finish", { request_id: row.request_id });
       if (data?.outcome === "connections_open") toast.error(`${row.name}'s trainer connections still didn't end. Try again.`);
       else toast.success(`${row.name}'s trainer connections have ended.`);
-      if (live.current) loadPeople();
     } catch (err) {
       toast.error(refusal(err, "That didn't finish. You can try again."));
     } finally {
+      if (live.current) await loadPeople();  // before the button returns: someone else may have finished it
       if (live.current) setBusy(false);
     }
   };
