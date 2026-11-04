@@ -33,6 +33,12 @@ def on(monkeypatch):
     monkeypatch.setenv(review.ENV, "1")
 
 
+@pytest.fixture(autouse=True)
+def managers_review_without_a_grant(monkeypatch):
+    """The review mechanics, apart from who reviews: that rule is test_care_document_review_rule.py."""
+    monkeypatch.setattr(review, "BY_ROLE", frozenset({"admin", "barn_manager"}))
+
+
 def intent(client, headers, hid, **body):
     return client.post(f"/api/horses/{hid}/documents/upload-intent", json={**PDF, "kind": "coggins_eia", **body},
                        headers=headers)
@@ -298,7 +304,6 @@ def test_an_archived_document_cannot_be_accepted(client, world, on):
 def test_the_accept_draft_opens_for_a_reviewer_only(client, world, on):
     db, hid = world["db"], world["hid"]
     context = {"adapter": "document_editor_review", "subject_id": hid, "source_version": "everyday-editor:v1"}
-    read_only_delegate = {"id": "d2", "role": "groom", "barn_id": world["bid"], "full_name": "Reader"}
 
     async def steps(as_, _db):
         await recovery_documents.authorize(_db, actor_of(db, world, "mgr"), context)   # a reviewer opens it
@@ -316,22 +321,6 @@ def test_the_accept_draft_opens_for_a_reviewer_only(client, world, on):
         return refused.value.status_code
     assert run(db, own_horse) == 403
     db.horses.update_one({"id": hid}, {"$unset": {"secondary_owner_ids": ""}})
-    # Someone who can read the barn's health records but not write them never reviews: the draft or the check.
-    from core import horse_documents as docs
-    real = docs.has_capability
-    docs.has_capability = lambda user, cap: cap == "health:read"
-    try:
-        with pytest.raises(HTTPException) as refused:
-            review.require_reviewer(read_only_delegate)
-
-        async def read_only(as_, _db):
-            with pytest.raises(HTTPException) as draft:
-                await recovery_documents.authorize(_db, actor_of(db, world, "mgr"), context)
-            return draft.value.status_code
-        assert run(db, read_only) == 403
-    finally:
-        docs.has_capability = real
-    assert refused.value.status_code == 403
 
 
 def test_a_non_string_expiry_is_ignored_off_and_refused_on(client, world, monkeypatch):
@@ -345,15 +334,13 @@ def test_a_non_string_expiry_is_ignored_off_and_refused_on(client, world, monkey
     assert intent(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES, expiry=0).status_code == 201   # not stated
 
 
-def test_who_reviews_vets_farriers_write_only_delegates_and_a_horses_own_staff_do_not(client, world, on):
+def test_who_reviews_vets_farriers_and_a_horses_own_staff_do_not(client, world, on):
     db, hid, owner = world["db"], world["hid"], world["owner"]
     doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
     bid = world["bid"]
     vet = {"id": "v1", "role": "veterinarian", "barn_id": bid, "full_name": "Vet"}
     farrier = {"id": "f1", "role": "farrier", "barn_id": bid, "full_name": "Farrier"}
-    delegate = {"id": "d1", "role": "barn_owner", "barn_id": bid, "full_name": "Delegate",
-                "delegated_capabilities": ["health:write"]}
-    groom = {"id": "g1", "role": "groom", "barn_id": bid, "full_name": "Groom"}
+    other_manager = {"id": "m9", "role": "barn_manager", "barn_id": bid, "full_name": "Other Manager"}
     staff_owner = actor_of(db, world, "mgr")
     db.horses.insert_one({"id": "h_mine", "barn_id": bid, "name": "Mine", "status": "active", "owner_id": staff_owner["id"]})
     db.horse_documents.insert_one({"id": "hdoc_mine", "barn_id": bid, "horse_id": "h_mine", "status": "uploaded", "kind": "cvi",
@@ -361,17 +348,16 @@ def test_who_reviews_vets_farriers_write_only_delegates_and_a_horses_own_staff_d
 
     async def steps(as_, _db):
         out = {}
-        for name, who in (("vet", vet), ("farrier", farrier), ("delegate", delegate)):
+        for name, who in (("vet", vet), ("farrier", farrier)):
             out[name] = (await as_(who, "get", "/api/documents/review-queue")).status_code
             out[name + "_accept"] = (await as_(who, "post", ACCEPT, json=accept_body(hid, doc, f"who-{name}"))).status_code
-        groom_read = (await as_(groom, "get", "/api/documents/review-queue")).json()
-        out["groom"] = sorted(d["id"] for d in groom_read["items"])
+        out["manager"] = sorted(d["id"] for d in (await as_(other_manager, "get", "/api/documents/review-queue")).json()["items"])
         out["staff_owner"] = [d["id"] for d in (await as_(staff_owner, "get", "/api/documents/review-queue")).json()["items"]]
         return out
     out = run(db, steps)
-    assert out["vet"] == 403 and out["farrier"] == 403 and out["delegate"] == 403
-    assert out["vet_accept"] in (403, 404) and out["farrier_accept"] in (403, 404) and out["delegate_accept"] in (403, 404)
-    assert out["groom"] == sorted(["hdoc_mine", doc["id"]])   # any barn staff with the health capabilities
+    assert out["vet"] == 403 and out["farrier"] == 403
+    assert out["vet_accept"] in (403, 404) and out["farrier_accept"] in (403, 404)
+    assert out["manager"] == sorted(["hdoc_mine", doc["id"]])
     assert out["staff_owner"] == [doc["id"]]                  # never the reader's own horse
     assert db.horse_documents.find_one({"id": doc["id"]})["review"] == {"state": "awaiting"}
 

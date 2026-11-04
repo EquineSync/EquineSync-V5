@@ -12,6 +12,7 @@ import pytest
 from fastapi import FastAPI
 from motor.motor_asyncio import AsyncIOMotorClient
 
+from core import account_lifecycle
 from core import care_health_review_grant as grants
 from routes.care_document_review import build_router
 
@@ -74,7 +75,8 @@ def give(db, who=OWNER, version=0, granted=True):
 def test_it_is_closed_by_default_and_the_owner_gives_it(db):
     async def steps(as_, _db):
         return (await as_(OWNER, "get")).json()
-    assert run(db, steps) == {"horse_id": "h1", "granted": False, "lapsed": None, "version": 0, "set_at": None, "can_set": True}
+    assert run(db, steps) == {"horse_id": "h1", "granted": False, "lapsed": None, "version": 0, "set_at": None, "can_set": True,
+                               "can_withdraw": True}
     assert in_force(db) is False
     given = give(db)
     assert given.status_code == 200 and given.json()["granted"] is True and given.json()["version"] == 1
@@ -102,6 +104,8 @@ def test_a_paying_account_link_on_an_adults_record_never_sets_it(db):
         return (await as_(OTHER, "get")).json()
     seen = run(db, steps)
     assert seen["can_set"] is False and seen["granted"] is False   # reads it, as the owner side does
+    assert seen["can_withdraw"] is False
+    assert give(db, OTHER, granted=False).status_code == 403   # founder C27: not an owner, to withdraw either
 
 
 def test_someone_on_the_owner_record_sets_it(db):
@@ -111,7 +115,7 @@ def test_someone_on_the_owner_record_sets_it(db):
     assert in_force(db) is True
 
 
-def test_a_paying_link_who_is_also_a_minors_guardian_acts_as_the_guardian(db, monkeypatch):
+def test_a_paying_link_who_is_also_a_minors_guardian_stays_closed(db, monkeypatch):
     from core import care_item_instructions as ci
     db.owners.insert_one({"id": "rec1", "barn_id": BARN, "user_id": "adult", "account_user_id": "o2"})
     db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec1"}})
@@ -119,7 +123,7 @@ def test_a_paying_link_who_is_also_a_minors_guardian_acts_as_the_guardian(db, mo
     async def guardian(_db, user, *_a, **_k):
         return user.get("id") == "o2"
     monkeypatch.setattr(ci, "guardian_of_minor_owner", guardian)
-    assert give(db, OTHER).status_code == 200
+    assert give(db, OTHER).status_code == 403
 
 
 def test_a_paying_link_is_no_way_past_the_fence(db):
@@ -164,19 +168,34 @@ def test_a_minors_own_account_never_sets_it(db):
     assert run(db, steps)["can_set"] is False   # they are never shown a switch that refuses them
 
 
-def test_a_guardian_sets_it_and_it_stops_counting_when_their_link_does(db, monkeypatch):
+def test_a_known_minor_owner_may_withdraw_a_grant_they_could_not_give(db):
+    db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["o2"]}})
+    assert give(db).status_code == 200                                      # the adult owner gave it
+    db.users.update_one({"id": "o2"}, {"$set": {"minor_status": "minor_13_to_17"}})
+
+    async def steps(as_, _db):
+        return (await as_(OTHER, "get")).json()
+    seen = run(db, steps)
+    assert seen["can_set"] is False and seen["can_withdraw"] is True
+    assert give(db, OTHER, version=1).status_code == 403                    # not to give it
+    done = give(db, OTHER, version=1, granted=False)
+    assert done.status_code == 200 and done.json()["can_set"] is False
+    assert in_force(db) is False
+
+
+def test_a_guardian_stays_closed_until_c20_names_the_scope(db, monkeypatch):
     from core import care_item_instructions as ci
-    real, standing = ci.owner_side_basis, {"link": True}
+    real = ci.owner_side_basis
 
     async def basis(db_, user, horse, barn_id, **kw):
-        if user.get("id") == "o2" and standing["link"]:
+        if user.get("id") == "o2":
             return ci.OWNER_SIDE_GUARDIAN
         return await real(db_, user, horse, barn_id, **kw)
     monkeypatch.setattr(ci, "owner_side_basis", basis)
-    assert give(db, OTHER).status_code == 200
+    assert give(db, OTHER).status_code == 403
+    give(db)
+    assert give(db, OTHER, version=1, granted=False).status_code == 403
     assert in_force(db) is True
-    standing["link"] = False
-    assert in_force(db) is False
 
 
 def test_who_reads_it(db):
@@ -296,6 +315,51 @@ def test_a_grant_from_an_ended_account_stops_counting(db, change):
     async def steps(as_, _db):
         return (await as_(MANAGER, "get")).json()
     assert run(db, steps)["lapsed"] == "granter_ended"
+
+
+def test_an_account_reactivated_after_the_grant_ended_does_not_bring_it_back(db):
+    give(db)
+    db.users.update_one({"id": "o1"}, {"$set": {"account_status": "deleted"}})
+    assert in_force(db) is False                                            # read while ended: recorded on the row
+    assert db.horse_health_review_grants.find_one({"horse_id": "h1"})["ended"]["reason"] == grants.GRANTER_ENDED
+    db.users.update_one({"id": "o1"}, {"$set": {"account_status": "active"}})
+    assert in_force(db) is False
+
+
+def test_closing_the_account_ends_the_grant_with_no_read_in_between(db):
+    give(db)
+
+    async def close():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await account_lifecycle.anonymize_and_deactivate_user(mongo[db.name], db.users.find_one({"id": "o1"}, {"_id": 0}),
+                                                                  performed_by={"id": "a1"}, reason="test")
+        finally:
+            mongo.close()
+    asyncio.run(close())
+    db.users.update_one({"id": "o1"}, {"$set": {"account_status": "active"}})
+    assert in_force(db) is False
+
+
+def test_a_new_grant_clears_the_recorded_end(db):
+    give(db)
+    db.users.update_one({"id": "o1"}, {"$set": {"account_status": "deleted"}})
+    in_force(db)
+    db.users.update_one({"id": "o1"}, {"$set": {"account_status": "active"}})
+    assert give(db, version=1).status_code == 200
+    assert "ended" not in db.horse_health_review_grants.find_one({"horse_id": "h1"})
+    assert in_force(db) is True
+
+
+def test_recording_an_end_leaves_a_grant_given_since_standing(db):
+    give(db)
+
+    async def stale(as_, _db):
+        row = await grants._row(_db, horse(db))
+        await _db[grants.COLLECTION].update_one({"id": row["id"]}, {"$inc": {"version": 1}})
+        await grants._record_end(_db, row)
+    run(db, stale)
+    assert "ended" not in db.horse_health_review_grants.find_one({"horse_id": "h1"})
 
 
 def test_a_grant_keeps_running_through_a_suspension(db):

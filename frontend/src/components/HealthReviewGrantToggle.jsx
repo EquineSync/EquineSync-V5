@@ -5,6 +5,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 // FF-10-R007 slice 3 (founder C90): the owner's grant of document review to the barn owner. Hidden unless the
 // viewer may set it and the review lane is on (the routes are not mounted while it is off, so they answer 404).
+// A known minor owner cannot give it but may withdraw one that stands, so they see it only while it is on.
 // Withdrawing is the owner's only control over a barn owner, so a failed save or read says so rather than going quiet.
 
 const ENDED = {
@@ -23,7 +24,8 @@ export default function HealthReviewGrantToggle({ horseId }) {
   const [unread, setUnread] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const clear = useCallback(() => setGrant(null), []);
+  const [withdrawn, setWithdrawn] = useState(false);
+  const clear = useCallback(() => { setGrant(null); setWithdrawn(false); }, []);
   const scope = useOperationalContext(clear);
   const read = useCareRead(clear, horseId);
   const path = `/horses/${encodeURIComponent(horseId)}/health-review-grant`;
@@ -46,7 +48,10 @@ export default function HealthReviewGrantToggle({ horseId }) {
     setError("");
     try {
       const { data } = await api.put(path, { granted, version: grant.version }, scope.requestConfig);
-      if (current()) setGrant(data);
+      if (current()) {
+        setGrant(data);
+        setWithdrawn(!granted && !data.can_set);
+      }
     } catch (e) {
       if (!current()) return;
       setError(message(e, granted ? "Could not turn this on. Try again." : "Could not turn this off. Try again."));
@@ -60,7 +65,8 @@ export default function HealthReviewGrantToggle({ horseId }) {
   if (unread) {
     return <>{failed}<p role="alert" className="text-sm text-equine-clay" data-testid="health-review-grant-unread">Could not load who may review this horse's documents. Refresh to try again.</p></>;
   }
-  if (!grant?.can_set) return failed || null;
+  if (withdrawn) return <p role="status" className="text-sm text-equine-inkMuted" data-testid="health-review-grant-withdrawn">The barn owner can no longer review documents for this horse.</p>;
+  if (!grant?.can_set && !(grant?.can_withdraw && grant?.granted)) return failed || null;
   return (
     <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4" data-testid="health-review-grant">
       <label className="flex min-h-11 items-center gap-3 text-sm text-equine-ink">

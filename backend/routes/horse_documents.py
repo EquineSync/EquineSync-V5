@@ -55,20 +55,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/documents")
     async def list_documents(horse_id: str, user=Depends(get_current_user)):
-        horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id)
+        horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id, for_review=True)
+        # Reviewing through the owner's grant lists, opens and accepts. It shows no requests, history or export.
+        review_only = viewer == hdocs.VIEWER_FACILITY and not hdocs.has_capability(user, hdocs.HEALTH_READ)
         items = await hdocs.list_for_horse(db, horse, include_pending_for=user.get("id") if viewer != hdocs.VIEWER_FACILITY else None)
         staff_writer = viewer == hdocs.VIEWER_FACILITY and hdocs.has_capability(user, "health:write")
         return {"items": items, "kinds": list(hdocs.DOCUMENT_KINDS), "kind_labels": hdocs.KIND_LABELS,
                 "viewer": viewer, "can_upload": viewer in (hdocs.VIEWER_OWNER, hdocs.VIEWER_PROVIDER),
                 "can_archive": viewer == hdocs.VIEWER_OWNER,
                 # G1 WS-E documents: requests, history and what this viewer may do
-                "requests": await hdocs.list_requests_for_horse(db, horse),
-                "history": await hdocs.list_history_for_horse(db, horse),
+                "requests": [] if review_only else await hdocs.list_requests_for_horse(db, horse),
+                "history": [] if review_only else await hdocs.list_history_for_horse(db, horse),
                 "can_request": staff_writer, "can_decline": staff_writer,
                 "can_revoke": viewer == hdocs.VIEWER_OWNER or staff_writer,
                 "can_correct": viewer in (hdocs.VIEWER_OWNER, hdocs.VIEWER_PROVIDER),
                 # FF-31-R010: present only while the export is switched on.
-                **({"can_export": True} if _media_export_on() else {})}
+                **({"can_export": True} if _media_export_on() and not review_only else {})}
 
     def _media_export_on() -> bool:
         from core import media_export
@@ -126,7 +128,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/documents/{document_id}/download")
     async def download_document(horse_id: str, document_id: str, request: Request, user=Depends(get_current_user)):
-        horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id)
+        horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id, for_review=True)
         row = await hdocs.document_for_read(db, horse, document_id)
         if row.get("storage_provider") == "protected_recovery":
             from core.recovery_attachments import raw_file

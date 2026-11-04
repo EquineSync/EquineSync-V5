@@ -376,10 +376,11 @@ ACTIONS: Tuple[Action, ...] = (
                               "GET /api/editor-commands/document_editor_review/accept/{request_id}",
                               "GET /api/horses/{horse_id}/health-review-grant",
                               "PUT /api/horses/{horse_id}/health-review-grant"),
-           switched_authority="health:read and health:write, horse in the barn now (horse_documents.resolve_horse_for_reader "
-                              "as facility; never a provider, never the horse's owner), never a horse whose owner "
-                              "removed the reader. The health-records review grant: set by the horse's owner side only, read by them and "
-                              "barn management.",
+           switched_authority="care_document_review.may_review, per horse, in the barn now: the barn owner, admin and "
+                              "barn manager while the owner's grant is in force; a trainer on a horse enrolled with them; "
+                              "never a provider, never the horse's owner, never a horse whose owner removed the reader. "
+                              "The health-records review grant: given under leasee_grants.owner_standing, withdrawn also by a "
+                              "known minor owner, read by the owner side and barn management.",
            switched_writers=("horse_documents", "horse_health_review_grants", "audit_log"),
            on_note="An upload gives the date the document was issued, and its expiry date or that the expiry is unknown. "
                    "A new upload waits for review in the barn's queue. Accepting records who reviewed it, when, and the "

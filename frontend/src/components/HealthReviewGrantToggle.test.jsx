@@ -42,6 +42,25 @@ test.each([[403], [404]])("hidden on %i: the lane is off or this viewer may not 
   await waitFor(() => expect(container).toBeEmptyDOMElement());
 });
 
+test("a known minor owner sees a standing grant, can only turn it off, and is told it went", async () => {
+  const minor = { ...ON, can_set: false, can_withdraw: true };
+  api.get.mockResolvedValue({ data: minor });
+  api.put.mockResolvedValue({ data: { ...minor, granted: false, version: 2 } });
+  render(<HealthReviewGrantToggle horseId="h1" />);
+  expect((await toggle()).checked).toBe(true);
+  await userEvent.click(await toggle());
+  expect(api.put).toHaveBeenCalledWith("/horses/h1/health-review-grant", { granted: false, version: 1 }, mockScope.requestConfig);
+  expect(await screen.findByTestId("health-review-grant-withdrawn")).toBeInTheDocument();
+  expect(screen.queryByTestId("health-review-grant-toggle")).toBeNull();
+});
+
+test("hidden from a known minor owner while nothing is granted", async () => {
+  api.get.mockResolvedValue({ data: { ...OFF, can_set: false, can_withdraw: true } });
+  const { container } = render(<HealthReviewGrantToggle horseId="h1" />);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+});
+
 test("hidden from someone who reads it but cannot set it", async () => {
   api.get.mockResolvedValue({ data: { ...ON, can_set: false } });
   const { container } = render(<HealthReviewGrantToggle horseId="h1" />);

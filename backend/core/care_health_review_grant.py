@@ -4,14 +4,16 @@ Behind ``CARE_DOCUMENT_REVIEW_ENABLED`` with the review lane. One row per barn a
 closed by default: no row means not granted. No existing grant fits: the turnout authority is open by default, the trainer
 grants name one trainer, and a ledger grant shows the whole ledger and can be issued by staff.
 
-* Only the horse's owner side sets it, never a known minor (their guardian acts; founder C26, "Known minors only") and
-  never a paying-account link (founder C27, "Owners only"). Every change keeps who and when in its history and is audited. It names no person: who it
+* Only those who act for the horse under ``leasee_grants.owner_standing`` give it: never a known minor (founder C26, "Known
+  minors only"), never a paying-account link (founder C27, "Owners only"), and no guardian until C20 names the scope. A known
+  minor owner may withdraw it, because withdrawing only narrows access (lead, 4 Nov 2026). Every change keeps who and when in
+  its history and is audited. It names no person: who it
   reaches is decided when it is read.
 * A grant counts only while the horse is in the barn it was given in and has not moved or changed hands since it was
   given. Either ends it for good: a horse that comes back, or a sale that is undone, needs a new grant. It also stops
-  counting when its granter could no longer give it, and when their account ends; a suspended owner's grant keeps running
-  (founder, 25 Oct 2026, owner horse grants). A guardian acts only through a link that stands, and a suspended guardian's
-  does not, so theirs stops until they are reinstated. The check is made on every read, so nothing has to be cleaned up.
+  counting when its granter could no longer give it, and a suspended owner's grant keeps running (founder, 25 Oct 2026, owner
+  horse grants). When the granter's account ends the grant ends for good: that is recorded on the row, so reactivating the
+  account does not bring it back.
 * Withdrawing is never refused as out of date and takes effect at once. For someone with the barn_owner role it is the
   owner's only control: FD-27 removal does not reach that role.
 
@@ -46,26 +48,43 @@ async def _row(db, horse: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     return await db[COLLECTION].find_one({"barn_id": horse.get("barn_id"), "horse_id": horse.get("id")}, {"_id": 0})
 
 
-async def _stands(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> bool:
-    """On the owner side in their own right or as a guardian: not only through a paying-account link on an adult's record."""
-    from core import care_item_instructions as ci
+async def _own_right(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:
+    """Named on the horse or on an owner record it names: never a guardian or a paying-account link."""
     from core import leasee_grants
-    who, record = dict(user), dict(horse)
-    basis = await ci.owner_side_basis(db, who, record, barn_id)
-    if basis == ci.OWNER_SIDE_RECORD:
-        return await leasee_grants._on_owner_record(db, who.get("id"), record) or await ci.guardian_of_minor_owner(db, who, record, barn_id)
-    return basis is not None
+    return leasee_grants.is_owner_of(dict(user), dict(horse)) or await leasee_grants._on_owner_record(db, user.get("id"), dict(horse))
 
 
-async def _may_act(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> bool:
-    """The rule for giving or withdrawing a grant, and for a grant to go on counting. An adult whose age is not recorded acts."""
+async def _may_give(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:
+    """The rule for giving a grant, and for one to go on counting. An adult whose age is not recorded acts."""
     from core import leasee_grants
-    return await _stands(db, user, horse, barn_id) and not await leasee_grants._known_minor(db, user.get("id"), barn_id)
+    return (await leasee_grants.owner_standing(db, dict(user), dict(horse)))[0]
+
+
+async def _may_withdraw(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:
+    return await _may_give(db, user, horse) or await _own_right(db, user, horse)
+
+
+async def _record_end(db, row: Mapping[str, Any]) -> None:
+    """Matched on the version read, so a grant given since keeps standing."""
+    stamp = _now()
+    await db[COLLECTION].update_one({"id": row.get("id"), "version": row.get("version"), "ended": {"$exists": False}},
+                                    {"$set": {"ended": {"reason": GRANTER_ENDED, "at": stamp}},
+                                     "$push": {"history": {"ended": GRANTER_ENDED, "at": stamp}}})
+
+
+async def end_for_account(db, user_id: str) -> None:
+    """The account is closing: its grants end now, whether or not anyone reads them first."""
+    stamp = _now()
+    await db[COLLECTION].update_many({"set_by_user_id": user_id, "granted": True, "ended": {"$exists": False}},
+                                     {"$set": {"ended": {"reason": GRANTER_ENDED, "at": stamp}},
+                                      "$push": {"history": {"ended": GRANTER_ENDED, "at": stamp}}})
 
 
 async def _lapse(db, horse: Mapping[str, Any], row: Mapping[str, Any]) -> Optional[str]:
     """Why a standing grant no longer counts, or None."""
     from core.account_memberships import MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user
+    if row.get("ended"):
+        return row["ended"].get("reason")
     set_at = _when(row.get("set_at"))
     # Stamped on the horse by every move and every ownership write, and still there after either is undone.
     for field, reason in (("moved_at", MOVED), ("ownership_transfer_last_at", OWNER_CHANGED)):
@@ -74,8 +93,9 @@ async def _lapse(db, horse: Mapping[str, Any], row: Mapping[str, Any]) -> Option
             return reason
     granter = await db.users.find_one({"id": row.get("set_by_user_id")}, PRINCIPAL_STATUS_PROJECTION)
     if not granter or membership_status_for_user(granter) == MEMBERSHIP_STATUS_ENDED:
+        await _record_end(db, row)
         return GRANTER_ENDED
-    if not await _may_act(db, granter, horse, horse.get("barn_id")):
+    if not await _may_give(db, granter, horse):
         return GRANTER_CANNOT_ACT
     return None
 
@@ -93,10 +113,10 @@ async def _horse(db, barn_id: str, horse_id: str) -> Dict[str, Any]:
     return horse
 
 
-async def _refuse_the_removed(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> None:
+async def _refuse_the_removed(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> None:
     """Someone the owner removed gets the answer of any other horse (FD-27). A paying-account link is no exemption."""
     from core.horse_scope import REMOVED_FIELD
-    if user.get("id") in (horse.get(REMOVED_FIELD) or []) and not await _stands(db, user, horse, barn_id):
+    if user.get("id") in (horse.get(REMOVED_FIELD) or []) and not await _may_withdraw(db, user, horse):
         raise HTTPException(404, "Horse not found")
 
 
@@ -105,26 +125,27 @@ async def view(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Dict
     from core import barn_scope
     from core import care_item_instructions as ci
     horse = await _horse(db, barn_id, horse_id)
-    await _refuse_the_removed(db, user, horse, barn_id)
+    await _refuse_the_removed(db, user, horse)
     if not (await ci.speaks_for_horse(db, dict(user), horse, barn_id) or barn_scope.is_barn_management(dict(user))):
         raise HTTPException(403, "Only the horse's owner or barn management sees this.")
     row = await _row(db, horse) or {}
     standing = row.get("granted") is True
     lapsed = await _lapse(db, horse, row) if standing else None
     return {"horse_id": horse["id"], "granted": standing and lapsed is None, "lapsed": lapsed, "version": row.get("version", 0),
-            "set_at": row.get("set_at"), "can_set": await _may_act(db, user, horse, barn_id)}
+            "set_at": row.get("set_at"), "can_set": await _may_give(db, user, horse),
+            "can_withdraw": await _may_withdraw(db, user, horse)}
 
 
 async def set_grant(db, user: Mapping[str, Any], barn_id: str, horse_id: str, body: Mapping[str, Any]) -> Dict[str, Any]:
     from pymongo import ReturnDocument
     from pymongo.errors import DuplicateKeyError
     horse = await _horse(db, barn_id, horse_id)
-    await _refuse_the_removed(db, user, horse, barn_id)
-    if not await _may_act(db, user, horse, barn_id):
-        raise HTTPException(403, "Only the horse's owner or guardian can do this.")
+    await _refuse_the_removed(db, user, horse)
     granted = body.get("granted")
     if not isinstance(granted, bool):
         raise HTTPException(422, "granted is true or false.")
+    if not await (_may_give if granted else _may_withdraw)(db, user, horse):
+        raise HTTPException(403, "Only the horse's owner can do this.")
     await db[COLLECTION].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name=INDEX)
     stamp = _now()
     row = await _row(db, horse) or {}
@@ -135,7 +156,8 @@ async def set_grant(db, user: Mapping[str, Any], barn_id: str, horse_id: str, bo
     key = {"barn_id": barn_id, "horse_id": horse["id"]}
     entry = {"granted": granted, "by_user_id": user.get("id"), "by_name": user.get("full_name"), "at": stamp}
     update = {"$set": {"granted": granted, "set_by_user_id": user.get("id"), "set_by_name": user.get("full_name"), "set_at": stamp},
-              "$inc": {"version": 1}, "$push": {"history": entry}, "$setOnInsert": {"id": f"hrg_{uuid.uuid4().hex}"}}
+              "$unset": {"ended": ""}, "$inc": {"version": 1}, "$push": {"history": entry},
+              "$setOnInsert": {"id": f"hrg_{uuid.uuid4().hex}"}}
     # A first grant only ever inserts, so a row written since it was read refuses it rather than being overwritten.
     query = key if not granted else {**key, "version": current if row else {"$exists": False}}
     try:
@@ -148,4 +170,5 @@ async def set_grant(db, user: Mapping[str, Any], barn_id: str, horse_id: str, bo
             done = await db[COLLECTION].find_one_and_update(key, update, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
         if done is None:
             raise HTTPException(409, {"code": "grant_changed", "message": "This changed since you opened it. Reload and try again."})
-    return {"horse_id": horse["id"], "granted": granted, "lapsed": None, "version": done["version"], "set_at": stamp, "can_set": True}
+    return {"horse_id": horse["id"], "granted": granted, "lapsed": None, "version": done["version"], "set_at": stamp,
+            "can_set": await _may_give(db, user, horse), "can_withdraw": True}

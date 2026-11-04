@@ -1,9 +1,8 @@
 """The barn's horse-document review queue and accepting a document (FF-10-R007, slice 3). See
 core/care_document_review.py.
 
-Mounted only when ``CARE_DOCUMENT_REVIEW_ENABLED`` is true for the environment. Whoever may both read and write the
-barn's health records reads the queue and accepts a document through an editor command with a receipt. Acceptance is
-audited.
+Mounted only when ``CARE_DOCUMENT_REVIEW_ENABLED`` is true for the environment. Whoever ``may_review`` a horse reads its
+documents in the queue and accepts one through an editor command with a receipt. Acceptance is audited.
 """
 from __future__ import annotations
 
@@ -51,11 +50,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return out
 
     async def preflight(body, user, context, base):
-        horse, viewer = await docs.resolve_horse_for_reader(db, user, context["subject_id"])
+        horse, viewer = await docs.resolve_horse_for_reader(db, user, context["subject_id"], for_review=True)
         await review.accept_source(db, user, horse, viewer, body)
 
     async def execute(body, request, user, context, base, request_id):
-        horse, viewer = await docs.resolve_horse_for_reader(db, user, context["subject_id"])
+        horse, viewer = await docs.resolve_horse_for_reader(db, user, context["subject_id"], for_review=True)
         result = await review.accept(db, user, horse, viewer, body, request_id)
         await record_audit(db, user, request, horse, result, "reviewed")
         return result

@@ -66,6 +66,11 @@ async def _enrolled(db, barn_id: str, trainer_id: str) -> Set[str]:
     return {r["horse_id"] for r in rows if r.get("horse_id")}
 
 
+async def is_enrolled(db, barn_id: str, trainer_id: str, horse_id: str) -> bool:
+    """This horse is in an accepted enrollment with this trainer that covers today."""
+    return horse_id in await _enrolled(db, barn_id, trainer_id)
+
+
 async def _owned(db, barn_id: str, trainer_id: str) -> Set[str]:
     """G4: horses this trainer owns: named on the horse, or on an owner record the horse names."""
     from core import care_item_instructions as ci
