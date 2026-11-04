@@ -8,8 +8,9 @@ person is never told (3 Nov 2026: Care's missed-care notice, C79, and others).
 The rule is the read path's (core/active_barn.py), so nobody is told about what they can't open: at a person's
 home barn their home role decides; at another barn the person's first active row there decides, oldest first, and
 only by its own role (a person with two rows acts by the first, not whichever matches). account_id places a row only
-when it has no barn_id: a corrected row belongs to its barn_id (F-30-10). A row mirroring the home barn, one with no
-role, or one whose role isn't active doesn't count. Pending, suspended, rejected and ended accounts are never
+when it has no barn_id: a corrected row belongs to its barn_id (F-30-10). A row mirroring the home barn, or one whose
+role isn't active, doesn't count. A role-less first row tells nobody: the read path would fall back to the home role,
+a leniency that shouldn't widen a notice. Pending, suspended, rejected and ended accounts are never
 included (principal_is_current), nor are a closed account or a suspended role, which that check lets through and
 care's missed-care notice never told (C79). Everyone is read: a cap here would silently leave people out.
 Self-contained on purpose: callers import it at call time, so harnesses that stub other core modules still load.
