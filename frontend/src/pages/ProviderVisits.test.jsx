@@ -739,3 +739,260 @@ describe("changing a visit", () => {
     expect(screen.getByTestId(`visit-request-accept-${spring.id}`)).toBeDisabled();
   });
 });
+
+describe("recording a result", () => {
+  const recheck = routes.visits.items.find((row) => row.service === "Recheck");
+  const seen = routes.visits.items.find((row) => row.service === "Two horses, one seen");
+  const done = routes.visits.items.find((row) => row.service === "All done");
+  const bella = routes.center.shared_horses.find((horse) => horse.name === "Bella").id;
+  const openFor = async (visit, horse) => { fireEvent.click(await screen.findByTestId(`visit-result-open-${visit.id}-${horse}`)); return screen.getByTestId("result-save"); };
+
+  test("each horse shows where it stands, and a horse no longer shared is never named", async () => {
+    serve();
+    show();
+    await screen.findByTestId("provider-visits");
+    expect(screen.getByTestId(`visit-result-${recheck.id}-${bella}`)).toHaveTextContent("Bella: No result yet");
+    expect(screen.getByTestId(`visit-result-${seen.id}-${bella}`)).toHaveTextContent("Bella: Partly done");
+    expect(screen.getByTestId(`visit-result-${seen.id}-${bella}`)).toHaveTextContent("Still to do: Second hoof.");
+    const gone = seen.horse_ids.find((id) => id !== bella);
+    expect(screen.getByTestId(`visit-result-${seen.id}-${gone}`)).toHaveTextContent("A horse no longer shared with you: No result yet");
+    expect(screen.queryByTestId(`visit-result-open-${seen.id}-${gone}`)).toBeNull();
+  });
+
+  test("a corrected result says so and shows what was recorded", async () => {
+    serve();
+    show();
+    const row = await screen.findByTestId(`visit-result-${done.id}-${bella}`);
+    expect(row).toHaveTextContent("Bella: Completed (corrected)");
+    expect(row).toHaveTextContent("Full exam");
+    expect(row).toHaveTextContent("Sound at the trot.");
+    expect(row).toHaveTextContent(/Done [A-Z][a-z]{2} \d+, \d{4}/);
+    expect(row).toHaveTextContent(/Follow up by [A-Z][a-z]{2} \d+, \d{4}/);
+  });
+
+  test("a cancelled visit has no results to record", async () => {
+    serve();
+    show();
+    await screen.findByTestId("provider-visits");
+    const cancelled = byState("cancelled");
+    expect(screen.queryByTestId(`visit-result-${cancelled.id}-${cancelled.horse_ids[0]}`)).toBeNull();
+  });
+
+  test("an unresolved outcome must say what still needs doing", async () => {
+    serve();
+    show();
+    const save = await openFor(recheck, bella);
+    expect(save).not.toBeDisabled();
+    fireEvent.change(screen.getByTestId("result-outcome"), { target: { value: "not_seen" } });
+    expect(save).toBeDisabled();
+    expect(screen.getByLabelText("What still needs doing")).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("result-remaining"), { target: { value: "   " } });
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByTestId("result-remaining"), { target: { value: "Come back Tuesday." } });
+    expect(save).not.toBeDisabled();
+  });
+
+  test("sends what the route takes, trimmed, with empty fields as nothing", async () => {
+    serve({ [VISITS]: { items: [{ ...recheck, revision: 4 }] } });
+    api.post.mockResolvedValueOnce({ data: recheck });
+    show();
+    const save = await openFor(recheck, bella);
+    fireEvent.change(screen.getByTestId("result-notes"), { target: { value: "  Sound. " } });
+    fireEvent.change(screen.getByTestId("result-follow-up"), { target: { value: "2026-12-01" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Result saved."));
+    const [url, body, config] = api.post.mock.calls[0];
+    expect(url).toBe(`${VISITS}/${recheck.id}/results`);
+    expect(config).toBe(mockConfig);
+    expect(body).toEqual({ horse_id: bella, outcome: "completed", performed_on: null, follow_up_due: "2026-12-01", service_performed: null, notes: "Sound.", remaining_work: null, corrects_version: null, expected_revision: 4, operation_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,80}$/) });
+    await waitFor(() => expect(screen.queryByTestId(`result-form-${recheck.id}-${bella}`)).toBeNull());
+  });
+
+  test("a correction starts from the result, names its version, and needs a change", async () => {
+    const latest = done.results[0];
+    serve();
+    api.post.mockResolvedValueOnce({ data: done });
+    show();
+    const save = await openFor(done, bella);
+    expect(screen.getByTestId("result-notes")).toHaveValue(latest.notes);
+    expect(screen.getByTestId("result-service")).toHaveValue(latest.service_performed);
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByTestId("result-notes"), { target: { value: "Better wording." } });
+    fireEvent.click(save);
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+    expect(api.post.mock.calls[0][1]).toMatchObject({ corrects_version: latest.version, notes: "Better wording.", service_performed: latest.service_performed, performed_on: latest.performed_on });
+  });
+
+  test("a retry of the same result reuses its id; a changed result gets a new one", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(new Error("Network Error"));
+    show();
+    await openFor(recheck, bella);
+    const send = async (times) => { fireEvent.click(screen.getByTestId("result-save")); await waitFor(() => expect(api.post).toHaveBeenCalledTimes(times)); await waitFor(() => expect(screen.getByTestId("result-save")).not.toBeDisabled()); };
+    await send(1);
+    await send(2);
+    fireEvent.change(screen.getByTestId("result-notes"), { target: { value: "Different." } });
+    await send(3);
+    const ids = api.post.mock.calls.map(([, body]) => body.operation_id);
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  test("a mistyped date is stopped", async () => {
+    serve();
+    show();
+    const save = await openFor(recheck, bella);
+    fireEvent.change(screen.getByTestId("result-follow-up"), { target: { value: "20266-12-01" } });
+    expect(screen.getByText("Check the date.")).toBeInTheDocument();
+    expect(save).toBeDisabled();
+  });
+
+  test("the form says who reads it and what saving does", async () => {
+    serve();
+    show();
+    await openFor(recheck, bella);
+    const notes = screen.getByTestId("result-who-reads");
+    expect(notes).toHaveTextContent("Barn staff can see the outcome and dates, but not those words unless the owner shares them.");
+    expect(notes).toHaveTextContent("Once a result is saved, this visit's time can't be changed and it can't be cancelled.");
+    expect(notes).toHaveTextContent("A completed result can go into the horse's care history");
+    expect(notes).not.toHaveTextContent("earlier result");
+    fireEvent.change(screen.getByTestId("result-outcome"), { target: { value: "deferred" } });
+    expect(notes).not.toHaveTextContent("care history");
+  });
+
+  test("a correction says the earlier result stays, and what leaving Completed does", async () => {
+    serve();
+    show();
+    await openFor(done, bella);
+    const notes = screen.getByTestId("result-who-reads");
+    expect(notes).toHaveTextContent("The earlier result is kept, and the owner can still read it.");
+    expect(notes).not.toHaveTextContent("Once a result is saved");
+    expect(notes).not.toHaveTextContent("take it out");
+    fireEvent.change(screen.getByTestId("result-outcome"), { target: { value: "partial" } });
+    expect(notes).toHaveTextContent("Changing this from Completed can take it out of the horse's care history.");
+  });
+
+  test("a stray space is not a correction", async () => {
+    serve();
+    show();
+    const save = await openFor(done, bella);
+    fireEvent.change(screen.getByTestId("result-notes"), { target: { value: `${done.results[0].notes} ` } });
+    expect(save).toBeDisabled();
+  });
+
+  test("when the center can't say, no horse is called lost, and the server decides", async () => {
+    serve({ [CENTER]: refused(500) });
+    show();
+    const row = await screen.findByTestId(`visit-result-${recheck.id}-${bella}`);
+    expect(row).toHaveTextContent("A horse: No result yet");
+    expect(row).not.toHaveTextContent("no longer shared");
+    expect(screen.getByTestId(`visit-result-open-${recheck.id}-${bella}`)).toBeInTheDocument();
+  });
+
+  test("without names, a visit with several horses offers no way to record on the wrong one", async () => {
+    const two = { ...recheck, horse_ids: routes.center.shared_horses.map((horse) => horse.id) };
+    serve({ [CENTER]: refused(500), [VISITS]: { items: [two] } });
+    show();
+    expect(await screen.findByTestId(`visit-unnamed-${two.id}`)).toHaveTextContent("Horse names couldn't be loaded");
+    for (const id of two.horse_ids) expect(screen.queryByTestId(`visit-result-open-${two.id}-${id}`)).toBeNull();
+  });
+
+  test("a later load that can't say forgets what it knew about who is lost", async () => {
+    const moved = routes.visits.items.find((row) => row.service === "Moved visit");
+    const gained = { ...recheck, horse_ids: ["granted-since"] };
+    serve({ [VISITS]: { items: [recheck, moved] } });
+    api.post.mockRejectedValueOnce(refused(409, "This visit changed since you loaded it. Reload and try again."));
+    show();
+    fireEvent.click(await screen.findByTestId(`visit-cancel-${moved.id}`));
+    serve({ [CENTER]: refused(500), [VISITS]: { items: [gained, moved] } });
+    fireEvent.click(screen.getByTestId(`cancel-save-${moved.id}`));
+    const row = await screen.findByTestId(`visit-result-${recheck.id}-granted-since`);
+    expect(row).toHaveTextContent("A horse: No result yet");
+    expect(screen.getByTestId(`visit-result-open-${recheck.id}-granted-since`)).toBeInTheDocument();
+  });
+
+  test("a cancel refused because a result arrived leaves the results usable", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(refused(409, "Only a planned visit with no recorded results can be cancelled."));
+    show();
+    fireEvent.click(await screen.findByTestId(`visit-cancel-${recheck.id}`));
+    const result = { horse_id: bella, version: 1, outcome: "completed" };
+    serve({ [VISITS]: { items: [{ ...recheck, revision: recheck.revision + 1, state: "completed", results: [result] }] } });
+    fireEvent.click(screen.getByTestId(`cancel-save-${recheck.id}`));
+    expect(await screen.findByTestId(`visit-result-open-${recheck.id}-${bella}`)).toHaveTextContent("Correct");
+    expect(screen.queryByTestId(`cancel-form-${recheck.id}`)).toBeNull();
+  });
+
+  test("another horse's result moving the visit keeps what was typed", async () => {
+    const two = { ...recheck, horse_ids: routes.center.shared_horses.map((horse) => horse.id), revision: 1 };
+    const other = two.horse_ids.find((id) => id !== bella);
+    serve({ [VISITS]: { items: [two] } });
+    api.post.mockRejectedValueOnce(refused(409, "This visit changed since you loaded it. Reload and try again."));
+    show();
+    await openFor(two, bella);
+    fireEvent.change(screen.getByTestId("result-notes"), { target: { value: "A long note." } });
+    serve({ [VISITS]: { items: [{ ...two, revision: 2, results: [{ horse_id: other, version: 1, outcome: "completed" }] }] } });
+    fireEvent.click(screen.getByTestId("result-save"));
+    await screen.findByTestId("provider-visits-notice");
+    await waitFor(() => expect(screen.getByTestId("result-save")).not.toBeDisabled());
+    expect(screen.getByTestId("result-notes")).toHaveValue("A long note.");
+    api.post.mockResolvedValueOnce({ data: two });
+    fireEvent.click(screen.getByTestId("result-save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][1]).toMatchObject({ notes: "A long note.", expected_revision: 2 });
+  });
+
+  test("this horse's own result changing starts the form again", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(refused(409, "This visit changed since you loaded it. Reload and try again."));
+    show();
+    await openFor(recheck, bella);
+    fireEvent.change(screen.getByTestId("result-notes"), { target: { value: "Out of date." } });
+    const result = { horse_id: bella, version: 1, outcome: "completed", notes: "Recorded elsewhere." };
+    serve({ [VISITS]: { items: [{ ...recheck, revision: recheck.revision + 1, results: [result] }] } });
+    fireEvent.click(screen.getByTestId("result-save"));
+    await waitFor(() => expect(screen.getByTestId("result-notes")).toHaveValue("Recorded elsewhere."));
+  });
+
+  test("one form at a time on a visit", async () => {
+    const two = { ...recheck, horse_ids: routes.center.shared_horses.map((horse) => horse.id) };
+    serve({ [VISITS]: { items: [two] } });
+    show();
+    await openFor(two, bella);
+    const other = two.horse_ids.find((id) => id !== bella);
+    expect(screen.queryByTestId(`visit-result-open-${two.id}-${other}`)).toBeNull();
+    expect(screen.queryByTestId(`visit-reschedule-${two.id}`)).toBeNull();
+  });
+
+  test("a form goes for good when the horse does", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(refused(404, "Horse not found")).mockRejectedValueOnce(refused(409, "This visit changed since you loaded it. Reload and try again."));
+    show();
+    const save = await openFor(recheck, bella);
+    serve({ [CENTER]: { ...routes.center, shared_horses: [] } });
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByTestId(`result-form-${recheck.id}-${bella}`)).toBeNull());
+    expect(await screen.findByTestId("provider-visits-notice")).toHaveTextContent("Horse not found");
+    serve();
+    fireEvent.click(screen.getByTestId(`visit-cancel-${recheck.id}`));
+    fireEvent.click(screen.getByTestId(`cancel-save-${recheck.id}`));
+    await screen.findByText(/This visit changed/);
+    await waitFor(() => expect(screen.getByText("Keep the visit")).not.toBeDisabled());
+    fireEvent.click(screen.getByText("Keep the visit"));
+    expect(await screen.findByTestId(`visit-result-open-${recheck.id}-${bella}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`result-form-${recheck.id}-${bella}`)).toBeNull();
+  });
+
+  test("a refusal shows beside the visit and keeps what was typed", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(refused(422, "Say what remains to be done for a horse that was not fully seen."));
+    show();
+    await openFor(recheck, bella);
+    fireEvent.change(screen.getByTestId("result-notes"), { target: { value: "Typed." } });
+    fireEvent.click(screen.getByTestId("result-save"));
+    const row = screen.getByTestId(`provider-visit-${recheck.id}`);
+    expect(await within(row).findByTestId("provider-visits-notice")).toHaveTextContent("Say what remains");
+    expect(screen.getByTestId("result-notes")).toHaveValue("Typed.");
+  });
+});
+
