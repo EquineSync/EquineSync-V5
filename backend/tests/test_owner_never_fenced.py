@@ -67,7 +67,8 @@ def test_the_fence_never_replaces_a_callers_own_clauses(db):
     horse(db, "other_stall", secondary_owner_ids=["pat"], stall="C3")
     horse(db, "fenced", stall="A1")
     db.horses.insert_one({"id": "open", "barn_id": BARN, "name": "Dot", "owner_id": "olive", "stall": "B2"})
-    wanted = {"$or": [{"stall": "A1"}, {"stall": "B2"}], "$and": [{"name": {"$exists": True}}]}
+    db.horses.insert_one({"id": "left_out", "barn_id": BARN, "name": "Hidden", "owner_id": "olive", "stall": "A1"})
+    wanted = {"$or": [{"stall": "A1"}, {"stall": "B2"}], "$and": [{"name": {"$ne": "Hidden"}}]}
     query = scope.horse_read_filter(PERSON, wanted)
     assert query["$or"] == wanted["$or"] and query["barn_id"] == BARN
     assert ids(db, query) == ["mine", "open"]
