@@ -8,6 +8,14 @@ import { Card } from "./Primitives";
 // moves, whether a replacement is needed, and who can't be ended. Ending can't be undone, so it asks twice.
 const newId = () => `offboard-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 const words = (v) => String(v || "").replace(/_/g, " ");
+const named = (row) => words(row.label || row.kind);  // shifts and time entries carry a kind and a start, no label
+// A kept list, by person: what a later call reports doesn't erase what an earlier one did.
+const together = (earlier = [], later = []) => [...new Map([...earlier, ...later].map((row) => [`${row.kind}:${row.id}`, row])).values()];
+// The server's text here is written for an API caller; these say what a manager can do.
+const REFUSED = {
+  still_assigned: "Still assigned to this person. Move it by hand, then try again.",
+  more_than_limit: "There's more work than one go can move. Try again to move the rest.",
+};
 const refusal = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || fallback;
@@ -17,7 +25,7 @@ function Items({ title, rows, testid, line }) {
   if (!rows?.length) return null;
   return <div className="mt-3" data-testid={testid}>
     <div className="label-eyebrow mb-1">{title} ({rows.length})</div>
-    <ul className="text-sm text-equine-ink space-y-1">{rows.map((row, i) => <li key={`${row.kind}-${row.id}-${i}`}>{line ? line(row) : words(row.label)}</li>)}</ul>
+    <ul className="text-sm text-equine-ink space-y-1">{rows.map((row, i) => <li key={`${row.kind}-${row.id}-${i}`}>{line ? line(row) : named(row)}</li>)}</ul>
   </div>;
 }
 
@@ -51,11 +59,15 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
 
   const reset = () => { setPreview(null); setReplacement(""); setConfirming(false); setResult(null); };
   const pick = (id) => { setPicked(id); reset(); setReason(""); };
+  const reread = async () => {
+    const { data } = await api.post("/staff-offboarding/preview", { staff_user_id: picked });
+    if (live.current) setPreview(data);
+  };
   const review = async () => {
     setBusy(true);
     try {
-      const { data } = await api.post("/staff-offboarding/preview", { staff_user_id: picked });
-      if (live.current) { setPreview(data); setConfirming(false); setResult(null); }
+      await reread();
+      if (live.current) { setConfirming(false); setResult(null); }
     } catch (err) {
       toast.error(refusal(err, "This person's details couldn't be read."));
     } finally {
@@ -71,9 +83,12 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       const { data } = await api.post("/staff-offboarding/apply", { ...body, request_id: attempt.current.id,
         preview_version: preview.preview_version, ...(endAnyway ? { end_even_if_refused: true } : {}) });
       if (!live.current) return;
-      setResult(data);
+      setResult((earlier) => ({ ...data, moved: together(earlier?.moved, data?.moved), left: together(earlier?.left, data?.left) }));
       setConfirming(false);
-      if (["ended", "ended_previously"].includes(data?.outcome)) loadPeople();
+      if (["ended", "ended_previously", "not_staff_here"].includes(data?.outcome)) loadPeople();
+      // Moved work changes what the server compares against, so the next step must carry a fresh review. Someone who
+      // has already left this barn's home staff can't be reviewed again; the server finishes them without one.
+      else await reread().catch(() => {});
     } catch (err) {
       const detail = err?.response?.data?.detail;
       if (detail?.code === "preview_changed" && detail.preview && live.current) { setPreview(detail.preview); setConfirming(false); }
@@ -104,7 +119,7 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       <Items title="Access they hold" rows={preview.access?.received} testid="staff-offboarding-received" />
       <Items title="Access they gave others" rows={preview.access?.given} testid="staff-offboarding-given" />
       <Items title="Open work" rows={preview.open_work} testid="staff-offboarding-work" />
-      <Items title="Scheduled" rows={preview.scheduled} testid="staff-offboarding-scheduled" line={(row) => `${words(row.label)}${row.start ? `, ${row.start}` : ""}`} />
+      <Items title="Scheduled" rows={preview.scheduled} testid="staff-offboarding-scheduled" line={(row) => `${named(row)}${row.start ? `, ${String(row.start).slice(0, 10)}` : ""}`} />
       {!Object.values(preview.counts || {}).some(Boolean) && <p className="text-sm mt-2" data-testid="staff-offboarding-clear">Nothing is assigned to {name}.</p>}
       {preview.truncated?.length > 0 && <p className="text-sm mt-2" data-testid="staff-offboarding-truncated">This shows the newest {preview.limit_per_kind} of each kind. There's more than that.</p>}
       {caps.can_apply ? <div className="mt-4 space-y-3">
@@ -130,12 +145,15 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       {result.outcome === "not_staff_here" ? <p className="text-sm" data-testid="staff-offboarding-outcome">This person is no longer staff here.</p>
         : finished ? <p className="text-sm" data-testid="staff-offboarding-outcome">{name}'s staff access here has ended.</p>
         : result.outcome === "work_refused" ? <p className="text-sm" data-testid="staff-offboarding-outcome">{name}'s access hasn't ended, because some work couldn't be moved.</p>
-        : <p className="text-sm" role="alert" data-testid="staff-offboarding-outcome">Their work moved, but their access didn't end.{result.identity?.message ? ` ${result.identity.message}` : ""} Try again.</p>}
+        : <p className="text-sm" role="alert" data-testid="staff-offboarding-outcome">{result.moved?.length ? "Their work moved, but their access didn't end." : "Their access didn't end."} Try again.</p>}
+      {result.note && <p className="text-sm mt-2" data-testid="staff-offboarding-note">{result.note}</p>}
       <Items title="Moved" rows={result.moved} testid="staff-offboarding-moved" />
-      <Items title="Couldn't be moved" rows={result.refused} testid="staff-offboarding-refused" line={(row) => `${words(row.label)}: ${row.message}`} />
-      <Items title="Left to do by hand" rows={result.left} testid="staff-offboarding-left" line={(row) => `${words(row.label)}: ${row.how}`} />
+      <Items title="Couldn't be moved" rows={result.refused} testid="staff-offboarding-refused" line={(row) => `${named(row)}: ${REFUSED[row.code] || row.message}`} />
+      <Items title="Left to do by hand" rows={result.left} testid="staff-offboarding-left" line={(row) => `${named(row)}: ${row.how}`} />
       {!finished && <div className="flex gap-2 flex-wrap mt-3">
-        <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={review} data-testid="staff-offboarding-again">Review again</button>
+        {result.outcome === "work_moved_not_ended"
+          ? <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(false)} data-testid="staff-offboarding-retry">Try again</button>
+          : <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={review} data-testid="staff-offboarding-again">Review again</button>}
         {result.outcome === "work_refused" && <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(true)} data-testid="staff-offboarding-anyway">End access anyway</button>}
       </div>}
       {finished && <button type="button" className="btn-secondary min-h-[44px] mt-3" onClick={() => pick("")} data-testid="staff-offboarding-done">Done</button>}

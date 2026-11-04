@@ -280,7 +280,7 @@ def test_people_lists_who_can_be_offboarded_here(client, db, on):
          "email_verified": True, "account_status": "active", "role_status": "active"} for uid in ("guest", "second", "left", "held")])
     db.account_memberships.insert_many([
         member_row("guest_o", "trainer"), member_row("second_o", "rider"), member_row("second_o", "groom"),
-        member_row("left_o", "groom", "ended"), member_row("held_o", "groom", "suspended"),
+        member_row("left_o", "groom", "ended"), member_row("held_o", "groom", "ended", id="m_held_first"), member_row("held_o", "groom", "suspended"),
         member_row("far_o", "groom", barn_id=OTHER, account_id=OTHER), member_row("mirror_o", "groom", source="users_mirror")])
     people = client.get(f"{ROOT}/people", headers=h("mgr_o")).json()["people"]
     by_id = {p["id"]: p for p in people}

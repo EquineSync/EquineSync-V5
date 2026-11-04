@@ -67,8 +67,9 @@ async def _person(db, barn_id: str, staff_user_id: Any) -> Dict[str, Any]:
             {"user_id": staff_user_id, "account_type": "facility", "source": {"$ne": "users_mirror"},
              "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}, **placed_at(barn_id)},
             {"_id": 0, "role": 1, "membership_status": 1}).to_list(20)
-        # An active staff membership here wins over an ended one, whatever order they are read in.
-        membership = next((m for m in rows if m.get("membership_status") == MEMBERSHIP_STATUS_ACTIVE), rows[0] if rows else {})
+        # An active staff membership here wins, then any that hasn't ended, whatever order they are read in.
+        membership = next((m for m in rows if m.get("membership_status") == MEMBERSHIP_STATUS_ACTIVE),
+                          next((m for m in rows if m.get("membership_status") != MEMBERSHIP_STATUS_ENDED), rows[0] if rows else {}))
         role, here, status_here = membership.get("role"), "second_barn", membership.get("membership_status")
     if not row or role not in STAFF_ASSIGNMENT_TARGET_ROLES:
         raise HTTPException(404, "No staff member of this barn has that id.")
