@@ -279,3 +279,40 @@ def test_a_link_follows_the_role_held_at_this_barn(client, isolated_app_database
     _rid(_ask(client, _admin(), {"breed": "Arabian"}))
     told = db.notifications.find_one({"user_id": OWNER, "event_type": "horse_identity.requested"})
     assert told["link"] == "/horses/h_comet?tab=identity"
+
+
+def test_a_co_owner_edits_the_horse_as_an_owner_does(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "r002_co", "email": "co@example.test", "full_name": "Co", "role": "horse_owner", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"secondary_owner_ids": ["r002_co"]}})
+    response = client.patch("/api/horses/h_comet", json={"stall": "B2"}, headers=_headers("r002_co", "horse_owner"))
+    assert response.status_code == 200, response.text
+    assert client.patch("/api/horses/h_comet", json={"stall": "B3"}, headers=_headers(RIDER, "rider")).status_code == 403
+
+
+def test_a_decline_stays_in_the_history_and_an_open_request_is_a_dispute(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    monkeypatch.setenv(hlc_features.ENV_VAR, "identity_authority,passport_projection")
+    passport = "/api/horses/h_comet/passport?purpose=owner_view"
+    assert client.get(passport, headers=_owner()).json()["fields"]["breed"]["disputed"] is False
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    field = client.get(passport, headers=_owner()).json()["fields"]["breed"]
+    assert field["disputed"] is True and "waiting for the owner" in field["disputed_reason"]
+    assert client.post(f"{URL}/requests/{rid}/decline", json={"note": "He is a Morgan"}, headers=_owner()).status_code == 200
+    assert client.get(passport, headers=_owner()).json()["fields"]["breed"]["disputed"] is False
+    staff = client.get("/api/horses/h_comet/timeline", headers=_admin()).json()["items"][0]["payload_snapshot"]
+    assert staff == {"title": "A requested change was declined: breed", "notes": "He is a Morgan"}
+    owner = client.get("/api/horses/h_comet/timeline", headers=_owner()).json()["items"][0]["payload_snapshot"]
+    assert owner == {"title": "A requested change was declined: breed"}
+
+
+def test_the_owner_list_says_which_horses_are_owned(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.insert_one({"id": "h_ridden", "barn_id": BARN, "name": "Dot", "status": "active", "rider_user_id": RIDER})
+    db.horses.insert_one({"id": "h_own", "barn_id": BARN, "name": "Mine", "status": "active", "owner_id": RIDER})
+    items = client.get("/api/owner/horses", headers=_headers(RIDER, "rider")).json()["items"]
+    assert {row["id"]: row.get("owned") for row in items} == {"h_ridden": None, "h_own": True}

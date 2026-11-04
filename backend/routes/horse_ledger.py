@@ -2672,7 +2672,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             },
             {"_id": 0},
         ).sort("name", 1).to_list(200)
-        return {"items": [_owner_safe_horse_projection(row) for row in rows]}
+        # owned: whose horse it is, as this list also holds a rider's and a lessee's horses (the rider's menu reads it).
+        return {"items": [{**_owner_safe_horse_projection(row), **({"owned": True} if fd08.is_owner_of(user, row) else {})}
+                          for row in rows]}
 
     async def _load_horse_for_owner_or_404(horse_id, user):
         """Owner endpoints leak NO existence — non-owners and cross-

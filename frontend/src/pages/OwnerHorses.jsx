@@ -21,6 +21,7 @@ export default function OwnerHorses({ care = false, purpose = null }) {
 
 function OwnerHorseList({ care, purpose }) {
   const target = horse => purpose ? `${purpose.home}/${encodeURIComponent(horse.id)}` : `/owner/horses/${encodeURIComponent(horse.id)}${care ? "?from=care" : ""}`;
+  const { user } = useAuth() || {};
   const [items, setItems] = useState(null);
   const [error, setError] = useState("");
   const readEpoch = useRef(0);
@@ -30,9 +31,10 @@ function OwnerHorseList({ care, purpose }) {
     setError("");
     return read("/owner/horses").then(({ data }) => {
       if (!Array.isArray(data?.items) || data.items.some(horse => !horse || typeof horse.id !== "string" || !horse.id)) throw new Error("The horse list could not be confirmed.");
-      if (epoch === readEpoch.current) setItems(data.items);
+      // This list also holds horses a rider rides; a rider's own are the ones marked owned.
+      if (epoch === readEpoch.current) setItems(user?.role === "rider" ? data.items.filter(horse => horse.owned) : data.items);
     }).catch(() => { if (epoch === readEpoch.current) { setItems(null); setError("Your horses could not be loaded. Try again from My Horses."); } });
-  }, [read]);
+  }, [read, user?.role]);
   useEffect(() => {
     refresh();
     const resume = () => { if (document.visibilityState === "visible") refresh(); };
