@@ -744,12 +744,15 @@ class RecoveryStore:
         return await self._response(row, user, keys)
 
     async def _holds_input(self, row):
-        """False only for a row provably empty: opening a conversation makes one before a word is typed, and a correction
-        then makes it stale. Anything else (text, a completion marker, a preserved file) still holds a new reply."""
+        """Whether the server itself knows of input on this row: text, a completion marker, a preserved file, or a device
+        that reported unsaved words. False doesn't make it empty. Opening a conversation makes a row before a word is typed,
+        and words typed after a correction are refused, so they may exist only on the device (see discover)."""
         if row.get("snapshot") or row.get("revision") or row.get("lifecycle"):
             return True
         from core.recovery_attachments import COLLECTION
-        return await self.db[COLLECTION].find_one({"draft_id": row["draft_id"], "state": {"$ne": "discarded"}}, {"_id": 1}) is not None
+        scope = {"draft_id": row["draft_id"], "state": {"$ne": "discarded"}}
+        return (await self.db[COLLECTION].find_one(scope, {"_id": 1}) is not None
+                or await self.db.private_recovery_branches.find_one(scope, {"_id": 1}) is not None)
 
     async def discover(self, user, adapter, after=None, subject_id=None):
         # Metadata only. Every candidate receives current authorization;
@@ -783,16 +786,22 @@ class RecoveryStore:
         rows = await self.rows.find(query).sort("draft_id", 1).to_list(100)
         drafts = []
         held_drafts = False
+        unconfirmed = []
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
             except HTTPException as exc:
                 if exc.status_code in {403, 404, 409}:
                     # A stale binding may hold another reply only after the
-                    # exact requested root was positively current-readable,
-                    # and only if it holds something a new reply could lose.
-                    if adapter == "participant_reply" and subject_id is not None and exc.status_code == 409 and await self._holds_input(row):
-                        held_drafts = True
+                    # exact requested root was positively current-readable.
+                    # With nothing on the server it may still hold words on a
+                    # device, which only that device can tell: it's named back
+                    # to its own author, never called empty.
+                    if adapter == "participant_reply" and subject_id is not None and exc.status_code == 409:
+                        if await self._holds_input(row):
+                            held_drafts = True
+                        else:
+                            unconfirmed.append(row["draft_id"])
                     continue
                 raise
             item = {key: row.get(key) for key in ("draft_id", "subject_id", "record_id", "source_version")}
@@ -831,7 +840,7 @@ class RecoveryStore:
                 if current_root["context_version"] != participant_root_version:
                     fail(409, "recovery_context_changed", "The conversation changed. Refresh its current context.")
         return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None,
-                **({"held_drafts": held_drafts} if adapter == "participant_reply" else {})}
+                **({"held_drafts": held_drafts, "unconfirmed_draft_ids": unconfirmed} if adapter == "participant_reply" else {})}
 
     async def get(self, draft_id, user):
         _, keys, _ = configuration()

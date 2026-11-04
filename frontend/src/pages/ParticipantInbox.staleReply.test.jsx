@@ -113,6 +113,19 @@ test("before recovery has answered, nothing is assumed to be empty", async () =>
   expect(mockRecoveryOptions.sourceVersion).toBe(V);
 });
 
+test("another saved reply waiting for review keeps the box where it is", async () => {
+  const later = { id: "m2", parent_message_id: "root", author: { name: "Trainer", is_self: false }, subject: "", body: "Later", created_at: "2026-10-19T02:00:00Z", state: "stored", attachments: [] };
+  thread = { ...dto(), messages: [...dto().messages, later] };
+  mount();
+  await screen.findByText("Later");
+  expect(mockRecoveryOptions.recordId).toBe("m2");
+  drafts = { ...drafts, drafts: [{ draft_id: "other-saved", subject_id: "root", record_id: "root", source_version: V2 }] };
+  thread = { ...thread, context_version: V2 };
+  await read();
+  await screen.findByText("Later");
+  expect(mockRecoveryOptions.sourceVersion).toBe(V);
+});
+
 test("if replies aren't available the box isn't moved", async () => {
   mount();
   await screen.findByText("Authorized private content");

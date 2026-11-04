@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api, activeBarn, SESSION_INVALIDATED_EVENT } from "../lib/api";
 import { sealRecovery } from "../lib/recoveryLifecycle";
+import { createDraftJournal } from "../lib/protectedDraftJournal";
 import { Card, PageHeader } from "../components/Primitives";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import useParticipantReply from "../hooks/useParticipantReply";
@@ -62,12 +63,23 @@ function InboxWorkspace({ user, barn }) {
     </div>}
   </div>;
 }
+// The server can't see words kept only on this device: typed after a correction, or while offline. A saved reply it can't
+// vouch for counts as held if this device has anything for it, or if the device can't say.
+async function heldOnThisDevice(draftIds) {
+  if (!draftIds.length) return false;
+  try {
+    const journal = createDraftJournal();
+    for (const id of draftIds) if ((await journal.list(id)).length) return true;
+    return false;
+  } catch { return true; }
+}
 async function contextualDrafts(root, request) {
-  let after, found = [], held = false, cursors = new Set();
+  let after, found = [], held = false, cursors = new Set(), unconfirmed = [];
   for (let page = 0; page < 20; page += 1) {
     const { data } = await api.get("/recovery-drafts", { ...request, params: { adapter: "participant_reply", subject_id: root, ...(after ? { after } : {}) } });
     found.push(...replyDrafts(data, root)); held = held || data.held_drafts === true;
-    if (!data.has_more) return { drafts: found, held };
+    unconfirmed.push(...(data.unconfirmed_draft_ids || []));
+    if (!data.has_more) return { drafts: found, held: held || await heldOnThisDevice(unconfirmed) };
     if (cursors.has(data.next_after)) throw new Error("Saved reply continuation could not be verified.");
     after = data.next_after; cursors.add(after);
   }
@@ -176,7 +188,8 @@ function Conversation({ root, barn, request }) {
       {!binding && !drafts.length && !dto.capabilities.reply && <p>Replies are not available for this conversation. Reading it does not acknowledge or approve anything.</p>}
     </>}
     {binding && <ReplyEditor key={`${binding.record_id}:${binding.source_version}:${epoch}`} root={root} binding={binding} readCurrent={current} onEmptyAndStale={rebind}
-      stale={current && !draftError && !drafts.length && dto.capabilities.reply === true && dto.context_version !== binding.source_version}
+      stale={current && !draftError && drafts.every(row => row.completed_reply === true || (row.record_id === latestMessage && row.source_version === latestVersion))
+        && dto.capabilities.reply === true && dto.context_version !== binding.source_version}
       canReply={current && !draftError && dto.capabilities.reply === true && dto.context_version === binding.source_version && dto.messages[dto.messages.length - 1].id === binding.record_id} onCompleted={completed} onReviewed={markReviewed} onChooseOther={drafts.length > 1 ? () => setBinding(null) : null} completedReply={binding.completed_reply === true} onNextReply={allCompletedReviewed && current && !draftError && dto.capabilities.reply ? () => { setBinding({ subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version }); setEpoch(n => n + 1); } : null} />}
   </Card>;
 }
