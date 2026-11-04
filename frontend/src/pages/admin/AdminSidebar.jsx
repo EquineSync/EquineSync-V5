@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { NavLink, Link } from "react-router-dom";
-import { Activity, ArrowLeftRight, BarChart3, Bell, Building2, CreditCard, Heart, KeyRound, LayoutDashboard, LifeBuoy, Menu, Plug, Receipt, ScrollText, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
+import { Activity, ArrowLeftRight, BadgeCheck, BarChart3, Bell, Building2, CreditCard, Heart, KeyRound, LayoutDashboard, LifeBuoy, Menu, Plug, Receipt, ScrollText, Search, Settings, ShieldCheck, Users, X } from "lucide-react";
 import { canSeeAdminSection, getPlatformRole } from "../../lib/permissions";
 import { activeBarn } from "../../lib/api";
 
@@ -24,6 +24,7 @@ const NAV = [
   { key: "facilities",    label: "Facilities",    path: "/admin/portal/facilities",    Icon: Building2 },
   { key: "horses",        label: "Horses",        path: "/admin/portal/horses",        Icon: Heart },
   { key: "approvals",     label: "Approvals",     path: "/admin/portal/approvals",     Icon: ShieldCheck },
+  { key: "credentials",   label: "Credentials",   path: "/admin/portal/credentials",   Icon: BadgeCheck },
   { key: "subscriptions", label: "Subscriptions", path: "/admin/portal/subscriptions", Icon: CreditCard },
   { key: "billing",       label: "Billing",       path: "/admin/portal/billing",       Icon: Receipt },
   { key: "permissions",   label: "Permissions",   path: "/admin/portal/permissions",   Icon: KeyRound },
