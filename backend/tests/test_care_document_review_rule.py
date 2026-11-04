@@ -84,7 +84,8 @@ def test_a_grant_opens_the_list_and_the_document_and_nothing_else(client, world,
     doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
     _, headers = person(client, world, "barn_owner")
     grant(world)
-    monkeypatch.setenv("MEDIA_EXPORT_ENABLED", "1")
+    monkeypatch.setattr("core.media_export.enabled", lambda: True)
+    assert client.get(f"/api/horses/{hid}/documents", headers=world["mgr"]).json()["can_export"] is True
     listed = client.get(f"/api/horses/{hid}/documents", headers=headers).json()
     assert listed["requests"] == [] and listed["history"] == [] and "can_export" not in listed
     assert not any(listed[k] for k in ("can_upload", "can_archive", "can_request", "can_decline", "can_revoke", "can_correct"))
