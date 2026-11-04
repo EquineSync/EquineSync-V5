@@ -168,18 +168,11 @@ async def require_grant(db, user: Dict[str, Any], barn_id: Optional[str]) -> Dic
 
 async def _barn_management_ids(db, barn_id: str) -> List[str]:
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    ids = set()
+    from core.barn_members import member_ids
+    ids = set(await member_ids(db, barn_id, MANAGEMENT_ROLES))
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1})
     if (barn or {}).get("owner_user_id"):
         ids.add(barn["owner_user_id"])
-    for row in await db.users.find({"barn_id": barn_id, "role": {"$in": list(MANAGEMENT_ROLES)}},
-                                   {"_id": 0, "id": 1}).to_list(50):
-        ids.add(row["id"])
-    for row in await db.account_memberships.find(
-            {"barn_id": barn_id, "membership_status": "active", "role": {"$in": list(MANAGEMENT_ROLES)}},
-            {"_id": 0, "user_id": 1}).to_list(50):
-        if row.get("user_id"):
-            ids.add(row["user_id"])
     people = await db.users.find({"id": {"$in": sorted(ids)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(ids) or 1)
     return sorted(p["id"] for p in people if principal_is_current(p))
 
