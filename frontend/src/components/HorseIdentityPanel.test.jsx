@@ -88,4 +88,6 @@ test("C81: choosing a duplicate shows what the merge would move and refuse, and 
   expect(screen.getByTestId("merge-refused-open_horse_stays")).toBeInTheDocument();
   expect(screen.getByTestId("merge-running-money")).toBeInTheDocument();
   expect(api.get).toHaveBeenCalledWith("/horses/h1/merge-preview?source_horse_id=h2");
+  await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
+  expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
 });

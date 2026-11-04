@@ -160,6 +160,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, {"code": "horse_merge_owners_differ", "message": "These profiles name different owners. "
                                       "Settle who owns the horse first, then merge them."})
 
+    async def _refuse_what_a_preview_refuses(target: Dict[str, Any], source: Dict[str, Any]) -> None:
+        """Founder C81, behind the switch: authority never moves by merge, and a clash waits for a person."""
+        from core import horse_merge_preview as preview
+        if preview.enabled():
+            refused = await preview.refusals(db, target=target, source=source)
+            if refused:
+                raise HTTPException(409, {"code": "horse_merge_refused", "message": refused[0]["message"], "refused": refused})
+
     def _refuse_merged(horse: Dict[str, Any]) -> None:
         """FF-06-R005: a profile merged into another keeps its record as it was; nothing edits it afterwards."""
         if horse.get("lifecycle_state") == "merged":
@@ -781,6 +789,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if source.get("lifecycle_state") == "merged":
             raise HTTPException(409, "That horse was already merged")
         await _refuse_different_owners(target, source)
+        await _refuse_what_a_preview_refuses(target, source)
         now = _iso(_now_utc())
         merge = {
             "id": new_id(),
@@ -1034,6 +1043,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         source = await db.horses.find_one(horse_read_filter(user, {"id": parsed.source_horse_id}), {"_id": 0})
         if target and source:
             await _refuse_different_owners(target, source)
+            await _refuse_what_a_preview_refuses(target, source)
 
     editors.bind(router, db, get_current_user, "reconcile", "merge", merge_horse, model=HorseMergeIn, arguments={"horse_id": "subject_id"},
                  validator=merge_preflight, dependencies=[Depends(enforce_active_facility)])

@@ -34,28 +34,42 @@ async def _count(db, collection: str, barn_id: str, query: Dict[str, Any]) -> in
     return await db[collection].count_documents({"barn_id": barn_id, **query})
 
 
-async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+async def _moving(db, collection: str, barn_id: str, horse_id: str) -> int:
+    _group, fields = registry.MOVES[collection]
+    scope = registry.MOVE_SCOPES.get(collection, {})
+    query = {**names_the_horse(fields, horse_id), **scope.get("only", {})}
+    return await (db[collection].count_documents(query) if scope.get("no_barn") else _count(db, collection, barn_id, query))
+
+
+async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> List[Dict[str, str]]:
+    """What stops this merge: authority or an open process on the duplicate, or a clash a person has to settle."""
     from core.horse_owner_needed import owners_differ
     barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
-    moves: Dict[str, int] = {}
-    for collection, (group, fields) in registry.MOVES.items():
-        count = await _count(db, collection, barn_id, names_the_horse(fields, source_id))
-        if count:
-            moves[group] = moves.get(group, 0) + count
     refused: List[Dict[str, str]] = []
     if await owners_differ(db, target, source):
         refused.append({"code": "owners_differ", "message": "These profiles name different owners. Settle who owns the horse first."})
-    for collection, (message, open_filter) in registry.HOLDS.items():
-        if await _count(db, collection, barn_id, {"horse_id": source_id, **open_filter}):
-            refused.append({"code": f"open_{collection}", "message": f"{message}. Keep that profile instead, or end it first."})
+    for collection, hold in registry.HOLDS.items():
+        query = {hold.get("barn", "barn_id"): barn_id, hold.get("field", "horse_id"): source_id, **hold["open"]}
+        if await db[collection].count_documents(query):
+            refused.append({"code": f"open_{collection}", "message": f"{hold['message']}. Keep that profile instead, or end it first."})
     for collection, (message, open_filter) in registry.ACTIVE_ON_BOTH.items():
         both = [await _count(db, collection, barn_id, {"horse_id": h, **open_filter}) for h in (source_id, target_id)]
         if all(both):
             refused.append({"code": f"both_{collection}", "message": f"{message}. A person needs to end one first."})
+    return refused
+
+
+async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+    barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
+    moves: Dict[str, int] = {}
+    for collection, (group, _fields) in registry.MOVES.items():
+        count = await _moving(db, collection, barn_id, source_id)
+        if count:
+            moves[group] = moves.get(group, 0) + count
+    refused = await refusals(db, target=target, source=source)
     kept_as_they_are = [c for c in registry.ONE_PER_HORSE
                         if await _count(db, c, barn_id, {"horse_id": source_id}) and await _count(db, c, barn_id, {"horse_id": target_id})]
-    stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {"horse_id": source_id})) for c in
-                               ("invoices", "provider_invoices", "incidents", "lease_agreement_copies", "medication_logs", "provider_visits")] if n}
+    stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {"horse_id": source_id})) for c in registry.RUNNING_MONEY] if n}
     differences = [f for f in IDENTITY_FIELDS if source.get(f) not in (None, "", []) and source.get(f) != target.get(f)]
     medicines = await db.medications.find({"barn_id": barn_id, "horse_id": {"$in": [source_id, target_id]}, "status": "active"},

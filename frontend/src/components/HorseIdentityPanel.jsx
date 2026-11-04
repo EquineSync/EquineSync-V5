@@ -177,15 +177,17 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
 }
 
 // Founder C81: what a merge would do, before it does. Only while the server offers it (merge_moves_records).
-function MergePreview({ horseId, sourceId, read }) {
+function MergePreview({ horseId, sourceId, read, onRefused }) {
   const [preview, setPreview] = useState(null);
   useEffect(() => {
     let live = true;
     setPreview(null);
+    onRefused(false);
     if (sourceId) read(`/horses/${horseId}/merge-preview?source_horse_id=${encodeURIComponent(sourceId)}`)
-      .then((r) => { if (live) setPreview(r.data); }).catch(() => { if (live) setPreview(null); });
+      .then((r) => { if (live) { setPreview(r.data); onRefused((r.data?.refused || []).length > 0); } })
+      .catch(() => { if (live) setPreview(null); });
     return () => { live = false; };
-  }, [horseId, sourceId, read]);
+  }, [horseId, sourceId, read, onRefused]);
   if (!preview) return null;
   const moved = Object.entries(preview.moves || {}).map(([group, count]) => `${count} ${group}`).join(", ");
   return (
@@ -209,7 +211,8 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
   const editor = useCareEditor({ name: "reconcile", subjectId: horseId, form: { sourceId, reason },
     setForm: saved => { setSourceId(saved.sourceId || ""); setReason(saved.reason || ""); }, enabled: !disabled, onSuccess: () => onSaved(), label: "Duplicate horse reconciliation" });
   const options = horses.filter((h) => h.id !== horseId && h.lifecycle_state !== "merged");
-  const canSubmit = sourceId && reason.trim().length > 0 && !busy && !editor.disabled;
+  const [refused, setRefused] = useState(false);
+  const canSubmit = sourceId && reason.trim().length > 0 && !busy && !editor.disabled && !refused;
   const submit = async (e) => {
     e.preventDefault(); if (!canSubmit) return; setBusy(true);
     try { if (!await editor.execute("merge", { source_horse_id: sourceId, reason: reason.trim() })) return; toast.success("Duplicate reconciled into this profile"); setSourceId(""); setReason(""); onSaved(); }
@@ -240,7 +243,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
           </label>
           <label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="horse-reconcile-reason" className={input} /></label>
           <div className="flex items-end"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
-          <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} /></div>
+          <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={setRefused} /></div>
         </form>
       )}
       {mergedFrom.length > 0 && (

@@ -44,24 +44,34 @@ def test_it_counts_what_moves_by_every_kind_of_field_and_only_in_this_barn(clien
     db.horse_documents.insert_one({"id": "d1", "barn_id": BARN, "horse_id": "h_dup"})
     db.horse_equipment.insert_one({"id": "e1", "barn_id": BARN, "horse_id": "h_dup"})
     picture = _preview(client)
-    assert picture["moves"] == {"care": 2, "work": 2, "documents": 1, "equipment": 1}
+    assert picture["moves"] == {"care": 2, "work": 2, "documents": 1, "equipment": 1}   # m2 is at another barn
     assert picture["refused"] == []
     assert picture["differences"] == ["name", "breed"]
     assert db.medications.find_one({"id": "m1"})["horse_id"] == "h_dup"   # read only
 
 
 @pytest.mark.parametrize("collection,row,code", [
-    ("horse_access_grants", {"grant_type": "lessee", "status": "active"}, "open_horse_access_grants"),
-    ("horse_transfer_requests", {"status": "pending"}, "open_horse_transfer_requests"),
-    ("horse_move_requests", {"status": "awaiting_destination"}, "open_horse_move_requests"),
-    ("horse_stays", {"status": "open"}, "open_horse_stays"),
-    ("trainer_horse_grants", {"active": True}, "open_trainer_horse_grants"),
+    ("horse_access_grants", {"barn_id": BARN, "horse_id": "h_dup", "grant_type": "lessee", "status": "active"}, "open_horse_access_grants"),
+    ("horse_access_grants", {"barn_id": BARN, "horse_id": "h_dup", "grant_type": "lessee", "status": "pending"}, "open_horse_access_grants"),
+    ("horse_access_grants", {"barn_id": BARN, "horse_id": "h_dup", "status": "held_for_new_owner_review"}, "open_horse_access_grants"),
+    ("horse_transfer_requests", {"source_barn_id": BARN, "horse_id": "h_dup", "status": "pending_acceptance"}, "open_horse_transfer_requests"),
+    ("horse_transfer_requests", {"source_barn_id": BARN, "horse_id": "h_dup", "status": "accepted", "continuity": {"state": "held"}}, "open_horse_transfer_requests"),
+    ("horse_transfers", {"barn_id": BARN, "horse_id": "h_dup", "status": "pending"}, "open_horse_transfers"),
+    ("horse_move_requests", {"source_barn_id": BARN, "horse_id": "h_dup", "status": "awaiting_destination"}, "open_horse_move_requests"),
+    ("horse_stays", {"barn_id": BARN, "horse_id": "h_dup", "status": "open"}, "open_horse_stays"),
+    ("trainer_horse_grants", {"barn_id": BARN, "horse_id": "h_dup", "active": True}, "open_trainer_horse_grants"),
+    ("horse_provider_assignments", {"barn_id": BARN, "horse_id": "h_dup", "status": "active"}, "open_horse_provider_assignments"),
+    ("custodian_removal_requests", {"barn_id": BARN, "horse_id": "h_dup", "status": "pending_owner_approval"}, "open_custodian_removal_requests"),
+    ("safety_stops", {"barn_id": BARN, "subject_id": "h_dup", "status": "hard_stop"}, "open_safety_stops"),
 ])
-def test_authority_and_open_processes_on_the_duplicate_refuse(client, isolated_app_database, collection, row, code):
+def test_authority_and_open_processes_on_the_duplicate_refuse_and_the_merge_is_stopped(client, isolated_app_database, collection, row, code):
     db = isolated_app_database
     _seed(db)
-    db[collection].insert_one({"id": "x", "barn_id": BARN, "horse_id": "h_dup", **row})
+    db[collection].insert_one({"id": "x", **row})
     assert code in [r["code"] for r in _preview(client)["refused"]]
+    merge = client.post("/api/horses/h_main/merge", json={"source_horse_id": "h_dup", "reason": "Twice"}, headers=_headers())
+    assert merge.status_code == 409 and merge.json()["detail"]["code"] == "horse_merge_refused"
+    assert db.horses.find_one({"id": "h_dup"}).get("lifecycle_state") != "merged"
 
 
 def test_a_finished_process_doesnt_refuse(client, isolated_app_database):
@@ -69,7 +79,29 @@ def test_a_finished_process_doesnt_refuse(client, isolated_app_database):
     _seed(db)
     db.horse_stays.insert_one({"id": "x", "barn_id": BARN, "horse_id": "h_dup", "status": "closed"})
     db.horse_access_grants.insert_one({"id": "y", "barn_id": BARN, "horse_id": "h_dup", "grant_type": "lessee", "status": "revoked"})
+    db.horse_transfer_requests.insert_one({"id": "z", "source_barn_id": BARN, "horse_id": "h_dup", "status": "accepted", "continuity": {"state": "completed"}})
+    db.horse_transfer_requests.insert_one({"id": "w", "source_barn_id": BARN, "horse_id": "h_dup", "status": "canceled"})
     assert _preview(client)["refused"] == []
+
+
+def test_finished_work_is_evidence_and_doesnt_count_as_moving(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.tasks.insert_many([{"id": "open", "barn_id": BARN, "linked_horse_ids": ["h_dup"], "status": "pending"},
+                          {"id": "done", "barn_id": BARN, "linked_horse_ids": ["h_dup"], "status": "completed"}])
+    db.lessons.insert_one({"id": "past", "barn_id": BARN, "horse_id": "h_dup", "status": "completed"})
+    assert _preview(client)["moves"] == {"work": 1}
+
+
+def test_rows_with_no_barn_and_list_fields_are_counted(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.recurring_orders.insert_one({"id": "o", "horse_id": "h_dup"})
+    db.private_document_share_links.insert_one({"id": "l", "horse_id": "h_dup"})
+    db.community_help_reports.insert_one({"id": "c", "barn_id": BARN, "linked_horse_ids": ["h_dup"]})
+    db.provider_visits.insert_one({"id": "v", "barn_id": BARN, "horse_ids": ["h_dup"]})
+    picture = _preview(client)
+    assert picture["moves"] == {"equipment": 1, "documents": 1, "work": 1} and picture["stays"] == {"provider_visits": 1}
 
 
 def test_different_owners_and_clinical_clashes_are_named(client, isolated_app_database):

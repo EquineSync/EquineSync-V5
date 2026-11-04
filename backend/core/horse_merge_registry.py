@@ -20,23 +20,24 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     **{c: ("care", ("horse_id",)) for c in (
         "medications", "vet_records", "farrier_history", "injuries", "wellness", "feed_tasks", "horse_daily_check_logs",
         "horse_ledger_alerts", "care_item_instructions", "care_preparations", "care_owner_requests", "care_help_requests",
-        "horse_staff_notes", "temporary_requests", "turnout_change_requests")},
+        "horse_staff_notes", "temporary_requests", "turnout_change_requests", "stall_rest_orders")},
     "care_misses": ("care", ("horse_ids",)),
     "care_rehab_flags": ("care", ("horse_ids",)),
     "care_group_visits": ("care", ("roster[].horse_id",)),
     "pasture_schedules": ("care", ("horse_ids",)),
     **{c: ("documents", ("horse_id",)) for c in (
         "horse_documents", "horse_document_requests", "private_document_share_links", "provider_documents",
-        "provider_document_handoffs", "message_attachments", "messages", "owner_updates")},
+        "provider_document_handoffs", "messages", "owner_updates")},
     "media": ("documents", ("linked_horse_ids",)),
     "tasks": ("work", ("linked_horse_ids",)),
     "task_templates": ("work", ("linked_horse_ids", "feed_horse_id")),
     **{c: ("work", ("horse_id",)) for c in (
         "provider_visit_notes", "provider_visit_prep_lists", "provider_care_schedules", "provider_service_requests",
-        "service_requests", "training", "training_program_work", "training_owner_updates", "lesson_training_events",
+        "service_requests", "training", "training_program_work", "training_owner_updates", "training_enrollments",
         "planned_rides", "lesson_booking_requests", "service_opening_interests", "rider_assessments", "training_event_results",
-        "staff_task_assignments", "automation_suggestions", "community_help_reports", "community_help_alerts", "ai_draft_jobs",
-        "ai_draft_sources", "ai_barn_walk_care_proposals")},
+        "staff_task_assignments", "automation_suggestions", "community_help_alerts", "ai_draft_jobs",
+        "ai_barn_walk_care_proposals")},
+    "community_help_reports": ("work", ("linked_horse_ids",)),
     "provider_visit_requests": ("work", ("horse_ids",)),
     "training_plans": ("work", ("data.horse_id",)),
     "lessons": ("work", ("horse_id", "substitute_horse_id", "actual_horse_id")),
@@ -44,19 +45,33 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "training_event_trips": ("work", ("load[].horse_id",)),
     "maintenance_issues": ("work", ("affected_horse_ids",)),
     **{c: ("equipment", ("horse_id",)) for c in (
-        "horse_equipment", "tack_setups", "tack_recommendations", "consumable_recommendations", "recurring_orders")},
+        "horse_equipment", "horse_equipment_links", "tack_setups", "tack_recommendations", "consumable_recommendations",
+        "recurring_orders")},
+}
+# What narrows a move. "only": finished work is evidence and stays (founder C93). "no_barn": the row holds no barn.
+MOVE_SCOPES: Dict[str, Dict] = {
+    "tasks": {"only": {"status": {"$nin": ["completed", "skipped", "cancelled"]}}},
+    "lessons": {"only": {"status": {"$nin": ["completed", "cancelled", "canceled", "no_show"]}}},
+    "training_enrollments": {"only": {"live_key": "live"}},
+    "recurring_orders": {"no_barn": True},
+    "private_document_share_links": {"no_barn": True},
 }
 ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
-                                  "care_instruction_heads", "horse_equipment_links")
+                                  "care_instruction_heads")
 # A versioned care instruction moves whole, with its head.
 FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")
-# collection: (message, the filter that means it's open).
-HOLDS: Dict[str, Tuple[str, Dict]] = {
-    "horse_access_grants": ("This profile has an active lease", {"grant_type": "lessee", "status": "active"}),
-    "horse_transfer_requests": ("This profile has an open transfer", {"status": {"$nin": ["completed", "cancelled", "declined", "expired"]}}),
-    "horse_move_requests": ("This profile has an open move", {"status": {"$nin": ["completed", "declined", "cancelled"]}}),
-    "horse_stays": ("This profile has an open arrival or departure", {"status": "open"}),
-    "trainer_horse_grants": ("A trainer holds a grant on this profile", {"active": True}),
+# collection: the message, the filter that means it's open, and where it isn't the usual barn_id and horse_id.
+HOLDS: Dict[str, Dict] = {
+    "horse_access_grants": {"message": "This profile has a lease or access grant", "open": {"status": {"$in": ["active", "pending", "held_for_new_owner_review"]}}},
+    "horse_transfer_requests": {"message": "This profile has an open transfer", "barn": "source_barn_id", "open": {"$or": [
+        {"status": {"$in": ["owner_approved", "barn_approved", "pending_acceptance"]}}, {"status": "accepted", "continuity.state": "held"}]}},
+    "horse_transfers": {"message": "This profile has an open transfer", "open": {"status": "pending"}},
+    "horse_move_requests": {"message": "This profile has an open move", "barn": "source_barn_id", "open": {"status": {"$nin": ["completed", "declined", "cancelled"]}}},
+    "horse_stays": {"message": "This profile has an open arrival or departure", "open": {"status": "open"}},
+    "trainer_horse_grants": {"message": "A trainer holds a grant on this profile", "open": {"active": True}},
+    "horse_provider_assignments": {"message": "A provider holds a grant on this profile", "open": {"status": "active"}},
+    "custodian_removal_requests": {"message": "A custodian's removal is open on this profile", "open": {"status": {"$in": ["pending_owner_approval", "blocked_account_standing", "approving"]}}},
+    "safety_stops": {"message": "A safety stop is active on this profile", "field": "subject_id", "open": {"status": {"$in": ["active", "hard_stop"]}}},
 }
 # Held on both profiles, a person has to end one: a clinical or training call.
 ACTIVE_ON_BOTH: Dict[str, Tuple[str, Dict]] = {
@@ -71,11 +86,15 @@ STAYS: Tuple[str, ...] = (
     "invoice_quick_items", "provider_invoices", "trainer_invoice_drafts", "dispute_cases", "board_moves", "billing_responsibilities",
     *RUNNING_MONEY, "provider_payer_designations", "provider_visits", "horse_provider_visit_entries",
     "horse_provider_visit_word_withdrawals", "provider_successions", "provider_dormancy", "provider_client_requests",
-    "horse_provider_assignments", "incidents", "specialist_incident_reports", "horse_profile_write_receipts",
-    "quick_add_command_receipts", "care_assignment_proofs", "medication_logs", "task_completions", "task_events", "notifications",
-    "notification_digest_log", "horse_open_move_claims", "lesson_subject_fences", "care_ledger_c72_migration", "stall_assignments",
-    "safety_stops", "facility_care_authority_notices", "training_event_entries", "training_event_stabling",
-    "provider_succession_requests", "provider_visit_word_shares", "show_approvals", *ACTIVE_ON_BOTH, *HOLDS)
+    "incidents", "specialist_incident_reports", "horse_profile_write_receipts",
+    "quick_add_command_receipts", "care_assignment_proofs", "medication_logs", "task_completions", "task_events", "task_evidence",
+    "notifications", "notification_digest_log", "horse_open_move_claims", "lesson_subject_fences", "care_ledger_c72_migration",
+    "stall_assignments", "facility_care_authority_notices", "training_event_entries", "training_event_stabling",
+    "provider_succession_requests", "provider_visit_word_shares", "show_approvals", "message_attachments", "lesson_training_events",
+    "ai_draft_sources", *HOLDS)
+# Shown on the preview as staying: collection, and the field that names the horse.
+SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
+                                 "lease_agreement_copies": "horse_id", "medication_logs": "horse_id", "provider_visits": "horse_ids"}
 NAME_ONLY: Tuple[str, ...] = ("waitlist_entries", "arena_schedule_blocks", "health_reminders", "health_documents",
                               "medication_administration_logs", "injury_lameness_cases", "weight_condition_entries", "owner_media_updates",
                               "emergency_contacts", "emergency_workflows", "show_entries", "ride_gps_tracks", "document_scan_jobs",

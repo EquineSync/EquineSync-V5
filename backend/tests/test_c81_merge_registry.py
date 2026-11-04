@@ -7,7 +7,7 @@ from pathlib import Path
 from core import horse_merge_registry as registry
 
 BACKEND = Path(__file__).resolve().parents[1]
-HORSE_FIELD = r'"(?:horse_id|horse_ids|linked_horse_ids|subject_horse_ids|affected_horse_ids|feed_horse_id|substitute_horse_id|actual_horse_id)"'
+HORSE_FIELD = r"""["'](?:horse_id|horse_ids|linked_horse_ids|subject_horse_ids|affected_horse_ids|feed_horse_id|substitute_horse_id|actual_horse_id)["']"""
 READ_OR_WRITE = r"(?:find_one|find|count_documents|update_one|update_many|insert_one|insert_many|delete_one|delete_many|replace_one|find_one_and_update)"
 CALL = re.compile(rf"\bdb\.(\w+)\.{READ_OR_WRITE}\((?:[^)]{{0,240}}?){HORSE_FIELD}", re.S)
 # Named in code that isn't about a horse's own record, or by a variable the scan can't see.
