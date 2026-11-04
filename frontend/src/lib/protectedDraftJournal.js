@@ -247,7 +247,10 @@ export class ProtectedDraftSession {
         await this.write({ _recovery_completed: true }); await this.synchronize();
       }
       await this.journal.archive(records.filter((record) => record.completed || completedIds.has(record.id)), []);
-      this.latest = null; this.record = null; this.retainedCopies = records.some((record) => record.conflict_archive && !record.completed);
+      // A sent reply's own pre-send copy is archived above, so on a later open it is no longer in `completedIds`. It is that
+      // reply, not separate work: counting it would hold the next reply on this device for ever.
+      const sentCopies = new Set(records.filter((record) => record.completed).map((record) => record.record_id));
+      this.latest = null; this.record = null; this.retainedCopies = records.some((record) => record.conflict_archive && !record.completed && !sentCopies.has(record.id));
       this.state("ready");
       return { restored: false, retainedCopies: this.retainedCopies, ...(reviewCompletion ? { completionReviewed: true } : {}) };
     }
