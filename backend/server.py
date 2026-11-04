@@ -51,6 +51,7 @@ from core.lifespan import register_lifecycle
 from core.logging_config import configure_logging
 from core.middleware import RequestContextMiddleware
 from core import response_numbers
+from core import request_numbers
 from core.client_ip import ClientIpMiddleware
 
 from auth_security import (
@@ -223,6 +224,7 @@ PRODUCT_FACILITY_DEPS_OPTIONAL_AUTH = [_Depends(require_active_facility_optional
 # (JSON in prod, plain in dev; configures the root logger).
 configure_logging()
 response_numbers.install()
+request_numbers.install()
 logger = logging.getLogger(__name__)
 
 # FF-40-R005: the generated schema and docs describe the first-party app's
