@@ -322,9 +322,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return await _notify(transfer, stage, [to], _titled(transfer, title), summary, actor, acting_guardians=acting,
                              acting_text=guardian, tell_directly=[to] if acts_alone else [])
 
-    async def _what_a_transfer_needs(body: "TransferCreate", user: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any], List[str]]:
-        """(the horse, the new owner, the guardians who can accept), or what stops it. It only reads, so the editor runs it
-        before claiming a receipt: a refusal there leaves the form free to name someone else."""
+    async def _what_a_transfer_needs(body: "TransferCreate", user: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any], Dict[str, Any], List[str]]:
+        """(the categories, the horse, the new owner, the guardians who can accept), or what stops it. It only reads, so the
+        editor runs it before claiming a receipt: a refusal there leaves the form free to change the answer."""
+        categories = _require_safe_categories(body.categories)
         horse = await db.horses.find_one(barn_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found.")
@@ -336,19 +337,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         accepts_alone, to_guardians = await _who_can_accept(new_owner["id"], horse.get("barn_id"))
         if not accepts_alone and not to_guardians:
             raise HTTPException(409, "Nobody can accept this yet. This new owner needs a verified guardian linked, or their age confirmed.")
+        if body.destination_barn_id and new_owner.get("barn_id") and body.destination_barn_id != new_owner.get("barn_id"):
+            raise HTTPException(422, "Destination barn must match the new owner's barn.")
         if await db[TRANSFER_REQUEST_COLLECTION].find_one(
                 {"horse_id": body.horse_id, "status": {"$in": sorted(ACTIVE_TRANSFER_STATUSES)}}, {"_id": 0, "id": 1}):
             raise HTTPException(409, "A pending transfer already exists for this horse.")
-        return horse, new_owner, to_guardians
+        return categories, horse, new_owner, to_guardians
 
     @router.post("")
     async def create_transfer(body: TransferCreate, user=Depends(get_current_user)):
-        categories = _require_safe_categories(body.categories)
-        horse, new_owner, to_guardians = await _what_a_transfer_needs(body, user)
+        categories, horse, new_owner, to_guardians = await _what_a_transfer_needs(body, user)
         source_barn_id = horse.get("barn_id") or resolve_barn_id(user)
         destination_barn_id = body.destination_barn_id or new_owner.get("barn_id") or source_barn_id
-        if body.destination_barn_id and new_owner.get("barn_id") and body.destination_barn_id != new_owner.get("barn_id"):
-            raise HTTPException(422, "Destination barn must match the new owner's barn.")
         requires_barn_approval = _requires_barn_approval(source_barn_id, destination_barn_id)
         await _ensure_transfer_indexes()
 
@@ -430,7 +430,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         from core import care_item_instructions as cii
         wards = sorted(await cii.guardian_ward_ids(db, user))
         if wards:
-            clauses.append({"to_owner_user_id": {"$in": wards}})
+            clauses.extend([{"to_owner_user_id": {"$in": wards}}, {"from_owner_user_id": {"$in": wards}}])   # in any barn
             clauses.append({"horse_id": {"$in": await cii.guardian_horse_ids(db, user, user.get("barn_id") or "")}})
         if role in TRANSFER_ADMIN_ROLES:
             bid = resolve_barn_id(user)
@@ -656,7 +656,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             acts_alone, acting = await _who_can_accept(current_owner, transfer.get("source_barn_id"))
         except Exception:  # noqa: BLE001 - as _notify: a notice never undoes the stage it reports
             logger.exception("horse transfer notice failed for %s", transfer_id)
-            acts_alone, acting = False, []
+            acts_alone, acting = False, None   # unknown, so no one's link is taken away
         await _notify(updated, "barn_approved_from", [current_owner],
                       _titled(transfer, "The barn approved the transfer of {name}"), "The new owner can accept it now.", user,
                       acting_guardians=acting, acting_text=GUARDIAN_APPROVED, tell_directly=[current_owner] if acts_alone else [])
