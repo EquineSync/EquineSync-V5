@@ -484,6 +484,9 @@ def build_router(
             {"id": invite["id"]},
             {"$push": {"sends": {"at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id")}}},
         )
+        from core.minor_communication import tell_guardians_of_invite
+        await tell_guardians_of_invite(db, email=email_l, barn_name="EquineSync", send=mailer_send,
+                                       source={"kind": "guardian_invite", "id": invite["id"]})
         await _audit_minor_event(
             db=db,
             action="student_guardian.invite_created",

@@ -906,6 +906,35 @@ async def notice_addresses(db: Any, *, user_id: Any, address: Optional[str], tem
     addresses = [d["address"] for d in resolution["deliveries"]]
     return {"addresses": addresses, "held": None if addresses else ((resolution.get("held") or [{}])[0].get("reason") or "held")}
 
+
+async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send: Any, source: Dict[str, Any]) -> int:
+    """With C47 on, a separate notice to the guardians of a minor invited at this address (lead, 3 Nov). An invite
+    carries an accept link that acts as the invitee, and a guardian's copy never carries a credential or such a link,
+    so the invitee keeps the link and their guardians are told, first name only, with no link. Never blocks the invite:
+    reported as a count, and an address with no account has no one to classify. Returns the notices sent."""
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    if not in_effect():
+        return 0
+    try:
+        user = await db.users.find_one({"email": str(email or "").lower()}, {"_id": 0, "id": 1, "full_name": 1, "name": 1})
+        uid = str((user or {}).get("id") or "")
+        if not uid or not await resolve_minor_recipients(db, barn_id="primary", user_ids=[uid]):
+            return 0
+        resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source, template=None)
+        full = str(user.get("full_name") or user.get("name") or "").strip()
+        name = full.split()[0] if full else "Your rider"
+        subject = f"{name} was invited to {barn_name}"
+        text = f"{name} has been invited to join {barn_name} on EquineSync. They will accept from their own email."
+        sent = 0
+        for delivery in resolution["deliveries"]:
+            if delivery["as"] != AS_RECIPIENT:
+                await send(to=delivery["address"], subject=subject, text=text, html=f"<p>{text}</p><p>— EquineSync</p>")
+                sent += 1
+        return sent
+    except Exception:  # noqa: BLE001 - the invite itself stands
+        logger.exception("guardian invite notice failed")
+        return 0
+
 async def _address_for(db: Any, user_id: str, channel: str) -> Optional[str]:
     """The deliverable address a user has on a channel, or None. Email is the
     account address; SMS needs an opted-in, enabled preference with a number."""

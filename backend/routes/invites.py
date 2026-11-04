@@ -175,6 +175,9 @@ def build_router(
                                       "status": mail.get("status"),
                                       "id": mail.get("id")}}},
             )
+            from core.minor_communication import tell_guardians_of_invite
+            await tell_guardians_of_invite(db, email=email_l, barn_name=barn.get("name") or "EquineSync", send=mailer_send,
+                                           source={"kind": "invite", "id": invite["id"]})
             await track("invite.sent",
                         {"invite_id": invite["id"], "role": body.role,
                          "dev_mode": mail.get("dev", False)},
@@ -229,6 +232,9 @@ def build_router(
                                       "id": mail.get("id"),
                                       "resend": True}}},
             )
+            from core.minor_communication import tell_guardians_of_invite
+            await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync", send=mailer_send,
+                                           source={"kind": "invite", "id": invite_id})
             await track("invite.resent", {"invite_id": invite_id}, user["id"])
             out = await db.invites.find_one(scope, {"_id": 0, "token_hash": 0})
             if mail.get("dev"):
