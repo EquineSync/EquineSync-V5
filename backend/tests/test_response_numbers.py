@@ -4,11 +4,13 @@ The stored-row tests use the real app and MongoDB. The rest build a small app, b
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import importlib
 import json
 import logging
 import re
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -177,9 +179,48 @@ def test_a_failure_it_can_t_fix_doesn_t_claim_it_sent_null(caplog):
 
 
 def test_a_reload_doesn_t_wrap_itself():
-    importlib.reload(response_numbers)
-    response_numbers.install()
+    for _ in range(2):  # the second reload is the one that would wrap a wrapper
+        importlib.reload(response_numbers)
+        response_numbers.install()
     assert json.loads(JSONResponse({"h": 1}).body) == {"h": 1} and json.loads(JSONResponse({"h": INF}).body) == {"h": None}
+
+
+VERBS = {"get", "post", "put", "patch", "delete"}
+
+
+def past_render(source: str, name: str = "") -> list:
+    """Route definitions that would send a response past render. A source scan, because a router behind a switch isn't
+    registered here. A return annotation or a response_model takes Pydantic's path, a generator streams, and a response_class
+    can bring its own render."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            if not (isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute) and decorator.func.attr in VERBS):
+                continue
+            keywords = {k.arg: k.value for k in decorator.keywords}
+            model = keywords.get("response_model")
+            no_model = isinstance(model, ast.Constant) and model.value is None
+            streams = any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node))
+            if "response_class" in keywords or streams or (model is not None and not no_model) or (node.returns is not None and not no_model):
+                found.append(f"{name}:{node.name}")
+    return found
+
+
+def test_the_scan_sees_each_way_past_render():
+    for route in ("def a() -> dict:\n    return {}", "def a():\n    yield 1"):
+        assert past_render(f"@router.get('/a')\n{route}\n") == [":a"]
+    assert past_render("@router.get('/a', response_model=Row)\ndef a():\n    return {}\n") == [":a"]
+    assert past_render("@router.get('/a', response_class=Other)\ndef a():\n    return {}\n") == [":a"]
+    assert past_render("@router.get('/a', response_model=None)\ndef a() -> dict:\n    return {}\n") == []
+    assert past_render("@router.get('/a')\ndef a():\n    return {}\n") == []
+
+
+def test_no_route_in_the_source_goes_past_render():
+    backend = Path(__file__).resolve().parents[1]
+    files = [f for folder in ("routes", "core") for f in (backend / folder).rglob("*.py")] + list(backend.glob("*.py"))
+    assert [hit for f in files for hit in past_render(f.read_text(), f.name)] == []
 
 
 def test_an_ordinary_response_is_never_walked(small, monkeypatch):
