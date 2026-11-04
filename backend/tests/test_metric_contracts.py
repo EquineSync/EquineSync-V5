@@ -104,7 +104,7 @@ async def member(db, user_id, role="barn_manager", barn_id="barn", status="activ
 
 
 def progress(user_id, barn_id="barn", completed=False, **steps):
-    return {"user_id": user_id, "barn_id": barn_id, "completed": completed,
+    return {"user_id": user_id, "barn_id": barn_id, "completed": completed, "completed_at": "2026-10-01T00:00:00+00:00" if completed else None,
             "steps": {step: steps.get(step, "pending") for step in STEPS}}
 
 

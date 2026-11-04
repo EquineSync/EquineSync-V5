@@ -29,7 +29,7 @@ test("coaching shows hours and names, and actual time reads as not recorded, nev
   const sam = row(screen.getByTestId("metric-coaching"), "Sam Rivers");
   expect(cell(sam, "Booked lesson time")).toBe("2 h 15 min");
   expect(cell(sam, "Actual time")).toBe("Not recorded");
-  expect(screen.getByTestId(`metric-${COACHING}`)).toHaveTextContent("Booked time is what was scheduled, not time worked.");
+  expect(screen.getByTestId(`metric-${COACHING}`)).toHaveTextContent("Booked time covers lessons marked complete, and is not time worked.");
 });
 
 test("an id with no name is never shown raw", async () => {
@@ -66,7 +66,7 @@ test("setup keeps what people marked apart from what is confirmed", async () => 
   expect(screen.getByTestId("metric-setup-confirmed")).toHaveTextContent("Confirmed complete: 0 of 1 person with setup progress.");
   const box = screen.getByTestId("metric-setup");
   expect(cell(row(box, "Barn Profile"), "Marked done")).toBe("1");
-  expect(cell(row(box, "Locations"), "Not started")).toBe("1");
+  expect(cell(row(box, "Locations"), "Not marked")).toBe("1");
   expect(screen.getByTestId(`metric-${SETUP}`)).toHaveTextContent("Each step below is what people marked for themselves.");
 });
 
@@ -92,7 +92,7 @@ test("setup says who it can't count", async () => {
   await show();
   const notes = within(screen.getByTestId(`metric-${SETUP}`)).getByTestId("metric-notes");
   expect(notes).toHaveTextContent("2 people have no setup progress yet.");
-  expect(notes).toHaveTextContent("1 person works at more than one barn, so their progress can't be counted here.");
+  expect(notes).toHaveTextContent("1 person has a place at another barn, now or in the past, so their progress can't be counted here.");
 });
 
 test("a complete read has no notes", async () => {
@@ -126,6 +126,78 @@ test("a measure this screen doesn't know says so, by its contract title, and rea
   await show();
   expect(screen.getByTestId("metric-new.measure")).toHaveTextContent("A new measure");
   expect(screen.getByTestId("metric-new.measure")).toHaveTextContent("This measure can't be shown here yet.");
+  expect(api.get).not.toHaveBeenCalledWith("/analytics/metrics/new.measure");
+});
+
+test("a horse the records can't place reads as unclear, never as not out", async () => {
+  wire({ [`/analytics/metrics/${TURNOUT}`]: { ...routes.turnout, unresolved_now: { h1: 1 } } });
+  await show();
+  const box = screen.getByTestId("metric-turnout");
+  expect(cell(row(box, "Halo"), "Out now")).toBe("Unclear");
+  expect(cell(row(box, "Mercury"), "Out now")).toBe("1");
+});
+
+test("a turnout total that leaves records out says so", async () => {
+  const turnout = clone(routes.turnout);
+  turnout.unknown_intervals.h1.value = 1;
+  wire({ [`/analytics/metrics/${TURNOUT}`]: turnout });
+  await show();
+  expect(within(screen.getByTestId(`metric-${TURNOUT}`)).getByTestId("metric-notes")).toHaveTextContent("Turnout time leaves out conflicting and incomplete records");
+});
+
+test("nothing recorded isn't claimed when records exist but couldn't be counted", async () => {
+  wire({ [`/analytics/metrics/${COACHING}`]: { ...routes.coaching_empty, unattributed_sessions: 3 }, [`/analytics/metrics/${TURNOUT}`]: { ...routes.turnout_empty, undated_intervals: 2 } });
+  await show();
+  expect(screen.queryByText("Nothing was recorded in this period.")).toBeNull();
+  expect(screen.getByTestId(`metric-${COACHING}`)).toHaveTextContent("3 sessions name no trainer and are not counted.");
+  expect(screen.getByTestId(`metric-${TURNOUT}`)).toHaveTextContent("2 records have no time that can be read and are not counted.");
+});
+
+test("marks it can't read are said, not dropped", async () => {
+  const setup = clone(routes.setup);
+  setup.self_reported_steps.barn.value.other = 1;
+  wire({ [`/analytics/metrics/${SETUP}`]: setup });
+  await show();
+  expect(within(screen.getByTestId(`metric-${SETUP}`)).getByTestId("metric-notes")).toHaveTextContent("1 mark could not be read and is not shown.");
+});
+
+test("a measure switched off since the list was read goes away, with no retry that can't work", async () => {
+  wire({ [`/analytics/metrics/${TURNOUT}`]: refused(404) });
+  await show();
+  expect(screen.queryByTestId(`metric-${TURNOUT}`)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+test("a long list starts short and can be opened", async () => {
+  const turnout = clone(routes.turnout);
+  const ids = Array.from({ length: 12 }, (_, i) => `h-${i}`);
+  ["turnout_minutes", "ongoing_turnouts", "conflicting_intervals", "unknown_intervals"].forEach(name => { turnout[name] = Object.fromEntries(ids.map(id => [id, { value: 1, fact_kind: "recorded" }])); });
+  turnout.names = Object.fromEntries(ids.map(id => [id, `Horse ${id}`]));
+  wire({ [`/analytics/metrics/${TURNOUT}`]: turnout });
+  await show();
+  const box = screen.getByTestId("metric-turnout");
+  expect(box.querySelectorAll("li")).toHaveLength(8);
+  fireEvent.click(screen.getByRole("button", { name: "Show all 12" }));
+  expect(box.querySelectorAll("li")).toHaveLength(12);
+});
+
+test("the section has a real heading, and the page's Refresh reads it again", async () => {
+  wire();
+  const view = render(<BarnMetrics refresh={0} />);
+  await act(async () => {});
+  expect(screen.getByRole("region", { name: "Barn measures" })).toBeInTheDocument();
+  const lists = () => api.get.mock.calls.filter(([url]) => url === "/analytics/metrics").length;
+  const before = lists();
+  await act(async () => { view.rerender(<BarnMetrics refresh={1} />); });
+  expect(lists()).toBe(before + 1);   // the list too: a measure switched on since appears
+});
+
+test("a failed list can be tried again", async () => {
+  let reads = 0;
+  wire({ "/analytics/metrics": () => { reads += 1; return reads === 1 ? refused(500) : routes.listed; } });
+  await show();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try again" })); });
+  expect(screen.getByTestId("barn-metrics")).toBeInTheDocument();
 });
 
 test("nothing listed shows nothing, and a failed list says so", async () => {

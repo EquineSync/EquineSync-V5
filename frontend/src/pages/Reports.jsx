@@ -14,6 +14,7 @@ export default function Reports() {
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [lastRun, setLastRun] = useState(null);
+  const [refreshes, setRefreshes] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -55,14 +56,13 @@ export default function Reports() {
         title="Onboarding Reports"
         subtitle="Track how new barns are activating, where users get stuck, and send personalised nudges to anyone who's stalled."
         action={
-          <button onClick={load} className="btn-secondary inline-flex items-center gap-2 text-[13px]" data-testid="reports-refresh">
+          <button onClick={() => { load(); setRefreshes(n => n + 1); }} className="btn-secondary inline-flex items-center gap-2 text-[13px]" data-testid="reports-refresh">
             <RefreshCw className="w-4 h-4" /> Refresh
           </button>
         }
       />
 
       <ReportFamilyDownloads />
-      <BarnMetrics />
       {loading && !health ? (
         <BrandLoader label="Loading metrics…" />
       ) : !health ? null : (
@@ -182,6 +182,7 @@ export default function Reports() {
           </Card>
         </>
       )}
+      <BarnMetrics refresh={refreshes} />
     </div>
   );
 }

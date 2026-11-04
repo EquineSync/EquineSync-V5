@@ -207,6 +207,21 @@ async def _names(db, collection: str, field: str, ids: list, scope: Optional[Dic
     return {row["id"]: row.get(field) or "" for row in rows}
 
 
+async def _trainer_names(db, barn_id: str, ids: list) -> Dict[str, str]:
+    """Only people at this barn, at home or by a membership placed here. Someone who has moved on keeps their hours, not
+    a name read from wherever they are now."""
+    from core.account_memberships import MEMBERSHIP_COLLECTION
+    from core.tenancy import resolve_barn_id
+    if not ids:
+        return {}
+    rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "barn_id": 1, "full_name": 1}).to_list(len(ids))
+    placed = await db[MEMBERSHIP_COLLECTION].find(
+        {"user_id": {"$in": ids}, "account_type": "facility", "membership_status": "active",
+         "$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}, "account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(None)
+    here = {row["user_id"] for row in placed}
+    return {row["id"]: row.get("full_name") or "" for row in rows if row["id"] in here or resolve_barn_id(row) == barn_id}
+
+
 # ---------------------------------------------------------------- metrics
 
 STEP_STATUSES = ("complete", "in_progress", "skipped", "pending")
@@ -243,7 +258,7 @@ async def barn_setup_progress(db, barn_id: str, step_ids, *, as_of: Optional[dat
     records = {}
     for row in await db.onboarding_progress.find(
             {"user_id": {"$in": attributable}, "barn_id": barn_id},
-            {"_id": 0, "user_id": 1, "steps": 1, "completed": 1}).to_list(None):
+            {"_id": 0, "user_id": 1, "steps": 1, "completed": 1, "completed_at": 1}).to_list(None):
         records.setdefault(row["user_id"], row)
     accounts = len(records)
     result = {
@@ -263,7 +278,8 @@ async def barn_setup_progress(db, barn_id: str, step_ids, *, as_of: Optional[dat
             status = (row.get("steps") or {}).get(step, "pending")
             counts[status if status in counts else "other"] += 1
         steps[step] = {"value": counts, "of": accounts, "fact_kind": "self_reported"}
-    confirmed = sum(1 for row in records.values() if row.get("completed") is True)
+    # Only /onboarding/complete stamps completed_at. Accepting an invite sets completed for anyone joining, who confirmed nothing.
+    confirmed = sum(1 for row in records.values() if row.get("completed") is True and row.get("completed_at"))
     return {**result, "self_reported_steps": steps,
             "confirmed_completion": {"value": confirmed, "of": accounts, "fact_kind": "confirmed"}}
 
@@ -286,8 +302,8 @@ SETUP_PROGRESS = register(MetricContract(
                    "membership-mirror-v1", "recorded"),
         SourceFact("routes/onboarding.py", "onboarding_progress", "steps.<step_id>",
                    "onboarding-steps-v1", "self_reported"),
-        SourceFact("routes/onboarding.py", "onboarding_progress", "completed",
-                   "onboarding-complete-readiness-v1", "confirmed"),
+        SourceFact("routes/onboarding.py", "onboarding_progress", "completed, completed_at",
+                   "onboarding-complete-readiness-v2", "confirmed"),
     ),
     series=(("self_reported_steps", "self_reported"), ("confirmed_completion", "confirmed")),
     unit="setup-role members of this barn with a progress record",
@@ -434,8 +450,9 @@ async def trainer_coaching_time(db, barn_id: str, *, as_of: Optional[datetime] =
 
 async def _serve_trainer_coaching_time(db, user):
     from core.tenancy import resolve_barn_id
-    result = await trainer_coaching_time(db, resolve_barn_id(user))
-    return {**result, "names": await _names(db, "users", "full_name", _keyed(result["booked_lesson_minutes"]))}
+    barn_id = resolve_barn_id(user)
+    result = await trainer_coaching_time(db, barn_id)
+    return {**result, "names": await _trainer_names(db, barn_id, _keyed(result["booked_lesson_minutes"]))}
 
 
 def _report_metrics_on() -> bool:
@@ -455,6 +472,8 @@ COACHING_TIME = register(MetricContract(
         SourceFact("routes/operations.py", "training", "date, trainer_id", "training-session-day-v1", "recorded"),
         SourceFact("routes/operations.py", "lessons", "actual start and end (not recorded by any producer yet)",
                    "none-v0", "recorded"),
+        SourceFact("core/account_memberships.py", "users, account_memberships", "full_name, barn_id, membership_status",
+                   "trainer-name-at-barn-v1", "recorded"),
     ),
     series=(("booked_lesson_minutes", "booked"), ("sessions_with_unknown_hours", "recorded"),
             ("explicit_actual_minutes", "recorded")),
@@ -633,12 +652,15 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
     ongoing: Dict[str, int] = {}
     conflicts: Dict[str, int] = {}
     unknown: Dict[str, int] = {}
+    unresolved: Dict[str, int] = {}
     horses: set = set()
     for i, s in enumerate(stretches):
         for hid in s["horse_ids"]:
             horses.add(hid)
             if i in conflicting.get(hid, ()):
                 conflicts[hid] = conflicts.get(hid, 0) + 1
+                if s["end"] is None:
+                    unresolved[hid] = unresolved.get(hid, 0) + 1
             elif s["kind"] == "closed":
                 start, end = max(s["start"], since), min(s["end"], as_of)
                 minutes[hid] = minutes.get(hid, 0) + int((end - start).total_seconds() // 60)
@@ -646,12 +668,15 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
                 ongoing[hid] = ongoing.get(hid, 0) + 1
             else:
                 unknown[hid] = unknown.get(hid, 0) + 1
+                if s["open"]:
+                    unresolved[hid] = unresolved.get(hid, 0) + 1
     empty = {"value": None, "missing": NO_TELEMETRY}
     result = {
         "metric": TURNOUT_INTERVALS.id, "version": TURNOUT_INTERVALS.version, "barn_id": barn_id,
         "as_of": as_of.isoformat(), "since": since.isoformat(),
         "complete": not capped and not unidentified and not undated, "capped": capped,
         "unidentified_intervals": unidentified, "undated_intervals": undated,
+        "unresolved_now": unresolved,   # horses the records can't place: a count of zero out is not "in"
     }
     series = ("turnout_minutes", "ongoing_turnouts", "conflicting_intervals", "unknown_intervals")
     if not horses:
@@ -692,6 +717,7 @@ TURNOUT_INTERVALS = register(MetricContract(
                    "turnout-move-history-v1", "recorded"),
         SourceFact("routes/backlog.py", "pasture_schedules", "horse_ids, data.status, archived_at",
                    "turnout-current-block-v1", "recorded"),
+        SourceFact("routes/horses.py", "horses", "name, barn_id", "horse-name-at-barn-v1", "recorded"),
     ),
     series=(("turnout_minutes", "recorded"), ("ongoing_turnouts", "recorded"),
             ("conflicting_intervals", "recorded"), ("unknown_intervals", "recorded")),

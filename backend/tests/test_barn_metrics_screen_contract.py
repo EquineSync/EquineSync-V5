@@ -165,3 +165,54 @@ def test_with_the_switches_off_only_the_always_on_measure_is_listed(on_mongo, mo
         assert [m["id"] for m in listed] == [SETUP]
         assert (await api.get(f"/api/analytics/metrics/{COACHING}")).status_code == 404
     on_mongo(scenario)
+
+
+def test_joining_by_invite_is_not_confirming_setup(on_mongo):
+    """Accepting an invite sets completed for anyone but admin and barn_manager. Only /onboarding/complete stamps completed_at."""
+    async def scenario(db, api, acting):
+        await db.onboarding_progress.update_one({"user_id": "mgr"}, {"$set": {"completed": True}})
+        assert (await api.get(f"/api/analytics/metrics/{SETUP}")).json()["confirmed_completion"]["value"] == 0
+        await db.onboarding_progress.update_one({"user_id": "mgr"}, {"$set": {"completed_at": ago(days=1)}})
+        assert (await api.get(f"/api/analytics/metrics/{SETUP}")).json()["confirmed_completion"]["value"] == 1
+    on_mongo(scenario)
+
+
+def test_a_horse_the_records_cant_place_is_unresolved_not_in(on_mongo):
+    async def scenario(db, api, acting):
+        await db.pasture_schedules.delete_many({})
+        await db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Comet"})
+        await db.pasture_schedules.insert_many([
+            # h1: closed in one block while out in another, and still out there. A conflict, never counted as turnout.
+            {"id": "a", "barn_id": BARN, "data": {"status": "complete"}, "horse_ids": ["h1"],
+             "move_history": [move("planned", "active", ago(hours=6), ["h1"]), move("active", "complete", ago(hours=2), ["h1"])]},
+            {"id": "b", "barn_id": BARN, "data": {"status": "active"}, "horse_ids": ["h1"],
+             "move_history": [move("planned", "active", ago(hours=3), ["h1"])]},
+            # h2: out, then a weather hold: whether it came in is not recorded.
+            {"id": "c", "barn_id": BARN, "data": {"status": "weather_hold"}, "horse_ids": ["h2"],
+             "move_history": [move("planned", "active", ago(hours=5), ["h2"]), move("active", "weather_hold", ago(hours=4), ["h2"])]},
+            # h3: plainly out.
+            {"id": "d", "barn_id": BARN, "data": {"status": "active"}, "horse_ids": ["h3"],
+             "move_history": [move("planned", "active", ago(hours=1), ["h3"])]}])
+        turnout = (await api.get(f"/api/analytics/metrics/{TURNOUT}")).json()
+        assert turnout["unresolved_now"] == {"h1": 1, "h2": 1}
+        assert turnout["ongoing_turnouts"]["h3"]["value"] == 1
+        assert turnout["ongoing_turnouts"]["h1"]["value"] == 0 and turnout["ongoing_turnouts"]["h2"]["value"] == 0
+    on_mongo(scenario)
+
+
+def test_a_trainer_who_moved_barns_keeps_their_hours_not_a_name(on_mongo):
+    async def scenario(db, api, acting):
+        await db.users.insert_many([{"id": "moved", "role": "trainer", "barn_id": "barn-other", "full_name": "Moved Away"},
+                                    {"id": "guest", "role": "trainer", "barn_id": "barn-other", "full_name": "Works Here"}])
+        await db.account_memberships.insert_many([
+            {"id": "m-moved", "user_id": "moved", "account_type": "facility", "barn_id": "barn-other", "account_id": BARN,
+             "role": "trainer", "role_status": "active", "membership_status": "active"},
+            {"id": "m-guest", "user_id": "guest", "account_type": "facility", "barn_id": BARN, "account_id": BARN,
+             "role": "trainer", "role_status": "active", "membership_status": "active"}])
+        await db.lessons.insert_many([
+            {"id": "l3", "barn_id": BARN, "trainer_id": "moved", "start_time": ago(days=4), "duration_min": 30, "completed": True},
+            {"id": "l4", "barn_id": BARN, "trainer_id": "guest", "start_time": ago(days=5), "duration_min": 30, "completed": True}])
+        coaching = (await api.get(f"/api/analytics/metrics/{COACHING}")).json()
+        assert coaching["names"] == {"sam": "Sam Rivers", "guest": "Works Here"}
+        assert coaching["booked_lesson_minutes"]["moved"]["value"] == 30
+    on_mongo(scenario)

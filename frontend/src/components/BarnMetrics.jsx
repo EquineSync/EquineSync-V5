@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api, fmtDate } from "../lib/api";
-import { Card, SectionEyebrow } from "./Primitives";
+import { Card } from "./Primitives";
 
 // FF-37-R005, R007, R012, R013: the measures the backend serves under a contract. Each one is read on its own, so one
 // failing doesn't take the others away. A cell with no value means nothing was recorded, which is not the same as zero,
 // and the page never shows the one as the other.
 const NOT_RECORDED = "Not recorded";
+const SHOWN_AT_FIRST = 8;
 
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const minutes = value => {
@@ -18,22 +19,27 @@ const shown = (cell, format) => (cell && cell.value !== null && cell.value !== u
 const keyed = cells => Boolean(cells) && !("value" in cells);
 
 function Rows({ testId, ids, label, columns, result }) {
+  const [all, setAll] = useState(false);
+  const visible = all ? ids : ids.slice(0, SHOWN_AT_FIRST);
   return (
-    <ul className="mt-3 divide-y" data-testid={testId}>
-      {ids.map(id => (
-        <li key={id} className="py-3 break-words [overflow-wrap:anywhere]">
-          <div className="font-semibold">{label(id)}</div>
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-1 mt-1 text-sm">
-            {columns.map(([series, title, format]) => (
-              <div key={series}>
-                <dt className="text-xs">{title}</dt>
-                <dd>{shown(result[series]?.[id], format)}</dd>
-              </div>
-            ))}
-          </dl>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="mt-3 divide-y" data-testid={testId}>
+        {visible.map(id => (
+          <li key={id} className="py-3 break-words [overflow-wrap:anywhere]">
+            <div className="font-semibold">{label(id)}</div>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1 mt-1 text-sm">
+              {columns.map(([series, title, format, read]) => (
+                <div key={series}>
+                  <dt className="text-xs">{title}</dt>
+                  <dd>{read ? read(id) : shown(result[series]?.[id], format)}</dd>
+                </div>
+              ))}
+            </dl>
+          </li>
+        ))}
+      </ul>
+      {ids.length > SHOWN_AT_FIRST && !all && <button type="button" className="underline min-h-11" onClick={() => setAll(true)}>Show all {ids.length}</button>}
+    </>
   );
 }
 
@@ -43,19 +49,17 @@ const Notes = ({ notes }) => notes.filter(Boolean).length > 0 && (
   </ul>
 );
 
-const window30 = result => `Last 30 days, to ${fmtDate(result.as_of)}.`;
-
 function Coaching({ result }) {
   const ids = keyed(result.booked_lesson_minutes) ? Object.keys(result.booked_lesson_minutes) : [];
   const name = id => result.names?.[id] || "Someone no longer listed";
   ids.sort((a, b) => name(a).localeCompare(name(b)));
   return (
     <>
-      <p className="text-sm mt-1">{window30(result)} Booked time is what was scheduled, not time worked.</p>
-      {!ids.length && <p className="mt-3">Nothing was recorded in this period.</p>}
+      <p className="text-sm mt-1">Last 30 days. Booked time covers lessons marked complete, and is not time worked.</p>
+      {!ids.length && !result.capped && !result.skipped_records && !result.unattributed_sessions && <p className="mt-3">Nothing was recorded in this period.</p>}
       {ids.length > 0 && <Rows testId="metric-coaching" ids={ids} label={name} result={result} columns={[
         ["booked_lesson_minutes", "Booked lesson time", minutes],
-        ["sessions_with_unknown_hours", "Sessions with no hours", plain],
+        ["sessions_with_unknown_hours", "Sessions with no actual hours", plain],
         ["explicit_actual_minutes", "Actual time", minutes],
       ]} />}
       <Notes notes={[
@@ -71,17 +75,21 @@ function Turnout({ result }) {
   const ids = keyed(result.turnout_minutes) ? Object.keys(result.turnout_minutes) : [];
   const name = id => result.names?.[id] || "A horse no longer listed";
   ids.sort((a, b) => name(a).localeCompare(name(b)));
+  const unresolved = result.unresolved_now || {};
+  const outNow = id => (unresolved[id] > 0 ? "Unclear" : shown(result.ongoing_turnouts?.[id], plain));
+  const leftOut = ids.some(id => result.conflicting_intervals?.[id]?.value > 0 || result.unknown_intervals?.[id]?.value > 0);
   return (
     <>
-      <p className="text-sm mt-1">{window30(result)} Only recorded moves count, never the planned times.</p>
-      {!ids.length && <p className="mt-3">Nothing was recorded in this period.</p>}
+      <p className="text-sm mt-1">Last 30 days of recorded moves, never the planned times. Out now and open records can be older.</p>
+      {!ids.length && !result.capped && !result.unidentified_intervals && !result.undated_intervals && <p className="mt-3">Nothing was recorded in this period.</p>}
       {ids.length > 0 && <Rows testId="metric-turnout" ids={ids} label={name} result={result} columns={[
         ["turnout_minutes", "Turnout time", minutes],
-        ["ongoing_turnouts", "Out now", plain],
+        ["ongoing_turnouts", "Out now", plain, outNow],
         ["conflicting_intervals", "Conflicting records", plain],
         ["unknown_intervals", "Incomplete records", plain],
       ]} />}
       <Notes notes={[
+        leftOut && "Turnout time leaves out conflicting and incomplete records, so a horse's total may be low.",
         result.capped && "Only part of this period could be read, so these totals may be low.",
         result.unidentified_intervals > 0 && `${count(result.unidentified_intervals, "record names", "records name")} no horse and ${result.unidentified_intervals === 1 ? "is" : "are"} not counted.`,
         result.undated_intervals > 0 && `${count(result.undated_intervals, "record has", "records have")} no time that can be read and ${result.undated_intervals === 1 ? "is" : "are"} not counted.`,
@@ -94,7 +102,8 @@ function Setup({ result }) {
   const confirmed = result.confirmed_completion;
   const ids = Object.keys(result.step_labels || {});
   const steps = result.self_reported_steps || {};
-  const counted = status => value => plain(value[status] ?? 0);
+  const counted = status => value => (value[status] === undefined ? NOT_RECORDED : plain(value[status]));
+  const others = ids.reduce((total, id) => total + (steps[id]?.value?.other || 0), 0);
   const reported = confirmed && confirmed.value !== null && confirmed.value !== undefined;
   return (
     <>
@@ -109,12 +118,13 @@ function Setup({ result }) {
           ["complete", "Marked done", counted("complete")],
           ["in_progress", "In progress", counted("in_progress")],
           ["skipped", "Skipped", counted("skipped")],
-          ["pending", "Not started", counted("pending")],
+          ["pending", "Not marked", counted("pending")],
         ]} />
       </>}
       <Notes notes={[
         result.without_progress_record > 0 && `${count(result.without_progress_record, "person has", "people have")} no setup progress yet.`,
-        result.unattributable_multi_barn > 0 && `${count(result.unattributable_multi_barn, "person works", "people work")} at more than one barn, so their progress can't be counted here.`,
+        others > 0 && `${count(others, "mark", "marks")} could not be read and ${others === 1 ? "is" : "are"} not shown.`,
+        result.unattributable_multi_barn > 0 && `${count(result.unattributable_multi_barn, "person has", "people have")} a place at another barn, now or in the past, so their progress can't be counted here.`,
       ]} />
     </>
   );
@@ -134,15 +144,18 @@ function Measure({ metric }) {
     try {
       const { data } = await api.get(`/analytics/metrics/${encodeURIComponent(metric.id)}`);
       if (live()) setState({ phase: "loaded", data });
-    } catch {
-      if (live()) setState({ phase: "error" });
+    } catch (e) {
+      // Switched off since the list was read: there's nothing to retry.
+      if (live()) setState({ phase: e?.response?.status === 404 ? "gone" : "error" });
     }
   }, [metric.id]);
   useEffect(() => {
+    if (!view) return undefined;
     let alive = true;
     load(() => alive);
     return () => { alive = false; };
-  }, [load]);
+  }, [load, view]);
+  if (state.phase === "gone") return null;
   return (
     <Card hover={false} data-testid={`metric-${metric.id}`}>
       <h3 className="font-semibold">{view?.title || metric.title}</h3>
@@ -157,22 +170,30 @@ function Measure({ metric }) {
   );
 }
 
-export default function BarnMetrics() {
+// `refresh` re-reads everything: a new value from the page's Refresh button.
+export default function BarnMetrics({ refresh = 0 }) {
   const [metrics, setMetrics] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [reads, setReads] = useState(0);
   useEffect(() => {
     let alive = true;
+    setFailed(false);
     api.get("/analytics/metrics").then(r => { if (alive) setMetrics(r.data?.metrics || []); })
       .catch(() => { if (alive) setFailed(true); });
     return () => { alive = false; };
-  }, []);
-  if (failed) return <p role="alert" className="mb-8">Barn measures could not be loaded.</p>;
+  }, [refresh, reads]);
+  if (failed) return (
+    <div className="mt-8">
+      <p role="alert">Barn measures could not be loaded.</p>
+      <button type="button" className="btn-secondary min-h-11 mt-2" onClick={() => setReads(n => n + 1)}>Try again</button>
+    </div>
+  );
   if (!metrics || !metrics.length) return null;
   return (
-    <section className="mb-8" data-testid="barn-metrics">
-      <SectionEyebrow>Barn measures</SectionEyebrow>
+    <section className="mt-8" aria-labelledby="barn-metrics-heading" data-testid="barn-metrics">
+      <h2 id="barn-metrics-heading" className="font-display text-2xl">Barn measures</h2>
       <div className="grid gap-5 lg:grid-cols-2 mt-3">
-        {metrics.map(metric => <Measure key={metric.id} metric={metric} />)}
+        {metrics.map(metric => <Measure key={`${metric.id}:${refresh}:${reads}`} metric={metric} />)}
       </div>
     </section>
   );
