@@ -327,9 +327,9 @@ async def list_grants(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> 
     await _standing(db, [r for r in rows if r.get("active")])
     out = []
     for r in rows:  # in_force: an active grant counts only while its granter still speaks for the horse
-        in_force = bool(r.get("active")) and await _owner_side(db, {"id": r.get("granted_by_user_id")}, horse, barn_id)
-        if in_force and r.get("kind") == HEALTH_REVIEW:
-            in_force = await _review_stands(db, horse, r)
+        # Review is read first: it retires a dead row, and after a sale its giver no longer speaks for the horse.
+        stands = not (r.get("active") and r.get("kind") == HEALTH_REVIEW) or await _review_stands(db, horse, r)
+        in_force = stands and bool(r.get("active")) and await _owner_side(db, {"id": r.get("granted_by_user_id")}, horse, barn_id)
         out.append({**_view(r), "in_force": in_force})
     return out
 

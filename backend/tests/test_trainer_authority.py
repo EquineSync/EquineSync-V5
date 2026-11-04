@@ -551,6 +551,20 @@ def test_a_sale_retires_review_so_it_stops_holding_a_merge(client, db, on):
     assert (rows(db)[0]["active"], rows(db)[0]["lapsed"]) == (False, "review_no_longer_stands")
 
 
+def test_a_real_sale_retires_review_when_the_list_is_read(client, db, on):
+    given(client, db)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"owner_id": "buyer_b",
+                                                    "ownership_transfer_last_at": datetime.now(timezone.utc).isoformat()}})
+    listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("mgr_m")).json()["grants"]
+    assert [(g["active"], g["in_force"], g["lapsed"]) for g in listed] == [(False, False, "review_no_longer_stands")]
+
+
+def test_a_care_grant_on_the_list_is_read_as_before(client, db, on):
+    grant(client)
+    listed = client.get(f"{ROOT}/horses/h_ace/grants", headers=h("mgr_m")).json()["grants"]
+    assert [(g["active"], g["in_force"]) for g in listed] == [(True, True)]
+
+
 def test_a_guardians_review_stays_on_the_row_while_their_link_is_down(client, db, on):
     guarded(db)
     client_of(client, owner="parent_p")
