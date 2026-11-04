@@ -1007,11 +1007,15 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 "last_auto_run": settings.get("last_auto_run"),
                 "updated_at": settings.get("updated_at")}
 
+    async def _zone_missing(user) -> bool:
+        """Generated invoices fix their aging basis with no review step, so the screen that runs them says so first."""
+        return (await invoice_aging.current_basis(db, user.get("barn_id") or "primary")).get("status") == "unavailable"
+
     @router.get("/billing/settings")
     async def get_billing_settings(user=Depends(get_current_user)):
         require(user, "recurring_charge:manage")
         barn = await db.barns.find_one({"id": user.get("barn_id") or "primary"}, {"_id": 0, "id": 1, "billing_settings": 1}) or {}
-        return _settings_view(barn)
+        return {**_settings_view(barn), "zone_missing": await _zone_missing(user)}
 
     @router.put("/billing/settings")
     async def put_billing_settings(body: BillingSettingsIn, request: Request, user=Depends(get_current_user)):
@@ -1036,7 +1040,7 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             resource_type="barn", resource_id=barn_id,
             metadata={"auto_generate_monthly": settings["auto_generate_monthly"]},
         )
-        return _settings_view({"billing_settings": settings})
+        return {**_settings_view({"billing_settings": settings}), "zone_missing": await _zone_missing(user)}
 
     async def _automatic_pass(today: date) -> Dict[str, Any]:
         """One pass over the barns that turned the option on. Each barn's run

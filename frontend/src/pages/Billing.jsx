@@ -2,6 +2,7 @@ import { invoiceAgingState, invoiceAgingText, validAgingBasis } from "../lib/inv
 import { localInvoiceDate } from "../lib/invoiceLocalDate";
 import { invoiceServicePeriod, invoiceServicePeriodText } from "../lib/invoiceServicePeriods";
 import InvoiceFinancialReview from "../components/InvoiceFinancialReview";
+import BarnZoneMissing from "../components/BarnZoneMissing";
 import { Link } from "react-router-dom";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
@@ -234,6 +235,7 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
       {needsBasis && <div className="basis-full text-sm" data-testid="invoice-aging-review">
         {!basis && !basisFailed && <p role="status">Loading facility timezone…</p>}
         {basisFailed && <p role="alert">Could not verify the facility timezone. <button type="button" className="underline" onClick={() => setBasisAttempt(n => n + 1)}>Retry timezone review</button></p>}
+        {basis?.zone_missing && <BarnZoneMissing canSet={["admin", "barn_owner", "barn_manager"].includes(user?.role)} />}
         {basis && <><p>Due {isInvoiceDate(inv.due_date) ? inv.due_date : dueDate || "date required"} · {basis.status === "ready" ? `Facility timezone: ${basis.issuer_timezone}. This timezone will be saved when the invoice is issued.` : "Facility timezone unavailable. The invoice may be issued, but its overdue status will be unavailable."}</p>
           <label><input type="checkbox" checked={reviewed} onChange={event => setReviewed(event.target.checked)} aria-label="I reviewed the invoice due date and facility timezone" /> I reviewed the invoice due date and facility timezone.</label></>}
       </div>}

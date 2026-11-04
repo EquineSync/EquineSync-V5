@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import BarnZoneMissing from "./BarnZoneMissing";
 import { toast } from "sonner";
 import { api, money } from "../lib/api";
 import { withMergedHorses } from "../lib/ownerNeeded";
@@ -150,6 +151,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
         </div>
       </div>
       <div className="text-[12.5px] text-equine-inkMuted mb-4">Each charge bills its catalogue items at their current price. Generating twice in a month creates nothing new.</div>
+      {settings?.zone_missing && <BarnZoneMissing canSet />}
       {settings && (
         <label className="flex items-start gap-2 text-[13px] text-equine-ink mb-4 cursor-pointer" data-testid="recurring-auto">
           <input type="checkbox" className="mt-1" checked={!!settings.auto_generate_monthly} onChange={(e) => setAuto(e.target.checked)} data-testid="recurring-auto-toggle" />

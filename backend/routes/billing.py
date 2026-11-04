@@ -1447,9 +1447,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(403, "Barn staff only")
         basis = await invoice_aging.current_basis(db, user.get("barn_id") or "primary")
         if user.get("role") == "trainer":
-            return {**basis, "status": "unavailable", "issuer_timezone": None,
+            return {**basis, "status": "unavailable", "issuer_timezone": None, "zone_missing": False,
                     "reason": "An independent training program needs its own reviewed timezone basis."}
-        return basis
+        return {**basis, "zone_missing": basis.get("status") == "unavailable"}
 
     @router.get("/invoices/payers")
     async def invoice_payers(user=Depends(get_current_user)):

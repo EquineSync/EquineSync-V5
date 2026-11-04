@@ -85,7 +85,7 @@ class BarnSettings(BaseModel):
     facility_type: Optional[str] = None
     disciplines: Optional[List[str]] = []
     address: Optional[str] = None
-    timezone: Optional[str] = "America/New_York"
+    timezone: Optional[str] = None
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
     logo_url: Optional[str] = None
@@ -613,6 +613,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         for field in (*BARN_PROFILE_FIELDS, "updated_at"):
             if field in doc:
                 out[field] = doc[field]
+        out["timezone_stored"] = bool(doc.get("timezone"))  # the zone above may only be the default, which nobody chose
         return out
 
     @router.get("/barn")
@@ -628,6 +629,12 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         require_setup_role(user)
         barn_id = resolve_barn_id(user)
         doc = body.model_dump()
+        if not doc.get("timezone"):
+            # Only a zone someone submitted is written. A stored one stays, carried across if this save moves a legacy barn.
+            stored = (await find_barn_doc(db, barn_id) or {}).get("timezone")
+            doc.pop("timezone", None)
+            if stored:
+                doc["timezone"] = stored
         from core.barn_clock import valid_hhmm, valid_timezone
         if doc.get("timezone") and not valid_timezone(doc["timezone"]):
             raise HTTPException(422, "timezone must be an IANA zone such as America/Chicago")

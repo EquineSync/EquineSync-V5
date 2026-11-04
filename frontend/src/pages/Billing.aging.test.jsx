@@ -41,6 +41,20 @@ const openReview=async()=>{
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
   await userEvent.click(screen.getByTestId("send-aging"));
 };
+test.each([["barn_manager",true],["bookkeeper",false]])("a barn with no zone is told before the invoice goes out (%s)",async(role,canSet)=>{
+  useAuth.mockReturnValue({user:{id:"issuer",barn_id:"barn-a",role,minor_status:"adult"}});
+  currentBasis=basis({status:"unavailable",issuer_timezone:null,zone_missing:true});
+  show();await openReview();
+  expect(await screen.findByTestId("barn-zone-missing")).toHaveTextContent("even if one is set later");
+  expect(screen.queryAllByRole("link",{name:"Set the barn's time zone"})).toHaveLength(canSet?1:0);
+});
+test("a trainer's unavailable basis is not called a missing barn zone",async()=>{
+  currentBasis=basis({status:"unavailable",issuer_timezone:null,zone_missing:false});
+  show();await openReview();
+  await screen.findByTestId("invoice-aging-review");
+  expect(await screen.findByText(/overdue status will be unavailable/)).toBeInTheDocument();
+  expect(screen.queryByTestId("barn-zone-missing")).not.toBeInTheDocument();
+});
 const confirm=async()=>{
   await userEvent.click(await screen.findByRole("checkbox",{name:"I reviewed the invoice due date and facility timezone"}));
   await userEvent.click(screen.getByTestId("send-date-keep-aging"));
