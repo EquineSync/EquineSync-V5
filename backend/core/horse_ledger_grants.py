@@ -915,11 +915,27 @@ class RemovalConflict(Exception):
     """The request changed (approved, cancelled, held) since it was read."""
 
 
+async def managers_by_membership(db, barn_id: Any) -> List[str]:
+    """Founder C89: the barn's managers, by core/barn_members, which reads a home role and an active membership alike."""
+    from core import barn_members
+    return await barn_members.member_ids(db, barn_id, ("barn_manager",))
+
+
+async def custody_here(db, user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """``custodian_role_of``, and a manager here by an active membership (founder C89), who can be named as successor and
+    so can be removed in turn. Another person's custody is read here, where their active barn isn't theirs to give."""
+    role = custodian_role_of(user, horse)
+    if role or user.get("barn_id") == horse.get("barn_id"):
+        return role
+    return "barn_manager" if user.get("id") in await managers_by_membership(db, horse.get("barn_id")) else None
+
+
 async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     """FF-07-R006: who may be named instead of typing an id. ``targets``: the
     people who hold custody of this horse now (its assigned trainer, the
     barn's owners and managers), never one already removed. ``successors``:
-    the barn's trainer, owner and manager accounts."""
+    the barn's trainer, owner and manager accounts, and a manager here by an
+    active membership (founder C89)."""
     removed = set(horse.get(REMOVED_FIELD) or [])
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     projection = {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1, "barn_id": 1}
@@ -935,6 +951,13 @@ async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict
         return {"id": p.get("id"), "full_name": p.get("full_name"), "role": p.get("role")}
     targets = [entry(p) for p in people if p.get("id") not in removed and custodian_role_of(p, horse)]
     successors = [entry(p) for p in people if p.get("id") not in removed and p.get("barn_id") == horse.get("barn_id")]
+    home = {e["id"] for e in successors}
+    guests = [g for g in await managers_by_membership(db, horse.get("barn_id")) if g not in home and g not in removed]
+    if guests:
+        rows = await db.users.find({"id": {"$in": guests}}, projection).to_list(len(guests))
+        found = [entry({**p, "role": "barn_manager"}) for p in rows if principal_is_current(p)]
+        successors += found
+        targets += [e for e in found if e["id"] not in {t["id"] for t in targets}]
     key = lambda e: (str(e.get("full_name") or ""), str(e.get("id")))
     return {"targets": sorted(targets, key=key), "successors": sorted(successors, key=key)}
 
@@ -978,7 +1001,7 @@ async def removal_impact(db, *, row: Dict[str, Any], horse: Dict[str, Any]) -> D
 async def current_custody(db, row: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
     """The custody the request's target holds of this horse now."""
     target = await db.users.find_one({"id": row.get("target_user_id")}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
-    return custodian_role_of(target, horse) if target else None
+    return await custody_here(db, target, horse) if target else None
 
 
 async def grants_to_end(db, *, row: Dict[str, Any], horse: Dict[str, Any], ids: Iterable[str]) -> List[Dict[str, Any]]:
@@ -1030,7 +1053,9 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
     if resuming:
         # A failure left this approval part-done: finish it exactly as it was
         # approved (its successor and its chosen grants), whatever is passed now.
-        successor = await db.users.find_one({"id": row.get("successor_user_id")}, {"_id": 0}) or successor
+        stored = await db.users.find_one({"id": row.get("successor_user_id")}, {"_id": 0})
+        # By the role it was approved under: a manager by membership may hold another role at home.
+        successor = {**stored, "role": row.get("successor_role") or stored.get("role")} if stored else successor
         end_ids = list(row.get("ended_grant_ids") or [])
         chosen = await db[COLLECTION].find({"id": {"$in": end_ids}}, {"_id": 0}).to_list(len(end_ids) or 1)
         ending = [g for g in chosen if effective_status(g) in (STATUS_ACTIVE, STATUS_PENDING)]
