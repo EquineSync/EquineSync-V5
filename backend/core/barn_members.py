@@ -87,6 +87,15 @@ async def members(db, barn_id: Any, roles: Any, only: Optional[Iterable[str]] = 
     return found
 
 
+async def member_rows(db, barn_id: Any, roles: Iterable[str], ids: Iterable[str], projection: dict) -> List[Dict[str, Any]]:
+    """The users rows, by ``projection``, of those among ``ids`` who are current members of ``barn_id`` holding one of
+    ``roles`` there. For a check on a named person: an ended membership doesn't count."""
+    here = await members(db, barn_id, roles, only=ids)
+    if not here:
+        return []
+    return await db.users.find({"id": {"$in": sorted(here)}}, projection).to_list(None)
+
+
 async def member_ids(db, barn_id: Any, roles: Iterable[str]) -> List[str]:
     """Ids of the current members of ``barn_id`` who hold one of ``roles`` there, sorted."""
     return sorted(await members(db, barn_id, roles))

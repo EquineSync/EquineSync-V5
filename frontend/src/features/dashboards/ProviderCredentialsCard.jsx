@@ -123,7 +123,7 @@ export default function ProviderCredentialsCard() {
         <BadgeCheck className="w-4 h-4 text-equine-lilac" />
         <h2 className="font-display text-2xl text-equine-ink">Credentials</h2>
       </div>
-      <p className="text-sm text-equine-graphite mb-5">
+      <p className="text-sm text-equine-inkMuted mb-5">
         Add your license or certification. A reviewer checks each one by hand with the licensing authority before it shows as verified.
       </p>
       {failed && (
@@ -132,7 +132,7 @@ export default function ProviderCredentialsCard() {
         </p>
       )}
       {items?.length === 0 && !failed && (
-        <p className="text-sm text-equine-graphite mb-4" data-testid="provider-credentials-empty">No credentials on record yet.</p>
+        <p className="text-sm text-equine-inkMuted mb-4" data-testid="provider-credentials-empty">No credentials on record yet.</p>
       )}
       <ul className="space-y-3 mb-6">
         {(items || []).map((row) => {
@@ -143,16 +143,16 @@ export default function ProviderCredentialsCard() {
                 <div className="text-sm text-equine-ink break-words min-w-0">{row.credential_label}</div>
                 <StatusPill tone={tone}>{label}</StatusPill>
               </div>
-              <div className="text-[12.5px] text-equine-graphite mt-1 break-words">
+              <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
                 {[KIND_LABEL[row.kind] || row.kind, row.issuer, row.jurisdiction].filter(Boolean).join(" · ")}
               </div>
-              {row.expires_at && <div className="text-[12.5px] text-equine-graphite mt-1">Expires {fmtDate(row.expires_at)}</div>}
+              {row.expires_at && <div className="text-[12.5px] text-equine-inkMuted mt-1">Expires {fmtDate(row.expires_at)}</div>}
               {(row.restrictions || []).length > 0 && (
-                <div className="text-[12.5px] text-equine-graphite mt-1 break-words">Restrictions: {row.restrictions.join(", ")}</div>
+                <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Restrictions: {row.restrictions.join(", ")}</div>
               )}
-              {reasonOf(row) && <div className="text-[12.5px] text-equine-graphite mt-1 break-words">Reason: {reasonOf(row)}</div>}
+              {reasonOf(row) && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Reason: {reasonOf(row)}</div>}
               {row.status === "pending_review" && (
-                <button type="button" className="text-[12.5px] underline text-equine-graphite mt-2" disabled={Boolean(withdrawing)} onClick={() => withdraw(row.id)} data-testid={`provider-credential-withdraw-${row.id}`}>
+                <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-2" disabled={Boolean(withdrawing)} onClick={() => withdraw(row.id)} data-testid={`provider-credential-withdraw-${row.id}`}>
                   Withdraw
                 </button>
               )}
@@ -161,24 +161,24 @@ export default function ProviderCredentialsCard() {
         })}
       </ul>
       <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2" data-testid="provider-credential-form">
-        <label className="text-[12.5px] text-equine-graphite">Type
+        <label className="text-[12.5px] text-equine-inkMuted">Type
           <select className={FIELD} value={form.kind} onChange={set("kind")}>
             {KINDS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
-        <label className="text-[12.5px] text-equine-graphite">Name of the credential
+        <label className="text-[12.5px] text-equine-inkMuted">Name of the credential
           <input className={FIELD} maxLength={120} value={form.credential_label} onChange={set("credential_label")} />
         </label>
-        <label className="text-[12.5px] text-equine-graphite">Licensing authority
+        <label className="text-[12.5px] text-equine-inkMuted">Licensing authority
           <input className={FIELD} maxLength={200} value={form.issuer} onChange={set("issuer")} />
         </label>
-        <label className="text-[12.5px] text-equine-graphite">State or jurisdiction
+        <label className="text-[12.5px] text-equine-inkMuted">State or jurisdiction
           <input className={FIELD} maxLength={40} value={form.jurisdiction} onChange={set("jurisdiction")} />
         </label>
-        <label className="text-[12.5px] text-equine-graphite">License or certificate number
+        <label className="text-[12.5px] text-equine-inkMuted">License or certificate number
           <input className={FIELD} maxLength={80} autoComplete="off" value={form.license_number} onChange={set("license_number")} />
         </label>
-        <label className="text-[12.5px] text-equine-graphite">Expiry date (optional)
+        <label className="text-[12.5px] text-equine-inkMuted">Expiry date (optional)
           <input className={FIELD} type="date" max="9999-12-31" value={form.claimed_expires_at} onChange={set("claimed_expires_at")} />
         </label>
         {notice && <p className="text-sm text-equine-clay sm:col-span-2" data-testid="provider-credential-notice">{notice}</p>}

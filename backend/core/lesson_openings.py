@@ -143,13 +143,22 @@ def _active_person(row) -> bool:
         and (row.get("status") or "active") not in {"deleted", "suspended", "disabled", "inactive"}
 
 
+TRAINER_FIELDS = {"_id": 0, "id": 1, "full_name": 1, "account_status": 1, "status": 1, "disabled": 1}
+
+
+async def current_trainer(db, barn_id: str, trainer_user_id: Any) -> Optional[Dict[str, Any]]:
+    """The trainer's row if they are a trainer at this barn now, at home or by a membership that hasn't ended."""
+    from core.barn_members import member_rows  # call time: harnesses stub core modules
+    rows = await member_rows(db, barn_id, {"trainer"}, [trainer_user_id], TRAINER_FIELDS)
+    return rows[0] if rows else None
+
+
 async def _trainer(db, user, trainer_user_id: Any) -> Dict[str, Any]:
     if _role(user) == "trainer":
         if trainer_user_id not in (None, user.get("id")):
             raise HTTPException(403, "A trainer publishes their own openings.")
         trainer_user_id = user.get("id")
-    row = await db.users.find_one(barn_filter(user, {"id": trainer_user_id, "role": "trainer"}),
-                                  {"_id": 0, "id": 1, "full_name": 1, "account_status": 1, "status": 1, "disabled": 1})
+    row = await current_trainer(db, resolve_barn_id(user), trainer_user_id)
     if not _active_person(row):
         raise HTTPException(422, "trainer_user_id must be a current trainer in this barn.")
     return row
@@ -445,9 +454,8 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
     openings = await db[OPENINGS].find({"barn_id": barn_id, "status": "active"}, {"_id": 0}).sort([("weekday", 1), ("start", 1), ("id", 1)]).to_list(500)
     openings = [o for o in openings if any(_includes(o.get("audience") or {}, rid) for rid in mine)]
     trainer_ids = sorted({o["trainer_user_id"] for o in openings})
-    current_trainers = {u["id"] for u in await db.users.find({"id": {"$in": trainer_ids}, "barn_id": barn_id, "role": "trainer"},
-                                                             {"_id": 0, "id": 1, "account_status": 1, "status": 1, "disabled": 1}).to_list(500)
-                        if _active_person(u)}
+    from core.barn_members import member_rows  # call time: harnesses stub core modules
+    current_trainers = {u["id"] for u in await member_rows(db, barn_id, {"trainer"}, trainer_ids, TRAINER_FIELDS) if _active_person(u)}
     openings = [o for o in openings if o["trainer_user_id"] in current_trainers]
     blocked_days = await trainer_blackouts(db, barn_id, sorted(current_trainers))
     held: Dict[str, List[Dict[str, Any]]] = {}

@@ -143,9 +143,10 @@ def test_the_stricter_record_decides_a_minors_copy(client, db):
 
 
 def test_a_trainer_whose_account_is_not_current_is_not_told(client, db):
+    lesson = _book(client, user="manager_br")   # a lesson can't be booked for them, so they stop being current after it
     db.users.update_one({"id": "trainer_br"}, {"$set": {"role_status": "pending_review"}})
-    lesson = _book(client, user="manager_br")
-    assert _told(db, lesson["id"], "booked") == ["rider_br"]
+    ok(client.post(f"/api/lessons/{lesson['id']}/cancel", headers=h("manager_br"), json={"reason": "Rider unwell", "request_id": "ln-not-current"}))
+    assert _told(db, lesson["id"], "cancelled") == ["rider_br"]
 
 
 def test_a_cancellation_tells_rider_and_trainer_once_even_when_retried(client, db):
