@@ -32,6 +32,13 @@ test("someone who isn't a purchaser is told so and no orders are read", async ()
   expect(api.get).not.toHaveBeenCalledWith("/inventory-operations/purchase-orders");
 });
 
+test("orders that can't be read say so, rather than that there are none", async () => {
+  api.get.mockImplementation((url) => (url.endsWith("/capabilities") ? Promise.resolve({ data: { enabled: true, can_purchase: true } }) : Promise.reject(new Error("offline"))));
+  render(<PurchaseOrders />);
+  expect(await screen.findByTestId("purchase-orders-failed")).toBeInTheDocument();
+  expect(screen.queryByTestId("purchase-orders-none")).not.toBeInTheDocument();
+});
+
 test("nothing to approve, or capabilities that can't be read, says so", async () => {
   serve({ enabled: true, can_purchase: true }, []);
   const first = render(<PurchaseOrders />);

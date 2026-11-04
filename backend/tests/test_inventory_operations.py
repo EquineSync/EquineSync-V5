@@ -236,6 +236,15 @@ def test_a_named_purchaser_gets_the_menu_flag_and_only_an_orders_total(client, d
     assert done.status_code == 200 and done.json()["status"] == "approved" and "unit_price" not in str(done.json())
 
 
+def test_staff_read_stock_without_what_it_costs(client, db, on):
+    db.inventory.update_one({"id": "inv_grain"}, {"$set": {"cost_per_unit": 12.5}})
+    groom = client.get("/api/inventory", headers=h("groom_o"))
+    assert groom.status_code == 200 and "cost_per_unit" not in str(groom.json())
+    assert [i for i in groom.json() if i["id"] == "inv_grain"][0]["quantity"] == 10
+    manager = client.get("/api/inventory", headers=h("mgr_o")).json()
+    assert [i for i in manager if i["id"] == "inv_grain"][0]["cost_per_unit"] == 12.5
+
+
 def test_with_purchasing_off_nobody_holds_the_menu_flag(client, db):
     db.inventory_purchasers.insert_one({"barn_id": BARN, "user_ids": ["groom2_o"], "version": 1})
     assert client.get("/api/auth/me", headers=h("groom2_o")).json().get("purchase_orders") is False
