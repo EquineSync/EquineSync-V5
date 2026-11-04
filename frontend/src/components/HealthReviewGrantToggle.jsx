@@ -10,6 +10,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 const ENDED = {
   moved: "This ended when the horse moved. Turn it on to allow it here.",
   owner_changed: "This ended when the horse's owner changed. Turn it on to allow it.",
+  granter_ended: "This ended when the account that gave it closed. Turn it on to allow it.",
 };
 const message = (e, fallback) => {
   const detail = e?.response?.data?.detail;
@@ -54,10 +55,11 @@ export default function HealthReviewGrantToggle({ horseId }) {
     }
   };
 
+  const failed = error && <p role="alert" className="mt-1 text-sm text-equine-clay" data-testid="health-review-grant-error">{error}</p>;
   if (unread) {
-    return <p role="alert" className="text-sm text-equine-clay" data-testid="health-review-grant-unread">Could not load who may review this horse's documents. Refresh to try again.</p>;
+    return <>{failed}<p role="alert" className="text-sm text-equine-clay" data-testid="health-review-grant-unread">Could not load who may review this horse's documents. Refresh to try again.</p></>;
   }
-  if (!grant?.can_set) return null;
+  if (!grant?.can_set) return failed || null;
   return (
     <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4" data-testid="health-review-grant">
       <label className="flex min-h-11 items-center gap-3 text-sm text-equine-ink">
@@ -75,7 +77,7 @@ export default function HealthReviewGrantToggle({ horseId }) {
       </p>
       {grant.granted && grant.set_at && <p className="mt-1 text-[12.5px] text-equine-inkMuted" data-testid="health-review-grant-since">On since {fmtDate(grant.set_at)}.</p>}
       {ENDED[grant.lapsed] && <p className="mt-1 text-[12.5px] text-equine-inkMuted" data-testid="health-review-grant-ended">{ENDED[grant.lapsed]}</p>}
-      {error && <p role="alert" className="mt-1 text-sm text-equine-clay" data-testid="health-review-grant-error">{error}</p>}
+      {failed}
     </section>
   );
 }

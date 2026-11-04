@@ -65,6 +65,15 @@ test("a withdrawal that fails says so and shows what is saved", async () => {
   expect((await toggle()).checked).toBe(true);
 });
 
+test.each([[500], [403]])("a withdrawal that fails still says so when reading it back fails with %i", async (status) => {
+  api.get.mockResolvedValueOnce({ data: ON }).mockRejectedValue({ response: { status } });
+  api.put.mockRejectedValue({ response: { status: 500 } });
+  render(<HealthReviewGrantToggle horseId="h1" />);
+  await userEvent.click(await toggle());
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(await screen.findByTestId("health-review-grant-error")).toHaveTextContent("Could not turn this off");
+});
+
 test("a grant refused as out of date shows its message and reloads", async () => {
   api.get.mockResolvedValueOnce({ data: OFF }).mockResolvedValue({ data: { ...OFF, version: 2 } });
   api.put.mockRejectedValue({ response: { status: 409, data: { detail: { code: "grant_changed", message: "This changed since you opened it." } } } });
@@ -74,7 +83,7 @@ test("a grant refused as out of date shows its message and reloads", async () =>
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
 });
 
-test.each([["moved", "the horse moved"], ["owner_changed", "owner changed"]])("a grant that ended reads as ended: %s", async (lapsed, words) => {
+test.each([["moved", "the horse moved"], ["owner_changed", "owner changed"], ["granter_ended", "account"]])("a grant that ended reads as ended: %s", async (lapsed, words) => {
   api.get.mockResolvedValue({ data: { ...OFF, lapsed, version: 3 } });
   render(<HealthReviewGrantToggle horseId="h1" />);
   expect(await screen.findByTestId("health-review-grant-ended")).toHaveTextContent(words);
