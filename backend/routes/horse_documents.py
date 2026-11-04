@@ -131,7 +131,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id, for_review=True)
         row = await hdocs.document_for_read(db, horse, document_id)
         if hdocs.is_review_only(user, viewer) and row.get("status") not in hdocs.LISTED_STATUSES:
-            raise hdocs.HTTPException(404, "Document unavailable.")   # opens what it lists, never the history
+            raise hdocs.HTTPException(404, "Document not found")   # opens what it lists, never the history
         if row.get("storage_provider") == "protected_recovery":
             from core.recovery_attachments import raw_file
             from fastapi.responses import Response

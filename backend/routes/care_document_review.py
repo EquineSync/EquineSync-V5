@@ -44,7 +44,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def write_grant(horse_id: str, request: Request, body: dict = Body(...), user=Depends(get_current_user)):
         barn_id = resolve_barn_id(user)
         out = await grants.set_grant(db, user, barn_id, horse_id, body or {})
-        await audit.record(action="care.health_review_grant.set", user=user, barn_id=barn_id, request=request, resource_type="horse",
+        await audit.record(action="care.health_review_grant.set", user=user, barn_id=out["barn_id"], request=request, resource_type="horse",
                            resource_id=horse_id, outcome="success", status_code=200,
                            metadata={"granted": out["granted"], "version": out["version"]}, _db=db)
         return out

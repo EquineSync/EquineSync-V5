@@ -176,5 +176,5 @@ async def set_grant(db, user: Mapping[str, Any], barn_id: str, horse_id: str, bo
             done = await db[COLLECTION].find_one_and_update(key, update, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
         if done is None:
             raise HTTPException(409, {"code": "grant_changed", "message": "This changed since you opened it. Reload and try again."})
-    return {"horse_id": horse["id"], "granted": granted, "lapsed": None, "version": done["version"], "set_at": stamp,
-            "can_set": await _gives_here(db, user, horse, barn_id), "can_withdraw": True}
+    return {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "granted": granted, "lapsed": None,
+            "version": done["version"], "set_at": stamp, "can_set": await _gives_here(db, user, horse, barn_id), "can_withdraw": True}
