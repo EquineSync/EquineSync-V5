@@ -106,7 +106,7 @@ function OwnerPortalWorkspace() {
     api.get("/arena-schedule-share",requestConfig)
       .then((r) => {if(current())setArenaBoard(r.data);})
       .catch(() => {if(current())setArenaBoard(null);});
-  }, [activeHorseId, usesOwnerCareRequests, usesOwnerSafeHorseList,capture,requestConfig]);
+  }, [linkedHorse, activeHorseId, usesOwnerCareRequests, usesOwnerSafeHorseList,capture,requestConfig]);
   useEffect(() => { load(); }, [load]);
 
   const editor=useWorkspaceEditor({adapter:"service_request_editor",form,setForm,emptyForm:{horse_id:"",type:"extra_ride",details:"",arena_name:"",requested_date:"",requested_time:"",rental_duration:"1_hour"},label:"Service request",onSuccess:()=>{if(form.horse_id)setActiveHorseId(form.horse_id);load();}});
