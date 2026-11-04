@@ -565,7 +565,7 @@ async def _notify_refund(db, row: Dict[str, Any], invoice: Dict[str, Any]) -> No
         notice_id = f"{row['id']}-requested-{uid}"
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": {
-            "id": notice_id, "user_id": uid, "event_id": invoice["id"],
+            "id": notice_id, "user_id": uid, "event_id": invoice["id"], "barn_id": invoice.get("barn_id"),
             "event_type": "billing.barn_credit_refund_approval_requested", "category": "billing",
             "title": "A credit refund needs a second approval",
             "summary": f"A refund of ${row['amount_cents'] / 100:,.2f} of a payer's credit (from invoice {label}) "
