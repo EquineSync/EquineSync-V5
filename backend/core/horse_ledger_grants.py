@@ -964,7 +964,7 @@ async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict
         rows = await db.users.find({"id": {"$in": guests}}, projection).to_list(len(guests))
         found = [entry({**p, "role": "barn_manager"}) for p in rows if principal_is_current(p)]
         successors += found
-        targets += [e for e in found if e["id"] not in {t["id"] for t in targets}]
+        targets += [e for e in found if e["id"] not in {t["id"] for t in targets} and not is_owner_of(e, horse)]
     key = lambda e: (str(e.get("full_name") or ""), str(e.get("id")))
     return {"targets": sorted(targets, key=key), "successors": sorted(successors, key=key)}
 
