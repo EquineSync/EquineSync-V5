@@ -271,14 +271,16 @@ async def _review_stands(db, horse: Dict[str, Any], row: Dict[str, Any]) -> bool
     """A direct review authorization counts while the very link it was given under is active, so ending the link ends it
     and a new link brings nothing back; while nothing has moved the horse or changed hands since, undone or not; and
     while its giver can still give it. Membership isn't read: a suspended owner's keeps running, and ``_standing`` has
-    already seen to an ended one. A row whose link has gone is retired here: ``end_review_for_link`` may not have reached
-    it, and a live row holds the horse back from a merge."""
+    already seen to an ended one. A row that can never count again is retired here, because a live row holds the horse
+    back from a merge: its link has gone and ``end_review_for_link`` may not have reached it, or the stamps say it moved
+    or changed hands, which nothing clears. One whose giver can't act today stays: a guardian's link can recover."""
     from core import care_health_review_grant as health
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION
     if not await _active_link(db, id=row.get("client_link_id")):
         await _retire_review(db, row)
         return False
     if health.changed_since(horse, row.get("granted_at")):
+        await _retire_review(db, row)
         return False
     granter = await db.users.find_one({"id": row.get("granted_by_user_id")}, PRINCIPAL_STATUS_PROJECTION)
     return bool(granter) and await health._acts(db, granter, horse)

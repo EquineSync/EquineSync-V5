@@ -530,6 +530,38 @@ def test_a_known_minor_neither_gives_review_nor_keeps_what_they_gave(client, db,
     assert review(client).status_code == 403
 
 
+def test_only_the_link_review_was_given_under_counts_even_if_a_new_one_stands(client, db, on, monkeypatch):
+    from core import trainer_authority
+
+    async def fails(db_, link_id):
+        raise RuntimeError("primary stepped down")
+    link, _ = given(client, db)
+    monkeypatch.setattr(trainer_authority, "end_review_for_link", fails)
+    end_link(client, link)
+    client_of(client)                                                       # the same two people, before any read
+    assert rows(db)[0]["active"] is True
+    assert reviews(db) is False
+    assert rows(db)[0]["lapsed"] == "review_no_longer_stands"
+
+
+def test_a_sale_retires_review_so_it_stops_holding_a_merge(client, db, on):
+    given(client, db)
+    db.horses.update_one({"id": "h_ace"}, {"$set": {"ownership_transfer_last_at": datetime.now(timezone.utc).isoformat()}})
+    assert reviews(db) is False
+    assert (rows(db)[0]["active"], rows(db)[0]["lapsed"]) == (False, "review_no_longer_stands")
+
+
+def test_a_guardians_review_stays_on_the_row_while_their_link_is_down(client, db, on):
+    guarded(db)
+    client_of(client, owner="parent_p")
+    assert review(client, user="parent_p").status_code == 200 and reviews(db) is True
+    db.guardian_links.update_one({"id": "gl_o"}, {"$set": {"status": "suspended"}})
+    assert reviews(db) is False
+    assert rows(db)[0]["active"] is True
+    db.guardian_links.update_one({"id": "gl_o"}, {"$set": {"status": "active"}})
+    assert reviews(db) is True
+
+
 def test_a_trainer_ended_at_the_barn_loses_review_and_a_re_invite_brings_nothing_back(client, db, on):
     from core import trainer_authority, trainer_clients
     link, _ = given(client, db)
