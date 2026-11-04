@@ -97,6 +97,7 @@ class _FakeDB:
             {"id": "trainer-1", "barn_id": "barn-1", "role": "trainer", "full_name": "Avery Trainer", "email": "avery@example.test"},
             {"id": "trainer-2", "barn_id": "barn-1", "role": "trainer", "full_name": "Blake Trainer", "email": "blake@example.test"},
         ])
+        self.account_memberships = _Collection([])
         self.riders = _Collection([
             {"id": "rider-1", "barn_id": "barn-1", "full_name": "Riley Rider", "skill_level": "intermediate", "minor_status": "adult"},
         ])

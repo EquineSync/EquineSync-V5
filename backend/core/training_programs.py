@@ -56,8 +56,9 @@ async def _delegated_trainers(db, user) -> set:
     the trainer, because they commit the trainer to terms. A trainer or manager
     keeps their own authority, so a delegation to them adds nothing here.
 
-    This mirrors core/delegation.active_delegated_capabilities (status, window,
-    current delegator) and fails closed; an Identity helper naming the active
+    This reads as core/delegation.active_delegated_capabilities does (status,
+    window) and fails closed, and also asks that the delegator is a trainer here
+    now, which the session's read doesn't: an Identity helper naming the active
     delegators for a capability would replace it.
     """
     from core.permissions import CAPABILITIES
