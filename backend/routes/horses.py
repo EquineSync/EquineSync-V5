@@ -24,7 +24,7 @@ from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, provider_horse_view
 from core.horse_scope import NOT_MERGED, account_horse_read_filter, horse_read_filter
 from core import audit, barn_scope, hlc_features, horse_sharing
-from core.leasee_grants import is_owner_of
+from core.leasee_grants import is_owner_of, may_write_as_owner, require_owner_write
 from core.tenancy import barn_filter, stamp_barn
 
 
@@ -122,6 +122,7 @@ class HorseIdentityDecisionIn(BaseModel):
 class HorseMergeIn(BaseModel):
     source_horse_id: str
     reason: str
+    preview_version: Optional[str] = None
 
 
 class HorseTransferIn(BaseModel):
@@ -168,6 +169,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if refused:
                 raise HTTPException(409, {"code": "horse_merge_refused", "message": refused[0]["message"], "refused": refused})
 
+    async def _refuse_a_stale_preview(target: Dict[str, Any], source: Dict[str, Any], version: Optional[str]) -> None:
+        """The person agreed to what the preview showed, so a change since then goes back to them."""
+        from core import horse_merge_preview as preview
+        if preview.enabled() and version != (await preview.build(db, target=target, source=source))["version"]:
+            raise HTTPException(409, {"code": "horse_merge_preview_stale", "message": "Something changed on these profiles. Check the preview again."})
+
     def _refuse_merged(horse: Dict[str, Any]) -> None:
         """FF-06-R005: a profile merged into another keeps its record as it was; nothing edits it afterwards."""
         if horse.get("lifecycle_state") == "merged":
@@ -206,6 +213,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if not horse:
             raise HTTPException(404, "Horse not found")
         if is_owner_of(user, horse):
+            if write:
+                await require_owner_write(db, user, horse, "Only the horse's owner decides what is shared")
+            return horse
+        if await may_write_as_owner(db, user, horse):   # a minor owner's guardian (founder C104)
             return horse
         if not write and barn_scope.is_barn_management(user):
             return horse
@@ -235,7 +246,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def list_member_sharing(user=Depends(get_current_user)):
         """The caller's own horses and what each shares with fellow members."""
         rows = await db.horses.find(horse_read_filter(user, dict(NOT_MERGED)), {"_id": 0}).to_list(2000)
-        return [{**horse_sharing.describe(h), "name": h.get("name")} for h in rows if is_owner_of(user, h)]
+        from core import care_item_instructions as cii
+        guarded = set(await cii.guardian_horse_ids(db, user, user.get("barn_id") or ""))
+        return [{**horse_sharing.describe(h), "name": h.get("name")} for h in rows
+                if is_owner_of(user, h) or (h.get("id") in guarded and await may_write_as_owner(db, user, h))]
 
     @router.get("/horses/{horse_id}/member-sharing")
     async def get_member_sharing(horse_id: str, user=Depends(get_current_user)):
@@ -379,8 +393,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # managers only; ownership only through the transfer flow.
         role = user.get("role")
         is_manager = role in _HORSE_MANAGER_ROLES
-        if not (is_manager or role == "trainer" or is_owner_of(user, existing)):   # a co-owner stands as an owner (founder C91)
-            raise HTTPException(403, "Only barn management, a trainer or the horse's owner can edit this horse")
+        if not (is_manager or role == "trainer"):   # a co-owner stands as an owner (founder C91); a minor's guardian for them (C104)
+            await require_owner_write(db, user, existing, "Only barn management, a trainer or the horse's owner can edit this horse")
         _refuse_merged(existing)
         allowed = _HORSE_EDIT_FIELDS | (_HORSE_MANAGER_FIELDS if is_manager else frozenset())
         # FF-06-R010: request_id and base travel with the edit; they are not fields of the horse.
@@ -790,6 +804,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, "That horse was already merged")
         await _refuse_different_owners(target, source)
         await _refuse_what_a_preview_refuses(target, source)
+        await _refuse_a_stale_preview(target, source, body.preview_version)
+        from core import horse_merge_preview, horse_merge_run
+        from core.horse_owner_needed import a_minor_would_come_across, owners_to_copy
+        moving = horse_merge_preview.enabled()
         now = _iso(_now_utc())
         merge = {
             "id": new_id(),
@@ -819,11 +837,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             care_editor_commands.guarded_source("horses", current_target)   # unchanged since the editor read it
             current_source = await db.horses.find_one(horse_read_filter(user, {"id": source["id"]}), {"_id": 0}, session=session)
             await _refuse_different_owners(current_target, current_source or source)   # as the two stand now
+            if moving and await a_minor_would_come_across(db, current_target, current_source or source):
+                raise HTTPException(409, {"code": "horse_merge_minor_owner", "message": "The other profile's owner is a minor, so they can't come across in a merge."})
+            copied = owners_to_copy(current_target, current_source or source) if moving else {}   # founder C99; undo reads what came across
             # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
             # it: one commits, the other retries, reads the target merged and is refused.
             held = await db.horses.update_one(
                 horse_read_filter(user, {"id": target["id"], "lifecycle_state": {"$ne": "merged"}}),
-                {"$set": {"updated_at": now}}, session=session)
+                {"$set": {"updated_at": now, **copied}}, session=session)
             if not held.matched_count:
                 raise HTTPException(409, "This profile was itself merged into another horse")
             marked = await db.horses.update_one(
@@ -832,8 +853,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 session=session)
             if not marked.matched_count:
                 raise HTTPException(409, "That horse was already merged")
-            await db.horse_merges.insert_one(dict(merge), session=session)
-            await db.horse_lifecycle_events.insert_one(dict(event), session=session)
+            applied = {**merge, **({"owner_copied": copied} if copied else {})}
+            await db.horse_merges.insert_one(dict(applied), session=session)
+            await db.horse_lifecycle_events.insert_one({**event, "payload": applied}, session=session)
+            if moving:   # founder C81: the run starts only if the merge did
+                await db[horse_merge_run.COLLECTION].insert_one(
+                    horse_merge_run.new_run(merge=merge, user=user, target=target, source=source, preview_version=body.preview_version), session=session)
 
         from pymongo.errors import DuplicateKeyError, PyMongoError
         from pymongo.read_concern import ReadConcern
@@ -851,7 +876,29 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                      "before trying again."}) from None
             raise HTTPException(409, {"code": "horse_merge_retry",
                                       "message": "The merge was not saved. Check the horse, then try again."}) from None
-        return clean(merge)
+        if not moving:
+            return clean(merge)
+        try:
+            run = await horse_merge_run.advance(db, merge["id"])
+        except Exception:  # noqa: BLE001 - the merge stands; the run carries on from where it stopped
+            import logging
+            logging.getLogger(__name__).exception("horse merge run %s stopped", merge["id"])
+            run = await db[horse_merge_run.COLLECTION].find_one({"id": merge["id"]}, {"_id": 0})
+        return clean({**merge, "run": horse_merge_run.public(run)})
+
+    @router.post(
+        "/horses/{horse_id}/merge-runs/{run_id}/continue",
+        dependencies=[Depends(require_capability("barn:manage", get_current_user))],
+    )
+    async def continue_merge_run(horse_id: str, run_id: str, user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
+        """One bounded pass of a merge's record move; safe to repeat. The panel drives it while it's open."""
+        from core import horse_merge_preview, horse_merge_run
+        if not horse_merge_preview.enabled():
+            raise HTTPException(404, "Not found")
+        await _managed_horse(horse_id, user)
+        if not await db[horse_merge_run.COLLECTION].find_one({"id": run_id, "target_horse_id": horse_id}, {"_id": 1}):
+            raise HTTPException(404, "Run not found")
+        return horse_merge_run.public(await horse_merge_run.advance(db, run_id))
 
     @router.get(
         "/horses/{horse_id}/merge-preview",
@@ -878,6 +925,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         except Exception:  # noqa: BLE001 - existing duplicate rows keep the index from building; the merge still runs
             import logging
             logging.getLogger(__name__).warning("horse_merges source index not built", exc_info=True)
+        from core import horse_merge_preview, horse_merge_run
+        if horse_merge_preview.enabled():
+            await horse_merge_run.ensure_indexes(db)
+
+    async def _latest_merge_run(horse_id: str) -> Optional[Dict[str, Any]]:
+        from core import horse_merge_preview, horse_merge_run
+        if not horse_merge_preview.enabled():
+            return None
+        rows = await db[horse_merge_run.COLLECTION].find({"target_horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(1)
+        return horse_merge_run.public(rows[0]) if rows else None
 
     @router.get(
         "/horses/{horse_id}/identity",
@@ -915,6 +972,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "identity_notes": identity.notes_of(passport),
             "corrections": corrections,
             "merged_from": merged_from,
+            "merge_run": await _latest_merge_run(horse_id),
             "corrections_open": not identity.enabled() or identity.no_owner_on_file(horse),
             "merged_into": merged_into,
             "duplicate_candidates": candidates,
@@ -1055,6 +1113,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if target and source:
             await _refuse_different_owners(target, source)
             await _refuse_what_a_preview_refuses(target, source)
+            await _refuse_a_stale_preview(target, source, parsed.preview_version)
 
     editors.bind(router, db, get_current_user, "reconcile", "merge", merge_horse, model=HorseMergeIn, arguments={"horse_id": "subject_id"},
                  validator=merge_preflight, dependencies=[Depends(enforce_active_facility)])

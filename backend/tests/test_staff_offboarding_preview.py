@@ -259,3 +259,37 @@ def test_event_duties_are_matched_by_an_open_item_of_the_person(client, db, on):
     ])
     work = client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": "ws_o"}).json()["open_work"]
     assert [(w["kind"], w["id"], w["event_id"]) for w in work] == [("event_duty", "dty_f", "ev3")]
+
+
+def member_row(user_id, role, status="active", **extra):
+    return {"id": f"m_{user_id}_{role}", "user_id": user_id, "barn_id": BARN, "account_id": BARN, "account_type": "facility",
+            "membership_status": status, "source": "invite", "role": role, **extra}
+
+
+def test_people_is_off_with_the_switch_and_for_anyone_but_management(client, db, monkeypatch):
+    assert client.get(f"{ROOT}/people", headers=h("mgr_o")).status_code == 404
+    monkeypatch.setenv("FACILITY_FEATURES", "offboarding")
+    for user in ("ws_o", "trainer_o", "owner_o"):
+        assert client.get(f"{ROOT}/people", headers=h(user)).status_code == 403
+
+
+def test_people_lists_who_can_be_offboarded_here(client, db, on):
+    """Everyone the preview admits who hasn't ended: suspended stays on the list, a guest appears with the role held here."""
+    db.users.insert_many([
+        {"id": f"{uid}_o", "email": f"{uid}@example.test", "full_name": f"{uid}_o", "role": "horse_owner", "barn_id": OTHER,
+         "email_verified": True, "account_status": "active", "role_status": "active"} for uid in ("guest", "second", "left", "held")])
+    db.account_memberships.insert_many([
+        member_row("guest_o", "trainer"), member_row("second_o", "rider"), member_row("second_o", "groom"),
+        member_row("left_o", "groom", "ended"), member_row("held_o", "groom", "ended", id="m_held_first"), member_row("held_o", "groom", "suspended"),
+        member_row("far_o", "groom", barn_id=OTHER, account_id=OTHER), member_row("mirror_o", "groom", source="users_mirror")])
+    people = client.get(f"{ROOT}/people", headers=h("mgr_o")).json()["people"]
+    by_id = {p["id"]: p for p in people}
+    assert sorted(by_id) == ["groom_o", "guest_o", "held_o", "second_o", "trainer_o", "ws_o"]  # not ended, far, an owner or the caller
+    assert (by_id["guest_o"]["role"], by_id["guest_o"]["membership_here"]) == ("trainer", "second_barn")
+    assert by_id["second_o"]["role"] == "groom"                                # a staff row after a rider row is still offboarded
+    assert by_id["groom_o"]["membership_status"] == "suspended"
+    assert by_id["held_o"]["membership_status"] == "suspended"
+    assert [p["name"] for p in people] == sorted(p["name"] for p in people)
+    assert set(people[0]) == {"id", "name", "role", "membership_here", "membership_status"}    # no email leaves here
+    for person in people:                                                      # the list and the preview agree
+        assert client.post(f"{ROOT}/preview", headers=h("mgr_o"), json={"staff_user_id": person["id"]}).status_code == 200

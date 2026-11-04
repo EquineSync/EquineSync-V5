@@ -1,0 +1,311 @@
+"""C103 and C104: a minor is never an owner independently. They read as an owner does, and an owner's writes are their guardian's acts."""
+from __future__ import annotations
+
+import pytest
+
+from core.auth import create_token
+
+BARN = "barn_c103"
+
+
+def _headers(uid, role="horse_owner"):
+    return {"Authorization": f"Bearer {create_token(uid, role, BARN)}"}
+
+
+def _person(uid, role="horse_owner", **over):
+    return {"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN, "email_verified": True,
+            "account_status": "active", "role_status": "active", **over}
+
+
+def _seed(db, client):
+    db.barns.insert_many([{"id": BARN, "name": "C103", "status": "active", "timezone": "America/Denver"},
+                          {"id": "barn_c103_b", "name": "Other", "status": "active", "timezone": "America/Denver"}])
+    db.users.insert_many([_person("minor", minor_status="minor_13_to_17"), _person("little", minor_status="under_13"),
+                          _person("adult", minor_status="adult"), _person("buyer", minor_status="adult"),
+                          _person("minor_rider", "rider", minor_status="minor_13_to_17"), _person("no_age", "rider"),
+                          _person("said_unknown", "horse_owner", minor_status="unknown"),
+                          _person("manager", "barn_manager", minor_status="adult"), _person("guardian", "parent", minor_status="adult"),
+                          _person("stranger", "parent", minor_status="adult")])
+    db.student_profiles.insert_one({"id": "stu_minor", "barn_id": BARN, "full_name": "Minor", "birthdate": "2011-05-01", "minor_status": "minor_13_17",
+                                    "user_id": "minor", "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    linked = client.post("/api/student-profiles/stu_minor/guardian-links", headers=_headers("manager", "barn_manager"),
+                         json={"guardian_user_id": "guardian", "relationship": "parent", "is_primary": True})
+    assert linked.status_code in (200, 201), linked.text
+    db.horses.insert_many([{"id": "h_minor", "barn_id": BARN, "name": "Minor's", "status": "active", "owner_id": "minor"},
+                           {"id": "h_rider", "barn_id": BARN, "name": "Rider's", "status": "active", "owner_id": "minor_rider"},
+                           {"id": "h_adult", "barn_id": BARN, "name": "Adult's", "status": "active", "owner_id": "adult"},
+                           {"id": "h_no_age", "barn_id": BARN, "name": "No age", "status": "active", "owner_id": "no_age"},
+                           {"id": "h_unknown", "barn_id": BARN, "name": "Unknown", "status": "active", "owner_id": "said_unknown"},
+                           {"id": "h_both", "barn_id": BARN, "name": "Both", "status": "active", "owner_id": "adult", "secondary_owner_ids": ["minor"]}])
+
+
+def _transfer(client, uid, horse, to="buyer"):
+    return client.post("/api/horse-transfers", headers=_headers(uid), json={"horse_id": horse, "new_owner_user_id": to})
+
+
+def test_a_minor_owner_cant_start_a_transfer_and_an_adult_co_owner_can(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    refused = _transfer(client, "minor", "h_minor")
+    assert refused.status_code == 403 and "guardian" in refused.json()["detail"]
+    assert _transfer(client, "minor", "h_both").status_code == 403   # a co-owner too
+    assert _transfer(client, "adult", "h_both").status_code != 403
+
+
+def test_a_guardian_starts_a_transfer_and_the_minor_stays_the_owner_on_record(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    response = _transfer(client, "guardian", "h_minor")
+    assert response.status_code in (200, 201), response.text
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_minor"})
+    assert (row["from_owner_user_id"], row["created_by_user_id"]) == ("minor", "guardian")
+    assert _transfer(client, "stranger", "h_adult").status_code == 403
+
+
+def test_a_minor_with_no_guardian_cant_be_named_as_the_new_owner(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    response = _transfer(client, "adult", "h_adult", to="little")
+    assert response.status_code == 409 and "guardian" in response.json()["detail"]
+
+
+def _holds(monkeypatch):
+    from core import transfer_grant_review as review
+    real, seen = review.hold_prior_owner_grants, []
+
+    async def spy(db, **kwargs):
+        seen.append(kwargs["new_owner_id"])
+        return await real(db, **kwargs)
+
+    monkeypatch.setattr(review, "hold_prior_owner_grants", spy)
+    return seen
+
+
+def test_a_horse_reaches_a_minor_only_when_their_guardian_accepts(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    holds = _holds(monkeypatch)
+    assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    accept = {"request_id": "c103-accept-0001", "review_version": "x"}
+    assert client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("minor"), json=accept).status_code == 403
+    assert db.horses.find_one({"id": "h_adult"})["owner_id"] == "adult"
+    pending = client.get("/api/horse-transfers/pending", headers=_headers("guardian", "parent")).json()
+    listed = pending if isinstance(pending, list) else pending.get("items") or pending.get("transfers")
+    assert [t["accepts_as_guardian"] for t in listed] == [True]
+    done = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("guardian", "parent"), json=accept)
+    assert done.status_code == 200, done.text
+    assert db.horses.find_one({"id": "h_adult"})["owner_id"] == "minor"   # the minor owns it; the guardian only acted
+    assert holds == ["minor"]
+
+
+def test_in_stages_too_the_guardian_accepts_and_the_minor_becomes_the_owner(client, isolated_app_database, monkeypatch):
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.STAGED_TRANSFERS)
+    db = isolated_app_database
+    _seed(db, client)
+    holds = _holds(monkeypatch)
+    assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    preview = client.get(f"/api/horse-transfers/{row['id']}/continuity-preview", headers=_headers("guardian", "parent"))
+    assert preview.status_code == 200, preview.text
+    accept = {"request_id": "c103-accept-0003", "review_version": preview.json()["review_version"]}
+    assert client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("minor"), json=accept).status_code == 403
+    done = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("guardian", "parent"), json=accept)
+    assert done.status_code == 200, done.text
+    horse = db.horses.find_one({"id": "h_adult"})
+    assert (horse["owner_id"], horse["owner_user_ids"]) == ("minor", ["minor"])   # never the guardian who acted
+    stage = db.horse_transfer_requests.find_one({"id": row["id"]})["continuity"]["stages"]
+    assert (stage["acceptance"]["by_user_id"], stage["responsibility_access"]["new_owner_id"]) == ("guardian", "minor")
+    assert holds == ["minor"]
+
+
+def test_a_guardian_whose_link_ended_acts_on_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    db.guardian_links.update_many({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})
+    refused = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("guardian", "parent"), json={"request_id": "c103-accept-0002", "review_version": "x"})
+    assert refused.status_code == 403 and db.horses.find_one({"id": "h_adult"})["owner_id"] == "adult"
+    assert client.patch("/api/horses/h_minor", headers=_headers("guardian", "parent"), json={"allergies": "x"}).status_code in (403, 404)
+
+
+def test_a_minor_cant_cancel_a_transfer_they_started(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.horse_transfer_requests.insert_one({"id": "t", "horse_id": "h_minor", "source_barn_id": BARN, "status": "pending_acceptance", "to_owner_user_id": "buyer",
+                                           "from_owner_user_id": "minor", "created_by_user_id": "minor", "categories": []})
+    assert client.post("/api/horse-transfers/t/cancel", headers=_headers("minor"), json={}).status_code == 403
+    assert db.horse_transfer_requests.find_one({"id": "t"})["status"] == "pending_acceptance"
+
+
+def test_a_minor_cant_move_a_horse_or_approve_a_move(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    started = client.post("/api/horse-moves/facility", headers=_headers("minor"), json={"horse_id": "h_minor", "destination_barn_id": "barn_c103_b"})
+    assert started.status_code in (403, 404) and db.horse_move_requests.count_documents({}) == 0
+    db.horse_move_requests.insert_one({"id": "m", "horse_id": "h_minor", "kind": "facility", "status": "awaiting_owner", "owner_user_ids": ["minor"],
+                                       "source_barn_id": BARN, "initiated_by_user_id": "manager"})
+    assert client.post("/api/horse-moves/m/approve", headers=_headers("minor"), json={}).status_code == 403
+    assert client.post("/api/horse-moves/m/cancel", headers=_headers("minor"), json={}).status_code == 403
+    assert db.horse_move_requests.find_one({"id": "m"})["status"] == "awaiting_owner"
+
+
+def test_a_minor_reads_what_is_shared_and_cant_change_it(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert client.get("/api/horses/h_minor/member-sharing", headers=_headers("minor")).status_code == 200
+    assert client.put("/api/horses/h_minor/member-sharing", headers=_headers("minor"), json={"health": True}).status_code == 403
+    assert "member_sharing" not in db.horses.find_one({"id": "h_minor"})
+
+
+def test_a_minor_cant_edit_their_horse_and_an_adult_owner_can(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert client.patch("/api/horses/h_minor", headers=_headers("minor"), json={"allergies": "Penicillin"}).status_code == 403
+    assert "allergies" not in db.horses.find_one({"id": "h_minor"})
+    assert client.patch("/api/horses/h_adult", headers=_headers("adult"), json={"allergies": "Penicillin"}).status_code == 200
+
+
+def _ask(client, uid, role, horse):
+    return client.post(f"/api/horse-ledger/{horse}/owner-service-requests", headers=_headers(uid, role),
+                       json={"request_type": "question", "message": "Hello", "preferred_contact": "app", "request_id": f"c103-{uid}-0001"})
+
+
+@pytest.mark.parametrize("uid,role,horse", [("minor", "horse_owner", "h_minor"), ("minor_rider", "rider", "h_rider")])
+def test_a_minor_owner_reads_their_ledger_and_files_no_owner_request(client, isolated_app_database, uid, role, horse):
+    db = isolated_app_database
+    _seed(db, client)
+    assert client.get(f"/api/horse-ledger/{horse}/owner-summary", headers=_headers(uid, role)).json()["owner_writes_closed"] is True
+    assert _ask(client, uid, role, horse).status_code == 403
+    assert db.service_requests.count_documents({}) == 0
+
+
+def test_a_minor_leasing_a_horse_keeps_their_requests(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.horses.update_one({"id": "h_minor"}, {"$set": {"lessee_user_ids": ["minor"]}})
+    db.horse_access_grants.insert_one({"id": "g", "horse_id": "h_minor", "barn_id": BARN, "grant_type": "lessee", "status": "active", "grantee_user_id": "minor"})
+    assert client.get("/api/horse-ledger/h_minor/owner-summary", headers=_headers("minor")).json()["owner_writes_closed"] is False
+    assert _ask(client, "minor", "horse_owner", "h_minor").status_code == 200
+
+
+def test_an_adult_owner_and_a_rider_with_no_age_keep_their_writes(client, isolated_app_database):
+    """Founder C26: no age at all is an adult's legacy access; closing these would lock real adult owners out."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert _ask(client, "adult", "horse_owner", "h_adult").status_code == 200
+    assert _ask(client, "no_age", "rider", "h_no_age").status_code == 200
+    assert client.put("/api/horses/h_no_age/member-sharing", headers=_headers("no_age", "rider"), json={"health": True}).status_code == 200
+
+
+def test_a_guardian_moves_the_horse_and_answers_a_move(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.horse_move_requests.insert_one({"id": "m", "horse_id": "h_minor", "kind": "facility", "status": "awaiting_owner", "owner_user_ids": ["minor"], "owner_guardian_user_ids": ["guardian"],
+                                       "source_barn_id": BARN, "destination_barn_id": "barn_c103_b", "initiated_by_user_id": "manager", "history": []})
+    seen = client.get("/api/horse-moves", headers=_headers("guardian", "parent")).json()
+    assert [(m["id"], m["can_answer"]) for m in seen] == [("m", True)]
+    assert client.post("/api/horse-moves/m/approve", headers=_headers("guardian", "parent"), json={}).status_code == 200
+    assert db.horse_move_requests.find_one({"id": "m"})["status"] == "awaiting_destination"
+    db.horse_move_requests.delete_one({"id": "m"})
+    started = client.post("/api/horse-moves/facility", headers=_headers("guardian", "parent"), json={"horse_id": "h_minor", "destination_barn_id": "barn_c103_b"})
+    assert started.status_code == 201, started.text
+    assert started.json()["status"] == "awaiting_destination" and db.horse_move_requests.find_one({"horse_id": "h_minor"})["owner_guardian_user_ids"] == ["guardian"]
+
+
+def test_a_guardian_decides_what_is_shared_and_edits_the_horse(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    listed = client.get("/api/horses/member-sharing", headers=_headers("guardian", "parent")).json()
+    assert sorted(h["horse_id"] for h in listed) == ["h_both", "h_minor"]   # a horse the minor co-owns too
+    assert client.put("/api/horses/h_minor/member-sharing", headers=_headers("guardian", "parent"), json={"health": True}).status_code == 200
+    assert client.patch("/api/horses/h_minor", headers=_headers("guardian", "parent"), json={"allergies": "Penicillin"}).status_code == 200
+    assert client.get("/api/horses/member-sharing", headers=_headers("stranger", "parent")).json() == []
+
+
+def test_a_link_to_someone_of_unknown_age_gives_no_owner_writes(client, isolated_app_database):
+    """They may be an adult, and they answer for their own horse; only a known minor's guardian acts for them."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.student_profiles.insert_one({"id": "stu_no_age", "barn_id": BARN, "full_name": "No age", "minor_status": "unknown", "user_id": "no_age",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    db.guardian_links.insert_one({**db.guardian_links.find_one({"student_profile_id": "stu_minor"}, {"_id": 0}), "id": "link_no_age", "student_profile_id": "stu_no_age"})
+    assert client.patch("/api/horses/h_no_age", headers=_headers("guardian", "parent"), json={"allergies": "x"}).status_code in (403, 404)
+    assert client.patch("/api/horses/h_no_age", headers=_headers("no_age", "rider"), json={"allergies": "y"}).status_code == 200
+
+
+def test_a_minor_co_owners_guardian_acts_on_a_horse_an_adult_co_owns(client, isolated_app_database):
+    """Founder C91 and C98: co-owners stand alike and any one decides; C104: for a minor, their guardian."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert client.patch("/api/horses/h_both", headers=_headers("guardian", "parent"), json={"allergies": "Penicillin"}).status_code == 200
+    assert client.patch("/api/horses/h_adult", headers=_headers("guardian", "parent"), json={"allergies": "x"}).status_code in (403, 404)
+
+
+def _open_move(db, **over):
+    db.horse_move_requests.insert_one({"id": "m", "horse_id": "h_minor", "kind": "facility", "status": "awaiting_owner", "owner_user_ids": ["minor"], "owner_guardian_user_ids": ["guardian"],
+                                       "source_barn_id": BARN, "destination_barn_id": "barn_c103_b", "initiated_by_user_id": "manager", "history": [], **over})
+
+
+def test_a_minor_cant_decline_a_move_either(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    _open_move(db)
+    assert client.post("/api/horse-moves/m/decline", headers=_headers("minor"), json={}).status_code == 403
+    assert db.horse_move_requests.find_one({"id": "m"})["status"] == "awaiting_owner"
+    assert client.post("/api/horse-moves/m/decline", headers=_headers("guardian", "parent"), json={}).status_code == 200
+
+
+def test_a_guardian_whose_link_ended_sees_and_does_nothing_on_a_move(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    _open_move(db)
+    db.guardian_links.update_many({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})
+    headers = _headers("guardian", "parent")
+    assert client.get("/api/horse-moves", headers=headers).json() == []
+    for action in ("approve", "decline", "cancel"):
+        assert client.post(f"/api/horse-moves/m/{action}", headers=headers, json={}).status_code == 404
+    assert db.horse_move_requests.find_one({"id": "m"})["status"] == "awaiting_owner"
+
+
+def test_a_guardian_whose_link_ended_sees_and_does_nothing_on_a_transfer(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "guardian", "h_minor").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_minor"})
+    headers = _headers("guardian", "parent")
+    assert client.get(f"/api/horse-transfers/{row['id']}", headers=headers).status_code == 200
+    db.guardian_links.update_many({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})
+    assert client.get(f"/api/horse-transfers/{row['id']}", headers=headers).status_code == 404
+    assert client.get("/api/horse-transfers/pending", headers=headers).json()["items"] == []
+    assert client.get(f"/api/horse-transfers/{row['id']}/export-preview", headers=headers).status_code == 404
+    assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=headers, json={}).status_code == 404
+
+
+def test_a_minor_co_owners_guardian_can_cancel_a_transfer_of_that_horse(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_both").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_both"})
+    assert row["from_owner_guardian_user_ids"] == ["guardian"]
+    assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=_headers("guardian", "parent"), json={}).status_code == 200
+
+
+def test_a_link_to_someone_of_unknown_age_shows_no_horse_in_the_sharing_list(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.student_profiles.insert_one({"id": "stu_no_age", "barn_id": BARN, "full_name": "No age", "minor_status": "unknown", "user_id": "no_age",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    db.guardian_links.insert_one({**db.guardian_links.find_one({"student_profile_id": "stu_minor"}, {"_id": 0}), "id": "link_no_age", "student_profile_id": "stu_no_age"})
+    listed = client.get("/api/horses/member-sharing", headers=_headers("guardian", "parent")).json()
+    assert "h_no_age" not in [h["horse_id"] for h in listed]
+
+
+def test_an_explicit_unknown_age_is_refused_as_on_documents(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert client.patch("/api/horses/h_unknown", headers=_headers("said_unknown"), json={"allergies": "x"}).status_code == 403
+    assert _transfer(client, "said_unknown", "h_unknown").status_code == 403
+    assert _ask(client, "said_unknown", "horse_owner", "h_unknown").status_code == 403

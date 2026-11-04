@@ -284,7 +284,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {purpose && <Link className="inline-flex min-h-11 items-center underline" to={`/owner/horses/${encodeURIComponent(horseId)}?from=${purpose.key}`}>View full horse care</Link>}
       <button type="button" onClick={refetch} disabled={refreshing} className="btn-secondary">{refreshing ? "Refreshing…" : purpose ? `Refresh ${purpose.title.toLowerCase()}` : "Refresh care"}</button>
 
-      {(!purpose || purpose.key === "requests") && <button
+      {(!purpose || purpose.key === "requests") && !data.owner_writes_closed && <button
         type="button"
         onClick={() => setDrawerOpen(true)}
         data-testid="owner-request-ask-button"
@@ -297,6 +297,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <PassportTransferPanel
         horseId={horseId}
         onOpenTransfer={() => setTransferOpen(true)}
+        canStart={!data.owner_writes_closed}
       />
 
       {/* FF-06-R004: the passport as one projection (hidden unless HLC_FEATURES=passport_projection) */}
@@ -357,7 +358,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   );
 }
 
-function PassportTransferPanel({ horseId, onOpenTransfer }) {
+function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
   return (
     <section
       data-testid="horse-passport-transfer-panel"
@@ -378,14 +379,14 @@ function PassportTransferPanel({ horseId, onOpenTransfer }) {
           >
             Pending
           </Link>
-          <button
+          {canStart && <button
             type="button"
             onClick={onOpenTransfer}
             data-testid="horse-passport-transfer-start"
             className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded"
           >
             Start Transfer
-          </button>
+          </button>}
         </div>
       </div>
     </section>
