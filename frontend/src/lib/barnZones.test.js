@@ -10,6 +10,11 @@ test.each([["America/Denver"], [""], [null], [undefined]])("%p needs nothing add
   expect(zoneOptions(zone)).toBe(ZONES);
 });
 
+test.each([["Etc/Unknown"], ["GMT+05:30"]])("%s is not a zone to offer", (timeZone) => {
+  jest.spyOn(Intl, "DateTimeFormat").mockReturnValue({ resolvedOptions: () => ({ timeZone }) });
+  expect(browserZone()).toBeNull();
+});
+
 test("the browser's zone is read, and a browser that cannot say gives none", () => {
   jest.spyOn(Intl, "DateTimeFormat").mockReturnValue({ resolvedOptions: () => ({ timeZone: "America/Denver" }) });
   expect(browserZone()).toBe("America/Denver");

@@ -5,9 +5,9 @@ Barn creation stored America/New_York when nobody chose a zone. Family screens n
 the barn's zone, so a wrong default reads as a wrong fact. The founder runs this and
 decides what to do; it never writes and tells nobody.
 
-Only real barns count, by the app's own rule (``core.barn_joining._is_real_barn``):
-personal account rows and disabled barns are left out. Ids, dates and counts only, no
-names or emails:
+Personal account rows and disabled barns are left out, and ``left_out`` counts them. A
+barn with no name stays in: those are the barns that never finished setup. Ids, dates
+and counts only, no names or emails:
 
 - ``no_zone_stored``: the barn holds no zone, so it reads as New York by default;
 - ``new_york_self_serve``: stored New York on a barn its creator made by signing up;
@@ -15,10 +15,11 @@ names or emails:
   default, so this is not evidence of a choice;
 - ``zones``: how many barns are on each other zone.
 
-Each New York row gives ``created_at``, and ``saved_since_created``: someone saved the
-barn's profile after creating it, so they had the chance to see the zone, which is not
-proof they chose it. A barn created in a New York browser once the form sends a zone is
-a real choice but lands here too, so read ``created_at`` against that release's date.
+Each row gives ``created_at`` and two facts, neither proof of a choice: ``clock_card_saved``,
+someone saved the barn clock card, which shows the zone; and ``updated_since_created``,
+the barn's record changed for any reason, including an admin re-enabling it. A barn created
+in a New York browser once the form sends a zone is a real choice but lands here too, so
+read ``created_at`` against that release's date.
 
     MONGO_URL=... DB_NAME=... python backend/scripts/barn_zone_inventory.py > zones.json
 """
@@ -39,17 +40,22 @@ CLOCK_SAVE = "notification_barn_clock_command"  # what the barn clock card leave
 
 def summarize(barns: List[Dict[str, Any]], legacy: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Pure. A legacy row's zone wins unless the barn's profile moved to ``barns``, as the app reads it."""
-    from core.barn_joining import _is_real_barn
     current = {row["id"]: row for row in barns}
     old = {row["id"]: row for row in legacy if not current.get(row["id"], {}).get("profile_in_barns")}
-    out: Dict[str, Any] = {"barns": 0, "no_zone_stored": [], "new_york_self_serve": [], "new_york_provisioned": [], "zones": {}}
+    out: Dict[str, Any] = {"barns": 0, "left_out": {"personal": 0, "disabled": 0}, "no_zone_stored": [], "new_york_self_serve": [],
+                           "new_york_provisioned": [], "zones": {}}
     for barn_id in sorted(current.keys() | old.keys()):
         row = {**old.get(barn_id, {}), **current.get(barn_id, {})}
-        if not _is_real_barn(row):
+        if barn_id.startswith("acct_owner_") or row.get("account_type") == "individual_owner":
+            out["left_out"]["personal"] += 1
+            continue
+        if str(row.get("status") or "").strip().lower() == "disabled":
+            out["left_out"]["disabled"] += 1
             continue
         out["barns"] += 1
         zone = old.get(barn_id, {}).get("timezone") or row.get("timezone")
-        where = {"id": barn_id, "created_at": row.get("created_at"), "saved_since_created": bool(row.get("updated_at") or row.get(CLOCK_SAVE))}
+        where = {"id": barn_id, "created_at": row.get("created_at"), "clock_card_saved": bool(row.get(CLOCK_SAVE)),
+                 "updated_since_created": bool(row.get("updated_at"))}
         if not zone:
             out["no_zone_stored"].append(where)
         elif zone != NEW_YORK:
@@ -69,7 +75,7 @@ async def main() -> int:
         return 2
     client = AsyncIOMotorClient(url, readPreference="secondaryPreferred")
     db = client[name]
-    fields = {"_id": 0, "id": 1, "name": 1, "status": 1, "account_type": 1, "timezone": 1, "source": 1, "profile_in_barns": 1, "created_at": 1, "updated_at": 1, CLOCK_SAVE: 1}
+    fields = {"_id": 0, "id": 1, "status": 1, "account_type": 1, "timezone": 1, "source": 1, "profile_in_barns": 1, "created_at": 1, "updated_at": 1, CLOCK_SAVE: 1}
     barns = await db.barns.find({"id": {"$type": "string"}}, fields).to_list(None)
     legacy = await db.barn.find({"id": {"$type": "string"}}, fields).to_list(None)
     client.close()

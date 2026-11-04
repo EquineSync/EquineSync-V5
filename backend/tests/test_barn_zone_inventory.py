@@ -24,21 +24,25 @@ def test_barns_are_sorted_by_what_their_zone_can_tell_us():
              barn("denver2", timezone="America/Denver"), barn("self_real", timezone="America/Chicago", source="self_serve_signup")]
     out = summarize(barns, [])
     assert out["barns"] == 7 and ids(out["no_zone_stored"]) == ["empty", "none"]
-    assert out["new_york_self_serve"] == [{"id": "self", "created_at": "2026-10-01", "saved_since_created": False}]
-    assert out["new_york_provisioned"] == [{"id": "other", "created_at": None, "saved_since_created": True}]
+    assert out["new_york_self_serve"] == [{"id": "self", "created_at": "2026-10-01", "clock_card_saved": False, "updated_since_created": False}]
+    assert out["new_york_provisioned"] == [{"id": "other", "created_at": None, "clock_card_saved": False, "updated_since_created": True}]
     assert out["zones"] == {"America/Denver": 2, "America/Chicago": 1}
 
 
-def test_a_save_on_the_barn_clock_card_counts_as_a_save():
+def test_a_save_on_the_barn_clock_card_is_reported():
     out = summarize([barn("clock", timezone="America/New_York", notification_barn_clock_command={"request_id": "r"})], [])
-    assert out["new_york_provisioned"][0]["saved_since_created"] is True
+    assert out["new_york_provisioned"][0]["clock_card_saved"] is True and out["new_york_provisioned"][0]["updated_since_created"] is False
 
 
-def test_only_real_barns_count():
-    barns = [barn("real"), {"id": "acct_owner_u1", "name": "Personal"}, barn("typed", account_type="individual_owner"),
-             barn("off", status="disabled"), {"id": "unnamed"}]
+def test_personal_rows_and_disabled_barns_are_left_out_and_counted():
+    barns = [barn("real"), {"id": "acct_owner_u1", "name": "Personal"}, barn("typed", account_type="individual_owner"), barn("off", status=" Disabled ")]
     out = summarize(barns, [])
-    assert out["barns"] == 1 and ids(out["no_zone_stored"]) == ["real"]
+    assert out["barns"] == 1 and ids(out["no_zone_stored"]) == ["real"] and out["left_out"] == {"personal": 2, "disabled": 1}
+
+
+def test_a_barn_that_never_finished_setup_stays_in():
+    out = summarize([{"id": "unnamed"}, {"id": "blank", "name": "", "timezone": "America/New_York"}], [])
+    assert ids(out["no_zone_stored"]) == ["unnamed"] and ids(out["new_york_provisioned"]) == ["blank"] and out["barns"] == 2
 
 
 def test_a_legacy_zone_is_read_as_the_app_reads_it():

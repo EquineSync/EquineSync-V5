@@ -36,11 +36,23 @@ test.each([[false, "America/Denver"], [true, "America/New_York"], [undefined, "A
     await waitFor(() => expect(screen.getByTestId("barn-tz")).toHaveValue(shown));
     spy.mockRestore();
   });
-test("a browser that cannot say keeps the zone the server gave", async () => {
+test("a browser that cannot say leaves the list unpicked, so the default cannot be saved by accident", async () => {
   const spy = jest.spyOn(Intl, "DateTimeFormat").mockReturnValue({ resolvedOptions: () => ({}) });
   api.get.mockImplementation(() => Promise.resolve({ data: { data: { name: "Barn", disciplines: [], timezone: "America/New_York", timezone_stored: false }, source_version: "version-1" } }));
   render(<BarnStep onAnyChange={jest.fn()} />);
-  await waitFor(() => expect(screen.getByTestId("barn-tz")).toHaveValue("America/New_York"));
+  await screen.findByTestId("barn-disc");
+  await waitFor(() => expect(screen.getByTestId("barn-tz")).toHaveValue(""));
+  expect(screen.queryByTestId("barn-tz-suggested")).not.toBeInTheDocument();
+  spy.mockRestore();
+});
+test("a restored draft with a zone the person chose is not called a suggestion", async () => {
+  const spy = jest.spyOn(Intl, "DateTimeFormat").mockReturnValue({ resolvedOptions: () => ({ timeZone: "America/Denver" }) });
+  api.get.mockImplementation(() => Promise.resolve({ data: { data: { name: "Barn", disciplines: [], timezone: "America/New_York", timezone_stored: false }, source_version: "version-1" } }));
+  render(<BarnStep onAnyChange={jest.fn()} />);
+  await screen.findByTestId("barn-tz-suggested");
+  act(() => draft("onboarding_barn").onRestore({ form: { name: "Barn", disciplines: "", timezone: "America/Chicago" }, baseVersion: "version-1" }));
+  await waitFor(() => expect(screen.getByTestId("barn-tz")).toHaveValue("America/Chicago"));
+  expect(screen.queryByTestId("barn-tz-suggested")).not.toBeInTheDocument();
   spy.mockRestore();
 });
 test("opening setup saves nothing, and a suggested zone is sent only when the person saves", async () => {

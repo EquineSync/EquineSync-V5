@@ -3,10 +3,11 @@ export const ZONES = ["America/New_York", "America/Chicago", "America/Denver", "
   "Pacific/Honolulu", "America/Puerto_Rico", "America/Toronto", "America/Winnipeg", "America/Regina", "America/Edmonton", "America/Vancouver", "America/Halifax",
   "America/St_Johns", "Europe/London", "Europe/Dublin", "Australia/Sydney", "Australia/Brisbane", "Australia/Perth", "Pacific/Auckland", "UTC"];
 
-// The zone this browser reports, or null when it cannot say.
+// The zone this browser reports, or null when it cannot say or names no real zone ("Etc/Unknown", or an offset like "GMT+05:30").
 export const browserZone = () => {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return zone && zone !== "Etc/Unknown" && !zone.includes(":") ? zone : null;
   } catch {
     return null;
   }
