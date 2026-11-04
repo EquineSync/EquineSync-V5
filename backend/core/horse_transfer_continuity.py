@@ -160,7 +160,7 @@ def _changed(message: str) -> HTTPException:
 
 async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, request_id: str,
                  reviewed_version: Optional[str], reason: Optional[str], snapshot: Dict[str, Any],
-                 policy_version: str) -> Dict[str, Any]:
+                 policy_version: str, previous_owner_people: Optional[List[str]] = None) -> Dict[str, Any]:
     """Record acceptance and the ownership change; leave the horse where it is.
 
     The caller has checked the request is ready for this user to accept.
@@ -210,7 +210,7 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
              "updated_at": transfer.get("updated_at"), "continuity": {"$exists": False}},
             {"$set": {"status": "accepted", "accepted_at": now, "updated_at": now,
                       "acceptance_reason_provided": bool(reason), "archive_id": archive_id,
-                      "continuity": continuity,
+                      "continuity": continuity, "from_owner_people": previous_owner_people or [],
                       "acceptance_notices": "due"}},  # FF-07-R008: cleared once they are sent
             session=session)
         if claimed.matched_count != 1:

@@ -64,6 +64,11 @@ async def recipients(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
     return [u for u, _g in await routed(db, barn_id=barn_id, user_ids=user_ids, exclude=exclude)]
 
 
+async def gather(person: Any, others: Any) -> List[Any]:
+    """One person and an awaited list, for ``user_ids``: the lookup runs inside send_transfer_notice's guard."""
+    return [person, *(await others)]
+
+
 async def barn_management_ids(db, barn_id: Optional[str], roles: Iterable[str]) -> List[str]:
     """The current accounts of a barn (home or by membership) that hold one of ``roles``:
     the caller names the roles that may see and act on what the notice is about."""
