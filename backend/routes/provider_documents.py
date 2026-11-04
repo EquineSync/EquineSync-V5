@@ -78,7 +78,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
 
     async def _viewer(user, horse) -> str:
-        if is_owner_of(user, horse):
+        from core.care_item_instructions import guardian_of_minor_owner
+        if is_owner_of(user, horse) or await guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True):
             return "owner"
         return "lessee" if await is_active_lessee(db, user, horse) else "facility"
 
@@ -91,6 +92,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Providers read their documents through /service-provider/documents")
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if horse and is_owner_of(user, horse):
+            return horse
+        from core.care_item_instructions import guardian_of_minor_owner  # founder C104: a minor's guardian reads as the owner
+        if horse and not is_removed_custodian(user, horse) \
+                and await guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True):
             return horse
         # Founder decision 27 Oct 2026 ("All three"): an active leasee of the horse's current barn reads, read-only.
         if horse and not is_removed_custodian(user, horse) and await is_active_lessee(db, user, horse):

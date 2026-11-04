@@ -298,7 +298,14 @@ async def carried_by(db, version, user_id, rid="r-party", field="required_signer
         ENVELOPE_FIELD: {"state": "recorded", **texts.reference(version)}})
 
 
-@pytest.mark.parametrize("role", ["trainer", "groom", "barn_owner", "working_student"])
+def test_a_barn_owner_may_ask_as_management_does(on_mongo):
+    # A facility owner is management (FD-2026-10-02-43), so they needn't be a party, as a manager needn't.
+    async def scenario(db, api, extractor, version):
+        assert (await prepare(api, version, request_id="owner-request-0")).status_code == 201
+    on_mongo(scenario, user={"id": "barn_owner", "barn_id": "barn", "role": "barn_owner", "email_verified": True})
+
+
+@pytest.mark.parametrize("role", ["trainer", "groom", "working_student"])
 def test_any_ai_drafting_role_that_is_a_party_may_ask(on_mongo, role):
     # Founder decision 28 Oct 2026: explanations follow AI-drafting admission, not a role list here.
     async def scenario(db, api, extractor, version):

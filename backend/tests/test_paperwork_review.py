@@ -247,7 +247,8 @@ def _api(user, result):
     return TestClient(app), calls, module, fake_review
 
 
-@pytest.mark.parametrize("role", ["groom", "rider", "horse_owner", "trainer", "barn_owner"])
+# A barn owner isn't here: a facility owner is management (FD-2026-10-02-43), so they review as a manager does.
+@pytest.mark.parametrize("role", ["groom", "rider", "horse_owner", "trainer"])
 def test_only_document_managers_may_review(monkeypatch, role):
     client, calls, module, fake = _api({"id": "u", "role": role, "barn_id": "barn"}, {"items": []})
     monkeypatch.setattr(module, "review", fake)

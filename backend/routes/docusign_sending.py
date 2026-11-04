@@ -26,8 +26,7 @@ from core.document_workflows import (
     project_document_record,
 )
 from core.tenancy import resolve_barn_id
-
-DOCUMENT_MANAGER_ROLES = {"admin", "barn_manager"}
+from routes.document_signatures import DOCUMENT_MANAGER_ROLES
 
 
 class DocuSignSendIn(BaseModel):

@@ -22,7 +22,7 @@ from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from core import barn_scope, billing_access
+from core import barn_scope, billing_access, comms_features
 from core.tenancy import resolve_barn_id
 from core.permissions import require_permission
 
@@ -133,7 +133,7 @@ _MODULES = {'arena-schedule': {'fields': ['arena_name',
                                 'notes'],
                      'write_permission': 'health:write'},
  'forms-signatures': {'fields': ['form_name', 'recipient_name', 'status', 'signature_provider', 'signed_at'],
-                      'write_permission': 'communication:write'},
+                      'write_permission': 'document_forms:write'},
  'handoff-reports': {'fields': ['shift_date',
                                 'outgoing_staff',
                                 'incoming_staff',
@@ -527,7 +527,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
     elif adapter in {"quick_add_lesson", "quick_add_training"}:
         require_permission(user, "training:write")
     elif adapter in {"quick_add_document_template", "quick_add_document_request"}:
-        if role not in {"admin", "barn_manager"}:
+        if role not in barn_scope.BARN_MANAGEMENT_ROLES:   # routes.document_signatures.DOCUMENT_MANAGER_ROLES
             fail(403, "recovery_denied", "This recovery context is unavailable.")
     elif adapter == "quick_add_owner":
         barn_scope.require_barn_management(user)
@@ -792,6 +792,8 @@ class RecoveryStore:
         drafts = []
         held_drafts = False
         unconfirmed = []
+        stuck = []
+        other_hold = False        # a hold discarding can't lift: then it isn't offered at all, on any page
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
@@ -804,10 +806,16 @@ class RecoveryStore:
                     # to its own author, never called empty. A client that
                     # doesn't look (an older bundle, a native shell) stays held.
                     if adapter == "participant_reply" and subject_id is not None and exc.status_code == 409:
-                        if not device_check or await self._holds_input(row):
+                        holds = not device_check or await self._holds_input(row)
+                        if holds:
                             held_drafts = True
                         else:
                             unconfirmed.append(row["draft_id"])
+                        # This author can't open it any more, so it's theirs to discard (founder, 4 Nov). The device
+                        # decides for a row only it can speak for, so a copy on another device isn't offered here.
+                        if (row.get("lifecycle") or {}).get("unresolved_command"):
+                            other_hold = True
+                        stuck.append({"draft_id": row["draft_id"], "revision": row["revision"], "on_server": holds})
                     continue
                 raise
             item = {key: row.get(key) for key in ("draft_id", "subject_id", "record_id", "source_version")}
@@ -829,6 +837,7 @@ class RecoveryStore:
                         if exc.status_code not in {403, 404, 409}: raise
                 if item.get("completed_reply") is not True and subject_id is not None:
                     held_drafts = True
+                    other_hold = True
             drafts.append(item)
         if adapter == "participant_reply":
             # No private key/plaintext is projected, and a changed stored
@@ -846,7 +855,8 @@ class RecoveryStore:
                 if current_root["context_version"] != participant_root_version:
                     fail(409, "recovery_context_changed", "The conversation changed. Refresh its current context.")
         return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None,
-                **({"held_drafts": held_drafts, "unconfirmed_draft_ids": unconfirmed} if adapter == "participant_reply" else {})}
+                **({"held_drafts": held_drafts, "unconfirmed_draft_ids": unconfirmed} if adapter == "participant_reply" else {}),
+                **({"stuck_drafts": stuck, "other_hold": other_hold} if device_check and comms_features.enabled(comms_features.SAVED_REPLY_DISCARD) else {})}
 
     async def get(self, draft_id, user):
         _, keys, _ = configuration()
