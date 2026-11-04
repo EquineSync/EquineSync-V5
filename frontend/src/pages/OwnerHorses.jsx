@@ -32,8 +32,8 @@ function OwnerHorseList({ care, purpose }) {
     setError("");
     return read("/owner/horses").then(({ data }) => {
       if (!Array.isArray(data?.items) || data.items.some(horse => !horse || typeof horse.id !== "string" || !horse.id)) throw new Error("The horse list could not be confirmed.");
-      // This list also holds horses a rider rides; a rider's own are the ones marked owned.
-      if (epoch === readEpoch.current) setItems(user?.role === "rider" ? data.items.filter(horse => horse.owned) : data.items);
+      // This list also holds horses a rider rides; a rider's own are the ones marked owned, and a ward's those marked guarded.
+      if (epoch === readEpoch.current) setItems(user?.role === "rider" ? data.items.filter(horse => horse.owned || horse.guarded) : data.items);
     }).catch(() => { if (epoch === readEpoch.current) { setItems(null); setError("Your horses could not be loaded. Try again from My Horses."); } });
   }, [read, user?.role]);
   useEffect(() => {
@@ -50,14 +50,14 @@ function OwnerHorseList({ care, purpose }) {
     {!care && !purpose && <TackLoansCard className="" />}
     {!care && !purpose && <OwnerTackCard />}
     {!care && !purpose && <MyTackRecommendations />}
-    {!care && !purpose && <RecurringOrdersCard horses={items || []} />}
+    {!care && !purpose && <RecurringOrdersCard horses={(items || []).filter(horse => !horse.guarded || horse.owned)} />}
     {error ? <div><p role="alert">{error}</p><button type="button" className="btn-secondary mt-3" onClick={refresh}>Try again</button></div> : items === null ? <p role="status">Loading your horses…</p> : items.length === 0 ? <p>No horses are linked in this facility. Use your profile menu to check the active facility, or ask the barn to review your horse connection.</p> :
       <ul className="grid gap-4 sm:grid-cols-2">{items.map(horse => <li key={horse.id} className="rounded-xl border border-equine-hairline bg-equine-card p-5">
         <h2 className="font-display text-2xl"><Link to={target(horse)} className="underline underline-offset-4">{horse.name || "Horse"}</Link></h2>
         <p className="text-sm text-equine-inkMuted mt-2">{[horse.breed, horse.color, horse.stall_location].filter(Boolean).join(" · ")}</p>
         <Link className="inline-block mt-4 text-equine-ink underline underline-offset-4 min-h-[44px] py-2" to={target(horse)}>{purpose?.action || "View care"} for {horse.name || "this horse"}</Link>
         {/* FF-25-R001 (tack_setups): an owner keeps their own setups for their horse. */}
-        {!care && !purpose && <div className="mt-4"><TackSetupsCard horseId={horse.id} /><EquipmentComparisonCard horseId={horse.id} /></div>}
+        {!care && !purpose && (!horse.guarded || horse.owned) && <div className="mt-4"><TackSetupsCard horseId={horse.id} /><EquipmentComparisonCard horseId={horse.id} /></div>}
       </li>)}</ul>}
   </div>;
 }

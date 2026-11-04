@@ -279,3 +279,53 @@ def test_the_transfer_draft_opens_for_a_guardian_and_not_for_the_minor(client, w
             mongo.close()
     assert asyncio.run(opens({"id": uid, "role": "parent", "barn_id": bid})) is True
     assert asyncio.run(opens({"id": world["owner_id"], "role": "horse_owner", "barn_id": bid})) is False
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "rider"])
+def test_a_guardian_of_another_role_reaches_the_page_on_the_link_not_the_role(client, world, role):
+    headers, _ = guardian(client, world, role=role)
+    hid = world["hid"]
+    listed = client.get("/api/owner/horses", headers=headers).json()["items"]
+    assert [(h["id"], h.get("guarded")) for h in listed] == [(hid, True)]
+    assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 200
+    assert client.get(f"/api/horse-ledger/{hid}/care-plan-changes", headers=headers).status_code == 200
+    assert client.get(f"/api/horses/{hid}/documents", headers=headers).json()["viewer"] == "owner"
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "rider"])
+def test_a_guardian_of_another_role_gets_nothing_for_someone_of_unknown_age(client, world, role):
+    headers, _ = guardian(client, world, role=role)
+    db, hid = world["db"], world["hid"]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "unknown"}})
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "unknown"}})
+    assert client.get("/api/owner/horses", headers=headers).json()["items"] == []
+    assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 404
+
+
+def test_a_rider_who_leases_the_horse_gains_nothing_from_a_link_to_someone_of_unknown_age(client, world):
+    headers, uid = guardian(client, world, role="rider")
+    db, hid = world["db"], world["hid"]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "unknown"}})
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "unknown"}})
+    db.horses.update_one({"id": hid}, {"$set": {"lessee_user_ids": [uid]}})
+    db.horse_access_grants.insert_one({"id": "g1", "horse_id": hid, "barn_id": world["bid"], "grant_type": "lessee",
+                                       "grantee_user_id": uid, "status": "active"})
+    assert client.get(f"/api/horse-ledger/{hid}/care-plan-changes", headers=headers).status_code == 404
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "rider"])
+def test_the_same_roles_with_no_link_reach_nothing(client, world, role):
+    db, bid = world["db"], world["bid"]
+    account = _signup(client)
+    _place(db, account["user"]["id"], bid, role)
+    headers = {"Authorization": f"Bearer {account['token']}"}
+    hid = world["hid"]
+    assert client.get("/api/owner/horses", headers=headers).json()["items"] == []
+    assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 404
+
+
+def test_a_link_that_no_longer_stands_takes_the_page_with_it(client, world):
+    headers, _ = guardian(client, world, role="horse_owner", status="suspended")
+    hid = world["hid"]
+    assert not any(h.get("guarded") for h in client.get("/api/owner/horses", headers=headers).json()["items"])
+    assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 404
