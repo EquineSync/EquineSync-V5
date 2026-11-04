@@ -157,6 +157,10 @@ class PortalBody(BaseModel):
     origin_url: Optional[str] = None  # where Stripe should send the user back
 
 
+class FeeCheckoutBody(BaseModel):
+    origin_url: str                   # frontend origin for success/cancel URLs
+
+
 def _plan_to_public(plan: dict) -> dict:
     return {
         "id": plan.get("id") or plan.get("tier_code"),
@@ -399,6 +403,82 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
             f"Live {session_kind} requires founder readiness approval before it can be enabled.",
         )
     return True
+
+
+CHECKOUT_RETRY = "We couldn't prepare your checkout. Nothing was charged; please try again in a moment."
+
+
+def _automatic_tax_params(is_live_session: bool) -> dict:
+    # Automatic tax is a separate, explicitly-flagged activation step —
+    # never bundled in by default even once live checkout itself is on.
+    if is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED"):
+        return {"automatic_tax": {"enabled": True}, "customer_update": {"address": "auto"},
+                "billing_address_collection": "required"}
+    return {}
+
+
+async def _tax_fee_line_like(db, client, fee_claim: dict, price_id: Optional[str]) -> None:
+    """Taxes the fee line like a plan price, so a session with automatic tax accepts it. A failed read puts the
+    fee back and opens no session."""
+    from core.dunning import release_checkout_fee
+    if not price_id:
+        return
+    try:
+        tax_behavior = stripe_value(client.v1.prices.retrieve(price_id), "tax_behavior")
+    except Exception:
+        logger.exception("subscriptions.checkout plan price read failed")
+        await release_checkout_fee(db, fee_claim, client=client)
+        raise HTTPException(503, CHECKOUT_RETRY)
+    if tax_behavior in ("exclusive", "inclusive"):
+        fee_claim["line_item"]["price_data"]["tax_behavior"] = tax_behavior
+
+
+async def _create_checkout_session(db, client, params: dict, fee_claim: Optional[dict]):
+    """Creates the session; with a fee on it, a failure puts the fee back, and a claim lost meanwhile expires
+    the session so it can't be paid."""
+    from core.dunning import attach_checkout_fee, release_checkout_fee
+    try:
+        session = client.v1.checkout.sessions.create(params=params)
+    except Exception as ex:
+        logger.exception("subscriptions.checkout create failed")
+        if fee_claim:
+            await release_checkout_fee(db, fee_claim, client=client)
+        if isinstance(ex, stripe.error.StripeError):
+            raise HTTPException(502, f"Could not start checkout: {ex}")
+        raise HTTPException(502, "Could not start checkout.")
+    if fee_claim and not await attach_checkout_fee(db, fee_claim, session["id"]):
+        # Another request recovered the claim meanwhile: this session must not be paid.
+        try:
+            client.v1.checkout.sessions.expire(session["id"])
+        except Exception:
+            logger.exception("subscriptions.checkout could not expire a session whose fee claim was lost")
+        raise HTTPException(503, CHECKOUT_RETRY)
+    return session
+
+
+async def _open_fee_only_checkout(db, client, fee_claim: dict, *, metadata: dict, origin: str, tax_price_id: Optional[str],
+                                  is_live_session: bool):
+    """The reinstatement fee alone, on a Checkout of its own, for a barn that already has a plan: never a plan.
+    The payment intent carries the debt too, because a refund or chargeback sees only that, not the session."""
+    from core.dunning import FEE_CHECKOUT_EXPIRES_AFTER, FEE_DESCRIPTION
+    await _tax_fee_line_like(db, client, fee_claim, tax_price_id)
+    session_metadata = {**metadata, **fee_claim["metadata"], "dunning_fee_claim": fee_claim["token"]}
+    return await _create_checkout_session(db, client, {
+        "mode": "payment",
+        "payment_method_types": ["card"],
+        "customer": fee_claim["customer"],
+        "line_items": [fee_claim["line_item"]],
+        "success_url": f"{origin}/billing/subscription?reinstatement=paid",
+        "cancel_url": f"{origin}/billing/subscription?cancelled=1",
+        "payment_intent_data": {"description": FEE_DESCRIPTION,
+                                "metadata": {"barn_id": metadata["barn_id"], **fee_claim["metadata"]}},
+        # A promotion code could discount the fee; any discount on it is support's call (#960 review).
+        "allow_promotion_codes": False,
+        "integration_identifier": _integration_identifier(),
+        "metadata": session_metadata,
+        "expires_at": int((datetime.now(timezone.utc) + FEE_CHECKOUT_EXPIRES_AFTER).timestamp()),
+        **_automatic_tax_params(is_live_session),
+    }, fee_claim)
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -675,10 +755,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # An account whose active subscription was sold by the App Store or
         # Google Play changes or cancels it there, never through a second
         # Stripe checkout. Read-only lookup, before any Stripe call.
+        # A debt's fee-only Checkout sells no plan, so it is no conflict (#960): the claim below decides.
+        from core.dunning import barn_debt
+        source_conflict = None
+        current_barn = await _resolve_barn(db, user, tier=tier)
         try:
-            await assert_no_active_source_conflict(db, await _resolve_barn(db, user, tier=tier), "stripe")
+            await assert_no_active_source_conflict(db, current_barn, "stripe")
         except SubscriptionSourceConflict as conflict:
-            raise HTTPException(409, conflict.detail)
+            if not ((await barn_debt(db, current_barn.get("id"))) or {}).get("fee_cents"):
+                raise HTTPException(409, conflict.detail)
+            source_conflict = conflict
         origin = (body.origin_url or "").rstrip("/")
         normalized_origin = _validate_origin_or_400(origin)
 
@@ -766,38 +852,33 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "integration_identifier": _integration_identifier(),
             "metadata": session_metadata,
         }
-        # Automatic tax is a separate, explicitly-flagged activation step —
-        # never bundled in by default even once live checkout itself is on.
-        if is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED"):
-            checkout_params["automatic_tax"] = {"enabled": True}
-            checkout_params["customer_update"] = {"address": "auto"}
-            checkout_params["billing_address_collection"] = "required"
+        checkout_params.update(_automatic_tax_params(is_live_session))
         # #960 (founder decision, 3 Nov): a barn re-subscribing while an old debt is ended owing pays the $50
         # reinstatement fee on this Checkout, as a one-time line (core.dunning.claim_checkout_fee).
-        from core.dunning import (FEE_CHECKOUT_EXPIRES_AFTER, CheckoutFeeUnavailable, attach_checkout_fee,
-                                  claim_checkout_fee, release_checkout_fee)
+        from core.dunning import (FEE_CHECKOUT_EXPIRES_AFTER, CheckoutFeeUnavailable, claim_checkout_fee, debt_refusal,
+                                  release_checkout_fee)
         try:
             fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
         except CheckoutFeeUnavailable:
-            raise HTTPException(503, "We couldn't prepare your checkout. Nothing was charged; please try again in a moment.")
-        if fee_claim:
-            line = fee_claim["line_item"]
-            try:
-                # Taxed like the plan price, so a session with automatic tax accepts the fee line.
-                tax_behavior = stripe_value(client.v1.prices.retrieve(price_id), "tax_behavior")
-            except Exception:
-                logger.exception("subscriptions.checkout plan price read failed")
+            raise HTTPException(503, CHECKOUT_RETRY)
+        if fee_claim and fee_claim["fee_only"]:
+            # The barn already has a live plan: the fee alone, on a Checkout of its own, never a second plan.
+            session = await _open_fee_only_checkout(db, client, fee_claim, metadata=session_metadata, origin=normalized_origin,
+                                                    tax_price_id=price_id, is_live_session=is_live_session)
+            return {"url": session["url"], "session_id": session["id"], "tier": tier, "billing_cycle": cycle,
+                    "trial_days": None, "fee_only": True}
+        if source_conflict:
+            if fee_claim:
                 await release_checkout_fee(db, fee_claim, client=client)
-                raise HTTPException(503, "We couldn't prepare your checkout. Nothing was charged; please try again in a moment.")
-            if tax_behavior in ("exclusive", "inclusive"):
-                line["price_data"]["tax_behavior"] = tax_behavior
-            if fee_claim["fee_only"]:
-                # The barn already has a live plan: the fee alone, on a Checkout of its own, never a second plan.
-                checkout_params["mode"] = "payment"
-                checkout_params["line_items"] = []
-                checkout_params["success_url"] = f"{normalized_origin}/billing/subscription"
-                del checkout_params["subscription_data"]
-            checkout_params["line_items"].append(line)
+            raise HTTPException(409, source_conflict.detail)
+        if not fee_claim:
+            debt = await barn_debt(db, barn["id"])
+            if debt and debt["live_plan"]:
+                # A plan is live and the old debt stands: nothing here may sell a second plan.
+                raise HTTPException(409, debt_refusal(debt))
+        if fee_claim:
+            await _tax_fee_line_like(db, client, fee_claim, price_id)
+            checkout_params["line_items"].append(fee_claim["line_item"])
             # The claim's token lets a recovery find this session if it is never attached.
             checkout_params["metadata"] = {**session_metadata, **fee_claim["metadata"],
                                            "dunning_fee_claim": fee_claim["token"]}
@@ -805,30 +886,48 @@ def build_router(*, db, get_current_user) -> APIRouter:
             checkout_params["expires_at"] = int((datetime.now(timezone.utc) + FEE_CHECKOUT_EXPIRES_AFTER).timestamp())
             # A promotion code could discount the fee; any discount on it is support's call (#960 review).
             checkout_params["allow_promotion_codes"] = False
-        try:
-            session = client.v1.checkout.sessions.create(params=checkout_params)
-        except Exception as ex:
-            logger.exception("subscriptions.checkout create failed")
-            if fee_claim:
-                await release_checkout_fee(db, fee_claim, client=client)
-            if isinstance(ex, stripe.error.StripeError):
-                raise HTTPException(502, f"Could not start checkout: {ex}")
-            raise HTTPException(502, "Could not start checkout.")
-        if fee_claim and not await attach_checkout_fee(db, fee_claim, session["id"]):
-            # Another request recovered the claim meanwhile: this session must not be paid.
-            try:
-                client.v1.checkout.sessions.expire(session["id"])
-            except Exception:
-                logger.exception("subscriptions.checkout could not expire a session whose fee claim was lost")
-            raise HTTPException(503, "We couldn't prepare your checkout. Nothing was charged; please try again in a moment.")
+        session = await _create_checkout_session(db, client, checkout_params, fee_claim)
         return {
             "url": session["url"],
             "session_id": session["id"],
             "tier": tier,
             "billing_cycle": cycle,
             "trial_days": trial_days,
-            **({"fee_only": True} if fee_claim and fee_claim["fee_only"] else {}),
         }
+
+    # ------------------------------------------------------------------
+    # Reinstatement fee, for a barn that keeps the plan it has (#960)
+    # ------------------------------------------------------------------
+    @router.post("/subscriptions/reinstatement-fee/checkout")
+    async def reinstatement_fee_checkout(body: FeeCheckoutBody, user=Depends(get_current_user)):
+        """Sells the fee and nothing else, so the button that says so can't do anything different. A store plan is
+        no obstacle: this is not a second plan."""
+        from core.billing_access import require_not_minor
+        from core.dunning import CheckoutFeeUnavailable, claim_checkout_fee, release_checkout_fee
+        require_not_minor(user)
+        barn = await _resolve_barn(db, user)
+        await _require_may_bill(db, user, barn)
+        normalized_origin = _validate_origin_or_400((body.origin_url or "").rstrip("/"))
+        is_live_session = _require_stripe_session_guard("checkout")
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        try:
+            fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
+        except CheckoutFeeUnavailable:
+            raise HTTPException(503, CHECKOUT_RETRY)
+        if not fee_claim:
+            raise HTTPException(409, "There is no reinstatement fee left to pay.")
+        if not fee_claim["fee_only"]:
+            await release_checkout_fee(db, fee_claim, client=client)
+            raise HTTPException(409, "Your reinstatement fee is paid when you choose a plan.")
+        # Any plan's price sets how the fee line is taxed: this barn may have no Stripe plan of its own.
+        plans = await db.plans.find({"active": True}, {"_id": 0, "stripe_price_id_monthly": 1}).to_list(length=50)
+        session = await _open_fee_only_checkout(
+            db, client, fee_claim, origin=normalized_origin, is_live_session=is_live_session,
+            tax_price_id=next((p["stripe_price_id_monthly"] for p in plans if p.get("stripe_price_id_monthly")), None),
+            metadata={"barn_id": barn["id"], "billing_scope": barn.get("billing_scope") or "facility",
+                      "account_type": barn.get("account_type") or "facility", "owner_user_id": user["id"],
+                      "equinesync_managed": "true"})
+        return {"url": session["url"], "session_id": session["id"]}
 
     # ------------------------------------------------------------------
     # Customer Portal
@@ -893,12 +992,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # period, trial info, and entitlements snapshot.
         barn = await _resolve_barn(db, user)
         _require_plan_reader(user, barn)
+        # #960: what an ended plan still owes, for whoever may pay it. Nothing is added when nothing is owed.
+        extra = {}
+        if await billing_workspace.may_bill_barn(db, user, barn.get("id")):
+            from core.dunning import barn_debt
+            debt = await barn_debt(db, barn["id"])
+            if debt:
+                extra["debt"] = {"fee_cents": debt["fee_cents"], "balance_cents": debt["balance_cents"],
+                                 "invoice_urls": debt["invoice_urls"], "fee_only": debt["live_plan"]}
         sub_id = barn.get("subscription_id")
         if not sub_id:
-            return {"barn_id": barn["id"], "subscription": None}
+            return {"barn_id": barn["id"], "subscription": None, **extra}
         sub = await db.subscriptions.find_one({"id": sub_id}, {"_id": 0})
         if not sub:
-            return {"barn_id": barn["id"], "subscription": None}
+            return {"barn_id": barn["id"], "subscription": None, **extra}
         STRIPE_FIELDS = {
             # "id" excluded too: the paid-tier document's own id IS the raw
             # Stripe subscription id (see subscriptions_webhook_handlers.py's
@@ -915,7 +1022,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # instead of the Stripe portal for store-sourced rows.
         safe["billing_provider"] = subscription_provider(sub)
         safe["manage_through"] = manage_through_for(sub)
-        return {"barn_id": barn["id"], "subscription": safe}
+        return {"barn_id": barn["id"], "subscription": safe, **extra}
 
     # ------------------------------------------------------------------
     # Webhook — 15.A scope: ONLY checkout.session.completed handled.

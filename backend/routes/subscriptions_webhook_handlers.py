@@ -27,7 +27,7 @@ from fastapi import HTTPException
 
 from core import billing_workspace
 from core import subscription_payment_ledger as ledger
-from core.dunning import record_billing_barn, sync_dunning_state
+from core.dunning import _as_dict, record_billing_barn, sync_dunning_state
 from core.entitlements import normalize_plan_code, plan_by_code
 from core.stripe_client import stripe_client
 from core.subscription_records import sync_account_subscription_by_id, sync_account_subscription_records
@@ -728,6 +728,17 @@ async def _h_checkout_session_completed(db, event):
     if metadata.get("dunning_fee_for") and (session.get("mode") or "") == "payment":
         # #960: a Checkout carrying only the reinstatement fee, for a barn with a live plan.
         from core.dunning import record_fee_checkout_completed
+        pi_id = _ref_id(session.get("payment_intent"))
+        if pi_id:
+            # Ties a later refund or chargeback of this payment to its barn: it has no invoice to go by.
+            await db.payments.update_one(
+                {"stripe_payment_intent_id": pi_id},
+                {"$set": {"barn_id": barn_id, "dunning_fee_for": metadata["dunning_fee_for"],
+                          "amount_cents": session.get("amount_total") or 0, "currency": session.get("currency"),
+                          "status": "succeeded", "updated_at": _now_iso()},
+                 "$setOnInsert": {"id": pi_id, "stripe_payment_intent_id": pi_id, "created_at": _now_iso()}},
+                upsert=True,
+            )
         await record_fee_checkout_completed(db, metadata["dunning_fee_for"])
         return barn_id, ("dunning_fee_checkout_completed", metadata["dunning_fee_for"])
     if not stripe_subscription_id and (session.get("mode") or "") == "payment":
@@ -1377,6 +1388,25 @@ async def _subscription_account_for_payment(db, payment_intent_id: Optional[str]
     return None
 
 
+async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optional[dict]) -> Tuple[Optional[str], Optional[str]]:
+    """The (barn, ended subscription) a fee-only Checkout's payment belongs to, or (None, None) for any other
+    charge. #960: it has no invoice to tie it back. Our payment row says so, else a charge's own metadata, which
+    Stripe copies from the payment intent; a dispute has none of its own (``metadata`` None), so that is read
+    from the payment intent, and a charge from elsewhere that can't be read there is simply not ours."""
+    row = await db.payments.find_one({"stripe_payment_intent_id": pi_id}, {"_id": 0, "barn_id": 1, "dunning_fee_for": 1}) if pi_id else None
+    if row and row.get("dunning_fee_for"):
+        return row.get("barn_id"), row["dunning_fee_for"]
+    if metadata is None and pi_id:
+        try:
+            metadata = _as_dict(_retrieve_stripe_payment_intent(pi_id)).get("metadata") or {}
+        except Exception as error:
+            logger.warning("a disputed payment could not be read (%s)", type(error).__name__)
+    metadata = metadata or {}
+    if metadata.get("dunning_fee_for") and metadata.get("barn_id"):
+        return metadata["barn_id"], metadata["dunning_fee_for"]
+    return None, None
+
+
 async def _h_invoice_payment_paid(db, event):
     """From basil onward a charge no longer names its invoice; this event is
     the link from a subscription invoice to the payment intent that paid it."""
@@ -1402,13 +1432,16 @@ async def _h_invoice_payment_paid(db, event):
 async def _h_charge_refunded(db, event):
     obj = (event.get("data") or {}).get("object") or {}
     pi_id = _ref_id(obj.get("payment_intent"))
-    barn_id = await _subscription_account_for_payment(db, pi_id, _ref_id(obj.get("invoice")))
+    barn_id, fee_for = await _subscription_account_for_payment(db, pi_id, _ref_id(obj.get("invoice"))), None
+    if not barn_id:
+        barn_id, fee_for = await _reinstatement_fee_payment(db, pi_id, obj.get("metadata") or {})
     if not barn_id:
         raise _NotSubscriptionEvent("refund of a charge that did not pay a subscription")
     refunded = obj.get("amount_refunded") or 0
     await ledger.record(db, key=f"stripe:refund:{obj.get('id')}:{refunded}", account_id=barn_id,
                         source=ledger.SOURCE_STRIPE, kind=ledger.KIND_REFUNDED, at=_ts_to_iso(event.get("created")),
-                        amount_cents=refunded, refs={"stripe_charge_id": obj.get("id"), "stripe_payment_intent_id": pi_id})
+                        amount_cents=refunded, refs={"stripe_charge_id": obj.get("id"), "stripe_payment_intent_id": pi_id,
+                                                     **({"dunning_fee_for": fee_for} if fee_for else {})})
     if pi_id:
         # Stripe's running total in its own field: refunded_amount_cents is the
         # admin refund path's $inc-guarded total (admin_billing_actions.py).
@@ -1420,7 +1453,9 @@ async def _h_charge_refunded(db, event):
 async def _h_charge_dispute(db, event):
     obj = (event.get("data") or {}).get("object") or {}
     pi_id = _ref_id(obj.get("payment_intent"))
-    barn_id = await _subscription_account_for_payment(db, pi_id, None)
+    barn_id, fee_for = await _subscription_account_for_payment(db, pi_id, None), None
+    if not barn_id:
+        barn_id, fee_for = await _reinstatement_fee_payment(db, pi_id, None)
     if not barn_id:
         # FF-34-R005: a chargeback on an invoice, package or provider payment is Finance's case,
         # matched to our own recorded payment (core/chargeback_intake.py); off, acknowledged as before.
@@ -1433,7 +1468,8 @@ async def _h_charge_dispute(db, event):
     await ledger.record(db, key=f"stripe:dispute:{obj.get('id')}:{'closed' if closed else 'created'}", account_id=barn_id,
                         source=ledger.SOURCE_STRIPE, kind=kind, at=_ts_to_iso(event.get("created")),
                         amount_cents=obj.get("amount"),
-                        refs={"stripe_dispute_id": obj.get("id"), "status": obj.get("status"), "reason": obj.get("reason")})
+                        refs={"stripe_dispute_id": obj.get("id"), "status": obj.get("status"), "reason": obj.get("reason"),
+                              **({"dunning_fee_for": fee_for} if fee_for else {})})
     if pi_id:
         await db.payments.update_one({"stripe_payment_intent_id": pi_id},
                                      {"$set": {"stripe_dispute_status": obj.get("status"), "stripe_disputed_at": _now_iso()}})

@@ -13,6 +13,7 @@
 // Writes:
 //   POST /api/subscriptions/checkout         (change plan / resume)
 //   POST /api/subscriptions/customer-portal  (manage card / cancel)
+//   POST /api/subscriptions/reinstatement-fee/checkout  (the fee alone, no plan)
 //
 // FD-2026-09-11-03: inside the Capacitor shell the same page sells through
 // store billing (native/storeBilling.js: RevenueCat paywall, restore,
@@ -44,6 +45,7 @@ import {
   openStoreCustomerCenter, waitForStoreSubscription,
 } from "../native/storeBilling";
 import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
+import SubscriptionDebtCard from "../components/SubscriptionDebtCard";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
@@ -215,6 +217,22 @@ function SubscriptionBillingWorkspace() {
     launchStorePurchase(storeTierParam);
   }, [loading, storeTierParam, nativeShell, launchStorePurchase, setParams]);
 
+  const payReinstatementFee = useCallback(async () => {
+    const current = capture();
+    if (nativeShell || !current()) return;
+    setBusyAction("reinstatement-fee");
+    try {
+      const { data } = await api.post("/subscriptions/reinstatement-fee/checkout", {
+        origin_url: window.location.origin,
+      }, requestConfig);
+      if (current()) window.location.assign(data.url);
+    } catch (e) {
+      if (!current()) return;
+      toast.error(e?.response?.data?.detail || "Could not start checkout.");
+      setBusyAction("");
+    }
+  }, [nativeShell, capture, requestConfig]);
+
   const launchCheckout = useCallback(async (tier, cycle) => {
     const current = capture();
     if (!current()) return;
@@ -285,6 +303,9 @@ function SubscriptionBillingWorkspace() {
   );
   const status = sub?.status || (usage?.plan_tier_code === "free" ? "free" : null);
   const isResumable = sub && RESUMABLE_STATUSES.has(sub.status);
+  // #960: a barn that keeps its plan settles the old debt first; no plan button can stand in for that.
+  const debt = me?.debt || null;
+  const settleFirst = !nativeShell && Boolean(debt?.fee_only);
   const isTrialing = sub?.status === "trialing";
   const trialDays = isTrialing ? daysUntil(sub?.trial_end) : null;
 
@@ -321,6 +342,14 @@ function SubscriptionBillingWorkspace() {
       )}
 
       <BusinessReadinessPanel title="Plan and billing status" testid="subscription-business-readiness" />
+
+      <SubscriptionDebtCard
+        debt={debt}
+        nativeShell={nativeShell}
+        busy={busyAction === "reinstatement-fee"}
+        returnedFromPayment={params.get("reinstatement") === "paid"}
+        onPayFee={payReinstatementFee}
+      />
 
       {/* RESUME CTA — primary placement when the subscription is canceled,
           past_due, unpaid, or incomplete_expired. Soft-warn, not blocking. */}
@@ -373,7 +402,7 @@ function SubscriptionBillingWorkspace() {
                       <button
                         key={c}
                         onClick={() => launchCheckout(planTier, c)}
-                        disabled={busyAction.startsWith("checkout:") || !ok}
+                        disabled={busyAction.startsWith("checkout:") || !ok || settleFirst}
                         data-testid={`subscription-resume-${planTier}-${c}`}
                         className={
                           i === 0
@@ -622,6 +651,7 @@ function SubscriptionBillingWorkspace() {
               currentCycle={sub?.billing_cycle}
               onCheckout={launchCheckout}
               busyAction={busyAction}
+              settleFirst={settleFirst}
             />
           ))}
       </div>
@@ -698,7 +728,7 @@ function UsageMeter({ label, used, limit, testid }) {
   );
 }
 
-function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyAction, storeMode = false }) {
+function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyAction, storeMode = false, settleFirst = false }) {
   // Phase 15.C — auto-snap the toggle to whichever cycle is actually
   // checkoutable so the user never lands on a disabled CTA by default. Falls
   // back to "monthly" for contact-sales plans (where the toggle is hidden).
@@ -729,6 +759,8 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
 
   const ctaCopy = contactSales
     ? "Contact sales"
+    : settleFirst
+    ? "Settle your balance first"
     : storeMode
     ? (isCurrent ? "Current plan" : busy ? "Opening…" : `Choose ${plan.name || plan.tier_code}`)
     : noCyclesAvailable
@@ -743,7 +775,9 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
     ? "Opening…"
     : `Switch to ${plan.name || plan.tier_code}`;
 
-  const ctaDisabled = storeMode ? (busy || isCurrent) : (busy || isCurrentCycle || (!contactSales && !checkoutable));
+  const ctaDisabled = storeMode
+    ? (busy || isCurrent)
+    : (busy || isCurrentCycle || (!contactSales && (settleFirst || !checkoutable)));
 
   return (
     <Card

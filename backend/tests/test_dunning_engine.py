@@ -111,6 +111,9 @@ class _Collection:
     def find(self, query=None, projection=None):
         return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
 
+    async def count_documents(self, query=None):
+        return sum(1 for row in self.rows if _matches(row, query or {}))
+
     async def insert_one(self, doc):
         self.rows.append(dict(doc))
 

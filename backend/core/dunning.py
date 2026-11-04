@@ -403,7 +403,7 @@ async def claim_checkout_fee(db, barn_id: Optional[str], *, client) -> Optional[
         if (sub.get("dunning_fee_invoice_item_id") or sub.get("dunning_fee_checkout_session_id")) \
                 and await _bills_barn(db, sub):
             try:
-                return await _claim_fee(db, sub, client)
+                claim = await _claim_fee(db, sub, client)
             except CheckoutFeeUnavailable:
                 raise
             except Exception as error:
@@ -411,6 +411,8 @@ async def claim_checkout_fee(db, barn_id: Optional[str], *, client) -> Optional[
                 logger.warning("dunning: the fee of subscription %s could not be moved (%s)",
                                sub["stripe_subscription_id"], type(error).__name__)
                 raise CheckoutFeeUnavailable(sub["stripe_subscription_id"]) from error
+            if claim:
+                return claim
     return None
 
 
@@ -435,6 +437,10 @@ async def _claim_fee(db, sub: Dict[str, Any], client, *, recovered: bool = False
         if session.get("status") == "complete":
             charged = await asyncio.to_thread(_checkout_fee_charged, client, previous)
             if charged >= owed:
+                # Stripe says it is paid, so it is recorded here too: a webhook that is late or lost cannot
+                # leave a fee-only session (which has no subscription to look for) reading as unpaid.
+                await db.subscriptions.update_one({"stripe_subscription_id": subscription_id, "dunning_fee_paid_at": {"$in": [None]}},
+                                                  {"$set": {"dunning_fee_paid_at": datetime.now(timezone.utc).isoformat()}})
                 if await _plan_not_yet_processed(db, session):
                     # Paid, but its plan's webhook has not landed: a checkout now would sell a second plan.
                     raise CheckoutFeeUnavailable(subscription_id)
@@ -501,21 +507,68 @@ async def _item_gone(client, item_id: str) -> Optional[bool]:
 
 
 async def _barn_has_live_plan(db, sub: Dict[str, Any]) -> bool:
-    """Whether the barn has a live Stripe plan of its own on the fee's customer, so a fee owed cannot come with
-    a new plan. A free, comp or store row, or a row on another customer, is none (#960 review)."""
-    customer_id = sub.get("stripe_customer_id")
-    if not sub.get("barn_id") or not customer_id:
+    """Whether the barn already has a live plan of its own, so a fee owed cannot come with a new one: a Stripe
+    plan on the fee's customer, or a store plan, which can't sit beside a Stripe plan at all (#960 round 10). A
+    free or comp row, or a Stripe row on another customer, is none (#960 review)."""
+    if not sub.get("barn_id"):
         return False
     rows = await db.subscriptions.find(
-        {"barn_id": sub["barn_id"], "stripe_customer_id": customer_id,
-         "status": {"$in": sorted(_RECOVERED_STATUSES | _DELINQUENT_STATUSES | {"unpaid"})}},
+        {"barn_id": sub["barn_id"], "status": {"$in": sorted(_RECOVERED_STATUSES | _DELINQUENT_STATUSES | {"unpaid"})}},
         {"_id": 0}).to_list(length=20)
     for row in rows:
         plan_id = row.get("stripe_subscription_id")
-        if (isinstance(plan_id, str) and plan_id and plan_id != sub["stripe_subscription_id"]
-                and not is_store_managed(row) and await _bills_barn(db, row)):
+        stripe_plan = (isinstance(plan_id, str) and plan_id and plan_id != sub["stripe_subscription_id"]
+                       and row.get("stripe_customer_id") == sub.get("stripe_customer_id"))
+        if (is_store_managed(row) or stripe_plan) and await _bills_barn(db, row):
             return True
     return False
+
+
+async def _fee_left(row: Dict[str, Any]) -> int:
+    """What is left of a row's fee, so what the page shows is what a Checkout will charge: a completed session
+    has taken its part, webhook or not. If Stripe can't say, the amount on record stands: the claim, not this,
+    decides what is charged."""
+    owed = _fee_owed(row)
+    session_id = row.get("dunning_fee_checkout_session_id")
+    if not session_id or session_id.startswith(_FEE_CLAIMING):
+        return owed
+    try:
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        return max(owed - await asyncio.to_thread(_checkout_fee_charged, client, session_id), 0)
+    except Exception as error:
+        logger.warning("dunning: the fee session of subscription %s could not be read (%s)",
+                       row.get("stripe_subscription_id"), type(error).__name__)
+        return owed
+
+
+async def barn_debt(db, barn_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """What the barn still owes on its own ended plans, for the billing page and the checkout refusal; None when
+    nothing is ended owing. Balances come from our invoice rows, and Stripe is read only for a fee already on a
+    session. ``live_plan`` says the barn pays this without buying a plan. The claim stays the authority on the
+    fee: this can show a fee that a claim then finds billed elsewhere."""
+    if not barn_id:
+        return None
+    rows = await db.subscriptions.find({"barn_id": barn_id, "dunning_ended_owing": True}, {"_id": 0}).to_list(length=20)
+    rows = [row for row in rows if await _bills_barn(db, row)]
+    if not rows:
+        return None
+    invoices = await db.subscription_invoices.find(
+        {"subscription_id": {"$in": sorted(row["stripe_subscription_id"] for row in rows)},
+         "status": {"$in": sorted(_OWED_INVOICE_STATUSES)}},
+        {"_id": 0, "amount_cents": 1, "hosted_invoice_url": 1}).to_list(length=50)
+    return {"fee_cents": sum([await _fee_left(row) for row in rows if not row.get("dunning_fee_paid_at")
+                              and (row.get("dunning_fee_invoice_item_id") or row.get("dunning_fee_checkout_session_id"))]),
+            "balance_cents": sum(invoice.get("amount_cents") or 0 for invoice in invoices),
+            "invoice_urls": [invoice["hosted_invoice_url"] for invoice in invoices if invoice.get("hosted_invoice_url")],
+            "live_plan": any([await _barn_has_live_plan(db, row) for row in rows])}
+
+
+def debt_refusal(debt: Dict[str, Any]) -> str:
+    """Why a barn with a debt and a live plan can't buy another: what is still owed, in dollars."""
+    owed = (debt.get("fee_cents") or 0) + (debt.get("balance_cents") or 0)
+    if not owed:
+        return "We're finishing the billing on your previous subscription. Please try again in a few minutes."
+    return f"Your previous subscription still owes ${owed / 100:,.2f}. Pay it on this page before changing your plan."
 
 
 async def _plan_not_yet_processed(db, session: Dict[str, Any]) -> bool:
@@ -579,10 +632,15 @@ async def _recover_abandoned_claim(db, sub: Dict[str, Any], client) -> Dict[str,
                 raise CheckoutFeeUnavailable(subscription_id) from error
             gone = True
         if gone:
-            made = await asyncio.to_thread(_restore_fee_item, client, sub.get("stripe_customer_id"),
-                                           sub.get("dunning_fee_claim_owed") or _fee_owed(sub),
-                                           sub.get("currency") or "usd", token)
-            restored["dunning_fee_invoice_item_id"] = made["id"]
+            made = await _restore_and_record(db, client, subscription_id, token, restored,
+                                             customer=sub.get("stripe_customer_id"),
+                                             amount=sub.get("dunning_fee_claim_owed") or _fee_owed(sub),
+                                             currency=sub.get("currency") or "usd")
+            if not made:
+                raise CheckoutFeeUnavailable(subscription_id)  # another checkout recovered it first
+            restored["dunning_fee_invoice_item_id"] = made
+            logger.warning("dunning: abandoned fee claim on subscription %s recovered", subscription_id)
+            return {**sub, **restored}
     recovered = await db.subscriptions.update_one(
         {"stripe_subscription_id": subscription_id, "dunning_fee_checkout_session_id": token}, {"$set": restored})
     if recovered.matched_count != 1:
@@ -591,34 +649,68 @@ async def _recover_abandoned_claim(db, sub: Dict[str, Any], client) -> Dict[str,
     return {**sub, **restored}
 
 
-def _pending_item_for(client, customer_id: Optional[str], token: str) -> Optional[Dict[str, Any]]:
-    page = _as_dict(client.v1.invoice_items.list(params={"customer": customer_id, "pending": True, "limit": 100}))
-    for item in page.get("data") or []:
+def _claim_item_for(client, customer_id: Optional[str], token: str) -> Optional[Dict[str, Any]]:
+    """The item this claim restored, whether still pending or already billed, so it is never made twice."""
+    page = client.v1.invoice_items.list(params={"customer": customer_id, "limit": 100})
+    for item in page.auto_paging_iter():
         item = _as_dict(item)
         if (item.get("metadata") or {}).get("dunning_fee_claim") == token:
             return item
     return None
 
 
+def _replayed_failure(error: Exception) -> bool:
+    """Stripe answered with a failure it saved under this key, not a failure of this call."""
+    headers = getattr(error, "headers", None) or {}
+    return any(name.lower() == "idempotent-replayed" and str(value).lower() == "true" for name, value in headers.items())
+
+
 def _restore_fee_item(client, customer_id: Optional[str], amount: int, currency: str, token: str) -> Dict[str, Any]:
     """Puts the claim's fee back as a pending item, once. The token in the item's metadata finds one already
     made however long ago (Stripe replays an idempotency key for 24 hours only, and recovery waits for a later
-    checkout); the key covers a race. A failure is read back the same way, and a key that replays a saved
-    failure is left behind for a fresh one, so it cannot block the barn."""
-    made = _pending_item_for(client, customer_id, token)
+    checkout), even one a renewal has since billed; the key covers a race. A failure is read back the same
+    way. Only a key replaying a saved failure is left behind for a fresh one, so it cannot block the barn:
+    ``idempotency_key_in_use`` or a lost connection may mean the first request is still landing, so they are
+    left for a later recovery."""
+    made = _claim_item_for(client, customer_id, token)
     if made:
         return made
     params = {"customer": customer_id, "amount": amount, "currency": currency, "description": FEE_DESCRIPTION,
               "metadata": {"dunning_fee_claim": token}}
     try:
         return _as_dict(client.v1.invoice_items.create(params=params, options={"idempotency_key": f"{token}:restore"}))
-    except Exception:
-        made = _pending_item_for(client, customer_id, token)
+    except Exception as error:
+        made = _claim_item_for(client, customer_id, token)
         if made:
             return made
+        if not _replayed_failure(error):
+            raise
         from uuid import uuid4
         return _as_dict(client.v1.invoice_items.create(
             params=params, options={"idempotency_key": f"{token}:restore:{uuid4().hex}"}))
+
+
+async def _restore_and_record(db, client, subscription_id: str, token: str, fields: Dict[str, Any], *,
+                              customer: Optional[str], amount: int, currency: str) -> Optional[str]:
+    """Restores the fee item and records it with ``fields`` in one write, only if the claim still holds the row.
+    Returns the item's id, or None when another request got there first. The loser then deletes an item only
+    if it is its own: racing on one key both hold the same item, and the winner's row must not end up naming
+    a deleted one, which would read as forgiven."""
+    made = await asyncio.to_thread(_restore_fee_item, client, customer, amount, currency, token)
+    recorded = await db.subscriptions.update_one(
+        {"stripe_subscription_id": subscription_id, "dunning_fee_checkout_session_id": token},
+        {"$set": {**fields, "dunning_fee_invoice_item_id": made["id"]}})
+    if recorded.matched_count == 1:
+        return made["id"]
+    row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id},
+                                          {"_id": 0, "dunning_fee_invoice_item_id": 1}) or {}
+    if row.get("dunning_fee_invoice_item_id") != made["id"] and not made.get("invoice"):
+        try:
+            await asyncio.to_thread(client.v1.invoice_items.delete, made["id"])
+        except Exception as error:
+            logger.warning("dunning: a surplus fee item on subscription %s could not be deleted (%s)",
+                           subscription_id, type(error).__name__)
+    return None
 
 
 def _claim_sessions(client, customer_id: Optional[str], token: str) -> list:
@@ -650,11 +742,11 @@ async def release_checkout_fee(db, claim: Dict[str, Any], *, client) -> None:
     putting it back fails, the claim is left as it is and recovered once it is abandoned."""
     try:
         if claim.get("deleted_item"):
-            item = await asyncio.to_thread(_restore_fee_item, client, claim["customer"], claim["owed"],
-                                           claim["currency"], claim["token"])
-            await db.subscriptions.update_one({"stripe_subscription_id": claim["subscription_id"]},
-                                              {"$set": {"dunning_fee_invoice_item_id": item["id"]}})
-        await _release(db, claim)
+            await _restore_and_record(db, client, claim["subscription_id"], claim["token"],
+                                      {"dunning_fee_checkout_session_id": claim["previous"]},
+                                      customer=claim["customer"], amount=claim["owed"], currency=claim["currency"])
+        else:
+            await _release(db, claim)
     except Exception as error:
         logger.warning("dunning: the fee claim on subscription %s could not be released (%s); recovered once "
                        "abandoned", claim["subscription_id"], type(error).__name__)
@@ -755,17 +847,25 @@ async def settle_if_paid(db, subscription_id: str, *, now: Optional[datetime] = 
     now_iso = (now or datetime.now(timezone.utc)).isoformat()
     await db.subscriptions.update_one({"stripe_subscription_id": subscription_id},
                                       {"$set": {"dunning_checked_at": now_iso}})
-    if settled:
-        await _settle(db, sub, now_iso)
-    return settled
+    return settled and await _settle(db, sub, now_iso)
 
 
-async def _settle(db, sub: Dict[str, Any], now_iso: str) -> None:
+async def _settle(db, sub: Dict[str, Any], now_iso: str) -> bool:
+    """Ends the debt only if the row still reads as it did when the debt was judged, and lifts the barn only
+    then. A claim landing while Stripe was read deletes the item and sets the marker, and that deleted item
+    would otherwise read as forgiven (#960 round 10)."""
     subscription_id = sub["stripe_subscription_id"]
-    await db.subscriptions.update_one({"stripe_subscription_id": subscription_id}, {"$set": {
-        "dunning_stage": STAGE_NONE, "dunning_started_at": None, "dunning_read_only": False,
-        "dunning_restored_at": now_iso, "dunning_ended_owing": False, "dunning_settled_at": now_iso}})
+    settled = await db.subscriptions.update_one(
+        {"stripe_subscription_id": subscription_id,
+         "dunning_ended_owing": True if sub.get("dunning_ended_owing") else {"$in": [None, False]},
+         "dunning_fee_checkout_session_id": sub.get("dunning_fee_checkout_session_id") or {"$in": [None]},
+         "dunning_fee_invoice_item_id": sub.get("dunning_fee_invoice_item_id") or {"$in": [None]}},
+        {"$set": {"dunning_stage": STAGE_NONE, "dunning_started_at": None, "dunning_read_only": False,
+                  "dunning_restored_at": now_iso, "dunning_ended_owing": False, "dunning_settled_at": now_iso}})
+    if settled.matched_count != 1:
+        return False
     await _relift_barn(db, sub.get("barn_id"), settled=sub, settled_id=subscription_id)
+    return True
 
 
 async def _relift_barn(db, barn_id: Optional[str], *, settled: Dict[str, Any], settled_id: str) -> None:

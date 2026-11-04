@@ -1,0 +1,96 @@
+// What a plan that ended still owes (#960): the reinstatement fee and any unpaid
+// invoices, from /subscriptions/me's `debt`. A button here says exactly what it
+// charges. Inside the native shell this is one line of text: no link, no price.
+import React from "react";
+import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink } from "lucide-react";
+
+import { NATIVE_BALANCE_NOTE } from "../lib/nativeShell";
+import { formatCents } from "../lib/subscriptionBilling";
+import { Card } from "./Primitives";
+
+export default function SubscriptionDebtCard({ debt, nativeShell, busy, returnedFromPayment, onPayFee }) {
+  if (nativeShell) {
+    if (!debt) return null;
+    return (
+      <Card hover={false} className="mb-6" data-testid="subscription-debt-card">
+        <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-native-note">
+          {NATIVE_BALANCE_NOTE}
+        </p>
+      </Card>
+    );
+  }
+  if (!debt) {
+    if (!returnedFromPayment) return null;
+    return (
+      <Card hover={false} className="mb-6" data-testid="subscription-debt-card">
+        <p className="text-[13.5px] text-equine-ink inline-flex items-center gap-2" data-testid="subscription-debt-settled">
+          <CheckCircle2 className="w-4 h-4 text-equine-sage" /> Your reinstatement fee is paid. Nothing more is owed.
+        </p>
+      </Card>
+    );
+  }
+  const fee = debt.fee_cents || 0;
+  const balance = debt.balance_cents || 0;
+  const urls = debt.invoice_urls || [];
+  return (
+    <Card hover={false} className="mb-6 border-equine-clay/40 bg-equine-clay/8" data-testid="subscription-debt-card">
+      <div className="flex items-start gap-4 flex-wrap">
+        <div className="rounded-full bg-equine-clay/15 p-2 border border-equine-clay/30">
+          <AlertTriangle className="w-4 h-4 text-equine-clay" />
+        </div>
+        <div className="flex-1 min-w-[220px] space-y-2">
+          <div className="font-display text-xl text-equine-ink">Balance on your previous subscription</div>
+          {returnedFromPayment && !fee && (
+            <p className="text-[13.5px] text-equine-ink leading-relaxed" data-testid="subscription-debt-fee-paid">
+              Your reinstatement fee is paid.
+            </p>
+          )}
+          {fee > 0 && debt.fee_only && (
+            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee">
+              A {formatCents(fee)} reinstatement fee is owed. Paying it doesn&apos;t change your plan.
+            </p>
+          )}
+          {fee > 0 && !debt.fee_only && (
+            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee-on-plan">
+              A {formatCents(fee)} reinstatement fee is added when you choose a plan below.
+            </p>
+          )}
+          {balance > 0 && (
+            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-balance">
+              {formatCents(balance)} in unpaid invoices is still owed.
+            </p>
+          )}
+          {!fee && !balance && (
+            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-finishing">
+              We&apos;re finishing the billing on your previous subscription. This can take up to an hour.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2 pt-1">
+            {fee > 0 && debt.fee_only && (
+              <button
+                onClick={onPayFee}
+                disabled={busy}
+                data-testid="subscription-pay-fee-btn"
+                className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+              >
+                {busy ? "Opening…" : `Pay the ${formatCents(fee)} reinstatement fee`} <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {urls.map((url, i) => (
+              <a
+                key={url}
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid={`subscription-pay-invoice-${i}`}
+                className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 transition-colors inline-flex items-center gap-1.5"
+              >
+                {urls.length > 1 ? `Pay invoice ${i + 1}` : "Pay invoice"} <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            ))}
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+}

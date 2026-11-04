@@ -31,6 +31,10 @@ export const nativePlatform = () => {
 // no mention of web pricing.
 export const NATIVE_BILLING_NOTE = "This subscription is managed outside the app.";
 
+// A balance left on a plan that ended: text only inside the shell, with no link,
+// price or way to pay here.
+export const NATIVE_BALANCE_NOTE = "Your account has a balance to settle. It is settled from your web account.";
+
 // Copy shown where a purchase would go but store billing is not available in
 // this build (no SDK key, or the tier is not sold in the stores).
 export const STORE_BILLING_UNAVAILABLE_NOTE = "In-app subscriptions are not available in this build.";
