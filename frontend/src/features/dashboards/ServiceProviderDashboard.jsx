@@ -7,6 +7,7 @@ import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../compon
 import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
+import ProviderCredentialsCard from "./ProviderCredentialsCard";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import {useInputRecovery} from "../../context/InputRecoveryContext";
 import {useAuth} from "../../context/AuthContext";
@@ -181,6 +182,7 @@ function ProviderWorkspace() {
 
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
           <HorseCertificatesCard horses={data.shared_horses || []} />
+          <ProviderCredentialsCard />
           <ProviderClientsCard state={clientInvitesState} />
           <ProviderCareRemindersCard state={careRemindersState} horses={data.shared_horses || []} />
           <Card hover={false} className="mb-10" data-testid="provider-recurring-invoices-pointer" data-recurring-invoices-state={recurringInvoicesState}>
