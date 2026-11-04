@@ -1783,11 +1783,21 @@ async def _normalize_training_plan_identity_data(
         normalized["horse_name"] = horse.get("name") or horse["id"]
 
     trainer_user_id = normalized.get("trainer_user_id")
-    if (user.get("role") or "").strip().lower() == "trainer":
+    from core.training_plan_notes import MANAGEMENT_ROLES
+    role = (user.get("role") or "").strip().lower()
+    manages = role in MANAGEMENT_ROLES  # anyone else with training:write holds it by delegation
+    holder = (previous or {}).get("trainer_user_id")
+    # A plan another trainer holds isn't taken by naming yourself or clearing them: may_set would then read the new name as
+    # its only trainer, and the holder's private notes could reach owners. Moving a plan is management's.
+    if role == "trainer":
         if trainer_user_id and trainer_user_id != user.get("id"):
             raise HTTPException(403, "Trainer can only assign their own trainer id")
+        if holder not in (None, "", user.get("id")):
+            raise HTTPException(403, "This plan belongs to another trainer. Barn management can move it.")
         trainer_user_id = user.get("id")
         normalized["trainer_user_id"] = trainer_user_id
+    elif not manages and previous is not None and (trainer_user_id or None) != (holder or None):
+        raise HTTPException(403, "Barn management can move this plan.")
     if trainer_user_id:
         trainer = await _trainer_user_lookup(db, user, trainer_user_id)
         if trainer:
@@ -1801,6 +1811,19 @@ async def _normalize_training_plan_identity_data(
                 normalized["trainer_name"] = previous["trainer_name"]
         else:
             raise HTTPException(422, "Unknown trainer for training plan")
+    else:
+        # A name with no id behind it isn't typed in, and one whose trainer was cleared goes with them. Only a plan that
+        # never had an id keeps the name it was written with.
+        normalized.pop("trainer_name", None)
+        if previous is not None and not previous.get("trainer_user_id") and previous.get("trainer_name"):
+            normalized["trainer_name"] = previous["trainer_name"]
+
+    # The legacy trainer id decides who a plan's trainer is, so a request can't write one. It stays until management
+    # names a verified trainer, which replaces it; a trainer stamping their own id leaves the legacy trainer in place.
+    normalized.pop("trainer_id", None)
+    replaced = manages and trainer_user_id and trainer_user_id != holder
+    if previous is not None and previous.get("trainer_id") and not replaced:
+        normalized["trainer_id"] = previous["trainer_id"]
 
     return normalized
 

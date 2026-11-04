@@ -239,7 +239,7 @@ const AnalyticsRouteTracker = () => {
 
 const permit = (element, roles) => <RoleProtected roles={roles}>{element}</RoleProtected>;
 // FF-12 arrivals: the server decides each person's projection.
-const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner"];
+const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner", "parent"];
 // FF-10 group provider visits: management organises; the owner side signs its own horses up. The server decides.
 const GROUP_VISIT_OWNER_ROLES = [...GROUP_VISIT_OWNER_SIDE_ROLES, ...GROUP_VISIT_MANAGEMENT_ROLES];
 // FF-17 training events: staff manage; owners and guardians see their own riders' entries.

@@ -4,8 +4,7 @@
   before only user ids written on the horse itself counted.
 - A minor owner (or unknown-age rider) reads the horse's access but does not grant, revoke, set the listing or
   approve; management and the assigned trainer keep their own authority.
-- A minor owner's guardian acts only through a link that stands and grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, and not at
-  all while that scope is unnamed (as GUARDIAN_VISIT_REQUEST_SCOPE).
+- A minor owner's guardian acts through a link that stands and grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE`` (founder C104).
 """
 from __future__ import annotations
 
@@ -112,18 +111,6 @@ def test_a_minor_owner_does_not_grant_a_lease():
     assert fd08t._client(db, KID).get("/api/horses/h-bella/leasee-grants").status_code == 200
 
 
-def test_while_the_scope_is_unnamed_a_guardian_with_a_fully_standing_link_neither_grants_nor_revokes():
-    # Shipped closed: lead, 2 Nov 2026, pending founder C20.
-    assert lg.GUARDIAN_GRANT_AUTHORITY_SCOPE is None
-    db = fd27._db()
-    _minor_owned(db)  # active, barn-proven, unrestricted, and it carries the scope a named constant would ask for
-    gid = fd27._grant(db, fd27.MANAGER, category="provider", user_id="vet-1").json()["grant"]["id"]
-    dad = fd27._client(db, DAD)
-    assert fd27._grant(db, DAD, category="provider", user_id="farrier-1").status_code == 403
-    assert dad.post(f"/api/horses/h-bella/ledger-access/{gid}/revoke", json={"reason": "As guardian"}).status_code == 403
-    assert fd08t._grant(_lease_world(), DAD, user_id="lessee-1").status_code == 403
-
-
 def _lease_world():
     db = fd08t._db()
     _minor_owned(db)
@@ -149,8 +136,9 @@ def test_management_and_the_assigned_trainer_keep_their_authority_on_a_minor_own
         assert out.status_code == 200, (who["id"], out.text)
 
 
-def test_a_guardian_acts_once_the_scope_is_named_through_a_link_that_stands(monkeypatch):
-    monkeypatch.setattr(lg, "GUARDIAN_GRANT_AUTHORITY_SCOPE", SCOPE)
+def test_a_guardian_acts_through_a_link_that_stands():
+    """Founder C104: "Yes, guardian may authorize access and withdrawal access"."""
+    assert lg.GUARDIAN_GRANT_AUTHORITY_SCOPE == SCOPE
     db = fd27._db()
     _minor_owned(db)
     made = fd27._grant(db, DAD, category="provider", user_id="vet-1")
@@ -158,8 +146,7 @@ def test_a_guardian_acts_once_the_scope_is_named_through_a_link_that_stands(monk
     assert fd27._client(db, DAD).get("/api/horses/h-bella/ledger-access").json()["owner_controls"] is True
 
 
-def test_a_guardian_whose_link_is_disputed_or_lacks_the_scope_does_not_act(monkeypatch):
-    monkeypatch.setattr(lg, "GUARDIAN_GRANT_AUTHORITY_SCOPE", SCOPE)
+def test_a_guardian_whose_link_is_disputed_or_lacks_the_scope_does_not_act():
     for change in ({"disputed": True}, {"authority_scopes": ["COMMUNICATION"]}):
         db = fd27._db()
         _minor_owned(db, **change)
@@ -170,7 +157,7 @@ def test_a_guardian_whose_link_is_disputed_or_lacks_the_scope_does_not_act(monke
 
 def test_a_guardian_who_manages_another_barn_reads_but_never_acts_through_that_role():
     db = fd27._db()
-    _minor_owned(db)
+    _minor_owned(db, authority_scopes=["COMMUNICATION"])   # the role alone: the link gives nothing to act with
     gid = fd27._grant(db, fd27.MANAGER, category="provider", user_id="vet-1").json()["grant"]["id"]
     elsewhere = {**DAD, "role": "barn_manager", "barn_id": "barn-9"}
     next(u for u in db.users.rows if u["id"] == "dad-1").update(elsewhere)
@@ -311,10 +298,10 @@ def test_only_who_acts_or_a_grantor_role_here_previews_a_grant(monkeypatch):
     assert fd27._client(db, fd27.MANAGER).get(preview).status_code == 200        # a grantor role here
 
 
-def test_a_guardian_does_not_preview_a_grant_here_or_elsewhere():
+def test_a_guardian_without_the_scope_does_not_preview_a_grant_here_or_elsewhere():
     for barn, role in (("barn-1", "parent"), ("barn-9", "barn_manager")):
         db = fd27._db()
-        _minor_owned(db)
+        _minor_owned(db, authority_scopes=["COMMUNICATION"])
         gid = fd27._grant(db, fd27.MANAGER, category="provider", user_id="vet-1").json()["grant"]["id"]
         dad = {**DAD, "role": role, "barn_id": barn}
         next(u for u in db.users.rows if u["id"] == "dad-1").update(dad)

@@ -6,8 +6,8 @@ stays held. On the founder's decision this is a new way to start a root in the o
 direction. It writes through ``compose_message`` with the same read-then-insert checks
 as a staff horse message, not the coordinated protocol that hold waits for.
 
-These rules are this route's. ``POST /messages`` with no horse is older and separate:
-it takes any current barn member by id, from any role.
+``POST /messages`` with no horse is older and separate. Someone who isn't barn staff
+only replies there (core.provider_messaging.may_write_back), so a conversation starts here.
 
 The horse's trainer, barn management and assigned care staff are offered, under the
 same resolver and gates a staff send runs. Other owners are not, and neither is anyone

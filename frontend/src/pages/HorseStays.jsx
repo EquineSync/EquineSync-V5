@@ -4,6 +4,7 @@ import { ArrowLeft } from "lucide-react";
 import { api, fmtDate } from "../lib/api";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
@@ -205,7 +206,7 @@ export function HorseStaysList() {
       </div>
       {state.loading ? <p className="text-equine-platinum/55">Loading…</p> : null}
       {state.error && !state.loading ? <p role="alert" className="text-equine-platinum/75">{state.error}</p> : null}
-      {horseId ? <OpenStayPanel horseId={horseId} userId={userId} role={user?.role}
+      {horseId ? <OpenStayPanel horseId={horseId} userId={userId} role={isMinorAccount(user) ? "" : user?.role}
         onOpened={(stay) => navigate(`${HOME}/${stay.id}`, { state: { from: `${location.pathname}${location.search}` } })} /> : null}
       {!state.loading && !state.error && !state.items.length ? (
         <p className="text-equine-platinum/65" data-testid="horse-stays-empty">Nothing here.</p>
@@ -529,7 +530,7 @@ const MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
 // plans departures. The server still decides for the particular horse.
 export function openableKinds(role) {
   if (MANAGEMENT_ROLES.includes(role)) return ["arrival", "departure"];
-  if (role === "horse_owner") return ["departure"];
+  if (role === "horse_owner" || role === "parent") return ["departure"];   // a guardian acts for a minor owner (founder C104)
   return [];
 }
 

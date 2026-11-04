@@ -29,7 +29,7 @@ PEOPLE_KEYS = {"grantee", "grantee_email", "grantee_user_id", "granted_by_user_i
 
 
 def _guardian_elsewhere(db):
-    r001._minor_owned(db)
+    r001._minor_owned(db, authority_scopes=["COMMUNICATION"])
     elsewhere = {**r001.DAD, "role": "barn_manager", "barn_id": "barn-9"}
     next(u for u in db.users.rows if u["id"] == "dad-1").update(elsewhere)
     return elsewhere
@@ -137,7 +137,7 @@ def test_the_access_list_gives_a_reader_who_does_not_act_no_listing_author_or_re
 
 def test_a_guardian_who_trains_the_horse_from_another_barn_gets_no_custodian_candidates():
     db = relt._world()
-    r001._minor_owned(db)
+    r001._minor_owned(db, authority_scopes=["COMMUNICATION"])
     trainer_elsewhere = {**r001.DAD, "role": "trainer", "barn_id": "barn-9"}
     next(u for u in db.users.rows if u["id"] == "dad-1").update(trainer_elsewhere)
     next(h for h in db.horses.rows if h["id"] == "h-bella")["trainer_id"] = "dad-1"

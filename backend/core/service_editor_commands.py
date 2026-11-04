@@ -96,10 +96,13 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
 
 def register_owner(router,db,get_current_user,create_callback,receipt_callback):
     def data(body,request_id):
-        return {'request_type':'appointment_request' if body.type in {'lesson','hauling','show_prep'} else 'care_follow_up','message':'Service type: '+body.type.replace('_',' ')+ ('\nDetails: '+body.details.strip() if body.details.strip() else ''),'preferred_contact':'app','request_id':request_id}
+        return {'request_type':'appointment_request' if body.type in {'lesson','hauling','show_prep'} else 'care_follow_up','message':'Service type: '+body.type.replace('_',' ')+ ('\nDetails: '+body.details.strip() if body.details.strip() else ''),'preferred_contact':'app','request_id':request_id,**({'service_type':body.type} if body.type in {'lesson','hauling','show_prep'} else {})}
     async def preflight(body,user,context,base):
         await verify_source(db,user,base);await authorize_horse(db,user,body.horse_id)
         if user.get('role') not in {'horse_owner','parent'} or body.type not in {'extra_ride','grooming','body_clip','hand_walk','lesson','hauling','show_prep'}:raise HTTPException(422,'Use an authorized owner care request type')
+        if body.type=='lesson':
+            from core import lesson_booking_requests
+            await lesson_booking_requests.refuse_a_minor(db,user)
     async def execute(body,request,user,context,base,request_id):
         await preflight(body,user,context,base)
         result=await create_callback(body.horse_id,data(body,request_id),user)
