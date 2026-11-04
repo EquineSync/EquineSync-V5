@@ -1221,7 +1221,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await _load_horse_or_404(horse_id, user)
         role = (user.get("role") or "").strip().lower()
         owner_view = role in {"horse_owner", "parent"} or _rider_owner(user, horse)
-        if owner_view and not _owner_of(user, horse) and not await is_active_lessee(db, user, horse):
+        from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+        if owner_view and not _owner_of(user, horse) and not await is_active_lessee(db, user, horse) \
+                and not await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True):
             raise HTTPException(404, "Horse not found")
         if not owner_view and not barn_scope.is_barn_staff(user):
             raise HTTPException(404, "Horse not found")  # audit finding 18: full rows are the staff's
@@ -2683,7 +2685,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"_id": 0},
         ).sort("name", 1).to_list(200)
         # owned: whose horse it is, as this list also holds a rider's and a lessee's horses (the rider's menu reads it).
-        return {"items": [{**_owner_safe_horse_projection(row), **({"owned": True} if fd08.is_owner_of(user, row) else {})}
+        # guarded: a ward's that a guardian opens from the Owner Portal, as the documents read it (founder C104).
+        wards = {row.get("id") for row in rows if row.get("id") in guarded and not is_removed_custodian(user, row)
+                 and await cii.guardian_of_minor_owner(db, user, row, row.get("barn_id") or "", known_only=True)}
+        return {"items": [{**_owner_safe_horse_projection(row), **({"guarded": True} if row.get("id") in wards else {}),
+                           **({"owned": True} if fd08.is_owner_of(user, row) else {})}
                           for row in rows]}
 
     async def _load_horse_for_owner_or_404(horse_id, user):

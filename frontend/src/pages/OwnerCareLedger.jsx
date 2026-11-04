@@ -179,8 +179,10 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const staffPreview = ["admin", "barn_manager"].includes(user?.role);
   const purpose = staffPreview ? null : requestedPurpose;
   const returnPurpose = purpose || ownerHorsePurpose(origin);
-  const backTo = staffPreview ? "/horses" : returnPurpose?.home || (origin === "care" ? "/my-horses/care" : "/my-horses");
-  const backLabel = staffPreview ? "Back to Horses" : returnPurpose ? `Back to ${returnPurpose.title}` : "Back to My Horses";
+  // A guardian reaches a minor's horse from the Owner Portal: /my-horses refuses a parent.
+  const guardian = user?.role === "parent";
+  const backTo = staffPreview ? "/horses" : guardian ? "/owner-portal" : returnPurpose?.home || (origin === "care" ? "/my-horses/care" : "/my-horses");
+  const backLabel = staffPreview ? "Back to Horses" : guardian ? "Back to Owner Portal" : returnPurpose ? `Back to ${returnPurpose.title}` : "Back to My Horses";
   const [data, setData] = useState(null);
   const [err, setErr]   = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);

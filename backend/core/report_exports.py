@@ -164,10 +164,10 @@ FAMILIES: Dict[str, Family] = {
         [
             Source("health_documents", "Health documents", "health_documents", "health:read",
                    ("id", "horse_name", "document_type", "expires_at", "shared_with", "notes", "created_at")),
-            Source("document_requests", "Document requests", "document_requests", "communication:read",
+            Source("document_requests", "Document requests", "document_requests", "document_forms:read",
                    ("id", "template_id", "title", "recipient_user_id", "status", "acknowledged_at", "requested_at",
                     "created_at")),
-            Source("digital_forms", "Forms & signatures", "digital_forms", "communication:read",
+            Source("digital_forms", "Forms & signatures", "digital_forms", "document_forms:read",
                    ("id", "form_name", "recipient", "status", "signed_at", "created_at")),
         ],
     ),

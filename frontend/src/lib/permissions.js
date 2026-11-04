@@ -27,6 +27,8 @@ export const ROLE_GROUPS = {
   financial: ADMIN_ROLES,
   training: STAFF_ROLES,
   communication: STAFF_ROLES,
+  // Forms and signatures are management's work, so a facility owner's too. Its own group: `communication` opens more.
+  documents: [...STAFF_ROLES, "barn_owner"],
   operations: STAFF_ROLES,
   locationShare: [...STAFF_ROLES, ...OWNER_ROLES],
   // FF-18-R009: the facility board is also the barn owner's own.

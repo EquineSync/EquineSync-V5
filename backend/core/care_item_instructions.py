@@ -155,9 +155,9 @@ async def guardian_of_minor_owner(db, user: Dict[str, Any], horse: Dict[str, Any
     if not uid:
         return False
     guarded, _records, _people = await _minor_owners(db, horse, barn_id)
-    if known_only:
-        from core import minor_safety as ms
-        guarded = [m for m in guarded if m.get("minor_status") in (ms.MINOR_STATUS_UNDER_13, ms.MINOR_STATUS_MINOR_13_TO_17)]
+    if known_only:  # each age record on its own: one that says "unknown" never hides another that says minor
+        from core.leasee_grants import _known_minor
+        guarded = [m for m in guarded if await _known_minor(db, m.get("user_id"), barn_id)]
     return await _guardian_among(db, uid, guarded, guardian_scope)
 
 
