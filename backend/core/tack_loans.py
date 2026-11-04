@@ -301,7 +301,9 @@ async def set_profile(db, user: Dict[str, Any], item_id: str, body: Dict[str, An
     owner = current.get("owner")
     if ownership == "client":
         owner_id = body.get("owner_user_id", (owner or {}).get("id"))
-        owner = await _member(db, barn_id, owner_id, "owner_user_id")
+        # Only a newly named owner must be a current member: an owner who left can still change their own item.
+        if not owner or owner_id != owner["id"]:
+            owner = await _member(db, barn_id, owner_id, "owner_user_id")
     else:
         owner = None
     changing_owner = (ownership, (owner or {}).get("id")) != (current["ownership"], (current.get("owner") or {}).get("id"))

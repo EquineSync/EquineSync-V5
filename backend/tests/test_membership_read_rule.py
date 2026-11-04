@@ -175,29 +175,46 @@ class TestTack:
         assert run(seed) == 422
 
     def test_a_loan_member_with_two_rows_is_read_by_the_first(self):
-        passed_over = [row("two", OLD, "groom", role_status="pending_review"), row("two", OLD, "rider")]
-        assert self.read(passed_over, person("two")) == {"two": "Two"}
-        roleless_first = [{k: v for k, v in row("two", OLD, "x").items() if k != "role"}, row("two", OLD, "rider")]
-        assert self.read(roleless_first, person("two")) == {}
+        roleless = {k: v for k, v in row("two", OLD, "x").items() if k != "role"}
+        assert self.read([roleless, row("two", OLD, "rider")], person("two")) == {}
+        assert self.read([row("two", OLD, "rider", role_status="pending_review"), roleless], person("two")) == {}  # passed over
 
     def test_a_rider_with_two_rows_is_read_by_the_first(self):
         assert self.read([row("two", OLD, "groom"), row("two", OLD, "rider")], person("two"),
                          reader=tack_setups.barn_riders) == {}
         assert self.read([row("two", OLD, "rider"), row("two", OLD, "groom")], person("two"),
                          reader=tack_setups.barn_riders) == {"two": "Two"}
+        assert self.read([row("two", OLD, "groom", role_status="pending_review"), row("two", OLD, "rider")], person("two"),
+                         reader=tack_setups.barn_riders) == {"two": "Two"}                 # a non-active row is passed over
 
     @pytest.mark.parametrize("reader", [tack_loans.barn_members, tack_setups.barn_riders], ids=["loans", "setups"])
     def test_a_mirror_row_a_role_that_is_not_active_or_a_closed_account_counts_for_nothing(self, reader):
         rows = [row("mirror", OLD, "rider", source="users_mirror"), row("pending", OLD, "rider", role_status="pending_review"),
-                row("closed", OLD, "rider"), row("held", OLD, "rider")]
+                row("closed", OLD, "rider"), row("held", OLD, "rider"), row("kept", OLD, "rider")]
         assert self.read(rows, person("mirror"), person("pending"), person("closed", account_status="closed"),
-                         person("held", role_status="suspended"), reader=reader) == {}
+                         person("held", role_status="suspended"), person("kept"), reader=reader) == {"kept": "Kept"}
 
     def test_at_their_home_barn_the_home_role_decides_a_rider_and_the_primary_barn_counts_a_blank_home(self):
         at_home = [person("groom", OLD, "groom"), person("rider", OLD, "rider")]
         assert self.read([row("groom", OLD, "rider")], *at_home, reader=tack_setups.barn_riders) == {"rider": "Rider"}
         assert self.read([], *at_home) == {"groom": "Groom", "rider": "Rider"}
         assert self.read([], person("old", None, "rider"), barn=PRIMARY_BARN_ID) == {"old": "Old"}
+
+    def test_any_role_reads_only_the_named_people_and_a_home_account_with_no_role_holds_none(self):
+        async def seed(db):
+            await db.users.insert_many([person("a", OLD, "groom"), person("b", OLD, "rider"), person("c"),
+                                        person("none", OLD, None)])
+            await db.account_memberships.insert_many([row("c", OLD, "rider")])
+            return (await barn_members.members(db, OLD, barn_members.ANY_ROLE, only=["a", "c", "none"]),
+                    await barn_members.members(db, OLD, barn_members.ANY_ROLE, only=[]))
+        assert run(seed) == ({"a": "groom", "c": "rider"}, {})
+
+    def test_management_shares_a_setup_with_a_rider_here_by_membership_not_one_who_was_corrected_away(self):
+        async def seed(db):
+            await db.users.insert_many([person("guest"), person("moved")])
+            await db.account_memberships.insert_many([row("guest", OLD, "rider"), corrected("moved", "rider")])
+            return await tack_setups.shareable_riders(db, {"id": "mgr", "role": "barn_manager"}, OLD, {})
+        assert run(seed) == {"guest": "Guest"}
 
     def test_a_person_with_no_name_reads_as_the_site_says(self):
         guest = {**person("guest"), "full_name": ""}
