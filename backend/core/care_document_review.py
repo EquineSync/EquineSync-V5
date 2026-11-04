@@ -6,9 +6,8 @@ With ``CARE_DOCUMENT_REVIEW_ENABLED`` on (lead rulings of 3 Nov 2026), on ``hors
   ``expires_at`` or ``expiry: "unknown"``. Nothing is defaulted. A new upload awaits review: ``review.state`` is
   ``awaiting``.
 * ``GET /documents/review-queue`` lists the uploaded documents awaiting review on the barn's current horses, oldest
-  first, for whoever may both read and write the barn's health records (a delegate who cannot open a document cannot
-  review it). A horse whose owner removed the reader, or that the reader owns (an owner never reviews their own
-  horse's document), is left out. Documents uploaded before the switch went on carry no review and are not queued.
+  first, for those ``may_review`` lets review that horse. A horse whose owner removed the reader, or that the reader
+  owns (an owner never reviews their own horse's document), is left out. Documents uploaded before the switch went on carry no review and are not queued.
   They read "not reviewed", and staff may accept one from its row.
 * Accepting (the ``document_editor_review`` editor command, with a receipt) records who reviewed it, when, and the
   version accepted (its upload time and content hash), over the version read. It never changes ``status``, so every
@@ -77,30 +76,50 @@ def projected(row: Mapping[str, Any]) -> Dict[str, Any]:
 # ---------------- the queue ----------------
 
 QUEUE_LIMIT = 200
-# Who reviews, in this one place: a reviewer can both open a document and write the barn's health records.
-REVIEWER_CAPABILITIES = ("health:read", "health:write")
-OWNER_FIELDS = ("owner_id", "primary_owner_id", "owner_user_id", "secondary_owner_ids", "owner_user_ids")   # is_owner_of
+# Who reviews, in this one place (founder C90, restated 4 Nov 2026): a chain. The horse's owner grants the barn owner, and
+# admin stands as the barn owner here, as in FD-27. A trainer reviews a horse enrolled in their program, with no grant
+# (founder, 4 Nov). Grooms and working students do not review (C100). Managers and trainers also come in by the barn
+# owner's delegation. Review is listing, opening and accepting, and nothing wider (C90 Option A).
+BY_GRANT = frozenset({"barn_owner", "admin"})
+BY_ENROLMENT = frozenset({"trainer"})
 
 
 def require_reviewer(user: Mapping[str, Any]) -> None:
-    from core import horse_documents as docs
-    from core.provider_access import PROVIDER_ROLES
-    who = dict(user)
-    if (user.get("role") or "") in PROVIDER_ROLES or not all(docs.has_capability(who, c) for c in REVIEWER_CAPABILITIES):
+    """The role can review some horse. Which horse is ``may_review``."""
+    if (user.get("role") or "") not in BY_GRANT | BY_ENROLMENT:
         raise HTTPException(403, "Barn health staff only.")
+
+
+async def may_review(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:
+    """Per horse and read on every use, so a withdrawal counts from the next request. Pass the whole horse row: the grant's
+    lapse rules read its stamps, and a projection without them would keep an ended grant in force. Nobody who speaks for
+    the horse as its owner, or as a minor owner's guardian, reviews its documents."""
+    from core import care_health_review_grant as grants
+    from core import trainer_authority
+    role = user.get("role") or ""
+    if role not in BY_GRANT | BY_ENROLMENT:
+        return False
+    if role in BY_ENROLMENT and not await trainer_authority.is_enrolled(db, horse.get("barn_id"), user.get("id"), horse.get("id")):
+        return False
+    if await grants._own_right(db, user, horse) or await grants._acts(db, user, horse):
+        return False
+    return role in BY_ENROLMENT or await grants.in_force(db, horse)
 
 
 async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
     from core import horse_documents as docs
     from core.horse_scope import fenced_horse_ids
-    from core.leasee_grants import is_owner_of
     require_reviewer(user)
     # By the barn's current horses: a document keeps the barn it was uploaded in when its horse moves.
     fenced = set(await fenced_horse_ids(db, dict(user), barn_id))
-    horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1, **{f: 1 for f in OWNER_FIELDS}}).to_list(5000)
-    ids = [h["id"] for h in horses if h.get("id") and h["id"] not in fenced and not is_owner_of(dict(user), h)]
+    horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1}).to_list(5000)
+    ids = [h["id"] for h in horses if h.get("id") and h["id"] not in fenced]
     q: Dict[str, Any] = {"horse_id": {"$in": ids}, "status": docs.STATUS_UPLOADED, f"{FIELD}.state": AWAITING,
                          "archived_at": {"$exists": False}}
+    # Only horses with something waiting are decided, each on its whole row.
+    waiting = await db[docs.COLLECTION].distinct("horse_id", q)
+    candidates = await db.horses.find({"barn_id": barn_id, "id": {"$in": waiting}}, {"_id": 0}).to_list(None)
+    q["horse_id"] = {"$in": [h["id"] for h in candidates if await may_review(db, user, h)]}
     rows = await db[docs.COLLECTION].find(q, {"_id": 0}).sort("uploaded_at", 1).to_list(QUEUE_LIMIT)
     count = await db[docs.COLLECTION].count_documents(q)
     return {"items": [docs.safe_document(r) for r in rows], "count": count, "truncated": count > len(rows)}
@@ -113,9 +132,8 @@ async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
     and still the version the reviewer read."""
     from core import horse_documents as docs
     from core import document_editor_effects as effects
-    if viewer != docs.VIEWER_FACILITY:
+    if viewer != docs.VIEWER_FACILITY or not await may_review(db, user, horse):
         raise HTTPException(403, "Barn health staff only.")
-    require_reviewer(user)
     row = await db[docs.COLLECTION].find_one({"id": body.document_id, "horse_id": horse["id"],
                                               "archived_at": {"$exists": False}})
     if not row:

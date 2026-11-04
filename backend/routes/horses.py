@@ -1067,7 +1067,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             # All five owner fields, as the other ownership writers: the fence exempts anyone named in one (FD-27).
             # An owner record is no user, so it leaves the two user-only fields empty.
             horse_updates.update({"owner_id": to_owner_id, "primary_owner_id": to_owner_id, "secondary_owner_ids": [],
-                                  "pending_owner_id": None})
+                                  "pending_owner_id": None, "ownership_transfer_last_id": transfer["id"],
+                                  "ownership_transfer_last_at": now})
             if await db.users.find_one({"id": to_owner_id}, {"_id": 0, "id": 1}):
                 horse_updates.update({"owner_user_id": to_owner_id, "owner_user_ids": [to_owner_id]})
             else:
