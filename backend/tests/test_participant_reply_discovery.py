@@ -261,8 +261,8 @@ def test_completion_proof_cannot_survive_late_own_root_revocation(client,isolate
 
 def test_what_a_copy_written_over_a_completion_marker_does(client,isolated_app_database):
     """Pinned, not endorsed: the server takes it, because resolving a real conflict writes a chosen copy over a marker on
-    purpose, and it can't read what it stores. So the screen must not offer an empty copy (protectedDraftJournal.readConflicts).
-    The row stops reading as a completed reply. A new reply still goes out through a fresh draft."""
+    purpose. So the screen must not offer an empty copy (protectedDraftJournal.readConflicts). The row stops reading as a
+    completed reply. The API still accepts a new reply, but the page stays bound to this row, so a person here stays held."""
     from test_participant_replies import cipher
     db=seed(isolated_app_database);body,private=open_reply(client)
     made=client.post('/api/messages/conversation/replies',headers=headers(),params={'conversation_id':'incoming-owner'},json=body)
