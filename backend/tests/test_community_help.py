@@ -1074,12 +1074,28 @@ def test_a_co_owner_is_covered_by_a_horse_they_own_and_a_name_on_another_field_i
     assert _opt_in(db, stranger)["scope"]["mode"] == "off"    # named on a roster horse as its trainer, not as an owner
 
 
-def test_a_minor_is_not_covered_through_owning_a_horse_alone():
-    # Founder C103: this scope decides what a member may report and raise.
+def test_a_minor_owner_reads_the_board_and_does_not_report_alone():
+    # Founder C103: a minor reads as an owner; reporting or raising isn't theirs to do alone.
     db = _seeded_db()
     teen = _user("co-1", "horse_owner", minor_status="minor_13_to_17")
     db.seed("users", [teen])
-    db.seed("horses", [{"id": "horse-4", "barn_id": BARN, "name": "Ivy", "owner_id": "owner-1", "secondary_owner_ids": ["co-1"]}])
+    db.seed("horses", [{"id": "horse-4", "barn_id": BARN, "name": "Ivy", "owner_id": "co-1"}])
+    db.seed("tasks", [_task("task-ivy", "feed", ["horse-4"])])
     db.seed("lessons", [{"id": "lesson-4", "barn_id": BARN, "trainer_id": "trainer-1", "horse_id": "horse-4", "rider_id": "rider-9"}])
     assert _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 200
-    assert _opt_in(db, teen)["scope"]["mode"] == "off"
+    assert _opt_in(db, teen)["scope"]["mode"] == "trainer"
+    assert _client(teen, db).get("/api/community-help/board").status_code == 200
+    assert _report(db, teen, "task-ivy").status_code == 403
+    assert _client(teen, db).post("/api/community-help/alerts", json={"horse_id": "horse-4", "kind": "injury", "message": "She is lame"}).status_code == 403
+
+
+def test_a_minor_who_rides_the_horse_still_reports():
+    db = _seeded_db()
+    teen = _user("co-1", "rider", minor_status="minor_13_to_17")
+    db.seed("users", [teen])
+    db.seed("horses", [{"id": "horse-4", "barn_id": BARN, "name": "Ivy", "owner_id": "co-1", "rider_id": "co-1"}])
+    db.seed("tasks", [_task("task-ivy", "feed", ["horse-4"])])
+    db.seed("lessons", [{"id": "lesson-4", "barn_id": BARN, "trainer_id": "trainer-1", "horse_id": "horse-4", "rider_id": "rider-9"}])
+    assert _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 200
+    assert _opt_in(db, teen)["scope"]["mode"] == "trainer"
+    assert _report(db, teen, "task-ivy").status_code in (200, 201)

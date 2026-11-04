@@ -151,3 +151,50 @@ def test_the_horse_week_reads_for_the_owner_named_in_each_field(db, field):
     reader = {"id": "member", "role": "horse_owner", "barn_id": BARN}
     assert db.horses.count_documents(_owned(reader, "h_week")) == 1
     assert db.horses.count_documents(_owned({**reader, "id": "outsider"}, "h_week")) == 0
+
+
+def test_a_removed_guardian_keeps_their_own_requests_and_reads_nobody_elses(client, db):
+    db.horses.insert_one(horse("h_fence", "secondary_owner_ids", "teen"))
+    assert ask(client, "h_fence", "mum", "From the guardian").status_code == 200
+    assert ask(client, "h_fence", "first", "From the adult").status_code == 200
+    db.horses.update_one({"id": "h_fence"}, {"$set": {"removed_custodian_user_ids": ["mum"]}})
+    assert requests_seen(client, "h_fence", "mum") == ["From the guardian"]
+
+
+def test_a_manager_who_also_owns_the_horse_keeps_the_notes_on_the_summary(client, db):
+    db.horses.insert_one(horse("h_mgr", "secondary_owner_ids", "mgr"))
+    rid = ask(client, "h_mgr", "first", "Is the farrier booked").json()["id"]
+    client.patch(f"/api/horse-ledger/h_mgr/owner-service-requests/{rid}", headers=h("mgr"), json={"staff_note": "Private answer"})
+    assert "Private answer" in client.get("/api/horse-ledger/h_mgr/owner-summary", headers=h("mgr")).text
+
+
+def member_horses(uid, role, writing=False):
+    import asyncio
+    import os
+
+    import motor.motor_asyncio
+
+    from core import community_help as ch
+
+    async def go():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await ch.member_horse_ids(client[os.environ["DB_NAME"]], BARN, {"id": uid, "role": role}, writing=writing)
+        finally:
+            client.close()
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("role", ["parent", "horse_owner", "rider"])
+def test_community_help_covers_a_verified_guardian_whatever_their_role(db, role):
+    db.horses.insert_one(horse("h_ward", "owner_id", "teen"))
+    db.users.update_one({"id": "mum"}, {"$set": {"role": role}})
+    assert member_horses("mum", role, writing=True) == {"h_ward"}
+
+
+def test_community_help_covers_no_guardian_of_someone_of_unknown_age(db):
+    db.horses.insert_one(horse("h_ward", "owner_id", "teen"))
+    db.users.update_one({"id": "teen"}, {"$unset": {"minor_status": ""}})
+    db.student_profiles.update_one({"id": "sp_csr"}, {"$set": {"minor_status": "unknown"}})
+    assert member_horses("mum", "parent", writing=True) == set()
+

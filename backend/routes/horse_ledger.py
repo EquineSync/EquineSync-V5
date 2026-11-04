@@ -2602,6 +2602,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         role = (user.get("role") or "").strip().lower()
         if role not in {"horse_owner", "parent"} and not _rider_owner(user, horse) and not await _rider_guardian(user, horse):
             return sorted(people)   # the staff preview
+        if is_removed_custodian(user, horse):
+            return [user["id"]]   # FD-27: a removed guardian keeps what they wrote and reads nobody else's
         if user.get("id") in people:
             return sorted(people)
         return [user["id"]] if await is_active_lessee(db, user, horse) else sorted({*people, user["id"]})
@@ -2878,7 +2880,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                  "source": "owner_care_ledger", "owner_user_id": {"$in": request_owners}},
                 {"_id": 0},
             ).sort("created_at", -1).to_list(10)
-            preview = role in {"admin", "barn_manager"} and not fd08.is_owner_of(user, horse)
+            preview = role in {"admin", "barn_manager"}
             recent_requests = [_owner_request_projection(r) if preview else _shared_request_projection(r, user) for r in rows]
         owner_lessons = await db.lessons.find(
             _owner_visible_work_filter(horse, {"horse_id": horse_id}),

@@ -59,7 +59,7 @@ test("the no-follow-up state is a record overview, not assurance that care was p
 
 test.each([
   ['barn_reviewing', 'Barn team reviewing', 'The barn team is reviewing care for this horse.'],
-  ['follow_up_available', 'Follow-up in progress', 'Your follow-up is with the barn team.'],
+  ['follow_up_available', 'Follow-up in progress', 'A follow-up is with the barn team.'],
 ])('the existing %s state retains its scoped follow-up meaning', async (care_status, label, message) => {
   api.get.mockResolvedValue({data:{...fixture(),care_status}});
   show(); await screen.findByTestId('owner-care-status');

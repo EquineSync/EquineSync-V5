@@ -134,7 +134,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if not ch.is_member_role(user):
             _deny(user, what, "Community help is for rider, owner, and guardian accounts", request)
         # B31 (founder, 27 Oct): an alert needs only opting in, admitted to a program or not.
-        scope = await _member_scope(user) if admitted_only else await ch.resolve_alert_scope(db, resolve_barn_id(user), user)
+        scope = await (ch.resolve_member_scope if admitted_only else ch.resolve_alert_scope)(db, resolve_barn_id(user), user, writing=True)
         if scope.get("mode") == "not_admitted":
             _deny(user, what, "This community help program admits members by invitation or request; you are not admitted yet", request)
         if scope["mode"] == "off":
