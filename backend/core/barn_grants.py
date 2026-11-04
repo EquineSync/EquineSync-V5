@@ -52,7 +52,7 @@ def _name(person: Dict[str, Any]) -> str:
 
 
 async def _trainer_in_barn(db, user: Dict[str, Any], trainer_user_id: str, *, roles=("trainer",)) -> Dict[str, Any]:
-    from core.barn_members import first_rows
+    from core.barn_members import first_rows, person_is_current
     from core.tenancy import resolve_barn_id
     barn_id = _barn(user)
     trainer = await db.users.find_one(
@@ -66,7 +66,7 @@ async def _trainer_in_barn(db, user: Dict[str, Any], trainer_user_id: str, *, ro
         raise HTTPException(409, "That account is suspended")
     # FF-04-R014: read at commit, so a stale editor cannot hand staff
     # authority to an account that ended or lost its role after it opened.
-    if not principal_is_current(trainer):
+    if not person_is_current(trainer):
         raise HTTPException(409, "That account is not active")
     return trainer
 
@@ -226,8 +226,10 @@ async def list_for(db, user: Dict[str, Any]) -> Dict[str, Any]:
     if not management:
         query["$or"] = [{"grantor_user_id": user.get("id")}, {"grantee_user_id": user.get("id")}]
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(300)
-    staff = await db.users.find({"barn_id": _barn(user), "role": {"$in": list(INVOICE_GRANTEE_ROLES)}},
-                                {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1}).to_list(300)
+    from core.barn_members import members
+    here = await members(db, _barn(user), INVOICE_GRANTEE_ROLES)
+    people = await db.users.find({"id": {"$in": sorted(here)}}, {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(None)
+    staff = [{**p, "role": here[p["id"]]} for p in people]
     trainers = [p for p in staff if p.get("role") == "trainer"]
     return {
         "invoice_draft_preparation": [r for r in rows if r.get("kind") == "invoice_draft_preparation"],

@@ -478,6 +478,30 @@ class TestBarnGrants:
             return codes
         assert run(seed) == {"ended": 404, "mirror": 404, "held": 409}
 
+    def test_a_closed_account_or_suspended_role_is_not_current_staff(self):
+        async def seed(db):
+            await db.users.insert_many([person("closed", account_status="closed"), person("role_held", role_status="suspended")])
+            await db.account_memberships.insert_many([staff_row("closed", "trainer"), staff_row("role_held", "trainer")])
+            codes = []
+            for uid in ("closed", "role_held"):
+                with pytest.raises(HTTPException) as caught:
+                    await barn_grants._trainer_in_barn(db, self.trainer(), uid)
+                codes.append(caught.value.status_code)
+            return codes
+        assert run(seed) == [409, 409]
+
+    def test_the_pickers_on_the_screen_list_who_works_here_with_the_role_held_here(self):
+        async def seed(db):
+            await db.users.insert_many([person("guest", role="horse_owner"), person("home", barn_id=OLD, role="groom"),
+                                        person("ended"), person("rider_here", role="trainer"), person("me", barn_id=OLD, role="trainer"),
+                                        person("gone", barn_id=OLD, role="trainer", account_status="disabled")])
+            await db.account_memberships.insert_many([staff_row("guest", "trainer"), staff_row("rider_here", "rider"),
+                                                      staff_row("ended", "trainer", membership_status="ended")])
+            return await barn_grants.list_for(db, self.trainer())
+        out = run(seed)
+        assert sorted((p["id"], p["role"]) for p in out["staff"]) == [("guest", "trainer"), ("home", "groom")]
+        assert [(p["id"], p["full_name"]) for p in out["trainers"]] == [("guest", "Guest")]
+
     def test_invoice_authority_reaches_staff_here_by_membership(self):
         async def seed(db):
             await db.users.insert_many([person("guest_groom"), person("guest_rider")])
