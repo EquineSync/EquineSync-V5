@@ -112,6 +112,16 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
     latest = mine[-1]
     where = {"barn_id": visit.get("barn_id"), "visit_id": visit.get("id"), "horse_id": horse_id,
              "result_version": latest.get("version")}
+    from core import provider_word_sharing as ws
+    try:
+        # First, so a kept approval is on the new version when the ledger below asks for it.
+        words = await ws.follow_correction(db, visit, horse_id)
+        if words:
+            await audit.record(action=f"provider_visit.words_{words}_on_correction", user=user, request=request,
+                               barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
+                               metadata={"horse_id": horse_id, "result_version": latest.get("version")})
+    except Exception:   # the result is saved; a replay of the write finishes this, and the ledger write still runs
+        logging.getLogger(__name__).exception("Word approval did not follow the correction on visit %s", visit.get("id"))
     try:
         if latest.get("outcome") == "completed":
             out = await care.record_completed_visit(
@@ -122,8 +132,7 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
                 # what was performed are typed by the provider, so they stay guarded like the notes.
                 category=visit.get("category") if visit.get("category") in pv.CATEGORIES else "other", services=[],
                 result=None, follow_up=_follow_up(latest))
-            # A share the owner side made before this entry existed (FF-46-R008-F1) joins it now.
-            from core import provider_word_sharing as ws
+            # A share the owner side made before this entry existed, or one a correction kept, joins it now.
             shared = await ws.ledger_share(db, visit, horse_id)
             if shared and shared.startswith("provider_visit_"):   # Care refused the share: on record, never retried
                 await audit.record(action="provider_visit.words_ledger_refused", user=user, request=request,

@@ -6,9 +6,12 @@ remaining work) is read by the owner side, an active leasee and the provider; ba
 care ledger's readers see the structured rest only (#825). Here the owner side shares one result's words
 with them. Design: providers-ff46-r008-f1-design-2026-10-31.md (lead and Care, 31 Oct 2026).
 
-* **What.** One horse's result at one version, whole: the words the owner sees. A correction is a new
-  version with new words; the share does not carry over (lead L2), and a share stands only while its
-  version is that horse's latest result and that result is completed.
+* **What.** One horse's result at one version, whole: the words the owner sees. A share stands only while
+  its version is that horse's latest result and that result is completed.
+* **A correction** (lead, 4 Nov 2026; ``follow_correction``, behind ``service_closure``). Approval is per result
+  (lead L2) and attaches to that result's words. A correction that leaves them unchanged keeps the approval, which
+  moves to the new version. One that changes them withdraws it, for good as any withdrawal is, and they need a new
+  approval.
 * **Who.** The horse's deciders (``provider_dormancy.deciders``): a current adult owner, an owner named
   through an owner record, or a minor owner's verified guardian acting for the minor. Never the minor, an
   active leasee (lead L1), a payer or account link, or the provider.
@@ -40,6 +43,7 @@ COLLECTION = "provider_visit_word_shares"
 # A share is written ``pending``, becomes ``active`` only once Care has answered, and ends ``withdrawn`` (or
 # ``failed`` when the result moved on before the ledger took it). Only an active share shows anywhere.
 PENDING, ACTIVE, WITHDRAWN, FAILED = "pending", "active", "withdrawn", "failed"
+CORRECTION = "provider_correction"   # withdrawn_by when the provider's correction ended a share, not a person
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 
 
@@ -300,6 +304,42 @@ async def ledger_share(db, visit: Dict[str, Any], horse_id: str) -> Optional[str
             logging.getLogger(__name__).warning("Care refused word share %s: %s", row.get("id"), code)
             return code
         raise
+
+
+async def follow_correction(db, visit: Dict[str, Any], horse_id: str) -> Optional[str]:
+    """After a provider writes a horse's result, before the care ledger hears of it
+    (``provider_service_closure.sync_ledger``, which is what keeps this behind ``service_closure``): the active share
+    on an earlier version follows the words. Returns ``kept``, ``withdrawn`` or None when there is none. A retried
+    write comes back here, so a crash part way is finished by the retry. Care clears the entry's words on a new
+    version either way; ``ledger_share`` then gives a kept approval back at that version."""
+    if not enabled():
+        return None
+    latest = _latest(visit, horse_id)
+    if not latest:
+        return None
+    row = await db[COLLECTION].find_one({"visit_id": visit.get("id"), "horse_id": horse_id, "status": ACTIVE,
+                                         "result_version": {"$lt": latest.get("version")}}, {"_id": 0},
+                                        sort=[("result_version", -1)])
+    if not row:
+        return None
+    if _words(_version(visit, horse_id, row.get("result_version"))) == _words(latest):
+        from pymongo.errors import DuplicateKeyError
+        try:
+            await db[COLLECTION].update_one(
+                {"id": row["id"], "status": ACTIVE, "result_version": row["result_version"]},
+                {"$set": {"result_version": latest.get("version"), "carried_at": _now()},
+                 "$push": {"carried_from": row["result_version"]}})
+        except DuplicateKeyError:   # the owner approved the new version in the same moment: that approval stands
+            return None
+        return "kept"
+    from core import care_provider_visits as care
+    await care.withdraw_approved_words(db, barn_id=row["barn_id"], visit_id=row["visit_id"], horse_id=horse_id,
+                                       approval_id=row["id"], withdrawn_by=CORRECTION)
+    await db[COLLECTION].update_one(
+        {"id": row["id"], "status": ACTIVE},
+        {"$set": {"status": WITHDRAWN, "withdrawn_by": CORRECTION, "withdrawn_at": _now(),
+                  "ended_by_version": latest.get("version")}, "$unset": {"holds": ""}})
+    return "withdrawn"
 
 
 async def _tell_provider(db, row: Dict[str, Any], horse: Dict[str, Any], *, shared: bool) -> None:
