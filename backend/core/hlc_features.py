@@ -29,6 +29,8 @@ SHOW_APPROVALS = "show_approvals"
 IDENTITY_AUTHORITY = "identity_authority"
 # FF-06-R005, founder C81: a duplicate merge also moves the duplicate's records (core/horse_merge_registry.py).
 MERGE_MOVES_RECORDS = "merge_moves_records"
+# FF-05-R010: an explicit record of who has an operational setup step (core/setup_step_assignments.py, founder C86).
+SETUP_STEP_ASSIGNMENT = "setup_step_assignment"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
