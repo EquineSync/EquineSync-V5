@@ -90,6 +90,7 @@ async def request_document(db,user,horse,viewer,body,request_id):
 async def reason_source(db,user,horse,viewer,body,action):
     if not body.reason.strip():raise HTTPException(422,'A reason is required.')
     if action in {'decline','cancel'} and (viewer!=docs.VIEWER_FACILITY or not docs.has_capability(user,'health:write')):raise HTTPException(403,'Barn health staff only.')
+    docs.refuse_minor_owner(viewer)
     if action=='revoke' and (viewer==docs.VIEWER_PROVIDER or (viewer==docs.VIEWER_FACILITY and not docs.has_capability(user,'health:write'))):raise HTTPException(403,'Only the owner or authorized barn staff may revoke this document.')
     collection=docs.REQUESTS_COLLECTION if action=='cancel' else docs.COLLECTION
     row=await db[collection].find_one({'id':body.document_id,'horse_id':horse['id'],'archived_at':{'$exists':False}})

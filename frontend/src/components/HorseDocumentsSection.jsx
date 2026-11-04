@@ -139,7 +139,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
 
       {openRequests.length > 0 && (
         <div className="mb-3 rounded-lg border border-equine-amber/30 bg-equine-amber/5 p-3" data-testid={`${testid}-requests`}>
-          <div className="text-[11px] uppercase tracking-[0.16em] text-equine-amber mb-1">{data?.viewer === "owner" ? "The barn asked for" : "Asked of the owner"}</div>
+          <div className="text-[11px] uppercase tracking-[0.16em] text-equine-amber mb-1">{data?.viewer === "owner" || data?.viewer === "minor_owner" ? "The barn asked for" : "Asked of the owner"}</div>
           {openRequests.map((r) => (
             <div key={r.id} className="flex items-center justify-between gap-2 text-[12.5px] py-1" data-testid={`${testid}-request-${r.id}`}>
               <div className="text-equine-ivory">{r.kind_label || labels[r.kind] || r.kind}{r.due_date ? ` · by ${fmtDate(r.due_date)}` : ""}{r.note ? <span className="text-equine-platinum/60"> · {r.note}</span> : null}</div>
@@ -212,7 +212,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                 {d.status === "uploaded" && (
                   <>
                     <button type="button" onClick={() => open(d)} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><Download className="w-3 h-3" />Open</button>
-                    <button type="button" onClick={() => share(d)} data-testid={`${testid}-share-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><LinkIcon className="w-3 h-3" />Share link</button>
+                    {data?.viewer !== "minor_owner" && <button type="button" onClick={() => share(d)} data-testid={`${testid}-share-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><LinkIcon className="w-3 h-3" />Share link</button>}
                   </>
                 )}
                 {data?.can_decline && d.status === "uploaded" && (

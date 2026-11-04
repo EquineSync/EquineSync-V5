@@ -71,6 +71,7 @@ READ_TTL_MINUTES = 15
 UPLOAD_TTL_MINUTES = 15
 
 VIEWER_OWNER, VIEWER_FACILITY, VIEWER_PROVIDER = "owner", "facility", "provider"
+VIEWER_MINOR_OWNER = "minor_owner"   # reads as an owner does and writes nothing (founder C103)
 
 SAFE_FIELDS = (
     "id", "horse_id", "horse_name", "barn_id", "owner_user_id", "kind", "kind_label", "title", "filename",
@@ -160,9 +161,19 @@ def _clean_date(value: Optional[str], field: str) -> Optional[str]:
     return str(value)[:32]
 
 
+async def _is_minor(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """A known minor by any age record (founder C26). An explicit unknown age fails closed, as billing_access does; an
+    account with no age at all is an adult's legacy access."""
+    from core.billing_access import is_minor_account
+    from core.leasee_grants import _known_minor
+    account = await db.users.find_one({"id": user.get("id")}, {"_id": 0, "minor_status": 1, "birthdate": 1}) or user
+    return is_minor_account(account) or await _known_minor(db, user.get("id"), horse.get("barn_id") or "")
+
+
 async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str) -> Tuple[Dict[str, Any], str]:
     """The horse and the viewer class, or 404. A provider's access is grant-scoped. FD-27: barn staff the owner
-    removed from the horse read it as if it were not there; the fence never applies to its owner or a provider."""
+    removed from the horse read it as if it were not there; the fence never applies to its owner or a provider.
+    Founder C103: a minor is never an owner independently. One named on the horse reads as ``VIEWER_MINOR_OWNER``."""
     if is_provider_user(user):
         horse = await require_provider_horse_access(db, user, horse_id)
         return horse, VIEWER_PROVIDER
@@ -170,11 +181,16 @@ async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str) -> T
     if not horse:
         raise HTTPException(404, "Horse not found")
     if is_owner_of(user, horse):
-        return horse, VIEWER_OWNER
+        return horse, VIEWER_MINOR_OWNER if await _is_minor(db, user, horse) else VIEWER_OWNER
     if horse.get("barn_id") == resolve_barn_id(user) and has_capability(user, HEALTH_READ) \
             and user.get("id") not in (horse.get(REMOVED_FIELD) or []):
         return horse, VIEWER_FACILITY
     raise HTTPException(404, "Horse not found")
+
+
+def refuse_minor_owner(viewer: str) -> None:
+    if viewer == VIEWER_MINOR_OWNER:
+        raise HTTPException(403, "A minor cannot do this for a horse.")
 
 
 def require_uploader(viewer: str) -> None:
@@ -367,6 +383,7 @@ async def revoke_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewe
         raise HTTPException(403, "Only barn staff or the owner can revoke a horse document.")
     if viewer == VIEWER_PROVIDER:
         raise HTTPException(403, "A provider cannot revoke a horse document.")
+    refuse_minor_owner(viewer)
     row = await _document_on_horse(db, horse, document_id)
     from core.document_editor_effects import ensure_idle
     ensure_idle(row)
