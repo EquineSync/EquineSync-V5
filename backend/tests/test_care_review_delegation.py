@@ -188,6 +188,37 @@ def test_the_real_end_of_staff_access_ends_it(client, world, on):
     assert db.horse_health_review_delegations.find_one({"delegate_user_id": who["id"]})["delegated"] is False
 
 
+def test_a_failure_ending_it_is_recorded_and_stops_nothing_else(client, world, on, monkeypatch):
+    from core import account_lifecycle
+    from core import care_review_delegation as delegation
+    db, hid, doc, lead, who = setup(client, world)
+
+    async def fails(*_a, **_k):
+        raise RuntimeError("the database went away")
+    monkeypatch.setattr(delegation, "end_for", fails)
+
+    async def steps(as_, _db):
+        await account_lifecycle.anonymize_and_deactivate_user(_db, db.users.find_one({"id": lead["id"]}, {"_id": 0}),
+                                                              performed_by={"id": "a1"}, reason="test")
+    run(db, steps)
+    assert "review_delegations" in db.users.find_one({"id": lead["id"]})["deletion_cleanup_incomplete"]
+
+
+def test_a_staff_end_left_half_done_is_taken_up_again_for_a_delegation(client, world, on):
+    from core import barn_staff_end
+    db, hid, doc, lead, who = setup(client, world)
+    person = db.users.find_one({"id": who["id"]}, {"_id": 0})
+
+    async def unfinished(as_, _db):
+        return await barn_staff_end._unfinished(_db, person, world["bid"])
+    db.account_memberships.delete_many({"user_id": who["id"]})
+    db.users.update_one({"id": who["id"]}, {"$set": {"barn_id": "barn_private", "role": "horse_owner"}})
+    person = db.users.find_one({"id": who["id"]}, {"_id": 0})
+    assert run(db, unfinished) is False
+    db.horse_health_review_delegations.insert_one({"id": "x", "barn_id": world["bid"], "delegate_user_id": who["id"], "delegated": True})
+    assert run(db, unfinished) is True
+
+
 def test_ending_it_in_one_barn_leaves_another_barns(client, world, on):
     db, hid, doc, lead, who = setup(client, world)
     db.horse_health_review_delegations.insert_one({"id": "x", "barn_id": "elsewhere", "delegate_user_id": who["id"], "delegated": True})

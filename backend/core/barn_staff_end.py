@@ -160,7 +160,7 @@ async def _unfinished(db, person: Dict[str, Any], barn_id: str) -> bool:
     """After a home move: whether any step is still to do (the mirror row still
     in the barn, a staff row, or an open grant there). Refresh tokens are not a
     sign: after the move the person signs in again, and that session is theirs."""
-    from core import barn_grants, delegation, trainer_billing_authority as billing_authority
+    from core import barn_grants, care_review_delegation, delegation, trainer_billing_authority as billing_authority
     uid = person["id"]
     if await db.account_memberships.find_one({"user_id": uid, "source": SOURCE_USERS_MIRROR, "barn_id": barn_id,
                                              "membership_status": MEMBERSHIP_STATUS_ACTIVE}, {"_id": 1}):
@@ -172,6 +172,7 @@ async def _unfinished(db, person: Dict[str, Any], barn_id: str) -> bool:
                                   "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid, "kind": barn_grants.LESSON_COVER}]}),
         (billing_authority.GRANTS, {"status": "active", "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid}]}),
         (delegation.COLLECTION, {"status": "active", "$or": [{"from_user_id": uid}, {"to_user_id": uid}]}),
+        (care_review_delegation.COLLECTION, {"delegated": True, "$or": [{"delegate_user_id": uid}, {"set_by_user_id": uid}]}),
     )
     for collection, query in checks:
         if await db[collection].find_one({"barn_id": barn_id, **query}, {"_id": 1}):
