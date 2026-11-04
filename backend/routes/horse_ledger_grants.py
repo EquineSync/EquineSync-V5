@@ -164,6 +164,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if full:
                 item["target"] = await _named(row.get("target_user_id"))
                 item["successor"] = await _named(row.get("successor_user_id"))
+                if item["successor"] and row.get("successor_role"):   # as they were named: the role held at this barn
+                    item["successor"]["role"] = row["successor_role"]
             else:
                 item = {k: item.get(k) for k in LIMITED_REMOVAL_KEYS}
             removals.append(item)
@@ -446,7 +448,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if body.target_user_id == user.get("id"):
             raise HTTPException(422, "A custodian cannot request their own removal here; ask the owner.")
         target = await _custodian_user(horse, body.target_user_id, "target")
-        target_role = hlg.custodian_role_of(target, horse)
+        target_role = await hlg.custody_here(db, target, horse)
         if not target_role:
             raise HTTPException(409, "That account is not a barn owner, barn manager, or assigned trainer of "
                                      "this horse.")

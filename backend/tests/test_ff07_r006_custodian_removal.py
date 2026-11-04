@@ -228,6 +228,30 @@ def test_c89_a_manager_here_by_an_active_membership_can_take_over():
     assert approved.status_code == 200, approved.text
     done = next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])
     assert done["successor_user_id"] == "guest-1" and done["successor_role"] == "barn_manager"
+    listing = fd27._client(db, fd27.OWNER).get("/api/horses/h-bella/ledger-access").json()
+    shown = next(r for r in listing["custodian_removals"] if r["id"] == row["id"])
+    assert shown["successor"]["role"] == "barn_manager"   # the role held here, never their home role
+
+
+def test_c89_a_manager_by_membership_can_be_removed_in_turn():
+    db = fd27._db()
+    _guest_manager(db)
+    targets = fd27._client(db, fd27.OWNER).get("/api/horses/h-bella/ledger-access").json()["custodian_candidates"]["targets"]
+    assert "guest-1" in {t["id"] for t in targets}
+    row = _requested(db, target="guest-1")
+    assert row["target_role"] == "barn_manager"
+    assert _approve(db, row["id"]).status_code == 200
+
+
+def test_c89_a_part_done_approval_finishes_by_the_role_it_was_approved_under():
+    db = fd27._db()
+    _guest_manager(db)
+    next(u for u in db.users.rows if u["id"] == "guest-1")["role"] = "trainer"   # a trainer at home, a manager here
+    row = _requested(db)
+    stored = next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])
+    stored.update({"status": "approving", "successor_user_id": "guest-1", "successor_role": "barn_manager", "ended_grant_ids": []})
+    assert _approve(db, row["id"]).status_code == 200
+    assert fd27._horse(db).get("trainer_id") != "guest-1"   # a manager doesn't become the horse's trainer
 
 
 @pytest.mark.parametrize("change", [{"role": "groom"}, {"status": "ended"}])
