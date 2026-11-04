@@ -68,3 +68,50 @@ test('FF-06-R003: identity events read as the server words them, and the dates a
   fireEvent.click(screen.getByTestId('timeline-clear-dates'));
   await waitFor(()=>expect(api.get.mock.calls.at(-1)[0]).not.toContain('from='));
 });
+
+test('FF-06-R003: the date input survives each change, so a date can be typed digit by digit',async()=>{
+  api.get.mockReset();
+  api.get.mockResolvedValue({data:{items:[ev('a','task.created','feed',{title:'AM feed'})]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  const input=await screen.findByTestId('timeline-from');
+  await screen.findByText('AM feed scheduled');
+  const reads=api.get.mock.calls.length;
+  fireEvent.change(input,{target:{value:'0002-10-03'}});   // the first year digit, as a browser reports it
+  fireEvent.change(input,{target:{value:'0202-10-03'}});
+  expect(screen.getByTestId('timeline-from')).toBe(input);
+  expect(api.get.mock.calls.length).toBe(reads);
+  fireEvent.change(input,{target:{value:'2026-10-03'}});
+  expect(screen.getByTestId('timeline-from')).toBe(input);   // also while the list reloads
+  await waitFor(()=>expect(api.get.mock.calls.at(-1)[0]).toContain('&from=2026-10-03'));
+  await screen.findByText('AM feed scheduled');
+  expect(screen.getByTestId('timeline-from')).toBe(input);
+});
+
+test('FF-06-R003: From after To is said, not read and failed',async()=>{
+  api.get.mockReset();
+  api.get.mockResolvedValue({data:{items:[]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  fireEvent.change(await screen.findByTestId('timeline-from'),{target:{value:'2026-10-05'}});
+  await waitFor(()=>expect(api.get.mock.calls.at(-1)[0]).toContain('&from=2026-10-05'));
+  const reads=api.get.mock.calls.length;
+  fireEvent.change(screen.getByTestId('timeline-to'),{target:{value:'2026-10-01'}});
+  expect(await screen.findByText('The From date is after the To date.')).toBeInTheDocument();
+  expect(api.get.mock.calls.length).toBe(reads);
+});
+
+test('FF-06-R003: dates holding more than the page says so',async()=>{
+  api.get.mockReset();
+  api.get.mockResolvedValue({data:{items:[ev('a','task.created','feed',{title:'AM feed'})],more:true}});
+  render(<CuratedTimeline horseId='horse'/>);
+  expect((await screen.findByTestId('timeline-more')).textContent).toContain('Showing the latest 1 in these dates');
+});
+
+test('FF-06-R003: a life fact on a stated day shows that day and no clock time',async()=>{
+  api.get.mockReset();
+  api.get.mockResolvedValue({data:{items:[{id:'identity-f',event_type:'life_fact.birth',category:'identity',time_known:true,
+    asserted_date:'2015-04-02',happened_at:'2015-04-03T05:00:00+00:00',occurred_at:'2026-10-01T15:00:00Z',payload_snapshot:{title:'Birth recorded'}}]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  const row=(await screen.findByText('Birth recorded')).closest('li');
+  expect(row.textContent).not.toMatch(/\d:\d\d/);
+  expect(screen.getByText('Apr 2, 2015')).toBeInTheDocument();
+});

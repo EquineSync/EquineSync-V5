@@ -114,28 +114,37 @@ def timeline_order(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [t[3] for t in known] + [t[3] for t in unknown]
 
 
+FILTERED_READ_LIMIT = 5000
+
+
 def _history_span(from_date: Optional[str], to_date: Optional[str], zone) -> Optional[tuple]:
-    """FF-06-R003 (founder C82): inclusive barn-local dates as the UTC instants they cover, end exclusive. Either end
-    may be left open. A bad date is refused rather than read as no filter."""
+    """FF-06-R003 (founder C82): inclusive barn-local dates as the UTC instants they cover, end exclusive, and the last
+    instant an entry for them could have been made. Either end may be left open. A bad date is refused rather than
+    read as no filter."""
     if not from_date and not to_date:
         return None
     try:
         first = date.fromisoformat(from_date) if from_date else None
         last = date.fromisoformat(to_date) if to_date else None
-    except ValueError:
+        if first and last and first > last:
+            raise HTTPException(422, "from cannot be after to")
+        start = local_day_bounds(datetime.combine(first, dt_time(12), zone), zone)[0] if first else datetime.min.replace(tzinfo=timezone.utc)
+        end = local_day_bounds(datetime.combine(last, dt_time(12), zone), zone)[1] if last else datetime.now(timezone.utc) + timedelta(days=1)
+        return start, end, end + HAPPENED_WINDOW
+    except (ValueError, OverflowError):   # a date at the calendar's edge has no instants, so it is refused too
         raise HTTPException(422, "from and to are dates (YYYY-MM-DD)") from None
-    if first and last and first > last:
-        raise HTTPException(422, "from cannot be after to")
-    start = local_day_bounds(datetime.combine(first, dt_time(12), zone), zone)[0] if first else datetime.min.replace(tzinfo=timezone.utc)
-    end = local_day_bounds(datetime.combine(last, dt_time(12), zone), zone)[1] if last else datetime.now(timezone.utc) + timedelta(days=1)
-    return start, end
 
 
-def _within(items: List[Dict[str, Any]], span: Optional[tuple]) -> List[Dict[str, Any]]:
-    """Items that happened inside the span; an item with no known time cannot be said to, so it is left out."""
+def _page(items: List[Dict[str, Any]], span: Optional[tuple], cap: int, unread: bool) -> Dict[str, Any]:
+    """The items inside the span, up to the cap; an item with no known time cannot be said to be inside it, so it is
+    left out. ``more`` says the dates hold more than this: unread is true when the read itself stopped short."""
     if span is None:
-        return items
-    return [e for e in items if e.get("time_known") and span[0] <= _instant(e.get("happened_at")) < span[1]]
+        return {"items": items[:cap]}
+    kept = [e for e in items if e.get("time_known") and span[0] <= _instant(e.get("happened_at")) < span[1]]
+    page: Dict[str, Any] = {"items": kept[:cap]}
+    if unread or len(kept) > cap:
+        page["more"] = True
+    return page
 
 
 def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict[str, Any]:
@@ -1619,16 +1628,16 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             owner_view = True
         owner = owner_view or user.get("role") == "horse_owner"
         wide = speaks = False
+        horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0})
         if owner:
             from core.care_item_instructions import speaks_for_horse
             from core.provider_lessee_reads import is_active_lessee
-            horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0})
             speaks = bool(horse) and await speaks_for_horse(db, user, horse, barn_id)
             wide = speaks or (bool(horse) and await is_active_lessee(db, user, horse))
         zone = await barn_zone(db, barn_id)
         span = _history_span(from_date, to_date, zone)
         if span:   # an entry is never before the work it records, and at most HAPPENED_WINDOW after it
-            q["occurred_at"] = {"$gte": span[0].isoformat(), "$lt": (span[1] + HAPPENED_WINDOW).isoformat()}
+            q["occurred_at"] = {"$gte": span[0].isoformat(), "$lt": span[2].isoformat()}
         if owner and wide:  # the owner side: every task and what happened to it
             q["event_type"] = {"$in": sorted(OWNER_TIMELINE_EVENT_TYPES)}
             q["category"] = {"$in": list(CATEGORIES)}  # task categories only, never an internal stream
@@ -1638,22 +1647,26 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # The newest `limit` entries (by when they were recorded, the id breaking ties), then ordered by when each
         # happened (FF-06-R003). The window counts entries: a device syncing many late completions can push earlier
         # entries past the limit.
-        cap = min(limit, 500)
-        items = await db.task_events.find(q, {"_id": 0}).sort([("occurred_at", -1), ("id", -1)]).to_list(cap)
+        # With dates, the cap applies after the filter: the window holds later entries too, and capping first would
+        # lose the very days asked for on a busy horse.
+        cap = 500 if span else min(limit, 500)
+        reading = FILTERED_READ_LIMIT if span else cap
+        items = await db.task_events.find(q, {"_id": 0}).sort([("occurred_at", -1), ("id", -1)]).to_list(reading)
+        unread = bool(span) and len(items) == reading
         # Founder C82: identity, passport and lifecycle events join the history, for staff and the owner side. Staff
         # get the reason; a lessee or a rider on the curated view does not get these (core/horse_history).
         from core import horse_history
         staff_read = barn_scope.is_barn_staff(user)
         joined = []
-        if not owner or speaks or staff_read:
-            joined = await horse_history.events(db, horse_id=horse_id, zone=zone, staff=not owner)
+        if horse and (not owner or speaks or staff_read):   # only a horse of this barn: staff reach here for any id
+            joined = await horse_history.events(db, horse_id=horse_id, barn_id=barn_id, zone=zone, staff=not owner)
         # "Show notes" is the owner side's (founder Q2); a rider who only rides keeps the curated view.
         if not owner:
-            return {"items": _within(timeline_order([*items, *joined]), span)[:cap]}
+            return _page(timeline_order([*items, *joined]), span, cap, unread)
         from core import care_note_release
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
-        out = {"items": _within(timeline_order([*(owner_timeline_view(e, show_notes=notes and wide) for e in items),
-                                                *joined]), span)[:cap]}
+        out = _page(timeline_order([*(owner_timeline_view(e, show_notes=notes and wide) for e in items), *joined]),
+                    span, cap, unread)
         if wide and care_note_release.enabled():
             out["notes_available"] = True  # said only when true: a dormant response is shaped as before
         return out

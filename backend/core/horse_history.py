@@ -20,7 +20,8 @@ LIFE_TITLES = {"birth": "Birth recorded", "retirement": "Retirement recorded", "
 
 
 def _item(row_id: Any, event_type: str, when: Any, title: str, horse_id: str, *, note: Optional[str] = None,
-          actor: Optional[str] = None, staff: bool = False, asserted_at: Optional[str] = None) -> Dict[str, Any]:
+          actor: Optional[str] = None, staff: bool = False, asserted_at: Optional[str] = None,
+          asserted_date: Optional[str] = None) -> Dict[str, Any]:
     snapshot: Dict[str, Any] = {"title": title}
     if staff and note:
         snapshot["notes"] = note
@@ -30,6 +31,7 @@ def _item(row_id: Any, event_type: str, when: Any, title: str, horse_id: str, *,
         item["actor_user_id"] = actor
     if asserted_at:
         item["asserted_at"] = asserted_at
+        item["asserted_date"] = asserted_date   # a day with no clock time: the screen says the day, never an hour
     return item
 
 
@@ -74,16 +76,18 @@ def _life_item(fact: Dict[str, Any], horse_id: str, zone, staff: bool) -> Dict[s
         title = f"{title} (later corrected)"
     return _item(fact.get("id"), f"life_fact.{fact.get('event')}", fact.get("recorded_at"), title, horse_id,
                  note=fact.get("correction_reason") or fact.get("note"), actor=fact.get("recorded_by_user_id"), staff=staff,
-                 asserted_at=asserted_at)
+                 asserted_at=asserted_at, asserted_date=asserted if asserted_at else None)
 
 
-async def events(db, *, horse_id: str, zone, staff: bool) -> List[Dict[str, Any]]:
-    """This horse's identity, passport and lifecycle events as timeline items. ``staff`` adds the reason and the
-    recorder; the caller has already decided the reader may see the horse's history."""
+async def events(db, *, horse_id: str, barn_id: str, zone, staff: bool) -> List[Dict[str, Any]]:
+    """This horse's identity, passport and lifecycle events as timeline items: lifecycle rows of this barn, and the
+    horse's life facts. ``staff`` adds the reason and the recorder; the caller has already decided the reader may see
+    the horse's history, and that the horse is in this barn."""
     from core import hlc_features, horse_life_facts as life
-    rows = await db.horse_lifecycle_events.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(ROW_LIMIT)
+    rows = await db.horse_lifecycle_events.find({"horse_id": horse_id, "barn_id": barn_id}, {"_id": 0}).sort("created_at", -1).to_list(ROW_LIMIT)
     items = [i for i in (_lifecycle_item(r, horse_id, staff) for r in rows) if i]
     if hlc_features.enabled(life.FEATURE):
+        # A life fact follows the horse to a new barn, as the life-fact page and the passport read it.
         facts = await db[life.COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).sort("recorded_at", -1).to_list(ROW_LIMIT)
         items.extend(_life_item(f, horse_id, zone, staff) for f in facts)
     return items
