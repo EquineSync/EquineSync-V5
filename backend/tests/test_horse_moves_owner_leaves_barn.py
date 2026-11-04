@@ -183,6 +183,15 @@ def test_a_row_with_an_empty_barn_id_ends_by_its_account_id():
     assert next(m for m in db.account_memberships.rows if m["id"] == "blank")["membership_status"] == "ended"
 
 
+def test_a_rider_row_with_an_empty_barn_id_still_reads_as_a_member_there():
+    db = _db()
+    db.account_memberships.rows += [_membership("olive", "barn-a", source="users_mirror", mid="mirror-olive"),
+                                    {**_membership("olive", "barn-a", role="rider"), "barn_id": ""}]
+    _move(db)
+    [told] = _notices(db, "olive")
+    assert "still a member of Alder Farm" in told["summary"]
+
+
 def test_a_co_owner_living_at_the_old_barn_follows_unless_they_ride_there():
     db = _db()
     db.users.rows += [_u("pat", "horse_owner", "barn-a"), _u("rae", "rider", "barn-a")]
