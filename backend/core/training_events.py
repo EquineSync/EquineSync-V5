@@ -30,7 +30,8 @@ conflict and one is retried against the new count (the arena-admission fence
 pattern). The final place therefore goes to exactly one entry. A freed place
 is never filled automatically; staff admit the head of the waitlist.
 
-Who sees what: staff with ``training:write`` see names and every entry.
+Who sees what: staff with ``training:write`` see names and every entry, except
+the name of a horse whose owner removed them (FD-27).
 Everyone else with ``training:read`` sees non-draft events, the entered and
 waitlist counts, their own riders' entries (``rider_access.riders_visible_to``)
 and other names only when staff release the roster.
@@ -543,7 +544,9 @@ async def set_event_status(db, user, event_id: str, body: Dict[str, Any]) -> Dic
 
 # -------------------------------------------------------------- entries
 
-async def _subject_names(db, user, entries: List[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+async def _subject_names(db, user, entries: List[Dict[str, Any]], *, as_recorded: bool = False) -> Dict[str, Dict[str, str]]:
+    """The names this person may read. ``as_recorded`` skips the FD-27 fence, for a check that must see every entry and
+    shows no name: it must never reach a response."""
     from core import training_event_documents as tdocs
     rider_ids = sorted({e["rider_id"] for e in entries})
     horse_ids = sorted({e["horse_id"] for e in entries if e.get("horse_id")})
@@ -551,7 +554,7 @@ async def _subject_names(db, user, entries: List[Dict[str, Any]]) -> Dict[str, D
     horses = await db.horses.find(barn_filter(user, {"id": {"$in": horse_ids}}),
                                   {"_id": 0, "id": 1, "name": 1, **tdocs.FENCE_FIELDS}).to_list(len(horse_ids) or 1)
     return {"riders": {r["id"]: r.get("full_name") or "Rider" for r in riders},
-            "horses": {h["id"]: h.get("name") or "Horse" for h in horses if not tdocs.removed_from(user, h)}}
+            "horses": {h["id"]: h.get("name") or "Horse" for h in horses if as_recorded or not tdocs.removed_from(user, h)}}
 
 
 def _entry_view(entry: Dict[str, Any], names: Dict[str, Dict[str, str]], *, full: bool, staff: bool = False) -> Dict[str, Any]:

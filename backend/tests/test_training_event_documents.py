@@ -280,6 +280,17 @@ def test_the_owner_of_a_horse_is_never_fenced_from_it(client, db, on):
     ok(accept(client, event, entry, "coggins", "c_owner", "doc-acc-owner"))
 
 
+def test_a_co_owner_is_never_fenced_and_an_owner_may_enter_their_horse(client, db, on):
+    event = make_event(client)
+    enter(client, event, "doc-fd27-co")
+    doc(db, "c_co")
+    entry = entry_id(client, event)
+    db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["trainer_doc"], "removed_custodian_user_ids": ["trainer_doc"]}})
+    assert states(readiness(client, event), entry["id"])[0]["coggins"] == "needs_review"
+    ok(client.post(f"{ROOT}/{event['id']}/entries", headers=h("trainer_doc"), json={
+        "request_id": "doc-fd27-co-enter", "intent": "enter", "rider_id": "r2", "horse_id": "h1", "division_id": event["divisions"][0]["id"]}))
+
+
 def test_a_rider_the_owner_removed_is_told_only_that_a_document_is_outstanding(client, db, on):
     # A family login reaches the removed list as a trainer who was removed and later changed role.
     event = make_event(client)
