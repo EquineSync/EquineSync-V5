@@ -21,6 +21,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not tp.enabled():
             raise HTTPException(404, "Not found")
 
+    @router.get(f"{root}/capabilities")
+    async def capabilities(user=Depends(get_current_user)):
+        return tp.designee_capabilities(user)
+
     @router.get(root)
     async def list_designees(user=Depends(get_current_user)):
         _require_on()
@@ -34,7 +38,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post(root)
     async def designate(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _require_on()
-        row = await tp.designate(db, user, resolve_barn_id(user), body.get("user_id"), revoke=body.get("revoke") is True)
+        row = await tp.designate(db, user, resolve_barn_id(user), body.get("user_id"), revoke=body.get("revoke") is True,
+                                 designated_by=body.get("designated_by"))
         await audit.record(action="turnout_plans.designee_revoked" if body.get("revoke") is True else "turnout_plans.designated",
                            user=user, request=request, resource_type="turnout_plan_designee", resource_id=row["user_id"],
                            outcome="success", status_code=200, metadata={"designated_by": row["designated_by"]}, _db=db)
