@@ -23,6 +23,7 @@ Row statuses:
 """
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -177,10 +178,24 @@ def _maybe_int(value: Any) -> Optional[int]:
 
 
 def _maybe_float(value: Any) -> Optional[float]:
+    """A number the app can store and send back. inf and nan parse, but no response can carry them: one stored in
+    height_hands fails the whole barn's horse list, so they read as any other unreadable cell."""
     try:
-        return float(value) if value not in (None, "") else None
+        number = float(value) if value not in (None, "") else None
     except (TypeError, ValueError):
         return None
+    return number if number is None or math.isfinite(number) else None
+
+
+MAX_AGE = 120  # as rider_access.minor_status_for_rider_fields reads an age
+AGE_OUT_OF_RANGE = f"Age must be a whole number from 0 to {MAX_AGE}, or left blank."
+
+
+def _age_out_of_range(value: Any) -> bool:
+    """A readable age that can't be a real one. It stays an error in the preview, because a number too large to store
+    would otherwise read as ready and stop the batch at commit."""
+    years = _maybe_int(value)
+    return years is not None and not 0 <= years <= MAX_AGE
 
 
 def _split_list(value: str, *seps: str) -> List[str]:
@@ -260,11 +275,10 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     name = _first(row, "name")
     if not name:
         return RowResult(STATUS_ERROR, [MISSING_IDENTITY])
+    if _age_out_of_range(row.get("age")):
+        return RowResult(STATUS_ERROR, [AGE_OUT_OF_RANGE])
     raw_score = row.get("wellness_score")
-    try:
-        wellness_score = _maybe_int(raw_score)
-    except OverflowError:
-        wellness_score = None
+    wellness_score = _maybe_int(raw_score)
     if raw_score not in (None, "") and wellness_score is None:
         return RowResult(STATUS_ERROR, ["Wellness score must be a finite numeric value or left blank."])
     if not ctx.lookups.get("turnout", {}).get("sets_location", True) and any(
@@ -379,6 +393,8 @@ def _build_rider(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     name = _first(row, "full_name", "name")
     if not name:
         return RowResult(STATUS_ERROR, [MISSING_IDENTITY])
+    if _age_out_of_range(row.get("age")):
+        return RowResult(STATUS_ERROR, [AGE_OUT_OF_RANGE])
     status = rider_minor_status(row)
     if requires_guardian(status):
         reason = ("age not given" if status == MINOR_STATUS_UNKNOWN else f"classified {status}")
