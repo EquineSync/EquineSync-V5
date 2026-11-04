@@ -419,10 +419,9 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
         {"payer_user_id": {"$in": guardian_ids}, "$or": [{"student_profile_id": pid}, {"rider_id": {"$in": rider_rows}}]},
         {"_id": 0, "id": 1}).to_list(100) if guardian_ids else []
     if payer_rows:
-        managers = await db.users.find({"barn_id": case.get("barn_id"), "role": {"$in": ["barn_manager", "admin"]}},
-                                       {"_id": 0, "id": 1}).to_list(20)
-        for manager in managers:
-            await _notify(db, manager["id"], case_id=case["id"], event_type="adulthood_billing_review",
+        from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts (call time)
+        for manager_id in await member_ids(db, case.get("barn_id") or "primary", ["barn_manager", "admin"]):
+            await _notify(db, manager_id, case_id=case["id"], event_type="adulthood_billing_review",
                           title="Review a rider's billing arrangements",
                           summary=(f"A rider reached adulthood. {len(payer_rows)} billing arrangement(s) still name a "
                                    "former guardian as payer; review whether each should continue."))

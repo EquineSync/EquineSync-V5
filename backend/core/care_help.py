@@ -172,12 +172,13 @@ async def current_recipients(db, barn_id: str, user_ids: List[str]) -> List[Dict
     """The configured people who are still current accountable roles in the barn."""
     if not user_ids:
         return []
-    rows = await db.users.find({"id": {"$in": list(user_ids)}, "barn_id": barn_id,
-                                "role": {"$in": list(RECIPIENT_ROLES)}},
-                               {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1}).to_list(MAX_RECIPIENTS)
+    from core.barn_members import members  # home barn and second-barn memberships, current accounts (call time)
+    here = await members(db, barn_id, RECIPIENT_ROLES)
+    rows = await db.users.find({"id": {"$in": [u for u in user_ids if u in here]}},
+                               {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(MAX_RECIPIENTS)
     order = {uid: i for i, uid in enumerate(user_ids)}
     rows.sort(key=lambda r: order.get(r["id"], MAX_RECIPIENTS))
-    return [{"user_id": r["id"], "name": r.get("full_name") or r.get("email"), "role": r.get("role")}
+    return [{"user_id": r["id"], "name": r.get("full_name") or r.get("email"), "role": here[r["id"]]}
             for r in rows]
 
 

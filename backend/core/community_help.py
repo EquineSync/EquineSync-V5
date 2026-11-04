@@ -466,10 +466,8 @@ async def notify_users(db, user_ids: Iterable[str], *, event_type: str, title: s
 
 
 async def barn_staff_ids(db, barn_id: str, roles: Iterable[str]) -> List[str]:
-    rows = await db.users.find(
-        {"barn_id": barn_id, "role": {"$in": sorted(set(roles))}}, {"_id": 0, "id": 1},
-    ).to_list(500)
-    return [r["id"] for r in rows if r.get("id")]
+    from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts (call time)
+    return await member_ids(db, barn_id, roles)
 
 
 async def assigned_trainer_id(db, barn_id: str, horse: Dict[str, Any]) -> Optional[str]:
@@ -480,8 +478,7 @@ async def assigned_trainer_id(db, barn_id: str, horse: Dict[str, Any]) -> Option
     candidate = horse.get("trainer_id") or horse.get("trainer_user_id")
     if not candidate:
         return None
-    trainer = await db.users.find_one({"id": candidate, "barn_id": barn_id, "role": "trainer"}, {"_id": 0, "id": 1})
-    return trainer["id"] if trainer else None
+    return candidate if candidate in await barn_staff_ids(db, barn_id, ["trainer"]) else None
 
 
 async def alert_recipients(db, barn_id: str, horse: Dict[str, Any]) -> Tuple[List[str], str]:

@@ -108,8 +108,8 @@ def owner_user_ids(horse: Dict[str, Any]) -> List[str]:
 
 
 async def manager_user_ids(db, barn_id: str) -> List[str]:
-    rows = await db.users.find({"barn_id": barn_id, "role": {"$in": ["admin", "barn_manager"]}}, {"_id": 0, "id": 1}).to_list(200)
-    return [r["id"] for r in rows if r.get("id")]
+    from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts (call time)
+    return await member_ids(db, barn_id, ["admin", "barn_manager"])
 
 
 async def managers_told(db, horse: Dict[str, Any], barn_id: Optional[str]) -> List[str]:

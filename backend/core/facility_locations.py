@@ -310,23 +310,22 @@ async def update_location(db, user, location_id: str, body: Dict[str, Any]) -> D
 
 async def notify_status(db, location: Dict[str, Any], actor: Dict[str, Any]) -> int:
     """R008: one in-app notice per current staff member and status change."""
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts
     try:
-        staff = await db.users.find({"barn_id": location["barn_id"], "role": {"$in": sorted(NOTICE_ROLES)}},
-                                    {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(500)
+        staff = await member_ids(db, location["barn_id"], NOTICE_ROLES)
     except Exception:
         logger.exception("location notice recipients unavailable for %s", location.get("id"))
         return 0
     sent = 0
     ts = _now()
-    for person in staff:
-        if person.get("id") == actor.get("id") or not principal_is_current(person):
+    for person_id in staff:
+        if person_id == actor.get("id"):
             continue
-        nid = "loc_" + _digest([location["id"], location["version"], person["id"]])[:32]
+        nid = "loc_" + _digest([location["id"], location["version"], person_id])[:32]
         try:
             from core import in_app_notices  # C47: the one in-app notice writer (call time)
             await in_app_notices.insert_one(db, {
-                "_id": nid, "id": nid, "user_id": person["id"], "event_id": location["id"],
+                "_id": nid, "id": nid, "user_id": person_id, "event_id": location["id"],
                 "event_type": "facility_location.status_changed", "category": "facility",
                 "title": f"{location['name']} is now {location['status'].replace('_', ' ')}",
                 "summary": (location.get("status_reason") or "")[:200],

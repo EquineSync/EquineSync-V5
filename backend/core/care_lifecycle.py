@@ -52,10 +52,6 @@ def new_id(prefix: str) -> str:
 # C79 (founder, 3 Nov 2026): who hears that care was missed, besides each horse's assigned trainer. The same set as
 # barn_scope.BARN_MANAGEMENT_ROLES, spelled out here because test harnesses stub barn_scope.
 MISS_NOTICE_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
-# Accounts that are not told: one sign-in refuses (core/auth: disabled, suspended, closed, deleted) or a role still
-# under review.
-_NOT_TOLD = {"account_status": {"$nin": ["suspended", "closed", "deleted", "disabled"]}, "disabled": {"$ne": True},
-             "role_status": {"$nin": ["pending_review", "rejected", "suspended"]}}
 
 
 def _assigned_trainer(horse: Dict[str, Any]) -> Optional[str]:
@@ -110,12 +106,10 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
             {"id": {"$in": horse_ids}},
             {"_id": 0, "id": 1, "removed_custodian_user_ids": 1, "trainer_user_id": 1, "trainer_id": 1}).to_list(len(horse_ids))
         } if horse_ids else {}
-        managers = [u["id"] for u in await db.users.find(
-            {"barn_id": barn_id, "role": {"$in": list(MISS_NOTICE_ROLES)}, **_NOT_TOLD}, {"_id": 0, "id": 1}).to_list(200)]
+        from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts (call time)
+        managers = await member_ids(db, barn_id, MISS_NOTICE_ROLES)
         named = {_assigned_trainer(h) for h in horses.values()} - {None, ""}
-        trainers = {u["id"] for u in await db.users.find(
-            {"id": {"$in": sorted(named)}, "barn_id": barn_id, "role": "trainer", **_NOT_TOLD},
-            {"_id": 0, "id": 1}).to_list(200)} if named else set()
+        trainers = named & set(await member_ids(db, barn_id, ["trainer"])) if named else set()
 
         def removed(uid: str, miss: Dict[str, Any]) -> bool:
             return any(uid in (horses.get(h, {}).get("removed_custodian_user_ids") or []) for h in miss["horse_ids"])

@@ -287,7 +287,7 @@ def test_the_recorded_owner_and_member_managers_are_told_and_an_empty_barn_is_ma
         await db.users.insert_many([{"id": "rec-own", "barn_id": "barn-elsewhere", "role": "rider"},
                                     {"id": "mem-mgr", "barn_id": "barn-elsewhere", "role": "rider"}])
         await db.account_memberships.insert_one({"user_id": "mem-mgr", "barn_id": "barn-3", "role": "barn_manager",
-                                                 "membership_status": "active"})
+                                                 "membership_status": "active", "account_type": "facility"})
         grant = (await _open(db, barn="barn-3")).json()
         await _call(db, SA, "POST", f"/api/admin/break-glass/grants/{grant['id']}/close")
         told = await db.notifications.find({"event_id": grant["id"]}).to_list(10)
