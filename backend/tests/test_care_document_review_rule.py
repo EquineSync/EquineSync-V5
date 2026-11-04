@@ -1,6 +1,6 @@
 """Who reviews a horse document (FF-10-R007 slice 3, founder C90), behind CARE_DOCUMENT_REVIEW_ENABLED: the barn owner and
-admin while the owner's grant is in force. The upload and document routes run in the real app; the switched queue and
-accept run through their router over the same real MongoDB."""
+admin while the owner's grant is in force, and a trainer on a horse enrolled with them. The upload and document routes run in
+the real app; the switched queue and accept run through their router over the same real MongoDB."""
 from __future__ import annotations
 
 import sys
@@ -186,7 +186,7 @@ def queued_status(db, who):
     return run(db, steps)
 
 
-@pytest.mark.parametrize("role", ["barn_manager", "trainer", "groom", "working_student"])
+@pytest.mark.parametrize("role", ["barn_manager", "groom", "working_student"])
 def test_no_one_else_reviews_on_the_grant_and_each_keeps_their_read(client, world, on, role):
     db, hid = world["db"], world["hid"]
     doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
@@ -197,15 +197,45 @@ def test_no_one_else_reviews_on_the_grant_and_each_keeps_their_read(client, worl
     assert client.get(f"/api/horses/{hid}/documents", headers=headers).status_code == 200
 
 
-def test_enrollment_alone_gives_a_trainer_nothing(client, world, on):
+def test_a_trainer_reviews_a_horse_enrolled_with_them_with_no_grant_and_keeps_their_read(client, world, on):
     from core import training_programs as tp
     db, hid = world["db"], world["hid"]
     doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
-    who, _ = person(client, world, "trainer")
-    grant(world)
+    who, headers = person(client, world, "trainer")
+    db.horses.update_one({"id": hid}, {"$set": {"trainer_id": who["id"]}})   # assigned is not enrolled
+    grant(world)                                                             # nor does the barn owner's grant reach them
+    assert queued(db, who) == []
+    assert accepting(db, who, hid, doc) == 403
+    assert client.get(f"/api/horses/{hid}/documents", headers=headers).status_code == 200
+    grant(world, granted=False)
     db[tp.ENROLLMENTS].insert_one({"id": "en1", "barn_id": world["bid"], "horse_id": hid, "trainer_user_id": who["id"],
                                    "state": tp.ACCEPTED, "effective_from": ISSUED, "effective_to": None})
-    assert accepting(db, who, hid, doc) == 403
+    assert queued(db, who) == [doc["id"]]
+    assert accepting(db, who, hid, doc) == 200
+
+
+def test_another_trainers_enrollment_and_one_not_accepted_give_nothing(client, world, on):
+    from core import training_programs as tp
+    db, hid = world["db"], world["hid"]
+    _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
+    who, _ = person(client, world, "trainer")
+    db[tp.ENROLLMENTS].insert_many([
+        {"id": "en1", "barn_id": world["bid"], "horse_id": hid, "trainer_user_id": "someone-else", "state": tp.ACCEPTED,
+         "effective_from": ISSUED, "effective_to": None},
+        {"id": "en2", "barn_id": world["bid"], "horse_id": hid, "trainer_user_id": who["id"], "state": tp.PROPOSED,
+         "effective_from": ISSUED, "effective_to": None}])
+    assert queued(db, who) == []
+
+
+def test_a_trainer_who_owns_the_horse_never_reviews_it(client, world, on):
+    from core import training_programs as tp
+    db, hid = world["db"], world["hid"]
+    _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
+    who, _ = person(client, world, "trainer")
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": [who["id"]]}})
+    db[tp.ENROLLMENTS].insert_one({"id": "en1", "barn_id": world["bid"], "horse_id": hid, "trainer_user_id": who["id"],
+                                   "state": tp.ACCEPTED, "effective_from": ISSUED, "effective_to": None})
+    assert queued(db, who) == []
 
 
 def test_the_accept_draft_follows_the_same_rule(client, world, on):

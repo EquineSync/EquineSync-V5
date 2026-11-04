@@ -77,14 +77,16 @@ def projected(row: Mapping[str, Any]) -> Dict[str, Any]:
 
 QUEUE_LIMIT = 200
 # Who reviews, in this one place (founder C90, restated 4 Nov 2026): a chain. The horse's owner grants the barn owner, and
-# admin stands as the barn owner here, as in FD-27. Enrollment alone gives nothing, and grooms and working students do not
-# review (C100). Managers and trainers come in by the barn owner's delegation.
+# admin stands as the barn owner here, as in FD-27. A trainer reviews a horse enrolled in their program, with no grant
+# (founder, 4 Nov). Grooms and working students do not review (C100). Managers and trainers also come in by the barn
+# owner's delegation. Review is listing, opening and accepting, and nothing wider (C90 Option A).
 BY_GRANT = frozenset({"barn_owner", "admin"})
+BY_ENROLMENT = frozenset({"trainer"})
 
 
 def require_reviewer(user: Mapping[str, Any]) -> None:
     """The role can review some horse. Which horse is ``may_review``."""
-    if (user.get("role") or "") not in BY_GRANT:
+    if (user.get("role") or "") not in BY_GRANT | BY_ENROLMENT:
         raise HTTPException(403, "Barn health staff only.")
 
 
@@ -93,10 +95,14 @@ async def may_review(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> b
     lapse rules read its stamps, and a projection without them would keep an ended grant in force. Nobody who speaks for
     the horse as its owner, or as a minor owner's guardian, reviews its documents."""
     from core import care_health_review_grant as grants
-    if (user.get("role") or "") not in BY_GRANT:
+    from core import trainer_authority
+    role = user.get("role") or ""
+    if role not in BY_GRANT | BY_ENROLMENT:
         return False
     if await grants._own_right(db, user, horse) or await grants._acts(db, user, horse):
         return False
+    if role in BY_ENROLMENT:
+        return await trainer_authority.is_enrolled(db, horse.get("barn_id"), user.get("id"), horse.get("id"))
     return await grants.in_force(db, horse)
 
 

@@ -5,8 +5,8 @@ closed by default: no row means not granted. No existing grant fits: the turnout
 grants name one trainer, and a ledger grant shows the whole ledger and can be issued by staff.
 
 * Those who act for the horse under ``leasee_grants.owner_standing`` give it and withdraw it, and a minor owner's verified
-  guardian through a link that stands (founder C103, 4 Nov 2026: withdrawing is stated, giving is built on the lead's reading
-  and awaits the founder's word). This is this grant's exception to C20's unnamed scope. Never a minor (founder C26, C103) and
+  guardian through a link that stands (founder C103 and 4 Nov 2026: "guardian may authorize access and withdrawal access").
+  This is this grant's exception to C20's unnamed scope. Never a minor (founder C26, C103) and
   never a paying-account link (founder C27, "Owners only"). Every change keeps who and when in its history and is audited. It
   names no person: who it
   reaches is decided when it is read.

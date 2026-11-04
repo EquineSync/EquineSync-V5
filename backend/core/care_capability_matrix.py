@@ -377,7 +377,7 @@ ACTIONS: Tuple[Action, ...] = (
                               "GET /api/horses/{horse_id}/health-review-grant",
                               "PUT /api/horses/{horse_id}/health-review-grant"),
            switched_authority="care_document_review.may_review, per horse, in the barn now: the barn owner and admin "
-                              "while the owner's grant is in force; never a provider, never the horse's owner, never a "
+                              "while the owner's grant is in force, and a trainer on a horse enrolled with them; never a provider, never the horse's owner, never a "
                               "horse whose owner removed the reader. The health-records review grant: given and withdrawn "
                               "under leasee_grants.owner_standing or by a minor owner's verified guardian, never by a "
                               "minor, read by the owner side and barn management.",
