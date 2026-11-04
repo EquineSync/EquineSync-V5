@@ -1,0 +1,185 @@
+"""The owner's grant of health-records review to the barn owner (FF-10-R007 slice 3, founder C90), behind
+CARE_DOCUMENT_REVIEW_ENABLED: closed by default, set by the owner side only, kept with its history, ended by a move or a
+sale, and withdrawn at once. Routes run through their router over a real MongoDB."""
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import care_health_review_grant as grants
+from routes.care_document_review import build_router
+
+BARN = "barn_hrg"
+OWNER = {"id": "o1", "role": "horse_owner", "barn_id": BARN, "full_name": "Olive Owner"}
+BARN_OWNER = {"id": "bo1", "role": "barn_owner", "barn_id": BARN, "full_name": "Barry Barn"}
+MANAGER = {"id": "m1", "role": "barn_manager", "barn_id": BARN, "full_name": "Mia Manager"}
+GONE = {"id": "m2", "role": "barn_manager", "barn_id": BARN, "full_name": "Removed Manager"}
+GROOM = {"id": "g1", "role": "groom", "barn_id": BARN, "full_name": "Gus Groom"}
+OTHER = {"id": "o2", "role": "horse_owner", "barn_id": BARN, "full_name": "Other Owner"}
+URL = "/api/horses/h1/health-review-grant"
+
+
+@pytest.fixture
+def db(isolated_app_database, monkeypatch):
+    from core import care_document_review as review
+    monkeypatch.setenv(review.ENV, "1")
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Grant Barn", "status": "active"})
+    db.users.insert_many([{**u, "email": f"{u['id']}@example.test", "account_status": "active"} for u in (OWNER, BARN_OWNER, MANAGER, GONE, GROOM, OTHER)])
+    db.horses.insert_one({"id": "h1", "barn_id": BARN, "name": "Comet", "status": "active", "owner_id": "o1",
+                          "removed_custodian_user_ids": ["m2"]})
+    return db
+
+
+def run(db, steps):
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        actor = {}
+        app = FastAPI()
+        app.include_router(build_router(db=mongo[db.name], get_current_user=lambda: dict(actor)), prefix="/api")
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                async def as_(person, method, path=URL, **kw):
+                    actor.clear()
+                    actor.update(person)
+                    return await getattr(client, method)(path, **kw)
+                return await steps(as_, mongo[db.name])
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+def horse(db):
+    return db.horses.find_one({"id": "h1"}, {"_id": 0})
+
+
+def in_force(db):
+    async def steps(as_, _db):
+        return await grants.in_force(_db, horse(db))
+    return run(db, steps)
+
+
+def give(db, who=OWNER, version=0, granted=True):
+    async def steps(as_, _db):
+        return await as_(who, "put", json={"granted": granted, "version": version})
+    return run(db, steps)
+
+
+def test_it_is_closed_by_default_and_the_owner_gives_it(db):
+    async def steps(as_, _db):
+        return (await as_(OWNER, "get")).json()
+    assert run(db, steps) == {"horse_id": "h1", "granted": False, "lapsed": None, "version": 0, "set_at": None, "can_set": True}
+    assert in_force(db) is False
+    given = give(db)
+    assert given.status_code == 200 and given.json()["granted"] is True and given.json()["version"] == 1
+    assert in_force(db) is True
+    row = db.horse_health_review_grants.find_one({"horse_id": "h1"})
+    assert row["set_by_user_id"] == "o1" and [h["granted"] for h in row["history"]] == [True] and row["history"][0]["by_name"] == "Olive Owner"
+    assert db.audit_log.count_documents({"action": "care.health_review_grant.set", "resource_id": "h1"}) == 1
+
+
+def test_only_the_owner_side_sets_it(db):
+    for who in (BARN_OWNER, MANAGER, GROOM, OTHER, GONE):
+        assert give(db, who).status_code == 403, who["id"]
+    assert db.horse_health_review_grants.count_documents({}) == 0
+    assert give(db, granted="yes").status_code == 422
+
+
+def test_a_minors_own_account_never_sets_it(db, monkeypatch):
+    from core import minor_communication
+    async def is_minor(*_a, **_k):
+        return [{"user_id": "o1"}]
+    monkeypatch.setattr(minor_communication, "resolve_minor_recipients", is_minor)
+    assert give(db).status_code == 403
+    assert db.horse_health_review_grants.count_documents({}) == 0
+
+
+def test_who_reads_it(db):
+    give(db)
+
+    async def steps(as_, _db):
+        read = {}
+        for name, who in (("barn_owner", BARN_OWNER), ("manager", MANAGER), ("groom", GROOM), ("other", OTHER), ("gone", GONE)):
+            read[name] = await as_(who, "get")
+        return read
+    out = run(db, steps)
+    assert out["barn_owner"].status_code == 200 and out["barn_owner"].json()["granted"] is True and out["barn_owner"].json()["can_set"] is False
+    assert out["manager"].status_code == 200
+    assert out["groom"].status_code == 403 and out["other"].status_code == 403
+    assert out["gone"].status_code == 404   # as any other horse (FD-27)
+
+
+def test_withdrawing_takes_effect_at_once_and_is_never_refused_as_out_of_date(db):
+    give(db)
+    give(db, version=1, granted=False)                 # withdrawn
+    assert in_force(db) is False
+    give(db, version=2)                                # given again
+    assert in_force(db) is True
+    stale = give(db, version=0, granted=False)         # a screen opened before any of this
+    assert stale.status_code == 200 and stale.json()["granted"] is False
+    assert in_force(db) is False                       # the very next read: the owner's only control over a barn owner
+    assert give(db, version=0, granted=False).status_code == 200   # withdrawing twice is harmless
+    row = db.horse_health_review_grants.find_one({"horse_id": "h1"})
+    assert [h["granted"] for h in row["history"]] == [True, False, True, False, False]
+
+
+def test_giving_it_is_checked_against_the_version_read(db):
+    give(db)
+    give(db, version=1, granted=False)
+    stale = give(db, version=0)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "grant_changed"
+    assert in_force(db) is False
+
+
+def test_two_first_grants_at_once_leave_one_and_a_withdrawal_at_the_same_moment_still_lands(db):
+    # The first grant inserts. A second one holding version 0 is refused by the insert-only write.
+    async def race(as_, _db):
+        from unittest.mock import patch
+        await grants.set_grant(_db, OWNER, BARN, "h1", {"granted": True, "version": 0})
+        async def nothing_there(*_a, **_k):
+            return None
+        with patch.object(grants, "_row", nothing_there):
+            try:
+                await grants.set_grant(_db, OWNER, BARN, "h1", {"granted": True, "version": 0})
+            except Exception as refused:
+                first = getattr(refused, "status_code", None)
+            await grants.set_grant(_db, OWNER, BARN, "h1", {"granted": False})
+        return first
+    assert run(db, race) == 409
+    row = db.horse_health_review_grants.find_one({"horse_id": "h1"})
+    assert [h["granted"] for h in row["history"]] == [True, False] and row["granted"] is False
+
+
+def test_a_move_ends_it_for_good(db):
+    give(db)
+    later = (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat()
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": "barn_new", "moved_at": later}})
+    assert in_force(db) is False                       # gone to another barn
+    db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": BARN}})
+    assert in_force(db) is False                       # back again: not revived
+
+    async def steps(as_, _db):
+        return (await as_(OWNER, "get")).json()
+    seen = run(db, steps)
+    assert seen["granted"] is False and seen["lapsed"] == "moved"
+    db.horses.update_one({"id": "h1"}, {"$unset": {"moved_at": ""}})
+
+
+def test_a_sale_ends_it_and_the_new_owner_decides(db):
+    give(db)
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "o2"}})
+    assert in_force(db) is False
+
+    async def steps(as_, _db):
+        return (await as_(OTHER, "get")).json()
+    seen = run(db, steps)
+    assert seen["lapsed"] == "owner_changed" and seen["can_set"] is True
+    assert give(db, OWNER, version=1).status_code == 403   # the seller no longer decides
+    assert give(db, OTHER, version=1).status_code == 200
+    assert in_force(db) is True
