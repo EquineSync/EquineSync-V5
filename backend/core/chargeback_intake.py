@@ -324,7 +324,7 @@ async def _notify(db, case: Dict[str, Any], payment: Dict[str, Any]) -> None:
         logger.warning("chargeback %s: nobody currently holds the billing authority to tell", case.get("id"))
     for uid in people:
         notice_id = f"chargeback-{(case.get('processor') or {}).get('dispute_id')}-{status}-{uid}"
-        notice = {"id": notice_id, "user_id": uid, "event_id": case["id"],
+        notice = {"id": notice_id, "user_id": uid, "event_id": case["id"], "barn_id": case.get("barn_id"),
                   "event_type": "billing.chargeback", "category": "billing", "title": "A payment is being disputed",
                   "summary": summary, "link": payment.get("link") or "/billing", "link_label": "Review",
                   "task_id": None, "subject_horse_ids": [], "occurred_at": _now(), "read_at": None, "created_at": _now()}

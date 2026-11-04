@@ -318,7 +318,7 @@ async def _after_upload(db, user: Dict[str, Any], horse: Dict[str, Any], row: Di
             await _coll(db).update_one({"id": document_id}, {"$set": {"request_id": request["id"]}})
             await notify_users(db, await managers_told(db, horse, row.get("barn_id")), event_type="document.request_fulfilled",
                                title=f"{KIND_LABELS.get(row.get('kind'), 'Document')} received for {horse.get('name')}",
-                               summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.", resource_id=document_id, horse_ids=[horse.get("id")])
+                               summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.", barn_id=horse.get("barn_id"), resource_id=document_id, horse_ids=[horse.get("id")])
     elif not row.get("request_id"):
         # A request this document already fulfilled (a failure struck before
         # the link was written): record it, so a later decline can reopen it.
@@ -350,7 +350,7 @@ async def decline_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
         await db[REQUESTS_COLLECTION].update_one({"id": row["request_id"]}, {"$set": {"status": "open", "fulfilled_at": None, "fulfilled_by_document_id": None}})
     await notify_users(db, owner_user_ids(horse), event_type="document.declined",
                        title=f"{row.get('title') or KIND_LABELS.get(row.get('kind'), 'Document')} for {horse.get('name')} was declined",
-                       summary=update["decline_reason"][:240], resource_id=document_id, horse_ids=[horse.get("id")])
+                       summary=update["decline_reason"][:240], barn_id=horse.get("barn_id"), resource_id=document_id, horse_ids=[horse.get("id")])
     row.update(update)
     return safe_document(row)
 
@@ -378,7 +378,7 @@ async def revoke_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewe
     told = await managers_told(db, horse, row.get("barn_id")) if viewer == VIEWER_OWNER else owner_user_ids(horse)
     await notify_users(db, [t for t in told if t != user.get("id")], event_type="document.revoked",
                        title=f"{row.get('title') or KIND_LABELS.get(row.get('kind'), 'Document')} for {horse.get('name')} was revoked",
-                       summary=update["revoke_reason"][:240], resource_id=document_id, horse_ids=[horse.get("id")])
+                       summary=update["revoke_reason"][:240], barn_id=horse.get("barn_id"), resource_id=document_id, horse_ids=[horse.get("id")])
     row.update(update)
     return safe_document(row)
 
@@ -399,7 +399,7 @@ async def request_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
     await notify_users(db, owner_user_ids(horse), event_type="document.requested",
                        title=f"{row['kind_label']} requested for {horse.get('name')}",
                        summary=(row["note"] or f"Please upload {horse.get('name')}'s {row['kind_label']}") + (f" by {row['due_date'][:10]}" if row["due_date"] else ""),
-                       resource_id=row["id"], horse_ids=[horse.get("id")])
+                       barn_id=horse.get("barn_id"), resource_id=row["id"], horse_ids=[horse.get("id")])
     return row
 
 
@@ -460,7 +460,7 @@ async def sweep_document_expiry(db, *, now: Optional[datetime] = None) -> Dict[s
         await notify_users(db, told, event_type=f"document.{state}",
                            title=f"{label} for {horse.get('name') or 'a horse'} {'expired' if state == 'expired' else 'expires soon'}",
                            summary=f"{'Expired' if state == 'expired' else 'Expires'} {when}. Upload the renewed document to replace it.",
-                           resource_id=row["id"], horse_ids=[row.get("horse_id")], now=now)
+                           barn_id=horse.get("barn_id"), resource_id=row["id"], horse_ids=[row.get("horse_id")], now=now)
         await _coll(db).update_one({"id": row["id"]}, {"$set": {flag: now.isoformat()}})
         counts["expiring_soon" if state == "expiring_soon" else "expired"] += 1
     return counts

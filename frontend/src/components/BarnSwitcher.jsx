@@ -19,10 +19,10 @@ export const eligibleBarnContexts = (user) => {
   });
 };
 
-export const activateBarnContext = (barnId) => requestRecoveryLeave(async () => {
+export const activateBarnContext = (barnId, path = "/dashboard") => requestRecoveryLeave(async () => {
   if (!await sealRecovery()) throw new Error("Private recovery needs attention before changing workspaces.");
   activeBarn.set(barnId);
-  window.location.assign("/dashboard");
+  window.location.assign(path);
   return true;
 });
 

@@ -518,7 +518,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             db, reviewers, event_type="community_help.report_submitted",
             title=f"Community report: {task.get('title')}",
             summary=f"{doc['reported_by_name']} reported {body.outcome}; waiting for your review",
-            resource_id=doc["id"], task_id=task_id, horse_ids=doc["linked_horse_ids"],
+            barn_id=barn_id, resource_id=doc["id"], task_id=task_id, horse_ids=doc["linked_horse_ids"],
         )
         await audit.record(
             action="community_help.report.submitted", user=user, request=request, barn_id=barn_id,
@@ -578,14 +578,14 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             db, recipients, event_type="community_help.alert",
             title=f"Community alert: {body.kind.replace('_', ' ')} on {horse.get('name') or 'a horse'}",
             summary=f"{doc['reported_by_name']}: {doc['message'][:160]} (acknowledge within {ch.ESCALATION_HOURS}h)",
-            resource_id=doc["id"], horse_ids=[body.horse_id],
+            barn_id=barn_id, resource_id=doc["id"], horse_ids=[body.horse_id],
         )
         if operators:
             await ch.notify_users(
                 db, operators, event_type="community_help.alert_copy",
                 title=f"For your information: {body.kind.replace('_', ' ')} on {horse.get('name') or 'a horse'}",
                 summary=f"{doc['reported_by_name']}: {doc['message'][:160]} (sent to the horse's trainer or management)",
-                resource_id=doc["id"], horse_ids=[body.horse_id],
+                barn_id=barn_id, resource_id=doc["id"], horse_ids=[body.horse_id],
             )
         await audit.record(
             action="community_help.alert.created", user=user, request=request, barn_id=barn_id,
@@ -615,7 +615,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             db, [alert.get("reported_by_user_id")], event_type="community_help.alert_acknowledged",
             title=f"Your alert on {alert.get('horse_name') or 'a horse'} was acknowledged",
             summary=f"{ch._name(user)} acknowledged your {alert.get('kind', 'issue').replace('_', ' ')} alert",
-            resource_id=alert_id, horse_ids=[alert.get("horse_id")],
+            barn_id=barn_id, resource_id=alert_id, horse_ids=[alert.get("horse_id")],
         )
         await audit.record(
             action="community_help.alert.acknowledged", user=user, request=request, barn_id=barn_id,
@@ -743,7 +743,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         reviewers = [uid for uid in await ch.barn_staff_ids(db, barn_id, ch.REVIEWER_ROLES) if uid != report.get("reviewed_by_user_id")]
         await ch.notify_users(db, reviewers, event_type="community_help.report_appealed",
                            title=f"{report.get('reported_by_name')} appealed a rejected report",
-                           summary="A different reviewer must decide; the first reviewer is recused.", resource_id=report_id,
+                           summary="A different reviewer must decide; the first reviewer is recused.", barn_id=barn_id, resource_id=report_id,
                            task_id=report.get("task_id"), horse_ids=report.get("linked_horse_ids"))
         await audit.record(action="community_help.report_appealed", user=user, request=request, resource_type="community_help_report",
                            resource_id=report_id, outcome="success", metadata={"previous_reviewer_user_id": appeal["previous_reviewer_user_id"]}, _db=db)
@@ -835,7 +835,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             db, [report.get("reported_by_user_id")], event_type="community_help.report_approved",
             title=f"Approved: {report.get('task_title')}",
             summary=f"{ch._name(user)} approved your report; it is now on the official record",
-            resource_id=report_id, task_id=report["task_id"], horse_ids=report.get("linked_horse_ids"),
+            barn_id=barn_id, resource_id=report_id, task_id=report["task_id"], horse_ids=report.get("linked_horse_ids"),
         )
         await audit.record(
             action="community_help.report.approved", user=user, request=request, barn_id=barn_id,
@@ -874,7 +874,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             db, [report.get("reported_by_user_id")], event_type="community_help.report_accepted_factual",
             title=f"Accepted as a report: {report.get('task_title')}",
             summary=f"{ch._name(user)} accepted your report as a record of what you did. {v2.GATE_REASONS[reason]} Staff will record the task.",
-            resource_id=report["id"], task_id=report["task_id"], horse_ids=report.get("linked_horse_ids"),
+            barn_id=barn_id, resource_id=report["id"], task_id=report["task_id"], horse_ids=report.get("linked_horse_ids"),
         )
         await audit.record(
             action="community_help.report.accepted_factual", user=user, request=request, barn_id=barn_id,
@@ -916,7 +916,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             db, [report.get("reported_by_user_id")], event_type="community_help.report_rejected",
             title=f"Not approved: {report.get('task_title')}",
             summary=(f"{ch._name(user)} did not approve your report" + (f": {note}" if note else "")),
-            resource_id=report_id, task_id=report["task_id"], horse_ids=report.get("linked_horse_ids"),
+            barn_id=barn_id, resource_id=report_id, task_id=report["task_id"], horse_ids=report.get("linked_horse_ids"),
         )
         await audit.record(
             action="community_help.report.rejected", user=user, request=request, barn_id=barn_id,

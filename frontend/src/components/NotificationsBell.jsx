@@ -7,6 +7,7 @@ import { useAuth } from "../context/AuthContext";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import {useOperationalContext} from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
+import { activateBarnContext, eligibleBarnContexts } from "./BarnSwitcher";
 import { DECISION_STATES, decisionStateForServiceRequest } from "../lib/trustWorkflow";
 
 const DECIDER_ROLES = ["admin", "barn_manager", "trainer"];
@@ -64,10 +65,19 @@ function NotificationsWorkspace() {
   };
   // Row activation and the real link share the same target, including when
   // the user opens the link from the keyboard or in another tab.
+  // A notice from a barn the reader isn't working in opens that barn, when they belong to it.
+  const otherBarn = (n) => n.barn_id && n.barn_id !== (activeBarn.get() || user?.barn_id) &&
+    eligibleBarnContexts(user).some((barn) => barn.barn_id === n.barn_id);
+  const openInItsBarn = (n, link) => {
+    setOpen(false);
+    activateBarnContext(n.barn_id, link).catch(() => toast.error("Your unfinished work needs attention before switching workspaces."));
+  };
   const openNotification = (n) => {
     markOne(n.id);
     const link = notificationLink(n);
-    if (link) { setOpen(false); navigate(link); }
+    if (!link) return;
+    if (otherBarn(n)) { openInItsBarn(n, link); return; }
+    setOpen(false); navigate(link);
   };
 
   const [open, setOpen] = useState(false);
@@ -379,7 +389,10 @@ function NotificationsWorkspace() {
                       {n.link && (
                         <Link
                           to={notificationLink(n)}
-                          onClick={(e) => { e.stopPropagation(); markOne(n.id); setOpen(false); }}
+                          onClick={(e) => {
+                            e.stopPropagation(); markOne(n.id); setOpen(false);
+                            if (otherBarn(n)) { e.preventDefault(); openInItsBarn(n, notificationLink(n)); }
+                          }}
                           className="inline-block mt-1.5 text-[12px] text-equine-lavenderDeep underline"
                           data-testid={`notification-link-${n.id}`}
                         >

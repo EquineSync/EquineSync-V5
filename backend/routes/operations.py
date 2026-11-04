@@ -2378,7 +2378,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         told = await notify_users(
             db, [uid for uid in managers if uid != user["id"]],
             event_type="incident.escalated", title=f"Incident escalated to {body.level.replace('_', ' ')}: {row.get('title')}",
-            summary=(step["note"] or row.get("description") or "")[:240], resource_id=incident_id,
+            summary=(step["note"] or row.get("description") or "")[:240], barn_id=resolve_barn_id(user), resource_id=incident_id,
             horse_ids=[row["horse_id"]] if row.get("horse_id") else None,
         )
         await audit.record(action="incident.escalated", user=user, request=request, resource_type="incident", resource_id=incident_id,
