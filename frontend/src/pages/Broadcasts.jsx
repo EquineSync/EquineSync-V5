@@ -3,21 +3,23 @@ import { Link, useParams } from "react-router-dom";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { Card, Empty, PageHeader } from "../components/Primitives";
+import { OPERATIONAL_MESSAGING_ROLES } from "../lib/participantInbox";
 
 // FF-28-R006 and R007: what a broadcast's recipient and a reply's handler read. Every route answers 404 unless
 // COMMS_FEATURES names broadcasts, and the backend decides who may read: these pages only show what it returns.
 const UNAVAILABLE = "This broadcast is not available.";
-const newRequestId = () => `br_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+export const BROADCAST_SENDER_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
+export const newRequestId = () => `br_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
 
 // A refusal in the backend's own words: a plain detail, or a { message, hint } one (a minor's contact rules). Only those
 // two fields are shown: such a detail also carries ids.
-const refusal = (err, fallback) => {
+export const refusal = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   if (typeof detail === "string") return detail;
   if (detail?.message) return detail.hint ? `${detail.message} ${detail.hint}` : detail.message;
   return fallback;
 };
-const loadFailure = (err, fallback) => (err?.response?.status === 404 ? UNAVAILABLE : refusal(err, fallback));
+export const loadFailure = (err, fallback) => (err?.response?.status === 404 ? UNAVAILABLE : refusal(err, fallback));
 
 function ReplyBox({ label, post, onPosted }) {
   const [text, setText] = useState("");
@@ -76,16 +78,28 @@ function Messages({ thread }) {
   );
 }
 
-// The Messages page's way in. Only people with a broadcast see it, so it adds nothing with the switch off.
+// The Messages page's way in. Links show only once a route answers, so they add nothing with the switch off.
 export function BroadcastsLink() {
+  const { user } = useAuth();
   const [count, setCount] = useState(0);
+  const [handled, setHandled] = useState(null);
+  const role = user?.role;
   useEffect(() => {
     let live = true;
     api.get("/broadcasts/received").then(r => { if (live) setCount((r.data?.broadcasts || []).length); }).catch(() => {});
+    if (OPERATIONAL_MESSAGING_ROLES.includes(role)) {
+      api.get("/broadcasts/sent").then(r => { if (live) setHandled((r.data?.broadcasts || []).length); }).catch(() => {});
+    }
     return () => { live = false; };
-  }, []);
-  if (!count) return null;
-  return <p className="mb-4"><Link className="underline min-h-11 inline-flex items-center" to="/broadcasts/received">Broadcasts from your barn ({count})</Link></p>;
+  }, [role]);
+  const staffLink = handled !== null && (BROADCAST_SENDER_ROLES.includes(role) ? "Send a broadcast" : handled > 0 && "Broadcasts you handle");
+  if (!count && !staffLink) return null;
+  return (
+    <p className="mb-4 flex flex-wrap gap-x-6">
+      {staffLink && <Link className="underline min-h-11 inline-flex items-center" to="/broadcasts">{staffLink}</Link>}
+      {count > 0 && <Link className="underline min-h-11 inline-flex items-center" to="/broadcasts/received">Broadcasts from your barn ({count})</Link>}
+    </p>
+  );
 }
 
 export function BroadcastsReceived() {
@@ -98,7 +112,7 @@ export function BroadcastsReceived() {
     return () => { live = false; };
   }, []);
   return (
-    <div>
+    <div className="break-words [overflow-wrap:anywhere]">
       <PageHeader eyebrow="Messages" title="Broadcasts" subtitle="Sent to you by your barn. Your replies go to the barn, and to a guardian if your account has one." />
       {error && <p role="alert">{error}</p>}
       {!rows && !error && <p>Loading…</p>}
@@ -149,7 +163,7 @@ function ReceivedPage({ broadcastId }) {
   if (error) return <div><PageHeader eyebrow="Messages" title="Broadcast" /><p role="alert">{error}</p></div>;
   if (!view) return <p>Loading…</p>;
   return (
-    <div>
+    <div className="break-words [overflow-wrap:anywhere]">
       <PageHeader eyebrow="Messages" title={view.subject} subtitle={`${view.sender_name || "Your barn"} · ${fmtDate(view.sent_at)}`} />
       <Card><p className="whitespace-pre-wrap break-words" data-testid="broadcast-body">{view.body}</p></Card>
       <p className="text-sm mt-4">Your reply goes to the barn, and to a guardian if your account has one. Other people who received this do not see it.</p>
@@ -181,7 +195,7 @@ function ThreadPage({ threadId }) {
   if (error) return <div><PageHeader eyebrow="Messages" title="Broadcast reply" /><p role="alert">{error}</p></div>;
   if (!thread) return <p>Loading…</p>;
   return (
-    <div>
+    <div className="break-words [overflow-wrap:anywhere]">
       <PageHeader eyebrow="Messages" title={thread.subject || "Broadcast reply"} subtitle="A private reply to a broadcast." />
       <Messages thread={thread} />
       <ReplyBox label="Reply"
