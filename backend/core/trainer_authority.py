@@ -25,7 +25,8 @@ The owner side is the horse's owner, a person on its owner record, or a minor ow
 (care_item_instructions.speaks_for_horse); only they grant or revoke, and a minor's own account never does. These
 are owner horse grants under the founder's decision of 25 Oct 2026: a grant ends for good when its granter's account
 ends, and a suspended owner's keeps running. A suspended guardian no longer speaks for the horse, so theirs stops
-counting until they are reinstated, and the row stays as it was.
+counting until they are reinstated. Its row stays as it was unless someone else on the owner side grants the same
+thing afresh, which retires it (``_live_grant``).
 """
 from __future__ import annotations
 
