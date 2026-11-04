@@ -745,7 +745,18 @@ class RecoveryStore:
                     fail(409, "recovery_conflict", "The recovery context changed. Reopen this form.")
         return await self._response(row, user, keys)
 
-    async def discover(self, user, adapter, after=None, subject_id=None):
+    async def _holds_input(self, row):
+        """Whether the server itself knows of input on this row: text, a completion marker, a preserved file, or a device
+        that reported unsaved words. False doesn't make it empty. Opening a conversation makes a row before a word is typed,
+        and words typed after a correction are refused, so they may exist only on the device (see discover)."""
+        if row.get("snapshot") or row.get("revision") or row.get("lifecycle"):
+            return True
+        from core.recovery_attachments import COLLECTION
+        scope = {"draft_id": row["draft_id"], "state": {"$ne": "discarded"}}
+        return (await self.db[COLLECTION].find_one(scope, {"_id": 1}) is not None
+                or await self.db.private_recovery_branches.find_one(scope, {"_id": 1}) is not None)
+
+    async def discover(self, user, adapter, after=None, subject_id=None, device_check=False):
         # Metadata only. Every candidate receives current authorization;
         # plaintext input, wrapped keys and key material are never listed.
         configuration()
@@ -777,6 +788,7 @@ class RecoveryStore:
         rows = await self.rows.find(query).sort("draft_id", 1).to_list(100)
         drafts = []
         held_drafts = False
+        unconfirmed = []
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
@@ -784,8 +796,15 @@ class RecoveryStore:
                 if exc.status_code in {403, 404, 409}:
                     # A stale binding may hold another reply only after the
                     # exact requested root was positively current-readable.
+                    # With nothing on the server it may still hold words on a
+                    # device, which only that device can tell: it's named back
+                    # to its own author, never called empty. A client that
+                    # doesn't look (an older bundle, a native shell) stays held.
                     if adapter == "participant_reply" and subject_id is not None and exc.status_code == 409:
-                        held_drafts = True
+                        if not device_check or await self._holds_input(row):
+                            held_drafts = True
+                        else:
+                            unconfirmed.append(row["draft_id"])
                     continue
                 raise
             item = {key: row.get(key) for key in ("draft_id", "subject_id", "record_id", "source_version")}
@@ -824,7 +843,7 @@ class RecoveryStore:
                 if current_root["context_version"] != participant_root_version:
                     fail(409, "recovery_context_changed", "The conversation changed. Refresh its current context.")
         return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None,
-                **({"held_drafts": held_drafts} if adapter == "participant_reply" else {})}
+                **({"held_drafts": held_drafts, "unconfirmed_draft_ids": unconfirmed} if adapter == "participant_reply" else {})}
 
     async def get(self, draft_id, user):
         _, keys, _ = configuration()
