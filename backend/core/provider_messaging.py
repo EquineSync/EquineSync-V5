@@ -331,7 +331,9 @@ async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[
         seen.add(uid); ids.append(uid)
         people.append({"user_id": uid, "name": row.get("full_name") or "Member", "role": row.get("role"), "relation": relation})
 
-    await add(horse.get("owner_id"), "owner")
+    from core.provider_care_reminders import owner_user_ids  # call time: harnesses stub core modules
+    for owner_id in owner_user_ids(horse):   # every owner; a redacted owner identity has no fields left here
+        await add(owner_id, "owner")
     await add(horse.get("trainer_id"), "trainer")
     staff = db.users.find({"barn_id": horse.get("barn_id"), "role": {"$in": sorted(RECIPIENT_ROLES)}},
                           {"_id": 0, "id": 1}).sort("full_name", 1)

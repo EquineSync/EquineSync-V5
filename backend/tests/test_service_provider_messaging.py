@@ -136,3 +136,30 @@ def test_owner_reads_provider_documents_on_their_horse(client, world):
     assert client.get(f"/api/horses/{hid}/provider-documents", headers={"Authorization": f"Bearer {stranger['token']}"}).status_code == 403
     # a groom holds health:read as staff and reads as the facility
     assert client.get(f"/api/horses/{hid}/provider-documents", headers=world["groom"]).json()["viewer"] == "facility"
+
+
+def test_every_owner_is_a_recipient_and_a_redacted_owner_identity_hides_them_all(client, world):
+    db, hid = world["db"], world["hid"]
+    co, linked = _signup(client), _signup(client)
+    for person in (co, linked):
+        _place(db, person["user"]["id"], world["bid"], "horse_owner")
+    co_id, linked_id = co["user"]["id"], linked["user"]["id"]
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": [co_id], "owner_user_id": linked_id}})
+
+    def relations():
+        r = client.get(f"/api/service-provider/messages/recipients?horse_id={hid}", headers=world["prov"])
+        assert r.status_code == 200, r.text
+        return {p["user_id"]: p["relation"] for p in r.json()["recipients"]}
+    assert relations() == {world["owner_id"]: "owner", co_id: "owner", linked_id: "owner", world["mgr_id"]: "barn_staff"}
+    db.horse_provider_assignments.update_many({"horse_id": hid}, {"$set": {"redactions": ["owner_identity"]}})
+    assert relations() == {world["mgr_id"]: "barn_staff"}
+
+
+def test_a_minor_co_owner_is_never_offered_to_a_provider_directly(client, world):
+    db, hid = world["db"], world["hid"]
+    teen = _signup(client)
+    _place(db, teen["user"]["id"], world["bid"], "rider", minor_status="minor_13_to_17")
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": [teen["user"]["id"]]}})
+    r = client.get(f"/api/service-provider/messages/recipients?horse_id={hid}", headers=world["prov"])
+    assert r.status_code == 200, r.text
+    assert teen["user"]["id"] not in r.json()["recipient_ids"] and world["owner_id"] in r.json()["recipient_ids"]

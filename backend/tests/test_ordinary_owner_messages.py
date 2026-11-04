@@ -272,7 +272,7 @@ def test_each_current_adult_staff_role_uses_its_existing_contact_graph(client, i
 
 
 @pytest.mark.parametrize('change', ['actor_under13', 'actor_unknown', 'actor_wrong_membership_role', 'actor_pending',
-                                     'owner_wrong_membership_role', 'owner_ambiguous_adult_rider', 'owner_removed',
+                                     'owner_wrong_membership_role', 'owner_ambiguous_adult_rider',
                                      'owner_elsewhere', 'horse_archived'])
 def test_discovery_holds_current_account_ambiguity_and_stale_graph(client, isolated_app_database, change):
     db = setup(isolated_app_database)
@@ -288,8 +288,6 @@ def test_discovery_holds_current_account_ambiguity_and_stale_graph(client, isola
         db.account_memberships.update_one({'user_id': 'owner'}, {'$set': {'role': 'trainer'}})
     elif change == 'owner_ambiguous_adult_rider':
         db.riders.insert_one({'id': 'linked-adult-rider', 'user_id': 'owner', 'account_user_id': 'teen', 'minor_status': 'adult'})
-    elif change == 'owner_removed':
-        db.horses.update_one({}, {'$set': {'removed_custodian_user_ids': ['owner']}})
     elif change == 'owner_elsewhere':
         db.account_memberships.update_one({'user_id': 'owner'}, {'$set': {'barn_id': 'other-barn', 'account_id': 'other-barn'}})
     else:
@@ -301,6 +299,14 @@ def test_discovery_holds_current_account_ambiguity_and_stale_graph(client, isola
     else:
         assert result.status_code == 200 and result.json()['recipients'] == [], result.text
     assert snapshot(db) == before
+
+
+def test_a_listed_owner_stays_a_contact_even_on_the_removed_list(client, isolated_app_database):
+    db = setup(isolated_app_database)
+    db.horses.update_one({}, {'$set': {'removed_custodian_user_ids': ['owner']}})
+    result = recipients(client)
+    assert result.status_code == 200, result.text
+    assert [item['recipient_id'] for item in result.json()['recipients']] == ['owner']
 
 
 @pytest.mark.parametrize('value', [1, 'true', None])
