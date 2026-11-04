@@ -12,7 +12,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from fastapi import HTTPException
 
-from core import (barn_members, barn_staff_end, community_help_v2, facility_maintenance as fm, horse_moves,
+from core import (barn_grants, barn_members, barn_staff_end, community_help_v2, delegation, facility_maintenance as fm, horse_moves,
                   staff_offboarding, tack_loans, tack_setups)
 from core.tenancy import PRIMARY_BARN_ID
 from test_community_help import BARN, MANAGER, RIDER, _capture_audit, _client, _enable_facility, _opt_in, _seeded_db
@@ -425,3 +425,138 @@ class TestPrograms:
         assert self.admit(db, RIDER, RIDER["id"], "accept").status_code == 200
         self.suspend(db, RIDER["id"])
         assert self.admit(db, MANAGER, RIDER["id"], "revoke").json()["state"] == "revoked"
+
+
+def staff_row(user_id, role, **extra):
+    return row(user_id, OLD, role, **extra)
+
+
+def manager_at(barn_id):
+    return {"id": "mgr", "role": "barn_manager", "barn_id": barn_id, "full_name": "Mgr"}
+
+
+@pytest.mark.usefixtures("_require_mongo")
+class TestBarnGrants:
+    @staticmethod
+    def trainer(uid="me"):
+        return {"id": uid, "role": "trainer", "barn_id": OLD, "full_name": "Me"}
+
+    def test_cover_reaches_a_trainer_who_works_here_by_membership(self):
+        async def seed(db):
+            await db.users.insert_many([person("guest", role="horse_owner")])
+            await db.account_memberships.insert_many([staff_row("guest", "trainer")])
+            return await barn_grants.offer_lesson_cover(db, self.trainer(), "guest")
+        offer = run(seed)
+        assert (offer["grantee_user_id"], offer["grantee_name"], offer["status"]) == ("guest", "Guest", "pending")
+
+    def test_the_role_held_here_decides_not_the_home_role(self):
+        async def seed(db):
+            await db.users.insert_many([person("groom_here", role="trainer"), person("two", role="trainer"),
+                                        person("home", barn_id=OLD, role="trainer")])
+            await db.account_memberships.insert_many([staff_row("groom_here", "groom"), staff_row("two", "rider"),
+                                                      staff_row("two", "trainer"), staff_row("home", "groom")])
+            refused = []
+            for uid in ("groom_here", "two", "nobody"):
+                with pytest.raises(HTTPException) as caught:
+                    await barn_grants._trainer_in_barn(db, self.trainer(), uid)
+                refused.append(caught.value.status_code)
+            return refused, await barn_grants._trainer_in_barn(db, self.trainer(), "home")
+        refused, home = run(seed)
+        assert refused == [404, 404, 404] and home["id"] == "home"         # at home the home role decides
+
+    def test_an_ended_or_mirrored_row_gives_no_standing_and_a_suspended_account_stays_a_conflict(self):
+        async def seed(db):
+            await db.users.insert_many([person("ended"), person("mirror"), person("held", account_status="suspended")])
+            await db.account_memberships.insert_many([staff_row("ended", "trainer", membership_status="ended"),
+                                                      staff_row("mirror", "trainer", source="users_mirror"),
+                                                      staff_row("held", "trainer")])
+            codes = {}
+            for uid in ("ended", "mirror", "held"):
+                with pytest.raises(HTTPException) as caught:
+                    await barn_grants._trainer_in_barn(db, self.trainer(), uid)
+                codes[uid] = caught.value.status_code
+            return codes
+        assert run(seed) == {"ended": 404, "mirror": 404, "held": 409}
+
+    def test_invoice_authority_reaches_staff_here_by_membership(self):
+        async def seed(db):
+            await db.users.insert_many([person("guest_groom"), person("guest_rider")])
+            await db.account_memberships.insert_many([staff_row("guest_groom", "groom"), staff_row("guest_rider", "rider")])
+            granted = await barn_grants.grant_invoice_authority(db, manager_at(OLD), "guest_groom")
+            with pytest.raises(HTTPException) as caught:
+                await barn_grants.grant_invoice_authority(db, manager_at(OLD), "guest_rider")
+            return granted["status"], caught.value.status_code
+        assert run(seed) == ("active", 404)
+
+
+@pytest.mark.usefixtures("_require_mongo")
+class TestTrainerMoves:
+    HORSE = {"id": "h1", "barn_id": OLD, "name": "Ace", "owner_id": "own", "trainer_id": "cur"}
+
+    def test_a_trainer_here_by_membership_is_offered_and_can_be_named(self):
+        async def seed(db):
+            await db.horses.insert_one(dict(self.HORSE))
+            await db.users.insert_many([person("guest", role="horse_owner"), person("home", barn_id=OLD, role="trainer"),
+                                        person("cur", barn_id=OLD, role="trainer"), person("gone", barn_id=OLD, role="trainer", account_status="disabled"),
+                                        person("groom_here", role="trainer"), person("ended", role="trainer")])
+            await db.account_memberships.insert_many([staff_row("guest", "trainer"), staff_row("groom_here", "groom"),
+                                                      staff_row("ended", "trainer", membership_status="ended")])
+            listed = await horse_moves.trainers_for_horse(db, manager_at(OLD), "h1")
+            move = await horse_moves.start_trainer_move(db, manager_at(OLD), horse_id="h1", new_trainer_user_id="guest", note=None)
+            return listed, move
+        listed, move = run(seed)
+        assert sorted(t["id"] for t in listed) == ["cur", "guest", "home"]
+        assert [t["id"] for t in listed if t["current"]] == ["cur"]
+        assert (move["to_trainer_user_id"], move["to_trainer_name"]) == ("guest", "Guest")
+
+    def test_someone_who_is_not_a_current_trainer_here_cannot_be_named(self):
+        async def seed(db):
+            await db.horses.insert_one(dict(self.HORSE))
+            await db.users.insert_many([person("groom_here", role="trainer"), person("ended", role="trainer"),
+                                        person("gone", barn_id=OLD, role="trainer", account_status="disabled")])
+            await db.account_memberships.insert_many([staff_row("groom_here", "groom"),
+                                                      staff_row("ended", "trainer", membership_status="ended")])
+            codes = []
+            for uid in ("groom_here", "ended", "gone", "nobody"):
+                with pytest.raises(HTTPException) as caught:
+                    await horse_moves.start_trainer_move(db, manager_at(OLD), horse_id="h1", new_trainer_user_id=uid, note=None)
+                codes.append(caught.value.status_code)
+            return codes, await db.horse_move_requests.count_documents({})
+        assert run(seed) == ([404, 404, 404, 404], 0)
+
+
+@pytest.mark.usefixtures("_require_mongo")
+class TestDelegation:
+    DELEGATE = {"id": "dlg", "barn_id": OLD}
+
+    @staticmethod
+    def delegation(from_user_id):
+        return {"id": "d_" + uuid.uuid4().hex[:8], "barn_id": OLD, "status": "active", "from_user_id": from_user_id, "to_user_id": "dlg",
+                "capabilities": ["training:write"], "starts_at": "2020-01-01T00:00:00+00:00", "ends_at": "2999-01-01T00:00:00+00:00"}
+
+    def test_a_guests_delegation_runs_only_while_their_row_here_does(self):
+        async def seed(db):
+            await db.users.insert_many([person("guest", role="trainer")])
+            guest = staff_row("guest", "trainer")
+            await db.account_memberships.insert_one(guest)
+            await db.delegations.insert_one(self.delegation("guest"))
+            seen = [await delegation.active_delegated_capabilities(db, self.DELEGATE)]
+            for status in ("suspended", "active", "ended"):     # suspended pauses, nothing to re-grant; ended stops
+                await db.account_memberships.update_one({"id": guest["id"]}, {"$set": {"membership_status": status}})
+                seen.append(await delegation.active_delegated_capabilities(db, self.DELEGATE))
+            return seen
+        assert run(seed) == [["training:write"], [], ["training:write"], []]
+
+    def test_a_delegator_who_moved_home_away_holds_nothing_here(self):
+        async def seed(db):
+            await db.users.insert_many([person("moved", barn_id=NEW, role="trainer")])
+            await db.delegations.insert_one(self.delegation("moved"))
+            return await delegation.active_delegated_capabilities(db, self.DELEGATE)
+        assert run(seed) == []
+
+    def test_a_delegator_at_home_is_unchanged_and_a_grant_at_another_barn_is_not_read(self):
+        async def seed(db):
+            await db.users.insert_many([person("home", barn_id=OLD, role="trainer")])
+            await db.delegations.insert_many([self.delegation("home"), {**self.delegation("home"), "barn_id": NEW, "capabilities": ["health:write"]}])
+            return await delegation.active_delegated_capabilities(db, self.DELEGATE)
+        assert run(seed) == ["training:write"]

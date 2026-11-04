@@ -52,11 +52,15 @@ def _name(person: Dict[str, Any]) -> str:
 
 
 async def _trainer_in_barn(db, user: Dict[str, Any], trainer_user_id: str, *, roles=("trainer",)) -> Dict[str, Any]:
+    from core.barn_members import first_rows
+    from core.tenancy import resolve_barn_id
+    barn_id = _barn(user)
     trainer = await db.users.find_one(
-        {"id": trainer_user_id, "barn_id": _barn(user), "role": {"$in": list(roles)}},
-        {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "email": 1},
-    )
-    if not trainer:
+        {"id": trainer_user_id}, {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1, "role": 1, "full_name": 1, "email": 1})
+    role = (trainer or {}).get("role")
+    if trainer and resolve_barn_id(trainer) != barn_id:  # at another barn the first row there decides, not the home role
+        role = (await first_rows(db, barn_id, [trainer_user_id])).get(trainer_user_id, {}).get("role")
+    if role not in roles:
         raise HTTPException(404, "That person was not found among this barn's staff" if len(roles) > 1 else "That trainer was not found in this barn")
     if membership_status_for_user(trainer) == MEMBERSHIP_STATUS_SUSPENDED:
         raise HTTPException(409, "That account is suspended")

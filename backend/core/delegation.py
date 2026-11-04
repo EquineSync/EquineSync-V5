@@ -58,11 +58,11 @@ async def active_delegated_capabilities(db, user: Dict[str, Any]) -> List[str]:
         # FF-04-R009 (founder decision, 25 Oct 2026): a delegation passes on
         # the delegator's staff authority, so it works only while the
         # delegator is a current principal. Suspended pauses it (it works
-        # again on reinstatement, nothing to re-grant); ended stops it.
+        # again on reinstatement, nothing to re-grant); ended stops it. Read
+        # at this barn: an account can be current while its row here has ended.
+        from core.barn_members import ANY_ROLE, members
         delegators = {r.get("from_user_id") for r in rows if r.get("from_user_id")}
-        current = {d["id"] for d in await db.users.find(
-            {"id": {"$in": sorted(delegators)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(delegators) or 1)
-            if principal_is_current(d)} if delegators else set()
+        current = set(await members(db, user.get("barn_id"), ANY_ROLE, only=delegators)) if delegators else set()
     except Exception:  # a store that cannot answer grants nothing; the role's own capabilities stand
         return []
     out: List[str] = []
