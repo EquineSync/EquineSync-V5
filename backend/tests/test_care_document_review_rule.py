@@ -140,16 +140,22 @@ def test_someone_on_the_horses_owner_record_never_reviews_it_even_with_a_grant(c
 
 
 def test_a_minor_owners_guardian_never_reviews_it_either(client, world, on):
+    from core import care_health_review_grant as grants
     db, hid, bid = world["db"], world["hid"], world["bid"]
     doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
     who, _ = person(client, world, "barn_owner")
-    grant(world)
-    assert queued(db, who) == [doc["id"]]
     db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "s_minor"}})
     db.student_profiles.insert_one({"id": "s_minor", "barn_id": bid, "minor_status": "minor_13_to_17", "user_id": world["owner_id"]})
     db.guardian_links.insert_one({"id": "gl_minor", "barn_id": bid, "guardian_user_id": who["id"], "student_profile_id": "s_minor",
                                   "status": "active", "authority_scopes": ["CARE"]})
+    grant(world)
+    db.horse_health_review_grants.update_one({"horse_id": hid}, {"$set": {"set_by_user_id": who["id"]}})   # they gave it
+
+    async def live(as_, _db):
+        return await grants.in_force(_db, db.horses.find_one({"id": hid}, {"_id": 0}))
+    assert run(db, live) is True                                            # only the exclusion stops them
     assert queued(db, who) == []
+    assert accepting(db, who, hid, doc) == 404
 
 
 def test_a_paying_link_on_the_owner_record_is_no_owner_and_may_review(client, world, on):

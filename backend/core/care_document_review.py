@@ -99,11 +99,11 @@ async def may_review(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> b
     role = user.get("role") or ""
     if role not in BY_GRANT | BY_ENROLMENT:
         return False
+    if role in BY_ENROLMENT and not await trainer_authority.is_enrolled(db, horse.get("barn_id"), user.get("id"), horse.get("id")):
+        return False
     if await grants._own_right(db, user, horse) or await grants._acts(db, user, horse):
         return False
-    if role in BY_ENROLMENT:
-        return await trainer_authority.is_enrolled(db, horse.get("barn_id"), user.get("id"), horse.get("id"))
-    return await grants.in_force(db, horse)
+    return role in BY_ENROLMENT or await grants.in_force(db, horse)
 
 
 async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
