@@ -177,7 +177,13 @@ async def recipient_scope(db, user, horse_id):
     horse = next((row for row in horses if row.get("id") == horse_id), None)
     if not horse:
         raise HTTPException(404, "This communication context is unavailable.")
-    relations = {uid: "owner" for uid in owner_user_ids(horse)}
+    return await scope_for_horse(db, user, horse)
+
+
+async def scope_for_horse(db, user, horse, *, include_owners=True):
+    """The current contacts of a horse the caller already may write about."""
+    horse_id = horse["id"]
+    relations = {uid: "owner" for uid in owner_user_ids(horse)} if include_owners else {}
     for uid in ids([horse.get("trainer_id"), horse.get("trainer_user_id")]):
         relations.setdefault(uid, "trainer")
     tasks = await care_tasks(db, user, horse_id)
@@ -220,7 +226,11 @@ async def prepare_addressed_message(db, user, body):
     """Revalidate the new horse-care mode; legacy unaddressed flows stay separate."""
     if not body.get("horse_id"):
         return body
-    scope = await recipient_scope(db, user, str(body["horse_id"]))
+    return address_to_scope(body, user, await recipient_scope(db, user, str(body["horse_id"])))
+
+
+def address_to_scope(body, user, scope):
+    """The people chosen, as the message will name them. Refuses a choice the scope no longer holds."""
     if body.get("recipient_context_version") != scope["context_version"]:
         raise HTTPException(409, "Care contacts changed. Review the current recipients before sending; your draft remains held.")
     selected = ids(body.get("selected_recipient_ids"))

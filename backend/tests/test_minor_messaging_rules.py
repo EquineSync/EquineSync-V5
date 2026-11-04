@@ -264,12 +264,14 @@ def test_adult_only_messages_are_untouched_and_unaudited(_quiet_audit):
 
 def test_a_minor_sender_has_their_guardians_copied_and_is_never_held(_quiet_audit):
     db = _db()
+    db.messages.rows.append({"id": "m-prior", "barn_id": "barn-1", "from_user_id": "trainer-1", "to_user_id": "teen-1",
+                             "participant_user_ids": ["teen-1", "aunt-1"], "guardian_user_ids": ["aunt-1"], "subject": "s", "body": "b"})
     r = _messages_client(db, TEEN).post("/api/messages", json={
         "to_user_id": "trainer-1", "subject": "Question", "body": "Can I ride Friday?",
         "participant_user_ids": ["trainer-1", "aunt-1"], "guardian_user_ids": ["aunt-1"],
     })
     assert r.status_code == 200, r.text
-    row = db.messages.rows[0]
+    row = db.messages.rows[1]
     assert row["to_user_id"] == "trainer-1" and row["participant_user_ids"] == ["trainer-1", "aunt-1"]
     applied = row["minor_recipient_policy"]["applied"][0]
     assert (applied["user_id"], applied["role"]) == ("teen-1", "sender")

@@ -66,7 +66,7 @@ def _parse_args(argv=None):
 async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
     from core import audit, leasee_grants
     from core.account_lifecycle import (end_horse_grants_of_ended_accounts, end_staff_grants_of_ended_accounts,
-                                        revoke_gmail_of_deleted_accounts)
+                                        end_trainer_grants_of_ended_accounts, revoke_gmail_of_deleted_accounts)
 
     stale = await leasee_grants.stale_lessee_entries(db)
     out(f"stale lessee entries: {sum(len(s['unsupported_lessee_user_ids']) for s in stale)} on {len(stale)} horse(s)")
@@ -76,11 +76,13 @@ async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
     out(f"open horse grants of ended accounts: {sweep['open_grants']} ({sweep['ended_accounts']} ended account(s))")
     staff = await end_staff_grants_of_ended_accounts(db, apply=False)
     out(f"open staff grants of ended accounts: {staff['open_grants']} ({staff['ended_accounts']} ended account(s))")
+    trainer = await end_trainer_grants_of_ended_accounts(db, apply=False)
+    out(f"open trainer grants of ended accounts: {trainer['open_grants']} ({trainer['ended_accounts']} ended account(s))")
     gmail = await revoke_gmail_of_deleted_accounts(db, apply=False)
     out(f"unrevoked Gmail connections of deleted accounts: {gmail['open_connections']}")
     if not apply:
         out("DRY RUN: nothing written.")
-        return {"stale": stale, "ended": sweep, "staff": staff, "gmail": gmail, "repaired": 0, "revoked": 0}
+        return {"stale": stale, "ended": sweep, "staff": staff, "trainer": trainer, "gmail": gmail, "repaired": 0, "revoked": 0}
     actor = {"id": None, "full_name": "EquineSync operator", "role": "system"}
     repaired = 0
     for entry in stale:
@@ -90,6 +92,7 @@ async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
                 out(f"  removed lessee {user_id} from horse {entry['horse_id']}")
     revoked = (await end_horse_grants_of_ended_accounts(db, actor=actor, apply=True))["revoked"]
     revoked += (await end_staff_grants_of_ended_accounts(db, apply=True))["revoked"]
+    revoked += (await end_trainer_grants_of_ended_accounts(db, apply=True))["revoked"]
     gmail = await revoke_gmail_of_deleted_accounts(db, apply=True)
     await audit.record(action="grant_access.reconciled", user=actor, resource_type="horse_access_grant",
                        resource_id="reconciliation", metadata={"reason": reason, "lessee_entries_removed": repaired,
@@ -99,7 +102,7 @@ async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
     out(f"APPLIED: {repaired} lessee entr{'y' if repaired == 1 else 'ies'} removed, {revoked} grant(s) revoked, "
         f"{gmail['revoked']} Gmail connection(s) revoked"
         + (f", {gmail['failed']} Gmail connection(s) failed (see the log)." if gmail["failed"] else "."))
-    return {"stale": stale, "ended": sweep, "staff": staff, "gmail": gmail, "repaired": repaired, "revoked": revoked}
+    return {"stale": stale, "ended": sweep, "staff": staff, "trainer": trainer, "gmail": gmail, "repaired": repaired, "revoked": revoked}
 
 
 async def _main():

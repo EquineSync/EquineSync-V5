@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import agreement_text_receipts
+from core import barn_scope
 from core import guardian_envelopes
 from core import audit
 from core import comms_features
@@ -77,9 +78,9 @@ from core.tenancy import barn_filter, resolve_barn_id
 logger = logging.getLogger(__name__)
 
 
-DOCUMENT_MANAGER_ROLES = {"admin", "barn_manager"}
+DOCUMENT_MANAGER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES
 OWNER_DOCUMENT_ROLES = {"horse_owner", "parent", "rider"}
-DOCUMENT_READ_CAPABILITY = "communication" + ":read"
+DOCUMENT_READ_CAPABILITY = "document_forms" + ":read"
 TEMPLATE_STATUSES = {"draft", "active", "archived"}
 
 

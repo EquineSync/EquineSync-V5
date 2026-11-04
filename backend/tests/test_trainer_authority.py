@@ -225,3 +225,68 @@ def test_the_recommend_opt_in_counts_for_recommendations_only(client, db, on, ca
     assert grant(client, kind="recommend").status_code == 200
     assert _run(db, RECOMMEND[caller]) is True
     assert _run(db, _tack_setups) is False and _run(db, _turnout) is False
+
+
+# ---- an account that closes ----
+
+def close(db, uid):
+    from core import account_lifecycle
+
+    async def go(mdb):
+        await account_lifecycle.anonymize_and_deactivate_user(mdb, db.users.find_one({"id": uid}, {"_id": 0}),
+                                                              performed_by={"id": "a1"}, reason="test")
+    _run(db, go)
+
+
+def rows(db):
+    return list(db.trainer_horse_grants.find({}, {"_id": 0}))
+
+
+@pytest.mark.parametrize("who", ["owner_o", "trainer_t"], ids=["granter", "trainer"])
+def test_closing_either_account_ends_the_grant_for_good(client, db, on, who):
+    grant(client)
+    assert _run(db, ADJUST["tack_setups"]) is True
+    close(db, who)
+    assert [(r["active"], r["lapsed"]) for r in rows(db)] == [(False, "account_ended")]
+    db.users.update_one({"id": who}, {"$set": {"account_status": "active"}})
+    assert _run(db, ADJUST["tack_setups"]) is False                         # reactivating it brings nothing back
+
+
+def test_an_ended_grant_frees_the_way_for_a_new_one(client, db, on):
+    grant(client)
+    close(db, "owner_o")
+    db.users.update_one({"id": "owner_o"}, {"$set": {"account_status": "active"}})
+    assert grant(client).status_code == 200
+    assert sorted(r["active"] for r in rows(db)) == [False, True]
+
+
+def test_the_sweep_finds_an_account_that_closed_before_and_a_dry_run_changes_nothing(client, db, on):
+    from core import account_lifecycle
+    grant(client)
+    db.users.update_one({"id": "owner_o"}, {"$set": {"account_status": "deleted"}})
+    assert _run(db, lambda mdb: account_lifecycle.end_trainer_grants_of_ended_accounts(mdb, apply=False)) \
+        == {"ended_accounts": 1, "open_grants": 1, "revoked": 0}
+    assert rows(db)[0]["active"] is True
+    assert _run(db, lambda mdb: account_lifecycle.end_trainer_grants_of_ended_accounts(mdb))["revoked"] == 1
+    assert rows(db)[0]["active"] is False
+
+
+def test_the_operator_script_reports_a_disabled_accounts_grant_and_ends_it(client, db, on):
+    from scripts import reconcile_grant_access
+    grant(client)
+    db.users.update_one({"id": "trainer_t"}, {"$set": {"disabled": True}})
+    lines = []
+    dry = _run(db, lambda mdb: reconcile_grant_access.run(mdb, apply=False, out=lines.append))
+    assert "open trainer grants of ended accounts: 1 (1 ended account(s))" in lines
+    assert dry["trainer"]["open_grants"] == 1 and rows(db)[0]["active"] is True
+    applied = _run(db, lambda mdb: reconcile_grant_access.run(mdb, apply=True, reason="test", out=lines.append))
+    assert applied["revoked"] == 1 and rows(db)[0]["active"] is False
+
+
+def test_a_suspension_ends_nothing(client, db, on):
+    from core import account_lifecycle
+    grant(client)
+    db.users.update_one({"id": "owner_o"}, {"$set": {"account_status": "suspended"}})
+    assert _run(db, lambda mdb: account_lifecycle.end_trainer_grants_of_ended_accounts(mdb))["open_grants"] == 0
+    assert rows(db)[0]["active"] is True
+

@@ -330,7 +330,8 @@ def test_other_barns_templates_and_versions_are_not_found(on_mongo):
     on_mongo(scenario)
 
 
-@pytest.mark.parametrize("role", ["barn_owner", "trainer", "rider", "horse_owner", "parent", "groom"])
+# A barn owner isn't here: a facility owner is management (FD-2026-10-02-43), so they manage documents like a manager.
+@pytest.mark.parametrize("role", ["trainer", "rider", "horse_owner", "parent", "groom"])
 def test_only_document_managers_reach_agreement_text(on_mongo, role):
     async def scenario(db, api):
         assert (await add(api, WAIVER, 0)).status_code == 403

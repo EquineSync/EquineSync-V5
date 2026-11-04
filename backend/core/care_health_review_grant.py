@@ -56,17 +56,13 @@ async def _own_right(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> b
 
 
 async def _guardian_acts(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:
-    """A verified guardian of a known minor who owns the horse. ``guardian_of_minor_owner`` also counts someone of unknown
-    age, who acts for themselves here, and a guardian who is a minor themselves does not act."""
+    """A verified guardian of a known minor who owns the horse, as ``leasee_grants.may_write_as_owner`` reads one. Someone
+    of unknown age acts for themselves here, and a guardian who is a minor themselves does not act."""
     from core import care_item_instructions as ci
     from core import leasee_grants
-    uid, barn_id = user.get("id"), horse.get("barn_id") or ""
-    guarded, _records, _people = await ci._minor_owners(db, dict(horse), barn_id)
-    for minor in guarded:
-        if uid in (minor.get("guardian_user_ids") or []) and await ci.guardian_stands_for_minor(db, uid, minor) \
-                and await leasee_grants._known_minor(db, minor.get("user_id"), barn_id):
-            return not await leasee_grants._known_minor(db, uid, barn_id)
-    return False
+    barn_id = horse.get("barn_id") or ""
+    return await ci.guardian_of_minor_owner(db, dict(user), dict(horse), barn_id, known_only=True) \
+        and not await leasee_grants.known_minor(db, user.get("id"), barn_id)
 
 
 async def _acts(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> bool:

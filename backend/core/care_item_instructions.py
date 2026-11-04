@@ -155,13 +155,13 @@ async def guardian_of_minor_owner(db, user: Dict[str, Any], horse: Dict[str, Any
     if not uid:
         return False
     guarded, _records, _people = await _minor_owners(db, horse, barn_id)
-    if known_only:
-        from core import minor_safety as ms
-        guarded = [m for m in guarded if m.get("minor_status") in (ms.MINOR_STATUS_UNDER_13, ms.MINOR_STATUS_MINOR_13_TO_17)]
+    if known_only:  # each age record on its own: one that says "unknown" never hides another that says minor
+        from core.leasee_grants import _known_minor
+        guarded = [m for m in guarded if await _known_minor(db, m.get("user_id"), barn_id)]
     return await _guardian_among(db, uid, guarded, guardian_scope)
 
 
-async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str) -> List[str]:
+async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str, *, known_only: bool = False) -> List[str]:
     """The barn's horses this person is a verified guardian for (guardian_of_minor_owner): owned, directly or
     through an owner record (in any barn), by a minor this person holds an active guardian link to. The minor is
     found as the message path finds them: any user field on the student profile (issue-login writes
@@ -198,7 +198,7 @@ async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str) -> List[str
     fields = list(owners.OWNER_FIELDS) + list(owners.OWNER_LIST_FIELDS)
     candidates = await db.horses.find({"barn_id": barn_id, "$or": [{f: {"$in": named}} for f in fields]},
                                       {"_id": 0}).sort("id", 1).to_list(1000)
-    return [h["id"] for h in candidates if await guardian_of_minor_owner(db, user, h, barn_id)]
+    return [h["id"] for h in candidates if await guardian_of_minor_owner(db, user, h, barn_id, known_only=known_only)]
 
 
 async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:

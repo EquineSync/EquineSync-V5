@@ -199,6 +199,14 @@ test.each(['admin', 'barn_manager'])("%s denied preview retains an authorized sa
   expect(screen.queryByRole('link', {name:'Back to My Horses'})).not.toBeInTheDocument();
 });
 
+test("a guardian returns to the Owner Portal: /my-horses refuses a parent", async () => {
+  mockActor = {...mockActor, id:'pat', role:'parent'};
+  render(<MemoryRouter initialEntries={['/owner/horses/Juniper']}><Routes><Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} /></Routes></MemoryRouter>);
+  await screen.findByText('Synthetic feed');
+  expect(screen.getByRole('link', {name:'Back to Owner Portal'})).toHaveAttribute('href', '/owner-portal');
+  expect(screen.queryByRole('link', {name:'Back to My Horses'})).not.toBeInTheDocument();
+});
+
 test("owner care context still returns to its own care roster", async () => {
   render(<MemoryRouter initialEntries={['/owner/horses/Juniper?from=care']}><Routes><Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} /></Routes></MemoryRouter>);
   await screen.findByText('Synthetic feed');

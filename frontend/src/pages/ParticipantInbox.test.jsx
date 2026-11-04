@@ -254,3 +254,10 @@ test("FF-28-R011: a corrected message names the correction in text and keeps eve
 test("FF-28-R011: an uncorrected message shows no correction label", async () => {
  mount(); await screen.findByText("Authorized private content"); expect(screen.queryByTestId("participant-lineage-root")).toBeNull(); expect(screen.queryByText(/Corrected/)).toBeNull();
 });
+
+test.each([["horse_owner", 1], ["parent", 0], ["rider", 0]])("%s: the box to start a conversation is asked for %i time(s)", async (role, reads) => {
+  mockActor = { ...mockActor, role };
+  mount("/messaging");
+  await screen.findByRole("heading", { name: "Conversations" });
+  expect(api.get.mock.calls.filter(([path]) => path === "/messages/owner-conversations/horses")).toHaveLength(reads);
+});
