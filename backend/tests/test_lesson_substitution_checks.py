@@ -50,7 +50,7 @@ def _refused(response, code, kinds):
 def test_a_new_horse_already_booked_then_refuses_and_nothing_changes(client, db, busy_with):
     _lesson(db, "l_mine")
     if busy_with == "lesson":
-        _lesson(db, "l_other", rider="r_b", horse="h2", trainer="trainer_2", start=_at(4, 10))
+        _lesson(db, "l_other", rider="r_b", horse="h2", trainer="trainer_2", start=START)
     else:
         db.planned_rides.insert_one({"id": "pr", "barn_id": BARN, "horse_id": "h2", "rider_user_id": "lessee_x",
                                      "start_time": START, "duration_min": 60, "status": "planned", "note": "Hack"})

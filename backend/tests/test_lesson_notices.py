@@ -274,11 +274,13 @@ def test_a_stop_on_a_completed_lesson_tells_management_only(client, db):
 
 def test_an_approved_request_books_and_tells_like_any_booking(client, db):
     from test_lesson_booking_requests import ask, decide, opening as _opening  # noqa: F401
+    today = datetime.now(timezone.utc).date()  # one date for the opening and the request: the run can cross midnight
+    day = today + timedelta(days=3)
     made = ok(client.post("/api/lesson-openings", headers=h("trainer_br"), json={
-        "request_id": "ln-open-1", "weekday": (datetime.now(timezone.utc) + timedelta(days=3)).weekday(), "start": "10:00",
-        "duration_min": 45, "valid_from": datetime.now(timezone.utc).date().isoformat(), "audience": {"kind": "all_riders"},
+        "request_id": "ln-open-1", "weekday": day.weekday(), "start": "10:00",
+        "duration_min": 45, "valid_from": today.isoformat(), "audience": {"kind": "all_riders"},
         "notice_hours": 24, "horizon_days": 14}))
-    req = ok(ask(client, made))
+    req = ok(ask(client, made, day=day))
     done = ok(decide(client, req, user="manager_br", decision="approve"))
     assert _told(db, done["lesson_id"], "booked") == ["rider_br", "trainer_br"]
 
