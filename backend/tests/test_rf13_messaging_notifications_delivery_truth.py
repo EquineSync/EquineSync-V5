@@ -119,6 +119,7 @@ class _Collection:
 
 class _FakeDB:
     def __init__(self):
+        self.account_memberships = _Collection()
         self.group_messages = _Collection([
             {
                 "id": "owners-all",
