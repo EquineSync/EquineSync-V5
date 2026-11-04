@@ -167,7 +167,8 @@ async def authorize(db, user, context):
         if viewer != VIEWER_OWNER: deny()
     else:
         horse = await db.horses.find_one(horse_read_filter(user, {"id": subject}), {"_id": 0})
-        if not horse or user.get("id") in (horse.get("removed_custodian_user_ids") or []): deny(status=404)
+        from core.horse_ledger_grants import is_removed_custodian
+        if not horse or is_removed_custodian(user, horse): deny(status=404)
         if name == "transfer":
             from routes.horse_transfers import _is_owner
             if not _is_owner(user, horse): deny()

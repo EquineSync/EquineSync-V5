@@ -91,8 +91,8 @@ def _owned(reader, horse_id):
     from core.tenancy import barn_filter
     uid = reader["id"]
     # The horse ledger's owner rule (routes/horse_ledger.py _is_horse_owner_for), which
-    # guards the health sections read here, and its refusal of removed custodians.
-    return barn_filter(reader, {"id": horse_id, "removed_custodian_user_ids": {"$ne": uid},
+    # guards the health sections read here. The FD-27 fence never reaches an owner.
+    return barn_filter(reader, {"id": horse_id,
                                 "$or": [{"primary_owner_id": uid}, {"owner_id": uid}, {"secondary_owner_ids": uid}]})
 
 

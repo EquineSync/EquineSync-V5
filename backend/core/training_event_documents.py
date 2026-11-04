@@ -36,8 +36,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from core import horse_documents as hdocs
-from core.horse_ledger_grants import REMOVED_FIELD, is_removed_custodian
-from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of
+from core.horse_ledger_grants import FENCE_FIELDS, is_removed_custodian
 from core.permissions import can, require_permission
 
 NO_HORSE, MISSING, UNCERTAIN, EXPIRED, NEEDS_REVIEW, REVIEW_REQUIRED, ACCEPTED = (
@@ -95,14 +94,10 @@ def _expiry(document: Dict[str, Any]) -> Optional[datetime]:
     return parsed
 
 
-# What removed_from reads, for a projection on the horses collection.
-FENCE_FIELDS = {REMOVED_FIELD: 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}}
-
-
 def removed_from(user, horse: Dict[str, Any]) -> bool:
     """Whether the owner removed this person from the horse (FD-27). To them it reads as a horse that left. As on the
     horse's own documents, the fence never applies to its owner."""
-    return is_removed_custodian(user, horse) and not is_owner_of(user, horse)
+    return is_removed_custodian(user, horse)
 
 
 async def horses_at_barn(db, barn_id: str, horse_ids: List[str], user) -> set:

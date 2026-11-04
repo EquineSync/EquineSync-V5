@@ -204,8 +204,14 @@ def _history(event: str, actor_id: Optional[str], now: datetime, **extra) -> Dic
 
 # --- who may do what ------------------------------------------------------------------------
 
+# What is_removed_custodian reads, for a projection on the horses collection.
+FENCE_FIELDS = {REMOVED_FIELD: 1, **{field: 1 for field in (*fd08.OWNER_FIELDS, *fd08.OWNER_LIST_FIELDS)}}
+
+
 def is_removed_custodian(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    return bool(user.get("id")) and user.get("id") in (horse.get(REMOVED_FIELD) or [])
+    """On the horse's removed list and not one of its owners: the fence never reaches an owner (FD-27). A row read without
+    the owner fields answers as if the person owned nothing, so a projection takes ``FENCE_FIELDS``."""
+    return bool(user.get("id")) and user.get("id") in (horse.get(REMOVED_FIELD) or []) and not is_owner_of(user, horse)
 
 
 owner_standing = fd08.owner_standing
@@ -1082,8 +1088,8 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
             "account_standing": standing, "ended_grant_ids": end_ids, "history": history, "updated_at": iso(current)})
         row = {**row, "status": REMOVAL_APPROVING, "history": history}
     removed = list(horse.get(REMOVED_FIELD) or [])
-    if row["target_user_id"] not in removed:
-        removed.append(row["target_user_id"])
+    if row["target_user_id"] not in removed and not is_owner_of({"id": row["target_user_id"]}, horse):
+        removed.append(row["target_user_id"])   # someone who came to own the horse since the request stays off the list
     horse_set: Dict[str, Any] = {REMOVED_FIELD: removed}
     if row.get("target_role") == "trainer" and _role(successor) == "trainer":
         for f in fd08.TRAINER_FIELDS:
