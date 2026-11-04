@@ -387,6 +387,20 @@ async def require_purchaser(db, user: Dict[str, Any]) -> None:
         raise HTTPException(403, "The barn owner, a manager or a designated purchaser does that.")
 
 
+async def purchaser_people(db, user: Dict[str, Any], barn_id: str, designated: List[str]) -> List[Dict[str, Any]]:
+    """Whom management can designate, by the check set_purchasers makes: staff here at home or by membership, which the
+    staff directory can't offer. Owners and managers purchase anyway, so they're listed only if already designated.
+    Names go to those who designate, not to everyone who can read the list."""
+    if _role(user) not in REVIEWERS:
+        return []
+    from core.barn_members import members  # call time: harnesses stub core modules
+    from core.facility_maintenance import barn_principals
+    staff = await members(db, barn_id, PURCHASER_STAFF_ROLES - REVIEWERS)
+    people = await barn_principals(db, barn_id, [*staff, *designated])
+    return sorted(({"id": p["id"], "name": p["name"], "role": p["role"]} for p in people.values()
+                   if p.get("role") in PURCHASER_STAFF_ROLES), key=lambda p: (str(p["name"]).lower(), p["id"]))
+
+
 async def set_purchasers(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
     """The owner or a manager designates purchasers among current staff of this barn."""
     if _role(user) not in REVIEWERS:
