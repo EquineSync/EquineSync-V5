@@ -154,7 +154,7 @@ export default function Settings() {
       {/* G1 WS-E (HLF-114): restricted or disputed guardian authority */}
       {["admin", "barn_manager", "trainer"].includes(user?.role) && <GuardianAuthorityPanel className="mt-6" />}
       {/* G1 WS-E: barn time zone and quiet hours */}
-      {["admin", "barn_manager"].includes(user?.role) && <QuietHoursCard className="mt-6" />}
+      {(["admin", "barn_manager"].includes(user?.role) || (user?.role === "barn_owner" && user?.workspace !== "private")) && <QuietHoursCard className="mt-6" />}
 
       {canBulkImport && (
         <Card className="mt-6" data-testid="bulk-import-card">
