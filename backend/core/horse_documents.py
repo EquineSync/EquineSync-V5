@@ -112,6 +112,13 @@ async def manager_user_ids(db, barn_id: str) -> List[str]:
     return [r["id"] for r in rows if r.get("id")]
 
 
+async def managers_told(db, horse: Dict[str, Any], barn_id: Optional[str]) -> List[str]:
+    """The barn's managers to tell about this horse's document: never one the owner removed (FD-27). Someone on the
+    list who is also an owner of the horse stays: the fence is for removed custodians."""
+    removed = set(horse.get(REMOVED_FIELD) or []) - set(owner_user_ids(horse))
+    return [uid for uid in await manager_user_ids(db, barn_id) if uid not in removed]
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -308,7 +315,7 @@ async def _after_upload(db, user: Dict[str, Any], horse: Dict[str, Any], row: Di
             {"$set": {"status": "fulfilled", "fulfilled_at": uploaded_at, "fulfilled_by_document_id": document_id}})
         if getattr(fulfilled, "matched_count", 0) == 1:
             await _coll(db).update_one({"id": document_id}, {"$set": {"request_id": request["id"]}})
-            await notify_users(db, await manager_user_ids(db, row.get("barn_id")), event_type="document.request_fulfilled",
+            await notify_users(db, await managers_told(db, horse, row.get("barn_id")), event_type="document.request_fulfilled",
                                title=f"{KIND_LABELS.get(row.get('kind'), 'Document')} received for {horse.get('name')}",
                                summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.", resource_id=document_id, horse_ids=[horse.get("id")])
     elif not row.get("request_id"):
@@ -367,7 +374,7 @@ async def revoke_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewe
     changed = await _coll(db).update_one({"id": document_id, "status": row["status"]}, {"$set": update})
     if not changed.matched_count:
         raise HTTPException(409, "The document changed; review its current status before acting")
-    told = await manager_user_ids(db, row.get("barn_id")) if viewer == VIEWER_OWNER else owner_user_ids(horse)
+    told = await managers_told(db, horse, row.get("barn_id")) if viewer == VIEWER_OWNER else owner_user_ids(horse)
     await notify_users(db, [t for t in told if t != user.get("id")], event_type="document.revoked",
                        title=f"{row.get('title') or KIND_LABELS.get(row.get('kind'), 'Document')} for {horse.get('name')} was revoked",
                        summary=update["revoke_reason"][:240], resource_id=document_id, horse_ids=[horse.get("id")])
@@ -444,8 +451,7 @@ async def sweep_document_expiry(db, *, now: Optional[datetime] = None) -> Dict[s
         if not flag or row.get(flag):
             continue
         horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0}) or {}
-        removed = horse.get(REMOVED_FIELD) or []   # FD-27: a manager the owner removed is not told about this horse
-        told = owner_user_ids(horse) + [uid for uid in await manager_user_ids(db, row.get("barn_id")) if uid not in removed]
+        told = owner_user_ids(horse) + await managers_told(db, horse, row.get("barn_id"))
         label = row.get("title") or KIND_LABELS.get(row.get("kind"), "Document")
         when = str(row.get("expires_at"))[:10]
         await notify_users(db, told, event_type=f"document.{state}",

@@ -3,6 +3,7 @@ there, on every path through the A9 reader and the barn-wide expiring list and s
 custodians: it never catches the horse's owner or a provider with a grant, or staff on another horse."""
 from __future__ import annotations
 
+import hashlib
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -69,3 +70,51 @@ def test_the_expiring_list_and_its_notices_leave_out_a_removed_custodian(client,
     assert client.post("/api/documents/expiring/sweep", headers=fenced["kept"]).json() == {"expiring_soon": 1, "expired": 0}
     told = {n["user_id"] for n in db.notifications.find({"event_type": "document.expiring_soon"})}
     assert told == {fenced["owner_id"], fenced["kept_id"]}   # never the manager the owner removed
+
+
+def test_no_notice_about_the_horses_documents_reaches_a_removed_manager(client, fenced):
+    db, hid, doc = fenced["db"], fenced["hid"], fenced["doc"]
+    base = f"/api/horses/{hid}"
+    # The owner's private reason for revoking goes to the managers they kept, never the one they removed.
+    assert client.post(f"{base}/documents/{doc['id']}/revoke", headers=fenced["owner"],
+                       json={"reason": "Private reason from the owner"}).status_code == 200
+    revoked = {n["user_id"] for n in db.notifications.find({"event_type": "document.revoked"})}
+    assert fenced["kept_id"] in revoked and fenced["removed_id"] not in revoked
+    # A document the barn asked for arrives: told the same way.
+    assert client.post(f"{base}/document-requests", headers=fenced["kept"], json={"kind": "cvi"}).status_code == 201
+    _upload(client, fenced["owner"], hid, kind="cvi")
+    received = {n["user_id"] for n in db.notifications.find({"event_type": "document.request_fulfilled"})}
+    assert fenced["kept_id"] in received and fenced["removed_id"] not in received
+
+
+async def _told(fenced, db_name, horse, barn_id):
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import horse_documents as docs
+    mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+    try:
+        return await docs.managers_told(mongo[db_name], horse, barn_id)
+    finally:
+        mongo.close()
+
+
+def test_the_editor_notices_use_the_same_list_and_an_owner_on_it_stays(client, fenced):
+    import asyncio
+    db, hid = fenced["db"], fenced["hid"]
+    horse = db.horses.find_one({"id": hid}, {"_id": 0})
+    assert fenced["removed_id"] not in asyncio.run(_told(fenced, db.name, horse, fenced["bid"]))
+    # An owner of the horse who is also a manager is not fenced from their own horse's notices.
+    told = asyncio.run(_told(fenced, db.name, {**horse, "secondary_owner_ids": [fenced["removed_id"]]}, fenced["bid"]))
+    assert fenced["removed_id"] in told
+    from pathlib import Path as _Path
+    effects = (_Path(__file__).resolve().parents[1] / "core" / "document_editor_effects.py").read_text()
+    assert effects.count("docs.managers_told(") == 2 and "docs.manager_user_ids(" not in effects
+
+
+def test_a_link_shared_before_the_removal_stops_working(client, fenced):
+    db, hid, doc = fenced["db"], fenced["hid"], fenced["doc"]
+    token = "t" * 48
+    db.private_document_share_links.insert_one({
+        "_id": hashlib.sha256(token.encode()).hexdigest(), "horse_id": hid, "document_id": doc["id"],
+        "shared_by": fenced["removed_id"], "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
+    assert client.get(f"/api/shared-horse-document/{token}", headers=fenced["kept"]).status_code == 404
