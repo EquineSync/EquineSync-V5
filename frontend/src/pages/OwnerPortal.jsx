@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState, useRef } from "react"
 import { useLocation } from "react-router-dom";
 import { api, fmtDate, activeBarn } from "../lib/api";
 import { isMergedHorse, withMergedHorses } from "../lib/ownerNeeded";
+import HorseIdentityEdit from "../components/HorseIdentityEdit";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
 import CuratedTimeline from "../components/CuratedTimeline";
@@ -236,7 +237,7 @@ function OwnerPortalWorkspace() {
           )}
         </div>
         {activeHorseId ? (
-          <CuratedTimeline horseId={activeHorseId} />
+          <><CuratedTimeline horseId={activeHorseId} />{!isOwner && <HorseIdentityEdit key={activeHorseId} horseId={activeHorseId} />}</>
         ) : (
           <div className="text-equine-inkSoft text-[13px] py-8 text-center">
             No horses linked yet.

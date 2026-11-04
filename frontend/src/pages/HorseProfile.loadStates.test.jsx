@@ -150,3 +150,16 @@ test("a context lock while the horse is loading shows sign-in, and stays there w
   expect(screen.queryByText("Bella")).not.toBeInTheDocument();
   expect(screen.getByText("Sign in again to view this horse.")).toBeInTheDocument();
 });
+
+test("FF-06-R002: a trainer has the Identity tab only while the server offers identity changes", async () => {
+  mockUser = { id: "t-1", role: "trainer", barn_id: "barn-a" };
+  serve({ "/horses/h-1/identity/authority": notFound, "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  const { unmount } = mount();
+  await screen.findByText("Bella");
+  await waitFor(() => expect(api.get.mock.calls.some(([url]) => url === "/horses/h-1/identity/authority")).toBe(true));
+  expect(screen.queryByTestId("tab-identity")).not.toBeInTheDocument();
+  unmount();
+  serve({ "/horses/h-1/identity/authority": () => Promise.resolve({ data: { authority: {} } }), "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mount();
+  expect(await screen.findByTestId("tab-identity")).toBeInTheDocument();
+});

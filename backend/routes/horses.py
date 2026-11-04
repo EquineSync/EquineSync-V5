@@ -694,7 +694,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if not acting:
             raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
         row = await _pending_request(horse, request_id)
-        wanted, birth = authority.clean_updates(row.get("submitted") or {}, today=_now_utc().date())
         note = authority.clean_note(body.note) or row.get("reason") or ""
 
         def prepare(current, _version):
@@ -702,7 +701,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if stale:
                 raise HTTPException(409, {"code": "identity_request_stale", "fields": stale, "message": "This has changed since "
                                           "the request was made, so it can't be applied. Ask for it again if it still matters."})
-            changes, also = authority.changed(current, wanted, birth)
+            # What the owner reads on the request, as it was asked: the fields it names, and the day an age was stated.
+            changes, also = authority.changed(current, row.get("updates") or {}, row.get("also") or {})
             if not changes:
                 raise HTTPException(409, {"code": "identity_request_stale", "fields": [], "message": "The horse already says this."})
             return changes, also
@@ -718,6 +718,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         except HTTPException as exc:
             if isinstance(exc.detail, dict) and exc.detail.get("code") == "identity_request_stale":
                 await _close_request(request_id, requests.STALE, user)
+                await _tell_quietly(requests.tell_the_requester(db, row, horse, outcome=requests.STALE, now=_iso(_now_utc())))
             raise
         await _tell_quietly(requests.tell_the_requester(db, row, horse, outcome="accepted", now=_iso(_now_utc())))
         return {"id": request_id, "status": requests.ACCEPTED}

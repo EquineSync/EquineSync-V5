@@ -198,3 +198,70 @@ def test_a_passport_upload_keeps_the_document_and_asks_about_a_differing_value(c
     # The same document again doesn't ask twice, and a matching value doesn't ask at all.
     assert client.post("/api/horses/h_comet/passport", json={"passport_number": "P-1", "microchip_number": "222"}, headers=_admin()).status_code == 200
     assert db.horse_identity_requests.count_documents({"horse_id": "h_comet"}) == 1
+
+
+def test_accepting_applies_only_what_the_owner_reads_and_the_day_an_age_was_stated(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"color": "Bay"}})
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian", "color": "Bay"}))
+    assert db.horse_identity_requests.find_one({"id": rid})["fields"] == ["breed"]
+    assert client.post(f"{URL}/edit", json={"version": 3, "updates": {"color": "Grey"}}, headers=_owner()).status_code == 200
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner()).status_code == 200
+    horse = db.horses.find_one({"id": "h_comet"})
+    assert (horse["breed"], horse["color"]) == ("Arabian", "Grey")   # the colour nobody asked about stays
+    span = _rid(_ask(client, _trainer(), {"age_range": {"low": 18, "high": 20}}))
+    db.horse_identity_requests.update_one({"id": span}, {"$set": {"also.age_range.as_of": "2026-01-02"}})
+    assert client.post(f"{URL}/requests/{span}/accept", json={}, headers=_owner()).status_code == 200
+    assert db.horses.find_one({"id": "h_comet"})["age_range"]["as_of"] == "2026-01-02"
+
+
+def test_a_stale_close_tells_the_person_who_asked(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert client.post(f"{URL}/edit", json={"version": 3, "updates": {"breed": "Barb"}, "note": "Mine"}, headers=_owner()).status_code == 200
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner()).status_code == 409
+    told = db.notifications.find_one({"user_id": TRAINER, "event_type": "horse_identity.stale"})
+    assert told and "has changed since you asked" in told["title"]
+
+
+def _minor_owned(db, status):
+    _seed(db, owner="r002_kid")
+    db.users.insert_many([
+        {"id": "r002_kid", "email": "kid@example.test", "full_name": "Kit", "role": "horse_owner", "barn_id": BARN, "email_verified": True,
+         "account_status": "active", "role_status": "active", "minor_status": status, "student_profile_id": "sp-kid"},
+        {"id": "r002_parent", "email": "parent@example.test", "full_name": "Dan", "role": "parent", "barn_id": BARN, "email_verified": True,
+         "account_status": "active", "role_status": "active", "minor_status": "adult"}])
+    db.student_profiles.insert_one({"id": "sp-kid", "barn_id": BARN, "user_id": "r002_kid", "linked_user_id": "r002_kid", "minor_status": status})
+    db.guardian_links.insert_one({"id": "gl-kid", "student_profile_id": "sp-kid", "guardian_user_id": "r002_parent", "barn_id": BARN,
+                                  "status": "active", "authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]})
+
+
+def test_a_guardian_is_told_once_where_they_can_open_it_and_decides_for_a_minor_owner(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _minor_owned(db, "minor_13_to_17")
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    rows = list(db.notifications.find({"user_id": "r002_parent", "event_type": "horse_identity.requested"}))
+    assert len(rows) == 1 and rows[0]["link"] == "/owner-portal"
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_headers("r002_kid", "horse_owner")).status_code == 404
+    parent = _headers("r002_parent", "parent")
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=parent).status_code == 200
+    assert db.horses.find_one({"id": "h_comet"})["breed"] == "Arabian"
+
+
+def test_a_person_on_an_owner_record_is_told(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, owner="rec-1")
+    db.owners.insert_one({"id": "rec-1", "barn_id": BARN, "account_user_id": OWNER})
+    _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert db.notifications.find_one({"user_id": OWNER, "event_type": "horse_identity.requested"})
+
+
+def test_links_are_pages_each_role_can_open():
+    from core.horse_identity_requests import link_for
+    assert link_for("horse_owner", "h") == "/owner/horses/h"
+    assert link_for("parent", "h") == "/owner-portal"
+    for role in ("admin", "barn_owner", "barn_manager", "trainer"):
+        assert link_for(role, "h") == "/horses/h?tab=identity"
