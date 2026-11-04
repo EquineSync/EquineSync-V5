@@ -3477,8 +3477,8 @@ def test_a_fee_refunded_or_charged_back_does_not_reopen_the_debt(monkeypatch):
     _left_settled(db)
 
 
-def _a_member_of_100_days(monkeypatch):
-    db, process_event = _fee_event_db(monkeypatch)
+def _a_member_of_100_days(monkeypatch, start=None):
+    db, process_event = (start or _fee_event_db)(monkeypatch)
     db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
     now = datetime.now(timezone.utc)
     db.subscription_payment_ledger.rows.append(
@@ -3524,7 +3524,7 @@ def test_a_membership_refund_still_disrupts(monkeypatch):
 def test_a_refund_on_a_plan_checkout_counts_even_for_the_fee_alone(monkeypatch):
     """Round 13, lead ruling: not built for. The fee shares the plan's charge, so its $50 can't be told from the plan's
     own, and the claim in core/dunning.py's header stops at fee-only Checkouts. The debt stays closed either way."""
-    db, process_event, now = _a_member_of_100_days(monkeypatch)
+    db, process_event, now = _a_member_of_100_days(monkeypatch, _settled_by_a_fee_payment)
     db.subscription_invoices.rows.append({"stripe_invoice_id": "in_first", "barn_id": "barn-dunning-1"})
     db.payments.rows.append({"stripe_payment_intent_id": "pi_plan", "stripe_invoice_id": "in_first"})
     charge = {"id": "ch_plan", "object": "charge", "payment_intent": "pi_plan", "amount": 6000, "amount_refunded": 5000,
@@ -3532,7 +3532,7 @@ def test_a_refund_on_a_plan_checkout_counts_even_for_the_fee_alone(monkeypatch):
     _process(db, process_event, ("evt_refund", "charge.refunded", charge), created=int(now.timestamp()))
     assert "dunning_fee_for" not in _ledger(db)["refunded"]["refs"]
     assert _retained(db, now)["eligible"] is False and _retained(db, now)["reversed"] is True
-    assert not db.barns.rows[0].get("dunning_ended_owing")
+    _left_settled(db)
 
 
 def _hung_stripe(monkeypatch):
@@ -3622,8 +3622,8 @@ def test_a_hung_stripe_on_a_dispute_leaves_the_process_running(monkeypatch):
 
 
 def test_a_key_stripe_refuses_is_logged_as_an_error(monkeypatch, caplog):
-    """Round 13: it stays acknowledged, as a retry can't cure it, but every dispute would then go unmatched. Someone
-    should hear. Anything else that can't be cured stays a warning."""
+    """Round 13: it stays acknowledged, as retrying only helps once the key is fixed, but until then every dispute goes
+    unmatched. Someone should hear. Anything else stays a warning."""
     import logging
 
     import stripe
@@ -3640,6 +3640,79 @@ def test_a_key_stripe_refuses_is_logged_as_an_error(monkeypatch, caplog):
         with caplog.at_level(logging.WARNING, logger=handlers.logger.name):
             assert asyncio.run(handlers._reinstatement_fee_payment(db, "pi_other", None)) == (None, None)
         assert [record.levelname for record in caplog.records] == [level]
+
+
+def _two_customers(fail_delete=False):
+    """Stripe as two tabs meet it: each create waits for the other, so both are in flight before either stamps."""
+    import threading
+    from types import SimpleNamespace
+
+    both, made, deleted = threading.Barrier(2, timeout=5), [], []
+
+    def create(params):
+        both.wait()
+        made.append(f"cus_{len(made) + 1}")
+        return {"id": made[-1]}
+
+    def delete(customer_id):
+        with pytest.raises(RuntimeError):  # no running loop: this call stays off it, as the create does
+            asyncio.get_running_loop()
+        deleted.append(customer_id)
+        if fail_delete:
+            raise RuntimeError("Stripe is down")
+
+    return SimpleNamespace(v1=SimpleNamespace(customers=SimpleNamespace(create=create, delete=delete))), made, deleted
+
+
+def _two_tabs(db, client, barn):
+    from routes.subscriptions import _ensure_stripe_customer
+
+    async def run():
+        return await asyncio.gather(*[_ensure_stripe_customer(db, {"id": "owner-1"}, dict(barn), client=client)
+                                      for _ in range(2)])
+
+    return asyncio.run(run())
+
+
+def test_two_tabs_share_one_stripe_customer():
+    """#960 round 14: moving the create off the loop widened this. The barn both tabs read was stale, so both make a
+    customer. One takes the stamp and the other's is deleted, or the owner could pay on a customer the portal never
+    opens."""
+    for field in ({}, {"stripe_customer_id": None}, {"stripe_customer_id": ""}):
+        db = _event_db()
+        db.barns.rows[0].pop("stripe_customer_id", None)
+        db.barns.rows[0].update(field)
+        client, made, deleted = _two_customers()
+        ids = _two_tabs(db, client, db.barns.rows[0])
+        stored = db.barns.rows[0]["stripe_customer_id"]
+        assert ids == [stored, stored] and stored in made and len(made) == 2
+        assert deleted == [next(customer for customer in made if customer != stored)]
+
+
+def test_a_duplicate_customer_that_wont_delete_doesnt_stop_the_checkout(caplog):
+    import logging
+
+    db = _event_db()
+    db.barns.rows[0].pop("stripe_customer_id", None)
+    client, made, deleted = _two_customers(fail_delete=True)
+    with caplog.at_level(logging.WARNING, logger="routes.subscriptions"):
+        ids = _two_tabs(db, client, db.barns.rows[0])
+    stored = db.barns.rows[0]["stripe_customer_id"]
+    assert ids == [stored, stored] and len(deleted) == 1
+    assert [record.levelname for record in caplog.records] == ["WARNING"] and deleted[0] in caplog.text
+
+
+def test_a_barn_with_no_row_keeps_the_customer_it_was_given():
+    """Nothing is stored to defer to, so this isn't a lost race: deleting it would leave the barn with no customer."""
+    from types import SimpleNamespace
+
+    from routes.subscriptions import _ensure_stripe_customer
+
+    db, deleted = _event_db(), []
+    client = SimpleNamespace(v1=SimpleNamespace(customers=SimpleNamespace(
+        create=lambda params: {"id": "cus_only"}, delete=deleted.append)))
+    made = asyncio.run(_ensure_stripe_customer(db, {"id": "owner-1"}, {"id": "no-such-barn"}, client=client))
+    assert made == "cus_only" and deleted == []
 
 
 def test_only_debt_reads_get_the_short_client():

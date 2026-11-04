@@ -85,6 +85,31 @@ def test_a_fee_payment_is_no_disruption():
     _scenario(check)
 
 
+def test_two_tabs_share_one_stripe_customer_on_real_mongo():
+    """#960 round 14: the stamp's own query, where a fake can't prove it: a missing field and a null both take it."""
+    import threading
+    from types import SimpleNamespace
+
+    from routes.subscriptions import _ensure_stripe_customer
+
+    async def check(db):
+        for name, field in (("barn_missing", {}), ("barn_null", {"stripe_customer_id": None})):
+            await db.barns.insert_one({"id": name, **field})
+            both, made, deleted = threading.Barrier(2, timeout=5), [], []
+
+            def create(params):
+                both.wait()
+                made.append(f"cus_{len(made) + 1}")
+                return {"id": made[-1]}
+
+            client = SimpleNamespace(v1=SimpleNamespace(customers=SimpleNamespace(create=create, delete=deleted.append)))
+            ids = await asyncio.gather(*[_ensure_stripe_customer(db, {"id": "owner-1"}, {"id": name}, client=client)
+                                         for _ in range(2)])
+            stored = (await db.barns.find_one({"id": name}))["stripe_customer_id"]
+            assert ids == [stored, stored] and len(deleted) == 1 and deleted[0] != stored
+    _scenario(check)
+
+
 def test_an_old_disruption_before_a_fresh_sixty_day_run_is_fine():
     async def check(db):
         await _sub(db)

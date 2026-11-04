@@ -1416,8 +1416,8 @@ async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optiona
     charge. #960: it has no invoice to tie it back. Our payment row says so, else a charge's own metadata, which
     Stripe copies from the payment intent; a dispute has none of its own (``metadata`` None), so that is read
     from the payment intent. A blip (``_STRIPE_BLIPS``) is raised for Stripe to send the event again, or the dispute
-    would be lost. Anything else, such as Stripe having no such intent (a charge from elsewhere) or a key it
-    refuses, won't be cured by a retry, so the dispute goes on as one that isn't a fee."""
+    would be lost. Anything else goes on as a dispute that isn't a fee: Stripe having no such intent is a charge from
+    elsewhere, and a key it refuses needs fixing before any retry could help, so that one is logged as an error."""
     row = await db.payments.find_one({"stripe_payment_intent_id": pi_id}, {"_id": 0, "barn_id": 1, "dunning_fee_for": 1}) if pi_id else None
     if row and row.get("dunning_fee_for"):
         return row.get("barn_id"), row["dunning_fee_for"]

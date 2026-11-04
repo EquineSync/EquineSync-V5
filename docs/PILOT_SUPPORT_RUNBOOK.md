@@ -125,7 +125,7 @@ The pilot closes only when every RF19 journey has passed with evidence, producti
 **A reinstatement fee paid and later refunded or charged back does not reopen the debt.** The barn stays lifted and nothing re-restricts it (#960, lead rulings; the founder may change either). What the ledger does depends on how the fee was paid:
 
 - **On a fee-only Checkout:** the reversal is recorded without counting against continuous membership.
-- **On a plan Checkout:** the fee shares one charge with the plan, so the reversal can't be told from the plan's own. It counts against continuous membership, even a refund of only the fee. A chargeback there really is a membership reversal.
+- **On any invoice it shares with the plan** (a plan Checkout, or a pending fee billed on a renewal): the fee shares one charge with the plan, so the reversal can't be told from the plan's own. It counts against continuous membership, even a refund of only the fee. A chargeback there really is a membership reversal.
 
 ## 8. Engineering hand-off record
 

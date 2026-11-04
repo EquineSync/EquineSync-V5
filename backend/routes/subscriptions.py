@@ -340,6 +340,10 @@ def _validate_origin_or_400(origin_url: str) -> str:
 async def _ensure_stripe_customer(db, user, barn, *, client) -> str:
     """Lazy Stripe Customer creation. Stamps barn.stripe_customer_id once.
 
+    ``barn`` may be stale, so two tabs can both get here. Only a barn with no customer takes the stamp; the other
+    request deletes the customer it made and uses the one stored, or the barn's owner could pay on a customer the
+    portal never opens (#960).
+
     Takes an already-constructed client (rather than reaching for the global
     ``stripe`` module) so a single checkout request shares one client
     instance across the customer-create and session-create calls, per
@@ -360,13 +364,21 @@ async def _ensure_stripe_customer(db, user, barn, *, client) -> str:
         },
     })
     await db.barns.update_one(
-        {"id": barn["id"]},
+        {"id": barn["id"], "stripe_customer_id": {"$in": [None, ""]}},
         {"$set": {
             "stripe_customer_id": customer["id"],
             "stripe_customer_updated_at": _now_iso(),
         }},
     )
-    return customer["id"]
+    stored = await db.barns.find_one({"id": barn["id"]}, {"_id": 0, "stripe_customer_id": 1})
+    winner = (stored or {}).get("stripe_customer_id")
+    if not winner or winner == customer["id"]:
+        return customer["id"]
+    try:
+        await asyncio.to_thread(client.v1.customers.delete, customer["id"])
+    except Exception as error:  # an empty customer left behind harms nobody; the checkout carries on
+        logger.warning("a duplicate Stripe customer %s could not be deleted (%s)", customer["id"], type(error).__name__)
+    return winner
 
 
 def _integration_identifier() -> str:
