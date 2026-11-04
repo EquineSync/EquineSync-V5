@@ -67,6 +67,15 @@ async def _horse(db, barn_id: str, horse_id: str) -> Dict[str, Any]:
     return horse
 
 
+async def _may_set(db, user: Mapping[str, Any], horse: Mapping[str, Any], barn_id: str) -> bool:
+    from core import trainer_authority
+    try:
+        await trainer_authority._acting_owner_side(db, dict(user), dict(horse), barn_id)
+    except HTTPException:
+        return False
+    return True
+
+
 async def view(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:
     """For the horse's owner side and barn management. Someone the owner removed reads this as any other horse."""
     from core import barn_scope
@@ -83,7 +92,7 @@ async def view(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Dict
     standing = row.get("granted") is True
     lapsed = await _lapse(db, horse, row) if standing else None
     return {"horse_id": horse["id"], "granted": standing and lapsed is None, "lapsed": lapsed, "version": row.get("version", 0),
-            "set_at": row.get("set_at"), "can_set": owner_side}
+            "set_at": row.get("set_at"), "can_set": await _may_set(db, user, horse, barn_id)}
 
 
 async def set_grant(db, user: Mapping[str, Any], barn_id: str, horse_id: str, body: Mapping[str, Any]) -> Dict[str, Any]:

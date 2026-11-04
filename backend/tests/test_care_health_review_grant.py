@@ -99,6 +99,10 @@ def test_a_minors_own_account_never_sets_it(db, monkeypatch):
     assert give(db).status_code == 403
     assert db.horse_health_review_grants.count_documents({}) == 0
 
+    async def steps(as_, _db):
+        return (await as_(OWNER, "get")).json()
+    assert run(db, steps)["can_set"] is False   # they are never shown a switch that refuses them
+
 
 def test_who_reads_it(db):
     give(db)
