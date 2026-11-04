@@ -116,13 +116,23 @@ test.each([["Asia/Tokyo","Nov 3, 2026","7:30 AM"],["America/Denver","Nov 2, 2026
   expect(screen.getByTestId('timeline-zone').textContent).toContain(zone.replace('_',' '));
 });
 
-test('FF-06-R003: two items a viewer would call one day stay apart on the barn clock',async()=>{
+// Each case splits at its own barn's midnight, so a viewer in either zone still fails one if the zone is ignored.
+test.each([['Asia/Tokyo','2026-11-02T14:00:00+00:00','2026-11-02T16:00:00+00:00','Nov 2, 2026','Nov 3, 2026'],
+  ['America/Denver','2026-11-03T06:30:00+00:00','2026-11-03T07:30:00+00:00','Nov 2, 2026','Nov 3, 2026']])('FF-06-R003: two items either side of midnight in %s are two days',async(zone,early,late,before,after)=>{
   api.get.mockReset();
   const at=(id,when)=>({...ev(id,'task.created','feed',{title:id}),time_known:true,happened_at:when});
-  api.get.mockResolvedValue({data:{barn_timezone:'Asia/Tokyo',items:[at('late','2026-11-02T16:00:00+00:00'),at('early','2026-11-02T14:00:00+00:00')]}});
+  api.get.mockResolvedValue({data:{barn_timezone:zone,items:[at('late',late),at('early',early)]}});
   render(<CuratedTimeline horseId='horse'/>);
-  expect(await screen.findByText('Nov 3, 2026')).toBeInTheDocument();
-  expect(screen.getByText('Nov 2, 2026')).toBeInTheDocument();
+  expect(await screen.findByText(after)).toBeInTheDocument();
+  expect(screen.getByText(before)).toBeInTheDocument();
+});
+
+test('FF-06-R003: a zone this browser cannot read falls back to the viewer clock and says so, never a blank page',async()=>{
+  api.get.mockReset();
+  api.get.mockResolvedValue({data:{barn_timezone:'Factory',items:[ev('a','task.created','feed',{title:'AM feed'})]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  expect(await screen.findByText('AM feed scheduled')).toBeInTheDocument();
+  expect(screen.getByTestId('timeline-zone').textContent).toBe("The dates you choose follow the barn's clock.");
 });
 
 test('FF-06-R003: a life fact on a stated day shows that day and no clock time',async()=>{

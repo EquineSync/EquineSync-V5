@@ -84,7 +84,12 @@ const happened = (ev) => {
 };
 
 // Founder C82: a day and a time read on the barn's clock, wherever the reader is, so they match the date filter. A
-// response without a zone (an older server) reads on the viewer's clock, as it always did.
+// response without a zone this browser can read (an older server, or a name newer than the browser) reads on the
+// viewer's clock, as it always did, and the page says so.
+const readableZone = (zone) => {
+  if (typeof zone !== "string" || !zone) return null;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: zone }); return zone; } catch { return null; }
+};
 const barnDay = (d, zone) => {
   const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d);
   const part = (type) => parts.find((p) => p.type === type).value;
@@ -150,7 +155,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
       const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}${showNotes?"&notes=1":""}${from?`&from=${from}`:""}${to?`&to=${to}`:""}`);
       // A row whose time is not recorded is shown as such (FF-06-R003); only a malformed row fails the read.
       if(!Array.isArray(data?.items)||data.items.some(row=>!row||typeof row.id!=="string"||!row.id||(row.time_known!==false&&!happened(row))))throw new Error("Recent care could not be confirmed");
-      if(attempt===epoch.current){setItems(data.items);setOffered(data.notes_available===true);setMore(data.more===true);setZone(typeof data.barn_timezone==="string"?data.barn_timezone:null);}
+      if(attempt===epoch.current){setItems(data.items);setOffered(data.notes_available===true);setMore(data.more===true);setZone(readableZone(data.barn_timezone));}
     } catch {if(attempt===epoch.current){setItems(null);setFailed(true);}}
   },[horseId,limit,ownerView,read,showNotes,from,to]);
   useEffect(() => {
@@ -173,7 +178,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
         <input type="date" value={to} min={from || undefined} onChange={(e)=>setTo(e.target.value)} className="border rounded px-2 py-1" data-testid="timeline-to" />
       </label>
       {filtered && <button type="button" className="underline" onClick={()=>{setFrom("");setTo("");}} data-testid="timeline-clear-dates">Clear dates</button>}
-      <span className="text-equine-inkMuted" data-testid="timeline-zone">Dates and times are {zone ? zone.replace(/_/g, " ") : "the barn's"}.</span>
+      <span className="text-equine-inkMuted" data-testid="timeline-zone">{zone ? `Dates and times are ${zone.replace(/_/g, " ")}.` : "The dates you choose follow the barn's clock."}</span>
     </div>
   );
   let body;
