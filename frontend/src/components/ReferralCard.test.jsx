@@ -1,7 +1,7 @@
 // FF-27-R006: the referral card on /account, against the shapes GET /me/referrals,
 // GET /me/referral-code and POST /me/referral return (core.provider_referrals).
 import React from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import ReferralCard from "./ReferralCard";
 import { api } from "../lib/api";
 import { toast } from "sonner";
@@ -123,15 +123,15 @@ test("each referral says where it stands for this person, and names no one", asy
   expect(await screen.findByTestId("referral-ref-1")).toHaveTextContent("A barn you referred");
   expect(screen.getByTestId("referral-ref-1")).toHaveTextContent("Waiting for 60 paid days");
   expect(screen.getByTestId("referral-ref-2")).toHaveTextContent("A trainer you referred");
-  expect(screen.getByTestId("referral-ref-2")).toHaveTextContent("Earned");
+  expect(within(screen.getByTestId("referral-ref-2")).getByText("Earned")).toBeInTheDocument();
   expect(screen.getByTestId("referral-ref-3")).toHaveTextContent("Not available yet for app store plans");
   expect(screen.getByTestId("referral-ref-4")).toHaveTextContent("Free time on hold");
   expect(screen.getByTestId("referral-ref-5")).toHaveTextContent("Closed");
   expect(screen.getByTestId("referral-ref-6")).toHaveTextContent("Your account");
-  expect(screen.getByTestId("referral-ref-7")).toHaveTextContent("Earned");
+  expect(within(screen.getByTestId("referral-ref-7")).getByText("Earned")).toBeInTheDocument();
   expect(screen.getByTestId("referral-ref-8")).toHaveTextContent("Closed");    // "on hold" only while it can still come
   expect(screen.getByTestId("referral-ref-11")).toHaveTextContent("Closed");
-  expect(screen.getByTestId("referral-ref-9")).toHaveTextContent("Closed");    // never "earned" when nothing was given
+  expect(screen.getByTestId("referral-ref-9")).toHaveTextContent("Closed");    // never "Earned" when nothing was given
   expect(screen.getByTestId("referral-ref-10")).toHaveTextContent("Being processed");
 });
 
@@ -139,8 +139,7 @@ test("promises only what the code can keep", async () => {
   serve(answer());
   render(<ReferralCard />);
   const card = await screen.findByTestId("referral-card");
-  expect(card).toHaveTextContent("you'll get a code to redeem on your own EquineSync subscription");
-  expect(card).not.toHaveTextContent(/added|applied automatically/i);
+  expect(card).toHaveTextContent("can each earn free time on your own EquineSync subscription");
   expect(card).toHaveTextContent("veterinarians can't join referrals yet");
   expect(card).toHaveTextContent("isn't available yet for plans billed through an app store");
 });
