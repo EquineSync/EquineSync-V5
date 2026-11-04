@@ -346,9 +346,10 @@ def register(router, ctx) -> None:
 
         # Horses count + small recent sample (last 5 — for context only).
         try:
-            horses_count = await db.horses.count_documents({"owner_user_id": user_id})
+            from core.leasee_grants import owner_clause  # every owner field (founder C91)
+            horses_count = await db.horses.count_documents(owner_clause(user_id))
             horses_recent = await db.horses.find(
-                {"owner_user_id": user_id},
+                owner_clause(user_id),
                 {"_id": 0, "id": 1, "name": 1, "created_at": 1},
             ).sort("created_at", -1).limit(5).to_list(length=5)
         except Exception:

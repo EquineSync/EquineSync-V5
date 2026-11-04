@@ -839,6 +839,12 @@ def _horse_owner_id(horse: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def other_owner_ids(horse: Dict[str, Any], user_id: Optional[str]) -> List[str]:
+    """Everyone else the horse names as owner. Any one of them decides (founder C98), so each is told."""
+    from core.provider_care_reminders import owner_user_ids
+    return [uid for uid in owner_user_ids(horse) if uid != user_id]
+
+
 async def horse_owner_user(db, horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     owner_id = _horse_owner_id(horse)
     if not owner_id:
@@ -899,7 +905,7 @@ async def request_removal(db, *, horse: Dict[str, Any], initiator: Dict[str, Any
                               target_role=target_role, reason=reason, successor=successor, standing=standing,
                               now=current)
     from core.access_editor_commands import final_insert
-    if not doc.get("owner_user_id") or doc["owner_user_id"] == initiator.get("id"):
+    if not other_owner_ids(horse, initiator.get("id")):
         await final_insert(db, REMOVAL_COLLECTION, doc)
     else: await db[REMOVAL_COLLECTION].insert_one(dict(doc))
     await audit.record(

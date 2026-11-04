@@ -232,12 +232,11 @@ def test_an_abandoned_accept_can_be_retried_and_a_cancel_withdraws_it(client, is
     assert out["withdrawn"] == 1 and db.provider_succession_requests.find_one({"id": r2})["status"] == "withdrawn"
 
 
-def test_only_the_owner_who_was_asked_decides(client, isolated_app_database, enabled):
-    db = seed(isolated_app_database)
+def test_only_someone_who_owns_the_horse_decides(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
     handover(client)
     rid = requests_for(client, OWNER)[0]["id"]
-    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
-    assert decide(client, STRANGER, rid).status_code == 404                         # a co-owner was not asked
+    assert decide(client, STRANGER, rid).status_code == 404                         # founder C98: any owner, nobody else
     assert decide(client, OWNER, rid).status_code == 200
 
 
@@ -689,3 +688,110 @@ def test_a_minor_owner_does_not_accept_a_handover(client, isolated_app_database,
     db.users.update_one({"id": OWNER}, {"$set": {"minor_status": "under_13"}})
     assert decide(client, OWNER, rid).status_code == 403
     assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT}) == 0
+
+
+# ---------------- co-owners: any one decides, the others are told who (founder C91, C98) ----------------
+
+def _named(db, uid, event):
+    return list(db.notifications.find({"user_id": uid, "event_type": event}, {"_id": 0}))
+
+
+def _row(client, uid, rid):
+    return next((r for r in requests_for(client, uid) if r["id"] == rid), None)
+
+
+@pytest.mark.parametrize("field,value", [("primary_owner_id", STRANGER), ("owner_user_id", STRANGER),
+                                         ("secondary_owner_ids", [STRANGER]), ("owner_user_ids", [STRANGER])])
+def test_any_one_co_owner_accepts_and_the_others_see_who(client, isolated_app_database, enabled, field, value):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {field: value}})
+    handover(client)
+    for uid in (OWNER, STRANGER):
+        assert _named(db, uid, "provider_succession.requested"), uid
+    rid = requests_for(client, STRANGER)[0]["id"]
+    assert _row(client, OWNER, rid)
+    r = decide(client, STRANGER, rid)
+    assert r.status_code == 200, r.text
+    assert db.horse_access_grants.find_one({"grantee_user_id": NEXT, "horse_id": "su-h1"})["granted_by_user_id"] == STRANGER
+    seen = _row(client, OWNER, rid)
+    assert seen["status"] == "accepted" and seen["decided_by_name"] == STRANGER.title()
+    told = _named(db, OWNER, "provider_succession.accepted_by_owner")
+    assert len(told) == 1 and STRANGER.title() in told[0]["title"]
+    assert _named(db, STRANGER, "provider_succession.accepted_by_owner") == []
+    assert decide(client, OWNER, rid).status_code == 409   # one decision stands for every owner
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 1
+
+
+def test_one_co_owners_decline_stands_and_names_them(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    handover(client)
+    rid = requests_for(client, STRANGER)[0]["id"]
+    assert decide(client, STRANGER, rid, "decline").status_code == 200
+    assert _row(client, OWNER, rid)["decided_by_name"] == STRANGER.title()
+    assert _named(db, OWNER, "provider_succession.declined_by_owner")
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 0
+
+
+@pytest.mark.parametrize("field", ["trainer_id", "trainer_user_id", "rider_id"])
+def test_a_name_on_another_field_neither_sees_nor_decides(client, isolated_app_database, enabled, field):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {field: STRANGER}})
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert requests_for(client, STRANGER) == [] and decide(client, STRANGER, rid).status_code == 404
+    assert _named(db, STRANGER, "provider_succession.requested") == []
+
+
+def test_a_sale_ends_the_request_even_for_a_co_owner_who_stays(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": OWNER2}})   # the owner who was asked has gone
+    assert _row(client, STRANGER, rid) is None and _row(client, OWNER2, rid) is None
+    assert decide(client, STRANGER, rid).status_code == 404 and decide(client, OWNER2, rid).status_code == 404
+
+
+def test_a_co_owners_acceptance_outlasts_the_owner_who_was_asked(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    _predecessor_records(db)
+    handover(client)
+    assert decide(client, STRANGER, requests_for(client, STRANGER)[0]["id"]).status_code == 200
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 200
+    db.horses.update_one({"id": "su-h1"}, {"$unset": {"owner_id": ""}})   # the co-owner who agreed still owns it
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 200
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": OWNER2}, "$unset": {"secondary_owner_ids": ""}})
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code in (403, 404)   # nobody who agreed is left
+
+
+@pytest.fixture
+def family(isolated_app_database, monkeypatch):
+    monkeypatch.setitem(ROLES, "su-teen", ("rider", BARN))
+    monkeypatch.setitem(ROLES, "su-mum", ("parent", BARN))
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": "su-teen"}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "su-sp"}})
+    db.student_profiles.insert_one({"id": "su-sp", "barn_id": BARN, "minor_status": "minor_13_to_17", "linked_user_id": "su-teen"})
+    db.guardian_links.insert_one({"id": "su-gl", "guardian_user_id": "su-mum", "student_profile_id": "su-sp", "barn_id": BARN,
+                                  "status": "active", "authority_scopes": ["COMMUNICATION"]})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-teen"]}})
+    return db
+
+
+def test_a_minor_co_owner_reads_a_handover_and_does_not_decide(client, family, enabled):
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert _row(client, "su-teen", rid)
+    r = decide(client, "su-teen", rid)
+    assert r.status_code == 403 and "guardian" in r.json()["detail"]
+    assert family.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 0
+
+
+def test_a_verified_guardian_decides_for_a_minor_co_owner(client, family, enabled):
+    handover(client)
+    rid = requests_for(client, "su-mum")[0]["id"]
+    r = decide(client, "su-mum", rid)
+    assert r.status_code == 200, r.text
+    assert family.horse_access_grants.find_one({"grantee_user_id": NEXT, "horse_id": "su-h1"})["granted_by_user_id"] == "su-mum"
+    assert _row(client, OWNER, rid)["decided_by_name"] == "Su-Mum"

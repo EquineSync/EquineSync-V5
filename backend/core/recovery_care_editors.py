@@ -170,8 +170,8 @@ async def authorize(db, user, context):
         from core.horse_ledger_grants import is_removed_custodian
         if not horse or is_removed_custodian(user, horse): deny(status=404)
         if name == "transfer":
-            from routes.horse_transfers import _is_owner
-            if not _is_owner(user, horse): deny()
+            from core.leasee_grants import is_owner_of
+            if not is_owner_of(user, horse): deny()
         elif name in {"correction", "reconcile", "passport"}: require_capability(user, "barn:manage")
         elif name in {"stall_start", "stall_end"}: require_capability(user, "stall_rest:manage")
         elif name == "alert_close":

@@ -468,10 +468,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         doc = await hlg.request_removal(db, horse=horse, initiator=user, initiator_role=initiator_role,
                                         target=target, target_role=target_role, reason=body.reason,
                                         successor=successor, request=request)
-        owner_id = doc.get("owner_user_id")
-        if owner_id and owner_id != user.get("id"):
+        owner_ids = hlg.other_owner_ids(horse, user.get("id"))
+        if owner_ids:
             await hlc_notices.notify_grant(
-                db, horse=horse, collection=hlg.REMOVAL_COLLECTION, user_ids=[owner_id], result=doc, event_type="custodian_removal.requested", category="ledger_access",
+                db, horse=horse, collection=hlg.REMOVAL_COLLECTION, user_ids=owner_ids, result=doc, event_type="custodian_removal.requested", category="ledger_access",
                 title=f"Transfer of care requested for {horse.get('name') or 'your horse'}",
                 summary=(f"{user.get('full_name') or 'A custodian'} asked to remove a "
                          f"{target_role.replace('_', ' ')} from this horse. Nothing changes until you approve "
@@ -513,6 +513,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
              "made or due stay with you; forward access to this horse's ledger has ended."),
             (successor["id"], f"You are now the authorized party for {horse.get('name') or 'a horse'}",
              "The horse's owner approved the transfer of care to you."),
+            *((uid, f"Care of {horse.get('name') or 'your horse'} has been transferred",
+               f"{user.get('full_name') or 'A co-owner'} approved the transfer of care.")
+              for uid in hlg.other_owner_ids(horse, user.get("id"))
+              if uid not in (row.get("target_user_id"), successor["id"])),
         ):
             if uid:
                 stamp=_now().isoformat()

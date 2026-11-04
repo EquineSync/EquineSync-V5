@@ -51,6 +51,9 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
         elif isinstance(expected, dict) and "$ne" in expected:
             if actual == expected["$ne"]:
                 return False
+        elif isinstance(actual, list) and not isinstance(expected, (dict, list)):
+            if expected not in actual:   # as MongoDB matches a value inside an array
+                return False
         elif actual != expected:
             return False
     return True
@@ -455,6 +458,16 @@ def test_export_omits_malformed_containers_in_allowed_fields(fake_db, overrides,
     result = asyncio.run(export_user_data(fake_db, user))
     assert result["account"] == _adult(**expected)
     assert user == original
+
+
+@pytest.mark.parametrize("field,value", [("primary_owner_id", "SELF"), ("secondary_owner_ids", ["SELF"]), ("owner_user_ids", ["SELF"])])
+def test_export_names_a_horse_the_person_co_owns_and_no_other(fake_db, field, value):
+    user = _adult()
+    named = [user["id"]] if isinstance(value, list) else user["id"]
+    fake_db.horses.rows.extend([{"id": "horse-1", "name": "Mine", "barn_id": "barn-1", "owner_id": "someone", field: named},
+                                {"id": "horse-2", "name": "Theirs", "barn_id": "barn-1", "owner_id": "someone", "trainer_id": user["id"]}])
+    result = asyncio.run(export_user_data(fake_db, user))
+    assert result["horses_owned_reference"] == [{"id": "horse-1", "name": "Mine"}]
 
 
 def test_export_preserves_envelope_records_and_repeated_request_audit(fake_db):
