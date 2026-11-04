@@ -293,6 +293,14 @@ def test_a_field_survives_a_name_before_a_long_run(words, limit, expected):
     ("x" * 10 + " Mia", 14, "x" * 10),
     ("Mia", 2, ""),
     ("\u3042" * 8 + "Mia" + "\u3042" * 8, 12, "\u3042" * 8),            # nor where the limit falls in a run
+    ("Mia's horse", 9, ""),                                           # nor when what follows it shares its word
+    ("Mia's horse", 10, ""),
+    ("Mia's horse", 11, "the rider's"),
+    ("Coach saw Mia, then left", 19, "Coach saw"),
+    ("Coach saw Mia. Next", 19, "Coach saw"),
+    ("(Mia) rode", 10, ""),
+    ("-" * 45 + "Mia", 48, "-" * 45),                                 # nor in a run longer than any word
+    ("Mia-" + "x" * 30, 12, ""),
 ])
 def test_a_limit_keeps_the_placeholder_whole(words, limit, expected):
     assert redactor(LOWE)(words, limit) == expected
@@ -303,16 +311,48 @@ def test_a_limit_keeps_the_placeholder_whole(words, limit, expected):
     (LOWE, "Miami", 3, ""),
     (LOWE, "x-Miami", 5, ""),
     (LOWE, "Lowestoft", 4, ""),
-    (LOWE, "\u3042\u3042Miami", 5, "\u3042\u3042"),                       # a run: cut at the limit, it would read "Mia"
+    (LOWE, "\u3042\u3042Miami", 5, "\u3042\u3042"),                       # "Miami" is a word of its own here
     (LOWE, "ab " + "x" * 40 + "-Miami", 47, "ab " + "x" * 40 + "-"),      # longer than a word: the same
     ([{"full_name": "\u82b1"}], "\u82b1\u706b", 1, ""),               # \u82b1 alone is a name; in \u82b1\u706b it is not
     ([{"full_name": "\u82b1"}], "ab \u82b1\u706b", 4, "ab"),
-    ([{"full_name": "\u82b1"}, {"full_name": "Mia"}], "\u82b1Miami", 4, ""),  # stopping before one name leaves another
+    ([{"full_name": "\u82b1"}, {"full_name": "Mia"}], "\u82b1Miami" + "x" * 50, 4, ""),  # stopping before one leaves another
 ])
 def test_a_cut_never_leaves_a_name_that_was_not_there(riders, words, limit, expected):
     washed = redactor(riders)
     assert washed(words) == words                                     # not a name until something shortens it
     assert washed(words, limit) == expected
+
+
+def test_the_no_names_path_keeps_a_placeholder_whole_too():
+    assert redactor([])("the rider\u2105 and more", 9) == ""
+
+
+@pytest.mark.parametrize("riders,words,limit,expected", [
+    (LOWE, "Coach\u5148\u751f is here", 3, ""),                         # a Latin word touching a no-space character is a word
+    (LOWE, "Thoroughbred\u5148\u751f", 5, ""),
+    (LOWE, "Thoroughbred\u5148\u751f", 12, "Thoroughbred"),
+    (LOWE, "\u5148\u751fThoroughbred", 2, "\u5148\u751f"),
+    (LOWE, "\u5148\u751fThoroughbred", 5, "\u5148\u751f"),
+    (LOWE, "\u5148\u751fThoroughbred\u5148\u751f", 9, "\u5148\u751f"),
+    (LOWE, "\u5148\u751f" + "x" * 41, 5, "\u5148\u751fxxx"),               # past the longest word
+    (LOWE, "x" * 39 + "\u5148" * 10, 5, ""),                           # the no-space run after a word is not part of it
+])
+def test_a_cut_beside_a_no_space_character_still_keeps_the_word(riders, words, limit, expected):
+    assert redactor(riders)(words, limit) == expected
+
+
+@pytest.mark.parametrize("riders,words,limit,expected", [
+    (LOWE, "Mia\uff9emi", 4, ""),                                      # U+FF9E folds to nothing and is not "combining"
+    (LOWE, "note Mia\uff9emi ok", 9, "note"),
+    (LOWE, "Mia\u0f73mi-" + "x" * 50, 4, ""),
+    ([{"full_name": "\u82b1"}], "\u82b1\uff9e\u706b", 2, ""),
+])
+def test_a_mark_that_folds_to_nothing_stays_with_a_name_at_a_cut(riders, words, limit, expected):
+    assert redactor(riders)(words, limit) == expected
+
+
+def test_a_name_followed_by_a_mark_that_folds_to_nothing_takes_the_mark():
+    assert clean("Mia\uff9e rode") == THE_RIDER + " rode"
 
 
 def test_the_end_alone_is_read_again_so_a_name_earlier_never_costs_the_text():

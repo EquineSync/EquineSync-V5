@@ -59,9 +59,11 @@ _EDGE = f"[^\\W{_NO_SPACE_RANGES}]"
 # The placeholder standing as its own words, exactly as written here: "the rider" says nothing a replacement would
 # not, while "The Rider" or "bathe rider" may be a young rider's name and is read like any other text.
 _PLACEHOLDER = re.compile(f"(?<!{_EDGE}){re.escape(THE_RIDER)}(?!{_EDGE})")
+_ONE_WORD = THE_RIDER.replace(" ", "_")
 _EDGE_CHAR = re.compile(_EDGE)
-_LAST_SPACE = re.compile(r"\s\S*\Z")
-_WORD_END = re.compile(r"\S*")
+# A word of a spaced script runs between spaces, or to a character of a script written without them.
+_LAST_STOP = re.compile(f"[\\s{_NO_SPACE_RANGES}][^\\s{_NO_SPACE_RANGES}]*\\Z")
+_WORD_END = re.compile(f"[^\\s{_NO_SPACE_RANGES}]*")
 LONGEST_WORD = 40  # past this a run with no space is a link or a list, not a word a limit should drop whole
 # Personal honorifics written straight after a name (lead, 31 Oct). They attach only to people, so a
 # one-character name part followed by one is withheld together with it (花ちゃん, 김씨, 王先生), while the same
@@ -141,18 +143,19 @@ def _alternatives(pieces):
 
 def _shortened(value, limit, names=lambda _: ()):
     """``value``, its names already replaced, in at most ``limit`` characters. A word that does not fit goes whole,
-    and so does "the rider". Text with no word to keep whole is cut where the limit falls: a script written without
-    spaces, or a run longer than any word. A cut can only change how the text ends, so that end is read again: a
-    shortened word can spell a name that was never in the text ("Miami" to "Mia"), and it stops before that name."""
+    and so does "the rider". Only text with no word to keep whole is cut where the limit falls: a script written
+    without spaces, or a run longer than any word. A cut can only change how the text ends, so that end is read
+    again: a shortened word can spell a name that was never in the text ("Miami" to "Mia"), and it stops before it."""
     if not isinstance(value, str) or limit is None or len(value) <= limit:
         return text(value, limit)
     for match in _PLACEHOLDER.finditer(value, max(limit - len(THE_RIDER), 0), limit + len(THE_RIDER)):
         if match.start() < limit < match.end():
             limit = match.start()
-    space = _LAST_SPACE.search(value[:limit + 1])  # one more character: a word ending at the limit is whole
-    start = space.start() + 1 if space else 0
-    word = value[start:_WORD_END.match(value, limit).end()]  # all of it, not only what fits
-    cut = value[:limit if len(word) > LONGEST_WORD or NO_SPACE.search(word) else start].rstrip()
+    words = _PLACEHOLDER.sub(_ONE_WORD, value)  # the same length, with no space inside it to stop at
+    stop = _LAST_STOP.search(words[:limit + 1])  # one more character: a word ending at the limit is whole
+    start = stop.start() + 1 if stop else 0
+    word = words[start:_WORD_END.match(words, limit).end()]  # all of it, not only what fits
+    cut = value[:limit if len(word) > LONGEST_WORD else min(start, limit)].rstrip()
     while True:
         ending = [left for left, right in names(cut) if right == len(cut)]
         if not ending:
@@ -224,8 +227,8 @@ def redactor(riders):
             for match in pattern.finditer(folded):
                 if match.end(1) > match.start(1):
                     start, end = owners[match.start(1)], owners[match.end(1) - 1] + 1
-                    while end < len(value) and unicodedata.combining(value[end]):
-                        end += 1  # an accent written as its own character belongs to the name it follows
+                    while end < len(value) and not plain(value[end]):
+                        end += 1  # a mark written as its own character belongs to the name it follows
                     inside = bisect_right(starts, start) - 1
                     if inside < 0 or end > placeholders[inside][1]:
                         spans.append((start, end))
