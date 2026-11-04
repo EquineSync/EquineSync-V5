@@ -193,9 +193,10 @@ def test_a_removed_custodian_cannot_see_or_ask_about_the_horse(on):
     next(h for h in db.horses.rows if h["id"] == "horse-2")["removed_custodian_user_ids"] = ["manager-1", "trainer-1", "owner-1"]
     for who in (MANAGER, TRAINER):
         assert _client(db, who).get(URL).status_code == 404, who["id"]
-    assert _client(db, OWNER).get(URL).status_code == 404
-    assert _post(db, OWNER, request_id="req-000009", category="care_change", details="x").status_code == 404
-    assert _client(db, OWNER).get("/api/horses/horse-2/care-requests/receipts/req-000001").status_code == 404
+    # FD-27: the list never fences an owner, so one left on it keeps their requests.
+    assert _client(db, OWNER).get(URL).status_code == 200
+    assert _post(db, OWNER, request_id="req-000009", category="care_change", details="x").status_code == 200
+    assert _client(db, OWNER).get("/api/horses/horse-2/care-requests/receipts/req-000001").status_code == 200
 
 
 def test_a_resend_stays_a_replay_after_the_service_is_retired(on):
