@@ -14,6 +14,7 @@ import FinanceRecovery from "../components/FinanceRecovery";
 import SoftWarning from "../components/SoftWarning";
 import { normalizeStaffDirectory, staffOptions } from "../lib/staffDirectory";
 import LessonPrep from "../components/LessonPrep";
+import PracticeChecklistDraft from "../components/PracticeChecklistDraft";
 import { useSummaryOffered } from "../components/CitedSummary";
 
 const CONFLICT_WINDOW_MIN = 60;
@@ -38,6 +39,8 @@ function LessonsWorkspace() {
   const isTrainer = user?.role === "trainer";
   // FF-38-R011 T1: one check per page; absent while AI_FEATURES leaves it off.
   const prepOffered = useSummaryOffered("lesson-prep", isTrainer);
+  // FF-16-R003: absent while AI_FEATURES or TRAINING_FEATURES leaves it off.
+  const checklistOffered = useSummaryOffered("practice-checklist", isTrainer);
   // G1 A16 (V5F-073): a trainer or manager raises a safety stop; a manager lifts one.
   const canLiftStop = ["admin", "barn_manager"].includes(user?.role);
   const canRaiseStop = canLiftStop || isTrainer;
@@ -224,6 +227,7 @@ function LessonsWorkspace() {
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
                 <StatusPill tone={inactive ? "critical" : l.completed && !["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? ["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "delivery recorded · package use needs review" : "done" : l.completion_review ? l.completion_review.code === "lesson_coverage_review_required" ? "completion not recorded · coverage review needed" : "completion not recorded · review needed" : "scheduled"}</StatusPill>
                 {prepOffered && !inactive && !l.completed && <LessonPrep lessonId={l.id} />}
+                {checklistOffered && !inactive && <PracticeChecklistDraft lessonId={l.id} />}
                 {!inactive && !l.completed && (
                   <div className="relative flex flex-wrap items-center justify-end gap-2 basis-full sm:basis-auto">
                     <LessonDeliveryAction lesson={l} action="complete" refresh={refreshDelivery} />
