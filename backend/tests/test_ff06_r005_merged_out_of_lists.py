@@ -105,6 +105,19 @@ def test_the_owner_portal_can_still_read_it_when_it_asks(client, isolated_app_da
     assert {row["id"]: row.get("merged") for row in items} == {"kept": None, "dup": True}
 
 
+def test_a_payer_for_the_merged_horse_is_not_offered_for_new_work(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "ml_payer", "email": "ml_payer@example.test", "full_name": "Payer", "role": "parent", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    base = {"barn_id": BARN, "status": "active", "payer_user_id": "ml_payer", "version": 1, "accepted_version": 1,
+            "source_reference": "agreement", "reviewed_terms": {}, "effective_from": "2026-01-01"}
+    db.billing_responsibilities.insert_many([{**base, "id": "for-kept", "horse_id": "kept"},
+                                             {**base, "id": "for-dup", "horse_id": "dup"}])
+    rows = client.get("/api/invoices/payers", headers=_headers(ADMIN, "admin")).json()
+    assert {row["payer_assignment_id"] for row in rows if row.get("payer_assignment_id")} == {"for-kept"}
+
+
 def test_a_family_is_not_offered_a_merged_lesson_horse():
     from core import lesson_horse_choice
     assert lesson_horse_choice._current({"id": "kept", "status": "active"})

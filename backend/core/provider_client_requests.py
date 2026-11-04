@@ -109,7 +109,7 @@ async def owner_horses(db, owner: Dict[str, Any]) -> List[Dict[str, Any]]:
     projection = {"_id": 0, "id": 1, "name": 1, "barn_id": 1, "status": 1, "lifecycle_state": 1}
     projection.update({f: 1 for f in fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS})
     rows = await db.horses.find({"$or": ors}, projection).to_list(length=500)
-    return [row for row in rows if row.get("lifecycle_state") != "merged"]   # FF-06-R005: never offered, never approved
+    return [row for row in rows if row.get("lifecycle_state") != "merged"]   # FF-06-R005: approve refuses one too
 
 
 async def approve(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse_ids: List[str], request=None,
@@ -126,6 +126,8 @@ async def approve(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse_ids: 
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if not horse or not fd08.is_owner_of(owner, horse):
             raise ValueError(f"You do not own horse {horse_id}.")
+        if horse.get("lifecycle_state") == "merged":   # a card opened before the merge
+            raise ValueError(f"{horse.get('name') or 'That horse'} was merged into another profile. Choose that one.")
         horses.append(horse)
     grant_ids: List[str] = []
     for horse in horses:

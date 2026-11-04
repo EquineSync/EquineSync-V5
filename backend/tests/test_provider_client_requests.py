@@ -255,3 +255,14 @@ def test_provider_category_follows_role_then_type():
     assert pcr.provider_category({"role": "farrier"}) == "farrier"
     assert pcr.provider_category({"role": "service_provider", "provider_type": "veterinarian"}) == "vet"
     assert pcr.provider_category({"role": "service_provider", "provider_type": "bodyworker"}) == "other"
+
+
+def test_a_card_opened_before_a_merge_cannot_grant_on_the_merged_profile():
+    import asyncio
+    import pytest
+    db = _DB()
+    db.horses.rows.append({"id": "dup", "name": "Bella again", "barn_id": "barn-1", "owner_id": "owner-1",
+                           "lifecycle_state": "merged"})
+    db.users.rows.append({"id": "vet-1", "email": "vet@example.test", "role": "veterinarian", "full_name": "Vet"})
+    with pytest.raises(ValueError, match="merged into another profile"):
+        asyncio.run(pcr.approve(db, row={"id": "r1", "provider_user_id": "vet-1"}, owner={"id": "owner-1"}, horse_ids=["dup"]))
