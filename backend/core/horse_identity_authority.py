@@ -159,6 +159,13 @@ def stated_birth(horse: Dict[str, Any]) -> Optional[str]:
     return range_text(span) if isinstance(span, dict) else horse.get("dob") or None
 
 
+def birth_set_by_correction(current: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, Any]:
+    """A reasoned correction that gives a date replaces a stored age range, and the older ``dob`` follows."""
+    if "date_of_birth" not in updates or not isinstance(current.get(AGE_RANGE_FIELD), dict):
+        return {}
+    return {AGE_RANGE_FIELD: None, PRECISION_FIELD: None, "dob": updates["date_of_birth"]}
+
+
 def _as_stored(value: Any) -> Any:
     return None if value in ("", []) else value
 

@@ -1,7 +1,7 @@
 // FF-06-R001 (founder C83, C84): the owner changes any identity item, with no approval. A change to breed, age, sex or
 // date of birth needs a note, which stays with the horse's passport. With no owner on file, barn management acts as the
 // owner and the history says so. Behind the server's identity_authority switch: while it is off this shows nothing.
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import useCareRead from "../hooks/useCareRead";
 import { api, fmtDate } from "../lib/api";
@@ -20,21 +20,23 @@ const birthForm = (data) => {
   return { mode: /^\d{4}$/.test(stated) ? "year" : "day", value: stated, low: "", high: "" };
 };
 
-export default function HorseIdentityEdit({ horseId, onChanged }) {
+export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
   const [data, setData] = useState(null);
   const [form, setForm] = useState({});
   const [birth, setBirth] = useState({ mode: "day", value: "", low: "", high: "" });
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const editing = useRef(false);   // a save elsewhere re-reads the version without wiping what is being typed here
   const read = useCareRead(() => setData(null), horseId);
   const load = useCallback(() => read(`/horses/${encodeURIComponent(horseId)}/identity/authority`).then((r) => {
     setData(r.data);
+    if (editing.current) return;
     setForm(Object.fromEntries(FIELDS.map(([key]) => [key, text(r.data.values[key])])));
     setBirth(birthForm(r.data));
     setNote("");
   }).catch(() => setData(null)), [horseId, read]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, refresh]);
 
   const updates = useMemo(() => {
     if (!data) return {};
@@ -54,7 +56,7 @@ export default function HorseIdentityEdit({ horseId, onChanged }) {
     e.preventDefault(); setBusy(true); setError("");
     try {
       await api.post(`/horses/${encodeURIComponent(horseId)}/identity/edit`, { version: data.version, updates, note });
-      toast.success("Saved"); await load(); onChanged?.();
+      editing.current = false; toast.success("Saved"); await load(); onChanged?.();
     } catch (err) { setError(message(err)); }
     finally { setBusy(false); }
   };
@@ -66,7 +68,7 @@ export default function HorseIdentityEdit({ horseId, onChanged }) {
           ? <p className="text-sm text-equine-inkMuted" data-testid="identity-acting-note">No owner is on file, so the barn can change these until one is set. The horse's history says so.</p>
           : <p className="text-sm text-equine-inkMuted">Your changes save straight away and stay in the horse's history.</p>}
       </div>
-      <form onSubmit={save} className="space-y-3">
+      <form onSubmit={save} onChange={() => { editing.current = true; }} className="space-y-3">
         <div className="grid sm:grid-cols-2 gap-3">
           {FIELDS.map(([key, label]) => (
             <label key={key} className="block text-sm"><span>{label}</span>

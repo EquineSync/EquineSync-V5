@@ -167,6 +167,7 @@ async def compose(db, *, user: Dict[str, Any], horse_id: str, purpose: str) -> D
     passport = await db.horse_passports.find_one({"horse_id": horse_id, "barn_id": horse.get("barn_id")}, {"_id": 0})
     corrections = await db.horse_corrections.find(
         {"horse_id": horse_id, "status": "applied"}, {"_id": 0, "updates": 1, "created_at": 1}).sort("created_at", 1).to_list(500)
+    from core import horse_identity_authority as identity
     fields: Dict[str, Dict[str, Any]] = {}
     cleared_chip_conflict = False
     for field in IDENTITY_FIELDS:
@@ -179,7 +180,8 @@ async def compose(db, *, user: Dict[str, Any], horse_id: str, purpose: str) -> D
             if field in updates:
                 if _blank(updates[field]):
                     blanked_at = c.get("created_at") or ""
-                if updates[field] == value or (blanked_at is not None and _blank(value)):
+                stated = identity.stated_birth(horse) if field == "date_of_birth" else value   # a range says its day
+                if updates[field] == stated or (blanked_at is not None and _blank(value)):
                     source, as_of = "correction", c.get("created_at")
                 break
         # A microchip only the passport record carries; when a correction
@@ -199,7 +201,6 @@ async def compose(db, *, user: Dict[str, Any], horse_id: str, purpose: str) -> D
                                                 "correction cleared; the barn has not reconciled them.")
     for field, entry in fields.items():
         entry.update({"disputed": field in disputes, "disputed_reason": disputes.get(field)})
-    from core import horse_identity_authority as identity
     recorded = identity.passport_recorded(passport)
     return {"horse_id": horse_id, "purpose": purpose, "generated_at": _now(), "fields": fields,
             "notice": NOT_AUTHORITY_NOTICE, "passport_recorded": recorded,

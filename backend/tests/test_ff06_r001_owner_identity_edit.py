@@ -138,6 +138,11 @@ def test_a_row_with_only_notes_is_not_a_recorded_passport(client, isolated_app_d
     seen = client.get(f"{URL}/authority", headers=_headers(ADMIN, "admin")).json()
     assert [row["note"] for row in seen["notes"]] == ["Registry paper"] and "previous" not in seen["notes"][0]
     assert client.get(f"{URL}/authority", headers=_headers(TRAINER, "trainer")).json()["notes"] == []
+    # The history is the same: the trainer sees that it changed, and management sees why.
+    def history(headers):
+        return client.get("/api/horses/h_comet/timeline", headers=headers).json()["items"][0]["payload_snapshot"]
+    assert history(_headers(TRAINER, "trainer")) == {"title": "Changed by the owner: breed"}
+    assert history(_headers(ADMIN, "admin"))["notes"] == "Registry paper"
     monkeypatch.setenv(hlc_features.ENV_VAR, "identity_authority,passport_projection")
     projected = client.get("/api/horses/h_comet/passport?purpose=owner_view", headers=_owner()).json()
     assert projected["passport_recorded"] is False and projected["identity_notes"][0]["note"] == "Registry paper"
@@ -208,6 +213,20 @@ def test_a_date_of_birth_is_a_date_a_year_or_a_two_year_age_range(client, isolat
                 {"date_of_birth": "2008", "age_range": {"low": 1, "high": 2}}):
         assert _edit(client, _owner(), bad, note="Checked", version=6).status_code == 422, bad
     assert _edit(client, _owner(), {"nickname": "Star"}, version=6).status_code == 422
+
+
+def test_a_stated_range_is_credited_and_a_later_correction_replaces_it(client, isolated_app_database, switched_on, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    assert _edit(client, _owner(), {"age_range": {"low": 18, "high": 20}}, note="Vet estimate").status_code == 200
+    monkeypatch.setenv(hlc_features.ENV_VAR, "identity_authority,passport_projection")
+    field = client.get("/api/horses/h_comet/passport?purpose=owner_view", headers=_owner()).json()["fields"]["date_of_birth"]
+    assert field["value"].startswith("18 to 20 years, as of ") and field["source"] == "correction"
+    corrected = client.post("/api/horses/h_comet/corrections", json={"reason": "Papers found", "updates": {"date_of_birth": "2008-04-02"}},
+                            headers=_headers(ADMIN, "admin"))
+    assert corrected.status_code == 200, corrected.text
+    horse = db.horses.find_one({"id": "h_comet"})
+    assert (horse["date_of_birth"], horse["dob"], horse["age_range"]) == ("2008-04-02", "2008-04-02", None)
 
 
 def test_the_same_age_range_is_not_a_change(client, isolated_app_database, switched_on):

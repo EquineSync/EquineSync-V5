@@ -77,3 +77,13 @@ test("the server's refusal is shown, and saved notes are listed",async()=>{
   fireEvent.click(screen.getByTestId('identity-save'));
   expect(await screen.findByTestId('identity-error')).toHaveTextContent('This horse changed while you were editing.');
 });
+
+test('a save beside it re-reads the version and keeps what is being typed',async()=>{
+  const {rerender}=render(<HorseIdentityEdit horseId='h' refresh={0}/>);
+  fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
+  api.get.mockResolvedValue(reading({version:4}));
+  rerender(<HorseIdentityEdit horseId='h' refresh={1}/>);
+  await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
+  fireEvent.click(await screen.findByTestId('identity-save'));
+  await waitFor(()=>expect(api.post.mock.calls[0][1]).toEqual({version:4,updates:{name:'Star'},note:''}));
+});

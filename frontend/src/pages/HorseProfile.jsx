@@ -197,8 +197,8 @@ function HorseProfileBody({id,user}) {
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-platinum/60">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p></Card>
-        {!canManageIdentity && <HorseIdentityEdit key={`edit-${id}-${identityRead}`} horseId={id} onChanged={identityChanged} />}</>}
-      {tab === "Identity" && canManageIdentity && <><HorseIdentityEdit key={`edit-${id}-${identityRead}`} horseId={id} onChanged={identityChanged} /><HorseIdentityPanel key={`${id}-${identityRead}`} horseId={id} onChanged={identityChanged} /></>}
+        {!canManageIdentity && <HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
+      {tab === "Identity" && canManageIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} /><HorseIdentityPanel key={id} horseId={id} refresh={identityRead} onChanged={identityChanged} /></>}
       {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />

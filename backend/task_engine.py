@@ -1659,7 +1659,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         staff_read = barn_scope.is_barn_staff(user)
         joined = []
         if horse and (not owner or speaks or staff_read):   # only a horse of this barn: staff reach here for any id
-            joined = await horse_history.events(db, horse_id=horse_id, barn_id=barn_id, zone=zone, staff=not owner)
+            joined = await horse_history.events(db, horse_id=horse_id, barn_id=barn_id, zone=zone, staff=not owner,
+                                                passport_reader=barn_scope.is_barn_management(user))
         # "Show notes" is the owner side's (founder Q2); a rider who only rides keeps the curated view.
         if not owner:
             return {**_page(timeline_order([*items, *joined]), span, cap, unread), "barn_timezone": zone.key}

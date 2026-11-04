@@ -427,8 +427,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         _refuse_merged(horse)
         if not (body.reason or "").strip():
             raise HTTPException(422, "A reason is required for a correction")
-        return clean(await _commit_identity(user, horse_id, reason=body.reason, updates=dict(body.updates),
-                                            evidence_url=body.evidence_url))
+        from core import horse_identity_authority as identity
+        updates = dict(body.updates)
+        return clean(await _commit_identity(user, horse_id, reason=body.reason, updates=updates, evidence_url=body.evidence_url,
+                                            prepare=lambda current, _version: (updates, identity.birth_set_by_correction(current, updates))))
 
     def _profile_version(horse: Dict[str, Any]) -> int:
         from core.horse_profile_writes import VERSION_FIELD

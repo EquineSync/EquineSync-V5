@@ -22,7 +22,7 @@ const label = (key) => FIELD_LABELS[key] || String(key).replace(/_/g, " ");
 const show = (value) => (value == null || value === "" ? "—" : Array.isArray(value) ? value.join(", ") || "—" : String(value));
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 
-export default function HorseIdentityPanel({ horseId, onChanged }) {
+export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [horses, setHorses] = useState([]);
@@ -32,6 +32,7 @@ export default function HorseIdentityPanel({ horseId, onChanged }) {
   const load = useCallback(() => read(`/horses/${horseId}/identity`).then((r) => { setData(r.data); setError(null); })
     .catch((err) => setError(err?.response?.status === 403 ? "Identity records are managed by an admin or barn manager." : (err?.response?.data?.detail || "Could not load identity records."))), [horseId,read]);
   useEffect(() => { load(); read("/horses").then((r) => setHorses(Array.isArray(r.data) ? r.data : [])).catch(() => setHorses([])); }, [load,read]);
+  useEffect(() => { if (refresh) load(); }, [refresh, load]);   // a save beside this panel: the fields re-read, its open forms stay
 
   if (error) return <Card hover={false}><div className="text-[13px] text-equine-platinum/60" data-testid="horse-identity-error">{error}</div></Card>;
   if (!data) return <Card hover={false}><div className="text-[13px] text-equine-platinum/60">Loading identity…</div></Card>;
