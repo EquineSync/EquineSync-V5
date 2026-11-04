@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_right
 
 from core.ai_cited_summaries import fail, text
 
@@ -58,7 +59,10 @@ _EDGE = f"[^\\W{_NO_SPACE_RANGES}]"
 # The placeholder standing as its own words, exactly as written here: "the rider" says nothing a replacement would
 # not, while "The Rider" or "bathe rider" may be a young rider's name and is read like any other text.
 _PLACEHOLDER = re.compile(f"(?<!{_EDGE}){re.escape(THE_RIDER)}(?!{_EDGE})")
+_EDGE_CHAR = re.compile(_EDGE)
 _LAST_SPACE = re.compile(r"\s\S*\Z")
+_WORD_END = re.compile(r"\S*")
+LONGEST_WORD = 40  # past this a run with no space is a link or a list, not a word a limit should drop whole
 # Personal honorifics written straight after a name (lead, 31 Oct). They attach only to people, so a
 # one-character name part followed by one is withheld together with it (花ちゃん, 김씨, 王先生), while the same
 # character anywhere else keeps its whole-word rule (花火 and 花が来た are left alone).
@@ -136,18 +140,34 @@ def _alternatives(pieces):
 
 
 def _shortened(value, limit, names=lambda _: ()):
-    """``value``, its names already replaced, in at most ``limit`` characters. It ends at a space, so no word is
-    cut short; only text with no space in reach is cut where the limit falls. A cut is read again, because a
-    shortened word can spell a name that was never in the text ("Miami" to "Mia"): it then ends before that name."""
+    """``value``, its names already replaced, in at most ``limit`` characters. A word that does not fit goes whole,
+    and so does "the rider". Text with no word to keep whole is cut where the limit falls: a script written without
+    spaces, or a run longer than any word. A cut can only change how the text ends, so that end is read again: a
+    shortened word can spell a name that was never in the text ("Miami" to "Mia"), and it stops before that name."""
     if not isinstance(value, str) or limit is None or len(value) <= limit:
         return text(value, limit)
+    for match in _PLACEHOLDER.finditer(value, max(limit - len(THE_RIDER), 0), limit + len(THE_RIDER)):
+        if match.start() < limit < match.end():
+            limit = match.start()
     space = _LAST_SPACE.search(value[:limit + 1])  # one more character: a word ending at the limit is whole
-    cut = (value[:space.start()].rstrip() if space else "") or value[:limit]
-    found = names(cut)
-    while found:
-        cut = cut[:found[0][0]].rstrip()
-        found = names(cut)
-    return cut
+    start = space.start() + 1 if space else 0
+    word = value[start:_WORD_END.match(value, limit).end()]  # all of it, not only what fits
+    cut = value[:limit if len(word) > LONGEST_WORD or NO_SPACE.search(word) else start].rstrip()
+    while True:
+        ending = [left for left, right in names(cut) if right == len(cut)]
+        if not ending:
+            return cut
+        cut = cut[:min(ending)].rstrip()
+
+
+def _written(out, words):
+    """Adds ``words`` to ``out``, keeping "the rider" apart from any letter or digit beside it ("Coach花子"), since
+    a second pass can only tell the placeholder when it stands as its own words."""
+    if not words:
+        return
+    if out and THE_RIDER in (out[-1], words) and _EDGE_CHAR.match(out[-1][-1]) and _EDGE_CHAR.match(words[0]):
+        out.append(" ")
+    out.append(words)
 
 
 def redactor(riders):
@@ -198,6 +218,7 @@ def redactor(riders):
         """The (start, end) of each name in ``value``, in order, in the original text."""
         folded, owners = _folded(value)
         placeholders = [match.span() for match in _PLACEHOLDER.finditer(value)]
+        starts = [left for left, _ in placeholders]
         spans = []
         for pattern in patterns:
             for match in pattern.finditer(folded):
@@ -205,7 +226,8 @@ def redactor(riders):
                     start, end = owners[match.start(1)], owners[match.end(1) - 1] + 1
                     while end < len(value) and unicodedata.combining(value[end]):
                         end += 1  # an accent written as its own character belongs to the name it follows
-                    if not any(left <= start and end <= right for left, right in placeholders):
+                    inside = bisect_right(starts, start) - 1
+                    if inside < 0 or end > placeholders[inside][1]:
                         spans.append((start, end))
         return sorted(spans)
 
@@ -221,10 +243,10 @@ def redactor(riders):
                 # both, as ℅ to "c/o"): the replacement widens over both, so nothing of either survives.
                 at = max(at, end)
                 continue
-            out.append(value[at:start])
-            out.append(THE_RIDER)
+            _written(out, value[at:start])
+            _written(out, THE_RIDER)
             at = end
-        out.append(value[at:])
+        _written(out, value[at:])
         return _shortened("".join(out), limit, names)
     return clean
 

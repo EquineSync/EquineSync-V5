@@ -31,7 +31,7 @@ def test_a_name_written_with_separate_accent_marks_leaves_no_stray_mark():
 
 
 def test_a_cut_happens_after_replacement_and_no_limit_keeps_everything():
-    assert clean("x" * 10 + " Mia", 12) == "x" * 10              # the cut falls in "the rider": it stops before it
+    assert clean("x" * 10 + " Mia", 12) == "x" * 10              # the limit falls in "the rider": it stops before it
     long = "é" * 50 + " Mia " + "ü" * 50
     assert clean(long) == "é" * 50 + f" {THE_RIDER} " + "ü" * 50
 
@@ -248,25 +248,98 @@ def test_only_the_exact_placeholder_is_left_alone(riders, words, expected):
     ("hello world again", 16, "hello world"),
     ("hello world again", 17, "hello world again"),
     ("hello   world", 7, "hello"),
-    ("hello", 3, "hel"),                                              # no space in reach
-    ("  hello", 4, "  he"),
-    ("\u3042\u3044\u3046\u3048\u304a", 3, "\u3042\u3044\u3046"),
+    ("hello", 3, ""),                                                 # a word that does not fit goes whole
+    ("two-point", 5, ""),
+    ("  hello", 4, ""),
+    ("Supercalifragilistic is", 5, ""),
+    ("ab two-point", 7, "ab"),
 ])
-def test_a_limit_ends_at_a_space_where_one_is_in_reach(riders, words, limit, expected):
+def test_a_limit_never_cuts_a_word_short(riders, words, limit, expected):
     assert redactor(riders)(words, limit) == expected
 
 
+@pytest.mark.parametrize("riders", [LOWE, []], ids=["names", "no names"])
+@pytest.mark.parametrize("words,limit,kept", [
+    ("\u3042" * 5, 3, 3),                                              # a script written without spaces has no word to keep
+    ("Note: " + "\u3042" * 500, 300, 300),                             # a space far back does not lose the field
+    ("\u3042 " + "\u0e01" * 500, 300, 300),
+    ("see https://example.com/" + "a" * 400 + " and more", 300, 300),   # longer than any word
+    ("x " + "-".join(["word"] * 100), 300, 300),
+    ("x" * 41 + " y", 40, 40),
+], ids=["kana", "space far back", "thai", "link", "hyphen chain", "past the longest word"])
+def test_text_with_no_word_to_keep_is_cut_at_the_limit(riders, words, limit, kept):
+    assert redactor(riders)(words, limit) == words[:kept]
+
+
+def test_a_word_as_long_as_the_longest_goes_whole_and_one_longer_does_not():
+    keep = redactor([])
+    assert keep("ab " + "x" * 40 + " y", 42) == "ab"
+    assert keep("ab " + "x" * 41 + " y", 43) == "ab " + "x" * 40
+
+
+@pytest.mark.parametrize("words,limit,expected", [
+    ("Mia " + "\u3042" * 500, 300, THE_RIDER + " " + "\u3042" * 290),
+    ("Mia" + "\u3042" * 500, 300, THE_RIDER + "\u3042" * 291),
+    ("Mia\u3000" + "\u3042" * 500, 300, THE_RIDER + "\u3000" + "\u3042" * 290),
+], ids=["space", "no space", "ideographic space"])
+def test_a_field_survives_a_name_before_a_long_run(words, limit, expected):
+    assert redactor(LOWE)(words, limit) == expected
+
+
+@pytest.mark.parametrize("words,limit,expected", [
+    ("Vet asked Mia about the fence", 13, "Vet asked"),               # never half of the placeholder
+    ("Vet asked Mia about the fence", 12, "Vet asked"),
+    ("Vet asked Mia about the fence", 19, "Vet asked the rider"),
+    ("x" * 10 + " Mia", 14, "x" * 10),
+    ("Mia", 2, ""),
+    ("\u3042" * 8 + "Mia" + "\u3042" * 8, 12, "\u3042" * 8),            # nor where the limit falls in a run
+])
+def test_a_limit_keeps_the_placeholder_whole(words, limit, expected):
+    assert redactor(LOWE)(words, limit) == expected
+
+
 @pytest.mark.parametrize("riders,words,limit,expected", [
-    (LOWE, "go to Miami today", 9, "go to"),                          # a cut word would have read "Mia"
+    (LOWE, "go to Miami today", 9, "go to"),
     (LOWE, "Miami", 3, ""),
-    (LOWE, "x-Miami", 5, "x-"),
+    (LOWE, "x-Miami", 5, ""),
     (LOWE, "Lowestoft", 4, ""),
+    (LOWE, "\u3042\u3042Miami", 5, "\u3042\u3042"),                       # a run: cut at the limit, it would read "Mia"
+    (LOWE, "ab " + "x" * 40 + "-Miami", 47, "ab " + "x" * 40 + "-"),      # longer than a word: the same
     ([{"full_name": "\u82b1"}], "\u82b1\u706b", 1, ""),               # \u82b1 alone is a name; in \u82b1\u706b it is not
+    ([{"full_name": "\u82b1"}], "ab \u82b1\u706b", 4, "ab"),
+    ([{"full_name": "\u82b1"}, {"full_name": "Mia"}], "\u82b1Miami", 4, ""),  # stopping before one name leaves another
 ])
 def test_a_cut_never_leaves_a_name_that_was_not_there(riders, words, limit, expected):
     washed = redactor(riders)
     assert washed(words) == words                                     # not a name until something shortens it
     assert washed(words, limit) == expected
+
+
+def test_the_end_alone_is_read_again_so_a_name_earlier_never_costs_the_text():
+    washed = redactor([{"full_name": "Mia"}, {"full_name": "Rider J"}])
+    assert washed("Mia J rode well today and more words after that", 30) == "the rider J rode well today"
+
+
+@pytest.mark.parametrize("riders,words,expected", [
+    ([{"full_name": "\u82b1\u5b50"}], "with Coach\u82b1\u5b50 today", "with Coach the rider today"),
+    ([{"full_name": "\u82b1\u5b50"}], "\u82b1\u5b50Coach", "the rider Coach"),
+    ([{"full_name": "\u82b1\u5b50"}], "\u82b1\u5b50" + "2", "the rider 2"),
+    ([{"full_name": "\u82b1\u5b50"}, {"full_name": "\u592a\u90ce"}], "\u82b1\u5b50\u592a\u90ce", "the rider the rider"),
+    ([{"full_name": "\u82b1\u5b50"}], "\u82b1\u5b50\u3055\u3093", "the rider\u3055\u3093"),    # no space owed in a no-space script
+])
+def test_the_placeholder_stands_as_its_own_words_beside_a_word(riders, words, expected):
+    assert redactor(riders)(words, None) == expected
+
+
+def test_a_placeholder_beside_a_word_survives_a_second_pass_and_a_cut():
+    washed = redactor(FIXTURE + [{"full_name": "\u82b1\u5b50"}])
+    once = washed("Lesson with Coach\u82b1\u5b50 today", None)
+    assert scrub(once, washed) == once == "Lesson with Coach the rider today"
+    assert washed("Coach\u82b1\u5b50 and a long note about the fence and the gate", 30) == "Coach the rider and a long"
+
+
+def test_rider_as_a_prefix_is_not_the_placeholder():
+    assert redactor([{"full_name": "The Ava"}])("the riderless horse", None) == "the rider riderless horse"
 
 
 def test_a_limit_counts_the_withheld_text():
@@ -275,3 +348,4 @@ def test_a_limit_counts_the_withheld_text():
     assert clean("Mia rode well", 18) == "the rider rode"
     assert clean("Mia rode well", 9) == THE_RIDER
     assert clean(7, 3) == 7 and clean(None, 3) is None
+    assert redactor([])(7, 3) == 7 and redactor([])(None, 3) is None
