@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { activeBarn, fmtDate, fmtTime, parseDate } from "../lib/api";
+import { activeBarn, parseDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import useCareRead from "../hooks/useCareRead";
 import {
@@ -77,29 +77,43 @@ const detailsFor = (ev) => {
 // FF-06-R003: when the care happened (the server's happened_at; older responses carry occurred_at only).
 const happened = (ev) => {
   if (ev.time_known === false) return null;   // the server could not read it: never guessed from occurred_at here
-  if (ev.asserted_date) {   // a day with no clock time stays that day wherever it is read
-    const [y, m, d] = ev.asserted_date.split("-").map(Number);
-    return new Date(y, m - 1, d, 12);
-  }
   const value = ev.time_known === undefined ? ev.occurred_at : ev.happened_at;
   if (typeof value !== "string" || !value) return null;   // new Date(null) would be 1970, never a real time
   const t = new Date(value);
   return Number.isFinite(t.getTime()) ? t : null;
 };
 
+// Founder C82: a day and a time read on the barn's clock, wherever the reader is, so they match the date filter. A
+// response without a zone this browser can read (an older server, or a name newer than the browser) reads on the
+// viewer's clock, as it always did, and the page says so.
+const readableZone = (zone) => {
+  if (typeof zone !== "string" || !zone) return null;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: zone }); return zone; } catch { return null; }
+};
+const barnDay = (d, zone) => {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone || undefined, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d);
+  const part = (type) => parts.find((p) => p.type === type).value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+};
+const barnTime = (value, zone) => parseDate(value).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: zone || undefined });
+const dayHeading = (day) => {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d, 12)).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+};
+
 // Days newest first, in the server's order within a day; items whose time is not recorded come last, together.
-const groupByDay = (items) => {
+const groupByDay = (items, zone) => {
   const groups = new Map();
   const unknown = [];
   for (const ev of items) {
     const d = happened(ev);
     if (!d) { unknown.push(ev); continue; }
-    const key = d.toDateString();
-    if (!groups.has(key)) groups.set(key, { date: d, items: [] });
-    groups.get(key).items.push(ev);
+    const day = ev.asserted_date || barnDay(d, zone);   // a stated day is that day, whatever the clock
+    if (!groups.has(day)) groups.set(day, { day, items: [] });
+    groups.get(day).items.push(ev);
   }
-  const days = Array.from(groups.values()).sort((a, b) => b.date - a.date);
-  return unknown.length ? [...days, { date: null, items: unknown }] : days;
+  const days = Array.from(groups.values()).sort((a, b) => b.day.localeCompare(a.day));
+  return unknown.length ? [...days, { day: null, items: unknown }] : days;
 };
 
 const UNDER_REVIEW = "An older note the barn is reviewing";
@@ -125,6 +139,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
   const [failed,setFailed] = useState(false);
   const [offered,setOffered] = useState(false);
   const [more,setMore] = useState(false);
+  const [zone,setZone] = useState(null);
   const [showNotes,setShowNotes] = useState(false);
   // FF-06-R003 (founder C82): inclusive dates, read by the server in the barn's time zone.
   const [from,setFrom] = useState("");
@@ -140,7 +155,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
       const {data}=await read(`/horses/${encodeURIComponent(horseId)}/timeline?owner_view=${ownerView}&limit=${limit}${showNotes?"&notes=1":""}${from?`&from=${from}`:""}${to?`&to=${to}`:""}`);
       // A row whose time is not recorded is shown as such (FF-06-R003); only a malformed row fails the read.
       if(!Array.isArray(data?.items)||data.items.some(row=>!row||typeof row.id!=="string"||!row.id||(row.time_known!==false&&!happened(row))))throw new Error("Recent care could not be confirmed");
-      if(attempt===epoch.current){setItems(data.items);setOffered(data.notes_available===true);setMore(data.more===true);}
+      if(attempt===epoch.current){setItems(data.items);setOffered(data.notes_available===true);setMore(data.more===true);setZone(readableZone(data.barn_timezone));}
     } catch {if(attempt===epoch.current){setItems(null);setFailed(true);}}
   },[horseId,limit,ownerView,read,showNotes,from,to]);
   useEffect(() => {
@@ -163,7 +178,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
         <input type="date" value={to} min={from || undefined} onChange={(e)=>setTo(e.target.value)} className="border rounded px-2 py-1" data-testid="timeline-to" />
       </label>
       {filtered && <button type="button" className="underline" onClick={()=>{setFrom("");setTo("");}} data-testid="timeline-clear-dates">Clear dates</button>}
-      <span className="text-equine-inkMuted">Dates follow the barn's clock.</span>
+      <span className="text-equine-inkMuted" data-testid="timeline-zone">{zone ? `Dates and times are ${zone.replace(/_/g, " ")}.` : "The dates you choose follow the barn's clock."}</span>
     </div>
   );
   let body;
@@ -183,13 +198,13 @@ function ScopedTimeline({horseId,limit,ownerView}) {
       </div>
     </div>
   );
-  else body = <TimelineDays items={items} offered={offered} showNotes={showNotes} toggleNotes={toggleNotes} more={more} />;
+  else body = <TimelineDays items={items} offered={offered} showNotes={showNotes} toggleNotes={toggleNotes} more={more} zone={zone} />;
 
   return <div>{dateFilter}{body}</div>;
 }
 
-function TimelineDays({items,offered,showNotes,toggleNotes,more}) {
-  const days = groupByDay(items);
+function TimelineDays({items,offered,showNotes,toggleNotes,more,zone}) {
+  const days = groupByDay(items, zone);
 
   return (
     <div data-testid="curated-timeline" className="space-y-7">
@@ -198,12 +213,12 @@ function TimelineDays({items,offered,showNotes,toggleNotes,more}) {
         <button type="button" className="btn-secondary" aria-pressed={showNotes} onClick={toggleNotes}
                 data-testid="timeline-show-notes">{showNotes ? "Hide notes" : "Show notes"}</button>
       </div>}
-      {days.map(({ date, items: dayItems }) => (
-        <section key={date ? date.toISOString() : "time-not-recorded"} data-testid={date ? undefined : "timeline-time-not-recorded"}>
+      {days.map(({ day, items: dayItems }) => (
+        <section key={day || "time-not-recorded"} data-testid={day ? undefined : "timeline-time-not-recorded"}>
           <div className="flex items-center gap-3 mb-3">
             <Calendar className="w-3.5 h-3.5 text-equine-inkSoft" />
             <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft font-semibold">
-              {date ? fmtDate(date.toISOString()) : "Time not recorded"}
+              {day ? dayHeading(day) : "Time not recorded"}
             </div>
             <div className="flex-1 h-px bg-equine-hairline" />
           </div>
@@ -222,7 +237,7 @@ function TimelineDays({items,offered,showNotes,toggleNotes,more}) {
                       <div className="flex-1 min-w-0">
                         <div className="text-[13.5px] text-equine-ink font-medium">{phrase(ev)}</div>
                         <div className="text-[11.5px] text-equine-inkMuted mt-0.5 flex items-center gap-2 flex-wrap">
-                          {happened(ev) && !ev.asserted_date && <span>{fmtTime((ev.happened_at || ev.occurred_at))}</span>}
+                          {happened(ev) && !ev.asserted_date && <span>{barnTime(ev.happened_at || ev.occurred_at, zone)}</span>}
                           {detailsFor(ev).map((line, i) => (
                             <React.Fragment key={i}>
                               <span className="text-equine-inkSoft">·</span>
