@@ -16,7 +16,7 @@ export function riderOwnsHorse(who = null) {
   if (!pending) {
     const asked = Promise.resolve()
       .then(() => api.get("/owner/horses"))
-      .then((response) => Array.isArray(response?.data?.items) && response.data.items.some((horse) => horse?.owned === true))
+      .then((response) => Array.isArray(response?.data?.items) && response.data.items.some((horse) => horse?.owned === true || horse?.guarded === true))
       .catch(() => { if (pending === asked) pending = null; return false; });
     pending = asked;
   }

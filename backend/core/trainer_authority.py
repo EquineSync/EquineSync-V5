@@ -42,6 +42,7 @@ KINDS = {
     RECOMMEND: "May keep recommending care for this horse",
 }
 ADJUST, RECOMMENDING = "adjust", "recommend"
+ACCOUNT_ENDED = "account_ended"
 # C72 Q2 (founder, open): the barn's plain trainer assignment on the horse record does not count yet.
 ASSIGNMENT_COUNTS = False
 
@@ -152,6 +153,15 @@ async def _live_grant(db, barn_id: str, horse: Dict[str, Any], trainer_id: str, 
             "active": False, "revoked_at": _now(), "revoked_by_user_id": None, "lapsed": "granter_no_longer_owner_side"}})
         return None
     return live
+
+
+async def end_for_account(db, user_id: str) -> int:
+    """An account is closing: what it gave or holds ends for good, on the row, so reactivating it brings nothing back. A
+    grant from an owner named on the horse would otherwise keep counting: the horse still names the closed account."""
+    done = await db[GRANTS].update_many(
+        {"active": True, "$or": [{"granted_by_user_id": user_id}, {"trainer_user_id": user_id}]},
+        {"$set": {"active": False, "revoked_at": _now(), "revoked_by_user_id": None, "lapsed": ACCOUNT_ENDED}})
+    return int(getattr(done, "modified_count", 0) or 0)
 
 
 async def _current_trainer(db, barn_id: str, trainer_id: Any) -> Dict[str, Any]:

@@ -43,3 +43,13 @@ test("a rider reaches the list and not the care pages", () => {
   expect(canAccessRole(rider, OWNER_HORSE_LIST_ROLES)).toBe(true);
   expect(canAccessRole(rider, OWNER_HORSE_ROLES)).toBe(false);
 });
+
+test("a rider who guards a ward's horse has My Horses too", async () => {
+  api.get.mockResolvedValue({ data: { items: [{ id: "w", guarded: true }] } });
+  await expect(riderOwnsHorse("r1")).resolves.toBe(true);
+});
+
+test("riding or leasing a horse is not enough", async () => {
+  api.get.mockResolvedValue({ data: { items: [{ id: "b" }] } });
+  await expect(riderOwnsHorse("r2")).resolves.toBe(false);
+});

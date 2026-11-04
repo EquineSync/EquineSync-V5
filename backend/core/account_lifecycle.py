@@ -457,6 +457,27 @@ async def end_horse_grants_of_ended_accounts(db, *, actor: Optional[Dict[str, An
     return {"ended_accounts": len(ended), "open_grants": found, "revoked": revoked}
 
 
+async def end_trainer_grants_of_ended_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
+    """Idempotent sweep: trainer grants given or held by an account that has ended (deleted or disabled), for accounts that
+    closed before ``trainer_authority.end_for_account`` ran. A suspension is not an end (founder decision, 25 Oct 2026)."""
+    from core.account_memberships import MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user
+    from core import trainer_authority
+
+    people = set()
+    async for row in db[trainer_authority.GRANTS].find({"active": True}, {"_id": 0, "granted_by_user_id": 1, "trainer_user_id": 1}):
+        people.update(v for v in (row.get("granted_by_user_id"), row.get("trainer_user_id")) if v)
+    ended = sorted(u["id"] for u in await db.users.find(
+        {"id": {"$in": sorted(people)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(people) or 1)
+        if membership_status_for_user(u) == MEMBERSHIP_STATUS_ENDED)
+    query = {"active": True, "$or": [{"granted_by_user_id": {"$in": ended}}, {"trainer_user_id": {"$in": ended}}]}
+    found = await db[trainer_authority.GRANTS].count_documents(query) if ended else 0
+    revoked = 0
+    if apply:
+        for uid in ended:
+            revoked += await trainer_authority.end_for_account(db, uid)
+    return {"ended_accounts": len(ended), "open_grants": found, "revoked": revoked}
+
+
 def _staff_grant_queries(uids):
     """What ends when these accounts end (founder decision, 25 Oct 2026):
     every staff grant they received; lesson cover and billing-program grants
@@ -589,8 +610,6 @@ async def anonymize_and_deactivate_user(
     )
     # A deleted guardian keeps no horse-care standing either.
     await db.horses.update_many({"guardian_user_ids": uid}, {"$pull": {"guardian_user_ids": uid}})
-    from core.care_health_review_grant import end_for_account
-    await end_for_account(db, uid)
     await db.horses.update_many({"guardian_user_id": uid}, {"$set": {"guardian_user_id": None}})
     await db.horse_provider_assignments.update_many(
         {"provider_user_id": uid, "status": "active"},
@@ -646,6 +665,21 @@ async def anonymize_and_deactivate_user(
         from core.delegation import end_for_account
         await end_for_account(db, uid, now=now)
     await _step("delegations", _delegations)
+
+    async def _health_review_grants():
+        from core.care_health_review_grant import end_for_account
+        await end_for_account(db, uid)
+    await _step("health_review_grants", _health_review_grants)
+
+    async def _review_delegations():
+        from core.care_review_delegation import end_for
+        await end_for(db, uid)
+    await _step("review_delegations", _review_delegations)
+
+    async def _trainer_horse_grants():
+        from core.trainer_authority import end_for_account
+        await end_for_account(db, uid)
+    await _step("trainer_horse_grants", _trainer_horse_grants)
 
     async def _rider_health():
         # FF-48-R005: rider health data does not outlive the account.

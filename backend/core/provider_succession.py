@@ -278,8 +278,8 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
     if not await may_write_as_owner(db, user, horse):
         if not is_owner_of(user, horse):
             raise HTTPException(404, "Request not found")
-        raise HTTPException(403, "A minor owner does not decide a provider handover. A verified guardian decides "
-                                 "for them, and it expires if it is not decided.")
+        raise HTTPException(403, "A minor owner does not decide a provider handover. Ask your guardian or the barn. "
+                                 "It expires if it is not decided.")
     if request_status(row) != PENDING:
         raise HTTPException(409, "This request is no longer waiting for you.")
     succession = await db[SUCCESSIONS].find_one({"id": row["succession_id"]}, {"_id": 0, "status": 1, "id": 1})

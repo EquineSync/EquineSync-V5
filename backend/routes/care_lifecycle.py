@@ -55,6 +55,9 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
         # FF-07-R004: a lessee reads through the lease, so an expired one stops at its end.
         if role in STAFF or is_owner_of(user, horse) or await is_active_lessee(db, user, horse):
             return horse
+        from core.care_item_instructions import guardian_of_minor_owner  # founder C104: a minor's guardian reads as the owner
+        if await guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True):
+            return horse
         raise HTTPException(404, "Horse not found")
 
     @router.get("/care/missed")
