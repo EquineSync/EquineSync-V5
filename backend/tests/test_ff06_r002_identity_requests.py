@@ -339,4 +339,35 @@ def test_an_active_lessee_who_rides_keeps_the_answer_they_had(client, isolated_a
     db.horses.update_one({"id": "h_comet"}, {"$set": {"lessee_user_ids": [RIDER]}})
     db.horse_access_grants.insert_one({"id": "g1", "horse_id": "h_comet", "barn_id": BARN, "grant_type": "lessee",
                                        "grantee_user_id": RIDER, "status": "active"})
-    assert client.get("/api/horse-ledger/h_comet/owner-summary", headers=_headers(RIDER, "rider")).status_code == 404
+    rider = _headers(RIDER, "rider")
+    assert client.get("/api/horse-ledger/h_comet/owner-summary", headers=rider).status_code == 404
+    assert client.get("/api/horse-ledger/h_comet/owner-service-requests", headers=rider).status_code == 404
+
+
+def test_a_rider_co_owner_reads_their_own_requests_never_the_primary_owners(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"secondary_owner_ids": [RIDER]}})
+    base = {"horse_id": "h_comet", "barn_id": BARN, "source": "owner_care_ledger", "status": "open", "created_at": "2026-11-01T12:00:00+00:00"}
+    db.service_requests.insert_many([{**base, "id": "theirs", "owner_user_id": OWNER, "staff_note": "Private note", "subject": "Primary"},
+                                     {**base, "id": "mine", "owner_user_id": RIDER, "subject": "Mine"}])
+    rider = _headers(RIDER, "rider")
+    summary = client.get("/api/horse-ledger/h_comet/owner-summary", headers=rider)
+    assert summary.status_code == 200, summary.text
+    assert "Private note" not in summary.text and "theirs" not in summary.text
+    listed = client.get("/api/horse-ledger/h_comet/owner-service-requests", headers=rider).text
+    assert "mine" in listed and "theirs" not in listed
+    assert client.get("/api/horse-ledger/h_comet", headers=rider).status_code == 200
+    assert client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=rider).status_code == 200
+
+
+def test_a_rider_owner_has_the_care_plan_history_a_rider_who_doesnt_own_doesnt(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.insert_one({"id": "h_own", "barn_id": BARN, "name": "Mine", "status": "active", "owner_user_ids": [RIDER]})
+    rider = _headers(RIDER, "rider")
+    assert client.get("/api/owner/horses", headers=rider).json()["items"][0]["owned"] is True
+    for path in ("h_own/owner-summary", "h_own", "h_own/care-plan-changes", "h_own/owner-service-requests"):
+        assert client.get(f"/api/horse-ledger/{path}", headers=rider).status_code == 200, path
+    for path in ("h_comet/owner-summary", "h_comet", "h_comet/care-plan-changes", "h_comet/owner-service-requests"):
+        assert client.get(f"/api/horse-ledger/{path}", headers=rider).status_code == 404, path

@@ -615,7 +615,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             primary = horse.get("primary_owner_id") or horse.get("owner_id")
             secondary = horse.get("secondary_owner_ids") or []
             uid = user.get("id")
-            if (user.get("role") or "").strip().lower() not in ("horse_owner", "parent") or (uid != primary and uid not in secondary):
+            if not _rider_owner(user, horse) and ((user.get("role") or "").strip().lower() not in ("horse_owner", "parent")
+                                                  or (uid != primary and uid not in secondary)):
                 raise HTTPException(404, "Horse not found")
             owner_view = True
 
@@ -984,6 +985,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """FD-2026-09-09-28: the horse's owner reads everything about the
         horse, including history, daily checks, and alerts."""
         uid = user.get("id")
+        if _rider_owner(user, horse):
+            return True
         if not uid or (user.get("role") or "").strip().lower() != "horse_owner":
             return False
         if horse.get("primary_owner_id") == uid or horse.get("owner_id") == uid:
@@ -1216,7 +1219,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_care_plan_changes(horse_id: str, user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         role = (user.get("role") or "").strip().lower()
-        owner_view = role in {"horse_owner", "parent"}
+        owner_view = role in {"horse_owner", "parent"} or _rider_owner(user, horse)
         if owner_view and not _owner_of(user, horse) and not await is_active_lessee(db, user, horse):
             raise HTTPException(404, "Horse not found")
         if not owner_view and not barn_scope.is_barn_staff(user):
@@ -2583,6 +2586,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ("resolved", "in_progress"),  # reopen
     }
 
+    def _rider_owner(user, horse) -> bool:
+        """A rider who owns this horse stands as its owner; riding or leasing it doesn't make them one."""
+        return (user.get("role") or "").strip().lower() == "rider" and fd08.is_owner_of(user, horse)
+
     def _is_horse_owner_for(user, horse) -> bool:
         """Owner if `user.id` matches `horses.primary_owner_id` (the
         locked Care Ledger field name from 1-A), `horses.owner_id`
@@ -2613,7 +2620,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # the lease decides, so an expired one stops at its end, not at the expiry pass.
         if role in {"horse_owner", "parent", "rider"} and await is_active_lessee(db, user, horse):
             return True
-        if role in {"horse_owner", "rider"}:   # a rider who owns the horse stands as its owner
+        if role == "rider":
+            return _rider_owner(user, horse)
+        if role == "horse_owner":
             return _is_horse_owner_for(user, horse)
         if role == "parent":
             return await _is_horse_guardian_for(user, horse)
@@ -2687,7 +2696,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
             raise HTTPException(404, "Not found.")
         role = (user.get("role") or "").strip().lower()
-        if role in {"horse_owner", "parent"} or (role == "rider" and _is_horse_owner_for(user, horse)):
+        if role in {"horse_owner", "parent"} or _rider_owner(user, horse):
             if horse.get("barn_id") != user.get("barn_id"):
                 raise HTTPException(404, "Not found.")
             if not await _can_use_owner_request_contract(user, horse):
@@ -2777,7 +2786,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The active-alert lookup returns only "is there any?" — zero
         # detail crosses the boundary.
         role = (user.get("role") or "").strip().lower()
-        owner_uid = (user.get("id") if role in {"horse_owner", "parent"}
+        owner_uid = (user.get("id") if role in {"horse_owner", "parent"} or _rider_owner(user, horse)
                      else (horse.get("primary_owner_id") or horse.get("owner_id") or ""))
         care_status = "all_clear"
         active_alert = await db.horse_ledger_alerts.find_one(
@@ -3011,7 +3020,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "source": "owner_care_ledger",
         }
         owner_response = False
-        if role in {"horse_owner", "parent", "rider"}:
+        if role in {"horse_owner", "parent"} or _rider_owner(user, horse):
             if not await _can_use_owner_request_contract(user, horse):
                 raise HTTPException(404, "Not found.")
             q["owner_user_id"] = user["id"]

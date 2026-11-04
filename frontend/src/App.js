@@ -327,7 +327,7 @@ function App() {
               path="/horse-transfers"
               element={
                 <Protected>
-                  {permit(<HorseTransfers />, ["horse_owner", "admin", "barn_manager"])}
+                  {permit(<HorseTransfers />, ["horse_owner", "rider", "admin", "barn_manager"])}
                 </Protected>
               }
             />
