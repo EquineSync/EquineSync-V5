@@ -185,10 +185,10 @@ async def start_trainer_move(db, user, *, horse_id: str, new_trainer_user_id: st
         raise HTTPException(404, "Horse not found")
     if new_trainer_user_id == current:
         raise HTTPException(422, "That trainer already has this horse")
-    new_trainer = await db.users.find_one({"id": new_trainer_user_id, "barn_id": barn_id, "role": "trainer"},
-                                          {"_id": 0, "id": 1, "full_name": 1, "email": 1})
-    if not new_trainer:
+    from core.barn_members import members  # call time: harnesses stub core modules
+    if new_trainer_user_id not in await members(db, barn_id, ("trainer",), only=[new_trainer_user_id]):
         raise HTTPException(404, "That trainer was not found at this horse's barn")
+    new_trainer = await db.users.find_one({"id": new_trainer_user_id}, {"_id": 0, "id": 1, "full_name": 1, "email": 1})
     await _no_open_move(db, horse_id)
     # The new trainer asking needs the current trainer (or management) to
     # release the horse. Anyone else naming a new trainer needs that trainer
@@ -211,8 +211,9 @@ async def trainers_for_horse(db, user, horse_id: str) -> List[Dict[str, Any]]:
     here = user.get("barn_id") == horse.get("barn_id")
     if not (is_owner_of(user, horse) or (here and barn_scope.is_barn_lead(user))):
         raise HTTPException(404, "Horse not found")
-    rows = await db.users.find({"barn_id": horse.get("barn_id"), "role": "trainer"},
-                               {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(300)
+    from core.barn_members import member_ids  # call time: harnesses stub core modules
+    trainer_ids = await member_ids(db, horse.get("barn_id"), ("trainer",))
+    rows = await db.users.find({"id": {"$in": trainer_ids}}, {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(None)
     current = _current_trainer_id(horse)
     return [{"id": r["id"], "full_name": _name(r), "current": r["id"] == current} for r in rows if r.get("id")]
 
