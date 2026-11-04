@@ -32,7 +32,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({ kind: "coggins_eia", title: "", issued_at: "", expires_at: "", issuer: "", expiry: "" });
-  const [accepting, setAccepting] = useState(null);   // the document and version being accepted
+  const [accepting, setAccepting] = useState(null);   // the id of the document being accepted
   const [file, setFile] = useState(null);
   // G1 WS-E documents: requests, decline, revoke, correction (ES-FEAT-DOCUMENTS-006, -009, -011, -012)
   const [correcting, setCorrecting] = useState(null); // document being replaced
@@ -51,8 +51,6 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const uploadEditor=useRegisteredEditor({adapter:"document_editor_upload",subjectId:horseId,form:uploadValue,setForm:setUploadValue,emptyForm:{kind:"coggins_eia",title:"",issued_at:"",expires_at:"",issuer:"",supersedes_document_id:"",correction_reason:""},enabled:Boolean(data?.can_upload),label:"Horse document",onSuccess:()=>{setFile(null);files.clearDisplay();load();}});
   const requestEditor=useRegisteredEditor({adapter:"document_editor_request",subjectId:horseId,form:{kind:askKind,note:askNote,due_date:askDue},setForm:value=>{setAskKind(value.kind||"coggins_eia");setAskNote(value.note||"");setAskDue(value.due_date||"");},emptyForm:{kind:"coggins_eia",note:"",due_date:""},enabled:Boolean(data?.can_request),label:"Document request",onSuccess:()=>load()});
   const reasonEditor=useRegisteredEditor({adapter:"document_editor_reason",subjectId:horseId,form:{reason,action:reasonFor?.action||"",document_id:reasonFor?.id||""},setForm:value=>{setReason(value.reason||"");setReasonFor(value.document_id?{id:value.document_id,action:value.action}:null);},emptyForm:{reason:"",action:"",document_id:""},enabled:Boolean(data?.can_decline||data?.can_revoke||data?.can_request),label:"Document reason",onSuccess:()=>load()});
-
-  const reviewEditor=useRegisteredEditor({adapter:"document_editor_review",subjectId:horseId,form:{document_id:accepting?.id||"",uploaded_at:accepting?.uploaded_at||"",sha256:accepting?.sha256||""},setForm:value=>setAccepting(value.document_id?{id:value.document_id,uploaded_at:value.uploaded_at,sha256:value.sha256}:null),emptyForm:{document_id:"",uploaded_at:"",sha256:""},enabled:Boolean(data?.can_review),label:"Document review",onSuccess:()=>{setAccepting(null);load();}});
 
   const {capture: captureScope, requestConfig: scopedRequestConfig}=scope;
   const load = useCallback(() => {
@@ -123,17 +121,23 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
     const result=await reasonEditor.execute(reasonFor.action,{document_id:reasonFor.id,reason:reason.trim()});
     if(result)toast.success("Document action recorded.");
   };
+  // One tap with nothing typed, so no draft: every attempt has its own request and the list is read again afterwards.
+  // A reply that never arrives is safe to repeat: the server refuses a second acceptance, and the list shows the first.
   const accept=async d=>{
-    setAccepting(d);
-    const result=await reviewEditor.execute("accept",{document_id:d.id,uploaded_at:d.uploaded_at,sha256:d.sha256??null});
-    if(result){
-      if((result.data?.result??result.data)?.review==="changed")toast.error("This document changed. Check it again.");
-      else toast.success("Document accepted as reviewed.");
-      return;
-    }
-    // Refused: read what is there now, and keep no draft of it. An attempt still being confirmed is kept, and says so.
-    load();
-    try{await reviewEditor.recovery.discard();setAccepting(null);}catch{/* the status panel carries it */}
+    if(accepting)return;
+    const current=scope.capture();setAccepting(d.id);
+    try{
+      const r=await api.post("/editor-commands/document_editor_review/accept",{request_id:`accept-${Date.now()}-${Math.random().toString(36).slice(2,10)}`,base_version:"new",
+        context:{subject_id:horseId,source_version:"everyday-editor:v1"},data:{document_id:d.id,uploaded_at:d.uploaded_at,sha256:d.sha256??null}},scope.requestConfig);
+      if(!current())return;
+      const review=r.data?.result?.review;
+      if(review==="accepted")toast.success("Document accepted as reviewed.");
+      else if(review==="already_accepted")toast("Another reviewer already accepted this document.");
+      else toast.error("This document changed. Check it again.");
+    }catch(err){
+      const detail=err?.response?.data?.detail;
+      if(current())toast.error(detail?.message||(typeof detail==="string"?detail:"The document could not be accepted. Check it again."));
+    }finally{if(current()){setAccepting(null);load();}}
   };
   const ask=async e=>{e.preventDefault();const result=await requestEditor.execute("request",{kind:askKind,note:askNote,due_date:askDue});if(result)toast.success("Document request recorded.");};
   const cancelAsk=r=>{setReasonFor({id:r.id,action:"cancel"});setReason("");};
@@ -163,7 +167,6 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       {data?.can_upload && <OperationalRecoveryStatus editor={uploadEditor} />}
       {data?.can_request && <OperationalRecoveryStatus editor={requestEditor} />}
       {reasonFor && <OperationalRecoveryStatus editor={reasonEditor} />}
-      {data?.can_review && <OperationalRecoveryStatus editor={reviewEditor} />}
       {files.error && <p role="alert">{files.error}</p>}
       {error && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
 
@@ -251,7 +254,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                   </>
                 )}
                 {data?.can_review && d.status === "uploaded" && d.review?.state !== "accepted" && (
-                  <button type="button" disabled={reviewEditor.disabled} onClick={() => accept(d)} data-testid={`${testid}-accept-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-sage border border-equine-sage/30 rounded disabled:opacity-40">Accept</button>
+                  <button type="button" disabled={Boolean(accepting)} onClick={() => accept(d)} data-testid={`${testid}-accept-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-sage border border-equine-sage/30 rounded disabled:opacity-40">Accept</button>
                 )}
                 {data?.can_decline && d.status === "uploaded" && (
                   <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "decline" }); setReason(""); }} data-testid={`${testid}-decline-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-clay border border-equine-silver/15 rounded">Decline</button>

@@ -4,7 +4,7 @@ import { render, screen, fireEvent, waitFor, act } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() }, fmtDate: (s) => s, activeBarn: { get: () => null } }));
 jest.mock("../lib/uploads", () => ({ sha256Hex: jest.fn(), putToIntent: jest.fn() }));
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }));
+jest.mock("sonner", () => ({ toast: Object.assign(jest.fn(), { success: jest.fn(), error: jest.fn(), warning: jest.fn() }) }));
 jest.mock("../context/AuthContext",()=>({useAuth:()=>({user:{id:"author",barn_id:"barn",role:"barn_manager"}})}));
 jest.mock("../hooks/usePrivateAttachments",()=>({__esModule:true,default:()=>({files:[],ready:true,busy:false,draftId:"p",sync:async()=>true,clearDisplay:()=>{},preserve:async()=>({})})}));
 const mockSessions = [];
@@ -49,41 +49,59 @@ test("with review on, a returning uploader's form is open, not held in a draft c
   expect(document.body.textContent).not.toMatch(/draft conflict/i);
 });
 
-test("a refused accept reads the list again and leaves no draft behind", async () => {
-  api.get.mockResolvedValueOnce(reviewer([row()]));
-  api.post.mockRejectedValue(refusal);
+test("a returning uploader's restored blank draft leaves the form open", async () => {
+  api.get.mockResolvedValue(base({ review_required: true, can_review: false }));
+  mockOpen = async (d) => d.adapter === "document_editor_upload"
+    ? { restored: true, value: { form: { kind: "coggins_eia", title: "", issued_at: "", expires_at: "", issuer: "", supersedes_document_id: "", correction_reason: "" }, baseVersion: "new" } }
+    : { restored: false };
+  render(<HorseDocumentsSection horseId="h1" />);
+  await screen.findByTestId("horse-documents-form");
+  await settle();
+  expect(mockSessions.find((s) => s.adapter === "document_editor_upload").conflicted).toBeFalsy();
+  expect(screen.getByTestId("horse-documents-upload")).not.toBeDisabled();
+});
+
+test.each([["refused", () => Promise.reject(refusal)], ["slow, then refused", () => new Promise((_, no) => setTimeout(() => no(refusal), 25))]])("an accept %s reads the list again, says why, and holds nothing", async (_, reply) => {
+  const { toast } = require("sonner");
+  api.get.mockResolvedValueOnce(reviewer([row(), row({ id: "d2" })]));
+  api.post.mockImplementation(reply);
   render(<HorseDocumentsSection horseId="h1" />);
   const accept = await screen.findByTestId("horse-documents-accept-d1");
-  await waitFor(() => expect(accept).not.toBeDisabled());
-  api.get.mockResolvedValue(reviewer([row({ review: { state: "accepted", reviewed_by_name: "Ada", reviewed_at: "2026-11-02" } })]));
+  api.get.mockResolvedValue(reviewer([row({ review: { state: "accepted", reviewed_by_name: "Ada", reviewed_at: "2026-11-02" } }), row({ id: "d2" })]));
   fireEvent.click(accept);
   await screen.findByText(/Reviewed by Ada/);
+  expect(toast.error).toHaveBeenCalledWith("This document was already accepted.");
   expect(screen.queryByTestId("horse-documents-accept-d1")).not.toBeInTheDocument();
+  expect(screen.getByTestId("horse-documents-accept-d2")).not.toBeDisabled();   // the next one is free
   await settle();
-  expect(mockSessions.find((s) => s.adapter === "document_editor_review").discard).toHaveBeenCalled();
+  expect(reviews()).toHaveLength(0);                                            // one tap keeps no draft
 });
 
-test("a reviewer always sees why Accept is unavailable", async () => {
-  api.get.mockResolvedValue(reviewer([row()]));
-  mockOpen = async (d) => { if (d.adapter === "document_editor_review") throw { response: { status: 503 } }; return { restored: false }; };
-  render(<HorseDocumentsSection horseId="h1" />);
-  await screen.findByTestId("horse-documents-accept-d1");
-  await settle();
-  expect(document.body.textContent).toMatch(/Recovery unavailable/);
-});
-
-test("the document changed in the moment of accepting: it says so and reads the list again", async () => {
+test.each([["changed", "error", "This document changed. Check it again."], ["already_accepted", null, "Another reviewer already accepted this document."]])("an accept that wrote nothing (%s) says so and reads the list again", async (review, kind, message) => {
   const { toast } = require("sonner");
   api.get.mockResolvedValue(reviewer([row()]));
-  api.post.mockImplementation(async (path, body) => ({ data: { state: "completed", request_id: body.request_id, adapter: "document_editor_review", action: "accept", result: { id: "d1", review: "changed" } } }));
+  api.post.mockResolvedValue({ data: { state: "completed", result: { id: "d1", review } } });
   render(<HorseDocumentsSection horseId="h1" />);
   const accept = await screen.findByTestId("horse-documents-accept-d1");
-  await waitFor(() => expect(accept).not.toBeDisabled());
   const reads = api.get.mock.calls.length;
   fireEvent.click(accept);
-  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This document changed. Check it again."));
+  await waitFor(() => expect(kind ? toast.error : toast).toHaveBeenCalledWith(message));
   expect(toast.success).not.toHaveBeenCalled();
   await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(reads));
+  await waitFor(() => expect(accept).not.toBeDisabled());
+});
+
+test("a second tap while accepting sends one request", async () => {
+  let finish;
+  api.get.mockResolvedValue(reviewer([row()]));
+  api.post.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  render(<HorseDocumentsSection horseId="h1" />);
+  const accept = await screen.findByTestId("horse-documents-accept-d1");
+  fireEvent.click(accept);
+  fireEvent.click(accept);
+  await waitFor(() => expect(accept).toBeDisabled());
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await act(async () => { finish({ data: { result: { id: "d1", review: "accepted" } } }); });
 });
 
 test("Expiry unknown is its own labelled checkbox", async () => {

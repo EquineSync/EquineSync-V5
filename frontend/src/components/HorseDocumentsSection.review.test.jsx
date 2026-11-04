@@ -20,7 +20,7 @@ const listing = (over = {}) => ({ data: { items: [doc()], kinds: ["coggins_eia",
 const flagged = (over) => listing({ review_required: true, can_review: true, requests: [], history: [], ...over });
 const reviewed = { state: "accepted", reviewed_by_name: "Ada", reviewed_at: "2026-11-02", version: { uploaded_at: "t", sha256: "s" } };
 const row = (over) => doc({ uploaded_at: "2026-11-01T00:00:00Z", sha256: "abc", issued_at: "2026-10-01", expires_at: "2027-10-01", review: { state: "awaiting" }, ...over });
-const completed = async (path, body) => ({ data: { state: "completed", request_id: body.request_id, adapter: path.split("/")[2], action: path.split("/")[3], result: { id: "d1" } } });
+const completed = async (path, body) => ({ data: { state: "completed", request_id: body.request_id, adapter: path.split("/")[2], action: path.split("/")[3], result: { id: "d1", review: "accepted" } } });
 
 test("with review off nothing about it shows and the upload form sends no expiry", async () => {
   api.get.mockResolvedValue(listing({ can_upload: true, requests: [] }));
@@ -57,6 +57,7 @@ test("a reviewer accepts the version they read; an accepted document offers no a
   fireEvent.click(accept);
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/document_editor_review/accept", expect.objectContaining({
     data: { document_id: "d1", uploaded_at: "2026-11-01T00:00:00Z", sha256: "abc" } }), expect.anything()));
+  await waitFor(() => expect(screen.getByTestId("horse-documents-accept-d3")).not.toBeDisabled());
   fireEvent.click(screen.getByTestId("horse-documents-accept-d3"));   // from before the lane: accepted from its row
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/editor-commands/document_editor_review/accept", expect.objectContaining({
     data: expect.objectContaining({ document_id: "d3", sha256: null }) }), expect.anything()));
