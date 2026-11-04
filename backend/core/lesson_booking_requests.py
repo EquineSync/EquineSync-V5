@@ -103,7 +103,10 @@ async def _person_is_minor(db, user) -> bool:
     profiles and any naming them, in any barn, because being a minor is a fact about the person. One saying minor decides,
     whichever is read first. Unlike minor_communication's resolver, whose safe side only copies a guardian, this one blocks
     a person, so an ended or unknown record doesn't count. A rider account with no age anywhere is unknown (FF-04-R008);
-    a parent with none keeps their access."""
+    a parent with none keeps their access.
+
+    This differs from leasee_grants.known_minor on purpose where a rider has no age at all: an owner's write keeps a legacy
+    adult working, and a lesson ask fails closed. It isn't a bug, and the lead keeps the two reads apart for now."""
     from core import billing_access, minor_communication
     from core.minor_safety import minor_status_for_student
     if billing_access.is_minor_account(user):
@@ -143,10 +146,15 @@ async def _rider_to_ask_for(db, user, rider_id: Any) -> Dict[str, Any]:
     return rider
 
 
-async def _asker(db, user, rider_id: Any) -> Dict[str, Any]:
-    """The rider, when this person may ask for them: a minor does not, for any rider."""
+async def refuse_a_minor(db, user) -> None:
+    """A minor never asks for a lesson by their own login, by any route."""
     if await _person_is_minor(db, user):
         raise HTTPException(403, GUARDIAN_ACTS)
+
+
+async def _asker(db, user, rider_id: Any) -> Dict[str, Any]:
+    """The rider, when this person may ask for them: a minor does not, for any rider."""
+    await refuse_a_minor(db, user)
     return await _rider_to_ask_for(db, user, rider_id)
 
 

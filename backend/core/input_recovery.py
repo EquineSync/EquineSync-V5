@@ -363,7 +363,7 @@ def validate_payload(adapter, payload, context=None):
         elif adapter == "owner_request":
             _object(payload["submission"], {"state", "request_id", "body"})
             if "body" in payload["submission"]:
-                _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact"})
+                _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact", "service_type"})
         elif adapter == "engine_turnout":
             # Exact complete/skip bodies and source binding are checked by
             # the owning registered module above; this is not a generic send.

@@ -2582,6 +2582,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     _STAFF_NOTE_MAX      = 500
     _OWNER_RATE_WINDOW_S = 3600
     _OWNER_RATE_CAP      = 5
+    _NOT_A_LESSON        = {"care", "hauling", "show_prep"}
     _OWNER_STATUS        = {"new", "in_progress", "resolved"}
     _OWNER_VALID_TRANS = {
         ("new", "in_progress"), ("new", "resolved"),
@@ -2957,13 +2958,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _refuse_a_minor_owner(user, horse)
         if not isinstance(body, dict):
             raise HTTPException(422, "Body must be an object.")
-        allowed = {"request_type", "message", "preferred_contact", "request_id"}
+        allowed = {"request_type", "message", "preferred_contact", "request_id", "service_type"}
         bad = [k for k in body if k not in allowed]
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
         rt = body.get("request_type")
         if rt not in _OWNER_REQUEST_TYPES:
             raise HTTPException(422, "request_type invalid.")
+        service_type = body.get("service_type")
+        if service_type is not None and (rt != "appointment_request" or service_type not in {"lesson", *_NOT_A_LESSON}):
+            raise HTTPException(422, "service_type invalid.")
+        # An appointment that doesn't say what it's for may be a lesson, so it's refused as one: a minor lessee's care
+        # request stays theirs (it says so), and a client that sends no marker doesn't get a lesson through.
+        if rt == "appointment_request" and service_type not in _NOT_A_LESSON:
+            from core import lesson_booking_requests
+            await lesson_booking_requests.refuse_a_minor(db, user)
         pc = body.get("preferred_contact")
         if pc is not None and pc not in _OWNER_CONTACT:
             raise HTTPException(422, "preferred_contact invalid.")
@@ -3002,6 +3011,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "horse_id": horse_id, "barn_id": horse["barn_id"],
             "owner_user_id": user["id"],
             "request_type": rt,
+            **({"service_type": service_type} if service_type else {}),
             "message": msg,
             "preferred_contact": pc or "app",
             "status": "new",

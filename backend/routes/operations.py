@@ -2131,6 +2131,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             )
             if not mine:
                 raise HTTPException(404, "Horse not found")
+        if "lesson" in (body.type or "").lower():  # the type is free text, and a minor on the staff is still a minor
+            from core import lesson_booking_requests
+            await lesson_booking_requests.refuse_a_minor(db, user)
         doc["horse_name"] = horse["name"] if horse else None
         doc.update({
             "id": new_id(),
