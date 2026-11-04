@@ -978,11 +978,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         }
         await db.horse_transfers.insert_one(transfer)
         horse_updates = {"transfer_state": status, "pending_owner_id": to_owner_id, "updated_at": now}
+        horse_write: Dict[str, Any] = {"$set": horse_updates}
         if status == "completed":
             # All five owner fields, as the other ownership writers: the fence exempts anyone named in one (FD-27).
-            horse_updates.update({"owner_id": to_owner_id, "primary_owner_id": to_owner_id, "owner_user_id": to_owner_id,
-                                  "secondary_owner_ids": [], "owner_user_ids": [to_owner_id], "pending_owner_id": None})
-        await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), {"$set": horse_updates})
+            # An owner record is no user, so it leaves the two user-only fields empty.
+            horse_updates.update({"owner_id": to_owner_id, "primary_owner_id": to_owner_id, "secondary_owner_ids": [],
+                                  "pending_owner_id": None})
+            if await db.users.find_one({"id": to_owner_id}, {"_id": 0, "id": 1}):
+                horse_updates.update({"owner_user_id": to_owner_id, "owner_user_ids": [to_owner_id]})
+            else:
+                horse_write["$unset"] = {"owner_user_id": "", "owner_user_ids": ""}
+        await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), horse_write)
         if status == "completed":
             from core.horse_scope import take_off_the_list
             await take_off_the_list(db, horse_id, to_owner_id)
