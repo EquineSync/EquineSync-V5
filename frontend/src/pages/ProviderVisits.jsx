@@ -144,7 +144,10 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
   const canMove = open && !(namesKnown && (visit.horse_ids || []).some((id) => !names[id]));
   // One form at a time: a saved result locks the time and the visit, so the others could be out of date at once.
   const recording = opened?.horse;
-  const mayRecord = (id) => Boolean(names[id]) || !namesKnown;   // the server needs a grant on the horse, for a correction too
+  // The server needs a grant on the horse, for a correction too. Without names, a visit with several horses can't say
+  // which row is which, and a result on the wrong horse can reach its care history, so only a single horse is offered.
+  const unnamed = !namesKnown && (visit.horse_ids || []).length > 1;
+  const mayRecord = (id) => Boolean(names[id]) || (!namesKnown && !unnamed);
   const gone = (opened === "time" && !canMove) || (opened === "cancel" && !open) || (recording && !mayRecord(recording));
   const changing = gone ? null : opened;
   useEffect(() => { if (gone) setOpened(null); }, [gone]);   // access went: the form goes for good
@@ -172,6 +175,7 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
           ))}
         </ul>
       )}
+      {unnamed && visit.status !== "cancelled" && <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`visit-unnamed-${visit.id}`}>Horse names couldn't be loaded, so results can't be recorded here right now. Reload the page to try again.</p>}
       {notice && <div className="mt-2"><FormNotice>{notice}</FormNotice></div>}
       {open && !changing && (
         <div className="flex gap-2 flex-wrap mt-3">
@@ -231,7 +235,7 @@ export default function ProviderVisits() {
       failed: [visits, requests].some((one) => one.status === "rejected" && !isOff(one.reason) && !isPremiumRefusal(one.reason)),
       horses: center ? center.data?.shared_horses || [] : before?.horses || [],
       names: center ? Object.fromEntries((center.data?.shared_horses || []).map((horse) => [horse.id, horse.name])) : before?.names || {},
-      namesKnown: Boolean(center) || Boolean(before?.namesKnown),
+      namesKnown: Boolean(center),
     }));
   }, [capture, requestConfig]);
   useEffect(() => { load(); }, [load, key]);   // a notice tapped while already here is a new location

@@ -187,11 +187,11 @@ export function ResultForm({ visit, horseId, horseName, latest, busy, saving, on
         <input type="date" className={FIELD} value={form.follow_up_due} onChange={set("follow_up_due")} data-testid="result-follow-up" />
       </label>
       <div className="space-y-1 text-[12.5px] text-equine-inkMuted" data-testid="result-who-reads">
-        <p>The horse's owner can read what was done, what's still to do and your notes. So can an active leasee, for a visit at the horse's current barn. Barn staff see the outcome and dates, but not those words unless the owner shares them.</p>
+        <p>The horse's owner can read what was done, what's still to do and your notes. So can an active leasee, for a visit at the horse's current barn. Barn staff can see the outcome and dates, but not those words unless the owner shares them.</p>
         {latest && <p>The earlier result is kept, and the owner can still read it.</p>}
         {!visit.results?.length && <p>Once a result is saved, this visit's time can't be changed and it can't be cancelled.</p>}
         {form.outcome === "completed" && <p>A completed result can go into the horse's care history, with its date and follow-up.</p>}
-        {latest?.outcome === "completed" && form.outcome !== "completed" && <p>Changing this from Completed takes it out of the horse's care history.</p>}
+        {latest?.outcome === "completed" && form.outcome !== "completed" && <p>Changing this from Completed can take it out of the horse's care history.</p>}
       </div>
       {problem && <p className="text-[12.5px] text-equine-clay" role="status">{problem}</p>}
       <div className="flex gap-2 flex-wrap">

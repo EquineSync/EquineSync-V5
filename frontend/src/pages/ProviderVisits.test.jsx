@@ -852,7 +852,7 @@ describe("recording a result", () => {
     show();
     await openFor(recheck, bella);
     const notes = screen.getByTestId("result-who-reads");
-    expect(notes).toHaveTextContent("Barn staff see the outcome and dates, but not those words unless the owner shares them.");
+    expect(notes).toHaveTextContent("Barn staff can see the outcome and dates, but not those words unless the owner shares them.");
     expect(notes).toHaveTextContent("Once a result is saved, this visit's time can't be changed and it can't be cancelled.");
     expect(notes).toHaveTextContent("A completed result can go into the horse's care history");
     expect(notes).not.toHaveTextContent("earlier result");
@@ -867,9 +867,9 @@ describe("recording a result", () => {
     const notes = screen.getByTestId("result-who-reads");
     expect(notes).toHaveTextContent("The earlier result is kept, and the owner can still read it.");
     expect(notes).not.toHaveTextContent("Once a result is saved");
-    expect(notes).not.toHaveTextContent("takes it out");
+    expect(notes).not.toHaveTextContent("take it out");
     fireEvent.change(screen.getByTestId("result-outcome"), { target: { value: "partial" } });
-    expect(notes).toHaveTextContent("Changing this from Completed takes it out of the horse's care history.");
+    expect(notes).toHaveTextContent("Changing this from Completed can take it out of the horse's care history.");
   });
 
   test("a stray space is not a correction", async () => {
@@ -887,6 +887,28 @@ describe("recording a result", () => {
     expect(row).toHaveTextContent("A horse: No result yet");
     expect(row).not.toHaveTextContent("no longer shared");
     expect(screen.getByTestId(`visit-result-open-${recheck.id}-${bella}`)).toBeInTheDocument();
+  });
+
+  test("without names, a visit with several horses offers no way to record on the wrong one", async () => {
+    const two = { ...recheck, horse_ids: routes.center.shared_horses.map((horse) => horse.id) };
+    serve({ [CENTER]: refused(500), [VISITS]: { items: [two] } });
+    show();
+    expect(await screen.findByTestId(`visit-unnamed-${two.id}`)).toHaveTextContent("Horse names couldn't be loaded");
+    for (const id of two.horse_ids) expect(screen.queryByTestId(`visit-result-open-${two.id}-${id}`)).toBeNull();
+  });
+
+  test("a later load that can't say forgets what it knew about who is lost", async () => {
+    const moved = routes.visits.items.find((row) => row.service === "Moved visit");
+    const gained = { ...recheck, horse_ids: ["granted-since"] };
+    serve({ [VISITS]: { items: [recheck, moved] } });
+    api.post.mockRejectedValueOnce(refused(409, "This visit changed since you loaded it. Reload and try again."));
+    show();
+    fireEvent.click(await screen.findByTestId(`visit-cancel-${moved.id}`));
+    serve({ [CENTER]: refused(500), [VISITS]: { items: [gained, moved] } });
+    fireEvent.click(screen.getByTestId(`cancel-save-${moved.id}`));
+    const row = await screen.findByTestId(`visit-result-${recheck.id}-granted-since`);
+    expect(row).toHaveTextContent("A horse: No result yet");
+    expect(screen.getByTestId(`visit-result-open-${recheck.id}-granted-since`)).toBeInTheDocument();
   });
 
   test("a cancel refused because a result arrived leaves the results usable", async () => {
