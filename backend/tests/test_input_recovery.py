@@ -227,6 +227,15 @@ def test_owner_relationship_revocation_withholds_recovery_key():
     assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 404
 
 
+def test_an_owner_request_saying_what_the_appointment_is_saves_as_a_draft():
+    c, db, _ = client(user={"id": "owner", "barn_id": "barn", "role": "horse_owner"})
+    db.horses.rows.append({"id": "horse", "barn_id": "barn", "owner_id": "owner"})
+    opened = open_draft(c, "owner_request", subject_id="horse")
+    fields = {"request_type": "appointment_request", "preferred_contact": "app", "message": "Please check water"}
+    snapshot = {**fields, "submission": {"state": "unknown", "request_id": "owner-request-stable-id", "body": {**fields, "service_type": "care"}}}
+    assert put(c, opened, encrypted(opened, snapshot)).status_code == 200
+
+
 def test_owner_request_frozen_command_survives_until_receipt_is_reconciled():
     c, db, _ = client(user={"id": "owner", "barn_id": "barn", "role": "horse_owner"})
     db.horses.rows.append({"id": "horse", "barn_id": "barn", "owner_id": "owner"})
