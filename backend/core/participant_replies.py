@@ -125,6 +125,7 @@ async def augment(db, user, context, root, result):
         item = child['messages'][0]
         item['parent_message_id'] = row['inbox_parent_id']
         result['messages'].append(item)
+        result['capabilities']['acknowledge'] = result['capabilities']['acknowledge'] or child['capabilities']['acknowledge']
         versions.append(child['context_version']); seen.add(row['id'])
         sources[row['id']] = {k:v for k,v in row.items() if k!='_id'}
     try:

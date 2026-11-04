@@ -265,22 +265,42 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     return message_response_projection(doc)
 
 
-async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict[str, Any]:
+def current_wording(row: Dict[str, Any]) -> int:
+    """The version a reader acknowledges now. Rows never corrected are version 1."""
+    return row.get("correction_version") if isinstance(row.get("correction_version"), int) else 1
+
+
+def acknowledged_current(row: Dict[str, Any], user_id: Any) -> bool:
+    """FF-28-R011 / FF-29-R012: once a message is corrected, an acknowledgment of an earlier wording stays on record but
+    does not count for the current one."""
+    version = current_wording(row)
+    return any(r.get("user_id") == user_id and (r.get("version") or 1) >= version for r in (row.get("read_by") or []))
+
+
+async def acknowledge_message(db, user: Dict[str, Any], message_id: str, expected_version: Optional[int] = None) -> Dict[str, Any]:
     """ES-FEAT-COMMUNICATIONS-009: a reader acknowledges a message once; the
     sender sees who read it and when. The sender's own message is not
-    acknowledged by the sender."""
+    acknowledged by the sender. ``expected_version`` is the wording the reader's
+    screen shows: an acknowledgment is of what they read, so a newer correction
+    refuses it. A participant answers to the inbox's own access rule, not the
+    wider message rule, so nobody can write to a record their inbox denies."""
     row = await db.messages.find_one({"id": message_id, "barn_id": user.get("barn_id")}, {"_id": 0})
     from core.barn_scope import message_visible_to
     from core.minor_communication import with_minor_reader
     if not row or not message_visible_to(await with_minor_reader(db, user), row):  # audit finding 2; C47
         raise HTTPException(404, "Message not found")
+    from core import participant_inbox as inbox  # call time: harnesses stub other core modules
+    if user.get("role") in inbox.PARTICIPANT_ROLES:
+        context = await inbox.current_context(db, user)
+        if context is None:
+            inbox.deny()
+        await inbox.authorize_row(db, user, context, row)
     if row.get("from_user_id") == user.get("id"):
         raise HTTPException(409, "You sent this message")
-    # FF-28-R011 / FF-29-R012: once a message is corrected, an acknowledgment
-    # of an earlier wording stays on record but does not count for the
-    # current one. Rows never corrected behave as before (version 1).
-    version = row.get("correction_version") if isinstance(row.get("correction_version"), int) else 1
-    if any(r.get("user_id") == user.get("id") and (r.get("version") or 1) >= version for r in (row.get("read_by") or [])):
+    if expected_version is not None and expected_version != current_wording(row):
+        raise HTTPException(409, "This message was just corrected. Read the current wording and acknowledge again.")
+    version = current_wording(row)
+    if acknowledged_current(row, user.get("id")):
         return message_response_projection(row, viewer_id=user.get('id'))
     entry = {"user_id": user.get("id"), "name": user.get("full_name") or user.get("email"), "role": user.get("role"), "at": _now_iso()}
     if version > 1:
