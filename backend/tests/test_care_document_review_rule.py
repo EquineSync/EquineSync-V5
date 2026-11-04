@@ -192,13 +192,23 @@ def queued_status(db, who):
     return run(db, steps)
 
 
-@pytest.mark.parametrize("role", ["barn_manager", "groom", "working_student"])
+@pytest.mark.parametrize("role", ["groom", "working_student"])
 def test_no_one_else_reviews_on_the_grant_and_each_keeps_their_read(client, world, on, role):
     db, hid = world["db"], world["hid"]
     doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
     who, headers = person(client, world, role)
     grant(world)
     assert queued_status(db, who) == 403
+    assert accepting(db, who, hid, doc) == 403
+    assert client.get(f"/api/horses/{hid}/documents", headers=headers).status_code == 200
+
+
+def test_a_manager_needs_a_delegation_on_top_of_the_grant_and_keeps_their_read(client, world, on):
+    db, hid = world["db"], world["hid"]
+    doc = _upload(client, world["owner"], hid, issued_at=ISSUED, expires_at=EXPIRES)
+    who, headers = person(client, world, "barn_manager")
+    grant(world)
+    assert queued(db, who) == []
     assert accepting(db, who, hid, doc) == 403
     assert client.get(f"/api/horses/{hid}/documents", headers=headers).status_code == 200
 
