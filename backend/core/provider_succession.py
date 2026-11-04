@@ -63,7 +63,7 @@ from pymongo.errors import DuplicateKeyError
 from core import horse_ledger_grants as hlg
 from core import provider_features
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core.leasee_grants import is_owner_of, may_write_as_owner, owner_clause
+from core.leasee_grants import is_owner_of, owner_clause
 from core.provider_access import is_provider_user, provider_grants, require_provider_horse_access
 
 logger = logging.getLogger(__name__)
@@ -264,15 +264,9 @@ async def owner_requests(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     for row in rows:
         horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0})
         if horse and is_owner_of({"id": row.get("owner_user_id")}, horse) \
-                and (is_owner_of(user, horse) or await _may_decide(db, user, horse)):
+                and (is_owner_of(user, horse) or await hlg.decides_as_owner(db, user, horse)):
             out.append(_request_view(row, for_owner=True))
     return out
-
-
-async def _may_decide(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    """An owner or a minor owner's verified guardian, never someone the owner removed: a guardian isn't an owner, so the
-    FD-27 list still reaches them, and a decision issues a ledger grant."""
-    return not hlg.is_removed_custodian(user, horse) and await may_write_as_owner(db, user, horse)
 
 
 async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, request=None) -> Dict[str, Any]:
@@ -286,7 +280,7 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
     if not row or not horse or not is_owner_of({"id": row.get("owner_user_id")}, horse):
         raise HTTPException(404, "Request not found")
     # FF-07-R001: deciding sets the owner's own ledger access, which a known minor owner does not do.
-    if not await _may_decide(db, user, horse):
+    if not await hlg.decides_as_owner(db, user, horse):
         if not is_owner_of(user, horse):
             raise HTTPException(404, "Request not found")
         raise HTTPException(403, "A minor owner does not decide a provider handover. Ask your guardian or the barn. "

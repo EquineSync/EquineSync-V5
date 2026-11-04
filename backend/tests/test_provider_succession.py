@@ -774,7 +774,7 @@ def family(isolated_app_database, monkeypatch):
     db.users.update_one({"id": "su-teen"}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "su-sp"}})
     db.student_profiles.insert_one({"id": "su-sp", "barn_id": BARN, "minor_status": "minor_13_to_17", "linked_user_id": "su-teen"})
     db.guardian_links.insert_one({"id": "su-gl", "guardian_user_id": "su-mum", "student_profile_id": "su-sp", "barn_id": BARN,
-                                  "status": "active", "authority_scopes": ["COMMUNICATION"]})
+                                  "status": "active", "authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]})
     db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-teen"]}})
     return db
 

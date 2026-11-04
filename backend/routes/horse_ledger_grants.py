@@ -105,9 +105,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         minor owner and an unscoped guardian read but do not act). Outside the
         horse's barn only someone who acts as its owner gets past, or, for a
         read (``reading``), someone on its owner side; a role elsewhere never
-        carries authority here."""
+        carries authority here. A guardian isn't an owner, so someone the owner removed doesn't act (FD-27)."""
         horse = await _load_horse(horse_id)
         owner, reads = await hlg.owner_standing(db, user, horse)
+        owner = owner and not hlg.is_removed_custodian(user, horse)
         if horse.get("barn_id") != user.get("barn_id") and not owner and not (reading and reads):
             raise HTTPException(404, "Horse not found")
         return horse, owner, reads
@@ -487,6 +488,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not owner:
             raise HTTPException(403, "Only the horse's owner may approve the transfer of care.")
         row = await _load_removal(horse_id, removal_id)
+        # A guardian who is also the custodian leaving, or the one taking over, leaves the decision to someone else.
+        if not hlg.is_owner_of(user, horse) and user.get("id") in (row.get("target_user_id"), body.successor_user_id):
+            raise HTTPException(403, "You're part of this transfer of care, so another owner decides it.")
         if row.get("status") == hlg.REMOVAL_APPROVING:
             # A part-done approval is finished as it was approved (FF-07-R006).
             successor = await _custodian_user(horse, row.get("successor_user_id"), "successor")

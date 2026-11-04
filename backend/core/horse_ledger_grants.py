@@ -839,6 +839,13 @@ def _horse_owner_id(horse: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+async def decides_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Who may authorize or withdraw access on a horse: an owner, or a minor owner's guardian through a link that keeps
+    ``GUARDIAN_GRANT_AUTHORITY_SCOPE`` (founder C104; lead, 4 Nov 2026: withdrawing follows giving, and a narrowed link
+    is respected), never someone the owner removed. A guardian isn't an owner, so the FD-27 list still reaches them."""
+    return not is_removed_custodian(user, horse) and await acts_as_owner(db, user, horse)
+
+
 def other_owner_ids(horse: Dict[str, Any], user_id: Optional[str]) -> List[str]:
     """Everyone else the horse names as owner. Any one of them decides (founder C98), so each is told."""
     from core.provider_care_reminders import owner_user_ids
@@ -1049,8 +1056,10 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
     assignment passes to a trainer successor, and the grants the target issued
     stay (the owner may revoke them separately). Nothing is deleted."""
     current = now or now_utc()
+    # A guardian approves for the minor who owns the horse, so it's the owner's standing that counts.
+    standing_of = owner if is_owner_of(owner, horse) else await horse_owner_user(db, horse)
     standing = row.get("account_standing") if row.get("status") == REMOVAL_APPROVING else \
-        await owner_account_standing(db, owner, horse.get("barn_id"))
+        await owner_account_standing(db, standing_of, horse.get("barn_id"))
     if row.get("status") != REMOVAL_APPROVING and standing.get("dependent_on_facility"):
         history = list(row.get("history") or []) + [_history("blocked", owner.get("id"), current,
                                                               basis=standing.get("basis"))]
