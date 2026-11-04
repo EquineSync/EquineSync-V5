@@ -27,10 +27,24 @@ def owners_named(horse: Dict[str, Any]) -> Set[str]:
     return {i for i in named if isinstance(i, str) and i}
 
 
-def owners_differ(first: Dict[str, Any], second: Dict[str, Any]) -> bool:
+async def _owner_people(db, horse: Dict[str, Any]) -> Set[str]:
+    """Who the owner fields mean: an owner record counts as the people linked to it, so one person entered once as a record
+    and once by their account is one owner. A record with nobody linked yet stands for itself."""
+    named = owners_named(horse)
+    people = set(named)
+    fields = ("user_id", "owner_user_id", "account_user_id", "linked_user_id", "user_ids")
+    for record in await db.owners.find({"id": {"$in": sorted(named)}}, {"_id": 0, "id": 1, **{f: 1 for f in fields}}).to_list(50):
+        linked = {v for v in (*[record.get(f) for f in fields[:-1]], *(record.get("user_ids") or [])) if isinstance(v, str) and v}
+        if linked:
+            people.discard(record.get("id"))
+            people |= linked
+    return people
+
+
+async def owners_differ(db, first: Dict[str, Any], second: Dict[str, Any]) -> bool:
     """Founder C91: two profiles naming different owners aren't merged until ownership is determined. A profile with no
-    owner isn't a dispute: the other side's owners stand."""
-    one, other = owners_named(first), owners_named(second)
+    owner isn't a dispute."""
+    one, other = await _owner_people(db, first), await _owner_people(db, second)
     return bool(one) and bool(other) and one != other
 
 

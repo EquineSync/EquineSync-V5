@@ -133,3 +133,35 @@ def test_c91_an_owner_only_on_one_side_of_a_co_ownership_is_a_difference(client,
     _seed(db)
     _owners(db, {"owner_id": "person_a", "secondary_owner_ids": ["person_b"]}, {"owner_id": "person_a"})
     assert _merge(client).status_code == 409
+
+
+def test_c91_the_panel_is_refused_before_a_receipt_so_its_form_stays_free(client, isolated_app_database):
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
+    from core.recovery_care_editors import SOURCE_VERSION
+    db = isolated_app_database
+    _seed(db)
+    _owners(db, {"owner_id": "person_a"}, {"owner_id": "person_b"})
+    admin = _headers("r005_admin", "admin")
+    source = client.get("/api/editor-sources/care_editor_reconcile", headers=admin, params={"subject_id": "h_main"})
+    assert source.status_code == 200, source.text
+    body = {"request_id": "r005-owners-differ", "context": {"subject_id": "h_main", "record_id": None, "source_version": SOURCE_VERSION},
+            "base_version": source.json()["source_version"], "data": {"source_horse_id": "h_dup", "reason": "Entered twice"}}
+    refused = client.post("/api/editor-commands/care_editor_reconcile/merge", headers=admin, json=body)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_merge_owners_differ"
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0
+
+
+def test_c91_one_person_entered_as_a_record_and_by_account_is_one_owner(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.owners.insert_one({"id": "rec-jane", "barn_id": BARN, "name": "Jane", "user_id": "person_jane"})
+    _owners(db, {"primary_owner_id": "rec-jane"}, {"owner_id": "person_jane"})
+    assert _merge(client).status_code == 200
+
+
+def test_c91_a_record_with_nobody_linked_stands_for_itself(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.owners.insert_one({"id": "rec-new", "barn_id": BARN, "name": "New"})
+    _owners(db, {"primary_owner_id": "rec-new"}, {"owner_id": "person_jane"})
+    assert _merge(client).status_code == 409
