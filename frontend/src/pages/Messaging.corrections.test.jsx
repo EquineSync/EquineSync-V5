@@ -70,11 +70,11 @@ test("staff acknowledge the wording on screen, and a newer correction is refused
   expect(api.get.mock.calls.length).toBeGreaterThan(reads);
 });
 
-test("an uncorrected message is acknowledged as it always was", async () => {
+test("an uncorrected message names its first wording too: a first correction is the usual case", async () => {
   await show([message({ id: "m4", from_user_id: "owner", from_name: "Owner" })]);
   api.post.mockResolvedValueOnce({ data: {} });
   await act(async () => { fireEvent.click(screen.getByTestId("message-ack-m4")); });
-  expect(api.post).toHaveBeenCalledWith("/messages/m4/read", undefined, { _expectedUser: "trainer", _expectedBarn: "barn" });
+  expect(api.post).toHaveBeenCalledWith("/messages/m4/read", { expected_version: 1 }, { _expectedUser: "trainer", _expectedBarn: "barn" });
 });
 
 test("an uncorrected message and a malformed lineage show no label", async () => {

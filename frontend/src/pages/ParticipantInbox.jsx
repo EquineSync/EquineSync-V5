@@ -92,7 +92,8 @@ function AcknowledgeCorrection({ message, request, onAcknowledged, onRefused }) 
       // A refusal re-reads the conversation, which shows the new wording or, with access gone, seals private text.
       if (status === 409) onRefused("This message changed. Read the current wording, then acknowledge it.");
       else if ([403, 404].includes(status)) onRefused(inboxError(e));
-      else setError(e?.response ? "Your acknowledgment was not saved. Try again." : "We could not confirm your acknowledgment. Try again.");
+      // A fault or a lost answer can follow a saved write. Only a 4xx says for certain that it wasn't.
+      else setError(status >= 400 && status < 500 ? "Your acknowledgment was not saved. Try again." : "We could not confirm your acknowledgment. Try again.");
     } finally {
       setBusy(false);
     }
@@ -109,7 +110,7 @@ function Conversation({ root, barn, request }) {
   const markReviewed = useCallback(identity => setReviewed(old => old.includes(identity) ? old : [...old, identity]), []);
   const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
   const [ackNotice, setAckNotice] = useState("");
-  const requestEpoch = useRef(0), heading = useRef(null);
+  const requestEpoch = useRef(0), heading = useRef(null), keepAckNotice = useRef(false);
   const load = useCallback(async () => {
     const generation = ++requestEpoch.current;
     setReviewed([]);
@@ -124,6 +125,9 @@ function Conversation({ root, barn, request }) {
       if (generation !== requestEpoch.current) return;
       const parents = new Set(dto.messages.map(m => m.id));
       if (retained.some(row => !parents.has(row.record_id))) throw new Error("A saved reply belongs to unavailable conversation history.");
+      // A refusal's reason stays for the read it caused, and no longer.
+      if (!keepAckNotice.current) setAckNotice("");
+      keepAckNotice.current = false;
       setDrafts(retained); setDraftError(held ? "A retained reply needs current access or source review. It remains private and has not been moved or deleted. A new reply is held." : recoveryUnavailable ? "Saved replies could not be checked. You can read this conversation, but a new reply is held until private recovery is available." : ""); setView({ phase: "loaded", data: dto, error: "" });
       setBinding(old => old || (!recoveryUnavailable && retained.length === 1 ? retained[0] : !held && !recoveryUnavailable && !retained.length && dto.capabilities.reply ? {
         subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version,
@@ -131,6 +135,7 @@ function Conversation({ root, barn, request }) {
     } catch (e) {
       if (generation !== requestEpoch.current) return;
       if ([403, 404].includes(e?.response?.status)) { sealRecovery(); setBinding(null); }
+      keepAckNotice.current = false;
       setView({ phase: "error", data: null, error: inboxError(e) });
     }
   }, [root, request, barn]);
@@ -145,7 +150,7 @@ function Conversation({ root, barn, request }) {
   const completed = () => { setBinding(null); setEpoch(n => n + 1); load(); };
   // Shown in place: a full read would move focus and briefly take a reply in progress off the screen.
   const acknowledged = id => { setAckNotice(""); setView(old => old.data ? { ...old, data: { ...old.data, messages: old.data.messages.map(m => m.id === id ? { ...m, correction: { ...m.correction, acknowledged: true } } : m) } } : old); };
-  const acknowledgmentRefused = text => { setAckNotice(text); load(); };
+  const acknowledgmentRefused = text => { keepAckNotice.current = true; setAckNotice(text); load(); };
   const current = view.phase === "loaded", dto = view.data;
   const allCompletedReviewed = drafts.length > 0 && drafts.every(row => row.completed_reply === true && reviewed.includes(savedIdentity(row)));
   return <Card className="min-w-0" data-testid="participant-conversation">

@@ -144,7 +144,8 @@ test("opening a message already acknowledged takes no focus", async () => {
 
 test.each([
   ["a lost answer can't say it wasn't saved", { message: "Network Error" }, "We could not confirm your acknowledgment. Try again."],
-  ["a refusal by the server can", { response: { status: 500 } }, "Your acknowledgment was not saved. Try again."],
+  ["nor can a server fault, which can follow a saved write", { response: { status: 502 } }, "We could not confirm your acknowledgment. Try again."],
+  ["a plain refusal can", { response: { status: 422 } }, "Your acknowledgment was not saved. Try again."],
 ])("%s, and either can be tried again", async (_, failure, words) => {
   api.post.mockRejectedValueOnce(failure);
   api.post.mockResolvedValueOnce({ data: {} });
@@ -167,6 +168,30 @@ test("a person who lost access loses the conversation too, and private text is s
   expect(sealRecovery).toHaveBeenCalled();
   expect(screen.queryByText(body)).toBeNull();
   expect(screen.queryByLabelText("Your reply")).toBeNull();
+});
+
+test("once access is back and the conversation reads, the old refusal is gone", async () => {
+  api.post.mockRejectedValue({ response: { status: 404 } });
+  mount();
+  const target = await button();
+  const open = api.get.getMockImplementation();
+  api.get.mockImplementation(url => (url === "/messages/conversation" ? Promise.reject({ response: { status: 404 } }) : open(url)));
+  fireEvent.click(target);
+  await screen.findByRole("button", { name: "Retry conversation" });
+  api.get.mockImplementation(open);
+  fireEvent.click(screen.getByRole("button", { name: "Retry conversation" }));
+  await screen.findByTestId(`participant-lineage-${mid}`);
+  expect(screen.queryByText(/This conversation is unavailable/)).toBeNull();
+});
+
+test("a notice lasts one read: the next read of the conversation clears it", async () => {
+  api.post.mockRejectedValue({ response: { status: 409 } });
+  mount();
+  fireEvent.click(await button());
+  await screen.findByText(/This message changed/);
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByTestId(`participant-lineage-${mid}`);
+  expect(screen.queryByText(/This message changed/)).toBeNull();
 });
 
 test("refused, but the conversation still reads: the reason stays on screen", async () => {

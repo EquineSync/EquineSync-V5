@@ -132,9 +132,8 @@ function MessagingWorkspace({ user }) {
 
   const acknowledge = async (m) => {
     const version = generation.current;
-    // A corrected message names the wording on screen, so a newer correction is refused rather than acknowledged unread.
-    const wording = (m.correction_version || 1) > 1 ? { expected_version: m.correction_version } : undefined;
-    try { await api.post(`/messages/${m.id}/read`, wording, draft.requestContext); if (version === generation.current) reload(); }
+    // Names the wording on screen, so a correction since this list loaded is refused rather than acknowledged unread.
+    try { await api.post(`/messages/${m.id}/read`, { expected_version: m.correction_version || 1 }, draft.requestContext); if (version === generation.current) reload(); }
     catch (err) {
       if (version !== generation.current) return;
       toast.error(err?.response?.data?.detail || "Could not acknowledge.");
