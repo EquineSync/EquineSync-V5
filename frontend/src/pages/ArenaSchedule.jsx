@@ -62,6 +62,9 @@ export const lessonOptions = (rows, now = new Date()) => (Array.isArray(rows) ? 
   .slice(0, 100)
   .map((row) => ({ v: row.id, l: `${new Date(row.start_time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}${row.rider_name ? ` · ${row.rider_name}` : ""}${row.horse_name ? ` · ${row.horse_name}` : ""}` }));
 
+// A block left at "open" is free time and holds nothing, so a lesson on it would change nothing families see.
+export const blockData = (form) => (form.lesson_id && form.status === "open" ? { ...form, status: "lesson" } : form);
+
 // Roles that can open the Lessons page (App.js trainingWorkflow).
 const LESSON_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
 
@@ -353,7 +356,7 @@ export default function ArenaSchedule() {
           ...(lessons.length ? [{ key: "lesson_id", label: "Lesson (optional)", kind: "select", opts: lessons, full: true }] : [])]}
         endpoint="/feature-modules/arena-schedule/records"
         initialValues={{ status: "open", visibility: "shared_with_owners" }}
-        transform={(form) => ({ data: form })}
+        transform={(form) => ({ data: blockData(form) })}
         submitLabel="Save block"
         testidPrefix="arena-add"
         onCreated={load}

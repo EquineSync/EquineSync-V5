@@ -10,10 +10,10 @@ jest.mock("../hooks/useWorkspaceEditor", () => ({ __esModule: true, default: () 
 jest.mock("../components/onboarding/OperationalRecoveryStatus", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/CareEditorStatus", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/ArenaResourcesCard", () => ({ __esModule: true, default: () => null }));
-jest.mock("../components/QuickAddSheet", () => ({ __esModule: true, default: ({ open, fields }) => (open
-  ? <ul data-testid="sheet">{fields.map((f) => <li key={f.key} data-testid={`field-${f.key}`}>{(f.opts || []).map((o) => o.l || o).join("|")}</li>)}</ul> : null) }));
+jest.mock("../components/QuickAddSheet", () => ({ __esModule: true, default: ({ open, fields, transform }) => (open
+  ? <ul data-testid="sheet" data-saved={JSON.stringify(transform({ status: "open", lesson_id: "l1" }))}>{fields.map((f) => <li key={f.key} data-testid={`field-${f.key}`}>{(f.opts || []).map((o) => o.l || o).join("|")}</li>)}</ul> : null) }));
 import { api } from "../lib/api";
-import ArenaSchedule, { lessonOptions } from "./ArenaSchedule";
+import ArenaSchedule, { blockData, lessonOptions } from "./ArenaSchedule";
 
 const NOW = new Date("2026-11-04T12:00:00Z");
 const lesson = (id, start_time, extra) => ({ id, start_time, ...extra });
@@ -41,11 +41,18 @@ test("only lessons still to come are offered, soonest first, never a cancelled o
   expect(lessonOptions(undefined, NOW)).toEqual([]);
 });
 
+test("a lesson on a block left open makes it a lesson block; any other status is the manager's", () => {
+  expect(blockData({ status: "open", lesson_id: "l1" }).status).toBe("lesson");
+  expect(blockData({ status: "reserved", lesson_id: "l1" }).status).toBe("reserved");
+  expect(blockData({ status: "open" }).status).toBe("open");
+});
+
 test("the form offers a lesson when the board links lessons", async () => {
   serve();
   render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
   await openSheet();
   expect(await screen.findByTestId("field-lesson_id")).toHaveTextContent("Riley · Ace");
+  expect(JSON.parse(screen.getByTestId("sheet").dataset.saved)).toEqual({ data: { status: "lesson", lesson_id: "l1" } });
 });
 
 test("with lesson links off, no lessons are read and there's no field", async () => {
