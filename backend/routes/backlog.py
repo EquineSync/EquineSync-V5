@@ -448,7 +448,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
     ),
     "forms-signatures": _module(
         "forms-signatures", "Communication", "Forms & Signatures", "digital_forms",
-        "communication:read", "communication:write",
+        "document_forms:read", "document_forms:write",
         [
             {"key": "form_name", "label": "Form", "type": TEXT, "required": True},
             {"key": "recipient_name", "label": "Recipient", "type": TEXT},

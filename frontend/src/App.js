@@ -484,7 +484,7 @@ function App() {
               <Route path="/broadcast-threads/:threadId" element={<BroadcastThread />} />
               <Route path="/group-messaging" element={<Navigate to="/messaging" replace />} />
               <Route path="/owner-updates" element={<Navigate to="/review-queue" replace />} />
-              <Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.communication)} />
+              <Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.documents)} />
               <Route path="/emergency-contacts" element={permit(<EmergencyContacts />, ROLE_GROUPS.communication)} />
               <Route path="/emergency-workflows" element={permit(<EmergencyWorkflows />, ROLE_GROUPS.communication)} />
               <Route path="/training-plans" element={permit(<TrainingPlans />, ROLE_GROUPS.training)} />
