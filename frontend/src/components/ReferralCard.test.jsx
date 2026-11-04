@@ -124,7 +124,7 @@ test("each referral says where it stands for this person, and names no one", asy
   expect(screen.getByTestId("referral-ref-1")).toHaveTextContent("Waiting for 60 paid days");
   expect(screen.getByTestId("referral-ref-2")).toHaveTextContent("A trainer you referred");
   expect(screen.getByTestId("referral-ref-2")).toHaveTextContent("Free time added");
-  expect(screen.getByTestId("referral-ref-3")).toHaveTextContent("Free time owed to you");
+  expect(screen.getByTestId("referral-ref-3")).toHaveTextContent("Not available yet for app store plans");
   expect(screen.getByTestId("referral-ref-4")).toHaveTextContent("Free time on hold");
   expect(screen.getByTestId("referral-ref-5")).toHaveTextContent("Closed");
   expect(screen.getByTestId("referral-ref-6")).toHaveTextContent("Your account");
@@ -141,6 +141,7 @@ test("promises only what the code can keep", async () => {
   const card = await screen.findByTestId("referral-card");
   expect(card).toHaveTextContent("can each earn free time on your own EquineSync subscription");
   expect(card).toHaveTextContent("veterinarians can't join referrals yet");
+  expect(card).toHaveTextContent("isn't available yet for plans billed through an app store");
 });
 
 test("a reply for someone who has since changed is dropped", async () => {
