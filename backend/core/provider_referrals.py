@@ -158,6 +158,18 @@ async def claim(db, user: Dict[str, Any], code: Any) -> Dict[str, Any]:
     return _view(referral, "referee")
 
 
+async def offers(db, user: Dict[str, Any]) -> Dict[str, bool]:
+    """What the account page may offer this person. It reads only, so opening the page makes no code; ``claim`` and
+    ``my_code`` still decide for themselves."""
+    me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or {}
+    can_refer = not _excluded(me)
+    kind, account_id, opened = await _own_account(db, me)
+    can_claim = bool(can_refer and kind and account_id and opened and _now() - opened <= timedelta(days=CLAIM_DAYS))
+    if can_claim:
+        can_claim = not await db[REFERRALS].find_one({"referred_account_id": account_id}, {"_id": 0, "id": 1})
+    return {"can_refer": can_refer, "can_claim": can_claim}
+
+
 def _view(row: Dict[str, Any], side: Optional[str] = None) -> Dict[str, Any]:
     keys = ("id", "referred_kind", "status", "created_at", "credited_at")
     mine = ((row.get("receipts") or {}).get(side) or {}).get("state") if side else None
