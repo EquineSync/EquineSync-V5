@@ -544,12 +544,14 @@ async def set_event_status(db, user, event_id: str, body: Dict[str, Any]) -> Dic
 # -------------------------------------------------------------- entries
 
 async def _subject_names(db, user, entries: List[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+    from core import training_event_documents as tdocs
     rider_ids = sorted({e["rider_id"] for e in entries})
     horse_ids = sorted({e["horse_id"] for e in entries if e.get("horse_id")})
     riders = await db.riders.find(barn_filter(user, {"id": {"$in": rider_ids}}), {"_id": 0, "id": 1, "full_name": 1}).to_list(len(rider_ids) or 1)
-    horses = await db.horses.find(barn_filter(user, {"id": {"$in": horse_ids}}), {"_id": 0, "id": 1, "name": 1}).to_list(len(horse_ids) or 1)
+    horses = await db.horses.find(barn_filter(user, {"id": {"$in": horse_ids}}),
+                                  {"_id": 0, "id": 1, "name": 1, **tdocs.FENCE_FIELDS}).to_list(len(horse_ids) or 1)
     return {"riders": {r["id"]: r.get("full_name") or "Rider" for r in riders},
-            "horses": {h["id"]: h.get("name") or "Horse" for h in horses}}
+            "horses": {h["id"]: h.get("name") or "Horse" for h in horses if not tdocs.removed_from(user, h)}}
 
 
 def _entry_view(entry: Dict[str, Any], names: Dict[str, Dict[str, str]], *, full: bool, staff: bool = False) -> Dict[str, Any]:
@@ -650,10 +652,13 @@ async def get_event(db, user, event_id: str) -> Dict[str, Any]:
 
 
 async def _pair(db, user, rider_id: Any, horse_id: Any) -> None:
+    from core import training_event_documents as tdocs
     if not isinstance(rider_id, str) or not await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0, "id": 1}):
         raise _bad("Choose a rider from this barn.")
-    if horse_id is not None and (not isinstance(horse_id, str)
-                                 or not await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, "id": 1})):
+    if horse_id is None:
+        return
+    horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, **tdocs.FENCE_FIELDS}) if isinstance(horse_id, str) else None
+    if horse is None or tdocs.removed_from(user, horse):
         raise _bad("Choose a horse from this barn, or no horse.")
 
 
@@ -1115,7 +1120,8 @@ async def cancel_with_withdrawals(db, user, event_id: str, body: Dict[str, Any])
 
 async def documents_view(db, user, event_id: str) -> Dict[str, Any]:
     """FF-17-R008: document readiness. Staff reviewers see every active entry
-    with document details; everyone else sees their own riders' states only."""
+    with document details, except for a horse whose owner removed them;
+    everyone else sees their own riders' states only."""
     from core import training_event_documents as tdocs
     _require_participant_read(user)
     event = await _event(db, user, _id(event_id, "event_id"))

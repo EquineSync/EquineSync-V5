@@ -11,7 +11,8 @@ Readiness for each entry and requirement, read fresh:
 
 * ``no_horse``         the entry names no horse;
 * ``horse_unavailable`` the horse is no longer at the event's barn (its
-                        documents are then not this barn's to read);
+                        documents are then not this barn's to read), or its
+                        owner removed this person, who reads it the same way;
 * ``missing``          no current (uploaded) document of that kind;
 * ``uncertain``        the document has no expiry date, or the event has no date;
 * ``expired_for_event`` it expires before the event's last day;
@@ -35,7 +36,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from core import horse_documents as hdocs
-from core.horse_scope import removed_custodian_exclusion
+from core.horse_ledger_grants import REMOVED_FIELD, is_removed_custodian
+from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of
 from core.permissions import can, require_permission
 
 NO_HORSE, MISSING, UNCERTAIN, EXPIRED, NEEDS_REVIEW, REVIEW_REQUIRED, ACCEPTED = (
@@ -93,14 +95,23 @@ def _expiry(document: Dict[str, Any]) -> Optional[datetime]:
     return parsed
 
 
+# What removed_from reads, for a projection on the horses collection.
+FENCE_FIELDS = {REMOVED_FIELD: 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}}
+
+
+def removed_from(user, horse: Dict[str, Any]) -> bool:
+    """Whether the owner removed this person from the horse (FD-27). To them it reads as a horse that left. As on the
+    horse's own documents, the fence never applies to its owner."""
+    return is_removed_custodian(user, horse) and not is_owner_of(user, horse)
+
+
 async def horses_at_barn(db, barn_id: str, horse_ids: List[str], user) -> set:
-    """Horses this person may read documents for through the event's barn: those in that barn now, never one whose owner
-    removed them (FD-27). To them it reads as a horse that left, as it does on the horse's own documents."""
+    """Horses this person may read documents for through the event's barn: those in that barn now, unless removed from."""
     if not horse_ids:
         return set()
-    rows = await db.horses.find({"id": {"$in": sorted(set(horse_ids))}, "barn_id": barn_id, **removed_custodian_exclusion(user)},
-                                {"_id": 0, "id": 1}).to_list(len(set(horse_ids)))
-    return {row["id"] for row in rows}
+    rows = await db.horses.find({"id": {"$in": sorted(set(horse_ids))}, "barn_id": barn_id},
+                                {"_id": 0, "id": 1, **FENCE_FIELDS}).to_list(len(set(horse_ids)))
+    return {row["id"] for row in rows if not removed_from(user, row)}
 
 
 async def current_documents(db, horse_ids: List[str]) -> Dict[tuple, Dict[str, Any]]:
