@@ -21,16 +21,18 @@ const refusal = (err, fallback) => {
   return typeof detail === "string" ? detail : detail?.message || fallback;
 };
 
-function Items({ title, rows, testid, line }) {
+function Items({ title, rows, testid, line, note }) {
   if (!rows?.length) return null;
   return <div className="mt-3" data-testid={testid}>
     <div className="label-eyebrow mb-1">{title} ({rows.length})</div>
+    {note && <p className="text-sm text-equine-inkMuted mb-1">{note}</p>}
     <ul className="text-sm text-equine-ink space-y-1">{rows.map((row, i) => <li key={`${row.kind}-${row.id}-${i}`}>{line ? line(row) : named(row)}</li>)}</ul>
   </div>;
 }
 
 export default function StaffOffboardingCard({ className = "mb-6" }) {
   const [caps, setCaps] = useState(null);
+  const [unfinished, setUnfinished] = useState([]);
   const [people, setPeople] = useState(undefined);  // undefined: loading; null: could not load
   const [picked, setPicked] = useState("");
   const [preview, setPreview] = useState(null);
@@ -44,7 +46,11 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const loadPeople = useCallback(() => {
-    api.get("/staff-offboarding/people").then(({ data }) => { if (live.current) setPeople(data?.people || []); })
+    return api.get("/staff-offboarding/people").then(({ data }) => {
+      if (!live.current) return;
+      setPeople(data?.people || []);
+      setUnfinished(data?.unfinished || []);
+    })
       .catch(() => { if (live.current) setPeople(null); });
   }, []);
   useEffect(() => {
@@ -100,9 +106,27 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
 
   const name = preview?.person?.name;
   const finished = result && ["ended", "ended_previously", "not_staff_here"].includes(result.outcome);
+  // Someone whose access ended with their trainer connections still open has left the list, so they're offered here.
+  const finishRun = async (row) => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/staff-offboarding/finish", { request_id: row.request_id });
+      if (["ended", "ended_previously"].includes(data?.outcome)) toast.success(`${row.name}'s trainer connections have ended.`);
+      else toast.error(`That didn't finish for ${row.name}. Try again.`);
+    } catch (err) {
+      toast.error(refusal(err, "That didn't finish. You can try again."));
+    } finally {
+      if (live.current) await loadPeople();  // before the button returns: someone else may have finished it
+      if (live.current) setBusy(false);
+    }
+  };
   return <Card hover={false} className={className} data-testid="staff-offboarding">
     <div className="label-eyebrow mb-1">Offboard a staff member</div>
     <p className="text-sm text-equine-inkMuted mb-3">Review what someone holds and has open, hand it over, and end their staff access at this barn.</p>
+    {unfinished.map((row) => <div key={row.request_id} role="alert" className="text-sm mb-3" data-testid={`staff-offboarding-unfinished-${row.id}`}>
+      Offboarding {row.name} didn't finish, and their trainer connections are still open.{" "}
+      <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => finishRun(row)} data-testid={`staff-offboarding-finish-${row.id}`}>Try again</button>
+    </div>)}
     {people === undefined ? <p role="status" className="text-sm">Loading staff…</p>
       : people === null ? <p role="alert" className="text-sm" data-testid="staff-offboarding-load-failed">Staff couldn't be loaded. Reload the page to try again.</p>
       : !people.length ? <p className="text-sm" data-testid="staff-offboarding-none">There's nobody here to offboard.</p>
@@ -120,7 +144,8 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       <Items title="Access they gave others" rows={preview.access?.given} testid="staff-offboarding-given" />
       <Items title="Open work" rows={preview.open_work} testid="staff-offboarding-work" />
       <Items title="Scheduled" rows={preview.scheduled} testid="staff-offboarding-scheduled" line={(row) => `${named(row)}${row.start ? `, ${String(row.start).slice(0, 10)}` : ""}`} />
-      {!Object.values(preview.counts || {}).some(Boolean) && <p className="text-sm mt-2" data-testid="staff-offboarding-clear">Nothing is assigned to {name}.</p>}
+      <Items title="Training enrollments still open" rows={preview.enrollments} testid="staff-offboarding-enrollments" note="These stay in place. Ending their access doesn't end them." />
+      {!Object.values(preview.counts || {}).some(Boolean) && !preview.enrollments?.length && <p className="text-sm mt-2" data-testid="staff-offboarding-clear">Nothing is assigned to {name}.</p>}
       {preview.truncated?.length > 0 && <p className="text-sm mt-2" data-testid="staff-offboarding-truncated">This shows the newest {preview.limit_per_kind} of each kind. There's more than that.</p>}
       {caps.can_apply ? <div className="mt-4 space-y-3">
         <label className="block"><div className="label-eyebrow mb-1.5">Who takes over their work</div>
@@ -144,6 +169,7 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
     {result && <div className="mt-4" data-testid="staff-offboarding-result">
       {result.outcome === "not_staff_here" ? <p className="text-sm" data-testid="staff-offboarding-outcome">This person is no longer staff here.</p>
         : finished ? <p className="text-sm" data-testid="staff-offboarding-outcome">{name}'s staff access here has ended.</p>
+        : result.outcome === "connections_open" ? <p className="text-sm" role="alert" data-testid="staff-offboarding-outcome">{name}'s staff access here has ended, but their trainer connections didn't. Try again.</p>
         : result.outcome === "work_refused" ? <p className="text-sm" data-testid="staff-offboarding-outcome">{name}'s access hasn't ended, because some work couldn't be moved.</p>
         : <p className="text-sm" role="alert" data-testid="staff-offboarding-outcome">{result.moved?.length ? "Their work moved, but their access didn't end." : "Their access didn't end."} Try again.</p>}
       {result.note && <p className="text-sm mt-2" data-testid="staff-offboarding-note">{result.note}</p>}
@@ -151,7 +177,7 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       <Items title="Couldn't be moved" rows={result.refused} testid="staff-offboarding-refused" line={(row) => `${named(row)}: ${REFUSED[row.code] || row.message}`} />
       <Items title="Left to do by hand" rows={result.left} testid="staff-offboarding-left" line={(row) => `${named(row)}: ${row.how}`} />
       {!finished && <div className="flex gap-2 flex-wrap mt-3">
-        {result.outcome === "work_moved_not_ended" && <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(false)} data-testid="staff-offboarding-retry">Try again</button>}
+        {["work_moved_not_ended", "connections_open"].includes(result.outcome) && <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(false)} data-testid="staff-offboarding-retry">Try again</button>}
         <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={review} data-testid="staff-offboarding-again">Review again</button>
         {result.outcome === "work_refused" && <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(true)} data-testid="staff-offboarding-anyway">End access anyway</button>}
       </div>}

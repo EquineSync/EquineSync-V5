@@ -427,7 +427,8 @@ def test_ending_a_link_finishes_even_if_ending_its_review_fails(client, db, on, 
     monkeypatch.setattr(trainer_authority, "end_review_for_link", fails)
     end_link(client, link)                                                  # asserts the 200
     assert db.trainer_client_links.find_one({"id": link["id"]})["state"] == "ended"
-    assert db.notifications.count_documents({"category": "trainer_clients", "user_id": "trainer_t"}) >= 1  # the other side told
+    assert db.notifications.count_documents({"event_type": "trainer_client.ended", "user_id": "trainer_t"}) == 1
+    assert db.audit_log.count_documents({"action": "trainer_client.ended"}) == 1
     assert rows(db)[0]["active"] is True                                    # missed here
     assert reviews(db) is False
     assert (rows(db)[0]["active"], rows(db)[0]["lapsed"]) == (False, "review_no_longer_stands")  # and caught by the read
@@ -527,6 +528,17 @@ def test_a_known_minor_neither_gives_review_nor_keeps_what_they_gave(client, db,
     guarded(db)
     assert reviews(db) is False
     assert review(client).status_code == 403
+
+
+def test_a_trainer_ended_at_the_barn_loses_review_and_a_re_invite_brings_nothing_back(client, db, on):
+    from core import trainer_authority, trainer_clients
+    link, _ = given(client, db)
+    _run(db, lambda mdb: trainer_authority.end_held_here(mdb, BARN, "trainer_t", "Authority Barn", "run_1"))
+    _run(db, lambda mdb: trainer_clients.end_for_trainer_here(mdb, BARN, "trainer_t", "mgr_m", "Authority Barn", "run_1"))
+    assert reviews(db) is False
+    assert rows(db)[0]["lapsed"] == "trainer_left_barn"
+    client_of(client)                                                       # back, and a client again
+    assert reviews(db) is False
 
 
 def test_a_groom_never_reviews_whatever_row_exists(client, db, on):

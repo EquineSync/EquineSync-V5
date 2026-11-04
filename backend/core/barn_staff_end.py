@@ -22,7 +22,12 @@ What ``end_barn_staff_membership`` does, for one person in one barn:
   staff grant they received here; lesson cover and trainer billing-program
   grants they gave here; delegations given or received here. Invoice authority
   and draft preparation they gave follow the grantee and stay. Owner horse
-  grants (leases, ledger viewers) are not staff grants and are not touched.
+  grants (leases, ledger viewers) are not staff grants and are not touched
+  here. One exception, made by the caller and not by this module: staff
+  offboarding (core/staff_offboarding_apply) ends the grants a trainer holds
+  from horse owners (founder, Facilities session, 4 Nov 2026, received before
+  19:52:01Z: "Yes, add it"). The 25 Oct rule above is about a granter ending;
+  this is the person holding the grant leaving, which it doesn't cover.
 - A second barn needs nothing for sessions: every request re-checks the
   membership (core/active_barn), so the barn drops out on the next one.
 
