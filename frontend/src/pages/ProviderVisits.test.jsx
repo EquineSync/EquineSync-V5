@@ -124,6 +124,28 @@ test("without the names Accept stays, because only the server can say", async ()
   expect(screen.getByTestId(`visit-request-${spring.id}`)).toHaveTextContent("1 horse");
 });
 
+test("with the visit list off, a request says why it can only be declined", async () => {
+  serve({ [VISITS]: refused(404, "Not found") });
+  show();
+  expect(await screen.findByTestId(`visit-request-blocked-${spring.id}`)).toHaveTextContent("can't accept requests right now");
+  expect(screen.queryByTestId(`visit-request-accept-${spring.id}`)).toBeNull();
+});
+
+test("the free plan is told once why it can't accept, on the card and not on each row", async () => {
+  serve({ [CENTER]: freeCenter });
+  show();
+  await screen.findByTestId("provider-visits-locked");
+  expect(screen.queryByTestId(`visit-request-blocked-${spring.id}`)).toBeNull();
+});
+
+test("nothing promises a decline when there are no requests on screen", async () => {
+  serve({ [CENTER]: freeCenter, [REQUESTS]: refused(404, "Not found") });
+  show();
+  const card = await screen.findByTestId("provider-visits-locked");
+  expect(card).toHaveTextContent("part of the Provider plan");
+  expect(card).not.toHaveTextContent("decline");
+});
+
 test("a barn group visit says so", async () => {
   serve({ [REQUESTS]: { items: [{ ...spring, source: { kind: "care_group_visit", id: "g1" } }] } });
   show();
@@ -339,15 +361,18 @@ test("a reply for someone who has since changed is dropped", async () => {
 test("if the center can't say, the server's refusal still locks the list", async () => {
   serve({ [CENTER]: refused(500), [VISITS]: premium() });
   show();
-  expect(await screen.findByTestId("provider-visits-locked")).toHaveTextContent(routes.premium_refusal.detail.message);
+  expect(await screen.findByTestId("provider-visits-locked")).toHaveTextContent(`Planning visits: ${routes.premium_refusal.detail.message}`);
   expect(screen.queryByTestId("provider-visits-failed")).toBeNull();
 });
 
 test("a sealed session says to sign in again, rather than loading for ever", async () => {
   serve();
   mockContext.locked = true;
+  mockCurrent = false;
   show();
   expect(await screen.findByTestId("provider-visits-sealed")).toBeInTheDocument();
+  await settle();
+  expect(api.get).not.toHaveBeenCalled();
 });
 
 test("a notice tapped while already here shows what is true now", async () => {

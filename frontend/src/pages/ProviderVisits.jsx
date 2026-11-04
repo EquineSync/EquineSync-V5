@@ -30,8 +30,8 @@ const REQUEST_STATUS = {
   withdrawn: ["neutral", "Withdrawn by the client"],
   expired: ["neutral", "Expired"],
 };
-const PLAN_ONLY = "Planning visits is part of the Provider plan. You can still decline a request.";
-const NOT_YET = "Planning visits isn't available yet. You can still decline a request.";
+const PLAN_ONLY = "Planning visits is part of the Provider plan.";
+const NOT_YET = "Planning visits isn't available yet.";
 const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-transparent px-3 py-2 text-sm text-equine-ink";
 
 // The server's own words when it gave any (a Premium refusal carries them in `message`); never a transport message.
@@ -66,12 +66,12 @@ const whyNoAccept = (row, names, namesKnown) => {
   return null;
 };
 
-function RequestRow({ row, names, namesKnown, canPlan, busy, saving, onAccept, onDecline }) {
+function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, onAccept, onDecline }) {
   const [deciding, setDeciding] = useState(false);
   const [reason, setReason] = useState("");
   const [tone, label] = REQUEST_STATUS[row.status] || ["neutral", row.status];
   const open = row.status === "open";
-  const blocked = canPlan ? whyNoAccept(row, names, namesKnown) : null;
+  const blocked = canPlan ? whyNoAccept(row, names, namesKnown) : explained ? null : "You can't accept requests right now, so you can only decline this one.";
   return (
     <li className="border-t border-equine-graphite/40 pt-4 first:border-t-0 first:pt-0" data-testid={`visit-request-${row.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -129,6 +129,7 @@ export default function ProviderVisits() {
     const run = latest.current + 1;
     latest.current = run;
     const live = () => current() && run === latest.current;
+    if (!live()) return;
     // The center says whether this provider has the capability, so a free plan never asks for the visit list:
     // each refusal writes a denied audit row. If the center can't say, ask, and let the server answer.
     const center = await api.get(CENTER, requestConfig).catch(() => null);
@@ -149,7 +150,7 @@ export default function ProviderVisits() {
     setState((before) => ({
       visits: planning ? list(visits, before?.visits) : null,
       requests: list(requests, before?.requests),
-      locked: refused ? refusal(visits.reason, PLAN_ONLY) : !planning ? (capability === "locked" ? PLAN_ONLY : NOT_YET) : null,
+      locked: refused ? `Planning visits: ${refusal(visits.reason, PLAN_ONLY)}` : !planning ? (capability === "locked" ? PLAN_ONLY : NOT_YET) : null,
       failed: [visits, requests].some((one) => one.status === "rejected" && !isOff(one.reason) && !isPremiumRefusal(one.reason)),
       names: center ? Object.fromEntries((center.data?.shared_horses || []).map((horse) => [horse.id, horse.name])) : before?.names || {},
       namesKnown: Boolean(center) || Boolean(before?.namesKnown),
@@ -208,12 +209,12 @@ export default function ProviderVisits() {
           {ordered.length === 0 && <p className="text-sm text-equine-inkMuted">No requests from clients yet.</p>}
           <ul className="space-y-4">
             {ordered.map((row) => (
-              <RequestRow key={row.id} row={row} names={names} namesKnown={namesKnown} canPlan={visits !== null} busy={acting !== null} saving={acting === row.id} onAccept={accept} onDecline={decline} />
+              <RequestRow key={row.id} row={row} names={names} namesKnown={namesKnown} canPlan={visits !== null} explained={Boolean(locked)} busy={acting !== null} saving={acting === row.id} onAccept={accept} onDecline={decline} />
             ))}
           </ul>
         </Card>
       )}
-      {locked && <Card hover={false} className="mb-6" data-testid="provider-visits-locked"><p className="text-sm text-equine-ink break-words">{locked}</p></Card>}
+      {locked && <Card hover={false} className="mb-6" data-testid="provider-visits-locked"><p className="text-sm text-equine-ink break-words">{locked}{requests !== null ? " You can still decline a request." : ""}</p></Card>}
       {visits !== null && (
         <Card hover={false} className="mb-6" data-testid="provider-visits">
           <h2 className="font-display text-2xl text-equine-ink mb-3">Your visits</h2>
