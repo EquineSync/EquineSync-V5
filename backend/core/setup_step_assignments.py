@@ -57,8 +57,8 @@ async def assign(db, *, barn_id: str, step_id: str, assignee_id: Any, user: Dict
     return row
 
 
-async def unassign(db, *, barn_id: str, step_id: str) -> None:
-    await db[COLLECTION].delete_one({"_id": f"{barn_id}:{step_id}"})
+async def unassign(db, *, barn_id: str, step_id: str) -> bool:
+    return (await db[COLLECTION].delete_one({"_id": f"{barn_id}:{step_id}"})).deleted_count > 0
 
 
 async def tell_assignee(db, row: Dict[str, Any], *, label: str, now: str) -> None:

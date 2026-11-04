@@ -5,12 +5,14 @@ import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
 
-export default function SetupAssignmentsCard({ steps = [] }) {
+export default function SetupAssignmentsCard({ steps = [], onChanged }) {
   const { user } = useAuth() || {};
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const load = useCallback(() => api.get("/onboarding/assignments").then((r) => setData(Array.isArray(r?.data?.steps) ? r.data : null)).catch(() => setData(null)), []);
+  // Only a refusal hides the card: a failed read keeps what is on screen, with the message.
+  const load = useCallback(() => api.get("/onboarding/assignments").then((r) => setData(Array.isArray(r?.data?.steps) ? r.data : null))
+    .catch((err) => { if ([403, 404].includes(err?.response?.status)) setData(null); }), []);
   useEffect(() => { load(); }, [load]);
   if (!data) return null;
   const change = async (stepId, assignee) => {
@@ -19,6 +21,7 @@ export default function SetupAssignmentsCard({ steps = [] }) {
       const response = assignee ? await api.put(`/onboarding/assignments/${stepId}`, { assignee_user_id: assignee })
         : await api.delete(`/onboarding/assignments/${stepId}`);
       setData(response.data);
+      onChanged?.();
     } catch (err) {
       const detail = err?.response?.data?.detail;
       setError(detail?.message || "That didn't save. Try again.");
@@ -29,11 +32,10 @@ export default function SetupAssignmentsCard({ steps = [] }) {
   const rows = data.steps.map((id) => ({ id, label: steps.find((step) => step.id === id)?.label })).filter((row) => row.label);
   const mine = rows.filter((row) => holder(row.id)?.assignee_user_id === user?.id);
   return (
-    <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 mb-5 space-y-3" data-testid="setup-assignments">
-      <div>
-        <h2 className="font-display text-2xl">Who has each step</h2>
-        <p className="text-sm text-equine-inkMuted">Choose someone whose role already covers setup. This shows who has a step; it doesn't change what they can do.</p>
-      </div>
+    <details className="rounded-xl border border-equine-hairline bg-equine-card p-5 mb-5" data-testid="setup-assignments">
+      <summary className="font-display text-2xl cursor-pointer min-h-11">Who has each step</summary>
+      <div className="mt-3 space-y-3">
+      <p className="text-sm text-equine-inkMuted">Choose someone whose role already covers setup. This shows who has a step; it doesn't change what they can do.</p>
       {mine.length > 0 && <p className="text-sm" data-testid="setup-my-steps">Yours: {mine.map((row) => row.label).join(", ")}</p>}
       <ul className="grid sm:grid-cols-2 gap-3">
         {rows.map((row) => (
@@ -49,6 +51,7 @@ export default function SetupAssignmentsCard({ steps = [] }) {
         ))}
       </ul>
       {error && <p role="alert" className="text-sm" data-testid="setup-assign-error">{error}</p>}
-    </section>
+      </div>
+    </details>
   );
 }

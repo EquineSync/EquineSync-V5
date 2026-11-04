@@ -97,3 +97,34 @@ def test_a_manager_here_by_a_membership_can_be_given_a_step(client, isolated_app
     db.account_memberships.insert_one({"user_id": "r010_guest", "barn_id": BARN, "account_type": "facility", "membership_status": "active",
                                        "role": "barn_manager", "role_status": "active"})
     assert client.put(f"{URL}/inventory", json={"assignee_user_id": "r010_guest"}, headers=_owner()).status_code == 200
+
+
+def test_readiness_says_who_has_a_step(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    client.put(f"{URL}/horses", json={"assignee_user_id": MANAGER}, headers=_owner())
+    readiness = client.get("/api/onboarding/readiness", headers=_owner()).json()
+    steps = {step["id"]: step for step in readiness["required_steps"]}
+    assert steps["horses"]["assigned_to"] == MANAGER and "assigned_to" not in steps["locations"]
+
+
+def test_clearing_nothing_is_not_an_event(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    assert client.delete(f"{URL}/horses", headers=_owner()).status_code == 200
+    assert db.audit_log.count_documents({"action": "setup_step.unassigned"}) == 0
+
+
+def test_a_manager_acting_at_their_second_barn_works_on_that_barn(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.barns.insert_one({"id": "barn_home", "name": "Home", "status": "active"})
+    db.users.insert_one({"id": "r010_guest", "email": "guest2@example.test", "full_name": "Guest", "role": "groom", "barn_id": "barn_home",
+                         "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    db.account_memberships.insert_one({"id": "am-g", "user_id": "r010_guest", "barn_id": BARN, "account_id": BARN, "account_type": "facility",
+                                       "membership_status": "active", "role": "barn_manager", "role_status": "active"})
+    headers = {**_headers("r010_guest", "groom", "barn_home"), "X-Active-Barn": BARN}
+    response = client.put(f"{URL}/horses", json={"assignee_user_id": MANAGER}, headers=headers)
+    assert response.status_code == 200, response.text
+    assert db.setup_step_assignments.find_one({"barn_id": BARN, "step_id": "horses"})
+    assert client.get(URL, headers=_headers("r010_guest", "groom", "barn_home")).status_code == 403   # at home, a groom

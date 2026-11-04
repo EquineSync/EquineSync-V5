@@ -36,6 +36,24 @@ test("choosing someone assigns, and Nobody yet clears", async () => {
   await waitFor(() => expect(api.delete).toHaveBeenCalledWith("/onboarding/assignments/locations"));
 });
 
+test("a failed save and a failed read keep the card and say so", async () => {
+  api.get.mockResolvedValueOnce(reading()).mockRejectedValue(new Error("offline"));
+  api.put.mockRejectedValue(new Error("offline"));
+  render(<SetupAssignmentsCard steps={STEPS} />);
+  fireEvent.change(await screen.findByTestId("setup-assign-horses"), { target: { value: "own" } });
+  expect(await screen.findByTestId("setup-assign-error")).toHaveTextContent("That didn't save");
+  expect(screen.getByTestId("setup-assignments")).toBeInTheDocument();
+});
+
+test("a save tells the page, so readiness re-reads", async () => {
+  api.get.mockResolvedValue(reading());
+  api.put.mockResolvedValue(reading([{ step_id: "horses", assignee_user_id: "own", assignee_name: "Olive" }]));
+  const onChanged = jest.fn();
+  render(<SetupAssignmentsCard steps={STEPS} onChanged={onChanged} />);
+  fireEvent.change(await screen.findByTestId("setup-assign-horses"), { target: { value: "own" } });
+  await waitFor(() => expect(onChanged).toHaveBeenCalled());
+});
+
 test("a refusal is said, and the list re-reads", async () => {
   api.get.mockResolvedValue(reading());
   api.put.mockRejectedValue({ response: { data: { detail: { code: "assignee_not_allowed", message: "Choose someone whose role here already covers setup." } } } });

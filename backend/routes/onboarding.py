@@ -428,6 +428,12 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             for step_id in BN16B_DEFERRED_STEP_IDS
         ]
 
+        from core import setup_step_assignments as assignments
+        if assignments.enabled():   # FF-05-R010: readiness says who has each step
+            holders = {row["step_id"]: row["assignee_name"] for row in (await assignments.current(db, barn_id))["assignments"]}
+            for step in [*required_steps, *optional_steps]:
+                if step["id"] in holders:
+                    step["assigned_to"] = holders[step["id"]]
         required_completed = sum(1 for step in required_steps if step["status"] == "complete")
         can_finalize = actor_role in BN16B_COMPLETION_ROLES
         can_view = actor_role in BN16B_SETUP_ACCESS_ROLES
@@ -549,9 +555,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     async def unassign_step(step_id: str, request: Request, user=Depends(get_current_user)):
         from core import setup_step_assignments as assignments
         barn_id = _assignments_open(user)
-        await assignments.unassign(db, barn_id=barn_id, step_id=step_id)
-        await audit.record(action="setup_step.unassigned", user=user, request=request, barn_id=barn_id, resource_type="setup_step",
-                           resource_id=step_id, outcome="success", status_code=200, _db=db, metadata={})
+        if await assignments.unassign(db, barn_id=barn_id, step_id=step_id):   # nothing to clear is no event
+            await audit.record(action="setup_step.unassigned", user=user, request=request, barn_id=barn_id, resource_type="setup_step",
+                               resource_id=step_id, outcome="success", status_code=200, _db=db, metadata={})
         return await assignments.current(db, barn_id)
 
     @router.get("/onboarding/readiness")
