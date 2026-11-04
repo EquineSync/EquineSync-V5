@@ -296,8 +296,8 @@ class TestOffboardingPerson:
         assert self.apply_reads([corrected("moved", "groom")], person("moved"), NEW) == "second_barn"
 
     def test_an_empty_barn_id_reads_the_account_id(self):
-        # The preview only: barn_staff_end._in_barn places a row with no barn_id by None, which misses "".
         assert self.found([row("blank", "", "groom", account_id=OLD)], person("blank")) == ("groom", "second_barn", True)
+        assert self.apply_reads([row("blank", "", "groom", account_id=OLD)], person("blank")) == "second_barn"
 
     def test_a_person_with_two_rows_is_shown_by_the_staff_row_apply_would_end_even_behind_another_role(self):
         behind = [row("two", OLD, "rider", _id=1), row("two", OLD, "groom", _id=2)]

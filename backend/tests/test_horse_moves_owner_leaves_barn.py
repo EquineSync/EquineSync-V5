@@ -175,6 +175,14 @@ def test_a_row_whose_barn_was_corrected_belongs_to_that_barn_not_its_old_account
     assert next(m for m in db.account_memberships.rows if m["id"] == "corrected")["membership_status"] == "active"
 
 
+def test_a_row_with_an_empty_barn_id_ends_by_its_account_id():
+    db = _db()
+    _user(db, "olive")["barn_id"] = "barn-c"
+    db.account_memberships.rows.append({**_membership("olive", "barn-a", mid="blank"), "barn_id": ""})
+    assert _move(db)["owner_source_memberships_ended"] == ["blank"]
+    assert next(m for m in db.account_memberships.rows if m["id"] == "blank")["membership_status"] == "ended"
+
+
 def test_a_co_owner_living_at_the_old_barn_follows_unless_they_ride_there():
     db = _db()
     db.users.rows += [_u("pat", "horse_owner", "barn-a"), _u("rae", "rider", "barn-a")]
