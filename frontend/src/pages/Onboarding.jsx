@@ -1,3 +1,4 @@
+import SetupAssignmentsCard from "../components/onboarding/SetupAssignmentsCard";
 import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api, track, activeBarn, fmtDateTime } from "../lib/api";
@@ -194,6 +195,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
   return (
     <div data-testid="onboarding-page" className="max-w-7xl">
       <div className="mb-5"><Logo size={68} /></div>
+      <SetupAssignmentsCard steps={steps} />
       <PageHeader
         eyebrow="Guided setup"
         title="Welcome to your barn"
