@@ -48,7 +48,8 @@ test("shows items, the citations of a confirmed draft, earlier wording, reports 
   expect(screen.queryByTestId("practice-ai-i2")).toBeNull();
   expect(screen.getByText("Old wording")).toBeInTheDocument();
   expect(screen.getByTestId("practice-report-rep1")).toHaveTextContent("Three laps");
-  expect(within(screen.getByRole("heading", { name: "Archived" }).parentElement).getByTestId("practice-item-i3")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Archived" })).toBeInTheDocument();
+  expect(within(screen.getByTestId("practice-item-i3")).getByRole("button", { name: "Restore" })).toBeInTheDocument();
   expect(screen.getByText(/with Dana/)).toHaveTextContent("Oct 20, 2026"); // an evening lesson, on the barn's day
 });
 
@@ -109,6 +110,63 @@ test("a lost answer on an edit says it can't confirm, reads the list and keeps t
   fireEvent.click(first().getByRole("button", { name: "Save" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2));
   expect(api.patch.mock.calls[0][1].request_id).toBe(api.patch.mock.calls[1][1].request_id);
+});
+
+test("an item someone else archives keeps an open edit, and says what changed", async () => {
+  await opened();
+  fireEvent.click(first().getByRole("button", { name: "Edit" }));
+  fireEvent.change(first().getByLabelText("Item"), { target: { value: "My wording" } });
+  serve({ ...practice, items: [{ ...practice.items[0], status: "archived", version: 2 }, practice.items[1]] });
+  fireEvent.change(screen.getAllByLabelText("Item")[0], { target: { value: "Another" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  expect(await screen.findByTestId("practice-moved-i1")).toHaveTextContent("Two-point");
+  expect(first().getByLabelText("Item")).toHaveValue("My wording");
+});
+
+test("an open reply survives its item being archived, and a report that leaves frees the item's actions", async () => {
+  await opened();
+  const row = () => within(screen.getByTestId("practice-report-rep1"));
+  fireEvent.click(row().getByRole("button", { name: "Reply" }));
+  fireEvent.change(row().getByLabelText("Reply"), { target: { value: "Keep me" } });
+  serve({ ...practice, items: [{ ...practice.items[0], status: "archived", version: 2 }, practice.items[1]] });
+  fireEvent.change(screen.getAllByLabelText("Item")[0], { target: { value: "Another" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  await waitFor(() => expect(rereads()).toBe(2));
+  await screen.findByText("Added. The family can see it.");
+  expect(row().getByLabelText("Reply")).toHaveValue("Keep me");
+  serve({ ...practice, self_reports: [] });
+  fireEvent.change(screen.getAllByLabelText("Item")[0], { target: { value: "Again" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  await waitFor(() => expect(screen.queryByTestId("practice-report-rep1")).toBeNull());
+  expect(await first().findByRole("button", { name: "Archive" })).toBeInTheDocument();
+});
+
+test("the person's own save behind a lost answer isn't blamed on someone else, and saving again closes the edit", async () => {
+  await opened();
+  fireEvent.click(first().getByRole("button", { name: "Edit" }));
+  fireEvent.change(first().getByLabelText("Item"), { target: { value: "New" } });
+  api.patch.mockRejectedValueOnce({ message: "Network Error" });
+  serve({ ...practice, items: [{ ...practice.items[0], text: "New", version: 2 }, practice.items[1]] });
+  fireEvent.click(first().getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(rereads()).toBe(2));
+  expect(screen.queryByTestId("practice-moved-i1")).toBeNull();
+  await waitFor(() => expect(first().getByRole("button", { name: "Save" })).toBeEnabled());
+  fireEvent.click(first().getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Saved. The family sees the new wording.")).toBeInTheDocument();
+  expect(api.patch.mock.calls[1][1]).toEqual(api.patch.mock.calls[0][1]); // the same request, so the server replays it
+});
+
+test("a definite refusal starts a fresh request id", async () => {
+  await opened();
+  const box = screen.getAllByLabelText("Item")[0];
+  fireEvent.change(box, { target: { value: "Heels down" } });
+  api.post.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Restricted." } } });
+  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  await screen.findByText("Restricted.");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Add to the list" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Add to the list" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[0][1].request_id).not.toBe(api.post.mock.calls[1][1].request_id);
 });
 
 test("editing an archived item doesn't claim the family sees it", async () => {

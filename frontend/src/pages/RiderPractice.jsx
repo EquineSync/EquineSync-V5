@@ -120,29 +120,29 @@ function List({ view, riderId, reload, requestConfig }) {
     <Card>
       <h2 className="font-display text-2xl text-equine-ivory">On the list</h2>
       {notice && <p role="status" className="mt-2 text-[13px]">{notice}</p>}
-      {active.length === 0 ? <p className="mt-2 text-[13px]">No practice items are on the list.</p> : <ul className="mt-2 space-y-4">
-        {active.map((item, i) => <li key={item.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`practice-item-${item.id}`}>
-          <Item item={item} reports={reportsFor(item)} busy={busy} change={change} reload={reload} setNotice={setNotice} requestConfig={requestConfig} zone={view.barn_timezone}>
+      {active.length === 0 && <p className="mt-2 text-[13px]">No practice items are on the list.</p>}
+      {/* One flat list for both groups: an item archived or restored by someone else keeps an open edit or reply. */}
+      <ul className="mt-2 space-y-4">{[
+        ...active.map((item, i) => <li key={item.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`practice-item-${item.id}`}>
+          <Item item={item} reports={reportsFor(item)} busy={busy} change={change} reload={reload} setNotice={setNotice} requestConfig={requestConfig}>
             <div className="flex flex-wrap gap-2 mt-2">
               <button type="button" className="btn-secondary" disabled={busy || i === 0} onClick={() => move(i, i - 1)}>Move up</button>
               <button type="button" className="btn-secondary" disabled={busy || i === active.length - 1} onClick={() => move(i, i + 1)}>Move down</button>
               <button type="button" className="btn-secondary" disabled={busy} onClick={() => change(item, { status: "archived" }, "Archived. The family no longer sees this item.")}>Archive</button>
             </div>
           </Item>
-        </li>)}
-      </ul>}
-    </Card>
-    {archived.length > 0 && <Card>
-      <h2 className="font-display text-2xl text-equine-ivory">Archived</h2>
-      <p className="mt-1 text-[12px] text-equine-inkMuted">The family doesn't see these items.</p>
-      <ul className="mt-2 space-y-4">
-        {archived.map((item) => <li key={item.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`practice-item-${item.id}`}>
+        </li>),
+        ...(archived.length > 0 ? [<li key="archived-heading">
+          <h2 className="font-display text-2xl text-equine-ivory">Archived</h2>
+          <p className="mt-1 text-[12px] text-equine-inkMuted">The family doesn't see these items.</p>
+        </li>] : []),
+        ...archived.map((item) => <li key={item.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`practice-item-${item.id}`}>
           <Item item={item} reports={reportsFor(item)} busy={busy} change={change} reload={reload} setNotice={setNotice} requestConfig={requestConfig}>
             <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => change(item, { status: "active" }, "Back on the list.")}>Restore</button>
           </Item>
-        </li>)}
-      </ul>
-    </Card>}
+        </li>),
+      ]}</ul>
+    </Card>
     {(view.observed_lessons || []).length > 0 && <Card>
       <h2 className="font-display text-2xl text-equine-ivory">Lessons recorded as completed</h2>
       <ul className="mt-2 text-[13px] list-disc pl-5">{view.observed_lessons.map((lesson) => <li key={lesson.id}>
@@ -159,7 +159,8 @@ function Item({ item, reports, busy, change, reload, setNotice, requestConfig, c
   const [text, setText] = useState(item.text);
   const [read, setRead] = useState(item.version); // the version this edit started from, whatever has loaded since
   const [replies, setReplies] = useState(0);
-  const moved = editing && item.version !== read;
+  // Its own save, landed behind a lost answer, isn't someone else's change: saving again replays it and closes the edit.
+  const moved = editing && item.version !== read && item.text !== text.trim();
   const open = () => { setText(item.text); setRead(item.version); setEditing(true); };
   const done = item.status === "active" ? "Saved. The family sees the new wording." : "Saved. This item is archived, so the family doesn't see it.";
   const save = async () => { if (await change(item, { text: text.trim(), version: read }, done)) setEditing(false); };
@@ -201,7 +202,10 @@ function Report({ report, reload, setNotice, requestConfig, onForm }) {
   const ids = useRequestIds();
   const answered = report.response;
   const moved = replying && (answered?.responded_at || null) !== read;
-  const toggle = (opened) => { setReplying(opened); onForm(opened); };
+  const form = useRef({ opened: false, onForm });
+  form.current.onForm = onForm;
+  useEffect(() => () => { if (form.current.opened) form.current.onForm(false); }, []); // a report that leaves with its form open
+  const toggle = (opened) => { form.current.opened = opened; setReplying(opened); onForm(opened); };
   const open = () => { setText(answered?.text || ""); setShared(false); setMessage(""); setRead(answered?.responded_at || null); toggle(true); };
   const send = async () => {
     setBusy(true);
@@ -215,6 +219,7 @@ function Report({ report, reload, setNotice, requestConfig, onForm }) {
       await reload();
     } catch (err) {
       const lost = lostAnswer(err);
+      if (!lost) ids.reset();
       setMessage(lost ? UNCONFIRMED : errorText(err, "This reply could not be saved."));
       if (lost || err?.response?.data?.detail?.code === "response_changed") await reload(); // the words stay in the box
     } finally {
@@ -258,6 +263,7 @@ function AddItem({ riderId, onSaved, requestConfig }) {
       await onSaved();
     } catch (err) {
       const lost = lostAnswer(err);
+      if (!lost) ids.reset();
       setMessage(lost ? UNCONFIRMED : errorText(err, "This item could not be added."));
       if (lost) await onSaved();
     } finally { setBusy(false); }
