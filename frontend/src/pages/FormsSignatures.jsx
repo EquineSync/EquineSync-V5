@@ -23,7 +23,9 @@ export default function FormsSignatures() {
   const [records, setRecords] = useState([]);
   const [documentTypes, setDocumentTypes] = useState({});
   const [templates, setTemplates] = useState([]);
+  // One way: a card holds unsaved agreement text, so nothing that opened here closes again.
   const [allTemplates, setAllTemplates] = useState(false);
+  const [allRequests, setAllRequests] = useState(false);
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -170,10 +172,8 @@ export default function FormsSignatures() {
                   <AgreementTextCard template={template} />
                 </div>
               ))}
-              {templates.length > 5 && (
-                <button type="button" className="underline min-h-11" onClick={() => setAllTemplates((value) => !value)}>
-                  {allTemplates ? "Show fewer" : `Show all ${templates.length}`}
-                </button>
+              {templates.length > 5 && !allTemplates && (
+                <button type="button" className="underline min-h-11" onClick={() => setAllTemplates(true)}>Show all {templates.length}</button>
               )}
             </div>
           )}
@@ -194,7 +194,7 @@ export default function FormsSignatures() {
             <div className="text-[13px] text-equine-inkMuted py-4">No document requests created yet.</div>
           ) : (
             <div className="space-y-3">
-              {requests.slice(0, 5).map((request) => (
+              {(allRequests ? requests : requests.slice(0, 5)).map((request) => (
                 <div key={request.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -207,6 +207,9 @@ export default function FormsSignatures() {
                   </div>
                 </div>
               ))}
+              {requests.length > 5 && !allRequests && (
+                <button type="button" className="underline min-h-11" onClick={() => setAllRequests(true)}>Show all {requests.length} requests</button>
+              )}
             </div>
           )}
         </Card>

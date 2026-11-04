@@ -126,6 +126,8 @@ def test_a_barn_manager_can_reach_the_documents_the_backend_lets_them_manage():
     assert 'item("/forms-signatures", "Documents", "documents")' in _section(src, "MANAGER_NAVIGATION")
     backend = (ROOT / "backend" / "routes" / "document_signatures.py").read_text(encoding="utf-8")
     assert 'DOCUMENT_MANAGER_ROLES = {"admin", "barn_manager"}' in backend
+    assert '<Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.communication)} />' in _read(FRONTEND / "App.js")
+    assert "communication: STAFF_ROLES" in _read(FRONTEND / "lib" / "permissions.js")
 
 
 def test_trainer_navigation_avoids_admin_only_routes():
