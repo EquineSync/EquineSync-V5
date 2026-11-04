@@ -67,6 +67,13 @@ test("every request can be reached too", async () => {
   expect(screen.getByText("Request 7")).toBeInTheDocument();
 });
 
+test("with nothing on screen to be out of date, a refused read says nothing about refreshing", async () => {
+  api.get.mockRejectedValue({ response: { status: 403 } });
+  await show();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("No document templates registered yet.")).toBeInTheDocument();
+});
+
 test("five templates or fewer need no button", async () => {
   wire(5);
   await show();

@@ -130,7 +130,7 @@ export default function FormsSignatures() {
         }
       />
 
-      {listsFailed && <p role="alert" className="mb-4 text-[13px]">These lists couldn't be refreshed, so they may be out of date. Your unsaved text is still here.</p>}
+      {listsFailed && (templates.length > 0 || requests.length > 0) && <p role="alert" className="mb-4 text-[13px]">These lists couldn't be refreshed, so they may be out of date.</p>}
       <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5">
         <div className="flex items-start gap-3">
           <FileSignature className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
