@@ -898,24 +898,26 @@ INACTIVE_ACCOUNTS = ("suspended", "closed", "deleted")
 
 async def _current_people(db, case: Dict[str, Any], horse: Dict[str, Any], roles_wanted: Set[str]) -> List[str]:
     """Everyone who holds one of these roles for this case now. A person with
-    several roles is listed once; relationships are re-read, not remembered."""
-    clauses: List[Dict[str, Any]] = []
-    if OWNER in roles_wanted and owner_ids(horse):
-        clauses.append({"id": {"$in": owner_ids(horse)}})
-    staff_roles = set()
+    several roles is listed once; relationships are re-read, not remembered.
+    Staff come from the barn's current members (core/barn_members), so someone
+    who works here by a second-barn membership is told, by the role held here."""
+    from core import barn_members
+    barn_id = case["barn_id"]
+    staff_roles: Set[str] = set()
     if MANAGEMENT in roles_wanted:
         staff_roles |= set(barn_scope.BARN_MANAGEMENT_ROLES)
     if CARE_STAFF in roles_wanted:
         staff_roles |= set(CARE_STAFF_ROLES)
     if TRAINER in roles_wanted:
         staff_roles.add("trainer")
-    if staff_roles:
-        clauses.append({"barn_id": case["barn_id"], "role": {"$in": sorted(staff_roles)}})
-    if not clauses:
+    held = await barn_members.members(db, barn_id, staff_roles) if staff_roles else {}
+    wanted = {*held, *(owner_ids(horse) if OWNER in roles_wanted else [])}
+    if not wanted:
         return []
-    rows = await db.users.find({"$or": clauses, "account_status": {"$nin": list(INACTIVE_ACCOUNTS)}},
+    rows = await db.users.find({"id": {"$in": sorted(wanted)}, "account_status": {"$nin": list(INACTIVE_ACCOUNTS)}},
                                {"_id": 0, "password_hash": 0}).to_list(None)
-    return sorted({p["id"] for p in rows if p.get("id") and roles_for(p, horse, case["barn_id"]) & roles_wanted})
+    here = [{**p, "barn_id": barn_id, "role": held[p["id"]]} if p.get("id") in held else p for p in rows]
+    return sorted({p["id"] for p in here if p.get("id") and roles_for(p, horse, barn_id) & roles_wanted})
 
 
 def owner_ids(horse: Dict[str, Any]) -> List[str]:

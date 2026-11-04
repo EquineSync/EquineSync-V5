@@ -477,6 +477,19 @@ def test_follow_up_cannot_be_added_to_a_cancelled_departure(monkeypatch):
 
 # ---- notices and corrections (FF-12 R008) ---------------------------------------
 
+def test_notices_reach_someone_who_works_here_by_a_second_barn_membership(monkeypatch):
+    async def check(as_user, db):
+        await db.users.insert_one({"id": "guest-mgr", "email": "guest-mgr@example.test", "full_name": "Guest", "role": "groom",
+                                   "barn_id": "barn-elsewhere", "email_verified": True, "account_status": "active",
+                                   "role_status": "active"})
+        await db.account_memberships.insert_one({"user_id": "guest-mgr", "barn_id": "barn-b", "account_type": "facility",
+                                                 "membership_status": "active", "role": "barn_manager", "role_status": "active"})
+        stay = await _open(as_user)
+        opened = await db.notifications.find({"event_id": stay["id"]}, {"_id": 0}).to_list(50)
+        assert "guest-mgr" in {n["user_id"] for n in opened}, "told by the role held here, not the home role"
+    _run(check, monkeypatch)
+
+
 def test_notices_go_once_per_person_to_current_relationships(monkeypatch):
     async def check(as_user, db):
         await db.horses.update_one({"id": "h-1"}, {"$set": {"secondary_owner_ids": ["bo"]}})  # bo: owner and management
