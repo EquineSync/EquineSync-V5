@@ -523,8 +523,9 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
 
     def emit_unknown(start, end, *id_sets, open_=False, unplaced=False, seen=None):
         known = [ids for ids in id_sets if ids is not None]
-        if known:
-            emit("unknown", start, end, sorted(set().union(*known)), open_, unplaced, seen)
+        horses = sorted(set().union(*known)) if known else []
+        if horses:
+            emit("unknown", start, end, horses, open_, unplaced, seen)
         if len(known) < len(id_sets):
             emit("unknown", start, end, None, open_, unplaced, seen)   # some of the horses are not known
 
@@ -550,7 +551,7 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
                 # Back out after a hold: still one stretch, its interval unknown.
                 opened["latest"] = at
                 opened["later_ids"].append(ids)
-                opened["seen"] = at or opened["seen"]
+                opened["seen"] = at   # unreadable means the last word can't be dated, not that an older one stands
         elif to == _COMPLETE:
             if opened is None:
                 emit_unknown(None, at, ids)   # brought in, with no recorded turnout before it
@@ -574,7 +575,7 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
             opened = None
         elif opened is not None:
             opened["broken"] = True   # a weather hold or replanning: whether they came in is not recorded
-            opened["seen"] = at or opened["seen"]
+            opened["seen"] = at
     if opened is not None:
         current = record.get("data") or {}
         every = (opened["ids"], *opened["later_ids"])
@@ -593,14 +594,21 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
             out_ids = None if any(ids is None for ids in every) else sorted(set().union(*every))
             now_ids = _turnout_ids(record.get("horse_ids"))
             if out_ids is None or now_ids is None:
-                emit_unknown(opened["latest"], None, *every, now_ids, open_=True, seen=opened["seen"])
+                # A running block names its horses as of now, and adding one writes no move: no older record settles that.
+                if now_ids:
+                    emit("unknown", opened["latest"], None, now_ids, True)
+                others = [None if ids is None else sorted(set(ids) - set(now_ids or [])) for ids in every]
+                emit_unknown(opened["latest"], None, *others, open_=True, seen=opened["seen"])
             else:
                 both = sorted(set(out_ids) & set(now_ids))
                 if both:
                     emit("ongoing", opened["latest"], None, both)
-                changed = sorted(set(out_ids) ^ set(now_ids))
-                if changed:
-                    emit("unknown", opened["latest"], None, changed, True, seen=opened["seen"])
+                joined = sorted(set(now_ids) - set(out_ids))
+                if joined:
+                    emit("unknown", opened["latest"], None, joined, True)   # named as of now, as above
+                gone = sorted(set(out_ids) - set(now_ids))
+                if gone:
+                    emit("unknown", opened["latest"], None, gone, True, seen=opened["seen"])
     return out
 
 

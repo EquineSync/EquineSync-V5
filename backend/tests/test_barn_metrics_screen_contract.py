@@ -268,6 +268,52 @@ def test_going_back_out_counts_as_the_last_word_on_a_horse(on_mongo):
     on_mongo(scenario)
 
 
+@pytest.mark.parametrize("name,moved,on_block", [
+    ("joined_a_running_block", ["h1"], ["h1", "h2"]),
+    ("moves_name_no_horse", None, ["h2"]),
+], ids=["joined_a_running_block", "moves_name_no_horse"])
+def test_a_running_block_naming_a_horse_outranks_an_older_clean_record(on_mongo, name, moved, on_block):
+    """Adding a horse to a running block writes no move, so the block's own list is the latest word."""
+    async def scenario(db, api, acting):
+        await db.pasture_schedules.delete_many({})
+        await db.pasture_schedules.insert_many([
+            {"id": "c", "barn_id": BARN, "horse_ids": on_block, "data": {"status": "active"},
+             "move_history": [move("planned", "active", ago(hours=10), moved)]},
+            {"id": "d", "barn_id": BARN, "data": {"status": "complete"}, "horse_ids": ["h2"],
+             "move_history": [move("planned", "active", ago(hours=8), ["h2"]), move("active", "complete", ago(hours=7), ["h2"])]}])
+        assert (await api.get(f"/api/analytics/metrics/{TURNOUT}")).json()["unresolved_now"].get("h2") == 1
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("name,moves,horse", [
+    ("back_out_unreadable", [move("planned", "active", ago(hours=10), ["h1"]), move("active", "weather_hold", ago(hours=9), ["h1"]),
+                             move("weather_hold", "active", "not a time", ["h1"]), move("active", "weather_hold", "also not", ["h1"])], "h1"),
+    ("hold_unreadable", [move("planned", "active", ago(hours=10), ["h1"]), move("active", "weather_hold", "not a time", ["h1"])], "h1"),
+], ids=["back_out_unreadable", "hold_unreadable"])
+def test_a_last_word_that_cant_be_read_settles_nothing(on_mongo, name, moves, horse):
+    async def scenario(db, api, acting):
+        await db.pasture_schedules.delete_many({})
+        await db.pasture_schedules.insert_many([
+            {"id": "c", "barn_id": BARN, "horse_ids": [horse], "data": {"status": "weather_hold"}, "move_history": moves},
+            {"id": "d", "barn_id": BARN, "data": {"status": "complete"}, "horse_ids": [horse],
+             "move_history": [move("planned", "active", ago(hours=8), [horse]), move("active", "complete", ago(hours=7), [horse])]}])
+        assert (await api.get(f"/api/analytics/metrics/{TURNOUT}")).json()["unresolved_now"] == {horse: 1}
+    on_mongo(scenario)
+
+
+def test_going_back_out_at_an_unreadable_time_settles_nothing(on_mongo):
+    async def scenario(db, api, acting):
+        await db.pasture_schedules.delete_many({})
+        await db.pasture_schedules.insert_many([
+            {"id": "c", "barn_id": BARN, "horse_ids": ["h1"], "data": {"status": "complete"},
+             "move_history": [move("planned", "active", ago(hours=10), ["h1", "h2"]), move("active", "weather_hold", ago(hours=9), ["h1", "h2"]),
+                              move("weather_hold", "active", "not a time", ["h1", "h2"]), move("active", "complete", ago(hours=2), ["h1"])]},
+            {"id": "d", "barn_id": BARN, "data": {"status": "complete"}, "horse_ids": ["h2"],
+             "move_history": [move("planned", "active", ago(hours=8), ["h2"]), move("active", "complete", ago(hours=7), ["h2"])]}])
+        assert (await api.get(f"/api/analytics/metrics/{TURNOUT}")).json()["unresolved_now"] == {"h2": 1}
+    on_mongo(scenario)
+
+
 def test_a_clean_record_after_the_hold_does_settle_it(on_mongo):
     async def scenario(db, api, acting):
         await db.pasture_schedules.delete_many({})
