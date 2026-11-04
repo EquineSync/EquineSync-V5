@@ -107,6 +107,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Delivers in-app lesson notices still owed (a write that failed, or a safeguarding read that could not be "
             "made), oldest first in a bounded batch, with their fixed ids; no-op unless TRAINING_FEATURES names "
             "lesson_notices.", "Training owner", (DATA_WRITE,), "every 15 minutes after a 7 min warm-up"),
+    JobSpec("horse_merge_sweep", "_horse_merge_sweep_loop", "DISABLE_HORSE_MERGE_SWEEP", True,
+            "Finishes moving a merged horse's records once its claim has run out, so a move completes with nobody "
+            "watching (founder C81); no-op unless HLC_FEATURES names merge_moves_records.",
+            "Care domain owner", (DATA_WRITE, OUTBOUND_MESSAGE), "every minute"),
     JobSpec("facility_authority_notice", "_c73_owner_notice_loop", "DISABLE_C73_OWNER_NOTICE", True,
             "Tells each horse's owner side once that the barn holds standing care authority over turnout time "
             "until they choose (C73); no-op unless FACILITY_FEATURES names turnout_plans and trainer_authority.",

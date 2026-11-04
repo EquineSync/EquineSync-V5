@@ -634,6 +634,23 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_package_credit_expiry_loop())
 
+        # Founder C81: a merge's record move finishes with nobody watching; a no-op unless HLC_FEATURES names it.
+        async def _horse_merge_sweep_loop():
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    from core import horse_merge_preview, horse_merge_run
+                    if horse_merge_preview.enabled():
+                        merge_counts = await horse_merge_run.sweep(db)
+                        if merge_counts["failed"]:  # a run or a notice that raised; the rest went on
+                            runtime_state.mark_job_failure("horse_merge_sweep")
+                except Exception:
+                    logger.exception("Horse merge sweep failed")
+                    runtime_state.mark_job_failure("horse_merge_sweep")
+
+        if os.environ.get("DISABLE_HORSE_MERGE_SWEEP", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_horse_merge_sweep_loop())
+
         # FF-15-R010 slice 5b (lead D6): lesson notices still owed are retried, oldest first in a bounded batch,
         # with their fixed ids; a no-op unless TRAINING_FEATURES names lesson_notices.
         async def _lesson_notice_retry_loop():
