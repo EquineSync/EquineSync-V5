@@ -486,7 +486,9 @@ def test_notices_reach_someone_who_works_here_by_a_second_barn_membership(monkey
                                                  "membership_status": "active", "role": "barn_manager", "role_status": "active"})
         stay = await _open(as_user)
         opened = await db.notifications.find({"event_id": stay["id"]}, {"_id": 0}).to_list(50)
-        assert "guest-mgr" in {n["user_id"] for n in opened}, "told by the role held here, not the home role"
+        guest = [n for n in opened if n["user_id"] == "guest-mgr"]
+        assert guest, "told by the role held here, not the home role"
+        assert guest[0]["barn_id"] == "barn-b"   # the notice says which barn it is about
     _run(check, monkeypatch)
 
 
