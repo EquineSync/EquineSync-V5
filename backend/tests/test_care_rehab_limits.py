@@ -400,6 +400,17 @@ def test_limits_stored_without_an_author_are_not_trusted(client, db, on):
     assert r.json()["completion"]["limits_check"]["over"] == []   # a malformed stored value checks nothing, raises nothing
 
 
+def test_a_listed_owner_on_the_removed_list_is_told_of_a_step_over_its_limits(client, db, on):
+    db.horses.update_one({"id": "h_rest"}, {"$set": {"secondary_owner_ids": ["mgr_gone"]}})
+    start_order(client)
+    rehab_task(db, "rl_over", own={"minutes": 10, "surface": "arena"})
+    r = complete(client, "rl_over", observed={"minutes": 25, "surface": "Field", "notes": "Fresh"}, version=1)
+    assert r.status_code == 200, r.text
+    flag = db.care_rehab_flags.find_one({"task_id": "rl_over"}, {"_id": 0})
+    told = {n["user_id"] for n in db.notifications.find({"category": limits.NOTICE_CATEGORY, "event_id": flag["id"]})}
+    assert told == {"mgr_rl", "admin_rl", "mgr_gone"}
+
+
 def test_a_removed_custodian_reading_tasks_never_sees_the_horses_restrictions(client, db, on):
     start_order(client)
     rehab_task(db, "rl_fence", own={"minutes": 10})
