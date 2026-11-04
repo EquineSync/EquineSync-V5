@@ -24,7 +24,8 @@ runs.
 The owner side is the horse's owner, a person on its owner record, or a minor owner's verified guardian
 (care_item_instructions.speaks_for_horse); only they grant or revoke, and a minor's own account never does. These
 are owner horse grants under the founder's decision of 25 Oct 2026: a grant ends for good when its granter's account
-ends, and keeps running through a suspension.
+ends, and a suspended owner's keeps running. A suspended guardian no longer speaks for the horse, so theirs stops
+counting until they are reinstated, and the row stays as it was.
 """
 from __future__ import annotations
 
@@ -98,13 +99,13 @@ def _ended_fields() -> Dict[str, Any]:
 
 async def _standing(db, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """``rows`` without those whose granter's account has ended (deleted, disabled or no record). Each of those ends
-    here, on the row and on the dict passed in, so the account returning brings nothing back. A suspended granter's
-    stand: a billing hold doesn't stop the trainer."""
+    here, on the row and on the dict passed in, so the account returning brings nothing back. A suspension ends
+    nothing here."""
     if not rows:
         return []
     from core.account_memberships import MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user
     ids = sorted({r["granted_by_user_id"] for r in rows if r.get("granted_by_user_id")})
-    granters = {u["id"]: u for u in await db.users.find({"id": {"$in": ids}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(ids) or 1)}
+    granters = {u["id"]: u for u in await db.users.find({"id": {"$in": ids}}, PRINCIPAL_STATUS_PROJECTION).to_list(None)}
     out = []
     for row in rows:
         granter = granters.get(row.get("granted_by_user_id"))
