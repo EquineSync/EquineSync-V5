@@ -435,11 +435,13 @@ async def list_expiring_for_barn(db, barn_id: str, *, days: int = 60, now: Optio
                                  fenced_horse_ids: Iterable[str] = ()) -> List[Dict[str, Any]]:
     now = now or datetime.now(timezone.utc)
     horizon = (now + timedelta(days=days)).isoformat()
-    query: Dict[str, Any] = {"barn_id": barn_id, "status": STATUS_UPLOADED, "archived_at": {"$exists": False},
+    # The barn's horses now: a document keeps the barn it was uploaded in when its horse moves. FD-27: never a horse
+    # whose owner removed the reader.
+    fenced = set(fenced_horse_ids)
+    horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1}).to_list(5000)
+    query: Dict[str, Any] = {"horse_id": {"$in": [h["id"] for h in horses if h.get("id") and h["id"] not in fenced]},
+                             "status": STATUS_UPLOADED, "archived_at": {"$exists": False},
                              "expires_at": {"$ne": None, "$lte": horizon}}
-    fenced = list(fenced_horse_ids)   # FD-27: never a horse whose owner removed the reader
-    if fenced:
-        query["horse_id"] = {"$nin": fenced}
     rows = await _coll(db).find(query, {"_id": 0}).sort("expires_at", 1).to_list(500)
     return [safe_document(r) for r in rows]
 

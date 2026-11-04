@@ -32,6 +32,7 @@ def _key(barn_id: str, trainer_user_id: str, rider_id: str) -> str:
 def _current(row: Optional[Dict[str, Any]]) -> bool:
     """A record still in use (routes/operations.py ``_current_participant_record``'s rule)."""
     return bool(row and not row.get("deleted_at") and not row.get("archived_at")
+                and row.get("lifecycle_state") != "merged"   # FF-06-R005: a merged profile is not offered
                 and str(row.get("status") or "").lower() not in {"deleted", "archived", "inactive"})
 
 

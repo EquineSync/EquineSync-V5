@@ -11,6 +11,7 @@ from typing import Any, Dict, Iterable, List
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from core.horse_scope import NOT_MERGED
 from core.tenancy import barn_filter
 
 
@@ -68,7 +69,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             + [(row.get("data") or {}).get("horse_id") for row in plans]
         )
         assigned_horses = await db.horses.find(
-            barn_filter(user, {"$or": [{"trainer_id": user.get("id")}, {"trainer_user_id": user.get("id")}, {"id": {"$in": horse_ids}}]}),
+            barn_filter(user, {"$or": [{"trainer_id": user.get("id")}, {"trainer_user_id": user.get("id")}, {"id": {"$in": horse_ids}}], **NOT_MERGED}),
             {"_id": 0, "id": 1, "name": 1, "status": 1, "discipline": 1, "training_goals": 1},
         ).sort("name", 1).to_list(100)
 

@@ -98,7 +98,7 @@ async def _told(fenced, db_name, horse, barn_id):
         mongo.close()
 
 
-def test_the_editor_notices_use_the_same_list_and_an_owner_on_it_stays(client, fenced):
+def test_an_owner_on_the_removed_list_stays_told(client, fenced):
     import asyncio
     db, hid = fenced["db"], fenced["hid"]
     horse = db.horses.find_one({"id": hid}, {"_id": 0})
@@ -106,9 +106,6 @@ def test_the_editor_notices_use_the_same_list_and_an_owner_on_it_stays(client, f
     # An owner of the horse who is also a manager is not fenced from their own horse's notices.
     told = asyncio.run(_told(fenced, db.name, {**horse, "secondary_owner_ids": [fenced["removed_id"]]}, fenced["bid"]))
     assert fenced["removed_id"] in told
-    from pathlib import Path as _Path
-    effects = (_Path(__file__).resolve().parents[1] / "core" / "document_editor_effects.py").read_text()
-    assert effects.count("docs.managers_told(") == 2 and "docs.manager_user_ids(" not in effects
 
 
 def test_a_link_shared_before_the_removal_stops_working(client, fenced):
@@ -128,3 +125,48 @@ def test_a_moved_horses_notices_go_to_the_barn_it_is_in_now(client, fenced):
                        json={"reason": "Private reason from the owner"}).status_code == 200
     told = {n["user_id"] for n in db.notifications.find({"event_type": "document.revoked"})}
     assert told == {"mgr_new_barn"}   # never the old barn's managers, who no longer look after this horse
+
+
+def test_the_expiring_list_follows_the_horse_when_it_moves(client, fenced):
+    db, hid, doc = fenced["db"], fenced["hid"], fenced["doc"]
+    new = _signup(client)
+    _place(db, new["user"]["id"], "barn_after_move", "barn_manager")
+    db.barns.insert_one({"id": "barn_after_move", "name": "After", "status": "active"})
+    db.horses.update_one({"id": hid}, {"$set": {"barn_id": "barn_after_move", "removed_custodian_user_ids": None}})
+    assert client.get("/api/documents/expiring", headers=fenced["kept"]).json()["documents"] == []   # the barn it left
+    listed = client.get("/api/documents/expiring", headers={"Authorization": f"Bearer {new['token']}"}).json()["documents"]
+    assert [d["id"] for d in listed] == [doc["id"]]
+
+
+def test_the_editor_notices_never_reach_a_removed_manager(monkeypatch):
+    from unittest.mock import AsyncMock
+    from routes import horse_documents as routes
+    from test_private_attachments_custody import scenario, setup_file
+
+    async def go(c, db, actor):
+        actor["role"] = "horse_owner"
+        await db.horses.insert_one({"id": "horse", "barn_id": "barn", "owner_id": "author", "name": "Valencia",
+                                    "removed_custodian_user_ids": ["mgr_gone"]})
+        await db.users.insert_many([dict(actor), {"id": "mgr_kept", "barn_id": "barn", "role": "barn_manager"},
+                                    {"id": "mgr_gone", "barn_id": "barn", "role": "barn_manager"}])
+        await db.horse_document_requests.insert_one({"id": "req", "horse_id": "horse", "barn_id": "barn", "kind": "cvi",
+                                                     "status": "open"})
+        c._transport.app.include_router(routes.build_router(db=db, get_current_user=lambda: actor), prefix="/api")
+        monkeypatch.setattr(routes.audit, "record", AsyncMock())
+        context = {"subject_id": "horse", "source_version": "everyday-editor:v1"}
+        opened, attachment, *_ = await setup_file(c, "document_editor_upload", "horse", source="everyday-editor:v1")
+        done = await c.post("/api/editor-commands/document_editor_upload/attach", json={
+            "request_id": "fence-attach", "base_version": "new", "context": context,
+            "data": {"kind": "cvi", "private_draft_id": opened["draft_id"], "private_attachment_id": attachment}})
+        assert done.status_code == 200, done.text
+        document_id = done.json()["result"]["id"]
+        revoked = await c.post("/api/editor-commands/document_editor_reason/revoke", json={
+            "request_id": "fence-revoke", "base_version": "new", "context": context,
+            "data": {"document_id": document_id, "reason": "Private reason from the owner"}})
+        assert revoked.status_code == 200, revoked.text
+        told = {}
+        async for n in db.notifications.find({}):
+            told.setdefault(n["event_type"], set()).add(n["user_id"])
+        assert told["document.request_fulfilled"] == {"mgr_kept"}
+        assert told["document.revoked"] == {"mgr_kept"}
+    scenario(go)
