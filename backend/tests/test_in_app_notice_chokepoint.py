@@ -310,7 +310,9 @@ def test_a_rerouted_or_held_notice_leaves_one_ids_free_audit_row(world):
     rows = [(r["action"], r["metadata"]) for r in world.audit_log.rows]
     assert rows == [("minor_communication.in_app_notice_routed", {"event_type": "lesson.moved", "outcome": o, "guardian_copies": n})
                     for o, n in (("guardian_copied", 1), ("guardian_only", 2), ("held_no_guardian", 0))]
-    assert not any(u in str(world.audit_log.rows) for u in ("teen", "kid", "alone", "mom", "dad"))
+    # Not the row's own random id: "dad" is hex.
+    text = str([{k: v for k, v in r.items() if k != "id"} for r in world.audit_log.rows])
+    assert not any(u in text for u in ("teen", "kid", "alone", "mom", "dad"))
 
 
 
