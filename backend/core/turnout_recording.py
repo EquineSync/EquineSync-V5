@@ -298,7 +298,7 @@ async def submit_member_report(db, task, body, member, scope, request=None, perf
     entry['ts'] = report['created_at']
     async def apply(session):
         current = await db.tasks.find_one({'id': task['id'], 'barn_id': barn}, {'_id': 0}, session=session)
-        current_scope = await ch.resolve_member_scope(_ReadSessionDB(db, session), barn, member)
+        current_scope = await ch.resolve_member_scope(_ReadSessionDB(db, session), barn, member, writing=True)
         if not ch.is_member_role(member) or member.get('disabled') or not current or not ch.scope_is_active(current_scope) or not ch.task_in_scope(current_scope, current) or not ch.is_community_help_eligible(current): raise HTTPException(403, 'This routine care report is no longer available')
         current_reviewers = await ch.report_reviewer_ids(_ReadSessionDB(db, session), barn, current)
         if set(current_reviewers) != set(reviewers): raise HTTPException(409, 'The review recipients changed before this report was saved')

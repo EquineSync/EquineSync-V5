@@ -288,7 +288,15 @@ async def validate_registered(db, name, action, parsed, user, context):
         from core import community_help_v2
         if community_help_v2.enabled(): await community_help_v2.check_review(db, resolve_barn_id(user), user, action, record)
     if name == 'community_task' and action == 'report':
-        from core import community_help_v2
+        from core import community_help as ch, community_help_v2
+        barn = resolve_barn_id(user)
+        task = await db.tasks.find_one({'id': context.get('subject_id'), 'barn_id': barn}, {'_id': 0})
+        # The report's own write gate, before the claim: a minor owner may read this task and not report it (C103).
+        if not task or not ch.task_in_scope(await ch.resolve_member_scope(db, barn, user, writing=True), task):
+            raise HTTPException(403, "This one isn't yours to report. Ask your guardian or the barn.")
         if community_help_v2.enabled():
-            task = await db.tasks.find_one({'id': context.get('subject_id'), 'barn_id': resolve_barn_id(user)}, {'_id': 0, 'created_at': 1})
-            await community_help_v2.check_report_input(db, resolve_barn_id(user), user, task, data)
+            await community_help_v2.check_report_input(db, barn, user, task, data)
+    if name == 'community_alert' and action == 'alert':
+        from core import community_help as ch
+        if not ch.horse_in_scope(await ch.resolve_alert_scope(db, resolve_barn_id(user), user, writing=True), data.get('horse_id')):
+            raise HTTPException(403, "This one isn't yours to report. Ask your guardian or the barn.")

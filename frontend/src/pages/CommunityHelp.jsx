@@ -353,7 +353,8 @@ const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
             ) : (
               <div className="space-y-3">
                 {board.tasks.map((task) => (
-                  <TaskRow key={task.id} task={task} horseName={horseName} onChange={onChange} askWhen={Boolean(caps.v2 || caps.unknown)} />
+                  <TaskRow key={task.id} task={task} horseName={horseName} onChange={onChange} askWhen={Boolean(caps.v2 || caps.unknown)}
+                    canReport={board.report_task_ids?.includes(task.id) ?? true} />
                 ))}
               </div>
             )}
@@ -384,13 +385,13 @@ const localNow = () => {
   return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
 
-const TaskRow = ({ task, horseName, onChange, askWhen = false }) => {
+const TaskRow = ({ task, horseName, onChange, askWhen = false, canReport = true }) => {
   const [notes, setNotes] = useState("");
   // FF-23-R004: when the member actually did the work (their local time).
   // It starts empty so a page left open never records its load time.
   const [doneAt, setDoneAt] = useState("");
   const [busy, setBusy] = useState(false);
-  const editor = useCareEditor({ name: "community_task", subjectId: task.id, form: { notes },
+  const editor = useCareEditor({ name: "community_task", subjectId: task.id, form: { notes }, enabled: canReport,
     setForm: saved => setNotes(saved.notes || ""), onSuccess: () => onChange(), label: "Community task report" });
   const pending = task.community_review_state === "pending";
   // FF-23-R010: the same report sent again after a lost answer keeps its id,
@@ -441,6 +442,10 @@ const TaskRow = ({ task, horseName, onChange, askWhen = false }) => {
       {pending ? (
         <div className="text-[12.5px] text-equine-inkMuted mt-3">
           Your report is waiting for a trainer or barn manager. It is not on the official record until they approve it.
+        </div>
+      ) : !canReport ? (
+        <div className="text-[12.5px] text-equine-inkMuted mt-3" data-testid={`community-help-not-yours-${task.id}`}>
+          Your guardian or the barn reports this one.
         </div>
       ) : (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">

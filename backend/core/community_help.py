@@ -297,7 +297,7 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any], *, writing: b
     rider_ids.update(r.get("id") for r in riders if r.get("id"))
     if _role(user) == "parent":
         links = await db.guardian_links.find(
-            {"barn_id": barn_id, "guardian_user_id": user_id}, {"_id": 0, "student_profile_id": 1},
+            {"barn_id": barn_id, "guardian_user_id": user_id, "status": "active"}, {"_id": 0, "student_profile_id": 1},
         ).to_list(100)
         student_ids = [link.get("student_profile_id") for link in links if link.get("student_profile_id")]
         if student_ids:
@@ -309,6 +309,7 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any], *, writing: b
                     if s.get(key):
                         rider_ids.add(s[key])
     from core.care_item_instructions import guardian_horse_ids
+    from core.horse_scope import fenced_horse_ids
     from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of, may_write_as_owner, owner_clause
     horses = await db.horses.find(
         {"barn_id": barn_id, "$or": [*owner_clause(user_id)["$or"], {"rider_id": {"$in": sorted(rider_ids)}}]},
@@ -319,6 +320,7 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any], *, writing: b
         if owned or horse.get("rider_id") in rider_ids:
             ids.add(horse.get("id"))
     ids.update(await guardian_horse_ids(db, user, barn_id, known_only=True))   # the link decides, not the role (C104)
+    ids.difference_update(await fenced_horse_ids(db, user, barn_id))           # FD-27: a guardian isn't an owner, so it reaches them
     ids.discard(None)
     return ids
 

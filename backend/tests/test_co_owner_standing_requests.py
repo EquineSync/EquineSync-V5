@@ -190,6 +190,20 @@ def test_community_help_covers_a_verified_guardian_whatever_their_role(db, role)
     db.horses.insert_one(horse("h_ward", "owner_id", "teen"))
     db.users.update_one({"id": "mum"}, {"$set": {"role": role}})
     assert member_horses("mum", role, writing=True) == {"h_ward"}
+    assert member_horses("mum", role) == {"h_ward"}                 # the board reads what they may report on
+
+
+def test_community_help_covers_no_guardian_the_owner_removed(db):
+    # FD-27: a guardian isn't an owner, so the list reaches them, here as it does on the ledger.
+    db.horses.insert_one(horse("h_ward", "owner_id", "teen", removed_custodian_user_ids=["mum"]))
+    assert member_horses("mum", "parent", writing=True) == set() and member_horses("mum", "parent") == set()
+
+
+def test_community_help_gives_a_revoked_guardian_link_nothing(db):
+    db.horses.insert_one(horse("h_ridden", "owner_id", "first", rider_id="teen"))
+    assert member_horses("mum", "parent") == {"h_ridden"}
+    db.guardian_links.update_one({"id": "gl_csr"}, {"$set": {"status": "revoked"}})
+    assert member_horses("mum", "parent") == set()
 
 
 def test_community_help_covers_no_guardian_of_someone_of_unknown_age(db):
@@ -197,4 +211,55 @@ def test_community_help_covers_no_guardian_of_someone_of_unknown_age(db):
     db.users.update_one({"id": "teen"}, {"$unset": {"minor_status": ""}})
     db.student_profiles.update_one({"id": "sp_csr"}, {"$set": {"minor_status": "unknown"}})
     assert member_horses("mum", "parent", writing=True) == set()
+
+
+# Real editor commands: the browser reaches a report and an alert this way, and a refusal must not leave a pending receipt.
+
+def community_world(db):
+    db.horses.insert_one(horse("h_own", "owner_id", "teen"))
+    db.lessons.insert_one({"id": "l_own", "barn_id": BARN, "trainer_id": "coach", "horse_id": "h_own", "rider_id": "someone"})
+    db.community_help_settings.insert_one({"id": "st", "barn_id": BARN, "scope": "trainer", "trainer_user_id": "coach", "enabled": True})
+    db.community_help_members.insert_one({"id": "mb", "barn_id": BARN, "user_id": "teen", "opted_in": True})
+    db.tasks.insert_one({"id": "t_own", "barn_id": BARN, "title": "Feed", "category": "feed", "status": "scheduled",
+                         "linked_horse_ids": ["h_own"], "scheduled_at": datetime.now(timezone.utc).isoformat()})
+
+
+@pytest.mark.parametrize("adapter,action,subject,data", [
+    ("care_editor_community_task", "report", "t_own", {"client_report_id": "report-000001", "outcome": "done"}),
+    ("care_editor_community_alert", "alert", BARN, {"horse_id": "h_own", "kind": "injury", "message": "She is lame"}),
+])
+def test_a_minor_owners_refused_command_is_refused_before_its_receipt(client, db, adapter, action, subject, data):
+    community_world(db)
+    prefix = "/api/community-help"
+    source = client.get(f"{prefix}/editor-sources/{adapter}", params={"subject_id": subject}, headers=h("teen"))
+    assert source.status_code == 200, source.text                    # the read stands: only the write is refused
+    r = client.post(f"{prefix}/editor-commands/{adapter}/{action}", headers=h("teen"), json={
+        "request_id": f"minor-{action}-1", "base_version": source.json()["source_version"], "data": data,
+        "context": {"subject_id": subject, "record_id": None, "source_version": "everyday-editor:v1"}})
+    assert r.status_code == 403, r.text
+    receipt = client.get(f"{prefix}/editor-commands/{adapter}/{action}/minor-{action}-1", headers=h("teen"))
+    assert receipt.status_code == 404 or receipt.json().get("state") != "pending", receipt.text
+    assert db.community_help_reports.count_documents({}) == 0 and db.community_help_alerts.count_documents({}) == 0
+
+
+def test_a_minor_owners_report_isnt_approved_on_their_ownership_alone(db):
+    # They may have filed it while they rode a horse on this roster; once they don't, owning one doesn't carry it (C103).
+    import asyncio
+    import os
+
+    import motor.motor_asyncio
+
+    from core import community_help_v2 as v2
+
+    community_world(db)
+
+    async def go():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await v2.reporter_still_eligible(client[os.environ["DB_NAME"]], BARN, {"reported_by_user_id": "teen", "task_id": "t_own"})
+        finally:
+            client.close()
+    assert asyncio.run(go()) == "The member who reported this has left community help."
+    db.horses.update_one({"id": "h_own"}, {"$set": {"rider_id": "teen"}})
+    assert asyncio.run(go()) is None
 

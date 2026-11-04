@@ -1084,7 +1084,9 @@ def test_a_minor_owner_reads_the_board_and_does_not_report_alone():
     db.seed("lessons", [{"id": "lesson-4", "barn_id": BARN, "trainer_id": "trainer-1", "horse_id": "horse-4", "rider_id": "rider-9"}])
     assert _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 200
     assert _opt_in(db, teen)["scope"]["mode"] == "trainer"
-    assert _client(teen, db).get("/api/community-help/board").status_code == 200
+    board = _client(teen, db).get("/api/community-help/board").json()
+    assert "task-ivy" in [t["id"] for t in board["tasks"]]                         # the read stands
+    assert board["report_task_ids"] == [] and board["can_alert"] is False and board["alertable_horses"] == []
     assert _report(db, teen, "task-ivy").status_code == 403
     assert _client(teen, db).post("/api/community-help/alerts", json={"horse_id": "horse-4", "kind": "injury", "message": "She is lame"}).status_code == 403
 
@@ -1098,4 +1100,6 @@ def test_a_minor_who_rides_the_horse_still_reports():
     db.seed("lessons", [{"id": "lesson-4", "barn_id": BARN, "trainer_id": "trainer-1", "horse_id": "horse-4", "rider_id": "rider-9"}])
     assert _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 200
     assert _opt_in(db, teen)["scope"]["mode"] == "trainer"
+    board = _client(teen, db).get("/api/community-help/board").json()
+    assert "task-ivy" in board["report_task_ids"] and board["can_alert"] is True
     assert _report(db, teen, "task-ivy").status_code in (200, 201)

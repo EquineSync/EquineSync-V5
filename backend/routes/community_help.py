@@ -432,12 +432,14 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         scope_horses = []
         # B31 (founder, 27 Oct): alerts need only opting in, so they are offered from the scope
         # before admission narrows it; tasks above still need admission.
-        alert_scope = await ch.resolve_alert_scope(db, barn_id, user)
+        alert_scope = await ch.resolve_alert_scope(db, barn_id, user, writing=True)
         if ch.scope_is_active(alert_scope):
             q: Dict[str, Any] = {"barn_id": barn_id, **NOT_MERGED}
             if alert_scope.get("horse_ids") is not None:
                 q["id"] = {"$in": list(alert_scope["horse_ids"])}
             scope_horses = await db.horses.find(q, {"_id": 0, "id": 1, "name": 1}).sort("name", 1).to_list(500)
+        # Founder C103: a minor owner reads a task on their own horse without being the one to report it.
+        report_scope = await ch.resolve_member_scope(db, barn_id, user, writing=True)
         my_reports = await db[ch.REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "reported_by_user_id": user["id"]}, {"_id": 0},
         ).sort("created_at", -1).to_list(50)
@@ -448,6 +450,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             "scope": {"mode": scope["mode"], "covered_by": scope.get("covered_by"),
                       "horse_ids": scope.get("horse_ids"), "opted_in": scope.get("opted_in")},
             "tasks": tasks,
+            "report_task_ids": [t["id"] for t in tasks if ch.task_in_scope(report_scope, t)],
             "horses": {h["id"]: h.get("name") for h in horses},
             "alertable_horses": [{"id": h["id"], "name": h.get("name")} for h in scope_horses],
             "can_alert": ch.scope_is_active(alert_scope),
