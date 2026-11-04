@@ -92,7 +92,8 @@ def require_reviewer(user: Mapping[str, Any]) -> None:
 
 def list_flags(user: Mapping[str, Any], viewer: str) -> Dict[str, Any]:
     """What the document list says about review, on: uploads need their dates, and whether this viewer may accept.
-    The screens render this and hold no rule of their own, so who reviews changes here and nowhere else."""
+    The screens render this and hold no rule of their own. A role with no health:read also needs a way through the
+    shared reader (horse_documents.resolve_horse_for_reader) to open the document it would review."""
     if not enabled():
         return {}
     from core import horse_documents as docs
@@ -158,11 +159,16 @@ async def accept(db, user, horse, viewer, body, request_id) -> Dict[str, Any]:
     key = effects.effect_id(user, "accept", request_id)
     review = {"state": ACCEPTED, "reviewed_by_user_id": user.get("id"), "reviewed_by_name": user.get("full_name"),
               "reviewed_at": docs._now_iso(), "version": {"uploaded_at": row.get("uploaded_at"), "sha256": row.get("sha256")}}
-    plan = {"actor_id": user.get("id"), "state": "pending", "result": {"id": row["id"], "review": ACCEPTED},
-            "steps": [], "notifications": []}
+    plan = {"actor_id": user.get("id"), "state": "pending", "steps": [], "notifications": [],
+            "result": {"id": row["id"], "review": ACCEPTED, "written": True}}
     changed = await db[docs.COLLECTION].update_one(effects.source_filter(row), {"$set": {FIELD: review, effects.field(key): plan}})
     if not changed.matched_count:
-        raise HTTPException(409, {"code": "document_changed", "message": "The document changed while saving."})
+        # Someone else accepted it, or it changed, in the moment after the checks. Nothing was written, so the receipt
+        # closes here rather than staying held: an unconfirmed receipt would stop this person accepting anything else
+        # on the horse. The reply says what is true now.
+        current = await db[docs.COLLECTION].find_one({"id": row["id"]}, {"_id": 0, FIELD: 1}) or {}
+        state = (current.get(FIELD) or {}).get("state")
+        return {"id": row["id"], "review": ACCEPTED if state == ACCEPTED else "changed", "written": False}
     row[FIELD] = review
     row.setdefault("document_editor_effects", {})[key] = plan
     return await effects.repair(db, docs.COLLECTION, row, key)

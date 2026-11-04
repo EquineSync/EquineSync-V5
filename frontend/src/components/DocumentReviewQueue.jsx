@@ -23,11 +23,11 @@ export default function DocumentReviewQueue({ className = "" }) {
           <div className="min-w-0">
             <div className="text-equine-ivory text-[13.5px] truncate">{d.title || d.kind_label}{d.horse_name ? ` · ${d.horse_name}` : ""}</div>
             <div className="text-[12px] text-equine-platinum/60">
-              {d.issued_at ? `Issued ${fmtDate(d.issued_at)}` : "Source date not given"} · {d.expires_at ? `expires ${fmtDate(d.expires_at)}` : d.expiry === "unknown" ? "expiry unknown" : "expiry not given"}
+              {d.issued_at ? `Issued ${fmtDate(d.issued_at)}` : "Issue date not given"} · {d.expires_at ? `expires ${fmtDate(d.expires_at)}` : d.expiry === "unknown" ? "expiry unknown" : "expiry not given"}
             </div>
             <div className="text-[12px] text-equine-platinum/50">Added by {d.uploaded_by_name || "the owner"}{d.uploaded_at ? ` on ${fmtDate(d.uploaded_at)}` : ""}</div>
           </div>
-          <Link to={`/horses/${encodeURIComponent(d.horse_id)}?tab=care#staff-horse-documents`} aria-label={`Review ${d.title || d.kind_label}`}
+          <Link to={`/horses/${encodeURIComponent(d.horse_id)}?tab=care#staff-horse-documents`} aria-label={`Review ${d.title || d.kind_label}${d.horse_name ? ` for ${d.horse_name}` : ""}`}
             className="min-h-[44px] inline-flex items-center text-[12.5px] underline shrink-0" data-testid={`document-review-open-${d.id}`}>Review</Link>
         </div>
       ))}

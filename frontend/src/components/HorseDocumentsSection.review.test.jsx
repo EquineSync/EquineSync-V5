@@ -40,7 +40,7 @@ test("each document says where it stands, and the server decides who accepts", a
   expect(await screen.findByTestId("horse-documents-review-d1")).toHaveTextContent("Awaiting review");
   expect(screen.getByTestId("horse-documents-review-d2")).toHaveTextContent("Reviewed by Ada on 2026-11-02");
   expect(screen.getByTestId("horse-documents-review-d3")).toHaveTextContent("Not reviewed");
-  expect(screen.getByTestId("horse-documents-row-d3")).toHaveTextContent("source date not given");
+  expect(screen.getByTestId("horse-documents-row-d3")).toHaveTextContent("issue date not given");
   expect(screen.getByTestId("horse-documents-row-d3")).toHaveTextContent("expiry not given");
   expect(screen.getByTestId("horse-documents-row-d4")).toHaveTextContent("expiry unknown");
   expect(screen.queryByTestId("horse-documents-review-d5")).not.toBeInTheDocument();    // its status says it
@@ -111,11 +111,11 @@ test("with review on the attach states the expiry is unknown, and dates are aske
 
 test("a link to the section lands on it once it has loaded", async () => {
   const scroll = jest.fn();
-  window.location.hash = "#horse-documents";
+  window.location.hash = "#staff-horse-documents";   // the queue's link
   Element.prototype.scrollIntoView = scroll;
   api.get.mockResolvedValue(listing({ requests: [] }));
-  render(<HorseDocumentsSection horseId="h1" />);
-  await screen.findByTestId("horse-documents-row-d1");
+  render(<HorseDocumentsSection horseId="h1" testid="staff-horse-documents" />);
+  await screen.findByTestId("staff-horse-documents-row-d1");
   await waitFor(() => expect(scroll).toHaveBeenCalled());
   window.location.hash = "";
   delete Element.prototype.scrollIntoView;

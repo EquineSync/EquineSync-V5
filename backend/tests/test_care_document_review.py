@@ -353,6 +353,13 @@ def test_the_list_says_whether_review_is_on_and_who_may_accept(client, world, mo
     for who, may in (("mgr", True), ("owner", False), ("prov", False)):
         listed = client.get(f"/api/horses/{hid}/documents", headers=world[who]).json()
         assert listed["review_required"] is True and listed["can_review"] is may, who
+    # Each half of the rule alone: staff reading as the horse's owner, and a facility reader who cannot write.
+    from core import horse_documents as docs
+    staff = {"id": "s1", "role": "barn_manager"}
+    assert review.list_flags(staff, docs.VIEWER_OWNER)["can_review"] is False
+    assert review.list_flags(staff, docs.VIEWER_FACILITY)["can_review"] is True
+    monkeypatch.setattr(docs, "has_capability", lambda user, cap: cap == "health:read")
+    assert review.list_flags(staff, docs.VIEWER_FACILITY)["can_review"] is False
 
 
 def test_who_reviews_vets_farriers_write_only_delegates_and_a_horses_own_staff_do_not(client, world, on):
@@ -436,22 +443,24 @@ def test_accept_refuses_a_changed_or_unavailable_document_and_writes_nothing(cli
     db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"status": "uploaded"}})
     assert post("missing-1", document_id="hdoc_none") == 404
     # The write itself is over the row read: a row that moved after the checks is refused, not overwritten.
-    source = review.accept_source
-
-    async def stale(*args):
-        row = await source(*args)
-        return {**row, "title": "As it was read"}
+    async def stale(_db, *args):   # the row as the checks read it, before whatever just happened to it
+        row = await _db.horse_documents.find_one({"id": doc["id"]})
+        return {**row, "review": {"state": "awaiting"}, "title": "As it was read"}
     monkeypatch.setattr(review, "accept_source", stale)
 
     async def racing(as_, _db):
         horse = await _db.horses.find_one({"id": hid}, {"_id": 0})
         from routes.care_document_review import Accept
         body = Accept(document_id=read["id"], uploaded_at=read["uploaded_at"], sha256=read["sha256"])
-        with pytest.raises(HTTPException) as refused:
-            await review.accept(_db, mgr, horse, "facility", body, "race-0001")
-        return refused.value.status_code
-    assert run(db, racing) == 409
+        return await review.accept(_db, mgr, horse, "facility", body, "race-0001")
+    # Closed, not held: nothing was written, and the reply says what is true now.
+    assert run(db, racing) == {"id": doc["id"], "review": "changed", "written": False}
     assert db.horse_documents.find_one({"id": doc["id"]})["review"] == {"state": "awaiting"}
+    db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"review": {"state": "accepted", "reviewed_by_name": "Other"}}})
+    assert run(db, racing) == {"id": doc["id"], "review": "accepted", "written": False}   # the other reviewer got there
+    assert db.horse_documents.find_one({"id": doc["id"]})["review"]["reviewed_by_name"] == "Other"
+    assert db.audit_log.count_documents({"action": "horse.document.reviewed"}) == 0
+    assert "document_editor_effects" not in db.horse_documents.find_one({"id": doc["id"]})
 
 
 def test_a_lost_receipt_finishes_from_the_row_and_a_replay_repeats_nothing(client, world, on):

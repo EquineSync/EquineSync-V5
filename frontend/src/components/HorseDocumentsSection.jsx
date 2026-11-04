@@ -45,8 +45,8 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
 
   const scope=useOperationalContext(()=>{setData(null);setFile(null);setBusy(false);setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setAskNote("");setAskDue("");});
   const files=usePrivateAttachments({adapter:"document_editor_upload",subjectId:horseId,sourceVersion:"everyday-editor:v1",enabled:Boolean(data?.can_upload)});
-  const {expiry,...plainForm}=form;   // "expiry" is a field only where review is on: elsewhere it is refused
-  const uploadValue={...plainForm,...(data?.review_required?{expiry}:{}),supersedes_document_id:correcting?.id||"",correction_reason:correctionReason};
+  const {expiry,...plainForm}=form;   // "expiry" goes only where review is on and it is stated: elsewhere it is refused, and a blank one would mark the form edited
+  const uploadValue={...plainForm,...(data?.review_required&&expiry?{expiry}:{}),supersedes_document_id:correcting?.id||"",correction_reason:correctionReason};
   const setUploadValue=value=>{setForm({kind:value.kind||"coggins_eia",title:value.title||"",issued_at:value.issued_at||"",expires_at:value.expires_at||"",issuer:value.issuer||"",expiry:value.expiry||""});setCorrecting(value.supersedes_document_id?{id:value.supersedes_document_id,kind:value.kind}:null);setCorrectionReason(value.correction_reason||"");};
   const uploadEditor=useRegisteredEditor({adapter:"document_editor_upload",subjectId:horseId,form:uploadValue,setForm:setUploadValue,emptyForm:{kind:"coggins_eia",title:"",issued_at:"",expires_at:"",issuer:"",supersedes_document_id:"",correction_reason:""},enabled:Boolean(data?.can_upload),label:"Horse document",onSuccess:()=>{setFile(null);files.clearDisplay();load();}});
   const requestEditor=useRegisteredEditor({adapter:"document_editor_request",subjectId:horseId,form:{kind:askKind,note:askNote,due_date:askDue},setForm:value=>{setAskKind(value.kind||"coggins_eia");setAskNote(value.note||"");setAskDue(value.due_date||"");},emptyForm:{kind:"coggins_eia",note:"",due_date:""},enabled:Boolean(data?.can_request),label:"Document request",onSuccess:()=>load()});
@@ -126,7 +126,14 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const accept=async d=>{
     setAccepting(d);
     const result=await reviewEditor.execute("accept",{document_id:d.id,uploaded_at:d.uploaded_at,sha256:d.sha256??null});
-    if(result)toast.success("Document accepted as reviewed.");
+    if(result){
+      if((result.data?.result??result.data)?.review==="changed")toast.error("This document changed. Check it again.");
+      else toast.success("Document accepted as reviewed.");
+      return;
+    }
+    // Refused: read what is there now, and keep no draft of it. An attempt still being confirmed is kept, and says so.
+    load();
+    try{await reviewEditor.recovery.discard();setAccepting(null);}catch{/* the status panel carries it */}
   };
   const ask=async e=>{e.preventDefault();const result=await requestEditor.execute("request",{kind:askKind,note:askNote,due_date:askDue});if(result)toast.success("Document request recorded.");};
   const cancelAsk=r=>{setReasonFor({id:r.id,action:"cancel"});setReason("");};
@@ -156,7 +163,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       {data?.can_upload && <OperationalRecoveryStatus editor={uploadEditor} />}
       {data?.can_request && <OperationalRecoveryStatus editor={requestEditor} />}
       {reasonFor && <OperationalRecoveryStatus editor={reasonEditor} />}
-      {accepting && <OperationalRecoveryStatus editor={reviewEditor} />}
+      {data?.can_review && <OperationalRecoveryStatus editor={reviewEditor} />}
       {files.error && <p role="alert">{files.error}</p>}
       {error && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
 
@@ -200,9 +207,9 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
           <input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Title (optional)" className="input-luxe" data-testid={`${testid}-title`} />
           <input value={form.issuer} onChange={(e) => setForm({ ...form, issuer: e.target.value })} placeholder="Issued by (lab or vet, optional)" className="input-luxe" data-testid={`${testid}-issuer`} />
           <label className="text-[11px] text-equine-platinum/60">Issued{data?.review_required ? " (required)" : ""}<input type="date" required={Boolean(data?.review_required)} value={form.issued_at} onChange={(e) => setForm({ ...form, issued_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-issued`} /></label>
-          <label className="text-[11px] text-equine-platinum/60">Expires<input type="date" disabled={form.expiry === "unknown"} value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-expires`} />
-            {data?.review_required && <span className="mt-1 flex items-center gap-1.5"><input type="checkbox" checked={form.expiry === "unknown"} onChange={(e) => setForm({ ...form, expiry: e.target.checked ? "unknown" : "", expires_at: e.target.checked ? "" : form.expires_at })} data-testid={`${testid}-expiry-unknown`} /> Expiry unknown</span>}
+          <label className="text-[11px] text-equine-platinum/60">Expires<input type="date" disabled={Boolean(data?.review_required) && form.expiry === "unknown"} value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-expires`} />
           </label>
+          {data?.review_required && <label className="text-[11px] text-equine-platinum/60 flex items-center gap-1.5 min-h-9"><input type="checkbox" checked={form.expiry === "unknown"} onChange={(e) => setForm({ ...form, expiry: e.target.checked ? "unknown" : "", expires_at: e.target.checked ? "" : form.expires_at })} data-testid={`${testid}-expiry-unknown`} /> Expiry unknown</label>}
           <div className="flex items-end gap-2">
             <input type="file" accept={ACCEPT} disabled={!files.ready || files.busy} onChange={async e=>{const chosen=e.target.files?.[0];e.target.value="";if(chosen){try{setFile(await files.preserve(chosen));}catch(err){toast.error(err.message);}}}} className="text-[12px]" data-testid={`${testid}-file`} />
             <button type="submit" disabled={busy || uploadEditor.disabled || files.busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid={`${testid}-upload`}>{busy ? "Adding" : "Add"}</button>
@@ -229,7 +236,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                 <div className="text-[11.5px] text-equine-platinum/55">
                   {d.kind_label}{d.issuer ? ` · ${d.issuer}` : ""}{d.issued_at ? ` · issued ${fmtDate(d.issued_at)}` : ""}
                   {d.expires_at ? <span className={expired(d) ? "text-equine-clay" : ""}>{` · ${expired(d) ? "expired" : "expires"} ${fmtDate(d.expires_at)}`}</span> : null}
-                  {data?.review_required && !d.issued_at ? " · source date not given" : ""}
+                  {data?.review_required && !d.issued_at ? " · issue date not given" : ""}
                   {data?.review_required && !d.expires_at ? (d.expiry === "unknown" ? " · expiry unknown" : " · expiry not given") : ""}
                   {d.status !== "uploaded" ? " · upload not finished" : ""}
                   {d.uploaded_by_role === "provider" ? ` · added by ${d.uploaded_by_name || "a provider"}` : ""}

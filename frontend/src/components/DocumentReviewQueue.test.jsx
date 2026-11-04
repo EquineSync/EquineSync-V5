@@ -35,8 +35,8 @@ test("each document shows its dates and links to its horse's documents", async (
   expect(first).toHaveTextContent("Issued 2026-10-01 · expires 2027-10-01");
   expect(first).toHaveTextContent("Added by Ada on 2026-11-01");
   expect(screen.getByTestId("document-review-open-d1")).toHaveAttribute("href", "/horses/h%201?tab=care#staff-horse-documents");
-  expect(screen.getByRole("link", { name: "Review Coggins 2026" })).toBeInTheDocument();
-  expect(screen.getByTestId("document-review-d2")).toHaveTextContent("Source date not given · expiry unknown");
+  expect(screen.getByRole("link", { name: "Review Coggins 2026 for Comet" })).toBeInTheDocument();
+  expect(screen.getByTestId("document-review-d2")).toHaveTextContent("Issue date not given · expiry unknown");
   expect(screen.queryByTestId("document-review-more")).not.toBeInTheDocument();
 });
 

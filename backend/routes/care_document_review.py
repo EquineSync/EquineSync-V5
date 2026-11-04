@@ -42,7 +42,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def execute(body, request, user, context, base, request_id):
         horse, viewer = await docs.resolve_horse_for_reader(db, user, context["subject_id"])
         result = await review.accept(db, user, horse, viewer, body, request_id)
-        await record_audit(db, user, request, horse, result, "reviewed")
+        if result.get("written"):
+            await record_audit(db, user, request, horse, result, "reviewed")
         return result
 
     async def reconcile(user, context, receipt):
@@ -50,5 +51,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     register_editor_command(router, db=db, get_current_user=get_current_user, adapter="document_editor_review",
                             action="accept", model=Accept, authorize=recovery.authorize, execute=execute,
-                            preflight=preflight, reconcile=reconcile)
+                            preflight=preflight, reconcile=reconcile,
+                            project_result=lambda result: {"id": result["id"], "review": result.get("review")})
     return router
