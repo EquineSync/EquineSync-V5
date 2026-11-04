@@ -24,12 +24,8 @@ from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, PRINCIPAL_STATUS
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
 MEMBERSHIPS = "account_memberships"
-<<<<<<< HEAD
-PERSON_PROJECTION = {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1, "role": 1}
-=======
 ANY_ROLE = object()  # members(): everyone who holds a role here, whichever it is
-_PERSON = {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1, "role": 1}
->>>>>>> origin/main
+PERSON_PROJECTION = {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1, "role": 1}
 
 
 def person_is_current(person: dict) -> bool:
@@ -73,13 +69,8 @@ async def members(db, barn_id: Any, roles: Any, only: Optional[Iterable[str]] = 
     among = {} if ids is None else {"id": {"$in": ids}}
     role_query = {} if wanted is None else {"role": {"$in": wanted}}
     found: Dict[str, str] = {}
-<<<<<<< HEAD
-    for row in await db.users.find({**_home_query(barn_id), "role": {"$in": wanted}, **among}, PERSON_PROJECTION).to_list(None):
-        if row.get("id") and row.get("role") in wanted and resolve_barn_id(row) == barn_id and person_is_current(row):
-=======
-    for row in await db.users.find({**_home_query(barn_id), **role_query, **among}, _PERSON).to_list(None):
-        if row.get("id") and holds(row.get("role")) and resolve_barn_id(row) == barn_id and _told(row):
->>>>>>> origin/main
+    for row in await db.users.find({**_home_query(barn_id), **role_query, **among}, PERSON_PROJECTION).to_list(None):
+        if row.get("id") and holds(row.get("role")) and resolve_barn_id(row) == barn_id and person_is_current(row):
             found[row["id"]] = row["role"]
     first = await first_rows(db, barn_id, ids)
     guests = {uid: m.get("role") for uid, m in first.items() if holds(m.get("role")) and uid not in found}
