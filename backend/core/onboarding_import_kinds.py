@@ -172,7 +172,7 @@ def _first(row: Dict[str, str], *keys: str) -> str:
 def _maybe_int(value: Any) -> Optional[int]:
     try:
         return int(float(value)) if value not in (None, "") else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

@@ -375,13 +375,16 @@ ACTIONS: Tuple[Action, ...] = (
                               "POST /api/editor-commands/document_editor_review/accept",
                               "GET /api/editor-commands/document_editor_review/accept/{request_id}",
                               "GET /api/horses/{horse_id}/health-review-grant",
-                              "PUT /api/horses/{horse_id}/health-review-grant"),
+                              "PUT /api/horses/{horse_id}/health-review-grant",
+                              "GET /api/care/review-delegates",
+                              "PUT /api/care/review-delegates/{delegate_id}"),
            switched_authority="care_document_review.may_review, per horse, in the barn now: the barn owner and admin "
-                              "while the owner's grant is in force, and a trainer on a horse enrolled with them; never a provider, never the horse's owner, never a "
+                              "while the owner's grant is in force, a manager or trainer they delegated to under the same "
+                              "grant, and a trainer on a horse enrolled with them; never a provider, never the horse's owner, never a "
                               "horse whose owner removed the reader. The health-records review grant: given and withdrawn "
                               "under leasee_grants.owner_standing or by a minor owner's verified guardian, never by a "
                               "minor, read by the owner side and barn management.",
-           switched_writers=("horse_documents", "horse_health_review_grants", "audit_log"),
+           switched_writers=("horse_documents", "horse_health_review_grants", "horse_health_review_delegations", "audit_log"),
            on_note="An upload gives the date the document was issued, and its expiry date or that the expiry is unknown. "
                    "A new upload waits for review in the barn's queue. Accepting records who reviewed it, when, and the "
                    "version accepted; it never changes the document's status, and decline and revoke work as before. "

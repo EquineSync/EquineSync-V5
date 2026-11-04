@@ -298,7 +298,7 @@ def test_a_resume_revokes_only_tokens_from_before_the_move(db, monkeypatch):
 # Every collection end_barn_staff_membership writes (memberships, the account and its session version,
 # refresh tokens, the three grant kinds, the audit trail). The read-only check must change none of them.
 WRITTEN_BY_END = ("account_memberships", "users", "refresh_tokens", "barn_privilege_grants",
-                  "trainer_billing_action_grants", "delegations", "audit_log")
+                  "trainer_billing_action_grants", "delegations", "horse_health_review_delegations", "audit_log")
 
 
 def _snapshot(db):
@@ -319,6 +319,7 @@ def test_the_read_only_check_raises_the_same_refusals_and_writes_nothing(db):
                                                  "status": "active"})
     db.delegations.insert_one({"id": "d-1", "barn_id": BARN, "from_user_id": "groom-h", "to_user_id": "z",
                                "status": "active"})
+    db.horse_health_review_delegations.insert_one({"id": "hrd-1", "barn_id": BARN, "delegate_user_id": "trainer-2", "delegated": True})
     before = _snapshot(db)
     assert check("groom-h")["membership_here"] == "home_barn"
     assert check("trainer-2")["membership_here"] == "second_barn"

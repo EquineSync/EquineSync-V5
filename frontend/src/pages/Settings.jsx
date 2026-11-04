@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import DelegationCard from "../components/DelegationCard";
 import BarnGrantsCard from "../components/BarnGrantsCard";
+import ReviewDelegatesCard from "../components/ReviewDelegatesCard";
 import TrainingProgramRunnersCard from "../components/TrainingProgramRunnersCard";
 import HorseSharingCard from "../components/HorseSharingCard";
 import BarnJoinRequestsCard from "../components/BarnJoinRequestsCard";
@@ -141,6 +142,7 @@ export default function Settings() {
       {/* G1 WS-E identity: scoped delegation remains with workspace settings. */}
       {["admin", "barn_manager", "trainer", "groom", "working_student"].includes(user?.role) && <DelegationCard className="mt-6" />}
       {["admin", "barn_owner", "barn_manager", "trainer"].includes(user?.role) && <BarnGrantsCard user={user} className="mt-6" />}
+      {["admin", "barn_owner"].includes(user?.role) && <ReviewDelegatesCard className="mt-6" />}
       {["admin", "barn_owner", "barn_manager"].includes(user?.role) && <TrainingProgramRunnersCard className="mt-6" />}
       {["admin", "barn_owner", "barn_manager"].includes(user?.role) && user?.workspace !== "private" && <BarnJoinRequestsCard className="mt-6" />}
       {user?.workspace === "private" && (
