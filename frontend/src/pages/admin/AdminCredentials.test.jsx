@@ -170,6 +170,23 @@ test("a slow reply for the previous filter never fills the list", async () => {
   expect(screen.queryByTestId("admin-credential-row-cred-1")).toBeNull();
 });
 
+test("a decision that lands after a filter change reloads the current filter", async () => {
+  serve(claim());
+  let finish;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  render(<AdminCredentials />);
+  await open();
+  fireEvent.click(screen.getByTestId("admin-credential-action-reject"));
+  fill("Reason (the provider sees this)", "No such license");
+  fireEvent.click(screen.getByTestId("admin-credential-save"));
+  fireEvent.change(screen.getByTestId("admin-credentials-filter"), { target: { value: "verified" } });
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/admin/provider-credentials", { params: { status: "verified" } }));
+  finish({ data: claim({ status: "rejected" }) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const lists = api.get.mock.calls.filter(([url]) => url === "/admin/provider-credentials");
+  expect(lists[lists.length - 1][1]).toEqual({ params: { status: "verified" } });
+});
+
 test("no expiry sends no date", () => {
   const form = { action: "verify", source: "s", authority_status_seen: "Active", identity_match: true, expires_at: "2027-01-01", no_expiry_confirmed: true, restrictions: "", evidence_note: "", reason: "" };
   const body = decisionBody(form, 1);

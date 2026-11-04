@@ -250,6 +250,8 @@ export default function AdminCredentials() {
     }
   }, [status]);
   useEffect(() => { load(); }, [load]);
+  const newest = useRef(load);   // a decision that lands after a filter change reloads the current filter
+  newest.current = load;
 
   return (
     <div className="max-w-5xl" data-testid="admin-credentials">
@@ -295,7 +297,7 @@ export default function AdminCredentials() {
                     <span className="block text-[11.5px] text-equinesync-graphite/55">{STATUS_LABEL[row.effective_status] || row.effective_status} · sent {fmtDate(row.created_at)}</span>
                   </span>
                 </button>
-                {open === row.id && <Review id={row.id} onChanged={load} />}
+                {open === row.id && <Review id={row.id} onChanged={() => newest.current()} />}
               </div>
             ))}
           </div>
