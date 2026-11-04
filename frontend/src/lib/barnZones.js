@@ -13,8 +13,9 @@ export const browserZone = () => {
   }
 };
 
-// Who can set the barn's clock. A barn owner in a private workspace has no barn yet: it is a signup, and saving would make a false barn.
-export const canSetBarnClock = (user) => ["admin", "barn_manager"].includes(user?.role) || (user?.role === "barn_owner" && user?.workspace !== "private");
+// Who can set the barn's clock: barn management, in a real barn. A personal account id means no barn at all (a signup, or staff whose
+// barn ended them), and saving would make a false barn. The workspace can't tell: a manager granted before #584 is "private" in a real barn.
+export const canSetBarnClock = (user) => ["admin", "barn_owner", "barn_manager"].includes(user?.role) && !String(user?.barn_id || "").startsWith("acct_owner_");
 
 // The list, with a saved zone that is not on it kept at the top so it can never be lost by opening a form.
 export const zoneOptions = (current) => (!current || ZONES.includes(current) ? ZONES : [current, ...ZONES]);

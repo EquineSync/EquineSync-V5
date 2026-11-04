@@ -2,9 +2,13 @@ import { browserZone, canSetBarnClock, zoneOptions, ZONES } from "./barnZones";
 
 afterEach(() => jest.restoreAllMocks());
 
-test.each([["admin", "barn", true], ["barn_manager", "barn", true], ["barn_manager", "private", true], ["barn_owner", "barn", true],
-  ["barn_owner", "private", false], ["trainer", "barn", false], ["parent", "barn", false]])("the barn clock for %s in a %s workspace: %p", (role, workspace, allowed) => {
-  expect(canSetBarnClock({ role, workspace })).toBe(allowed);
+test.each([["admin", "barn_a", true], ["barn_manager", "barn_a", true], ["barn_owner", "barn_a", true], ["barn_owner", "acct_owner_1", false], ["barn_manager", "acct_owner_1", false],
+  ["admin", "acct_owner_1", false], ["trainer", "barn_a", false], ["parent", "barn_a", false]])("the barn clock for %s on %s: %p", (role, barn_id, allowed) => {
+  expect(canSetBarnClock({ role, barn_id })).toBe(allowed);
+});
+
+test("a manager with a private workspace in a real barn keeps the clock, because the barn decides", () => {
+  expect(canSetBarnClock({ role: "barn_manager", barn_id: "barn_a", workspace: "private" })).toBe(true);
 });
 
 test("a saved zone that is not on the list stays on it, first", () => {

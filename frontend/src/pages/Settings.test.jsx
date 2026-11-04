@@ -23,8 +23,8 @@ jest.mock("../components/PushProofCard", () => ({ __esModule: true, default: () 
 beforeEach(() => { api.get.mockResolvedValue({ data: {} }); });
 
 test.each([["admin", "barn", true], ["barn_owner", "barn", true], ["barn_manager", "barn", true], ["trainer", "barn", false], ["parent", "barn", false],
-  ["barn_owner", "private", false], ["barn_manager", "private", true]])("the barn clock card for %s in a %s workspace: %p", async (role, workspace, shown) => {
-    mockUser = { id: "u", barn_id: "barn", role, workspace };
+  ["barn_owner", "acct_owner_1", false], ["barn_manager", "acct_owner_1", false]])("the barn clock card for %s on %s: %p", async (role, barn_id, shown) => {
+    mockUser = { id: "u", barn_id, role };
     await act(async () => { render(<MemoryRouter><Settings /></MemoryRouter>); });
     expect(screen.queryAllByTestId("barn-clock-card")).toHaveLength(shown ? 1 : 0);
   });
