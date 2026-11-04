@@ -70,9 +70,9 @@ READER = {"id": "u-manager", "barn_id": "b1"}
 def linked_barn():
     return _DB(
         riders=[{"id": "r-young", "barn_id": "b1", "full_name": "Philippa Grant", "student_profile_id": "s1"},
-                {"id": "r-adult", "barn_id": "b1", "full_name": "Dana Adult", "student_profile_id": "s2"}],
+                {"id": "r-adult", "barn_id": "b1", "full_name": "Dana Adult", "student_profile_id": "s2", "minor_status": "adult"}],
         student_profiles=[{"id": "s1", "barn_id": "b1", "display_name": "Philippa G.", "linked_user_id": "u-young"},
-                          {"id": "s2", "barn_id": "b1", "display_name": "Dee", "linked_user_id": "u-adult"}],
+                          {"id": "s2", "barn_id": "b1", "minor_status": "adult", "display_name": "Dee", "linked_user_id": "u-adult"}],
         users=[{"id": "u-young", "full_name": "Pippa Grant"}, {"id": "u-adult", "full_name": "Dana Adult"}],
         rider_profiles=[{"user_id": "u-young", "preferred_name": "Pip"}, {"user_id": "u-adult", "preferred_name": "Dee Dee"}],
         guardian_links=[{"guardian_user_id": "g1", "student_profile_id": "s1", "barn_id": "b1", "status": "active"}],
