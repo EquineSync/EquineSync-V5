@@ -276,15 +276,20 @@ def test_a_saved_audience_changed_by_another_request_mid_confirm_is_refused(on_m
     on_mongo(scenario)
 
 
-def test_deleted_lessons_archived_horses_and_removed_custodians_grant_a_trainer_no_reach(on_mongo):
+def test_deleted_lessons_and_archived_horses_grant_a_trainer_no_reach(on_mongo):
     async def scenario(db, as_):
         await db.lessons.update_one({"id": "l-1"}, {"$set": {"deleted_at": "2026-10-20T00:00:00Z"}})
         await db.horses.update_one({"id": "h-1"}, {"$set": {"archived_at": "2026-10-20T00:00:00Z"}})
         body = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
         assert ids(body) == []
-        await db.horses.update_one({"id": "h-1"}, {"$unset": {"archived_at": ""},
-                                                   "$set": {"removed_custodian_user_ids": ["owner-1"]}})
-        assert ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json()) == []
+    on_mongo(scenario)
+
+
+def test_a_listed_owner_stays_in_the_audience_even_on_the_removed_list(on_mongo):
+    async def scenario(db, as_):
+        await db.lessons.update_one({"id": "l-1"}, {"$set": {"deleted_at": "2026-10-20T00:00:00Z"}})
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": ["owner-1"]}})
+        assert ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json()) == ["owner-1"]
     on_mongo(scenario)
 
 

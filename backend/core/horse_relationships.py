@@ -174,7 +174,7 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
     removals = await db[hlg.REMOVAL_COLLECTION].find(
         {"horse_id": hid, "status": hlg.REMOVAL_APPROVED}, {"_id": 0}).to_list(100)
     people.update(await _people(db, [trainer_id, *(r.get("target_user_id") for r in removals)]))
-    if trainer_id and trainer_id not in (horse.get(hlg.REMOVED_FIELD) or []):
+    if trainer_id and not hlg.is_removed_custodian({"id": trainer_id}, horse):
         trainer = _person(people, trainer_id)
         out.append({"type": "custodian", "person": trainer, "status": CURRENT,
                     "since": None, "until": None, "scope": ["care", "training"],

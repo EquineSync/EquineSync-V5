@@ -511,6 +511,22 @@ def test_a_removed_custodian_is_never_asked_told_or_shown(client, on, db):
     run(db, steps)
 
 
+def test_a_listed_owner_on_the_removed_list_is_still_asked_and_told(client, on, db):
+    task(db, "t_t", user="trainer_cir")
+    task(db, "t_a", user="groom_a")
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"removed_custodian_user_ids": ["trainer_cir", "groom_a", "admin_cir"],
+                                                      "secondary_owner_ids": ["trainer_cir"], "owner_user_ids": ["admin_cir"]}})
+    urgent(client)
+    assert ("trainer_cir", 1) in needs(db) and ("groom_a", 1) not in needs(db)
+    assert db.notifications.find_one({"user_id": "admin_cir", "category": cir.NOTICE_CATEGORY})   # the urgent escalation
+    assert not db.notifications.find_one({"user_id": "groom_a", "category": cir.NOTICE_CATEGORY})
+
+    async def steps(as_, mdb):   # the review routes read the horse through their own projection
+        items = (await as_("trainer_cir", "get", "/api/care/instruction-reviews/mine")).json()["items"]
+        assert [i["horse_id"] for i in items] == ["h_comet"]
+    run(db, steps)
+
+
 def test_a_moved_horse_carries_no_history_and_its_old_needs_close(client, on, db):
     task(db, "t_a", user="groom_a")
     urgent(client)
