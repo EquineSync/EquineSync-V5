@@ -1,9 +1,12 @@
 """The digest and recap reach every adult a horse's record names as owner, whatever their account role (founder, 4 Nov
-2026), and nobody newly reaches a minor or anyone whose age isn't known. Selected by the person, not the horse.
+2026), and nobody newly reaches a minor, or a rider's login or working student with no age on record. Another role with no
+age counts as an adult (founder C26). Selected by the person, not the horse.
 
 Real Mongo, private database.
 """
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 import owner_digest as D
 from test_digest_log_rows import _scenario
@@ -37,15 +40,20 @@ async def seed(db):
         person("gone", "trainer", minor_status="adult", account_status="closed"),
         person("paused", "trainer", minor_status="adult", role_status="suspended"),
         person("optout", "trainer", minor_status="adult"),
+        person("noemail", "trainer", minor_status="adult"),       # turned all email off, and the digest is email
+        person("ownernoemail", "horse_owner", minor_status="adult"),
     ])
     pairs = [("h_coach", "coach", "owner_id"), ("h_mgr", "manager", "primary_owner_id"), ("h_co", "co", "secondary_owner_ids"),
              ("h_teen", "teen", "owner_id"), ("h_child", "child", "owner_user_ids"), ("h_none", "norecord", "owner_id"),
              ("h_gone", "gone", "owner_id"), ("h_paused", "paused", "owner_id"), ("h_out", "optout", "owner_id"),
-             ("h_student", "student", "owner_id"), ("h_grown", "grown", "owner_id")]
+             ("h_student", "student", "owner_id"), ("h_grown", "grown", "owner_id"), ("h_noemail", "noemail", "owner_id"),
+             ("h_ownernoemail", "ownernoemail", "owner_id")]
     await db.horses.insert_many([horse(h, u, f) for h, u, f in pairs])
     await db.horses.update_one({"id": "h_coach"}, {"$set": {"trainer_id": "onlycoach"}})
     await db.task_events.insert_many([event(h) for h, _u, _f in pairs])
     await db.notification_preferences.insert_one({"user_id": "optout", "digest_enabled": False})
+    await db.notification_preferences.insert_many([{"user_id": "noemail", "email_enabled": False},
+                                                   {"user_id": "ownernoemail", "email_enabled": False}])
 
 
 REACHED = {"coach@example.test", "manager@example.test", "co@example.test", "grown@example.test"}
@@ -69,7 +77,7 @@ def test_the_weekly_recap_reaches_the_same_people():
 
 def test_a_membership_reader_who_owns_on_a_record_gets_the_care_sections_once(monkeypatch):
     # Someone in the updates-only group who is also an adult owner gets the full digest, and only one.
-    monkeypatch.setenv("COMMS_FEATURES", "owner_update_email")
+    monkeypatch.setenv("COMMS_FEATURES", "dispatch_ledger,owner_update_email")
 
     async def check(db, mailer, mails):
         await seed(db)
@@ -95,11 +103,27 @@ def test_a_failure_in_this_selection_costs_nobody_else_their_digest(monkeypatch)
     _scenario(check)
 
 
-def test_selection_itself_keeps_out_minors_and_unknown_age():
+@pytest.mark.parametrize("role,age,chosen", [
+    ("trainer", {"minor_status": ""}, True), ("trainer", {"minor_status": None}, True),   # no age: an adult's account (C26)
+    ("trainer", {"minor_status": "unknown"}, False),                                      # an explicit unknown fails closed
+    ("working_student", {"minor_status": ""}, False), ("working_student", {"minor_status": None}, False),
+    ("working_student", {"minor_status": "unknown"}, False), ("working_student", {"minor_status": " "}, False),
+    ("working_student", {"birthdate": " "}, False),
+    ("rider", {"minor_status": ""}, False), ("rider", {"minor_status": "unknown"}, False),
+])
+def test_a_blank_or_unknown_age_is_read_the_same_way_as_no_age(role, age, chosen):
+    async def check(db, mailer, mails):
+        await db.users.insert_one(person("someone", role, **age))
+        await db.horses.insert_one(horse("h_someone", "someone"))
+        assert ("someone" in {p["id"] for p in await D._record_owners(db, set())}) is chosen
+    _scenario(check)
+
+
+def test_selection_itself_keeps_out_minors_and_riders_with_no_age():
     # Asserted on the selection, not the mail: the send path holds these people too, and would hide a gap here.
     async def check(db, mailer, mails):
         await seed(db)
         chosen = {p["id"] for p in await D._record_owners(db, set())}
-        assert chosen == {"coach", "manager", "co", "optout", "grown"}   # the preference is the send's to honour
-        assert {p["id"] for p in await D._record_owners(db, {"coach"})} == {"manager", "co", "optout", "grown"}
+        assert chosen == {"coach", "manager", "co", "optout", "noemail", "ownernoemail", "grown"}   # preferences are the send's to honour
+        assert {p["id"] for p in await D._record_owners(db, {"coach"})} == {"manager", "co", "optout", "noemail", "ownernoemail", "grown"}
     _scenario(check)

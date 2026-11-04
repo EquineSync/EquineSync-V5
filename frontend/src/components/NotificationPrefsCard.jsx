@@ -115,8 +115,8 @@ function NotificationPrefsWorkspace() {
             <div>
               <div className="text-[13px] text-equine-ink">Morning digest</div>
               <div className="text-[11.5px] text-equine-inkMuted max-w-md">
-                {isOwner ? "One calm email each morning summarising your horse's care. Pause anytime."
-                  : "If you own a horse, one calm email each morning summarising its care. Pause anytime."}
+                {isOwner ? "One calm email each morning summarising your horse's care, and a Sunday recap. Pause both anytime."
+                  : "If you own a horse, one calm email each morning summarising its care, and a Sunday recap. Pause both anytime."}
               </div>
             </div>
           </div>

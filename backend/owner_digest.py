@@ -647,7 +647,7 @@ async def run_daily_digest_pass(db, mailer) -> dict:
         prefs = await db.notification_preferences.find_one(
             {"user_id": o["id"]}, {"_id": 0},
         )
-        if prefs and prefs.get("digest_enabled") is False:
+        if prefs and (prefs.get("digest_enabled") is False or prefs.get("email_enabled") is False):
             skipped += 1
             continue
         if await already_sent_today(db, o["id"], today_str):
@@ -907,7 +907,7 @@ async def run_weekly_recap_pass(db, mailer, now: Optional[datetime] = None) -> d
         prefs = await db.notification_preferences.find_one(
             {"user_id": o["id"]}, {"_id": 0},
         )
-        if prefs and prefs.get("digest_enabled") is False:
+        if prefs and (prefs.get("digest_enabled") is False or prefs.get("email_enabled") is False):
             skipped += 1
             continue
         if await already_sent_this_week(db, o["id"], week_key):
