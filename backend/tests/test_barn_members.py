@@ -78,6 +78,48 @@ def test_ended_suspended_mirrored_and_roleless_memberships_are_left_out():
     assert _run(seed) == []
 
 
+def test_a_person_with_two_rows_at_a_barn_acts_by_the_first():
+    # horse_moves writes a horse_owner row, then an invite adds barn_manager: the read path uses the first row.
+    async def seed(db):
+        await db.users.insert_one({"id": "two_rows", "barn_id": "b2", "role": "rider"})
+        await db.account_memberships.insert_one(_membership("two_rows", "b1", "horse_owner"))
+        await db.account_memberships.insert_one(_membership("two_rows", "b1", "barn_manager"))
+        return await member_ids(db, "b1", ["barn_manager"]), await member_ids(db, "b1", ["horse_owner"])
+    assert _run(seed) == ([], ["two_rows"])
+
+
+def test_a_row_whose_role_is_not_active_is_skipped_and_the_next_one_decides():
+    async def seed(db):
+        await db.users.insert_one({"id": "pending_first", "barn_id": "b2", "role": "rider"})
+        await db.account_memberships.insert_one({**_membership("pending_first", "b1", "barn_owner"), "role_status": "pending_review"})
+        await db.account_memberships.insert_one(_membership("pending_first", "b1", "barn_manager"))
+        return await member_ids(db, "b1", ["barn_owner"]), await member_ids(db, "b1", ["barn_manager"])
+    assert _run(seed) == ([], ["pending_first"])
+
+
+def test_account_id_places_a_row_only_when_it_has_no_barn_id():
+    # A corrected row keeps the old shared barn in account_id (F-30-10); it belongs to its barn_id.
+    async def seed(db):
+        await db.users.insert_many([{"id": "corrected", "barn_id": "b2", "role": "rider"},
+                                    {"id": "account_only", "barn_id": "b2", "role": "rider"}])
+        await db.account_memberships.insert_many([
+            {**_membership("corrected", "b3", "barn_manager"), "account_id": "primary"},
+            {**_membership("account_only", "b1", "barn_manager"), "barn_id": None},
+        ])
+        return (await member_ids(db, "primary", ["barn_manager"]), await member_ids(db, "b3", ["barn_manager"]),
+                await member_ids(db, "b1", ["barn_manager"]))
+    assert _run(seed) == ([], ["corrected"], ["account_only"])
+
+
+def test_a_duplicate_user_row_drops_nobody():
+    async def seed(db):
+        await db.users.insert_many([{"id": "g1", "barn_id": "b2", "role": "rider"}, {"id": "g1", "barn_id": "b2", "role": "rider"},
+                                    {"id": "g2", "barn_id": "b2", "role": "rider"}])
+        await db.account_memberships.insert_many([_membership("g1", "b1", "trainer"), _membership("g2", "b1", "trainer")])
+        return await member_ids(db, "b1", ["trainer"])
+    assert _run(seed) == ["g1", "g2"]
+
+
 def test_the_primary_barn_includes_users_with_no_barn_id():
     async def seed(db):
         await db.users.insert_many([

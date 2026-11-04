@@ -52,8 +52,6 @@ def new_id(prefix: str) -> str:
 # C79 (founder, 3 Nov 2026): who hears that care was missed, besides each horse's assigned trainer. The same set as
 # barn_scope.BARN_MANAGEMENT_ROLES, spelled out here because test harnesses stub barn_scope.
 MISS_NOTICE_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
-# Accounts that are not told: one sign-in refuses (core/auth: disabled, suspended, closed, deleted) or a role still
-# under review.
 
 
 def _assigned_trainer(horse: Dict[str, Any]) -> Optional[str]:

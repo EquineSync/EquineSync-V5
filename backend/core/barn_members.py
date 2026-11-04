@@ -5,10 +5,13 @@ an active facility membership in ``account_memberships`` (core/active_barn.py). 
 only ``users.barn_id`` leave out a trainer, owner or manager who works at the barn by membership, so such a
 person is never told (3 Nov 2026: Care's missed-care notice, C79, and others).
 
-The rule matches core/facility_maintenance.barn_principal: at a person's home barn their home role decides; at
-another barn only an active membership's own role counts (a row mirroring the home barn, or one with no role,
-does not); pending, suspended, rejected and ended accounts are never included (principal_is_current), nor are
-a closed account or a suspended role, which that check lets through and care's missed-care notice never told (C79).
+The rule is the read path's (core/active_barn.py), so nobody is told about what they can't open: at a person's
+home barn their home role decides; at another barn the person's first active row there decides, oldest first, and
+only by its own role (a person with two rows acts by the first, not whichever matches). account_id places a row only
+when it has no barn_id: a corrected row belongs to its barn_id (F-30-10). A row mirroring the home barn, one with no
+role, or one whose role isn't active doesn't count. Pending, suspended, rejected and ended accounts are never
+included (principal_is_current), nor are a closed account or a suspended role, which that check lets through and
+care's missed-care notice never told (C79). Everyone is read: a cap here would silently leave people out.
 Self-contained on purpose: callers import it at call time, so harnesses that stub other core modules still load.
 """
 from __future__ import annotations
@@ -37,32 +40,32 @@ def _home_query(barn_id: str) -> dict:
     return {"$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}}, {"barn_id": {"$exists": False}}]}
 
 
-async def members(db, barn_id: Any, roles: Iterable[str], *, limit: int = 500) -> Dict[str, str]:
+async def members(db, barn_id: Any, roles: Iterable[str]) -> Dict[str, str]:
     """{user id: the role held here} for the current members of ``barn_id`` who hold one of ``roles`` there."""
     wanted = sorted({r for r in roles if isinstance(r, str) and r})
     if not isinstance(barn_id, str) or not barn_id or not wanted:
         return {}
     found: Dict[str, str] = {}
-    for row in await db.users.find({**_home_query(barn_id), "role": {"$in": wanted}}, _PERSON).to_list(limit):
+    for row in await db.users.find({**_home_query(barn_id), "role": {"$in": wanted}}, _PERSON).to_list(None):
         if row.get("id") and row.get("role") in wanted and resolve_barn_id(row) == barn_id and _told(row):
             found[row["id"]] = row["role"]
     rows = await db[MEMBERSHIPS].find(
         {"membership_status": MEMBERSHIP_STATUS_ACTIVE, "account_type": "facility", "source": {"$ne": SOURCE_USERS_MIRROR},
-         "role": {"$in": wanted}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
-        {"_id": 0, "user_id": 1, "role": 1}).to_list(limit)
-    guests: Dict[str, str] = {}
-    for m in rows:
-        uid = m.get("user_id")
-        if isinstance(uid, str) and m.get("role") in wanted and uid not in found:
-            guests.setdefault(uid, m["role"])
+         "$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}, "account_id": barn_id}]},
+        {"_id": 0, "user_id": 1, "role": 1, "role_status": 1}).sort("_id", 1).to_list(None)
+    first: Dict[str, Any] = {}
+    for m in rows:  # one row per person, whatever its role: the read path uses the first
+        if isinstance(m.get("user_id"), str) and str(m.get("role_status") or "active").strip().lower() == "active":
+            first.setdefault(m["user_id"], m.get("role"))
+    guests = {uid: role for uid, role in first.items() if role in wanted and uid not in found}
     if guests:
-        for person in await db.users.find({"id": {"$in": sorted(guests)}}, _PERSON).to_list(len(guests)):
+        for person in await db.users.find({"id": {"$in": sorted(guests)}}, _PERSON).to_list(None):
             # At their own barn the home role decides (handled above); here only the membership counts.
             if person.get("id") and resolve_barn_id(person) != barn_id and _told(person):
                 found[person["id"]] = guests[person["id"]]
     return found
 
 
-async def member_ids(db, barn_id: Any, roles: Iterable[str], *, limit: int = 500) -> List[str]:
+async def member_ids(db, barn_id: Any, roles: Iterable[str]) -> List[str]:
     """Ids of the current members of ``barn_id`` who hold one of ``roles`` there, sorted."""
-    return sorted(await members(db, barn_id, roles, limit=limit))
+    return sorted(await members(db, barn_id, roles))
