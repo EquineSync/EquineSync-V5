@@ -18,6 +18,8 @@ import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
 
+const expiry = (purchase) => purchaseExpiry(purchase, undefined, purchase.barn_timezone); // it is a cutoff against lesson times, so it reads on the barn's clock
+
 export default function TrainerPackagesShop({ className = "" }) {
   const [packages, setPackages] = useState(null);
   const [purchases, setPurchases] = useState([]);
@@ -136,7 +138,7 @@ export default function TrainerPackagesShop({ className = "" }) {
             {purchases.map((s) => (
               <div key={s.id} className="py-2 hairline flex flex-wrap items-center justify-between gap-3 text-[13px]" data-testid={`shop-purchase-${s.id}`}>
                 <div className="text-equine-silver/85">{s.package_name} <span className="text-equine-platinum/55">· {money(s.price)}</span>
-                  {purchaseExpiry(s) && <div className={`text-[12px] mt-0.5 ${purchaseExpiry(s).expired ? "text-equine-amber" : "text-equine-platinum/55"}`} data-testid={`shop-purchase-expiry-${s.id}`}>{purchaseExpiry(s).text}</div>}
+                  {expiry(s) && <div className={`text-[12px] mt-0.5 ${expiry(s).expired ? "text-equine-amber" : "text-equine-platinum/55"}`} data-testid={`shop-purchase-expiry-${s.id}`}>{expiry(s).text}</div>}
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-equine-platinum/65">{s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
