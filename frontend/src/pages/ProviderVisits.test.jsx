@@ -1,8 +1,8 @@
 // FF-26-R002, R003: the provider's Visits and requests page, against what the real routes return
 // (__fixtures__/provider_visit_routes.json, kept true by backend/tests/test_provider_visits_screen_contract.py).
 import React from "react";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import ProviderVisits from "./ProviderVisits";
 import routes from "./__fixtures__/provider_visit_routes.json";
 import { timingLabel } from "../lib/providerVisits";
@@ -17,7 +17,7 @@ jest.mock("../lib/api", () => ({
 const mockConfig = {};
 let mockCurrent = true;
 const mockCapture = () => () => mockCurrent;
-const mockContext = { capture: mockCapture, requestConfig: mockConfig };
+const mockContext = { capture: mockCapture, requestConfig: mockConfig, locked: false };
 jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
 
 const VISITS = "/service-provider/visits";
@@ -31,27 +31,38 @@ const serve = (answers = {}) => api.get.mockImplementation((url) => {
 });
 const show = () => render(<MemoryRouter><ProviderVisits /></MemoryRouter>);
 const byStatus = (status) => routes.requests.items.find((row) => row.status === status);
+const byService = (service) => routes.requests.items.find((row) => row.service === service);
+const spring = byService("Spring vaccinations");
+const freeCenter = { ...routes.center, entitlements: { capabilities: routes.free_capabilities } };
 const byState = (state) => routes.visits.items.find((row) => row.state === state);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; });
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockCurrent = true;
+  mockContext.locked = false;
+  // The fixture's dates are fixed, so "now" stays at the moment it was recorded.
+  jest.spyOn(Date, "now").mockReturnValue(Date.parse(spring.created_at));
+});
+afterEach(() => { jest.restoreAllMocks(); });
 
 test("each request says where it stands, and the one that needs an answer comes first", async () => {
   serve();
   show();
   const list = await screen.findByTestId("provider-visit-requests");
-  expect(within(list).getAllByRole("listitem")[0]).toHaveAttribute("data-testid", `visit-request-${byStatus("open").id}`);
+  const open = routes.requests.items.filter((row) => row.status === "open").map((row) => `visit-request-${row.id}`);
+  expect(within(list).getAllByRole("listitem").slice(0, 2).map((row) => row.getAttribute("data-testid")).sort()).toEqual([...open].sort());
   const expected = { open: "Needs your answer", accepted: "Accepted", declined: "Declined", withdrawn: "Withdrawn by the client", expired: "Expired" };
   for (const [status, label] of Object.entries(expected)) {
     expect(within(screen.getByTestId(`visit-request-${byStatus(status).id}`)).getByText(label)).toBeInTheDocument();
   }
-  const open = screen.getByTestId(`visit-request-${byStatus("open").id}`);
-  expect(open).toHaveTextContent("Spring vaccinations");
-  expect(open).toHaveTextContent("Bella");
-  expect(open).toHaveTextContent(`Preferred: ${timingLabel(byStatus("open").preferred_timing)}`);
-  expect(open).toHaveTextContent("Answer by");
-  expect(open).toHaveTextContent("Please call the barn first.");
-  expect(open).toHaveTextContent(`From ${byStatus("open").requested_by_name}`);
+  const row = screen.getByTestId(`visit-request-${spring.id}`);
+  expect(row).toHaveTextContent("Spring vaccinations");
+  expect(row).toHaveTextContent("Bella");
+  expect(row).toHaveTextContent(`Preferred: ${timingLabel(spring.preferred_timing)}`);
+  expect(row).toHaveTextContent("Answer by");
+  expect(row).toHaveTextContent("Please call the barn first.");
+  expect(row).toHaveTextContent(`From ${spring.requested_by_name}`);
   expect(screen.getByTestId(`visit-request-${byStatus("declined").id}`)).toHaveTextContent("Your reason: I'm away that week.");
 });
 
@@ -72,7 +83,7 @@ test("accepting sends once, then shows what is true now", async () => {
   let finish;
   api.post.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
   show();
-  const id = byStatus("open").id;
+  const id = spring.id;
   const button = await screen.findByTestId(`visit-request-accept-${id}`);
   fireEvent.click(button);
   fireEvent.click(button);
@@ -85,13 +96,48 @@ test("accepting sends once, then shows what is true now", async () => {
   expect(toast.success).toHaveBeenCalledWith("Accepted. The visit is planned.");
 });
 
+test("a request naming a horse the provider no longer holds is counted, and can only be declined", async () => {
+  serve();
+  show();
+  const gone = byService("Herd check");
+  const row = await screen.findByTestId(`visit-request-${gone.id}`);
+  expect(gone.horse_names).toContain("Dusty");   // the server still returns the stored name
+  expect(row).toHaveTextContent("Bella and 1 more");
+  expect(row).not.toHaveTextContent("Dusty");
+  expect(screen.getByTestId(`visit-request-blocked-${gone.id}`)).toHaveTextContent("no longer have access to every horse");
+  expect(screen.queryByTestId(`visit-request-accept-${gone.id}`)).toBeNull();
+  expect(screen.getByTestId(`visit-request-decline-${gone.id}`)).toBeInTheDocument();
+});
+
+test("a request whose preferred time has gone can only be declined, so no visit starts out missed", async () => {
+  serve({ [REQUESTS]: { items: [{ ...spring, preferred_timing: { mode: "day", day: "2020-01-02" } }] } });
+  show();
+  expect(await screen.findByTestId(`visit-request-blocked-${spring.id}`)).toHaveTextContent("preferred time has passed");
+  expect(screen.queryByTestId(`visit-request-accept-${spring.id}`)).toBeNull();
+  expect(screen.getByTestId(`visit-request-decline-${spring.id}`)).toBeInTheDocument();
+});
+
+test("without the names Accept stays, because only the server can say", async () => {
+  serve({ [CENTER]: refused(500) });
+  show();
+  expect(await screen.findByTestId(`visit-request-accept-${spring.id}`)).toBeInTheDocument();
+  expect(screen.getByTestId(`visit-request-${spring.id}`)).toHaveTextContent("1 horse");
+});
+
+test("a barn group visit says so", async () => {
+  serve({ [REQUESTS]: { items: [{ ...spring, source: { kind: "care_group_visit", id: "g1" } }] } });
+  show();
+  expect(await screen.findByTestId(`visit-request-${spring.id}`)).toHaveTextContent(`From ${spring.requested_by_name}, for a barn group visit`);
+});
+
 test("one answer at a time, across requests", async () => {
-  const first = byStatus("open");
+  const first = spring;
   serve({ [REQUESTS]: { items: [first, { ...first, id: "pvr_second" }] } });
   api.post.mockReturnValueOnce(new Promise(() => {}));
   show();
   fireEvent.click(await screen.findByTestId(`visit-request-accept-${first.id}`));
-  fireEvent.click(screen.getByTestId("visit-request-accept-pvr_second"));
+  expect(screen.getByTestId("visit-request-accept-pvr_second")).toBeDisabled();
+  expect(screen.getByTestId("visit-request-decline-pvr_second")).toBeDisabled();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
@@ -99,7 +145,7 @@ test("declining needs a reason, and sends it trimmed", async () => {
   serve();
   api.post.mockResolvedValueOnce({ data: routes.decline });
   show();
-  const id = byStatus("open").id;
+  const id = spring.id;
   fireEvent.click(await screen.findByTestId(`visit-request-decline-${id}`));
   const send = screen.getByTestId(`visit-request-decline-send-${id}`);
   expect(send).toBeDisabled();
@@ -108,13 +154,13 @@ test("declining needs a reason, and sends it trimmed", async () => {
   fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: "  Away that week. " } });
   fireEvent.click(send);
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${REQUESTS}/${id}/decline`, { reason: "Away that week." }, mockConfig));
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Declined. The client has been told."));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Declined."));
 });
 
 test("keeping a request takes the form away and sends nothing", async () => {
   serve();
   show();
-  const id = byStatus("open").id;
+  const id = spring.id;
   fireEvent.click(await screen.findByTestId(`visit-request-decline-${id}`));
   fireEvent.click(screen.getByText("Keep the request"));
   expect(screen.queryByTestId(`visit-request-decline-form-${id}`)).toBeNull();
@@ -125,7 +171,7 @@ test("a failed decline keeps what was typed, and never shows a transport message
   serve();
   api.post.mockRejectedValueOnce(refused(500, undefined));
   show();
-  const id = byStatus("open").id;
+  const id = spring.id;
   fireEvent.click(await screen.findByTestId(`visit-request-decline-${id}`));
   fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: "Away." } });
   fireEvent.click(screen.getByTestId(`visit-request-decline-send-${id}`));
@@ -139,26 +185,66 @@ test("a request that closed meanwhile says so and reloads", async () => {
   serve();
   api.post.mockRejectedValueOnce(refused(409, "This request is no longer open."));
   show();
-  const button = await screen.findByTestId(`visit-request-accept-${byStatus("open").id}`);
+  const button = await screen.findByTestId(`visit-request-accept-${spring.id}`);
   const before = api.get.mock.calls.length;
   fireEvent.click(button);
   expect(await screen.findByTestId("provider-visits-notice")).toHaveTextContent("This request is no longer open.");
   await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(before));
 });
 
-test("a Premium refusal on accept shows the server's words, not a fallback", async () => {
+test("a decline that lost a race says so and reloads", async () => {
+  serve();
+  api.post.mockRejectedValueOnce(refused(409, "This request is no longer open."));
+  show();
+  fireEvent.click(await screen.findByTestId(`visit-request-decline-${spring.id}`));
+  fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: "Away." } });
+  const before = api.get.mock.calls.length;
+  fireEvent.click(screen.getByTestId(`visit-request-decline-send-${spring.id}`));
+  expect(await screen.findByTestId("provider-visits-notice")).toHaveTextContent("no longer open");
+  await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(before));
+});
+
+test("a Premium refusal on accept shows the server's words, then what the plan allows now", async () => {
   serve();
   api.post.mockRejectedValueOnce(premium());
   show();
-  fireEvent.click(await screen.findByTestId(`visit-request-accept-${byStatus("open").id}`));
+  const button = await screen.findByTestId(`visit-request-accept-${spring.id}`);
+  serve({ [VISITS]: premium() });
+  fireEvent.click(button);
   expect(await screen.findByTestId("provider-visits-notice")).toHaveTextContent(routes.premium_refusal.detail.message);
+  expect(await screen.findByTestId("provider-visits-locked")).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByTestId(`visit-request-accept-${spring.id}`)).toBeNull());
+});
+
+test("a grant lost while the page was open reloads rather than offering Accept again", async () => {
+  serve();
+  api.post.mockRejectedValueOnce(refused(404, "Horse not found"));
+  show();
+  const button = await screen.findByTestId(`visit-request-accept-${spring.id}`);
+  const before = api.get.mock.calls.length;
+  fireEvent.click(button);
+  expect(await screen.findByTestId("provider-visits-notice")).toHaveTextContent("Horse not found");
+  await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(before));
+});
+
+test("a failed reload after a good answer keeps what was on the page", async () => {
+  serve();
+  api.post.mockResolvedValueOnce({ data: routes.accept });
+  show();
+  const button = await screen.findByTestId(`visit-request-accept-${spring.id}`);
+  serve({ [VISITS]: new Error("Network Error"), [REQUESTS]: new Error("Network Error") });
+  fireEvent.click(button);
+  expect(await screen.findByTestId("provider-visits-failed")).toBeInTheDocument();
+  expect(toast.success).toHaveBeenCalled();
+  expect(screen.getByTestId("provider-visits")).toBeInTheDocument();
+  expect(screen.getByTestId("provider-visit-requests")).toBeInTheDocument();
 });
 
 test("each visit shows its state, timing and how far it has got", async () => {
   serve();
   show();
   await screen.findByTestId("provider-visits");
-  const expected = { planned: "Planned", recorded_with_unresolved: "Work remaining", cancelled: "Cancelled" };
+  const expected = { planned: "Planned", missed: "Missed", in_progress: "In progress", recorded_with_unresolved: "Work remaining", completed: "Completed", cancelled: "Cancelled" };
   for (const [state, label] of Object.entries(expected)) {
     const row = screen.getByTestId(`provider-visit-${byState(state).id}`);
     expect(within(row).getByText(label)).toBeInTheDocument();
@@ -186,11 +272,25 @@ test("without the names, horses are counted", async () => {
   expect(screen.queryByTestId("provider-visits-failed")).toBeNull();
 });
 
-test("the free plan can still decline, but is not offered what it can't do", async () => {
-  serve({ [VISITS]: premium() });
+test("the free plan never asks for the visit list, so it writes no denied audit row", async () => {
+  serve({ [CENTER]: freeCenter, [VISITS]: premium() });
   show();
-  const id = byStatus("open").id;
-  expect(await screen.findByTestId("provider-visits-locked")).toHaveTextContent(routes.premium_refusal.detail.message);
+  expect(await screen.findByTestId("provider-visits-locked")).toHaveTextContent("part of the Provider plan");
+  expect(api.get.mock.calls.map(([url]) => url)).not.toContain(VISITS);
+});
+
+test("a capability not yet available says so, and promises no upgrade", async () => {
+  serve({ [CENTER]: { ...routes.center, entitlements: { capabilities: { client_notes: "disabled_pending_verification" } } } });
+  show();
+  expect(await screen.findByTestId("provider-visits-locked")).toHaveTextContent("isn't available yet");
+  expect(screen.getByTestId("provider-visits-locked")).not.toHaveTextContent("Provider plan");
+});
+
+test("the free plan can still decline, but is not offered what it can't do", async () => {
+  serve({ [CENTER]: freeCenter });
+  show();
+  const id = spring.id;
+  expect(await screen.findByTestId("provider-visits-locked")).toHaveTextContent("You can still decline a request.");
   expect(screen.queryByTestId("provider-visits")).toBeNull();
   expect(screen.queryByTestId(`visit-request-accept-${id}`)).toBeNull();
   expect(screen.getByTestId(`visit-request-decline-${id}`)).toBeInTheDocument();
@@ -234,6 +334,45 @@ test("a reply for someone who has since changed is dropped", async () => {
   mockCurrent = false;
   await settle();
   expect(screen.queryByTestId("provider-visit-requests")).toBeNull();
+});
+
+test("if the center can't say, the server's refusal still locks the list", async () => {
+  serve({ [CENTER]: refused(500), [VISITS]: premium() });
+  show();
+  expect(await screen.findByTestId("provider-visits-locked")).toHaveTextContent(routes.premium_refusal.detail.message);
+  expect(screen.queryByTestId("provider-visits-failed")).toBeNull();
+});
+
+test("a sealed session says to sign in again, rather than loading for ever", async () => {
+  serve();
+  mockContext.locked = true;
+  show();
+  expect(await screen.findByTestId("provider-visits-sealed")).toBeInTheDocument();
+});
+
+test("a notice tapped while already here shows what is true now", async () => {
+  serve();
+  const Jump = () => { const go = useNavigate(); return <button type="button" onClick={() => go("/service-provider/visit-requests")}>jump</button>; };
+  render(<MemoryRouter initialEntries={["/service-provider/visits"]}><Jump /><ProviderVisits /></MemoryRouter>);
+  await screen.findByTestId("provider-visit-requests");
+  const before = api.get.mock.calls.length;
+  fireEvent.click(screen.getByText("jump"));
+  await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(before));
+});
+
+test("only the newest load lands", async () => {
+  serve({ [REQUESTS]: new Error("Network Error") });
+  show();
+  const again = await screen.findByText("Try again");
+  let slow;
+  api.get.mockImplementation((url) => (url === REQUESTS ? new Promise((resolve) => { slow = resolve; }) : Promise.resolve({ data: url === VISITS ? routes.visits : routes.center })));
+  fireEvent.click(again);
+  await waitFor(() => expect(slow).toBeDefined());
+  serve();
+  fireEvent.click(again);
+  expect(await screen.findByTestId(`visit-request-${spring.id}`)).toBeInTheDocument();
+  await act(async () => { slow({ data: { items: [] } }); await settle(); });   // the first load, answering last
+  expect(screen.getByTestId(`visit-request-${spring.id}`)).toBeInTheDocument();
 });
 
 test("there is a way back to the Service Provider Center", async () => {

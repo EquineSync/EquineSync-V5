@@ -19,8 +19,14 @@ beforeEach(() => { jest.clearAllMocks(); });
 test("counts the requests that need an answer and links to the page", async () => {
   api.get.mockResolvedValue({ data: routes.requests });
   show();
-  expect(await screen.findByTestId("provider-visits-pointer-count")).toHaveTextContent("1 request needs your answer.");
+  expect(await screen.findByTestId("provider-visits-pointer-count")).toHaveTextContent("2 requests need your answer.");
   expect(screen.getByTestId("provider-visits-pointer-link")).toHaveAttribute("href", "/service-provider/visits");
+});
+
+test("one request reads as one", async () => {
+  api.get.mockResolvedValue({ data: { items: routes.requests.items.filter((row) => row.status === "open").slice(0, 1) } });
+  show();
+  expect(await screen.findByTestId("provider-visits-pointer-count")).toHaveTextContent("1 request needs your answer.");
 });
 
 test("reads the request list alone, so a free-plan dashboard writes no denied audit row", async () => {

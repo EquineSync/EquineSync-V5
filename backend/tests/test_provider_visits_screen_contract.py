@@ -87,6 +87,7 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     client, db = world
     captured = {}
     ask(client, "Spring vaccinations")   # stays open
+    ask(client, "Herd check", horse_ids=["pvs-h1", GONE])   # stays open, and the grant on one horse ends
     accepted = ask(client, "Coggins draw", horse_ids=["pvs-h1", "pvs-h2"])
     declined = ask(client, "Dental float", note=None)
     withdrawn = ask(client, "Lameness exam")
@@ -108,6 +109,13 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     recorded = client.post(f"/api/service-provider/visits/{partly['id']}/results", headers=h(VET), json={
         "horse_id": "pvs-h1", "outcome": "partial", "remaining_work": "Second hoof.", "expected_revision": partly["revision"]})
     assert recorded.status_code == 200, recorded.text
+    finished = plan(client, "All done", {"mode": "day", "day": later(days=-2)[:10]})
+    assert client.post(f"/api/service-provider/visits/{finished['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h1", "outcome": "completed", "expected_revision": finished["revision"]}).status_code == 200
+    underway = plan(client, "One of two so far", {"mode": "day", "day": later(days=-2)[:10]}, ("pvs-h1", "pvs-h2"))
+    assert client.post(f"/api/service-provider/visits/{underway['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h1", "outcome": "completed", "expected_revision": underway["revision"]}).status_code == 200
+    plan(client, "Never recorded", {"mode": "day", "day": later(days=-3)[:10]})
     called_off = plan(client, "Called off", {"mode": "day", "day": later(days=20)[:10]})
     assert client.post(f"/api/service-provider/visits/{called_off['id']}/cancel", headers=h(VET),
                        json={"expected_revision": called_off["revision"]}).status_code == 200
@@ -119,15 +127,23 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     assert (requests.status_code, visits.status_code, center.status_code) == (200, 200, 200), center.text
     captured["requests"] = requests.json()
     captured["visits"] = visits.json()
-    captured["center"] = {"shared_horses": [{"id": row["id"], "name": row["name"]} for row in center.json()["shared_horses"]]}
+    capabilities = {"client_notes": center.json()["entitlements"]["capabilities"]["client_notes"]}
+    captured["center"] = {"shared_horses": [{"id": row["id"], "name": row["name"]} for row in center.json()["shared_horses"]],
+                          "entitlements": {"capabilities": capabilities}}
 
     assert {row["status"] for row in captured["requests"]["items"]} == {"open", "accepted", "declined", "withdrawn", "expired"}
     assert GONE not in {row["id"] for row in captured["center"]["shared_horses"]}
-    assert {"planned", "recorded_with_unresolved", "cancelled"} <= {row["state"] for row in captured["visits"]["items"]}
+    assert {row["state"] for row in captured["visits"]["items"]} == {
+        "planned", "missed", "in_progress", "recorded_with_unresolved", "completed", "cancelled"}
+    assert capabilities == {"client_notes": "granted"}
 
     free = client.get("/api/service-provider/visits", headers=h(FREE))
     assert free.status_code == 403, free.text
     captured["premium_refusal"] = free.json()
+    free_center = client.get("/api/service-provider/operating-center", headers=h(FREE))
+    assert free_center.status_code == 200, free_center.text
+    captured["free_capabilities"] = {"client_notes": free_center.json()["entitlements"]["capabilities"]["client_notes"]}
+    assert captured["free_capabilities"] == {"client_notes": "locked"}
 
     if os.environ.get("UPDATE_PROVIDER_VISITS_FIXTURE"):
         FIXTURE.parent.mkdir(parents=True, exist_ok=True)
