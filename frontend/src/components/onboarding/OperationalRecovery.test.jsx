@@ -48,6 +48,7 @@ test("opening setup saves nothing, and a suggested zone is sent only when the pe
   api.get.mockImplementation(() => Promise.resolve({ data: { data: { name: "Barn", disciplines: [], timezone: "America/New_York", timezone_stored: false }, source_version: "version-1" } }));
   render(<BarnStep onAnyChange={jest.fn()} />);
   await waitFor(() => expect(screen.getByTestId("barn-tz")).toHaveValue("America/Denver"));
+  expect(screen.getByTestId("barn-tz-suggested")).toHaveTextContent("Save to use it.");
   expect(api.post).not.toHaveBeenCalled();
   api.post.mockResolvedValue({ data: { state: "completed" } });
   await waitFor(() => expect(screen.getByTestId("barn-save")).toBeEnabled());
@@ -55,6 +56,20 @@ test("opening setup saves nothing, and a suggested zone is sent only when the pe
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][0]).toBe("/onboarding/commands/barn");
   expect(api.post.mock.calls[0][1].data.timezone).toBe("America/Denver");
+  spy.mockRestore();
+});
+test("choosing a zone is no longer a suggestion, and a stored zone never was", async () => {
+  const spy = jest.spyOn(Intl, "DateTimeFormat").mockReturnValue({ resolvedOptions: () => ({ timeZone: "America/Denver" }) });
+  api.get.mockImplementation(() => Promise.resolve({ data: { data: { name: "Barn", disciplines: [], timezone: "America/New_York", timezone_stored: false }, source_version: "version-1" } }));
+  const view = render(<BarnStep onAnyChange={jest.fn()} />);
+  await screen.findByTestId("barn-tz-suggested");
+  change("barn-tz", "America/Chicago");
+  expect(screen.queryByTestId("barn-tz-suggested")).not.toBeInTheDocument();
+  view.unmount();
+  api.get.mockImplementation(() => Promise.resolve({ data: { data: { name: "Barn", disciplines: [], timezone: "America/New_York", timezone_stored: true }, source_version: "version-1" } }));
+  render(<BarnStep onAnyChange={jest.fn()} />);
+  await waitFor(() => expect(screen.getByTestId("barn-tz")).toHaveValue("America/New_York"));
+  expect(screen.queryByTestId("barn-tz-suggested")).not.toBeInTheDocument();
   spy.mockRestore();
 });
 test("a saved zone that is not on the list stays selected", async () => {

@@ -1,6 +1,7 @@
 // The time zones a person picks from, for a barn or for themselves.
 export const ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage",
-  "Pacific/Honolulu", "America/Toronto", "America/Vancouver", "Europe/London", "Europe/Dublin", "Australia/Sydney", "UTC"];
+  "Pacific/Honolulu", "America/Puerto_Rico", "America/Toronto", "America/Winnipeg", "America/Regina", "America/Edmonton", "America/Vancouver", "America/Halifax",
+  "America/St_Johns", "Europe/London", "Europe/Dublin", "Australia/Sydney", "Australia/Brisbane", "Australia/Perth", "Pacific/Auckland", "UTC"];
 
 // The zone this browser reports, or null when it cannot say.
 export const browserZone = () => {
