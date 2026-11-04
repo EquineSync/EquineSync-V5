@@ -475,7 +475,6 @@ async def capabilities(db, user) -> Dict[str, Any]:
     out["unavailable"] = {
         "place_ontology": "Location kinds are a short provisional list until the Master Facility Domain Model is supplied.",
         "group_restrictions": "Turnout group and compatibility restrictions are not checked: there is no rule.",
-        "planned_residence": "Who may change a horse's planned residence is not decided (FF-18-R004).",
         "resource_failure": "Utility and resource failure fallback is not built (FF-18-R007).",
     }
     out["lifecycle"] = LIFECYCLE_BOUNDARY  # FF-18-R011
