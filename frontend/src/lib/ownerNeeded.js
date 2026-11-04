@@ -16,3 +16,4 @@ export const seesOwnerNeeded = (user) => MANAGEMENT_ROLES.includes(String(user?.
 // GET /horses leaves merged profiles out, so nothing new is picked for them. A screen that only names work still
 // recorded on one asks for them too (FF-06-R005); a picker never does.
 export const withMergedHorses = (config) => ({ ...config, params: { ...config?.params, include_merged: true } });
+export const isMergedHorse = (h) => Boolean(h?.merged) || h?.lifecycle_state === "merged";

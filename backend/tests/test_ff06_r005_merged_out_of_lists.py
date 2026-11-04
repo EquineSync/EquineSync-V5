@@ -68,3 +68,55 @@ def test_a_provider_list_leaves_it_out(client, isolated_app_database):
     response = client.get("/api/horses", headers=_headers("ml_vet", "veterinarian"))
     assert response.status_code == 200, response.text
     assert _ids(response.json()) == ["kept"]
+
+
+def test_the_trainer_center_leaves_it_out(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    trainer = client.get("/api/trainer/operating-center", headers=_headers(TRAINER, "trainer"))
+    assert trainer.status_code == 200, trainer.text
+    assert _ids(trainer.json()["assigned_horses"]) == ["kept"]
+
+
+def test_an_owner_approving_a_provider_is_not_offered_it(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    response = client.get("/api/me/client-requests", headers=_headers(OWNER, "horse_owner"))
+    assert response.status_code == 200, response.text
+    assert _ids(response.json()["horses"]) == ["kept"]
+
+
+def test_the_message_picker_leaves_it_out_but_a_message_about_it_still_finds_it(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    admin = _headers(ADMIN, "admin")
+    response = client.get("/api/messages/recipient-contexts", headers=admin)
+    assert response.status_code == 200, response.text
+    assert _ids(response.json()["horses"]) == ["kept"]
+    assert client.get("/api/messages/recipients?horse_id=dup", headers=admin).status_code == 200
+
+
+def test_the_owner_portal_can_still_read_it_when_it_asks(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    owner = _headers(OWNER, "horse_owner")
+    assert _ids(client.get("/api/owner-portal/horses", headers=owner).json()["items"]) == ["kept"]
+    items = client.get("/api/owner-portal/horses?include_merged=true", headers=owner).json()["items"]
+    assert {row["id"]: row.get("merged") for row in items} == {"kept": None, "dup": True}
+
+
+def test_a_family_is_not_offered_a_merged_lesson_horse():
+    from core import lesson_horse_choice
+    assert lesson_horse_choice._current({"id": "kept", "status": "active"})
+    assert not lesson_horse_choice._current({"id": "dup", "status": "active", "lifecycle_state": "merged"})
+
+
+def test_lists_behind_their_own_gates_keep_the_filter():
+    """These reads need a provider grant, a draft-invoice switch, an alert scope or an open visit to reach, so their
+    filters are held here by source, as other guards in this suite are."""
+    from pathlib import Path
+    backend = Path(__file__).resolve().parents[1]
+    assert '{**grant_horse_filter(grants), **NOT_MERGED}' in (backend / "routes/service_provider_center.py").read_text()
+    assert '"deleted_at": None, **NOT_MERGED}' in (backend / "routes/billing.py").read_text()
+    assert 'q: Dict[str, Any] = {"barn_id": barn_id, **NOT_MERGED}' in (backend / "routes/community_help.py").read_text()
+    assert "if h not in on_roster and h not in merged]" in (backend / "core/care_group_visits.py").read_text()

@@ -106,9 +106,10 @@ async def owner_horses(db, owner: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not uid:
         return []
     ors = [{f: uid} for f in fd08.OWNER_FIELDS] + [{f: uid} for f in fd08.OWNER_LIST_FIELDS]
-    projection = {"_id": 0, "id": 1, "name": 1, "barn_id": 1, "status": 1}
+    projection = {"_id": 0, "id": 1, "name": 1, "barn_id": 1, "status": 1, "lifecycle_state": 1}
     projection.update({f: 1 for f in fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS})
-    return await db.horses.find({"$or": ors}, projection).to_list(length=500)
+    rows = await db.horses.find({"$or": ors}, projection).to_list(length=500)
+    return [row for row in rows if row.get("lifecycle_state") != "merged"]   # FF-06-R005: never offered, never approved
 
 
 async def approve(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse_ids: List[str], request=None,

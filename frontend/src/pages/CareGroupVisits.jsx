@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { api, fmtDate, fmtDateTime } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
 
@@ -302,7 +303,7 @@ function GroupVisitPage({ gid }) {
   const [reason, setReason] = useState("");
   const [adding, setAdding] = useState("");
   useEffect(() => {
-    api.get("/horses").then((r) => setHorses(Array.isArray(r.data) ? r.data : r.data?.items || [])).catch(() => setHorses([]));
+    api.get("/horses", withMergedHorses()).then((r) => setHorses(Array.isArray(r.data) ? r.data : r.data?.items || [])).catch(() => setHorses([]));
   }, []);
   const names = useMemo(() => Object.fromEntries(horses.map((h) => [h.id, h.name])), [horses]);
   const act = async (fn, done) => {
@@ -363,7 +364,7 @@ function GroupVisitPage({ gid }) {
             <select className={`${input} sm:max-w-xs`} value={adding} onChange={(e) => setAdding(e.target.value)}
               aria-label="Add a horse" data-testid="group-visit-add">
               <option value="">Add a horse</option>
-              {horses.filter((h) => !onRoster.has(h.id)).map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+              {horses.filter((h) => !onRoster.has(h.id) && h.lifecycle_state !== "merged").map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select>
             <button type="button" className={button} disabled={!adding || busy}
               onClick={() => { const hid = adding; setAdding(""); setRow(hid, {}); }}>Add</button>

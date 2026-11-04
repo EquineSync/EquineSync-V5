@@ -17,7 +17,7 @@ from core.communication_commands import require_active
 from core.account_context import memberships_for_user_or_fallback
 from core.horse_ledger_grants import REMOVED_FIELD
 from core.horse_documents import owner_user_ids
-from core.horse_scope import horse_read_filter
+from core.horse_scope import NOT_MERGED, horse_read_filter
 from core.tenancy import resolve_barn_id
 
 OPEN_TASK_STATES = ["scheduled", "due", "overdue", "in_progress"]
@@ -114,6 +114,8 @@ async def authorized_horses(db, user, *, horse_id=None, search=None):
         if isinstance(permitted, dict) and horse_id not in permitted.get("$in", []):
             return [], False
         query["id"] = horse_id
+    else:
+        query.update(NOT_MERGED)   # the picker; a message already about a merged horse still finds its people
     if search and str(search).strip():
         query["name"] = {"$regex": re.escape(str(search).strip()[:80]), "$options": "i"}
     horses = await rows(db, "horses", query, limit=201)
