@@ -242,6 +242,28 @@ def test_same_barn_transfer_without_critical_care_closes_at_acceptance(monkeypat
     _run(check, monkeypatch, medication=False)
 
 
+def test_someone_the_owner_removed_who_receives_the_horse_comes_off_the_list(monkeypatch):
+    async def check(as_user, db):
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": ["sam", "mgr-a"]}})
+        tid = await _proposed(as_user, to="sam")
+        accepted = await _accept(as_user, tid, uid="sam")
+        assert accepted.status_code == 200, accepted.text
+        horse = await db.horses.find_one({"id": "h-1"})
+        assert horse["owner_id"] == "sam" and horse["removed_custodian_user_ids"] == ["mgr-a"]   # only them
+    _run(check, monkeypatch, medication=False)
+
+
+def test_with_the_switch_off_too_a_removed_person_who_receives_the_horse_comes_off_the_list(monkeypatch):
+    async def check(as_user, db):
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": ["nina", "mgr-a"]}})
+        tid = await _proposed(as_user)
+        accepted = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={})
+        assert accepted.status_code == 200, accepted.text
+        horse = await db.horses.find_one({"id": "h-1"})
+        assert horse["owner_id"] == "nina" and horse["removed_custodian_user_ids"] == ["mgr-a"]
+    _run(check, monkeypatch, staged=False)
+
+
 def test_acceptance_is_one_transaction(monkeypatch):
     async def check(as_user, db):
         tid = await _proposed(as_user)

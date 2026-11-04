@@ -440,8 +440,8 @@ _HORSE_FIELDS = {"_id": 0, "id": 1, "barn_id": 1, "name": 1, "removed_custodian_
 
 
 def _horse_query(user: Mapping[str, Any], barn_id: str, extra: Mapping[str, Any]) -> Dict[str, Any]:
-    from core.horse_scope import removed_custodian_exclusion
-    return {**extra, "barn_id": barn_id, **removed_custodian_exclusion(dict(user))}
+    from core.horse_scope import with_fence
+    return with_fence({**extra, "barn_id": barn_id}, dict(user))
 
 
 async def _horse(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:

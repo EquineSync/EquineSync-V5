@@ -217,7 +217,9 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
         await db[ARCHIVES].insert_one({"_id": archive_id, "id": archive_id, "transfer_id": tid,
                                        "horse_id": horse["id"], "policy_version": policy_version,
                                        "created_at": now, "snapshot": snapshot}, session=session)
-        moved = await db.horses.update_one(_horse_guard(horse), {"$set": ownership}, session=session)
+        # FD-27: the owner removed them, and now they are the owner.
+        moved = await db.horses.update_one(_horse_guard(horse), {"$set": ownership, "$pull": {"removed_custodian_user_ids": uid}},
+                                           session=session)
         if moved.matched_count != 1:
             raise _changed("The horse's record changed while you were accepting. Review it again.")
         # The care captured for handover is the care in this snapshot.
