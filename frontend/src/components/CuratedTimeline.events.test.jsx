@@ -106,6 +106,25 @@ test('FF-06-R003: dates holding more than the page says so',async()=>{
   expect((await screen.findByTestId('timeline-more')).textContent).toContain('Showing the latest 1 in these dates');
 });
 
+test.each([["Asia/Tokyo","Nov 3, 2026","7:30 AM"],["America/Denver","Nov 2, 2026","3:30 PM"]])('FF-06-R003: a day and a time read on the barn clock in %s',async(zone,day,time)=>{
+  api.get.mockReset();
+  api.get.mockResolvedValue({data:{barn_timezone:zone,items:[{...ev('a','task.created','feed',{title:'AM feed'}),time_known:true,happened_at:'2026-11-02T22:30:00+00:00'}]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  const row=(await screen.findByText('AM feed scheduled')).closest('li');
+  expect(screen.getByText(day)).toBeInTheDocument();
+  expect(row.textContent.replace(/\s/g,' ')).toContain(time);
+  expect(screen.getByTestId('timeline-zone').textContent).toContain(zone.replace('_',' '));
+});
+
+test('FF-06-R003: two items a viewer would call one day stay apart on the barn clock',async()=>{
+  api.get.mockReset();
+  const at=(id,when)=>({...ev(id,'task.created','feed',{title:id}),time_known:true,happened_at:when});
+  api.get.mockResolvedValue({data:{barn_timezone:'Asia/Tokyo',items:[at('late','2026-11-02T16:00:00+00:00'),at('early','2026-11-02T14:00:00+00:00')]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  expect(await screen.findByText('Nov 3, 2026')).toBeInTheDocument();
+  expect(screen.getByText('Nov 2, 2026')).toBeInTheDocument();
+});
+
 test('FF-06-R003: a life fact on a stated day shows that day and no clock time',async()=>{
   api.get.mockReset();
   api.get.mockResolvedValue({data:{items:[{id:'identity-f',event_type:'life_fact.birth',category:'identity',time_known:true,

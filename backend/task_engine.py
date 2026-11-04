@@ -1662,11 +1662,12 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             joined = await horse_history.events(db, horse_id=horse_id, barn_id=barn_id, zone=zone, staff=not owner)
         # "Show notes" is the owner side's (founder Q2); a rider who only rides keeps the curated view.
         if not owner:
-            return _page(timeline_order([*items, *joined]), span, cap, unread)
+            return {**_page(timeline_order([*items, *joined]), span, cap, unread), "barn_timezone": zone.key}
         from core import care_note_release
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
         out = _page(timeline_order([*(owner_timeline_view(e, show_notes=notes and wide) for e in items), *joined]),
                     span, cap, unread)
+        out["barn_timezone"] = zone.key   # days and times read on the barn's clock, as the dates are filtered (C82)
         if wide and care_note_release.enabled():
             out["notes_available"] = True  # said only when true: a dormant response is shaped as before
         return out
