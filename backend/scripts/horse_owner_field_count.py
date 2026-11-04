@@ -6,10 +6,9 @@ makes every transfer write all five fields. Rows written before it is deployed s
 then includes rows still being written that way. This script tells the founder how many there are, per barn, so they can
 decide whether to repair them. It repairs nothing.
 
-FOUNDER-RUN ONLY. It needs MONGO_URL and DB_NAME. It is never an app route. It only reads, and it never prints names,
-person ids or horse ids: only barn ids and counts.
-
-    MONGO_URL=... DB_NAME=... python backend/scripts/horse_owner_field_count.py > counts.json
+FOUNDER-RUN ONLY, through ``scripts/prod_horse_owner_field_count.sh`` in the shared notes, which reads the read-only
+connection from 1Password: never put it on a command line. It is never an app route. It only reads, and it never prints
+names, person ids or horse ids: only barn ids and counts.
 
 Per barn:
 - ``horses``: horses read;
