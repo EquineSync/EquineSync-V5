@@ -110,6 +110,15 @@ class HorseIdentityEditIn(BaseModel):
     note: Optional[str] = None
 
 
+class HorseIdentityRequestIn(BaseModel):
+    updates: Dict[str, Any] = Field(default_factory=dict)
+    reason: Optional[str] = None
+
+
+class HorseIdentityDecisionIn(BaseModel):
+    note: Optional[str] = None
+
+
 class HorseMergeIn(BaseModel):
     source_horse_id: str
     reason: str
@@ -243,6 +252,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id, extra=dict(live)))
         return await _for_reader(user, rows)
 
+    def _identity_stays_out(existing: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, Any]:
+        """Founder C83, C84: with the switch on, a changed identity value goes through the owner's edit or a change
+        request, never a plain edit, whoever sends it. A form that re-sends an unchanged value is left alone."""
+        from core import horse_identity_authority as authority
+        if not authority.enabled():
+            return updates
+        def stored(value):
+            return "" if value in ("", None, []) else str(value)
+
+        changed = sorted(k for k in updates if k in authority.FIELDS and stored(updates[k]) != stored(existing.get(k)))
+        if changed:
+            raise HTTPException(409, {"code": "identity_use_request", "fields": changed, "message": "Identity details change "
+                                      "through the owner. Use the horse's identity page."})
+        return {k: v for k, v in updates.items() if k not in authority.FIELDS}
+
     async def _new_horse_turnout(request: Request, user=Depends(get_current_user)):
         """C72/C73: refused before a Quick Add receipt is claimed, so a refusal releases the held input. A retry of a
         request that already has a receipt is left to the receipt guard (it replays or reports the original)."""
@@ -352,6 +376,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         refused = sorted(k for k in updates if k not in allowed)
         if refused:
             raise HTTPException(422, f"These fields cannot be changed here: {', '.join(refused)}")
+        updates = _identity_stays_out(existing, updates)
         from core import care_rehab_limits  # FF-10-R007: a horse on stall rest keeps the order's status until it ends
         await care_rehab_limits.guard_status_change(db, existing, updates)
         # Stall and turnout group are stored as checked: trimmed, and blank means not set (turnout_plans compares them so).
@@ -380,6 +405,31 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         from core import care_ledger_turnout  # C72: a changed stall or group clears its "Care Ledger had" note
         await care_ledger_turnout.horse_record_written(db, horse_id, {**existing, **(base or {})}, updates)
         return await db.horses.find_one(scope, {"_id": 0})
+
+    async def _passport_values_to_owner(user, horse_id: str, passport: Dict[str, Any], now: str) -> None:
+        """Lead's ruling, 4 Nov: management's passport upload records the document as ever, and an identity value on it
+        that differs from the horse becomes a change request to the owner."""
+        from core import horse_identity_authority as authority, horse_identity_requests as requests
+        chip = (passport.get("microchip_number") or "").strip()
+        if not authority.enabled() or not chip:
+            return
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+        if not horse or authority.no_owner_on_file(horse) or await authority.standing(db, user, horse, horse.get("barn_id")):
+            return
+        try:
+            row = await requests.create(db, user=user, horse=horse, updates={"microchip_number": chip}, now=now, today=_now_utc().date(),
+                                        reason="From the passport document", source="passport")
+        except HTTPException:   # the same value, or already asked: the document stands either way
+            return
+        await _tell_quietly(requests.tell_the_decider(db, row, horse, now=now))
+
+    async def _tell_quietly(notice) -> None:
+        """A failed notice leaves the decision standing."""
+        try:
+            await notice
+        except Exception:  # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).exception("horse identity notice failed")
 
     @router.post(
         "/horses/{horse_id}/passport",
@@ -411,6 +461,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "event_type": "horse.passport_recorded",
             "payload": passport,
         })
+        await _passport_values_to_owner(user, horse_id, passport, now)
         return await db.horse_passports.find_one(barn_filter(user, {"horse_id": horse_id}), {"_id": 0})
 
     @router.post(
@@ -429,8 +480,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(422, "A reason is required for a correction")
         from core import horse_identity_authority as identity
         updates = dict(body.updates)
+        stamped = None
+        if identity.enabled():   # founder C84: with an owner on file a dispute is a request to them, not a correction
+            if not identity.no_owner_on_file(horse):
+                raise HTTPException(409, {"code": "identity_use_request", "message": "This horse has an owner, so identity "
+                                          "changes go to them. Send a change request."})
+            stamped = {"source": "identity_edit", "acting": identity.MANAGEMENT_FOR_NO_OWNER}
         return clean(await _commit_identity(user, horse_id, reason=body.reason, updates=updates, evidence_url=body.evidence_url,
-                                            prepare=lambda current, _version: (updates, identity.birth_set_by_correction(current, updates))))
+                                            prepare=lambda current, _version: (updates, identity.birth_set_by_correction(current, updates)),
+                                            stamped=stamped))
 
     def _profile_version(horse: Dict[str, Any]) -> int:
         from core.horse_profile_writes import VERSION_FIELD
@@ -534,7 +592,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         from core import horse_identity_authority as authority
         horse, acting = await _identity_reader(user, horse_id)
         passport = await db.horse_passports.find_one({"horse_id": horse_id, "barn_id": horse.get("barn_id")}, {"_id": 0})
-        return authority.view(horse, acting, user, passport, version=_profile_version(horse))
+        view = authority.view(horse, acting, user, passport, version=_profile_version(horse))
+        from core import horse_identity_requests as requests
+        # The decider and management see every open request; a trainer sees their own.
+        sees_all = acting or barn_scope.is_barn_management(user)
+        view["requests"] = await requests.pending_for(db, horse, user_id=None if sees_all else user.get("id"))
+        return view
 
     @router.post("/horses/{horse_id}/identity/edit")
     async def edit_identity(horse_id: str, body: HorseIdentityEditIn, user=Depends(get_current_user),
@@ -565,7 +628,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                           "message": "Say why, in a note kept with the horse's passport."})
             return changes, also
 
+        fallback = "Changed by the owner" if acting == authority.OWNER else "Changed by the barn, no owner on file"
+        return clean(await _commit_identity(user, horse_id, reason=note or fallback, updates={},
+                                            prepare=prepare, on_commit=_keeper(note, horse_id, barn_id, user, acting),
+                                            stamped={"source": "identity_edit", "acting": acting}))
+
+    def _keeper(note: str, horse_id: str, barn_id: str, user, acting: str, *, after=None):
+        """Keeps the note with the passport, in the change's own transaction."""
         async def keep_the_note(session, correction, current):
+            if after:
+                await after(session)
             if not note:
                 return
             entry = {"id": new_id(), "note": note, "fields": sorted(correction["updates"]), "created_at": correction["created_at"],
@@ -575,11 +647,104 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                 {"$push": {"identity_notes": entry},
                                                  "$setOnInsert": {"id": new_id(), "created_at": correction["created_at"]}},
                                                 upsert=True, session=session)
+        return keep_the_note
 
-        fallback = "Changed by the owner" if acting == authority.OWNER else "Changed by the barn, no owner on file"
-        return clean(await _commit_identity(user, horse_id, reason=note or fallback, updates={},
-                                            prepare=prepare, on_commit=keep_the_note,
-                                            stamped={"source": "identity_edit", "acting": acting}))
+    @router.post("/horses/{horse_id}/identity/requests")
+    async def request_identity_change(horse_id: str, body: HorseIdentityRequestIn, user=Depends(get_current_user),
+                                      _active=Depends(enforce_active_facility)):
+        """FF-06-R002 (founder C83, C84): barn management, a barn owner or a trainer asks the owner to change an identity
+        item, with a reason. The owner side changes it directly instead."""
+        from core import horse_identity_authority as authority, horse_identity_requests as requests
+        limited_trial.require_write_allowed(user)
+        horse, acting = await _identity_reader(user, horse_id)
+        if acting or "request" not in authority.field_authority(None, user).values():
+            raise HTTPException(409, {"code": "identity_edit_directly", "message": "You can change this directly."})
+        now = _iso(_now_utc())
+        row = await requests.create(db, user=user, horse=horse, updates=body.updates, reason=body.reason, now=now,
+                                    today=_now_utc().date())
+        await _tell_quietly(requests.tell_the_decider(db, row, horse, now=now))
+        return requests.public(row)
+
+    async def _pending_request(horse: Dict[str, Any], request_id: str) -> Dict[str, Any]:
+        from core import horse_identity_requests as requests
+        row = await db[requests.COLLECTION].find_one({"id": request_id, "horse_id": horse["id"], "barn_id": horse.get("barn_id")}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Request not found")
+        if row.get("status") != requests.PENDING:
+            raise HTTPException(409, {"code": "identity_request_closed", "message": f"This request is {row.get('status')}."})
+        return row
+
+    async def _close_request(request_id: str, status: str, user, *, note: Optional[str] = None, session=None) -> None:
+        from core import horse_identity_requests as requests
+        closed = await db[requests.COLLECTION].update_one(
+            {"id": request_id, "status": requests.PENDING},
+            {"$set": {"status": status, "decided_at": _iso(_now_utc()), "decided_by_user_id": user.get("id"), "decision_note": note}},
+            session=session)
+        if not closed.modified_count:
+            raise HTTPException(409, {"code": "identity_request_closed", "message": "This request was already decided."})
+
+    @router.post("/horses/{horse_id}/identity/requests/{request_id}/accept")
+    async def accept_identity_request(horse_id: str, request_id: str, body: HorseIdentityDecisionIn, user=Depends(get_current_user),
+                                      _active=Depends(enforce_active_facility)):
+        """The owner side accepts: the change applies as the owner's own, in one transaction with the request's close and
+        the note. A field that has changed since is never replaced unseen."""
+        from core import horse_identity_authority as authority, horse_identity_requests as requests
+        limited_trial.require_write_allowed(user)
+        horse, acting = await _identity_reader(user, horse_id)
+        if not acting:
+            raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
+        row = await _pending_request(horse, request_id)
+        wanted, birth = authority.clean_updates(row.get("submitted") or {}, today=_now_utc().date())
+        note = authority.clean_note(body.note) or row.get("reason") or ""
+
+        def prepare(current, _version):
+            stale = requests.stale_fields(row, current)
+            if stale:
+                raise HTTPException(409, {"code": "identity_request_stale", "fields": stale, "message": "This has changed since "
+                                          "the request was made, so it can't be applied. Ask for it again if it still matters."})
+            changes, also = authority.changed(current, wanted, birth)
+            if not changes:
+                raise HTTPException(409, {"code": "identity_request_stale", "fields": [], "message": "The horse already says this."})
+            return changes, also
+
+        async def close(session):
+            await _close_request(request_id, requests.ACCEPTED, user, note=authority.clean_note(body.note) or None, session=session)
+
+        try:
+            await _commit_identity(user, horse_id, reason=note, updates={}, prepare=prepare,
+                                   on_commit=_keeper(note, horse_id, horse.get("barn_id"), user, acting, after=close),
+                                   stamped={"source": "identity_request", "acting": acting, "request_id": request_id,
+                                            "requester_user_id": row.get("requester_user_id")})
+        except HTTPException as exc:
+            if isinstance(exc.detail, dict) and exc.detail.get("code") == "identity_request_stale":
+                await _close_request(request_id, requests.STALE, user)
+            raise
+        await _tell_quietly(requests.tell_the_requester(db, row, horse, outcome="accepted", now=_iso(_now_utc())))
+        return {"id": request_id, "status": requests.ACCEPTED}
+
+    @router.post("/horses/{horse_id}/identity/requests/{request_id}/decline")
+    async def decline_identity_request(horse_id: str, request_id: str, body: HorseIdentityDecisionIn, user=Depends(get_current_user),
+                                       _active=Depends(enforce_active_facility)):
+        from core import horse_identity_authority as authority, horse_identity_requests as requests
+        limited_trial.require_write_allowed(user)
+        horse, acting = await _identity_reader(user, horse_id)
+        if not acting:
+            raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
+        row = await _pending_request(horse, request_id)
+        await _close_request(request_id, requests.DECLINED, user, note=authority.clean_note(body.note) or None)
+        await _tell_quietly(requests.tell_the_requester(db, row, horse, outcome="declined", now=_iso(_now_utc())))
+        return {"id": request_id, "status": requests.DECLINED}
+
+    @router.post("/horses/{horse_id}/identity/requests/{request_id}/withdraw")
+    async def withdraw_identity_request(horse_id: str, request_id: str, user=Depends(get_current_user),
+                                        _active=Depends(enforce_active_facility)):
+        from core import horse_identity_requests as requests
+        horse, _ = await _identity_reader(user, horse_id)
+        row = await _pending_request(horse, request_id)
+        if row.get("requester_user_id") != user.get("id"):
+            raise HTTPException(403, "Only the person who asked can withdraw this.")
+        await _close_request(request_id, requests.WITHDRAWN, user)
+        return {"id": request_id, "status": requests.WITHDRAWN}
 
     @router.post(
         "/horses/{horse_id}/merge",
@@ -709,6 +874,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "identity_notes": identity.notes_of(passport),
             "corrections": corrections,
             "merged_from": merged_from,
+            "corrections_open": not identity.enabled() or identity.no_owner_on_file(horse),
             "merged_into": merged_into,
             "duplicate_candidates": candidates,
             "barn_id": scope.get("barn_id"),

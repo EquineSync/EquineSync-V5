@@ -1,0 +1,123 @@
+"""core/horse_identity_requests.py — a change to a horse's identity, asked of its owner (FF-06-R002, founder C83, C84).
+
+Barn management, a barn owner and a trainer don't change identity directly while the horse has an owner: they ask, with
+a reason, and the owner side accepts or declines. Accepting applies the change through the same transaction as the
+owner's own edit (routes/horses._commit_identity), with the request's reason as the note kept with the passport. With no
+owner on file a trainer's request goes to barn management, which acts as the owner.
+
+A request is pending until it is accepted, declined or withdrawn. It goes stale when the field it would change has
+changed since, so nobody replaces a value they never saw. There is no link to Claims (founder C84). A person keeps one
+pending request per field; someone else may ask about the same field.
+
+Behind ``HLC_FEATURES=identity_authority``.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import date
+from typing import Any, Dict, Iterable, List, Optional
+
+from fastapi import HTTPException
+
+from core import barn_scope, horse_identity_authority as authority
+
+COLLECTION = "horse_identity_requests"
+PENDING, ACCEPTED, DECLINED, WITHDRAWN, STALE = "pending", "accepted", "declined", "withdrawn", "stale"
+LIST_LIMIT = 100
+CATEGORY = "horse_identity"
+
+
+def _value_of(horse: Dict[str, Any], field: str) -> Any:
+    return authority.stated_birth(horse) if field == "date_of_birth" else authority.as_stored(horse.get(field))
+
+
+async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Dict[str, Any], reason: Any,
+                 now: str, today: date, source: str = "request") -> Dict[str, Any]:
+    note = authority.clean_note(reason)
+    if not note:
+        raise HTTPException(422, {"code": "identity_reason_required", "message": "Say why the owner should make this change."})
+    wanted, birth = authority.clean_updates(updates, today=today)
+    changes, _ = authority.changed(horse, wanted, birth)
+    if not changes:
+        raise HTTPException(422, "Nothing has changed.")
+    fields = sorted(changes)
+    mine = await db[COLLECTION].find_one({"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": PENDING,
+                                          "requester_user_id": user.get("id"), "fields": {"$in": fields}}, {"_id": 0, "id": 1})
+    if mine:
+        raise HTTPException(409, {"code": "identity_request_open", "message": "You already asked about this. Withdraw that "
+                                                                              "request to change it."})
+    row = {"id": f"hir_{uuid.uuid4().hex[:24]}", "barn_id": horse.get("barn_id"), "horse_id": horse["id"], "status": PENDING,
+           "fields": fields, "updates": changes, "submitted": updates, "previous": {f: _value_of(horse, f) for f in fields},
+           "reason": note, "source": source, "requester_user_id": user.get("id"), "requester_name": user.get("full_name"),
+           "requester_role": barn_scope.role_of(user), "created_at": now}
+    await db[COLLECTION].insert_one(dict(row))
+    return row
+
+
+def stale_fields(row: Dict[str, Any], current: Dict[str, Any]) -> List[str]:
+    """The fields that have changed since the request was made."""
+    return [f for f in row.get("fields") or [] if _value_of(current, f) != (row.get("previous") or {}).get(f)]
+
+
+async def pending_for(db, horse: Dict[str, Any], *, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    query = {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": PENDING}
+    if user_id:
+        query["requester_user_id"] = user_id
+    rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(LIST_LIMIT)
+    return [public(row) for row in rows]
+
+
+def public(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: row.get(k) for k in ("id", "status", "fields", "updates", "previous", "reason", "requester_user_id",
+                                    "requester_name", "requester_role", "created_at", "decided_at", "decision_note")}
+
+
+async def owner_people(db, horse: Dict[str, Any]) -> List[str]:
+    """The accounts behind the horse's owner fields, a person or an owner record's own people."""
+    from core import leasee_grants as owners
+    named = [horse.get(f) for f in owners.OWNER_FIELDS] + [i for f in owners.OWNER_LIST_FIELDS for i in horse.get(f) or []]
+    named = sorted({i for i in named if isinstance(i, str) and i})
+    if not named:
+        return []
+    people = {u["id"] for u in await db.users.find({"id": {"$in": named}}, {"_id": 0, "id": 1}).to_list(50)}
+    for record in await db.owners.find({"id": {"$in": named}}, {"_id": 0, "user_id": 1, "owner_user_id": 1, "linked_user_id": 1,
+                                                                "user_ids": 1}).to_list(50):
+        people |= {v for v in (record.get("user_id"), record.get("owner_user_id"), record.get("linked_user_id"),
+                               *(record.get("user_ids") or [])) if isinstance(v, str) and v}
+    return sorted(people)
+
+
+async def _tell(db, *, barn_id: str, user_ids: Iterable[str], exclude: Iterable[Any], key: str, event: str, title: str,
+                summary: str, link: str, horse_id: str, now: str) -> None:
+    from core import hlc_notices, in_app_notices
+    for person, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=user_ids, exclude=exclude):
+        uid = person.get("id") if isinstance(person, dict) else person
+        notice_id = f"{key}:{uid}"
+        await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
+            "id": notice_id, "user_id": uid, "barn_id": barn_id, "event_id": key, "event_type": event, "category": CATEGORY,
+            "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title[:200], "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary[:300],
+            "link": link, "link_label": "Open", "subject_horse_ids": [horse_id], "occurred_at": now, "read_at": None,
+            "created_at": now}}, upsert=True)
+
+
+async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> None:
+    """The owner side, or barn management while there is no owner on file. A failed notice leaves the request standing."""
+    from core import barn_members
+    no_owner = authority.no_owner_on_file(horse)
+    people = await barn_members.member_ids(db, row["barn_id"], barn_scope.BARN_MANAGEMENT_ROLES) if no_owner else await owner_people(db, horse)
+    await _tell(db, barn_id=row["barn_id"], user_ids=people, exclude=[row.get("requester_user_id")], key=f"identity_request:{row['id']}",
+                event="horse_identity.requested", title=f"A change to {horse.get('name') or 'your horse'} is waiting for you",
+                summary=f"{row.get('requester_name') or 'The barn'} asked to change {_named(row)}.",
+                link=f"/horses/{horse['id']}?tab=identity" if no_owner else f"/owner/horses/{horse['id']}",
+                horse_id=horse["id"], now=now)
+
+
+async def tell_the_requester(db, row: Dict[str, Any], horse: Dict[str, Any], *, outcome: str, now: str) -> None:
+    await _tell(db, barn_id=row["barn_id"], user_ids=[row.get("requester_user_id")], exclude=[], key=f"identity_request:{row['id']}:{outcome}",
+                event=f"horse_identity.{outcome}", title=f"Your change to {horse.get('name') or 'a horse'} was {outcome}",
+                summary=f"The change to {_named(row)} was {outcome}.", link=f"/horses/{horse['id']}?tab=identity",
+                horse_id=horse["id"], now=now)
+
+
+def _named(row: Dict[str, Any]) -> str:
+    return ", ".join(f.replace("_", " ") for f in row.get("fields") or []) or "its details"

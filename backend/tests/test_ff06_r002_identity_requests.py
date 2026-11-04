@@ -1,0 +1,200 @@
+"""FF-06-R002 (founder C83, C84; the lead's rulings, 4 Nov 2026): with an owner on file, barn management, a barn owner and a
+trainer ask, and the owner side accepts or declines. A plain edit or a correction can't change identity. Behind
+HLC_FEATURES=identity_authority. In-process, on the real app and its database."""
+from __future__ import annotations
+
+import pytest
+
+from core import hlc_features
+from core.auth import create_token
+
+BARN = "barn_r002"
+OWNER, ADMIN, TRAINER, RIDER = "r002_owner", "r002_admin", "r002_trainer", "r002_rider"
+URL = "/api/horses/h_comet/identity"
+
+
+def _headers(user_id, role):
+    return {"Authorization": f"Bearer {create_token(user_id, role, BARN)}"}
+
+
+def _owner(): return _headers(OWNER, "horse_owner")
+def _admin(): return _headers(ADMIN, "admin")
+def _trainer(): return _headers(TRAINER, "trainer")
+
+
+@pytest.fixture(autouse=True)
+def switched_on(monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "identity_authority")
+
+
+def _seed(db, *, owner=OWNER):
+    db.barns.insert_one({"id": BARN, "name": "R002 Barn", "status": "active", "timezone": "America/Denver"})
+    for uid, role in ((OWNER, "horse_owner"), (ADMIN, "admin"), (TRAINER, "trainer"), (RIDER, "rider")):
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active",
+                             "minor_status": "adult"})
+    owners = {"owner_id": owner, "primary_owner_id": owner} if owner else {}
+    db.horses.insert_one({"id": "h_comet", "barn_id": BARN, "name": "Comet", "status": "active", "breed": "Morgan", "age": 9,
+                          "microchip_number": "111", "profile_version": 3, **owners})
+
+
+def _ask(client, headers, updates, reason="The registry paper says so"):
+    return client.post(f"{URL}/requests", json={"updates": updates, "reason": reason}, headers=headers)
+
+
+def _rid(response):
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def test_a_trainer_asks_and_the_owner_is_told_and_accepts(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    told = db.notifications.find_one({"user_id": OWNER, "event_type": "horse_identity.requested"})
+    assert told and told["barn_id"] == BARN and told["link"] == "/owner/horses/h_comet"
+    assert db.horses.find_one({"id": "h_comet"})["breed"] == "Morgan"   # nothing changes until the owner says so
+    seen = client.get(f"{URL}/authority", headers=_owner()).json()["requests"]
+    assert [row["id"] for row in seen] == [rid] and seen[0]["previous"] == {"breed": "Morgan"}
+
+    accepted = client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner())
+    assert accepted.status_code == 200, accepted.text
+    horse = db.horses.find_one({"id": "h_comet"})
+    assert (horse["breed"], horse["profile_version"]) == ("Arabian", 4)
+    assert db.horse_identity_requests.find_one({"id": rid})["status"] == "accepted"
+    notes = db.horse_passports.find_one({"horse_id": "h_comet"})["identity_notes"]
+    assert notes[0]["note"] == "The registry paper says so"
+    row = db.horse_corrections.find_one({"horse_id": "h_comet"})
+    assert row["request_id"] == rid and row["requester_user_id"] == TRAINER and row["created_by_user_id"] == OWNER
+    items = client.get("/api/horses/h_comet/timeline", headers=_owner()).json()["items"]
+    assert [e["payload_snapshot"]["title"] for e in items] == ["Changed by the owner, at the barn's request: breed"]
+    assert db.notifications.find_one({"user_id": TRAINER, "event_type": "horse_identity.accepted"})
+
+
+def test_declined_and_withdrawn_change_nothing_and_a_second_decision_is_refused(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _admin(), {"breed": "Arabian"}))
+    declined = client.post(f"{URL}/requests/{rid}/decline", json={"note": "He is a Morgan"}, headers=_owner())
+    assert declined.status_code == 200, declined.text
+    assert db.horses.find_one({"id": "h_comet"})["breed"] == "Morgan"
+    assert db.horse_identity_requests.find_one({"id": rid})["decision_note"] == "He is a Morgan"
+    assert db.notifications.find_one({"user_id": ADMIN, "event_type": "horse_identity.declined"})
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner()).status_code == 409
+
+    second = _rid(_ask(client, _trainer(), {"age": 10}))
+    assert client.post(f"{URL}/requests/{second}/withdraw", headers=_admin()).status_code == 403
+    assert client.post(f"{URL}/requests/{second}/withdraw", headers=_trainer()).status_code == 200
+    assert client.get(f"{URL}/authority", headers=_owner()).json()["requests"] == []
+
+
+def test_only_the_owner_side_decides(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    for headers in (_admin(), _trainer()):
+        assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=headers).status_code == 403
+        assert client.post(f"{URL}/requests/{rid}/decline", json={}, headers=headers).status_code == 403
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_headers(RIDER, "rider")).status_code == 404
+
+
+def test_a_trainer_sees_only_their_own_requests_and_management_sees_all(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _rid(_ask(client, _admin(), {"color": "Bay"}))
+    trainers = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert [r["id"] for r in client.get(f"{URL}/authority", headers=_trainer()).json()["requests"]] == [trainers]
+    assert len(client.get(f"{URL}/authority", headers=_admin()).json()["requests"]) == 2
+
+
+def test_a_request_needs_a_reason_a_change_and_one_open_request_per_field(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    assert _ask(client, _trainer(), {"breed": "Arabian"}, reason=" ").json()["detail"]["code"] == "identity_reason_required"
+    assert _ask(client, _trainer(), {"breed": "Morgan"}).status_code == 422
+    _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    again = _ask(client, _trainer(), {"breed": "Barb"})
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "identity_request_open"
+    assert _ask(client, _admin(), {"breed": "Barb"}).status_code == 200   # someone else may ask
+    assert _ask(client, _owner(), {"breed": "Barb"}).json()["detail"]["code"] == "identity_edit_directly"
+
+
+def test_a_field_changed_since_the_request_is_not_replaced_unseen(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert client.post(f"{URL}/edit", json={"version": 3, "updates": {"breed": "Barb"}, "note": "Owner knows"}, headers=_owner()).status_code == 200
+    stale = client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner())
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "identity_request_stale"
+    assert db.horses.find_one({"id": "h_comet"})["breed"] == "Barb"
+    assert db.horse_identity_requests.find_one({"id": rid})["status"] == "stale"
+
+
+def test_a_failed_note_leaves_the_request_open_and_the_horse_as_it_was(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    db.horse_passports.insert_one({"horse_id": "other", "barn_id": BARN, "identity_notes": [{"fields": ["breed"]}]})
+    db.horse_passports.create_index("identity_notes.fields", unique=True, name="r002_note_clash")
+    try:
+        assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_owner()).status_code == 409
+        assert db.horses.find_one({"id": "h_comet"})["breed"] == "Morgan"
+        assert db.horse_identity_requests.find_one({"id": rid})["status"] == "pending"
+    finally:
+        db.horse_passports.drop_index("r002_note_clash")
+
+
+def test_a_plain_edit_cannot_change_identity_whoever_sends_it(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    for headers in (_admin(), _trainer(), _owner()):
+        refused = client.patch("/api/horses/h_comet", json={"breed": "Arabian"}, headers=headers)
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "identity_use_request"
+    assert client.patch("/api/horses/h_comet", json={"breed": "Morgan", "age": "9", "stall": "A1"}, headers=_admin()).status_code == 200
+    horse = db.horses.find_one({"id": "h_comet"})
+    assert (horse["breed"], horse["stall"]) == ("Morgan", "A1")
+
+
+def test_with_the_switch_off_the_old_paths_work_as_ever(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
+    assert client.patch("/api/horses/h_comet", json={"breed": "Arabian"}, headers=_admin()).status_code == 200
+    assert client.post("/api/horses/h_comet/corrections", json={"reason": "Fixed", "updates": {"sex": "Mare"}}, headers=_admin()).status_code == 200
+    assert client.post(f"{URL}/requests", json={"updates": {"age": 1}, "reason": "x"}, headers=_admin()).status_code == 404
+
+
+def test_a_correction_goes_to_the_owner_when_there_is_one(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    body = {"reason": "Registry", "updates": {"sex": "Mare"}}
+    refused = client.post("/api/horses/h_comet/corrections", json=body, headers=_admin())
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "identity_use_request"
+    assert client.get(URL, headers=_admin()).json()["corrections_open"] is False
+
+
+def test_with_no_owner_a_correction_stands_and_a_trainers_request_goes_to_management(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, owner=None)
+    assert client.get(URL, headers=_admin()).json()["corrections_open"] is True
+    assert client.post("/api/horses/h_comet/corrections", json={"reason": "Registry", "updates": {"sex": "Mare"}}, headers=_admin()).status_code == 200
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    told = db.notifications.find_one({"user_id": ADMIN, "event_type": "horse_identity.requested"})
+    assert told and told["link"] == "/horses/h_comet?tab=identity"
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_admin()).status_code == 200
+    items = client.get("/api/horses/h_comet/timeline", headers=_admin()).json()["items"]
+    assert items[0]["payload_snapshot"]["title"] == "Changed by the barn, no owner on file, at the barn's request: breed"
+
+
+def test_a_passport_upload_keeps_the_document_and_asks_about_a_differing_value(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    response = client.post("/api/horses/h_comet/passport", json={"passport_number": "P-1", "microchip_number": "222"}, headers=_admin())
+    assert response.status_code == 200, response.text
+    assert response.json()["microchip_number"] == "222"
+    assert db.horses.find_one({"id": "h_comet"})["microchip_number"] == "111"
+    row = db.horse_identity_requests.find_one({"horse_id": "h_comet"})
+    assert row["updates"] == {"microchip_number": "222"} and row["source"] == "passport" and row["status"] == "pending"
+    # The same document again doesn't ask twice, and a matching value doesn't ask at all.
+    assert client.post("/api/horses/h_comet/passport", json={"passport_number": "P-1", "microchip_number": "222"}, headers=_admin()).status_code == 200
+    assert db.horse_identity_requests.count_documents({"horse_id": "h_comet"}) == 1
