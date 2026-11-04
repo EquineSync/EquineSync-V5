@@ -82,7 +82,7 @@ async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
     out(f"unrevoked Gmail connections of deleted accounts: {gmail['open_connections']}")
     if not apply:
         out("DRY RUN: nothing written.")
-        return {"stale": stale, "ended": sweep, "staff": staff, "gmail": gmail, "repaired": 0, "revoked": 0}
+        return {"stale": stale, "ended": sweep, "staff": staff, "trainer": trainer, "gmail": gmail, "repaired": 0, "revoked": 0}
     actor = {"id": None, "full_name": "EquineSync operator", "role": "system"}
     repaired = 0
     for entry in stale:
@@ -102,7 +102,7 @@ async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
     out(f"APPLIED: {repaired} lessee entr{'y' if repaired == 1 else 'ies'} removed, {revoked} grant(s) revoked, "
         f"{gmail['revoked']} Gmail connection(s) revoked"
         + (f", {gmail['failed']} Gmail connection(s) failed (see the log)." if gmail["failed"] else "."))
-    return {"stale": stale, "ended": sweep, "staff": staff, "gmail": gmail, "repaired": repaired, "revoked": revoked}
+    return {"stale": stale, "ended": sweep, "staff": staff, "trainer": trainer, "gmail": gmail, "repaired": repaired, "revoked": revoked}
 
 
 async def _main():
