@@ -133,8 +133,8 @@ async def _horse(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Di
 
 async def _refuse_the_removed(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> None:
     """Someone the owner removed gets the answer of any other horse (FD-27). A paying-account link is no exemption."""
-    from core.horse_scope import REMOVED_FIELD
-    if user.get("id") in (horse.get(REMOVED_FIELD) or []) and not await _own_right(db, user, horse):
+    from core.horse_ledger_grants import is_removed_custodian
+    if is_removed_custodian(dict(user), dict(horse)) and not await _own_right(db, user, horse):
         raise HTTPException(404, "Horse not found")
 
 
