@@ -112,7 +112,7 @@ export function BroadcastsReceived() {
     return () => { live = false; };
   }, []);
   return (
-    <div>
+    <div className="break-words [overflow-wrap:anywhere]">
       <PageHeader eyebrow="Messages" title="Broadcasts" subtitle="Sent to you by your barn. Your replies go to the barn, and to a guardian if your account has one." />
       {error && <p role="alert">{error}</p>}
       {!rows && !error && <p>Loading…</p>}
