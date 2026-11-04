@@ -32,3 +32,33 @@ export const timingHasPassed = (timing, now = Date.now()) => {
   if (timing?.mode === "day") return String(timing.day) < localDay(now);
   return false;
 };
+
+// One id per intended write, so sending it again after a lost response is the same write.
+export const newOperationId = () => globalThis.crypto?.randomUUID?.() || `visit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+
+// A datetime-local value is the reader's own clock; the server takes a time with an offset.
+const toInstant = (local) => new Date(local).toISOString();
+const toLocalInput = (instant) => {
+  const at = new Date(instant);
+  if (Number.isNaN(at.getTime())) return "";
+  at.setMinutes(at.getMinutes() - at.getTimezoneOffset());
+  return at.toISOString().slice(0, 16);
+};
+
+export const EMPTY_TIMING = { mode: "day", day: "", window_start: "", window_end: "", at: "" };
+export const timingForm = (timing) => ({
+  ...EMPTY_TIMING, mode: timing?.mode || "day", day: timing?.day || "", at: timing?.at ? toLocalInput(timing.at) : "",
+  window_start: timing?.window_start ? toLocalInput(timing.window_start) : "", window_end: timing?.window_end ? toLocalInput(timing.window_end) : "",
+});
+export const timingBody = (form) => {
+  if (form.mode === "exact") return { mode: "exact", at: toInstant(form.at) };
+  if (form.mode === "window") return { mode: "window", window_start: toInstant(form.window_start), window_end: toInstant(form.window_end) };
+  return { mode: "day", day: form.day };
+};
+export const timingProblem = (form) => (form.mode === "window" && form.window_start && form.window_end && form.window_end <= form.window_start
+  ? "The end of the window must be after the start." : null);
+export const timingComplete = (form) => {
+  if (form.mode === "exact") return Boolean(form.at);
+  if (form.mode === "window") return Boolean(form.window_start && form.window_end) && !timingProblem(form);
+  return Boolean(form.day);
+};

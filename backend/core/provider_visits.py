@@ -168,8 +168,8 @@ async def view(db, row: Dict[str, Any], *, now: Optional[datetime] = None, zones
         state = "planned"
     return {
         **{k: row.get(k) for k in ("id", "provider_user_id", "provider_name", "barn_id", "horse_ids", "category",
-                                   "service", "timing", "timing_history", "status", "created_at", "updated_at",
-                                   "revision")},
+                                   "service", "timing", "timing_history", "status", "cancel_reason", "created_at",
+                                   "updated_at", "revision")},
         "state": state,
         "summary": {"horses": len(horses), "completed": completed, "unresolved": unresolved,
                     "not_recorded": [h for h in horses if h not in latest]},

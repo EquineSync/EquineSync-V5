@@ -1,4 +1,4 @@
-import { timingHasPassed, timingLabel } from "./providerVisits";
+import { EMPTY_TIMING, newOperationId, timingBody, timingComplete, timingForm, timingHasPassed, timingLabel, timingProblem } from "./providerVisits";
 
 test("a day-only visit reads as that calendar day wherever the reader is", () => {
   expect(timingLabel({ mode: "day", day: "2026-11-10" })).toBe("Nov 10, 2026");
@@ -25,4 +25,25 @@ test("a time has passed only once it is fully over", () => {
   expect(timingHasPassed({ mode: "day", day: "2026-11-08" }, now)).toBe(true);
   expect(timingHasPassed({ mode: "day", day: "2026-11-12" }, now)).toBe(false);
   expect(timingHasPassed(null, now)).toBe(false);
+});
+
+test("a stored time comes back to the form and goes out again unchanged", () => {
+  for (const timing of [{ mode: "day", day: "2026-11-10" }, { mode: "exact", at: "2026-11-10T15:30:00.000Z" }, { mode: "window", window_start: "2026-11-10T15:00:00.000Z", window_end: "2026-11-10T19:00:00.000Z" }]) {
+    expect(timingBody(timingForm(timing))).toEqual(timing);
+  }
+});
+
+test("a form is complete only with its own mode's fields", () => {
+  expect(timingComplete(EMPTY_TIMING)).toBe(false);
+  expect(timingComplete({ ...EMPTY_TIMING, day: "2026-11-10" })).toBe(true);
+  expect(timingComplete({ ...EMPTY_TIMING, mode: "exact", day: "2026-11-10" })).toBe(false);
+  expect(timingComplete({ ...EMPTY_TIMING, mode: "exact", at: "2026-11-10T15:30" })).toBe(true);
+  expect(timingComplete({ ...EMPTY_TIMING, mode: "window", window_start: "2026-11-10T15:30" })).toBe(false);
+  const backwards = { ...EMPTY_TIMING, mode: "window", window_start: "2026-11-10T15:30", window_end: "2026-11-10T15:30" };
+  expect(timingProblem(backwards)).toMatch("after the start");
+  expect(timingComplete(backwards)).toBe(false);
+});
+
+test("an operation id fits what the server takes", () => {
+  expect(newOperationId()).toMatch(/^[A-Za-z0-9_-]{8,80}$/);
 });

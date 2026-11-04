@@ -6,6 +6,7 @@ import { api, fmtDateTime } from "../lib/api";
 import { CATEGORY_LABEL, timingHasPassed, timingLabel } from "../lib/providerVisits";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { CancelVisitForm, FIELD, PlanVisitForm, RescheduleForm } from "./ProviderVisitForms";
 
 // FF-26-R002, R003: a provider's visits and the requests clients have sent them. The two notice paths
 // (/service-provider/visits and /service-provider/visit-requests) both open this page. Each list has its
@@ -32,7 +33,7 @@ const REQUEST_STATUS = {
 };
 const PLAN_ONLY = "Planning visits is part of the Provider plan.";
 const NOT_YET = "Planning visits isn't available yet.";
-const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-transparent px-3 py-2 text-sm text-equine-ink";
+const OWN_CATEGORY = { veterinarian: "vet", farrier: "farrier" };
 
 // The server's own words when it gave any (a Premium refusal carries them in `message`); never a transport message.
 const refusal = (error, fallback) => {
@@ -116,13 +117,48 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
   );
 }
 
+function VisitRow({ visit, names, namesKnown, busy, saving, onReschedule, onCancel }) {
+  const [changing, setChanging] = useState(null);
+  const [tone, label] = VISIT_STATE[visit.state] || ["neutral", visit.state];
+  const earlier = (visit.timing_history || []).slice(-1)[0];
+  // As the server decides: results lock a visit. Moving it needs every horse's grant; cancelling it needs none.
+  const open = visit.status === "planned" && !(visit.results || []).length;
+  const canMove = open && !(namesKnown && (visit.horse_ids || []).some((id) => !names[id]));
+  return (
+    <li className="border-t border-equine-graphite/40 pt-4 first:border-t-0 first:pt-0" data-testid={`provider-visit-${visit.id}`}>
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div className="min-w-0">
+          <div className="font-display text-xl text-equine-ink leading-tight break-words">{visit.service}</div>
+          <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
+            {[CATEGORY_LABEL[visit.category] || visit.category, horsesLabel(visit.horse_ids, names)].filter(Boolean).join(" · ")}
+          </div>
+        </div>
+        <StatusPill tone={tone}>{label}</StatusPill>
+      </div>
+      <div className="text-[13px] text-equine-ink mt-2">{timingLabel(visit.timing)}</div>
+      {earlier && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Was {timingLabel(earlier.timing)}{earlier.reason ? `: ${earlier.reason}` : ""}</div>}
+      {visit.cancel_reason && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Your reason: {visit.cancel_reason}</div>}
+      {progress(visit) && <div className="text-[12.5px] text-equine-inkMuted mt-1">{progress(visit)}</div>}
+      {open && !changing && (
+        <div className="flex gap-2 flex-wrap mt-3">
+          {canMove && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setChanging("time")} data-testid={`visit-reschedule-${visit.id}`}>Change the time</button>}
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => setChanging("cancel")} data-testid={`visit-cancel-${visit.id}`}>Cancel the visit</button>
+        </div>
+      )}
+      {open && changing === "time" && <RescheduleForm visit={visit} busy={busy} saving={saving} onSave={(body) => onReschedule(visit, body)} onClose={() => setChanging(null)} />}
+      {open && changing === "cancel" && <CancelVisitForm visit={visit} busy={busy} saving={saving} onCancel={(body) => onCancel(visit, body)} onClose={() => setChanging(null)} />}
+    </li>
+  );
+}
+
 export default function ProviderVisits() {
   const [state, setState] = useState(null);
   const [acting, setActing] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [planning, setPlanning] = useState(false);
   const latest = useRef(0);   // only the newest load may land
   const { key } = useLocation();
-  const { capture, requestConfig, locked: sealed } = useOperationalContext(() => { setState(null); setNotice(null); });
+  const { user, capture, requestConfig, locked: sealed } = useOperationalContext(() => { setState(null); setNotice(null); setPlanning(false); });
 
   const load = useCallback(async () => {
     const current = capture();
@@ -135,9 +171,9 @@ export default function ProviderVisits() {
     const center = await api.get(CENTER, requestConfig).catch(() => null);
     if (!live()) return;
     const capability = center?.data?.entitlements?.capabilities?.client_notes;
-    const planning = !capability || capability === "granted";
+    const mayPlan = !capability || capability === "granted";
     const [visits, requests] = await Promise.allSettled([
-      planning ? api.get(VISITS, requestConfig) : null, api.get(REQUESTS, requestConfig),
+      mayPlan ? api.get(VISITS, requestConfig) : null, api.get(REQUESTS, requestConfig),
     ]);
     if (!live()) return;
     // A good answer replaces the list and a switch that is off removes it, but a failed read says nothing about
@@ -148,10 +184,11 @@ export default function ProviderVisits() {
     };
     const refused = visits.status === "rejected" && isPremiumRefusal(visits.reason);
     setState((before) => ({
-      visits: planning ? list(visits, before?.visits) : null,
+      visits: mayPlan ? list(visits, before?.visits) : null,
       requests: list(requests, before?.requests),
-      locked: refused ? `Planning visits: ${refusal(visits.reason, PLAN_ONLY)}` : !planning ? (capability === "locked" ? PLAN_ONLY : NOT_YET) : null,
+      locked: refused ? `Planning visits: ${refusal(visits.reason, PLAN_ONLY)}` : !mayPlan ? (capability === "locked" ? PLAN_ONLY : NOT_YET) : null,
       failed: [visits, requests].some((one) => one.status === "rejected" && !isOff(one.reason) && !isPremiumRefusal(one.reason)),
+      horses: center ? center.data?.shared_horses || [] : before?.horses || [],
       names: center ? Object.fromEntries((center.data?.shared_horses || []).map((horse) => [horse.id, horse.name])) : before?.names || {},
       namesKnown: Boolean(center) || Boolean(before?.namesKnown),
     }));
@@ -159,25 +196,30 @@ export default function ProviderVisits() {
   useEffect(() => { load(); }, [load, key]);   // a notice tapped while already here is a new location
 
   const answer = async (row, send, done) => {
-    if (acting) return;
+    if (acting) return false;
     const current = capture();
     setActing(row.id); setNotice(null);
     try {
       await send();
-      if (!current()) return;
+      if (!current()) return false;
       toast.success(done);
       await load();
+      return true;
     } catch (error) {
-      if (!current()) return;
+      if (!current()) return false;
       setNotice(refusal(error, "That could not be saved. Try again."));
       // The server refused what the page offered, so what the page knows is out of date.
       if ([403, 404, 409].includes(error?.response?.status)) await load();
+      return false;
     } finally {
       if (current()) setActing(null);
     }
   };
   const accept = (row) => answer(row, () => api.post(`${REQUESTS}/${row.id}/accept`, {}, requestConfig), "Accepted. The visit is planned.");
   const decline = (row, reason) => answer(row, () => api.post(`${REQUESTS}/${row.id}/decline`, { reason }, requestConfig), "Declined.");
+  const planVisit = (body) => answer({ id: "new-visit" }, () => api.post(VISITS, body, requestConfig), "Visit planned.");
+  const reschedule = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/reschedule`, body, requestConfig), "New time saved.");
+  const cancelVisit = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/cancel`, body, requestConfig), "Visit cancelled.");
 
   const back = (
     <Link to="/dashboard/service-provider" className="inline-flex items-center gap-1.5 text-[13px] text-equine-inkMuted mb-4" data-testid="provider-visits-back">
@@ -188,7 +230,7 @@ export default function ProviderVisits() {
   if (sealed) return <div data-testid="provider-visits-page">{back}{header}<p className="text-sm text-equine-ink" role="status" data-testid="provider-visits-sealed">Sign in again to see your visits and requests.</p></div>;
   if (!state) return <div data-testid="provider-visits-page">{back}{header}<div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading visits...</div></div>;
 
-  const { visits, requests, locked, failed, names, namesKnown } = state;
+  const { visits, requests, locked, failed, horses, names, namesKnown } = state;
   const offOrEmpty = visits === null && requests === null && !locked;
   const ordered = [...(requests || [])].sort((a, b) => Number(b.status === "open") - Number(a.status === "open"));
   return (
@@ -217,27 +259,16 @@ export default function ProviderVisits() {
       {locked && <Card hover={false} className="mb-6" data-testid="provider-visits-locked"><p className="text-sm text-equine-ink break-words">{locked}{requests !== null ? " You can still decline a request." : ""}</p></Card>}
       {visits !== null && (
         <Card hover={false} className="mb-6" data-testid="provider-visits">
-          <h2 className="font-display text-2xl text-equine-ink mb-3">Your visits</h2>
-          {visits.length === 0 && <p className="text-sm text-equine-inkMuted">No visits yet. A request you accept appears here.</p>}
+          <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
+            <h2 className="font-display text-2xl text-equine-ink">Your visits</h2>
+            {!planning && horses.length > 0 && <button type="button" className="btn-secondary" onClick={() => setPlanning(true)} data-testid="plan-visit-open">Plan a visit</button>}
+          </div>
+          {planning && <PlanVisitForm horses={horses} category={OWN_CATEGORY[user?.role] || "other"} busy={acting !== null} saving={acting === "new-visit"} onPlan={planVisit} onClose={() => setPlanning(false)} />}
+          {visits.length === 0 && <p className="text-sm text-equine-inkMuted">No visits yet. Plan one, or accept a request.</p>}
           <ul className="space-y-4">
-            {visits.map((visit) => {
-              const [tone, label] = VISIT_STATE[visit.state] || ["neutral", visit.state];
-              return (
-                <li key={visit.id} className="border-t border-equine-graphite/40 pt-4 first:border-t-0 first:pt-0" data-testid={`provider-visit-${visit.id}`}>
-                  <div className="flex items-start justify-between gap-3 flex-wrap">
-                    <div className="min-w-0">
-                      <div className="font-display text-xl text-equine-ink leading-tight break-words">{visit.service}</div>
-                      <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
-                        {[CATEGORY_LABEL[visit.category] || visit.category, horsesLabel(visit.horse_ids, names)].filter(Boolean).join(" · ")}
-                      </div>
-                    </div>
-                    <StatusPill tone={tone}>{label}</StatusPill>
-                  </div>
-                  <div className="text-[13px] text-equine-ink mt-2">{timingLabel(visit.timing)}</div>
-                  {progress(visit) && <div className="text-[12.5px] text-equine-inkMuted mt-1">{progress(visit)}</div>}
-                </li>
-              );
-            })}
+            {visits.map((visit) => (
+              <VisitRow key={visit.id} visit={visit} names={names} namesKnown={namesKnown} busy={acting !== null} saving={acting === visit.id} onReschedule={reschedule} onCancel={cancelVisit} />
+            ))}
           </ul>
         </Card>
       )}

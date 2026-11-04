@@ -105,6 +105,10 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
 
     plan(client, "Recheck", {"mode": "day", "day": later(days=9)[:10]})
     plan(client, "Farrier consult", {"mode": "exact", "at": later(days=2)})
+    moved = plan(client, "Moved visit", {"mode": "day", "day": later(days=12)[:10]})
+    assert client.post(f"/api/service-provider/visits/{moved['id']}/reschedule", headers=h(VET), json={
+        "timing": {"mode": "day", "day": later(days=14)[:10]}, "reason": "Truck in the shop.",
+        "expected_revision": moved["revision"]}).status_code == 200
     partly = plan(client, "Two horses, one seen", {"mode": "day", "day": later(days=-1)[:10]}, ("pvs-h1", GONE))
     recorded = client.post(f"/api/service-provider/visits/{partly['id']}/results", headers=h(VET), json={
         "horse_id": "pvs-h1", "outcome": "partial", "remaining_work": "Second hoof.", "expected_revision": partly["revision"]})
@@ -118,7 +122,7 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     plan(client, "Never recorded", {"mode": "day", "day": later(days=-3)[:10]})
     called_off = plan(client, "Called off", {"mode": "day", "day": later(days=20)[:10]})
     assert client.post(f"/api/service-provider/visits/{called_off['id']}/cancel", headers=h(VET),
-                       json={"expected_revision": called_off["revision"]}).status_code == 200
+                       json={"reason": "Client moved barns.", "expected_revision": called_off["revision"]}).status_code == 200
     db.horse_provider_assignments.update_one({"id": f"pvs-hpa-{GONE}"}, {"$set": {"status": "revoked"}})
 
     requests = client.get("/api/service-provider/visit-requests", headers=h(VET))
@@ -152,6 +156,66 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     assert set(recorded_routes) == set(captured)
     for name, response in captured.items():
         assert shape(response) == shape(recorded_routes[name]), name
+
+
+def instant(**kw):
+    """As the page sends a time: Date.toISOString()."""
+    return (datetime.now(timezone.utc) + timedelta(**kw)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def test_what_the_forms_send_is_what_the_routes_take(world):
+    client, db = world
+    url = "/api/service-provider/visits"
+    body = {"horse_ids": ["pvs-h1", "pvs-h2"], "category": "vet", "service": "Spring shots", "operation_id": "8f14e45f-ceea-4e7d-9a3c-1c2b3d4e5f60",
+            "timing": {"mode": "window", "window_start": instant(days=4), "window_end": instant(days=4, hours=2)}}
+    first = client.post(url, headers=h(VET), json=body)
+    assert first.status_code == 201, first.text
+    again = client.post(url, headers=h(VET), json=body)   # a lost response, sent again
+    assert again.json()["id"] == first.json()["id"]
+    assert db.provider_visits.count_documents({"provider_user_id": VET}) == 1
+    visit = first.json()
+
+    moved = client.post(f"{url}/{visit['id']}/reschedule", headers=h(VET), json={
+        "timing": {"mode": "exact", "at": instant(days=5)}, "reason": None, "expected_revision": visit["revision"]})
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["timing"]["mode"] == "exact"
+    stale = client.post(f"{url}/{visit['id']}/cancel", headers=h(VET), json={"reason": None, "expected_revision": visit["revision"]})
+    assert stale.status_code == 409   # the page shows the server's words and reloads
+
+    done = client.post(f"{url}/{visit['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h1", "outcome": "completed", "expected_revision": moved.json()["revision"]})
+    assert done.status_code == 200, done.text
+    locked = done.json()
+    for action, extra in (("reschedule", {"timing": {"mode": "day", "day": later(days=9)[:10]}}), ("cancel", {})):
+        refused = client.post(f"{url}/{visit['id']}/{action}", headers=h(VET), json={**extra, "expected_revision": locked["revision"]})
+        assert refused.status_code == 409, action   # so the page offers neither once a result is in
+
+
+def test_a_lost_horse_blocks_moving_a_visit_but_not_cancelling_it(world):
+    client, db = world
+    visit = plan(client, "Lost a horse", {"mode": "day", "day": later(days=9)[:10]}, ("pvs-h1", GONE))
+    db.horse_provider_assignments.update_one({"id": f"pvs-hpa-{GONE}"}, {"$set": {"status": "revoked"}})
+    moved = client.post(f"/api/service-provider/visits/{visit['id']}/reschedule", headers=h(VET), json={
+        "timing": {"mode": "day", "day": later(days=10)[:10]}, "expected_revision": visit["revision"]})
+    assert moved.status_code in (403, 404), moved.text
+    cancelled = client.post(f"/api/service-provider/visits/{visit['id']}/cancel", headers=h(VET), json={"expected_revision": visit["revision"]})
+    assert cancelled.status_code == 200, cancelled.text
+
+
+def test_a_reason_stays_with_the_provider(world):
+    """The forms say only the provider sees these words."""
+    client, _ = world
+    moved = plan(client, "Moved", {"mode": "day", "day": later(days=9)[:10]})
+    assert client.post(f"/api/service-provider/visits/{moved['id']}/reschedule", headers=h(VET), json={
+        "timing": {"mode": "day", "day": later(days=10)[:10]}, "reason": "Private reason one", "expected_revision": moved["revision"]}).status_code == 200
+    gone = plan(client, "Gone", {"mode": "day", "day": later(days=9)[:10]})
+    assert client.post(f"/api/service-provider/visits/{gone['id']}/cancel", headers=h(VET), json={
+        "reason": "Private reason two", "expected_revision": gone["revision"]}).status_code == 200
+    mine = client.get("/api/service-provider/visits", headers=h(VET)).text
+    assert "Private reason one" in mine and "Private reason two" in mine
+    owner = client.get("/api/horses/pvs-h1/provider-visits", headers=h(OWNER))
+    assert owner.status_code == 200, owner.text
+    assert "Private reason" not in owner.text
 
 
 def test_a_free_plan_provider_keeps_the_request_list_the_page_shows_them(world):
