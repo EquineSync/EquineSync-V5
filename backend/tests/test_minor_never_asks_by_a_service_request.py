@@ -6,6 +6,7 @@ that sends no marker doesn't get one through. Real app and MongoDB.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -161,3 +162,14 @@ def test_the_portal_leaves_a_minor_s_other_requests_alone(portal):
     minor = {"id": "minor", "role": "horse_owner", "minor_status": "minor_13_to_17"}
     asyncio.run(handlers["preflight"](form("hauling"), minor, None, "base"))
     asyncio.run(handlers["preflight"](form("grooming"), minor, None, "base"))
+
+
+def test_the_care_ledger_form_sends_the_body_that_says_what_an_appointment_is():
+    source = (Path(__file__).resolve().parents[2] / "frontend/src/pages/OwnerCareLedger.jsx").read_text()
+    assert "const body = ownerRequestBody(type, message, contact);" in source
+
+
+def test_an_appointment_from_the_care_ledger_goes_through_for_a_minor_lessee(client, world):
+    lease(world)
+    made = owner_request(client, "minor", "horse_owner", "h_adult", "c103-ledger-0001", service_type="care", message="Farrier visit")
+    assert made.status_code == 200, made.text

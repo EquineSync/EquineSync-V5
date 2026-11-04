@@ -55,3 +55,18 @@ test("a pending invitation can be sent again or withdrawn; an accepted one canno
   expect(screen.queryByTestId("add-people-resend-i2")).not.toBeInTheDocument();
   expect(screen.getByRole("option", { name: "Groom" })).toBeInTheDocument();
 });
+
+// Barn owners have no Staff menu entry (their menu and home are pinned), so this is their way to /staff.
+test.each(["admin", "barn_owner", "barn_manager"])("%s gets a link to Staff", async (role) => {
+  mockUser = { id: "m1", role, barn_id:"barn" };
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(()=>expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  expect(screen.getByRole("link", { name: "Staff" })).toHaveAttribute("href", "/staff");
+});
+
+test("a trainer, who can open this page, gets no link to Staff", async () => {
+  mockUser = { id: "t1", role: "trainer", barn_id:"barn" };
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(()=>expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  expect(screen.queryByTestId("add-people-staff-link")).not.toBeInTheDocument();
+});
