@@ -71,6 +71,8 @@ HOLDS: Dict[str, Dict] = {
     "horse_move_requests": {"message": "This profile has an open move", "barn": "source_barn_id", "open": {"status": {"$nin": ["completed", "declined", "cancelled"]}}},
     "horse_stays": {"message": "This profile has an open arrival or departure", "open": {"status": "open"}},
     "trainer_horse_grants": {"message": "A trainer holds a grant on this profile", "open": {"active": True}},
+    "horse_health_review_grants": {"message": "The owner has granted health records review on this profile",
+                                   "open": {"granted": True, "ended": {"$exists": False}}},
     "horse_provider_assignments": {"message": "A provider holds a grant on this profile", "open": {"status": "active"}},
     "custodian_removal_requests": {"message": "A custodian's removal is open on this profile", "open": {"status": {"$in": ["pending_owner_approval", "blocked_account_standing", "approving"]}}},
     "safety_stops": {"message": "A safety stop is active on this profile", "field": "subject_id", "open": {"status": {"$in": ["active", "hard_stop"]}}},

@@ -25,6 +25,7 @@ import ShowApprovalsPanel from "../components/ShowApprovalsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import { ArrivalEntryLink } from "./HorseStays";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
+import HealthReviewGrantToggle from "../components/HealthReviewGrantToggle";
 import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizationCard";
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
@@ -278,6 +279,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <p className="text-sm text-equine-inkMuted">Recorded health information and the existing documents available for this horse.</p>
         <OwnerCareSection name="health" sections={data.visible_sections} />
         <HorseDocumentsSection horseId={horseId} testid="owner-horse-documents" />
+        <HealthReviewGrantToggle horseId={horseId} />
         <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />
       </section>}
       {purpose?.key === "requests" && <RecentOwnerRequests requests={data.recent_owner_requests} showEmpty />}
@@ -334,6 +336,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
 
       {/* G1 A9 (D-V11): the horse's certificates, the owner's documents */}
       <HorseDocumentsSection horseId={horseId} testid="owner-horse-documents" />
+      {/* FF-10-R007 slice 3: the owner's grant of document review (hidden unless the review lane is on) */}
+      <HealthReviewGrantToggle horseId={horseId} />
 
       {/* G1 WS-E (HLF-116): the owner's standing emergency vet authorization */}
       <EmergencyVetAuthorizationCard horseId={horseId} />

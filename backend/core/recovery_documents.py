@@ -21,15 +21,14 @@ async def authorize(db,user,context):
         require_permission(user,'integration:write')
         if context.get('subject_id')!=resolve_barn_id(user):raise HTTPException(404,'Document recovery unavailable')
         return
-    horse,viewer=await hdocs.resolve_horse_for_reader(db,user,context.get('subject_id'))
+    horse,viewer=await hdocs.resolve_horse_for_reader(db,user,context.get('subject_id'),for_review=context['adapter']=='document_editor_review')
     if context['adapter']=='document_editor_upload':hdocs.require_uploader(viewer)
     elif context['adapter']=='document_editor_request':
         if viewer!=hdocs.VIEWER_FACILITY or not hdocs.has_capability(user,'health:write'):raise HTTPException(403,'Barn health staff only')
     elif context['adapter']=='document_editor_review':
         from core import care_document_review
         if not care_document_review.enabled():raise HTTPException(404,'Document recovery unavailable')
-        if viewer!=hdocs.VIEWER_FACILITY:raise HTTPException(403,'Barn health staff only')
-        care_document_review.require_reviewer(user)
+        if viewer!=hdocs.VIEWER_FACILITY or not await care_document_review.may_review(db,user,horse):raise HTTPException(403,'Barn health staff only')
     elif context['adapter']=='document_editor_reason':
         if viewer not in {hdocs.VIEWER_OWNER,hdocs.VIEWER_FACILITY} or (viewer==hdocs.VIEWER_FACILITY and not hdocs.has_capability(user,'health:write')):raise HTTPException(403,'Document action unavailable')
 
