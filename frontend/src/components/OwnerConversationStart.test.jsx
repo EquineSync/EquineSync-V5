@@ -55,11 +55,13 @@ test("a check that merely failed offers a retry, and breaks nothing", async () =
   expect(await screen.findByRole("button", { name: "Start a conversation" })).toBeInTheDocument();
 });
 
-test("a refusal offers no retry", async () => {
-  api.get.mockRejectedValue({ response: { status: 403 } });
+test.each([403, 404])("a %i shows nothing at all, so an owner with the switch off sees no change", async status => {
+  api.get.mockRejectedValue({ response: { status } });
   show();
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
   await act(async () => {});
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByTestId("owner-conversation-unchecked")).toBeNull();
+  expect(screen.queryByTestId("owner-conversation-start")).toBeNull();
 });
 
 test("an owner chooses a horse and a person, and exactly that is sent", async () => {
