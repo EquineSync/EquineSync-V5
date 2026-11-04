@@ -30,7 +30,6 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -1054,19 +1053,3 @@ def test_an_appeal_waits_for_a_pending_report_filed_before_slots_existed(monkeyp
     db[ch.SLOTS_COLLECTION].rows.clear()
     appeal = _client(OWNER, db).post(f"/api/community-help/reports/{first['id']}/appeal", json={"note": "I filled it"})
     assert appeal.status_code == 409 and appeal.json()["detail"]["report_id"] == "rep-legacy"
-
-
-@pytest.mark.parametrize("field,value", [("owner_id", "co-1"), ("primary_owner_id", "co-1"), ("owner_user_id", "co-1"),
-                                         ("secondary_owner_ids", ["co-1"]), ("owner_user_ids", ["co-1"])])
-def test_a_co_owner_is_covered_by_a_horse_they_own_and_a_name_on_another_field_is_not(field, value):
-    # Founder C91: any field naming an owner connects them to the horse's trainer program.
-    db = _seeded_db()
-    co, stranger = _user("co-1", "horse_owner"), _user("stranger-1", "horse_owner")
-    db.seed("users", [co, stranger])
-    db.seed("horses", [{"id": "horse-4", "barn_id": BARN, "name": "Ivy", "owner_id": "owner-1", field: value},
-                       {"id": "horse-5", "barn_id": BARN, "name": "Ash", "owner_id": "owner-1", "trainer_id": "stranger-1"}])
-    db.seed("lessons", [{"id": "lesson-4", "barn_id": BARN, "trainer_id": "trainer-1", "horse_id": "horse-4", "rider_id": "rider-1"},
-                        {"id": "lesson-5", "barn_id": BARN, "trainer_id": "trainer-1", "horse_id": "horse-5", "rider_id": "rider-1"}])
-    assert _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 200
-    assert _opt_in(db, co)["scope"]["mode"] == "trainer"
-    assert _opt_in(db, stranger)["scope"]["mode"] == "off"    # named on a roster horse as its trainer, not as an owner

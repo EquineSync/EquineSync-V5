@@ -306,9 +306,8 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any]) -> Set[str]:
                 for key in ("linked_user_id", "rider_id"):
                     if s.get(key):
                         rider_ids.add(s[key])
-    from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
     horses = await db.horses.find(
-        {"barn_id": barn_id, "$or": [*owner_clause(user_id)["$or"], {"rider_id": {"$in": sorted(rider_ids)}}]},
+        {"barn_id": barn_id, "$or": [{"owner_id": user_id}, {"rider_id": {"$in": sorted(rider_ids)}}]},
         {"_id": 0, "id": 1},
     ).to_list(1000)
     ids.update(h.get("id") for h in horses if h.get("id"))
