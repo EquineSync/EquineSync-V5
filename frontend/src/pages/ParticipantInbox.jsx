@@ -73,12 +73,44 @@ async function contextualDrafts(root, request) {
   }
   throw new Error("More saved replies need review before starting another reply.");
 }
+// FF-28-R011: a reader tells the sender they have read the corrected wording. The request names the version on screen, so
+// the server refuses it if a newer correction arrived, and a retry of the same version changes nothing.
+function AcknowledgeCorrection({ message, request, onAcknowledged, onRefused }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const done = useRef(null), justDone = useRef(false), acknowledgedNow = message.correction.acknowledged === true;
+  useEffect(() => { if (acknowledgedNow && justDone.current) done.current?.focus(); }, [acknowledgedNow]);
+  if (acknowledgedNow) return <p ref={done} tabIndex={-1} role="status" className="text-sm mt-3" data-testid={`participant-acknowledged-${message.id}`}>You acknowledged this version.</p>;
+  const acknowledge = async () => {
+    if (busy) return;
+    setBusy(true); setError("");
+    try {
+      await api.post(`/messages/${encodeURIComponent(message.id)}/read`, { expected_version: message.correction.version }, request);
+      justDone.current = true;
+      onAcknowledged(message.id);
+    } catch (e) {
+      const status = e?.response?.status;
+      // A refusal re-reads the conversation, which shows the new wording or, with access gone, seals private text.
+      if (status === 409) onRefused("This message changed. Read the current wording, then acknowledge it.");
+      else if ([403, 404].includes(status)) onRefused(inboxError(e));
+      // A fault or a lost answer can follow a saved write. Only a 4xx says for certain that it wasn't.
+      else setError(status >= 400 && status < 500 ? "Your acknowledgment was not saved. Try again." : "We could not confirm your acknowledgment. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div className="mt-3" data-testid={`participant-acknowledge-${message.id}`}>
+    <p className="text-sm">The sender will see that you acknowledged this version.</p>
+    <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={acknowledge}>{busy ? "Saving" : "Acknowledge this version"}</button>
+    {error && <p role="alert" className="text-sm mt-2">{error}</p>}
+  </div>;
+}
 function Conversation({ root, barn, request }) {
   const [view, setView] = useState({ phase: "loading", data: null, error: "" });
   const [reviewed, setReviewed] = useState([]);
   const markReviewed = useCallback(identity => setReviewed(old => old.includes(identity) ? old : [...old, identity]), []);
   const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
-  const requestEpoch = useRef(0), heading = useRef(null);
+  const [ackNotice, setAckNotice] = useState("");
+  const requestEpoch = useRef(0), heading = useRef(null), keepAckNotice = useRef(false);
   const load = useCallback(async () => {
     const generation = ++requestEpoch.current;
     setReviewed([]);
@@ -93,6 +125,9 @@ function Conversation({ root, barn, request }) {
       if (generation !== requestEpoch.current) return;
       const parents = new Set(dto.messages.map(m => m.id));
       if (retained.some(row => !parents.has(row.record_id))) throw new Error("A saved reply belongs to unavailable conversation history.");
+      // A refusal's reason stays for the read it caused, and no longer.
+      if (!keepAckNotice.current) setAckNotice("");
+      keepAckNotice.current = false;
       setDrafts(retained); setDraftError(held ? "A retained reply needs current access or source review. It remains private and has not been moved or deleted. A new reply is held." : recoveryUnavailable ? "Saved replies could not be checked. You can read this conversation, but a new reply is held until private recovery is available." : ""); setView({ phase: "loaded", data: dto, error: "" });
       setBinding(old => old || (!recoveryUnavailable && retained.length === 1 ? retained[0] : !held && !recoveryUnavailable && !retained.length && dto.capabilities.reply ? {
         subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version,
@@ -100,6 +135,7 @@ function Conversation({ root, barn, request }) {
     } catch (e) {
       if (generation !== requestEpoch.current) return;
       if ([403, 404].includes(e?.response?.status)) { sealRecovery(); setBinding(null); }
+      keepAckNotice.current = false;
       setView({ phase: "error", data: null, error: inboxError(e) });
     }
   }, [root, request, barn]);
@@ -112,6 +148,9 @@ function Conversation({ root, barn, request }) {
   }, [load]);
   useEffect(() => { if (view.phase === "loaded") heading.current?.focus(); }, [view.phase]);
   const completed = () => { setBinding(null); setEpoch(n => n + 1); load(); };
+  // Shown in place: a full read would move focus and briefly take a reply in progress off the screen.
+  const acknowledged = id => { setAckNotice(""); setView(old => old.data ? { ...old, data: { ...old.data, messages: old.data.messages.map(m => m.id === id ? { ...m, correction: { ...m.correction, acknowledged: true } } : m) } } : old); };
+  const acknowledgmentRefused = text => { keepAckNotice.current = true; setAckNotice(text); load(); };
   const current = view.phase === "loaded", dto = view.data;
   const allCompletedReviewed = drafts.length > 0 && drafts.every(row => row.completed_reply === true && reviewed.includes(savedIdentity(row)));
   return <Card className="min-w-0" data-testid="participant-conversation">
@@ -121,10 +160,12 @@ function Conversation({ root, barn, request }) {
     {current && <>
       <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">{dto.messages[0].subject || "Conversation"}</h2>
       <p className="text-sm mt-2">{dto.context.label} · {dto.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</p>
+      {ackNotice && <p role="status" className="text-sm mt-3">{ackNotice}</p>}
       <ol className="space-y-4 my-5">{dto.messages.map(m => <li key={m.id} className="border rounded-lg p-4 break-words">
         <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-xs">{messageTime(m.created_at)} · Saved in this conversation</div>
         <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
         {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
+        {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
         {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
       {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button></>}

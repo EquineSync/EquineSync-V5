@@ -162,6 +162,13 @@ class OwnershipKernelTests(unittest.IsolatedAsyncioTestCase):
         self.network.start()
         self.addCleanup(self.network.stop)
 
+    async def test_someone_the_owner_removed_who_receives_the_horse_comes_off_the_list(self):
+        data = inputs(); plan = hlc.compile_ownership_plan(**data); db = Store(data)
+        db.rows["horses"][0]["removed_custodian_user_ids"] = ["B", "C"]
+        await hlc._run_initial_transaction(db, plan=plan)
+        self.assertEqual(db.rows["horses"][0]["owner_id"], "B")
+        self.assertEqual(db.rows["horses"][0]["removed_custodian_user_ids"], ["C"])
+
     async def test_management_postimage_history_proof_and_grants(self):
         data = inputs(); plan = hlc.compile_ownership_plan(**data); db = Store(data)
         result = await hlc._run_initial_transaction(db, plan=plan)

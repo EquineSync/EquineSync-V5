@@ -66,7 +66,7 @@ const ReviewStep = ({ requestConfig }) => {
         <div className="label-eyebrow mb-1">Barn</div>
         <div className="font-display text-2xl text-equine-ivory">{data.barn.name || "Unnamed barn"}</div>
         <div className="text-[13px] text-equine-platinum/70 mt-0.5">
-          {data.barn.facility_type} · {data.barn.address || "—"} · {data.barn.timezone}
+          {data.barn.facility_type} · {data.barn.address || "—"} · {data.barn.timezone_stored === false ? "Time zone not set" : data.barn.timezone}
         </div>
       </div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">

@@ -57,6 +57,7 @@ from fastapi import HTTPException
 from core import barn_scope
 from core import minor_communication as minors
 from core import minor_contact_restrictions as restrictions
+from core.barn_members import placed_at
 from core.communication_commands import require_active
 from core.horse_documents import owner_user_ids
 from core.horse_ledger_grants import REMOVED_FIELD
@@ -101,12 +102,6 @@ async def _bounded(cursor) -> List[Dict[str, Any]]:
     if len(rows) > SOURCE_CAP:
         raise _too_large()
     return rows
-
-
-def placed_at(barn_id: str) -> Dict[str, Any]:
-    """Membership rows at this barn. account_id places a row only when it has no barn_id: a corrected row belongs to its
-    barn_id (F-30-10)."""
-    return {"$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}, "account_id": barn_id}]}
 
 
 def sender_scope(user: Dict[str, Any]) -> str:

@@ -69,7 +69,8 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 def _in_barn(barn_id: str) -> Dict[str, Any]:
     """A membership row of this barn (as core/horse_moves): account_id only
     counts when the row has no barn_id."""
-    return {"$or": [{"barn_id": barn_id}, {"barn_id": None, "account_id": barn_id}]}
+    from core.barn_members import placed_at  # call time: harnesses stub core modules
+    return placed_at(barn_id)
 
 
 def _role(user: Dict[str, Any]) -> str:
