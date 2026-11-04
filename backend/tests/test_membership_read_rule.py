@@ -175,9 +175,11 @@ class TestTack:
         assert run(seed) == 422
 
     def test_a_loan_member_with_two_rows_is_read_by_the_first(self):
-        roleless = {k: v for k, v in row("two", OLD, "x").items() if k != "role"}
-        assert self.read([roleless, row("two", OLD, "rider")], person("two")) == {}
-        assert self.read([row("two", OLD, "rider", role_status="pending_review"), roleless], person("two")) == {}  # passed over
+        def roleless(**extra):
+            return {k: v for k, v in row("two", OLD, "x", **extra).items() if k != "role"}
+        assert self.read([roleless(_id=1), row("two", OLD, "rider", _id=2)], person("two")) == {}
+        pending_first = [row("two", OLD, "rider", role_status="pending_review", _id=1), roleless(_id=2)]
+        assert self.read(pending_first, person("two")) == {}                               # passed over: the next row decides
 
     def test_a_rider_with_two_rows_is_read_by_the_first(self):
         assert self.read([row("two", OLD, "groom"), row("two", OLD, "rider")], person("two"),
