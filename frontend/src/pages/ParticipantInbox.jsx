@@ -73,11 +73,36 @@ async function contextualDrafts(root, request) {
   }
   throw new Error("More saved replies need review before starting another reply.");
 }
+// FF-28-R011: a reader tells the sender they have read the corrected wording. It answers only for the current version,
+// and repeating it changes nothing, so a retry after a lost answer is safe.
+function AcknowledgeCorrection({ message, request, onAcknowledged, onChanged }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  if (message.correction.acknowledged) return <p className="text-sm mt-3" data-testid={`participant-acknowledged-${message.id}`}>You acknowledged this version.</p>;
+  const acknowledge = async () => {
+    if (busy) return;
+    setBusy(true); setError("");
+    try {
+      await api.post(`/messages/${encodeURIComponent(message.id)}/read`, undefined, request);
+      onAcknowledged(message.id);
+    } catch (e) {
+      if (e?.response?.status === 409) onChanged();
+      else setError([403, 404].includes(e?.response?.status) ? inboxError(e) : "Your acknowledgment was not saved. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div className="mt-3" data-testid={`participant-acknowledge-${message.id}`}>
+    <p className="text-sm">The sender can see that you acknowledged this version.</p>
+    <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={acknowledge}>{busy ? "Saving" : "Acknowledge this version"}</button>
+    {error && <p role="alert" className="text-sm mt-2">{error}</p>}
+  </div>;
+}
 function Conversation({ root, barn, request }) {
   const [view, setView] = useState({ phase: "loading", data: null, error: "" });
   const [reviewed, setReviewed] = useState([]);
   const markReviewed = useCallback(identity => setReviewed(old => old.includes(identity) ? old : [...old, identity]), []);
   const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
+  const [ackNotice, setAckNotice] = useState("");
   const requestEpoch = useRef(0), heading = useRef(null);
   const load = useCallback(async () => {
     const generation = ++requestEpoch.current;
@@ -112,6 +137,9 @@ function Conversation({ root, barn, request }) {
   }, [load]);
   useEffect(() => { if (view.phase === "loaded") heading.current?.focus(); }, [view.phase]);
   const completed = () => { setBinding(null); setEpoch(n => n + 1); load(); };
+  // Shown in place: a full read would move focus and briefly take a reply in progress off the screen.
+  const acknowledged = id => { setAckNotice(""); setView(old => old.data ? { ...old, data: { ...old.data, messages: old.data.messages.map(m => m.id === id ? { ...m, correction: { ...m.correction, acknowledged: true } } : m) } } : old); };
+  const acknowledgmentStale = () => { setAckNotice("This message changed. Read the current wording, then acknowledge it."); load(); };
   const current = view.phase === "loaded", dto = view.data;
   const allCompletedReviewed = drafts.length > 0 && drafts.every(row => row.completed_reply === true && reviewed.includes(savedIdentity(row)));
   return <Card className="min-w-0" data-testid="participant-conversation">
@@ -121,10 +149,12 @@ function Conversation({ root, barn, request }) {
     {current && <>
       <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">{dto.messages[0].subject || "Conversation"}</h2>
       <p className="text-sm mt-2">{dto.context.label} · {dto.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</p>
+      {ackNotice && <p role="status" className="text-sm mt-3">{ackNotice}</p>}
       <ol className="space-y-4 my-5">{dto.messages.map(m => <li key={m.id} className="border rounded-lg p-4 break-words">
         <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-xs">{messageTime(m.created_at)} · Saved in this conversation</div>
         <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
         {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
+        {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onChanged={acknowledgmentStale} />}
         {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
       {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button></>}

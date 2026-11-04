@@ -265,6 +265,18 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     return message_response_projection(doc)
 
 
+def current_wording(row: Dict[str, Any]) -> int:
+    """The version a reader acknowledges now. Rows never corrected are version 1."""
+    return row.get("correction_version") if isinstance(row.get("correction_version"), int) else 1
+
+
+def acknowledged_current(row: Dict[str, Any], user_id: Any) -> bool:
+    """FF-28-R011 / FF-29-R012: once a message is corrected, an acknowledgment of an earlier wording stays on record but
+    does not count for the current one."""
+    version = current_wording(row)
+    return any(r.get("user_id") == user_id and (r.get("version") or 1) >= version for r in (row.get("read_by") or []))
+
+
 async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict[str, Any]:
     """ES-FEAT-COMMUNICATIONS-009: a reader acknowledges a message once; the
     sender sees who read it and when. The sender's own message is not
@@ -276,11 +288,8 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str) -> Dict
         raise HTTPException(404, "Message not found")
     if row.get("from_user_id") == user.get("id"):
         raise HTTPException(409, "You sent this message")
-    # FF-28-R011 / FF-29-R012: once a message is corrected, an acknowledgment
-    # of an earlier wording stays on record but does not count for the
-    # current one. Rows never corrected behave as before (version 1).
-    version = row.get("correction_version") if isinstance(row.get("correction_version"), int) else 1
-    if any(r.get("user_id") == user.get("id") and (r.get("version") or 1) >= version for r in (row.get("read_by") or [])):
+    version = current_wording(row)
+    if acknowledged_current(row, user.get("id")):
         return message_response_projection(row, viewer_id=user.get('id'))
     entry = {"user_id": user.get("id"), "name": user.get("full_name") or user.get("email"), "role": user.get("role"), "at": _now_iso()}
     if version > 1:
