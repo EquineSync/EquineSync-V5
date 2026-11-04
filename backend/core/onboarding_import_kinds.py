@@ -245,6 +245,10 @@ async def _horses_context(db, user, rows, settings) -> ImportContext:
             if m.get("id") and key:
                 candidates.setdefault(key.lower(), set()).add(m["id"])
     ctx.lookups["owner_candidates"] = candidates
+    # Founder C103: a minor isn't a horse's owner on their own, so a row naming one is refused rather than left without an owner.
+    from core.leasee_grants import names_a_minor
+    named = {(_first(normalize_row(row), "owner", "owner_name") or "").lower() for row in rows}
+    ctx.lookups["minor_owners"] = {i for name in named for i in candidates.get(name, ()) if await names_a_minor(db, i, ctx.barn_id)}
     # C72 (lead, 3 Nov): a new horse's stall and turnout group are the barn's (or a trainer's off a shared facility).
     from core import turnout_approvals
     ctx.lookups["turnout"] = {"sets_location": (not turnout_approvals.enabled())
@@ -280,6 +284,8 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
             return RowResult(STATUS_ERROR, [f"More than one owner in this barn is named {owner_name!r}. Use the "
                                             "owner's email, or add this horse from the horse page."])
         owner_id = next(iter(matches))
+        if owner_id in ctx.lookups.get("minor_owners", ()):
+            return RowResult(STATUS_ERROR, [f"{owner_name} is a minor and can't be a horse's owner on their own. Name their guardian as the owner."])
     else:
         messages.append("No owner named; the horse is saved marked \"Owner needed\" and stays on management's to-do "
                         "until its owner is chosen on the horse's page.")

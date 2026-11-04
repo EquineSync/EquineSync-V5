@@ -255,6 +255,7 @@ test("changing a recorded outcome asks why, and a flagged review can be confirme
 test("only management opens arrivals; an owner plans departures; others see no open control", async () => {
   expect(openableKinds("barn_manager")).toEqual(["arrival", "departure"]);
   expect(openableKinds("horse_owner")).toEqual(["departure"]);
+  expect(openableKinds("parent")).toEqual(["departure"]);
   expect(openableKinds("groom")).toEqual([]);
   expect(openableKinds("trainer")).toEqual([]);
   api.get.mockResolvedValue({ data: { items: [] } });
