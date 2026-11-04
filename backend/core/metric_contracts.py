@@ -517,16 +517,16 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
     history = [m for m in record.get("move_history") or [] if isinstance(m, dict)]
     out: list = []
 
-    def emit(kind, start, end, ids, open_=False, unplaced=False):
+    def emit(kind, start, end, ids, open_=False, unplaced=False, seen=None):
         out.append({"kind": kind, "start": start, "end": end, "horse_ids": ids, "open": open_, "block": record.get("id"),
-                    "unplaced": unplaced or open_})
+                    "unplaced": unplaced or open_, "seen": seen})   # seen: the last time this stretch recorded them
 
-    def emit_unknown(start, end, *id_sets, open_=False, unplaced=False):
+    def emit_unknown(start, end, *id_sets, open_=False, unplaced=False, seen=None):
         known = [ids for ids in id_sets if ids is not None]
         if known:
-            emit("unknown", start, end, sorted(set().union(*known)), open_, unplaced)
+            emit("unknown", start, end, sorted(set().union(*known)), open_, unplaced, seen)
         if len(known) < len(id_sets):
-            emit("unknown", start, end, None, open_, unplaced)   # some of the horses are not known
+            emit("unknown", start, end, None, open_, unplaced, seen)   # some of the horses are not known
 
     def left_out(every, brought_in):
         """Horses that went out and aren't in the bring-in: nothing records them coming back."""
@@ -534,22 +534,23 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
             return []
         return sorted(set().union(*every) - set(brought_in))
 
-    opened = None   # {"start", "latest", "ids", "later_ids", "broken"}
+    opened = None   # {"start", "latest", "ids", "later_ids", "broken", "seen"}
     if history and history[0].get("from") in (_ACTIVE, "weather_hold"):
         # The oldest moves were trimmed (the history keeps the last 200): the
         # horses may have been out since an unknown time.
         opened = {"start": None, "latest": None, "ids": _turnout_ids(history[0].get("horse_ids")), "later_ids": [],
-                  "broken": True}
+                  "broken": True, "seen": None}
     for move in history:
         at, to = _parse_instant(move.get("at"), timezone.utc), move.get("to")
         ids = _turnout_ids(move.get("horse_ids"))
         if to == _ACTIVE:
             if opened is None:
-                opened = {"start": at, "latest": at, "ids": ids, "later_ids": [], "broken": at is None}
+                opened = {"start": at, "latest": at, "ids": ids, "later_ids": [], "broken": at is None, "seen": at}
             else:
                 # Back out after a hold: still one stretch, its interval unknown.
                 opened["latest"] = at
                 opened["later_ids"].append(ids)
+                opened["seen"] = at or opened["seen"]
         elif to == _COMPLETE:
             if opened is None:
                 emit_unknown(None, at, ids)   # brought in, with no recorded turnout before it
@@ -558,7 +559,7 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
             every = (opened["ids"], *opened["later_ids"])
             gone = left_out(every, ids)
             if gone:
-                emit("unknown", start, at, gone, unplaced=True)
+                emit("unknown", start, at, gone, unplaced=True, seen=opened["seen"])
             if opened["broken"] or at is None or opened["ids"] is None or ids is None or at < start:
                 rest = [None if group is None else sorted(set(group) - set(gone)) for group in every]
                 if any(group is None or group for group in (*rest, ids)):
@@ -573,29 +574,33 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
             opened = None
         elif opened is not None:
             opened["broken"] = True   # a weather hold or replanning: whether they came in is not recorded
+            opened["seen"] = at or opened["seen"]
     if opened is not None:
         current = record.get("data") or {}
         every = (opened["ids"], *opened["later_ids"])
+
+        def with_block(groups):
+            """Moves with no horses on them: the block may still say who, and the gap stays on record."""
+            on_block = _turnout_ids(record.get("horse_ids"))
+            return (*groups, on_block) if on_block is not None and any(ids is None for ids in groups) else groups
         if record.get("archived_at"):
             # Archiving writes no move: the block ended with nothing saying they came in.
-            emit_unknown(opened["start"] or opened["latest"], _parse_instant(record.get("archived_at"), timezone.utc), *every, unplaced=True)
+            ended = _parse_instant(record.get("archived_at"), timezone.utc)
+            emit_unknown(opened["start"] or opened["latest"], ended, *with_block(every), unplaced=True, seen=ended or opened["seen"])
         elif current.get("status") != _ACTIVE or opened["latest"] is None:
-            # Moves with no horses on them: the block itself may still say who.
-            on_block = _turnout_ids(record.get("horse_ids"))
-            named = [ids for ids in every if ids is not None]
-            emit_unknown(opened["start"] or opened["latest"], None, *(every if on_block is None or len(named) == len(every) else (*named, on_block)), open_=True)
+            emit_unknown(opened["start"] or opened["latest"], None, *with_block(every), open_=True, seen=opened["seen"])
         else:
             out_ids = None if any(ids is None for ids in every) else sorted(set().union(*every))
             now_ids = _turnout_ids(record.get("horse_ids"))
             if out_ids is None or now_ids is None:
-                emit_unknown(opened["latest"], None, *every, now_ids, open_=True)
+                emit_unknown(opened["latest"], None, *every, now_ids, open_=True, seen=opened["seen"])
             else:
                 both = sorted(set(out_ids) & set(now_ids))
                 if both:
                     emit("ongoing", opened["latest"], None, both)
                 changed = sorted(set(out_ids) ^ set(now_ids))
                 if changed:
-                    emit("unknown", opened["latest"], None, changed, True)
+                    emit("unknown", opened["latest"], None, changed, True, seen=opened["seen"])
     return out
 
 
@@ -675,7 +680,7 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
             if i in conflicting.get(hid, ()):
                 conflicts[hid] = conflicts.get(hid, 0) + 1
                 if s["end"] is None:
-                    unsettled.setdefault(hid, []).append(s["start"])
+                    unsettled.setdefault(hid, []).append(s["start"])   # out with no end: its start is its last word
             elif s["kind"] == "closed":
                 start, end = max(s["start"], since), min(s["end"], as_of)
                 minutes[hid] = minutes.get(hid, 0) + int((end - start).total_seconds() // 60)
@@ -684,16 +689,16 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
             else:
                 unknown[hid] = unknown.get(hid, 0) + 1
                 if s["unplaced"]:
-                    unsettled.setdefault(hid, []).append(s["start"])
-    # A later clean record settles it: the horse was seen going out or in after whatever went unrecorded.
+                    unsettled.setdefault(hid, []).append(s["seen"])
+    # A clean record settles it only if it starts after the last time the unknown stretch recorded the horse.
     latest_clean: Dict[str, datetime] = {}
     for i, s in enumerate(stretches):
         if s["kind"] in ("closed", "ongoing"):
             for hid in s["horse_ids"]:
                 if i not in conflicting.get(hid, ()) and (hid not in latest_clean or s["start"] > latest_clean[hid]):
                     latest_clean[hid] = s["start"]
-    unresolved = {hid: n for hid, starts in unsettled.items()
-                  if (n := sum(1 for start in starts if start is None or hid not in latest_clean or latest_clean[hid] <= start))}
+    unresolved = {hid: n for hid, last_seen in unsettled.items()
+                  if (n := sum(1 for seen in last_seen if seen is None or hid not in latest_clean or latest_clean[hid] <= seen))}
     empty = {"value": None, "missing": NO_TELEMETRY}
     result = {
         "metric": TURNOUT_INTERVALS.id, "version": TURNOUT_INTERVALS.version, "barn_id": barn_id,
