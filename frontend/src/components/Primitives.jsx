@@ -52,21 +52,23 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
 };
 
 export const StatusPill = ({ tone = "info", children, dot = false, ...rest }) => {
+  // The text tokens are measured at 4.5:1 or better on every surface a pill sits on. The accents themselves are too pale.
   const map = {
-    success: "bg-equine-sage/12 text-equine-sage border-equine-sage/30",
-    warning: "bg-equine-amber/12 text-equine-amber border-equine-amber/30",
+    success: "bg-equine-sage/12 text-equine-sageInk border-equine-sage/30",
+    warning: "bg-equine-amber/12 text-equine-amberInk border-equine-amber/30",
     critical: "bg-equine-clay/12 text-equine-clay border-equine-clay/30",
-    info: "bg-equine-icy/12 text-equine-icyLight border-equine-icy/30",
-    brass: "bg-equine-icy/12 text-equine-icyLight border-equine-icy/35",
-    saddle: "bg-equine-lavenderSoft/12 text-equine-lilac border-equine-lavenderSoft/35",
-    neutral: "bg-equine-soft text-equine-platinum/85 border-equine-graphite/40",
+    info: "bg-equine-icy/12 text-equine-navyLift border-equine-icy/30",
+    brass: "bg-equine-icy/12 text-equine-navyLift border-equine-icy/35",
+    saddle: "bg-equine-lavenderSoft/12 text-equine-lilacInk border-equine-lavenderSoft/35",
+    neutral: "bg-equine-soft text-equine-inkMuted border-equine-graphite/40",
   };
+  const known = map[tone] ? tone : "neutral";     // "muted" and any other name read as neutral, never as no styling
   const dotColor = {
     success: "bg-equine-sage", warning: "bg-equine-amber", critical: "bg-equine-clay",
     info: "bg-equine-icyLight", brass: "bg-equine-icyLight", saddle: "bg-equine-lavenderSoft", neutral: "bg-equine-platinum/50",
-  }[tone];
+  }[known];
   return (
-    <span className={`pill ${map[tone]}`} {...rest}>
+    <span className={`pill ${map[known]}`} {...rest}>
       {dot && <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${dotColor}`} />}
       {children}
     </span>

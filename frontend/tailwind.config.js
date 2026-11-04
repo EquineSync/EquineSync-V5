@@ -58,6 +58,11 @@ module.exports = {
           amber:       '#B5894A',  // muted golden sand (darkened)
           clay:        '#8B5E6B',  // muted mauve
           slate:       '#666674',
+
+          /* ============ STATUS TEXT (same hue, 4.5:1 on its own tint on every surface) ============ */
+          sageInk:     '#4C6A59',
+          amberInk:    '#7B5D32',
+          lilacInk:    '#705C9C',
         },
         // ------------------------------------------------------------------
         // Equine·Sync Admin Portal palette (Brand Guide 22 — Admin-1).
