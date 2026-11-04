@@ -35,7 +35,7 @@ def rider_is_adult(rider: Dict[str, Any]) -> bool:
         return True
     try:
         return int(rider.get("age")) >= 18
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -74,7 +74,7 @@ async def adult_on_every_record(db, rider: Dict[str, Any]) -> bool:
             try:
                 if int(age) < 18:
                     return False
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return False
         if not (status == MINOR_STATUS_ADULT or age is not None):
             return False
@@ -121,7 +121,7 @@ def minor_status_for_rider_fields(age: Any, birthdate: Any) -> str:
         return minor_status_from_birthdate(birthdate)
     try:
         years = int(age)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return MINOR_STATUS_UNKNOWN
     if years < 0 or years > 120:
         return MINOR_STATUS_UNKNOWN
