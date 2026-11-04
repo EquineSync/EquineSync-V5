@@ -503,6 +503,7 @@ async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, act
     from pymongo.errors import DuplicateKeyError
     from core import barn_scope
     from core.care_item_instructions import speaks_for_horse
+    from core.horse_ledger_grants import is_removed_custodian
     from core.message_recipients import members
     try:
         requester = (row.get("requested_by") or {}).get("user_id")
@@ -514,11 +515,12 @@ async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, act
                  "outcome": END_REVIEW_OUTCOMES.get((row.get("end_review") or {}).get("outcome"), "")}
         (r_title, r_summary), (b_title, b_summary) = _EVENTS[event]
         sends = []
-        removed = horse.get("removed_custodian_user_ids") or []   # FD-27: never a manager the owner removed
         if requester in people and await speaks_for_horse(db, people[requester], horse, row["barn_id"]):
             sends.append((requester, r_title, r_summary, f"/owner/horses/{row['horse_id']}"))
         for uid, person in people.items():
-            if uid not in (requester, actor.get("id")) and uid not in removed and barn_scope.is_barn_management(person):
+            # FD-27: never a manager the owner removed
+            if uid not in (requester, actor.get("id")) and not is_removed_custodian({"id": uid}, horse) \
+                    and barn_scope.is_barn_management(person):
                 sends.append((uid, b_title, b_summary, f"/horses/{row['horse_id']}"))
         stamp = datetime.now(timezone.utc).isoformat()
         for uid, title, summary, link in sends:

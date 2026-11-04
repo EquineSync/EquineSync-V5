@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from core import barn_scope, minor_communication as minors, minor_contact_restrictions as restrictions
 from core.communication_commands import require_active
 from core.account_context import memberships_for_user_or_fallback
-from core.horse_ledger_grants import REMOVED_FIELD
+from core.horse_ledger_grants import is_removed_custodian
 from core.horse_documents import owner_user_ids
 from core.horse_scope import NOT_MERGED, horse_read_filter
 from core.tenancy import resolve_barn_id
@@ -184,8 +184,7 @@ async def recipient_scope(db, user, horse_id):
     named_ids = ids([*relations, *(task.get("assignee_user_id") for task in tasks)])
     care_roles = ids(task.get("assignee_role") for task in tasks if not task.get("assignee_user_id"))
     people = await members(db, resolve_barn_id(user), named_ids=named_ids, care_roles=care_roles)
-    removed = set(ids(horse.get(REMOVED_FIELD)))
-    people = {uid: person for uid, person in people.items() if uid not in removed}
+    people = {uid: person for uid, person in people.items() if not is_removed_custodian({"id": uid}, horse)}
     for uid, person in people.items():
         if barn_scope.is_barn_management(person):
             relations.setdefault(uid, "barn_management")

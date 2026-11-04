@@ -243,3 +243,13 @@ def test_a_manager_the_owner_removed_is_not_told_about_a_care_request(on):
     assert sent.status_code < 300, sent.text
     told = {n["user_id"] for n in db.notifications.rows}
     assert ADMIN["id"] in told and "manager-1" not in told   # management is told; never the one the owner removed
+
+
+def test_a_manager_on_the_removed_list_who_owns_the_horse_is_told_about_a_care_request(on):
+    db = _db()
+    horse = next(h for h in db.horses.rows if h["id"] == "horse-2")
+    horse["removed_custodian_user_ids"] = ["manager-1"]
+    horse["secondary_owner_ids"] = ["manager-1"]
+    sent = _post(db, category="care_change", details="Half ration", duration="ongoing")
+    assert sent.status_code < 300, sent.text
+    assert "manager-1" in {n["user_id"] for n in db.notifications.rows}

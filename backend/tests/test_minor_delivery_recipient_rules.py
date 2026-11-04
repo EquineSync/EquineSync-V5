@@ -257,6 +257,22 @@ def test_the_dispatcher_reaches_a_minor_owner_by_the_horse_not_by_the_role(monke
     assert stored["applied"][0]["outcome"] == "notice_allowlisted" and stored["held"] == []
 
 
+def test_a_minor_co_owner_is_reached_only_through_the_same_delivery_rules(monkeypatch):
+    """C91 with C103: a co-owner is a candidate like any owner, and the chokepoint still decides for a minor."""
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.horses.rows.append({"id": "h-3", "barn_id": "barn-1", "owner_id": "grown-1", "secondary_owner_ids": ["teen-1"]})
+    sent = []
+    mailer = {"send": lambda **kw: sent.append(kw)}
+    event = {"id": "ev-3", "event_type": "task.skipped", "category": "medication", "barn_id": "barn-1",
+             "subject_horse_ids": ["h-3"], "actor_user_id": "trainer-1", "payload_snapshot": {"title": "Bute"}}
+    db.task_events.rows.append(dict(event))
+    asyncio.run(notifications._dispatch_event(db, event, mailer))
+    stored = db.task_events.rows[0]["delivery_recipient_policy"]
+    assert [(a["user_id"], a["outcome"]) for a in stored["applied"]] == [("teen-1", "notice_allowlisted")]
+    assert stored["held"] == [] and {"teen@x.test"} <= {s["to"] for s in sent}
+
+
 def test_messages_and_group_records_carry_the_delivery_policy_beside_the_recipient_policy(monkeypatch):
     _capture(monkeypatch)
     db = _seed(_db())
