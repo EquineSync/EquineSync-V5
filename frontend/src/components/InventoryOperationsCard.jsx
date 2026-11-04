@@ -74,7 +74,7 @@ function Purchasers() {
   return (
     <div className="mb-4" data-testid="inventory-purchasers">
       <div className="label-eyebrow-muted mb-1">Purchasers</div>
-      <p className="text-[12.5px] text-equine-inkMuted mb-2">The owner and managers can always approve orders. Anyone you tick here can too.</p>
+      <p className="text-[12.5px] text-equine-inkMuted mb-2">The owner and managers can always approve orders. Anyone you tick here can too, on their Purchase orders page.</p>
       {!(list.people || []).length ? <p className="text-sm text-equine-inkMuted" data-testid="inventory-purchasers-none">There are no trainers or grooms to choose yet.</p>
         : <>
           <ul className="space-y-1 mb-2">{list.people.map((p) => (
@@ -167,7 +167,7 @@ function Items({ items, caps, reload }) {
   );
 }
 
-function PurchaseOrders({ items, caps, reload, orders, vendors }) {
+export function PurchaseOrders({ items, caps, reload, orders, vendors, approvalsOnly = false }) {
   const [form, setForm] = useState({ vendor_id: "", item_id: "", label: "", quantity: "", unit_price: "" });
   const [vendorName, setVendorName] = useState("");
   const [receiving, setReceiving] = useState(null);
@@ -245,7 +245,7 @@ function PurchaseOrders({ items, caps, reload, orders, vendors }) {
   return (
     <div className="mb-4" data-testid="inventory-purchase-orders">
       <div className="text-equine-ink font-medium mb-2">Purchase orders</div>
-      {caps.can_purchase && (
+      {caps.can_purchase && !approvalsOnly && (
         <form onSubmit={addVendor} className="flex flex-wrap gap-2 items-end mb-2">
           <label className="text-[12px] text-equine-inkMuted">New vendor
             <input className="input block" required maxLength={120} value={vendorName} onChange={(e) => setVendorName(e.target.value)} />

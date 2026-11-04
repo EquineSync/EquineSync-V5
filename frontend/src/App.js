@@ -154,6 +154,7 @@ import NativeGmailReturn from "./components/NativeGmailReturn";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
+import PurchaseOrders from "./pages/PurchaseOrders";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
@@ -439,6 +440,8 @@ function App() {
               <Route path="/feed" element={permit(<Feed />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/inventory" element={permit(<Inventory />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/supply-inventory" element={<Navigate to="/inventory" replace />} />
+              {/* FF-24-R003: a trainer or groom named as a purchaser; the page and server decide who holds it. */}
+              <Route path="/purchase-orders" element={permit(<PurchaseOrders />, ["trainer", "groom"])} />
               <Route path="/equipment" element={permit(<Equipment />, ROLE_GROUPS.equipment)} />
               <Route path="/health-reminders" element={permit(<HealthReminders />, ROLE_GROUPS.care)} />
               <Route path="/health-documents" element={permit(<HealthDocuments />, ROLE_GROUPS.care)} />

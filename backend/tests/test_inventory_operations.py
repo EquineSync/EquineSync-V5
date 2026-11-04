@@ -220,6 +220,27 @@ def test_only_those_who_designate_are_given_names_and_a_listed_person_who_left_d
     assert "groom2_o" not in [p["id"] for p in body["people"]] and body["user_ids"] == ["groom2_o"]
 
 
+def test_a_named_purchaser_gets_the_menu_flag_and_only_an_orders_total(client, db, on):
+    me = lambda who: client.get("/api/auth/me", headers=h(who)).json().get("purchase_orders")
+    assert me("groom2_o") is False and me("mgr_o") is False                        # management has /inventory
+    assert client.put(f"{ROOT}/purchasers", headers=h("mgr_o"), json={"user_ids": ["groom2_o"], "version": 0}).status_code == 200
+    assert me("groom2_o") is True and me("groom_o") is False
+    vendor = client.post(f"{ROOT}/vendors", headers=h("mgr_o"), json={"name": "Feed Co"}).json()
+    made = client.post(f"{ROOT}/purchase-orders", headers=h("groom_o"), json={
+        "request_id": "po-view-1", "vendor_id": vendor["id"], "lines": [{"item_id": "inv_grain", "quantity": 2, "unit_price": 10}]}).json()
+    assert made["total"] == 20 and "unit_price" not in str(made)                   # even their own, once it's an order
+    staff = client.get(f"{ROOT}/purchase-orders", headers=h("groom2_o")).json()[0]
+    assert staff["total"] == 20 and "unit_price" not in str(staff)
+    assert client.get(f"{ROOT}/purchase-orders", headers=h("mgr_o")).json()[0]["lines"][0]["unit_price"] == 10
+    done = client.post(f"{ROOT}/purchase-orders/{made['id']}/actions", headers=h("groom2_o"), json={"action": "approve", "version": made["version"]})
+    assert done.status_code == 200 and done.json()["status"] == "approved" and "unit_price" not in str(done.json())
+
+
+def test_with_purchasing_off_nobody_holds_the_menu_flag(client, db):
+    db.inventory_purchasers.insert_one({"barn_id": BARN, "user_ids": ["groom2_o"], "version": 1})
+    assert client.get("/api/auth/me", headers=h("groom2_o")).json().get("purchase_orders") is False
+
+
 def test_a_purchaser_is_staff_in_this_barn_and_a_designation_ends_with_that(client, db, on):
     # A groom elsewhere who only boards here is not staff here.
     db.users.insert_one({"id": "visitor_o", "email": "v@example.test", "full_name": "Visitor", "role": "groom", "barn_id": "barn_far",
